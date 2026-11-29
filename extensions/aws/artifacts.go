@@ -42,6 +42,12 @@ const (
 	// processes can have one location open, so a younger one may still be
 	// another's.
 	s3Stale = 7 * 24 * time.Hour
+	// s3CopyPart is the part a multipart copy starts from. A copied part
+	// passes through no buffer here, and S3 takes up to 5 GiB, so parts
+	// are large and few.
+	s3CopyPart = 512 << 20
+	// s3CopiesAtOnce is how many parts a multipart copy copies at once.
+	s3CopiesAtOnce = 4
 )
 
 // s3ArtifactID is an ID the store accepts. Its own are 64 hex characters,
@@ -72,14 +78,15 @@ func ArtifactBackend(o Options) storage.ArtifactBackend {
 	if o.Ambient != nil {
 		keys = o.Ambient("")
 	}
-	return &artifactBackend{o: o, keys: keys, part: s3PartSize, maxCopy: s3MaxCopy}
+	return &artifactBackend{o: o, keys: keys, part: s3PartSize, maxCopy: s3MaxCopy, copyPart: s3CopyPart}
 }
 
 type artifactBackend struct {
 	o    Options
 	keys func(context.Context) (Keys, error)
-	// part and maxCopy are s3PartSize and s3MaxCopy, smaller in tests.
-	part, maxCopy int64
+	// part, maxCopy and copyPart are s3PartSize, s3MaxCopy and
+	// s3CopyPart, smaller in tests.
+	part, maxCopy, copyPart int64
 }
 
 // ParseArtifactLocation reads an artifact store's location.
@@ -103,27 +110,35 @@ func ParseArtifactLocation(location string) (S3Config, error) {
 
 // Open opens the store at location. It lists the bucket once, so a bucket
 // or identity that can't be reached fails here rather than on first use,
-// then clears up what writers that died long ago left behind.
+// and answers. Clearing up what writers that died long ago left behind
+// goes on in the background, on the store's own context, so a backlog of
+// it never holds up the open, which the host bounds.
 func (b *artifactBackend) Open(ctx context.Context, location string) (storage.ArtifactStore, error) {
 	c, err := ParseArtifactLocation(location)
 	if err != nil {
 		return nil, err
 	}
 	cx, cancel := context.WithCancel(context.Background())
-	a := &s3Artifacts{s3: &s3Store{o: b.o, keys: b.keys}, c: c, part: b.part, maxCopy: b.maxCopy, ctx: cx, cancel: cancel, writers: map[*s3Writer]struct{}{}}
+	a := &s3Artifacts{s3: &s3Store{o: b.o, keys: b.keys}, c: c, part: b.part, maxCopy: b.maxCopy, copyPart: b.copyPart, ctx: cx, cancel: cancel, writers: map[*s3Writer]struct{}{}}
 	if _, err := a.page(ctx, a.objects(), "", 1, ""); err != nil {
 		cancel()
 		return nil, fmt.Errorf("open %s: %w", location, err)
 	}
-	a.sweep(ctx)
+	a.swept = make(chan struct{})
+	go func() {
+		defer close(a.swept)
+		a.sweep(a.ctx)
+	}()
 	return a, nil
 }
 
 // s3Artifacts is an open store.
 type s3Artifacts struct {
-	s3            *s3Store
-	c             S3Config
-	part, maxCopy int64
+	s3                      *s3Store
+	c                       S3Config
+	part, maxCopy, copyPart int64
+	// swept closes when the open's sweep has finished.
+	swept chan struct{}
 	// ctx is the store's own, for writes and reads that outlive the call
 	// that started them; Close cancels it.
 	ctx    context.Context
@@ -383,33 +398,77 @@ func (a *s3Artifacts) copyObject(ctx context.Context, from, to string, size int6
 	if err != nil {
 		return err
 	}
-	part := max(a.part, size/s3MaxParts+1)
-	var parts []s3Part
-	for at, n := int64(0), 1; at < size; n++ {
-		end := min(at+part, size) - 1
-		_, raw, err := a.s3.call(ctx, a.c, http.MethodPut, to, url.Values{"partNumber": {strconv.Itoa(n)}, "uploadId": {upload}},
-			map[string]string{"X-Amz-Copy-Source": source, "X-Amz-Copy-Source-Range": fmt.Sprintf("bytes=%d-%d", at, end)}, nil)
-		var copied struct {
-			ETag string `xml:"ETag"`
+	part := min(a.maxCopy, max(a.copyPart, size/s3MaxParts+1))
+	count := int((size + part - 1) / part)
+	parts := make([]s3Part, count)
+	cx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		first error
+	)
+	next := make(chan int)
+	for range min(s3CopiesAtOnce, count) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				at := int64(i) * part
+				end := min(at+part, size) - 1
+				etag, err := a.copyRange(cx, source, to, upload, i+1, at, end)
+				if err != nil {
+					mu.Lock()
+					if first == nil {
+						first = err
+						cancel()
+					}
+					mu.Unlock()
+					continue
+				}
+				parts[i] = s3Part{i + 1, etag}
+			}
+		}()
+	}
+	for i := 0; i < count && cx.Err() == nil; i++ {
+		select {
+		case next <- i:
+		case <-cx.Done():
 		}
-		if err == nil {
-			err = failedInBody(raw)
-		}
-		if err == nil && (xml.Unmarshal(raw, &copied) != nil || copied.ETag == "") {
-			err = errors.New("s3: answer unreadable")
-		}
-		if err != nil {
-			a.abortUpload(ctx, to, upload)
-			return err
-		}
-		parts = append(parts, s3Part{n, copied.ETag})
-		at = end + 1
+	}
+	close(next)
+	wg.Wait()
+	if first == nil && ctx.Err() != nil {
+		first = ctx.Err()
+	}
+	if first != nil {
+		a.abortUpload(ctx, to, upload)
+		return first
 	}
 	if err := a.complete(ctx, to, upload, parts); err != nil {
 		a.abortUpload(ctx, to, upload)
 		return err
 	}
 	return nil
+}
+
+// copyRange copies bytes at to end of source as part n of upload.
+func (a *s3Artifacts) copyRange(ctx context.Context, source, to, upload string, n int, at, end int64) (string, error) {
+	_, raw, err := a.s3.call(ctx, a.c, http.MethodPut, to, url.Values{"partNumber": {strconv.Itoa(n)}, "uploadId": {upload}},
+		map[string]string{"X-Amz-Copy-Source": source, "X-Amz-Copy-Source-Range": fmt.Sprintf("bytes=%d-%d", at, end)}, nil)
+	if err != nil {
+		return "", err
+	}
+	if err := failedInBody(raw); err != nil {
+		return "", err
+	}
+	var copied struct {
+		ETag string `xml:"ETag"`
+	}
+	if xml.Unmarshal(raw, &copied) != nil || copied.ETag == "" {
+		return "", errors.New("s3: answer unreadable")
+	}
+	return copied.ETag, nil
 }
 
 func (a *s3Artifacts) abortUpload(ctx context.Context, key, upload string) {
@@ -654,45 +713,74 @@ func (a *s3Artifacts) Close() error {
 		_ = w.Close()
 	}
 	a.cancel()
+	<-a.swept
 	return nil
 }
 
 // sweep clears up after writers that died: multipart uploads under
 // pending/ and pending objects a commit didn't remove, once they are
-// s3Stale old. It is best effort, and says on stderr (the provider's log)
+// s3Stale old, reading every page of both listings. It is best effort,
+// stops when the store closes, and says on stderr (the provider's log)
 // what it couldn't do.
 func (a *s3Artifacts) sweep(ctx context.Context) {
 	cutoff := a.s3.o.Now().Add(-s3Stale)
-	q := url.Values{"uploads": {""}, "prefix": {a.pending()}}
-	_, raw, err := a.s3.call(ctx, a.c, http.MethodGet, "", q, nil, nil)
-	var uploads struct {
-		Uploads []struct {
-			Key       string    `xml:"Key"`
-			UploadID  string    `xml:"UploadId"`
-			Initiated time.Time `xml:"Initiated"`
-		} `xml:"Upload"`
-	}
-	if err == nil && xml.Unmarshal(raw, &uploads) != nil {
-		err = errors.New("s3: answer unreadable")
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "aws artifact store: listing unfinished uploads: %v\n", err)
-	}
-	for _, u := range uploads.Uploads {
-		if strings.HasPrefix(u.Key, a.pending()) && u.Initiated.Before(cutoff) {
-			a.abortUpload(ctx, u.Key, u.UploadID)
+	logf := func(format string, args ...any) {
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "aws artifact store: "+format+"\n", args...)
 		}
 	}
-	p, err := a.page(ctx, a.pending(), "", 1000, "")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "aws artifact store: listing pending objects: %v\n", err)
-		return
-	}
-	for _, x := range p.Contents {
-		if x.LastModified.Before(cutoff) {
-			if err := a.deleteObject(ctx, x.Key); err != nil {
-				fmt.Fprintf(os.Stderr, "aws artifact store: removing %s: %v\n", x.Key, err)
+	keyMarker, idMarker := "", ""
+	for ctx.Err() == nil {
+		q := url.Values{"uploads": {""}, "prefix": {a.pending()}}
+		if keyMarker != "" {
+			q.Set("key-marker", keyMarker)
+			q.Set("upload-id-marker", idMarker)
+		}
+		_, raw, err := a.s3.call(ctx, a.c, http.MethodGet, "", q, nil, nil)
+		var page struct {
+			Uploads []struct {
+				Key       string    `xml:"Key"`
+				UploadID  string    `xml:"UploadId"`
+				Initiated time.Time `xml:"Initiated"`
+			} `xml:"Upload"`
+			IsTruncated   bool   `xml:"IsTruncated"`
+			NextKeyMarker string `xml:"NextKeyMarker"`
+			NextIDMarker  string `xml:"NextUploadIdMarker"`
+		}
+		if err == nil && xml.Unmarshal(raw, &page) != nil {
+			err = errors.New("s3: answer unreadable")
+		}
+		if err != nil {
+			logf("listing unfinished uploads: %v", err)
+			break
+		}
+		for _, u := range page.Uploads {
+			if strings.HasPrefix(u.Key, a.pending()) && u.Initiated.Before(cutoff) {
+				a.abortUpload(ctx, u.Key, u.UploadID)
 			}
 		}
+		if !page.IsTruncated || page.NextKeyMarker == "" || (page.NextKeyMarker == keyMarker && page.NextIDMarker == idMarker) {
+			break
+		}
+		keyMarker, idMarker = page.NextKeyMarker, page.NextIDMarker
+	}
+	token := ""
+	for ctx.Err() == nil {
+		p, err := a.page(ctx, a.pending(), "", 1000, token)
+		if err != nil {
+			logf("listing pending objects: %v", err)
+			return
+		}
+		for _, x := range p.Contents {
+			if x.LastModified.Before(cutoff) {
+				if err := a.deleteObject(ctx, x.Key); err != nil {
+					logf("removing %s: %v", x.Key, err)
+				}
+			}
+		}
+		if !p.IsTruncated {
+			return
+		}
+		token = p.Next
 	}
 }

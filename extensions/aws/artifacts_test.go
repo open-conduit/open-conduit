@@ -48,8 +48,20 @@ func fixtureKeys(context.Context) (Keys, error) {
 	return Keys{AccessKeyID: FixtureKeyID, SecretAccessKey: FixtureSecret}, nil
 }
 
+// testBackend copies in parts of 3 bytes above maxCopy, so a multipart
+// copy of the suite's small contents has several parts in flight.
 func testBackend(part, maxCopy int64) *artifactBackend {
-	return &artifactBackend{o: Options{Now: time.Now}, keys: fixtureKeys, part: part, maxCopy: maxCopy}
+	return &artifactBackend{o: Options{Now: time.Now}, keys: fixtureKeys, part: part, maxCopy: maxCopy, copyPart: 3}
+}
+
+// swept waits for an open store's background sweep.
+func swept(t *testing.T, s storage.ArtifactStore) {
+	t.Helper()
+	select {
+	case <-s.(*s3Artifacts).swept:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the sweep never finished")
+	}
 }
 
 // corrupt flips a byte of ref's object in the fake, keeping its length.
@@ -161,15 +173,17 @@ func TestParseArtifactLocation(t *testing.T) {
 
 // What a writer that died left in the bucket is cleared up by a later open
 // once it is old enough, and what is younger may be another process's
-// writer, so it stays.
+// writer, so it stays. Both listings are read page by page, so what is
+// stale behind a page of young entries is reached too.
 func TestS3ArtifactOpenClearsUpDeadWriters(t *testing.T) {
 	ctx := context.Background()
 	fake, location := artifactFake(t)
+	fake.S3PageSize = 1
 	b := testBackend(4, s3MaxCopy)
 	loc := location()
 	c, _ := ParseArtifactLocation(loc)
 	pending := c.Bucket + "/" + c.root() + "pending/"
-	dead := func() {
+	dead := func(name string) {
 		s, err := b.Open(ctx, loc)
 		if err != nil {
 			t.Fatal(err)
@@ -182,23 +196,27 @@ func TestS3ArtifactOpenClearsUpDeadWriters(t *testing.T) {
 		if _, err = io.WriteString(w, "eight by"); err != nil {
 			t.Fatal(err)
 		}
-		fake.PutObject(pending+"0123", []byte("a completed upload never copied"))
+		fake.PutObject(pending+name, []byte("a completed upload never copied"))
+		swept(t, s)
 	}
-	dead()
-	if fake.OpenUploads() != 1 {
+	// The stale ones list after the young one.
+	dead("zz1")
+	dead("zz2")
+	if fake.OpenUploads() != 2 {
 		t.Fatalf("%d uploads open", fake.OpenUploads())
 	}
 	fake.Age(s3Stale + time.Hour)
-	dead()
+	dead("aa")
 	s, err := b.Open(ctx, loc)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	swept(t, s)
 	if n := fake.OpenUploads(); n != 1 {
 		t.Fatalf("after the sweep %d uploads are open, want the young one alone", n)
 	}
-	if keys := fake.Keys(pending); len(keys) != 1 {
+	if keys := fake.Keys(pending); len(keys) != 1 || keys[0] != pending+"aa" {
 		t.Fatalf("pending objects after the sweep: %v", keys)
 	}
 }

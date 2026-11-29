@@ -93,17 +93,17 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 		maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
 		s.s3List(w, key, q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"), maxKeys)
 	case r.Method == http.MethodGet && q.Has("uploads"):
-		s.s3Uploads(w, key, q.Get("prefix"))
+		s.s3Uploads(w, key, q.Get("prefix"), q.Get("key-marker"), q.Get("upload-id-marker"))
 	case r.Method == http.MethodPost && q.Has("uploads"):
 		s.next++
 		id := fmt.Sprintf("upload-%d", s.next)
-		s.uploads[id] = nil
+		s.uploads[id] = map[int][]byte{}
 		s.started[id] = upload{key, s.Now()}
 		fmt.Fprintf(w, `<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, id)
 	case r.Method == http.MethodPut && uploadID != "":
 		parts, ok := s.uploads[uploadID]
 		n, err := strconv.Atoi(q.Get("partNumber"))
-		if !ok || err != nil || n != len(parts)+1 || s.started[uploadID].key != key {
+		if !ok || err != nil || n < 1 || n > 10000 || s.started[uploadID].key != key {
 			s3Fail(w, 404, "NoSuchUpload")
 			return
 		}
@@ -127,14 +127,22 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 		} else {
 			w.Header().Set("ETag", fmt.Sprintf(`"part-%d"`, n))
 		}
-		s.uploads[uploadID] = append(parts, part)
+		parts[n] = part
 	case r.Method == http.MethodPost && uploadID != "":
 		parts, ok := s.uploads[uploadID]
 		if !ok || strings.Count(string(body), "<Part>") != len(parts) || s.started[uploadID].key != key {
 			s3Fail(w, 400, "InvalidPart")
 			return
 		}
-		s.put(key, bytes.Join(parts, nil))
+		joined := make([][]byte, len(parts))
+		for n, part := range parts {
+			if n > len(parts) {
+				s3Fail(w, 400, "InvalidPartOrder")
+				return
+			}
+			joined[n-1] = part
+		}
+		s.put(key, bytes.Join(joined, nil))
 		delete(s.uploads, uploadID)
 		delete(s.started, uploadID)
 		fmt.Fprint(w, `<CompleteMultipartUploadResult></CompleteMultipartUploadResult>`)
@@ -204,22 +212,41 @@ func (s *Server) s3Get(w http.ResponseWriter, r *http.Request, key string) {
 	_, _ = w.Write(data[from : to+1])
 }
 
-func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix string) {
+// s3Uploads lists uploads by key then upload ID, S3PageSize at a time,
+// after the markers.
+func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix, keyMarker, idMarker string) {
 	root := strings.TrimSuffix(bucket, "/") + "/"
-	ids := make([]string, 0, len(s.started))
-	for id := range s.started {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	var b strings.Builder
-	b.WriteString("<ListMultipartUploadsResult>")
-	for _, id := range ids {
-		u := s.started[id]
+	type entry struct{ name, id string }
+	var all []entry
+	for id, u := range s.started {
 		if name, ok := strings.CutPrefix(u.key, root); ok && strings.HasPrefix(name, prefix) {
-			fmt.Fprintf(&b, "<Upload><Key>%s</Key><UploadId>%s</UploadId><Initiated>%s</Initiated></Upload>", esc(name), esc(id), u.at.UTC().Format(time.RFC3339))
+			if keyMarker == "" || name > keyMarker || (name == keyMarker && id > idMarker) {
+				all = append(all, entry{name, id})
+			}
 		}
 	}
-	b.WriteString("<IsTruncated>false</IsTruncated></ListMultipartUploadsResult>")
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].name != all[j].name {
+			return all[i].name < all[j].name
+		}
+		return all[i].id < all[j].id
+	})
+	page := s.S3PageSize
+	if page <= 0 {
+		page = 1000
+	}
+	var b strings.Builder
+	b.WriteString("<ListMultipartUploadsResult>")
+	for _, e := range all[:min(page, len(all))] {
+		fmt.Fprintf(&b, "<Upload><Key>%s</Key><UploadId>%s</UploadId><Initiated>%s</Initiated></Upload>", esc(e.name), esc(e.id), s.started[e.id].at.UTC().Format(time.RFC3339))
+	}
+	if len(all) > page {
+		last := all[page-1]
+		fmt.Fprintf(&b, "<IsTruncated>true</IsTruncated><NextKeyMarker>%s</NextKeyMarker><NextUploadIdMarker>%s</NextUploadIdMarker>", esc(last.name), esc(last.id))
+	} else {
+		b.WriteString("<IsTruncated>false</IsTruncated>")
+	}
+	b.WriteString("</ListMultipartUploadsResult>")
 	w.Header().Set("Content-Type", "application/xml")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write([]byte(b.String()))
