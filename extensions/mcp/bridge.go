@@ -87,6 +87,9 @@ type Bridge struct {
 	// standing are the standing subscriptions the generation lists, by
 	// subscription key.
 	standing map[string]standingSpec
+	// gen counts the generations Configure has given, and reconciled is
+	// the last the events task reconciled the standing subscriptions for.
+	gen, reconciled uint64
 }
 
 type entrySession struct {
@@ -431,6 +434,7 @@ func (b *Bridge) Configure(entries []ConfiguredEntry) {
 	b.mu.Lock()
 	b.entries = current
 	b.standing = standing
+	b.gen++
 	var stale []*entrySession
 	for k, es := range b.sessions {
 		if keep[k] != es.digest {

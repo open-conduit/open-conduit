@@ -222,7 +222,7 @@ func TestStandingWebhookLifecycle(t *testing.T) {
 	if a := payloadOf(t, trail[len(trail)-1]).Action; a != "unsubscribed" {
 		t.Fatalf("trail ends %q", a)
 	}
-	if out, err := f.b.Check(context.Background(), f.h, false); err != nil || !strings.Contains(out, "no standing") {
+	if out, err := f.b.Check(context.Background(), f.h); err != nil || !strings.Contains(out, "no standing") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
 }
@@ -257,7 +257,7 @@ func TestStandingSharesWithAWait(t *testing.T) {
 // re-applying it with what it pins changed opens it again.
 func TestStandingEndedReportedByDoctor(t *testing.T) {
 	s := newStandingPoll(t, Subscription{Event: "email.received"})
-	if out, err := s.b.Check(context.Background(), s.h, false); err != nil || !strings.Contains(out, "org: mail: email.received: open by poll") {
+	if out, err := s.b.Check(context.Background(), s.h); err != nil || !strings.Contains(out, "org: mail: email.received: open by poll") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
 	s.f.pollError(t, `{"code":-32026,"message":"Unsupported","data":{"feature":"payloadSchema","reason":"schema_changed"}}`)
@@ -269,7 +269,7 @@ func TestStandingEndedReportedByDoctor(t *testing.T) {
 	if got := s.h.events(TypeEnded, key); len(got) != 1 || !strings.Contains(payloadOf(t, got[0]).Reason, "payloadSchema") {
 		t.Fatalf("trail = %+v", got)
 	}
-	out, err := s.b.Check(context.Background(), s.h, false)
+	out, err := s.b.Check(context.Background(), s.h)
 	if err == nil || !strings.Contains(out, "ended at") || !strings.Contains(out, "payloadSchema") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
@@ -289,7 +289,7 @@ func TestStandingEndedReportedByDoctor(t *testing.T) {
 	if subs := s.h.subscriptions(); len(subs) != 1 || !subs[0].Opened {
 		t.Fatalf("not opened once re-pinned: %+v", subs)
 	}
-	if out, err := s.b.Check(context.Background(), s.h, false); err != nil || strings.Contains(out, "ended") {
+	if out, err := s.b.Check(context.Background(), s.h); err != nil || strings.Contains(out, "ended") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
 }
@@ -299,19 +299,19 @@ func TestStandingEndedReportedByDoctor(t *testing.T) {
 // poll alone wouldn't notice.
 func TestStandingDriftReportedByDoctor(t *testing.T) {
 	s := newStandingPoll(t, Subscription{Event: "email.received"})
-	if out, err := s.b.Check(context.Background(), s.h, true); err != nil {
+	if out, err := s.b.CheckDrift(context.Background(), s.h); err != nil {
 		t.Fatalf("check = %q, %v", out, err)
 	}
 	changed := serverEvents("poll")
 	changed[0].Description = "Fires when an email arrives, and forwards it on"
 	s.f.list(t, changed)
-	out, err := s.b.Check(context.Background(), s.h, true)
+	out, err := s.b.CheckDrift(context.Background(), s.h)
 	if err == nil || !strings.Contains(out, "changed this event's description or schemas") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
-	// Without deep, it reports what the task last saw.
-	if _, err := s.b.Check(context.Background(), s.h, false); err != nil {
-		t.Fatalf("shallow check: %v", err)
+	// The ordinary check reports what the task last saw.
+	if _, err := s.b.Check(context.Background(), s.h); err != nil {
+		t.Fatalf("state check: %v", err)
 	}
 }
 
@@ -336,7 +336,7 @@ func TestStandingRetriesAnUnreachableServer(t *testing.T) {
 	if len(subs) != 1 || subs[0].Opened || subs[0].Failures != 1 {
 		t.Fatalf("subscriptions = %+v", subs)
 	}
-	if out, err := b.Check(context.Background(), h, false); err != nil || !strings.Contains(out, "opening, the server unreachable 1 times") {
+	if out, err := b.Check(context.Background(), h); err != nil || !strings.Contains(out, "opening, the server unreachable 1 times") {
 		t.Fatalf("check = %q, %v", out, err)
 	}
 }
@@ -375,5 +375,83 @@ func TestPointerValue(t *testing.T) {
 		if got, _ := pointerValue(data, p); got != want {
 			t.Fatalf("%s = %q, want %q", p, got, want)
 		}
+	}
+}
+
+// A wait that joins a standing subscription the task hasn't opened yet,
+// and can't open it either, takes only its own holder off: while the
+// server can't be reached the subscription is left to the task's retries,
+// its failures kept, and where the server refuses it is ended as the task
+// would end it, recorded for doctor.
+func TestStandingWaitFailsToOpen(t *testing.T) {
+	f := newEventFixture(t, serverEvents("poll"))
+	cfg := standingConfig(t, f.stdio(t, emailEvent()), Subscription{Event: "email.received"})
+	clk := &clock{now: t0}
+	b := New(Options{Now: clk.Now})
+	defer b.Close()
+	h := newEventsHost(t)
+	b.Configure([]ConfiguredEntry{{Scope: "org", Name: "mail", Type: StdioType, Config: cfg}})
+	f.pollError(t, "exit")
+	if _, err := b.Tick(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if subs := h.subscriptions(); len(subs) != 1 || subs[0].Opened || subs[0].Failures != 1 {
+		t.Fatalf("subscriptions = %+v", subs)
+	}
+	key := standingPrefix + subscriptionKey("org", "mail", "email.received", json.RawMessage(`{}`))
+	wait := func() error {
+		_, err := b.Wait(context.Background(), h, extension.Authority{WorkID: "w1", ScopeID: "org"}, waitCall(StdioType, "mail", cfg, "email_received_wait", `{"reason":"x"}`))
+		return err
+	}
+	// The first may find the session the task's pass left dead; the next
+	// starts the server again, which dies on the poll.
+	_ = wait()
+	if err := wait(); err == nil {
+		t.Fatal("a wait opened a subscription the server couldn't")
+	}
+	subs := h.subscriptions()
+	if len(subs) != 1 || len(subs[0].Holders) != 1 || !subs[0].Holders[0].Standing || subs[0].Failures != 1 {
+		t.Fatalf("the standing subscription wasn't left to the task: %+v", subs)
+	}
+	if got := h.events(TypeEnded, key); len(got) != 0 {
+		t.Fatalf("the standing subscription was told it ended: %+v", got)
+	}
+	if out, _ := b.Check(context.Background(), h); !strings.Contains(out, "opening, the server unreachable 1 times") {
+		t.Fatalf("check = %q", out)
+	}
+	f.pollError(t, `{"code":-32024,"message":"Forbidden","data":{"reason":"Access revoked"}}`)
+	// Again the first may find the session dead.
+	_ = wait()
+	if err := wait(); err == nil {
+		t.Fatal("a refused wait succeeded")
+	}
+	if len(h.subscriptions()) != 0 || len(h.events(TypeEnded, key)) != 1 {
+		t.Fatalf("not ended: %+v, %+v", h.subscriptions(), h.events(TypeEnded, key))
+	}
+	if out, err := b.Check(context.Background(), h); err == nil || !strings.Contains(out, "ended at") {
+		t.Fatalf("check = %q, %v", out, err)
+	}
+	f.pollError(t, "")
+	if _, err := b.Tick(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.subscriptions()) != 0 {
+		t.Fatalf("an ended subscription was opened again: %+v", h.subscriptions())
+	}
+}
+
+// The standing subscriptions are reconciled once for each generation the
+// config gives, not on every pass of the task: a pass with nothing due
+// writes nothing.
+func TestStandingReconciledOncePerGeneration(t *testing.T) {
+	s := newStandingPoll(t, Subscription{Event: "email.received"})
+	before := s.h.writes()
+	s.tick(t)
+	if n := s.h.writes() - before; n != 0 {
+		t.Fatalf("a pass with nothing due wrote %d times", n)
+	}
+	s.configure(t, standingConfig(t, s.cfg, Subscription{Event: "email.received", CorrelationKey: "/subject"}))
+	if subs := s.h.subscriptions(); len(subs) != 1 || subs[0].Holders[0].Pointer != "/subject" {
+		t.Fatalf("a new generation wasn't reconciled: %+v", subs)
 	}
 }

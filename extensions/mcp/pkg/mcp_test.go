@@ -65,3 +65,22 @@ func TestFixtureRoutes(t *testing.T) {
 		}
 	}
 }
+
+// The drift check asks the server, so it is declared deep and runs under
+// doctor --check-secrets; the state check is ordinary.
+func TestChecksDeclared(t *testing.T) {
+	want := map[string]bool{"mcp-subscriptions": false, "mcp-subscriptions-drift": true}
+	for _, c := range Manifest().Provides.Checks {
+		deep, ok := want[c.Name]
+		if !ok {
+			continue
+		}
+		if c.Deep != deep {
+			t.Errorf("check %s deep = %v", c.Name, c.Deep)
+		}
+		delete(want, c.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("undeclared checks: %v", want)
+	}
+}

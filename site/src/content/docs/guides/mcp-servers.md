@@ -143,7 +143,7 @@ A wait is for an agent already working. To have each occurrence start Work, as a
 
 `event` names one of the entry's `events`, and its `arguments` are checked against the event's input schema when you check the config. The subscription opens when you apply the config, is kept open for as long as it stays there, and is let go when you remove it. Without `correlation_key`, each occurrence is Work of its own. With it, a JSON pointer into the occurrence's data, occurrences with the same value (the same email thread here) reach the same Work, and once that Work has finished the next one starts a successor. The route's `entries` and `events` limit what it takes; leave them out to take every standing subscription in the scope.
 
-If the server ends the subscription, or changes or drops the event, it stays ended rather than being retried. `open-conduit doctor` reports it with the reason, and `doctor --check-secrets` also asks the server whether each event still matches what you pinned. Review the change, update the event's description and schemas, and apply the config to open it again. A subscription on an inherited entry is opened in each scope that inherits it.
+If the server ends the subscription, or changes or drops the event, it stays ended rather than being retried. `open-conduit doctor` reports it with the reason (the `mcp-subscriptions` check), and `doctor --check-secrets` also asks the server whether each event still matches what you pinned (`mcp-subscriptions-drift`). Review the change, update the event's description and schemas, and apply the config to open it again. A subscription on an inherited entry is opened in each scope that inherits it.
 
 ## Long-running tools
 

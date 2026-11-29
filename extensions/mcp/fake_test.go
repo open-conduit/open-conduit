@@ -191,6 +191,11 @@ func answerEvents(m message, f fakeEventFiles, callsFile string, reply map[strin
 		reply["result"] = map[string]any{"resultType": "complete", "events": events}
 	case "events/poll":
 		if raw, _ := os.ReadFile(f.pollErr); len(raw) > 0 {
+			if string(raw) == "exit" {
+				// A stdio server that dies mid-request (stdio fakes
+				// only: it is a process of its own).
+				os.Exit(3)
+			}
 			reply["error"] = json.RawMessage(raw)
 			return true
 		}

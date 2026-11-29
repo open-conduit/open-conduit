@@ -607,12 +607,17 @@ func subscribeRefusal(err error) error {
 }
 
 // endFor takes one holder off a subscription a wait couldn't open, and
-// ends it for any other wait that joined meanwhile.
+// ends it for any other wait that joined meanwhile. A subscription a
+// standing subscription the config lists still holds isn't the wait's to
+// end: only the wait's holder comes off, and the task tries again where
+// the server couldn't be reached, or ends it as the task would, recording
+// it for doctor, where the server refused.
 func (b *Bridge) endFor(ctx context.Context, h EventHost, key, holderKey string, why error) {
 	var sub subscription
 	var others []string
+	standing := false
 	_ = h.Update(ctx, SubsNamespace, key, func(old []byte, found bool) ([]byte, error) {
-		others = nil
+		others, standing = nil, false
 		if !found || json.Unmarshal(old, &sub) != nil {
 			return nil, nil
 		}
@@ -620,9 +625,20 @@ func (b *Bridge) endFor(ctx context.Context, h EventHost, key, holderKey string,
 			if x.Key != holderKey {
 				others = append(others, x.Key)
 			}
+			standing = standing || x.Standing && b.wantsStanding(x)
 		}
-		return nil, nil
+		if !standing {
+			return nil, nil
+		}
+		sub.Holders = slices.DeleteFunc(sub.Holders, func(x holder) bool { return x.Key == holderKey })
+		return json.Marshal(sub)
 	})
+	if standing {
+		if !transient(why) {
+			b.end(ctx, h, key, sub, nil, reasonOf(why))
+		}
+		return
+	}
 	if len(others) > 0 {
 		b.deliver(ctx, h, Namespace(sub.Scope, sub.Entry), others, envelope{Kind: TypeEnded, ID: "ended/" + randomHex(8), Payload: sub.payload("", reasonOf(why))})
 	}
@@ -808,8 +824,13 @@ func holderKeys(hs []holder) []string {
 // holds any more; and it polls each task that is due (tickTasks). It
 // returns when it next has something to do.
 func (b *Bridge) Tick(ctx context.Context, h EventHost) (time.Time, error) {
-	if err := b.reconcile(ctx, h); err != nil {
-		return time.Time{}, err
+	// The standing subscriptions change only with the config, so they
+	// are reconciled once for each generation Configure gives.
+	if gen := b.generation(); gen != b.reconciledGeneration() {
+		if err := b.reconcile(ctx, h); err != nil {
+			return time.Time{}, err
+		}
+		b.setReconciled(gen)
 	}
 	entries, err := h.List(ctx, SubsNamespace, "")
 	if err != nil {

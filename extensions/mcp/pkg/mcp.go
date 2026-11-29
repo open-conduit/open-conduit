@@ -169,9 +169,12 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 		{Name: "events", Help: "the events the route takes, as the server names them (every one when empty)"},
 	}
 	ext.WorkKind(mcp.WorkKind)
-	ext.Check("mcp-subscriptions", func(ctx context.Context, h *sdk.Host, deep bool) (string, error) {
-		return b.Check(ctx, eventHost{h}, deep)
+	ext.Check("mcp-subscriptions", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
+		return b.Check(ctx, eventHost{h})
 	})
+	ext.Check("mcp-subscriptions-drift", func(ctx context.Context, h *sdk.Host, _ bool) (string, error) {
+		return b.CheckDrift(ctx, eventHost{h})
+	}, sdk.Deep())
 	ext.Render = func(e domain.Event) (string, bool) {
 		h := host.Load()
 		var source func(domain.ID) (domain.Event, bool)

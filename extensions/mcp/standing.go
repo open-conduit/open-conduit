@@ -143,6 +143,24 @@ func (b *Bridge) wantsStanding(x holder) bool {
 	return ok
 }
 
+func (b *Bridge) generation() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.gen
+}
+
+func (b *Bridge) reconciledGeneration() uint64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.reconciled
+}
+
+func (b *Bridge) setReconciled(gen uint64) {
+	b.mu.Lock()
+	b.reconciled = gen
+	b.mu.Unlock()
+}
+
 // reconcile makes the bridge's subscriptions match the standing
 // subscriptions the config lists: each one listed holds its subscription,
 // opened by the task's next pass if it isn't open, unless it ended with
@@ -376,22 +394,16 @@ func splitPointer(p string) ([]string, error) {
 
 // Check is doctor's mcp-subscriptions check: each standing subscription
 // the config lists, whether it is open, opening or ended, and why it
-// ended. It fails when one has ended. With deep, it also lists each
-// entry's events and reports an open subscription whose event has drifted
-// from what the entry pins.
-func (b *Bridge) Check(ctx context.Context, h EventHost, deep bool) (string, error) {
+// ended. It fails when one has ended.
+func (b *Bridge) Check(ctx context.Context, h EventHost) (string, error) {
 	specs := b.standingList()
 	if len(specs) == 0 {
 		return "no standing MCP subscriptions are configured", nil
 	}
 	var items []string
 	var failed error
-	listed := map[string][]ServerEvent{}
 	for _, spec := range specs {
-		name := fmt.Sprintf("%s: %s: %s", spec.Scope, spec.Entry, spec.Event)
-		if string(spec.Arguments) != "{}" {
-			name += " " + string(spec.Arguments)
-		}
+		name := spec.name()
 		raw, _, err := h.Get(ctx, StandingNamespace, spec.key())
 		var r standingRecord
 		if err == nil && json.Unmarshal(raw, &r) == nil && r.Digest == spec.Digest {
@@ -421,15 +433,41 @@ func (b *Bridge) Check(ctx context.Context, h EventHost, deep bool) (string, err
 		default:
 			items = append(items, name+": opening")
 		}
-		if !deep {
-			continue
-		}
-		if why := b.driftOf(ctx, h, spec, listed); why != "" {
-			items[len(items)-1] += ": " + why
-			failed = errors.New("a standing MCP subscription's event has drifted")
-		}
 	}
 	return strings.Join(items, "; "), failed
+}
+
+// CheckDrift is doctor's deep mcp-subscriptions-drift check: it lists
+// each entry's events and reports each standing subscription whose event
+// has drifted from what the entry pins, which a poll alone wouldn't
+// notice. It fails when one has.
+func (b *Bridge) CheckDrift(ctx context.Context, h EventHost) (string, error) {
+	specs := b.standingList()
+	if len(specs) == 0 {
+		return "no standing MCP subscriptions are configured", nil
+	}
+	var items []string
+	var failed error
+	listed := map[string][]ServerEvent{}
+	for _, spec := range specs {
+		why := b.driftOf(ctx, h, spec, listed)
+		if why == "" {
+			items = append(items, spec.name()+": as pinned")
+			continue
+		}
+		items = append(items, spec.name()+": "+why)
+		failed = errors.New("a standing MCP subscription's event has drifted, or the server couldn't be asked")
+	}
+	return strings.Join(items, "; "), failed
+}
+
+// name is how doctor names a standing subscription.
+func (s standingSpec) name() string {
+	name := fmt.Sprintf("%s: %s: %s", s.Scope, s.Entry, s.Event)
+	if string(s.Arguments) != "{}" {
+		name += " " + string(s.Arguments)
+	}
+	return name
 }
 
 // driftOf lists the entry's events (once per entry) and says how the
