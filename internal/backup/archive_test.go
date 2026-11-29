@@ -354,3 +354,36 @@ func TestRestoreIntoANamedArchive(t *testing.T) {
 		}
 	})
 }
+
+// refusingRestore is a backend whose Restore refuses at write time, as a
+// server does a schema an archive already made tables in.
+type refusingRestore struct{ storage.Backend }
+
+var errRefusedAtWrite = errors.New("refused when written")
+
+func (refusingRestore) Restore(context.Context, string, string, time.Time) error {
+	return errRefusedAtWrite
+}
+
+// The database is written before the named archive, so a database refused
+// only when it is written leaves the archive without the bundle's Events.
+func TestANamedArchiveWaitsForTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	s := newArchiveState(t)
+	bundle := s.create(t, s.archive)
+	location := filepath.Join(t.TempDir(), "named")
+	destination := filepath.Join(t.TempDir(), "restored")
+	refusing := func(string) (storage.Backend, error) { return refusingRestore{sqlite.Backend}, nil }
+	err := Restore(ctx, bundle, destination, Trust{AcceptUnsigned: true}, archiveNow, nil, refusing, Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, EventArchiveLocation: location}, nil)
+	if !errors.Is(err, errRefusedAtWrite) {
+		t.Fatalf("got %v, want the database's refusal", err)
+	}
+	a, err := sqlite.ArchiveBackend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if got, err := a.Events(ctx, 0, 0); err != nil || len(got) != 0 {
+		t.Fatalf("the named archive holds %d records after the database was refused (%v)", len(got), err)
+	}
+}

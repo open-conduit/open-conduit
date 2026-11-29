@@ -327,6 +327,9 @@ func openArtifacts(ctx context.Context, stateDir string) (artifactStorage, stora
 // operator names (cli.RestoreOptions). The artifact backend is looked up
 // before anything is restored, so an unknown one refuses the restore.
 func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error) {
+	if o.ArchiveLocation != "" && o.ArchiveLocation == o.DatabaseLocation {
+		return backup.Target{}, nil, fmt.Errorf("the event archive and the database can't share a location: name a different one for --archive-location")
+	}
 	archive, err := restoreArchive(o)
 	if err != nil {
 		return backup.Target{}, nil, err

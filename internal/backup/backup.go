@@ -715,12 +715,6 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		if target.CheckOnly {
 			return nil
 		}
-		if named != nil && m.Archive != nil {
-			archived = true
-			if err := importBundleArchive(ctx, archiveCopies, m.Archive, named, nil); err != nil {
-				return err
-			}
-		}
 		location := target.Database
 		if location == "" {
 			location = filepath.Join(stage, snapshotName)
@@ -729,6 +723,15 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			return err
 		}
 		wrote = target.Database != ""
+		// After the database, so a database refused only when it is
+		// written (a location an archive shares, say) leaves the named
+		// archive without the bundle's Events.
+		if named != nil && m.Archive != nil {
+			archived = true
+			if err := importBundleArchive(ctx, archiveCopies, m.Archive, named, nil); err != nil {
+				return err
+			}
+		}
 		if record != nil {
 			return record(stage, m.backend())
 		}

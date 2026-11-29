@@ -195,6 +195,7 @@ func TestRestoreTargetNamesTheArchive(t *testing.T) {
 		"location_no_backend": {ArchiveLocation: "/srv/events"},
 		"backend_no_location": {ArchiveBackend: sharedTestArchive},
 		"unknown_backend":     {ArchiveBackend: "nowhere", ArchiveLocation: "/srv/events"},
+		"database_location":   {ArchiveBackend: sharedTestArchive, ArchiveLocation: "host=db dbname=c search_path=oc", DatabaseLocation: "host=db dbname=c search_path=oc"},
 	} {
 		if _, _, err := restoreTarget(o); err == nil {
 			t.Fatalf("%s: accepted", name)
