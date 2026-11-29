@@ -47,8 +47,9 @@ var archiveStatements = []string{
 	`CREATE INDEX archived_events_correlation ON archived_events(correlation_source, correlation_id, sequence)`,
 }
 
-// archiveKey is the advisory lock that creating an archive's tables and
-// every PutEvents take, so two processes writing one archive do it in turn.
+// archiveKey is the advisory lock every PutEvents takes, so two processes
+// writing one archive do it in turn. Creating the tables takes migrateKey,
+// as the store does.
 func archiveKey(schema string) string { return "open-conduit-archive:" + schema }
 
 // archiveConns bounds the connections one archive opens. Writes run one at
@@ -100,7 +101,11 @@ func (a *eventArchive) migrate(ctx context.Context) error {
 	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
 		return mapError(err)
 	}
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", archiveKey(a.loc.schema)); err != nil {
+	// migrateKey, the lock the store takes to change a schema's objects
+	// too, so a store and an archive opening one empty schema at once
+	// don't both create their tables there: the second sees the first's
+	// and refuses them.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", migrateKey(a.loc.schema)); err != nil {
 		return mapError(err)
 	}
 	var tables, meta int
@@ -196,6 +201,12 @@ func (a *eventArchive) PutEvents(ctx context.Context, events []domain.AcceptedEv
 		return mapError(err)
 	}
 	defer tx.Rollback()
+	// Bounded, so a write queued behind another host's stalled one gives
+	// up with ErrTransient, its Events left live for the next pass, rather
+	// than waiting on a context nothing can cancel.
+	if _, err = tx.ExecContext(work, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
+		return mapError(err)
+	}
 	if _, err = tx.ExecContext(work, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", archiveKey(a.loc.schema)); err != nil {
 		return mapError(err)
 	}

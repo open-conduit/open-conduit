@@ -122,3 +122,45 @@ func TestEventArchiveTakesConcurrentWriters(t *testing.T) {
 		t.Fatalf("%d records held, want %d", len(got), len(batch))
 	}
 }
+
+// A store and an archive opening one empty schema at the same moment never
+// both make their tables there: they create under one lock, so exactly one
+// of them opens.
+func TestEventArchiveAndStoreRaceForOneSchema(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	for range 10 {
+		location := freshLocation(t)
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		go func() {
+			<-start
+			s, err := postgres.Open(ctx, location)
+			if err == nil {
+				s.Close()
+			}
+			results <- err
+		}()
+		go func() {
+			<-start
+			a, err := postgres.ArchiveBackend.Open(ctx, location)
+			if err == nil {
+				a.Close()
+			}
+			results <- err
+		}()
+		close(start)
+		opened := 0
+		for range 2 {
+			switch err := <-results; {
+			case err == nil:
+				opened++
+			case !errors.Is(err, storage.ErrInvalid):
+				t.Fatal(err)
+			}
+		}
+		if opened != 1 {
+			t.Fatalf("%d of a store and an archive opened one schema", opened)
+		}
+	}
+}
