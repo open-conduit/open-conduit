@@ -161,3 +161,22 @@ func TestDaemonPreservesOlderPostgresState(t *testing.T) {
 		t.Fatalf("record format %q after the start, %v", format, err)
 	}
 }
+
+// A state directory whose storage.json names the PostgreSQL event archive
+// opens it as an archive other hosts reach, so a daemon on shared PostgreSQL
+// state archives into it instead of keeping retired Events live.
+func TestStorageChoiceOpensThePostgresArchiveAsShared(t *testing.T) {
+	state, archive := postgresLocation(t), postgresLocation(t)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, storageFile), []byte(`{"backend":"postgres","location":"`+state+`","archive":{"backend":"postgres","location":"`+archive+`"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	events, closeEvents, err := openEventArchive(context.Background(), dir)
+	if err != nil || events == nil {
+		t.Fatalf("the named archive wasn't opened: %v", err)
+	}
+	defer closeEvents()
+	if !archiveShared(events) {
+		t.Fatal("the PostgreSQL archive didn't count as shared")
+	}
+}
