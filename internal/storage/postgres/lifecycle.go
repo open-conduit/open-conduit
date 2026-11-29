@@ -429,29 +429,35 @@ func (s *tableSource) Values() ([]any, error) { return s.row, nil }
 func (s *tableSource) Err() error             { return s.err }
 
 // ReadSnapshot reads a snapshot without a server: it is verified as a stream
-// as Restore verifies it, then loaded into memory, checked for what the
-// server would enforce, fenced as Restore would fence it, and read there, so
+// as Restore verifies it, then indexed, checked for what the server would
+// enforce, and read through the index as Restore would publish it, fenced, so
 // nothing is published or touched. A restore checks a bundle this way before
 // it writes to a database it couldn't take back, and so does a verify of one.
-// The loaded state is every record, decoded: memory on the order of the
-// state's size, events and the audit ledger included (loadState).
+// The index holds each row's keys and place in the file but no record, so its
+// memory grows with the number of rows and not their bytes; a read decodes
+// what it returns from the file (snapshotIndex).
 func (backend) ReadSnapshot(ctx context.Context, snapshot string, now time.Time, read func(storage.Tx) error) error {
 	if read == nil || now.IsZero() {
 		return storage.ErrInvalid
 	}
-	versions, err := verifySnapshot(snapshot)
+	f, err := os.Open(snapshot)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	versions, err := scanDump(f, nil)
 	if err != nil {
 		return err
 	}
 	if err = refuseNewer(versions); err != nil {
 		return err
 	}
-	s, err := loadState(snapshot)
+	s, err := indexSnapshot(f, now.UTC())
 	if err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return readState(s, now.UTC(), read)
+	return read(storage.ReadOnly(snapshotTx{s: s}))
 }

@@ -43,7 +43,7 @@ import (
 // keys (foreign keys, the secondary unique keys, no Event both live and
 // retired, a timer's revision against its version) is left to the server,
 // which holds the tables' constraints and crossCheck, or to ReadSnapshot's
-// in-memory state.
+// index.
 type scanner struct {
 	r      *bufio.Reader
 	hash   hash.Hash
@@ -54,6 +54,11 @@ type scanner struct {
 	prev   dumpRow
 	v      verifier
 	done   bool
+	// pos is the bytes read so far, and at and raw the offset and line of
+	// the row nextRow last returned.
+	pos int64
+	at  int64
+	raw []byte
 }
 
 // verifier is what a scanner carries across rows and tables.
@@ -129,6 +134,7 @@ func (s *scanner) unhashed() ([]byte, error) {
 		}
 		return nil, badSnapshot("its last line is unterminated")
 	}
+	s.pos += int64(len(b))
 	return b, err
 }
 
@@ -190,6 +196,7 @@ func (s *scanner) nextRow() (row dumpRow, record any, ok bool, err error) {
 		return nil, nil, false, nil
 	}
 	t := &snapshotTables[s.table]
+	at := s.pos
 	b, err := s.line()
 	if err != nil {
 		return nil, nil, false, err
@@ -220,6 +227,7 @@ func (s *scanner) nextRow() (row dumpRow, record any, ok bool, err error) {
 	}
 	s.prev = row
 	s.rows++
+	s.at, s.raw = at, b
 	return row, record, true, nil
 }
 
@@ -431,10 +439,18 @@ func (v *verifier) finish(h snapshotHeader, said, digest string) error {
 	return nil
 }
 
+// rowLine is where a row is in a snapshot: its offset and its line, newline
+// included.
+type rowLine struct {
+	at  int64
+	raw []byte
+}
+
 // scanDump verifies the snapshot in as a stream, calling each, when set, with
-// every row and its record as it is read. each sees rows before the digest
-// has been checked, so whatever it does must be undone when scanDump fails.
-func scanDump(in io.Reader, each func(t *tableSpec, row dumpRow, record any) error) (storage.StoredVersion, error) {
+// every row, its record and its line as it is read. each sees rows before the
+// digest has been checked, so whatever it does must be undone when scanDump
+// fails.
+func scanDump(in io.Reader, each func(t *tableSpec, row dumpRow, record any, line rowLine) error) (storage.StoredVersion, error) {
 	s, err := newScanner(in)
 	if err != nil {
 		return storage.StoredVersion{}, err
@@ -456,7 +472,7 @@ func scanDump(in io.Reader, each func(t *tableSpec, row dumpRow, record any) err
 				break
 			}
 			if each != nil {
-				if err := each(t, row, record); err != nil {
+				if err := each(t, row, record, rowLine{at: s.at, raw: s.raw}); err != nil {
 					return storage.StoredVersion{}, err
 				}
 			}
