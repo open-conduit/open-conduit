@@ -38,13 +38,14 @@ const markAge = 7 * 24 * time.Hour
 func fields(stdio bool) []protocol.FieldDecl {
 	tools := protocol.FieldDecl{Name: "tools", Help: "The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools), retry_safe (default false) and task (default false: true lets a server that offers MCP tasks run a call as a task, and gives the tool the wait operation <operation>_wait for its result). An entry lists tools, events or both."}
 	events := protocol.FieldDecl{Name: "events", Help: "The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait."}
+	subscriptions := protocol.FieldDecl{Name: "subscriptions", Help: `Standing subscriptions, [{"event": "email.received", "arguments": {}, "correlation_key": "/thread_id"}]: each names one of the entry's events, with arguments checked against its input schema and an optional JSON pointer into an occurrence's data naming the Work it joins. An mcp-event route turns them into Work.`}
 	timeout := protocol.FieldDecl{Name: "timeout_seconds", Default: "60", Help: "How long one call, or the server's start, may take."}
 	if stdio {
 		return []protocol.FieldDecl{
 			{Name: "command", Required: true, Help: "The server's argv, run in the entry's sandbox."},
 			{Name: "env", Help: "Variables the server sees, besides PATH, HOME and LANG."},
 			{Name: "secret_env", Help: "Variables set from the entry's secrets: variable to secret name."},
-			timeout, tools, events,
+			timeout, tools, events, subscriptions,
 		}
 	}
 	return []protocol.FieldDecl{
@@ -52,7 +53,7 @@ func fields(stdio bool) []protocol.FieldDecl {
 		{Name: "headers", Help: "Headers sent with every request."},
 		{Name: "secret_headers", Help: "Headers set from the entry's secrets: header to secret name."},
 		{Name: "bearer_secret", Help: "A secret the entry selects, sent as the bearer token."},
-		timeout, tools, events,
+		timeout, tools, events, subscriptions,
 	}
 }
 
@@ -162,6 +163,15 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 		}
 		return http.StripPrefix("/"+Name, b.Webhook(eventHost{h})), true
 	}
+	ext.Route(mcp.RouteHandler, mcp.Route{}, sdk.RouteConfig())
+	ext.Manifest.Provides.Routes[len(ext.Manifest.Provides.Routes)-1].Fields = []protocol.FieldDecl{
+		{Name: "entries", Help: "the entries whose standing subscriptions the route takes (every one of the scope's when empty)"},
+		{Name: "events", Help: "the events the route takes, as the server names them (every one when empty)"},
+	}
+	ext.WorkKind(mcp.WorkKind)
+	ext.Check("mcp-subscriptions", func(ctx context.Context, h *sdk.Host, deep bool) (string, error) {
+		return b.Check(ctx, eventHost{h}, deep)
+	})
 	ext.Render = func(e domain.Event) (string, bool) {
 		h := host.Load()
 		var source func(domain.ID) (domain.Event, bool)
@@ -180,12 +190,16 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 		ext.Manifest.Provides.Extensions[i].Fields = fields(ext.Manifest.Provides.Extensions[i].Type == mcp.StdioType)
 	}
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
+		if p.Kind == protocol.ValidateRoute && p.Type == mcp.RouteHandler {
+			_, err := mcp.ParseRoute(p.Config)
+			return err
+		}
 		if p.Kind != protocol.ValidateExtension || p.Type != mcp.StdioType && p.Type != mcp.HTTPType {
 			return nil
 		}
 		return mcp.Validate(p.Type, p.Config, p.SecretNames)
 	}
-	ext.Configure = func(_ context.Context, h *sdk.Host, p protocol.ConfigureParams) (protocol.ConfigureResult, error) {
+	ext.Configure = func(ctx context.Context, h *sdk.Host, p protocol.ConfigureParams) (protocol.ConfigureResult, error) {
 		var out protocol.ConfigureResult
 		var entries []mcp.ConfiguredEntry
 		next := map[string]bool{}
@@ -216,6 +230,9 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 			sources.Store(&next)
 			b.SetPublicURL(p.PublicURL)
 			b.Configure(entries)
+			// The events task opens the standing subscriptions the
+			// generation lists and lets go of those it dropped.
+			_ = h.WakeTask(ctx, mcp.EventsTask)
 		}
 		return out, nil
 	}

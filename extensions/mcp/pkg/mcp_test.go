@@ -1,6 +1,8 @@
 package mcpext
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extensions/mcp"
@@ -41,5 +43,25 @@ func TestFixture(t *testing.T) {
 	}
 	if _, err := mcp.Parse(f.Entries[0].Type, f.Entries[0].Config); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The fixture's route cases are the mcp-event route's own decisions, as
+// the conformance runner will check.
+func TestFixtureRoutes(t *testing.T) {
+	f, err := NewFixture()
+	if err != nil || len(f.Routes) != 5 {
+		t.Fatalf("routes = %+v, %v", f.Routes, err)
+	}
+	for i, c := range f.Routes {
+		d, err := mcp.Route{}.Match(context.Background(), c.Input.Extension())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(protocol.FromRouteDecision(d))
+		want, _ := json.Marshal(c.Want)
+		if string(got) != string(want) {
+			t.Errorf("case %d: got %s, want %s", i, got, want)
+		}
 	}
 }

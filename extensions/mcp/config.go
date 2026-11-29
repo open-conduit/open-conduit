@@ -124,6 +124,21 @@ type Config struct {
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
 	Tools          []Tool            `json:"tools,omitempty"`
 	Events         []Event           `json:"events,omitempty"`
+	// Subscriptions are the standing subscriptions the operator opens on
+	// the entry's events, whose occurrences a route (mcp-event) turns into
+	// Work (standing.go).
+	Subscriptions []Subscription `json:"subscriptions,omitempty"`
+}
+
+// Subscription is a standing subscription to one of the entry's events:
+// the event's server name (one Events pins), its subscription arguments,
+// checked against the pinned input schema, and CorrelationKey, an RFC 6901
+// JSON pointer into an occurrence's data whose value names the Work the
+// occurrence joins. Without it each occurrence is Work of its own.
+type Subscription struct {
+	Event          string          `json:"event"`
+	Arguments      json.RawMessage `json:"arguments,omitempty"`
+	CorrelationKey string          `json:"correlation_key,omitempty"`
 }
 
 var (
@@ -273,6 +288,33 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 		if _, err := e.decl(); err != nil {
 			return Config{}, configError(field, err.Error())
 		}
+	}
+	subs := map[string]bool{}
+	for i := range c.Subscriptions {
+		s := &c.Subscriptions[i]
+		field := fmt.Sprintf("subscriptions/%d", i)
+		ev, ok := c.eventNamed(s.Event)
+		if !ok {
+			return Config{}, configError(field+"/event", "a subscription names one of the entry's events by its name")
+		}
+		args, err := canonical(s.Arguments)
+		if err != nil {
+			return Config{}, configError(field+"/arguments", "arguments is a JSON object, as the event's input schema describes")
+		}
+		if err := checkSchema(ev.InputSchema, args); err != nil {
+			return Config{}, configError(field+"/arguments", "the arguments don't match the event's pinned input schema")
+		}
+		s.Arguments = args
+		if s.CorrelationKey != "" {
+			if _, err := splitPointer(s.CorrelationKey); err != nil {
+				return Config{}, configError(field+"/correlation_key", "correlation_key is a JSON pointer into the occurrence's data, such as /thread/id")
+			}
+		}
+		k := s.Event + "\x00" + string(args)
+		if subs[k] {
+			return Config{}, configError(field, "two subscriptions name the same event and arguments")
+		}
+		subs[k] = true
 	}
 	return c, nil
 }
@@ -430,6 +472,16 @@ func (c Config) taskTool(op string) (Tool, bool) {
 		}
 	}
 	return Tool{}, false
+}
+
+// eventNamed finds the event the server names name.
+func (c Config) eventNamed(name string) (Event, bool) {
+	for _, e := range c.Events {
+		if e.Name == name {
+			return e, true
+		}
+	}
+	return Event{}, false
 }
 
 // tool finds the tool that operation op names.

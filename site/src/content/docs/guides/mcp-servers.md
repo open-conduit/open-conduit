@@ -123,9 +123,27 @@ How the events arrive is the bridge's choice:
 - **Webhook**, for an `mcp-http` entry when the server offers it and Open Conduit has an `https` public URL (`settings.webhooks.public_url`, or a tunnel's). The bridge makes a signing secret, gives the server a callback beneath `/mcp/events/`, and checks every delivery's signature and time before accepting it.
 - **Poll** otherwise, as for every `mcp-stdio` server, at the interval the server asks for.
 
-Limit an event to one with `"delivery": ["poll"]` or `["webhook"]`. The subscription is refreshed only while an agent waits on it, and let go once none does.
+Limit an event to one with `"delivery": ["poll"]` or `["webhook"]`. The subscription is refreshed only while an agent waits on it, or a standing subscription holds it, and let go once neither does.
 
 The agent is also resumed, rather than left waiting, when the server says it may have skipped events (it is told to check with the server's tools), and when the subscription ends: the server ended it, or changed or dropped the event. An event the server changes is refused as `drifted`, as a tool is, until you re-apply its description and schemas.
+
+## Start Work from a server's events
+
+A wait is for an agent already working. To have each occurrence start Work, as a webhook does, subscribe on a standing basis in the entry's `subscriptions`, and add an `mcp-event` route:
+
+```json
+"subscriptions": [
+  { "event": "email.received", "arguments": { "from": "ops@example.com" }, "correlation_key": "/thread_id" }
+]
+```
+
+```json
+{ "name": "ops-mail", "handler": "mcp-event", "binding": "triage", "config": { "entries": ["mail"] } }
+```
+
+`event` names one of the entry's `events`, and its `arguments` are checked against the event's input schema when you check the config. The subscription opens when you apply the config, is kept open for as long as it stays there, and is let go when you remove it. Without `correlation_key`, each occurrence is Work of its own. With it, a JSON pointer into the occurrence's data, occurrences with the same value (the same email thread here) reach the same Work, and once that Work has finished the next one starts a successor. The route's `entries` and `events` limit what it takes; leave them out to take every standing subscription in the scope.
+
+If the server ends the subscription, or changes or drops the event, it stays ended rather than being retried. `open-conduit doctor` reports it with the reason, and `doctor --check-secrets` also asks the server whether each event still matches what you pinned. Review the change, update the event's description and schemas, and apply the config to open it again. A subscription on an inherited entry is opened in each scope that inherits it.
 
 ## Long-running tools
 
