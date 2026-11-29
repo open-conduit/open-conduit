@@ -47,7 +47,7 @@ func Manifest() protocol.Manifest {
 		Summary: "Runs agent turns on the Codex CLI, with the toolbelt over MCP.",
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
-			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Container: c.Container},
+			Capabilities: protocol.FromCapabilities(c),
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, Fields: codex.BindingFields()}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}

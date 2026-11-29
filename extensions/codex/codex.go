@@ -145,10 +145,11 @@ func New(o Options) (*Executor, error) {
 }
 
 // Capabilities are what the executor implements. Resume relaunches a
-// woken attempt as a new segment on the same thread, and Container runs a
-// binding's segments in its container.
+// woken attempt as a new segment on the same thread, Sandbox runs a
+// binding's segments in its process sandbox and Container in its
+// container.
 func Capabilities() domain.Capabilities {
-	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, Container: true}
+	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, Sandbox: true, Container: true}
 }
 
 func (e *Executor) Capabilities() domain.Capabilities { return Capabilities() }
@@ -346,8 +347,30 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		return e.preset(ctx, rn, "invalid_config", "invalid codex binding config")
 	}
 	// A container binding keeps codex's home in the Work's own, and its
-	// credentials out of the environment.
-	var secrets []string
+	// credentials out of the environment. A sandboxed one keeps it in the
+	// binding's own, never the operator's (sandbox.go).
+	var secrets, deny []string
+	var ownHome string
+	sandboxed := r.Context.Sandbox != nil && !contained
+	if sandboxed {
+		var reason string
+		if ownHome, deny, reason, err = e.sandboxedCodex(cfg, r, env); err != nil {
+			return e.preset(ctx, rn, reason, err.Error())
+		}
+		// srt keeps /tmp for its own sockets, whose paths would otherwise
+		// pass the platform's limit; codex's temporary files go in the
+		// segment's own directory.
+		tmp := filepath.Join(dir, "tmp")
+		if err = os.MkdirAll(tmp, 0o700); err != nil {
+			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+		}
+		env = setEnv(env, "TMPDIR", tmp)
+	}
+	if contained || sandboxed {
+		if err = writeFile(filepath.Join(dir, interjectionFile), []byte(interjectionHeader)); err != nil {
+			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+		}
+	}
 	if contained {
 		if env, secrets, err = containerHome(cfg, r.Context.ContainerHome, env, r.Context.Secrets); err != nil {
 			return e.preset(ctx, rn, extension.ContainerReason(err), err.Error())
@@ -357,9 +380,6 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			// provider moves the endpoint to its forward.
 			env = setEnv(env, "OS_ENDPOINT", r.Context.ToolbeltEndpoint)
 			env = setEnv(env, "OS_TOKEN_FILE", tokenFile(r, dir))
-		}
-		if err = writeFile(filepath.Join(dir, interjectionFile), []byte(interjectionHeader)); err != nil {
-			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 		}
 	}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turnRecord{Work: r.Work.ID, Kind: string(kind), HandoffReason: reason, CodexHome: codexHome(env), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}); err != nil {
@@ -378,8 +398,28 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		if sock, ok := strings.CutPrefix(r.Context.ToolbeltEndpoint, "unix://"); ok && r.Context.ToolbeltToken != "" {
 			needs.Sockets = []string{sock}
 		}
-		if plan, err = r.Context.Container.Launch(ctx, needs, extension.SandboxLaunch{Argv: containerArgv(dir, spec), Dir: workdir, Env: env, RunDir: dir, Secrets: secrets}); err != nil {
+		if plan, err = r.Context.Container.Launch(ctx, needs, extension.SandboxLaunch{Argv: shellArgv(dir, spec), Dir: workdir, Env: env, RunDir: dir, Secrets: secrets}); err != nil {
 			return e.preset(ctx, rn, extension.ContainerReason(err), err.Error())
+		}
+		argv, env = plan.Argv, plan.Env
+	} else if sandboxed {
+		// The sandbox runs the driver in /bin/sh, as a container does. It
+		// needs its workspace, its own codex home, its token, `os` and
+		// toolbelt socket and the model's API, and never reaches the
+		// operator's codex home; the host grants the run directory.
+		needs := extension.SandboxNeeds{Write: []string{workdir, ownHome}, Deny: deny, Hosts: []string{cfg.apiHost()}}
+		belt := r.Context.ToolbeltToken != "" && r.Context.ToolbeltEndpoint != "" && e.toolbeltDir(r) != ""
+		if belt {
+			needs.Read = append(needs.Read, e.toolbeltDir(r))
+		}
+		if r.Context.ToolbeltTokenFile != "" {
+			needs.Read = append(needs.Read, filepath.Dir(r.Context.ToolbeltTokenFile))
+		}
+		if sock, ok := strings.CutPrefix(r.Context.ToolbeltEndpoint, "unix://"); ok && r.Context.ToolbeltToken != "" {
+			needs.Sockets = []string{sock}
+		}
+		if plan, err = extension.WrapLaunch(ctx, r.Context.Sandbox, needs, extension.SandboxLaunch{Argv: shellArgv(dir, spec), Dir: workdir, Env: env, WrapperEnv: []string{"TMPDIR=/tmp"}, RunDir: dir}); err != nil {
+			return e.preset(ctx, rn, extension.SandboxReason(err), err.Error())
 		}
 		argv, env = plan.Argv, plan.Env
 	}
@@ -746,12 +786,14 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		}
 		return adopt()
 	}
-	// A live segment of a container binding is adopted only once the host
-	// proves it still runs inside its container.
+	// A live segment of a sandboxed or container binding is adopted only
+	// once the host proves it still runs inside its sandbox or container.
 	if r.Context.Container != nil {
 		if _, err := r.Context.Container.Adopt(ctx, true); err != nil {
 			return nil, errors.Join(extension.ErrNotAdoptable, err)
 		}
+	} else if err := extension.AdoptSandboxed(ctx, r.Context.Sandbox, rn.pid); err != nil {
+		return nil, err
 	}
 	// Replace the process credential before acknowledging adoption. Runtime has
 	// already revoked lower-epoch tokens.

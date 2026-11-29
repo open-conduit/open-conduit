@@ -16,8 +16,8 @@ import (
 // A container binding runs the segment in a container the host owns
 // (ExecutionContext.Container). The host's segment driver (RunSegment) is
 // this package's own binary, which the container doesn't have, so in a
-// container the driver is containerDriver: the same loop in /bin/sh, run
-// as the container's command. It runs each turn as RunSegment does and
+// container the driver is shellDriver: the same loop in /bin/sh, run
+// as the container's command. A sandboxed binding runs it too (sandbox.go). It runs each turn as RunSegment does and
 // takes the follow-up turn's events from the .md beside each inbox entry,
 // which Inject renders on the host. As for the host's driver, an entry is
 // delivered only once its .json is there, and each Event is taken once.
@@ -29,11 +29,11 @@ const containerPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/
 // openaiHost is the API a binding without a provider reaches.
 const openaiHost = "api.openai.com"
 
-// containerDriver is RunSegment in /bin/sh: $1 is the run directory, $2
+// shellDriver is RunSegment in /bin/sh: $1 is the run directory, $2
 // the thread to resume ("" for a new one), $3 the --output-schema file
 // ("" for none), and the rest codex and the options every turn passes. It
 // exits with the last turn's status.
-var containerDriver = `d=$1 t=$2 s=$3; shift 3
+var shellDriver = `d=$1 t=$2 s=$3; shift 3
 turn() {
   m=$1; shift
   b=$1; shift
@@ -72,16 +72,16 @@ while :; do
   n=$((n+1))
 done`
 
-// Files a container segment's driver reads from its run directory.
+// Files the shell driver reads from its run directory.
 const (
 	interjectionFile = "interjection.md"
 	followUpFile     = "follow-up.md"
 )
 
-// containerArgv is the container's command for a segment: the driver,
-// its run directory, the thread, the schema file and codex's argv.
-func containerArgv(dir string, spec segmentSpec) []string {
-	return append([]string{"/bin/sh", "-c", containerDriver, "codex-segment", dir, spec.Thread, spec.Schema, spec.Binary}, spec.Args...)
+// shellArgv is a container's or sandbox's command for a segment: the
+// driver, its run directory, the thread, the schema file and codex's argv.
+func shellArgv(dir string, spec segmentSpec) []string {
+	return append([]string{"/bin/sh", "-c", shellDriver, "codex-segment", dir, spec.Thread, spec.Schema, spec.Binary}, spec.Args...)
 }
 
 // credentialSuffixes mark a variable as a credential by its name.

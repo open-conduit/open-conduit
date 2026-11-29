@@ -133,4 +133,4 @@ Codex has an Ollama provider of its own, but its settings can't be changed from 
 
 An Ollama release without the Responses API needs LiteLLM in front, as for any Chat-only server.
 
-The Codex executor runs without a process sandbox or container, so there is no network allowance to change ([run agents on Codex](../codex/)).
+A Codex binding without a process sandbox or container has no network allowance to change. One with a sandbox or container must allow the provider's host in its policy, or each turn is refused before it starts ([run agents on Codex](../codex/)).
