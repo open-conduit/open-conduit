@@ -1,0 +1,164 @@
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+)
+
+// IntegrityCheck examines the whole of the stored state, in one REPEATABLE
+// READ transaction, for what PostgreSQL leaves to the store to keep:
+//
+//   - the schema's shape: every table with the columns and types this binary
+//     reads and writes, and the unique index that admits one live attempt
+//     per Work;
+//   - the versions recorded in the metadata;
+//   - every record decoding as its domain type, and agreeing with the
+//     columns kept beside it that reads select and order by;
+//   - what holds across records: correlations matching the Work's keys,
+//     the artifact lookup matching the attempts' records, timer versions,
+//     no Event both live and retired, the sequence counter at or past every
+//     sequence used, and the audit ledger chaining from its first record;
+//   - the primary and foreign keys the tables declare still being there, so
+//     the server goes on enforcing them.
+//
+// The rows are read as a stream through the snapshot verifier (scanner), and
+// what needs a set of keys is asked of the server (crossCheck), so it holds a
+// row at a time however large the state. It can't see damage beneath the
+// rows: a corrupt page or index is the server's to find (data checksums, the
+// amcheck extension).
+func (s *Store) IntegrityCheck(ctx context.Context) error {
+	return integrityCheck(ctx, s.db, s.loc.schema)
+}
+
+func integrityCheck(ctx context.Context, db *sql.DB, schema string) error {
+	tx, err := db.BeginTx(context.WithoutCancel(ctx), &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return mapError(err)
+	}
+	defer tx.Rollback()
+	if err = checkShape(ctx, tx, schema); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	r, w := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		err := dumpTo(ctx, tx, schema, w)
+		w.CloseWithError(err)
+		done <- err
+	}()
+	_, scanErr := scanDump(r, nil)
+	stopped := errors.New("postgres: the integrity check stopped reading")
+	r.CloseWithError(stopped)
+	if err := <-done; err != nil && !errors.Is(err, stopped) {
+		return err
+	}
+	if scanErr != nil {
+		return fmt.Errorf("postgres: integrity check failed: %w", scanErr)
+	}
+	if err = crossCheck(ctx, tx); err != nil {
+		return fmt.Errorf("postgres: integrity check failed: %w", err)
+	}
+	return nil
+}
+
+// crossCheck asks the server what holds across records and needs a set of
+// keys to see, which no constraint declares: no Event both live and retired,
+// and every timer's revision its version. Restore runs it on the loaded state
+// before it commits, and the integrity check on the stored state.
+func crossCheck(ctx context.Context, q queryRower) error {
+	for _, c := range []struct{ query, says string }{
+		{`SELECT EXISTS(SELECT 1 FROM events e JOIN event_tombstones t ON t.id=e.id OR t.sequence=e.sequence)`, "an Event is both live and retired"},
+		{`SELECT EXISTS(SELECT 1 FROM timers t JOIN timer_versions v USING (id) WHERE (convert_from(t.record, 'UTF8')::jsonb->>'Revision')::bigint IS DISTINCT FROM v.revision)`, "a timer's revision isn't its version"},
+	} {
+		var found bool
+		if err := q.QueryRowContext(ctx, c.query).Scan(&found); err != nil {
+			return mapError(err)
+		}
+		if found {
+			return badSnapshot("%s", c.says)
+		}
+	}
+	return nil
+}
+
+// foreignKeys is how many foreign keys the tables declare.
+const foreignKeys = 9
+
+// checkShape holds the schema to the tables this binary reads and writes.
+func checkShape(ctx context.Context, tx *sql.Tx, schema string) error {
+	rows, err := tx.QueryContext(ctx, `SELECT table_name, column_name, data_type, is_nullable='YES' FROM information_schema.columns WHERE table_schema=$1`, schema)
+	if err != nil {
+		return mapError(err)
+	}
+	type col struct {
+		kind     string
+		nullable bool
+	}
+	have := map[string]map[string]col{}
+	for rows.Next() {
+		var table, name, kind string
+		var nullable bool
+		if err = rows.Scan(&table, &name, &kind, &nullable); err != nil {
+			rows.Close()
+			return mapError(err)
+		}
+		if have[table] == nil {
+			have[table] = map[string]col{}
+		}
+		have[table][name] = col{kind, nullable}
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return mapError(err)
+	}
+	fail := func(format string, args ...any) error {
+		return fmt.Errorf("postgres: integrity check failed: "+format, args...)
+	}
+	if _, ok := have["writer"]; !ok {
+		return fail("the writer table is missing")
+	}
+	for _, t := range snapshotTables {
+		cols, ok := have[t.name]
+		if !ok {
+			if t.name == "instance_lease" {
+				// State from before the lease; Open adds it.
+				continue
+			}
+			return fail("table %s is missing", t.name)
+		}
+		for _, c := range t.columns {
+			got, ok := cols[c.name]
+			if !ok {
+				return fail("%s.%s is missing", t.name, c.name)
+			}
+			if got.kind != c.kind.sqlType() || got.nullable != c.nullable {
+				return fail("%s.%s is %s (nullable %v), not %s (nullable %v)", t.name, c.name, got.kind, got.nullable, c.kind.sqlType(), c.nullable)
+			}
+		}
+	}
+	var unique bool
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=$1 AND indexname='one_active_attempt' AND indexdef LIKE 'CREATE UNIQUE INDEX%')`, schema).Scan(&unique); err != nil {
+		return mapError(err)
+	}
+	if !unique {
+		return fail("the unique index one_active_attempt is missing")
+	}
+	var keyed, foreign int
+	if err = tx.QueryRowContext(ctx, `SELECT count(DISTINCT c.conrelid) FILTER (WHERE c.contype='p'), count(*) FILTER (WHERE c.contype='f')
+		FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1`, schema).Scan(&keyed, &foreign); err != nil {
+		return mapError(err)
+	}
+	tables := len(snapshotTables) + 1 // writer
+	if _, ok := have["instance_lease"]; !ok {
+		tables--
+	}
+	if keyed != tables || foreign != foreignKeys {
+		return fail("the tables declare %d primary keys and %d foreign keys, not %d and %d", keyed, foreign, tables, foreignKeys)
+	}
+	return nil
+}

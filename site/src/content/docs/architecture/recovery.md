@@ -249,11 +249,12 @@ It writes a new directory only, so there is no `--in-place` form.
 
 ## Taking over on another host
 
-Automatic takeover needs a storage backend that implements `storage.SharedBackend`, because only state several hosts can reach can be fenced from the old host ([instance lease](../domain-storage/#instance-lease)). **No backend in a release implements it, so automatic takeover isn't available yet.** [#912](https://github.com/open-conduit/open-conduit/issues/912) tracks shipping one. The daemon's side is built and drilled against a stand-in, and a backend added later gets it without a change to the core.
+Automatic takeover needs a storage backend that implements `storage.SharedBackend`, because only state several hosts can reach can be fenced from the old host ([instance lease](../domain-storage/#instance-lease)). The release's `postgres` backend implements it: give every host's state directory the same `storage.json`, naming one schema on one PostgreSQL server ([which shared database](../domain-storage/#instance-lease)), and the daemon that holds the lease serves while the others wait as standbys. The daemon's side is drilled against a stand-in, and against PostgreSQL on one machine (see below).
 
 | Backend | Automatic takeover | Recovery point (`doctor`'s `recovery_point`) | After losing the host |
 | --- | --- | --- | --- |
 | `sqlite` | No: it is on one host and takes no instance lease | `replication_unobserved`: a WAL replicator can keep a copy, but SQLite can't see whether one is running | An operator [promotes a replica](#restoring-from-a-replica) or restores a bundle, and loses what the copy hadn't received |
+| `postgres` | Yes: every host whose `storage.json` names the schema waits as a standby and takes over once the holder's lease is released or has expired by the server's clock | `observed` with no lag when a synchronous standby is streaming and commits wait for it; `observed` with the best flush lag of a streaming asynchronous standby; otherwise `unobserved`, and the loss depends on the server's backups and on replication it can't show (a managed service's) | A standby on another host takes over the same state, losing nothing committed. Losing the database server is the server's own recovery: fail over to its standby or restore its backup, then point the hosts at it, or restore a bundle into an empty schema with `backup restore --database-location` |
 | `faultinject-shared` | Only in the test build | Not a deployment option | Stand-in for the drills: SQLite on one machine |
 
 A backend that implements `SharedBackend` must still state its own recovery point through `storage.RecoveryStater`. The instance lease stops two writers, but it says nothing about how much committed data a failure of that backend can lose.
@@ -279,9 +280,9 @@ Each host has its own state directory, which must be on a local filesystem. Only
 
 ### What hasn't been proved
 
-The drills run real daemons over one database on one machine. These have not been run:
+The drills run real daemons over one database on one machine: the takeover drills through the SQLite stand-in, and `TestDaemonsShareAPostgresLocation` (`make test-postgres`) two daemons over one PostgreSQL schema, the second taking over once the first stops. These have not been run:
 
-- A failover between two real hosts, or against a real shared database.
+- A failover between two real hosts, or a holder killed or paused over PostgreSQL. The kill and pause drills run on the stand-in only.
 - A network partition. The drills pause and kill the holder instead.
 - A real tunnel moving between hosts.
 - A live attempt adopted across a takeover. The drills prove that an attempt which can't be adopted is fenced and retried.

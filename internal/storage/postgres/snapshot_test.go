@@ -1,0 +1,357 @@
+package postgres_test
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/storage/postgres"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+var snapshotNow = time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+
+// reads is every read the storage contract offers, over the Work, scopes,
+// Event types and KV namespaces the state holds, as JSON.
+func reads(tx storage.Tx, namespaces []string) (string, error) {
+	out := map[string]any{}
+	put := func(name string, v any, err error) {
+		if err != nil {
+			out[name] = "error: " + err.Error()
+			return
+		}
+		out[name] = v
+	}
+	works, err := tx.ListWorks()
+	if err != nil {
+		return "", err
+	}
+	scopes, err := tx.ListScopes()
+	if err != nil {
+		return "", err
+	}
+	events, err := tx.Events(0, 0)
+	if err != nil {
+		return "", err
+	}
+	put("works", works, nil)
+	put("scopes", scopes, nil)
+	put("events", events, nil)
+	v, err := tx.LiveWorks()
+	put("live_works", v, err)
+	tomb, err := tx.Tombstones(0, 0)
+	put("tombstones", tomb, err)
+	un, err := tx.UnroutedEvents(0, 2)
+	put("unrouted", un, err)
+	seq, err := tx.LatestSequence()
+	put("sequence", seq, err)
+	xs, err := tx.ListExecutions("")
+	put("executions", xs, err)
+	live, err := tx.LiveExecutions()
+	put("live_executions", live, err)
+	timers, err := tx.ListTimers()
+	put("timers", timers, err)
+	waits, err := tx.ListWaits("")
+	put("waits", waits, err)
+	active, err := tx.ActiveWaits()
+	put("active_waits", active, err)
+	audit, err := tx.AuditRecords(0, 0)
+	put("audit", audit, err)
+	var ids []string
+	for _, x := range xs {
+		for _, r := range x.AllArtifacts() {
+			ids = append(ids, r.ID)
+			h, err := tx.ArtifactHolders(r.ID)
+			put("holders/"+r.ID, h, err)
+		}
+	}
+	if len(ids) > 0 {
+		r, err := tx.ReferencedArtifacts(ids)
+		put("referenced", r, err)
+	}
+	for _, w := range works {
+		e, err := tx.WorkEvents(w.ID, 0, 0)
+		put("work_events/"+string(w.ID), e, err)
+		x, err := tx.ListExecutions(w.ID)
+		put("work_executions/"+string(w.ID), x, err)
+		ws, err := tx.ListWaits(w.ID)
+		put("work_waits/"+string(w.ID), ws, err)
+		in, err := tx.UnroutedInput(storage.InputTarget{Work: w.ID, Keys: w.CorrelationKeys}, 0, 0)
+		put("input/"+string(w.ID), in, err)
+		for _, k := range w.CorrelationKeys {
+			c, err := tx.WorkByCorrelation(k)
+			put("correlation/"+k.Source+"/"+k.ExternalID, c, err)
+		}
+		for _, order := range []storage.WorkOrder{storage.WorkCreated, storage.WorkCreatedDesc, storage.WorkUpdated, storage.WorkUpdatedDesc} {
+			q := storage.WorkQuery{Order: order, States: []domain.WorkState{w.State}, ScopeID: w.ScopeID, Limit: 3}
+			page, err := tx.QueryWorks(q)
+			put(fmt.Sprintf("query/%s/%s", w.ID, order), page, err)
+		}
+	}
+	all := storage.WorkQuery{}
+	n, err := tx.CountWorks(all)
+	put("count", n, err)
+	f, err := tx.WorkFacets(all)
+	put("facets", f, err)
+	for _, s := range scopes {
+		e, err := tx.ScopeEvents([]domain.ID{s.ID}, 0, 0)
+		put("scope_events/"+string(s.ID), e, err)
+	}
+	for _, e := range append(events, tomb...) {
+		got, err := tx.Event(e.Event.ID)
+		put("event/"+string(e.Event.ID), got, err)
+		got, err = tx.EventByDelivery(e.Event.Source, e.Event.DeliveryID)
+		put("delivery/"+string(e.Event.ID), got, err)
+		typed, err := tx.TypeEvents(e.Event.Type, nil, 0, 0)
+		put("type/"+e.Event.Type, typed, err)
+		ofType, err := tx.UnroutedOfType([]string{e.Event.Type})
+		put("unrouted_type/"+e.Event.Type, ofType, err)
+	}
+	for _, ns := range namespaces {
+		l, err := tx.List(ns, "")
+		put("kv/"+ns, l, err)
+		for _, e := range l {
+			g, err := tx.Get(ns, e.Key)
+			put("kv/"+ns+"/"+e.Key, g, err)
+		}
+	}
+	b, err := json.MarshalIndent(out, "", " ")
+	return string(b), err
+}
+
+func namespacesOf(t *testing.T, location string) []string {
+	t.Helper()
+	db, err := sql.Open("pgx", location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query("SELECT DISTINCT namespace FROM kv ORDER BY 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var ns string
+		if err := rows.Scan(&ns); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, ns)
+	}
+	return out
+}
+
+// ReadSnapshot answers every read as the state Restore publishes from the
+// same snapshot does, over the state each shared storage case leaves.
+func TestReadSnapshotReadsAsTheRestoredStore(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	for _, c := range conformance.StorageCases() {
+		t.Run(c.Name, func(t *testing.T) {
+			location := freshLocation(t)
+			s, err := postgres.Open(ctx, location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			// The case's own verdict is the storage suite's; here it only
+			// leaves state behind.
+			_ = c.Check(s)
+			snapshot := filepath.Join(t.TempDir(), "snapshot")
+			if err := s.Snapshot(ctx, snapshot, nil); err != nil {
+				t.Fatal(err)
+			}
+			restored := freshLocation(t)
+			if err := postgres.Backend.Restore(ctx, snapshot, restored, snapshotNow); err != nil {
+				t.Fatal(err)
+			}
+			namespaces := namespacesOf(t, restored)
+			var fromSnapshot, fromStore string
+			if err := postgres.Backend.ReadSnapshot(ctx, snapshot, snapshotNow, func(tx storage.Tx) (err error) {
+				fromSnapshot, err = reads(tx, namespaces)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			db, err := postgres.Backend.Open(ctx, restored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if err := db.View(ctx, func(tx storage.Tx) (err error) {
+				fromStore, err = reads(tx, namespaces)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if fromSnapshot != fromStore {
+				t.Fatalf("the snapshot read differs from the restored store's:\nsnapshot: %s\nstore: %s", fromSnapshot, fromStore)
+			}
+		})
+	}
+}
+
+// A snapshot that isn't whole is refused before anything reaches the
+// destination, by Restore and ReadSnapshot alike.
+func TestDamagedSnapshotIsRefused(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	location := freshLocation(t)
+	s, err := postgres.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Transact(ctx, storage.Guard{Now: snapshotNow}, func(tx storage.Tx) error { return tx.Put("test.kv", "k", []byte("value")) }); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if err := s.Snapshot(ctx, snapshot, nil); err != nil {
+		t.Fatal(err)
+	}
+	whole, err := os.ReadFile(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	damage := map[string][]byte{
+		"truncated":    whole[:len(whole)/2],
+		"byte changed": bytes.Replace(whole, []byte(`"test.kv"`), []byte(`"test.kx"`), 1),
+		"appended":     append(append([]byte{}, whole...), []byte("{}\n")...),
+		"empty":        nil,
+	}
+	for name, b := range damage {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "snapshot")
+			if err := os.WriteFile(path, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			destination := freshLocation(t)
+			if err := postgres.Backend.Restore(ctx, path, destination, snapshotNow); err == nil {
+				t.Fatal("restored a damaged snapshot")
+			}
+			if present, err := postgres.Backend.Present(ctx, destination); err != nil || present {
+				t.Fatalf("a refused restore left state (%v)", err)
+			}
+			if err := postgres.Backend.ReadSnapshot(ctx, path, snapshotNow, func(storage.Tx) error { return nil }); err == nil {
+				t.Fatal("read a damaged snapshot")
+			}
+		})
+	}
+}
+
+// A restore never shares a schema with other tables.
+func TestRestoreRefusesASchemaWithOtherTables(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	s, err := postgres.Open(ctx, freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if err := s.Snapshot(ctx, snapshot, nil); err != nil {
+		t.Fatal(err)
+	}
+	destination := freshLocation(t)
+	raw(t, testDSN(t), "CREATE SCHEMA "+schemaOf(t, destination), "CREATE TABLE "+schemaOf(t, destination)+".theirs (id int)")
+	if err := postgres.Backend.Restore(ctx, snapshot, destination, snapshotNow); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("restore into a schema with other tables: %v", err)
+	}
+	if _, err := postgres.Backend.Present(ctx, destination); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("a schema with only other tables: %v", err)
+	}
+}
+
+// A large snapshot restores through COPY, table by table, and every row
+// arrives.
+func TestLargeSnapshotRestores(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	const rows = 100_000
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	f, err := os.Create(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(postgres.WriteGeneratedSnapshot(f, rows), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	destination := freshLocation(t)
+	if err := postgres.Backend.Restore(ctx, snapshot, destination, snapshotNow); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM kv WHERE namespace='lockstep.kv'").Scan(&n); err != nil || n != rows {
+		t.Fatalf("%d rows restored, %v; want %d", n, err, rows)
+	}
+	s, err := postgres.Backend.Open(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.IntegrityCheck(ctx); err != nil {
+		t.Fatalf("the restored state's integrity check: %v", err)
+	}
+}
+
+// What the stream can't see without a set of keys, the integrity check asks
+// the server: an Event both live and retired, and a key the tables no longer
+// declare.
+func TestIntegrityCheckAsksTheServer(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	for name, want := range map[string]struct{ damage, says string }{
+		"live_and_retired":   {`INSERT INTO event_tombstones SELECT id, source, delivery_id, sequence, convert_to(jsonb_set(convert_from(record, 'UTF8')::jsonb, '{Retired}', 'true')::text, 'UTF8') FROM events LIMIT 1`, "both live and retired"},
+		"foreign_key_gone":   {`ALTER TABLE works DROP CONSTRAINT works_scope_id_fkey`, "foreign keys"},
+		"timer_off_its_line": {`UPDATE timer_versions SET revision = revision + 5`, "isn't its version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			location := freshLocation(t)
+			s, err := postgres.Open(ctx, location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c := conformance.NewClock()
+			if err := s.Transact(ctx, storage.Guard{Now: c.Now()}, func(tx storage.Tx) error {
+				if err := tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0); err != nil {
+					return err
+				}
+				if err := tx.PutWork(domain.Work{ID: "work", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
+					return err
+				}
+				e := domain.Event{ID: "e1", Type: "test.event", Source: "test", DeliveryID: "d1", OccurredAt: c.Now(), ReceivedAt: c.Now()}
+				if _, _, err := tx.AcceptEvent(e); err != nil {
+					return err
+				}
+				return tx.PutTimer(domain.Timer{ID: "timer", FireAt: c.Now().Add(time.Hour), Event: domain.Event{ID: "e2", Type: "test.event", Source: "test", DeliveryID: "d2"}}, 0)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.IntegrityCheck(ctx); err != nil {
+				t.Fatalf("healthy state: %v", err)
+			}
+			raw(t, location, want.damage)
+			if err := s.IntegrityCheck(ctx); err == nil || !strings.Contains(err.Error(), want.says) {
+				t.Fatalf("the integrity check: %v, want it to say %q", err, want.says)
+			}
+		})
+	}
+}

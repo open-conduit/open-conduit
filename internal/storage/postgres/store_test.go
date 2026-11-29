@@ -113,17 +113,18 @@ func TestReopenKeepsState(t *testing.T) {
 	}
 }
 
-// TestInstanceGuardRefused: the store has no instance lease, so a write
-// made as a holder is refused rather than run unfenced.
-func TestInstanceGuardRefused(t *testing.T) {
+// TestInstanceGuardWithoutAHolderIsFenced: a write made as a holder when no
+// instance holds the state is refused without running, rather than run as
+// if the reference meant something.
+func TestInstanceGuardWithoutAHolderIsFenced(t *testing.T) {
 	s := open(t)
 	ran := false
 	err := s.Transact(context.Background(), storage.Guard{Now: time.Now(), Instance: &storage.InstanceRef{Owner: "host", Epoch: 1}}, func(storage.Tx) error {
 		ran = true
 		return nil
 	})
-	if !errors.Is(err, storage.ErrInvalid) || ran {
-		t.Fatalf("Transact with an instance reference: %v (callback ran: %v), want ErrInvalid without running", err, ran)
+	if !errors.Is(err, storage.ErrInstanceFenced) || ran {
+		t.Fatalf("Transact with an instance reference nobody holds: %v (callback ran: %v), want ErrInstanceFenced without running", err, ran)
 	}
 }
 
@@ -317,5 +318,25 @@ func TestFailedStatementFailsTheTransaction(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The location's pool_max_conns replaces the default bound.
+func TestPoolBoundFromTheLocation(t *testing.T) {
+	location := freshLocation(t)
+	u, err := url.Parse(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("pool_max_conns", "3")
+	u.RawQuery = q.Encode()
+	s, err := postgres.Open(context.Background(), u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if got := postgres.MaxOpenConns(s); got != 3 {
+		t.Fatalf("max open connections %d, want 3", got)
 	}
 }
