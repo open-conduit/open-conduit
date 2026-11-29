@@ -492,10 +492,12 @@ func (t *httpTransport) roundTrip(ctx context.Context, id int64, req []byte, hea
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	body := io.LimitReader(resp.Body, maxMessage)
 	if resp.StatusCode/100 != 2 {
-		// A ModernVersion server answers a request it refuses with an
-		// error status and the JSON-RPC error in the body.
+		// A ModernVersion server answers a request it refuses, before it
+		// acts on it, with a 4xx and the JSON-RPC error in the body. A
+		// 5xx stays a status error whatever its body: the server may
+		// have failed partway through a call, so its outcome is unknown.
 		var m message
-		if media == "application/json" && json.NewDecoder(body).Decode(&m) == nil && m.Error != nil {
+		if resp.StatusCode/100 == 4 && media == "application/json" && json.NewDecoder(body).Decode(&m) == nil && m.Error != nil {
 			_, _ = io.Copy(io.Discard, body)
 			return message{Error: m.Error}, nil
 		}

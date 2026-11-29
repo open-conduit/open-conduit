@@ -813,3 +813,41 @@ func TestDiscoverChoosesTheRevision(t *testing.T) {
 		})
 	}
 }
+
+// A 5xx with a JSON-RPC error in its body is no refusal: the server may
+// have failed partway through the call, so a call that isn't safe to
+// retry keeps its outcome unknown and isn't sent again.
+func TestHTTPServerErrorLeavesTheOutcomeUnknown(t *testing.T) {
+	srv := &httpServer{toolsFile: tempFile(t, "tools.json"), callsFile: tempFile(t, "calls.txt"), token: "tok"}
+	writeTools(t, srv.toolsFile, ServerTool{Name: "lookup", Description: lookupDescription, InputSchema: lookupSchema})
+	var calls int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Mcp-Method") == "tools/call" {
+			calls++
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal error"}}`))
+			return
+		}
+		srv.ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	cfg, _ := json.Marshal(Config{URL: ts.URL + "/mcp", BearerSecret: "crm_token",
+		Tools: []Tool{{Name: "lookup", Description: lookupDescription, InputSchema: lookupSchema}}})
+	h := &fakeHost{t: t, secrets: map[string]string{"crm_token": "tok"}}
+	b := New(Options{HTTPClient: ts.Client()})
+	defer b.Close()
+	call := func() error {
+		_, err := b.Serve(context.Background(), h, Call{Type: HTTPType, Entry: "crm", Scope: "org", Config: cfg, Operation: "lookup", RequestID: "req-1", Input: domain.Payload{Data: json.RawMessage(`{"id":"c-1"}`)}})
+		return err
+	}
+	if err := call(); code(err) != "server_unavailable" {
+		t.Fatalf("a 5xx = %v, want server_unavailable", err)
+	}
+	if err := call(); code(err) != "unknown_outcome" {
+		t.Fatalf("the repeat = %v, want unknown_outcome", err)
+	}
+	if calls != 1 {
+		t.Fatalf("the call was sent %d times", calls)
+	}
+}
