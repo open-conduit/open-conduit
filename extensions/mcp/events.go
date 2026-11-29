@@ -215,11 +215,32 @@ func pinnedEvent(e Event, listed []ServerEvent) (ServerEvent, error) {
 }
 
 // holder is one wait on a subscription: the external ID of its key, its
-// Work and when it was declared.
+// Work and when it was declared. Joined is set on a wait that joined a
+// poll subscription already open, until a poll that started after it: the
+// first poll after it starts from the cursor the subscription had before
+// the wait, so only what it brings from the wait's time on is the wait's.
 type holder struct {
-	Key  string    `json:"key"`
-	Work domain.ID `json:"work"`
-	At   time.Time `json:"at"`
+	Key    string    `json:"key"`
+	Work   domain.ID `json:"work"`
+	At     time.Time `json:"at"`
+	Joined bool      `json:"joined,omitempty"`
+}
+
+// joinSkew is how far before a joined wait's time an occurrence's
+// timestamp may be and still be the wait's, for the server's clock against
+// this one: a little early is a spurious wake the agent can wait again
+// after, where too strict would miss what it waited for.
+const joinSkew = 5 * time.Second
+
+// isFor reports whether an occurrence is for the holder: always, unless
+// the holder joined an open poll subscription and the occurrence is from
+// before it did. One whose time can't be read is delivered.
+func (x holder) isFor(o Occurrence) bool {
+	if !x.Joined {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339Nano, o.Timestamp)
+	return err != nil || !t.Before(x.At.Add(-joinSkew))
 }
 
 // subscription is what the bridge keeps of one subscription: which entry,
@@ -407,7 +428,9 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 		sub, created, opened = subscription{}, false, false
 		if found && json.Unmarshal(old, &sub) == nil && sub.Event == ev.Name {
 			opened = sub.Opened
+			me.Joined = opened && sub.Mode == DeliveryPoll
 		} else {
+			me.Joined = false
 			// The wait opens it; the task picks it up only if that is cut
 			// off.
 			sub = subscription{Scope: c.Scope, Entry: c.Entry, Event: ev.Name, Operation: ev.wait(), Arguments: args, Mode: mode, NextAt: me.At.Add(time.Minute)}
@@ -811,7 +834,7 @@ func (b *Bridge) tend(ctx context.Context, h EventHost, key string, sub subscrip
 		}
 	}
 	if !ok {
-		b.end(ctx, h, key, sub, kept, "the entry's config no longer pins this event, so the subscription ended")
+		b.end(ctx, h, key, sub, gone, "the entry's config no longer pins this event, so the subscription ended")
 		return time.Time{}, false
 	}
 	c := Call{Type: ent.typ, Entry: sub.Entry, Scope: sub.Scope, Config: ent.config}
@@ -827,15 +850,15 @@ func (b *Bridge) tend(ctx context.Context, h EventHost, key string, sub subscrip
 	}
 	if !sub.Opened {
 		if err := b.open(ctx, h, s, ev, key, &sub); err != nil {
-			b.end(ctx, h, key, sub, kept, reasonOf(err))
+			b.end(ctx, h, key, sub, gone, reasonOf(err))
 			return time.Time{}, false
 		}
 		return sub.NextAt, true
 	}
 	if sub.Mode == DeliveryPoll {
-		return b.pollDue(ctx, h, c, s, ev, key, sub, kept)
+		return b.pollDue(ctx, h, c, s, ev, key, sub, kept, gone)
 	}
-	return b.refresh(ctx, h, c, s, ev, key, sub, kept)
+	return b.refresh(ctx, h, c, s, ev, key, sub, kept, gone)
 }
 
 func parseQuiet(e eventEntry) (Config, bool) {
@@ -908,11 +931,22 @@ func (b *Bridge) close(ctx context.Context, h EventHost, c Call, cfg Config, ev 
 	}
 }
 
-// end ends a subscription: it wakes every wait that holds it with why,
-// and forgets it.
-func (b *Bridge) end(ctx context.Context, h EventHost, key string, sub subscription, holders []holder, why string) {
-	_ = h.Update(ctx, SubsNamespace, key, func([]byte, bool) ([]byte, error) { return nil, nil })
-	b.deliver(ctx, h, Namespace(sub.Scope, sub.Entry), holderKeys(holders), envelope{Kind: TypeEnded, ID: "ended/" + randomHex(8), Payload: sub.payload("", why)})
+// end ends a subscription and forgets it. It wakes with why each wait that
+// holds it at the moment it is forgotten, but for those the caller found
+// gone, so a wait that joined while it was being ended is woken too.
+func (b *Bridge) end(ctx context.Context, h EventHost, key string, sub subscription, gone []holder, why string) {
+	var last []holder
+	_ = h.Update(ctx, SubsNamespace, key, func(old []byte, found bool) ([]byte, error) {
+		last = nil
+		var x subscription
+		if found && json.Unmarshal(old, &x) == nil {
+			last = slices.DeleteFunc(x.Holders, func(y holder) bool {
+				return slices.ContainsFunc(gone, func(g holder) bool { return g.Key == y.Key })
+			})
+		}
+		return nil, nil
+	})
+	b.deliver(ctx, h, Namespace(sub.Scope, sub.Entry), holderKeys(last), envelope{Kind: TypeEnded, ID: "ended/" + randomHex(8), Payload: sub.payload("", why)})
 }
 
 // endReason says why the server ended a subscription, from its error.
@@ -958,15 +992,16 @@ func ends(err error) (*rpcError, bool) {
 
 // pollDue polls a subscription, draining what the server has, delivers
 // each event to the waits that hold it and keeps the cursor.
-func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, ev Event, key string, sub subscription, kept []holder) (time.Time, bool) {
+func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, ev Event, key string, sub subscription, kept, gone []holder) (time.Time, bool) {
 	ns := Namespace(sub.Scope, sub.Entry)
 	cursor := sub.Cursor
 	var wait time.Duration
+	var polled []Occurrence
 	for range maxPollPages {
 		res, err := s.poll(ctx, ev.Name, ev.InputSchema, sub.Arguments, cursor)
 		rpc, done := ends(err)
 		if done {
-			b.end(ctx, h, key, sub, kept, endReason(rpc))
+			b.end(ctx, h, key, sub, gone, endReason(rpc))
 			return time.Time{}, false
 		}
 		if err != nil {
@@ -979,12 +1014,13 @@ func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, e
 			b.deliver(ctx, h, ns, holderKeys(kept), envelope{Kind: TypeSkipped, ID: "truncated/" + randomHex(8), Payload: sub.payload("", "the MCP server started later than the subscription's cursor, so events may have been skipped")})
 		}
 		for _, o := range res.Events {
-			if !b.deliver(ctx, h, ns, holderKeys(kept), occurrence(sub, o)) {
+			if !b.deliver(ctx, h, ns, holdersFor(kept, o), occurrence(sub, o)) {
 				// Not accepted: keep the cursor, so the next poll asks
 				// for it again.
 				return b.retry(ctx, h, key, sub), true
 			}
 		}
+		polled = append(polled, res.Events...)
 		cursor = res.Cursor
 		wait = pollAfter(res.NextPollMs)
 		if !res.HasMore {
@@ -992,11 +1028,39 @@ func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, e
 		}
 		wait = 0
 	}
+	// A wait that joined while this poll ran isn't in kept, and the next
+	// poll starts after what this one brought, so it is given what this
+	// one brought from its time on. From here every holder's next poll
+	// starts after it joined.
 	at := b.o.Now().Add(wait)
-	if err := b.save(ctx, h, key, func(x *subscription) { x.Cursor, x.NextAt, x.Failures = cursor, at, 0 }); err != nil {
+	var late []holder
+	if err := b.save(ctx, h, key, func(x *subscription) {
+		x.Cursor, x.NextAt, x.Failures = cursor, at, 0
+		late = nil
+		for i, y := range x.Holders {
+			if !slices.ContainsFunc(kept, func(k holder) bool { return k.Key == y.Key }) && !slices.ContainsFunc(gone, func(g holder) bool { return g.Key == y.Key }) {
+				late = append(late, y)
+			}
+			x.Holders[i].Joined = false
+		}
+	}); err != nil {
 		return time.Time{}, false
 	}
+	for _, o := range polled {
+		b.deliver(ctx, h, ns, holdersFor(late, o), occurrence(sub, o))
+	}
 	return at, true
+}
+
+// holdersFor are the keys of the holders an occurrence is for.
+func holdersFor(hs []holder, o Occurrence) []string {
+	var out []string
+	for _, x := range hs {
+		if x.isFor(o) {
+			out = append(out, x.Key)
+		}
+	}
+	return out
 }
 
 func occurrence(sub subscription, o Occurrence) envelope {
@@ -1007,19 +1071,19 @@ func occurrence(sub subscription, o Occurrence) envelope {
 
 // refresh refreshes a webhook subscription while waits hold it, once the
 // server still offers the event as pinned.
-func (b *Bridge) refresh(ctx context.Context, h EventHost, c Call, s *session, ev Event, key string, sub subscription, kept []holder) (time.Time, bool) {
+func (b *Bridge) refresh(ctx context.Context, h EventHost, c Call, s *session, ev Event, key string, sub subscription, kept, gone []holder) (time.Time, bool) {
 	listed, err := s.events(ctx)
 	if err != nil {
 		return b.retry(ctx, h, key, sub), true
 	}
 	if _, err := pinnedEvent(ev, listed); err != nil {
 		_ = s.unsubscribe(ctx, ev.Name, ev.InputSchema, sub.Arguments, sub.URL)
-		b.end(ctx, h, key, sub, kept, reasonOf(err))
+		b.end(ctx, h, key, sub, gone, reasonOf(err))
 		return time.Time{}, false
 	}
 	res, err := s.subscribe(ctx, ev.Name, ev.InputSchema, sub.Arguments, sub.URL, sub.Secret, sub.Cursor, subscriptionTTL)
 	if rpc, done := ends(err); done {
-		b.end(ctx, h, key, sub, kept, endReason(rpc))
+		b.end(ctx, h, key, sub, gone, endReason(rpc))
 		return time.Time{}, false
 	}
 	if err != nil {
@@ -1131,8 +1195,8 @@ func (b *Bridge) received(w http.ResponseWriter, r *http.Request, h EventHost, k
 		if control.Error != nil {
 			why = endReason(control.Error)
 		}
-		kept, _ := b.held(ctx, h, sub.Holders)
-		b.end(ctx, h, key, sub, kept, why)
+		_, gone := b.held(ctx, h, sub.Holders)
+		b.end(ctx, h, key, sub, gone, why)
 	case "":
 		var o Occurrence
 		if json.Unmarshal(body, &o) != nil || o.EventID == "" || o.Name != sub.Event {

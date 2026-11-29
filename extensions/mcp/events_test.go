@@ -691,6 +691,96 @@ func TestEventWaitsShareASubscription(t *testing.T) {
 	}
 }
 
+// A wait that joins a poll subscription another wait opened is woken only
+// by what happens from when it waited, though the next poll starts from
+// the cursor the subscription had before; the wait that opened it gets
+// everything. After that poll, the joined wait gets everything too.
+func TestEventWaitJoinsAPoll(t *testing.T) {
+	f := newEventFixture(t, serverEvents("poll"))
+	cfg := f.stdio(t, emailEvent())
+	clk := &clock{now: t0}
+	b := New(Options{Now: clk.Now})
+	defer b.Close()
+	b.Configure([]ConfiguredEntry{{Scope: "org", Name: "mail", Type: StdioType, Config: cfg}})
+	h := newEventsHost(t)
+	input := `{"reason":"mail","arguments":{"from":"sam@example.com"}}`
+	p1, err := b.Wait(context.Background(), h, extension.Authority{WorkID: "w1", ScopeID: "org"}, waitCall(StdioType, "mail", cfg, "email_received_wait", input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.park("w1", clk.Now())
+	at := func(id string, d time.Duration) Occurrence {
+		o := occ(id, id)
+		o.Timestamp = t0.Add(d).Format(time.RFC3339)
+		return o
+	}
+	// An email arrives five seconds in; the second wait comes at twenty.
+	f.queue(t, at("evt_before", 5*time.Second))
+	clk.Add(20 * time.Second)
+	p2, err := b.Wait(context.Background(), h, extension.Authority{WorkID: "w2", ScopeID: "org"}, waitCall(StdioType, "mail", cfg, "email_received_wait", input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.park("w2", clk.Now())
+	f.queue(t, at("evt_before", 5*time.Second), at("evt_after", 25*time.Second))
+	clk.Add(10 * time.Second)
+	if _, err := b.Tick(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	ids := func(p extension.WaitPlan) []string {
+		var out []string
+		for _, e := range h.events(TypeOccurred, p.Dependencies[0].SourceKey.ExternalID) {
+			out = append(out, payloadOf(t, e).EventID)
+		}
+		return out
+	}
+	if got := ids(p1); !slices.Equal(got, []string{"evt_before", "evt_after"}) {
+		t.Fatalf("the opening wait got %v", got)
+	}
+	if got := ids(p2); !slices.Equal(got, []string{"evt_after"}) {
+		t.Fatalf("the joined wait got %v, not only what came after it waited", got)
+	}
+	if sub := h.subscriptions()[0]; slices.ContainsFunc(sub.Holders, func(x holder) bool { return x.Joined }) {
+		t.Fatalf("a holder is still marked joined after a poll: %+v", sub.Holders)
+	}
+	// From here, what the next poll brings is the joined wait's, whatever
+	// its timestamp says.
+	f.queue(t, at("evt_before", 5*time.Second), at("evt_after", 25*time.Second), at("evt_late_stamp", 0))
+	clk.Add(30 * time.Second)
+	if _, err := b.Tick(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(p2); !slices.Equal(got, []string{"evt_after", "evt_late_stamp"}) {
+		t.Fatalf("the joined wait got %v after its first poll", got)
+	}
+}
+
+// Ending a subscription wakes every wait that holds it when it is
+// forgotten, including one that joined after the caller read who held it.
+func TestEventEndWakesAWaitThatJoined(t *testing.T) {
+	f := newWebhookFixture(t)
+	p1 := f.wait(t, "w1")
+	stale := f.sub(t)
+	p2 := f.wait(t, "w2")
+	f.b.end(context.Background(), f.h, stale.key(), stale, nil, "the MCP server ended the subscription")
+	for _, p := range []extension.WaitPlan{p1, p2} {
+		if got := f.h.events(TypeEnded, p.Dependencies[0].SourceKey.ExternalID); len(got) != 1 {
+			t.Fatalf("%s wasn't woken: %+v", p.Dependencies[0].SourceKey.ExternalID, got)
+		}
+	}
+	if len(f.h.subscriptions()) != 0 {
+		t.Fatalf("not forgotten: %+v", f.h.subscriptions())
+	}
+	// A wait the caller found gone isn't woken.
+	f = newWebhookFixture(t)
+	p1 = f.wait(t, "w1")
+	sub := f.sub(t)
+	f.b.end(context.Background(), f.h, sub.key(), sub, sub.Holders, "gone")
+	if got := f.h.events(TypeEnded, p1.Dependencies[0].SourceKey.ExternalID); len(got) != 0 {
+		t.Fatalf("a gone wait was woken: %+v", got)
+	}
+}
+
 // A webhook the server won't verify falls back to polling where the event
 // and entry allow it.
 func TestEventWebhookFallsBackToPoll(t *testing.T) {
