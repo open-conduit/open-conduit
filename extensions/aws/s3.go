@@ -67,6 +67,11 @@ func ParseS3Config(raw []byte) (S3Config, error) {
 	if err := d.Decode(&c); err != nil {
 		return c, errors.New("an s3 destination takes bucket, region, prefix and endpoint")
 	}
+	return c.checked()
+}
+
+// checked validates c and trims a trailing slash from its prefix.
+func (c S3Config) checked() (S3Config, error) {
 	if !s3Bucket.MatchString(c.Bucket) {
 		return c, errors.New("bucket is not a valid S3 bucket name")
 	}
@@ -302,8 +307,9 @@ func (s *s3Store) Put(ctx context.Context, t extension.BackupTarget, bundle stri
 
 type s3Listing struct {
 	Contents []struct {
-		Key  string `xml:"Key"`
-		Size int64  `xml:"Size"`
+		Key          string    `xml:"Key"`
+		Size         int64     `xml:"Size"`
+		LastModified time.Time `xml:"LastModified"`
 	} `xml:"Contents"`
 	CommonPrefixes []struct {
 		Prefix string `xml:"Prefix"`

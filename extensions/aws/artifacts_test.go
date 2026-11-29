@@ -1,0 +1,289 @@
+package aws
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
+	"github.com/open-conduit/open-conduit/protocol/artifactstore"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+const providerEnv = "OPEN_CONDUIT_TEST_AWS_ARTIFACT_PROVIDER"
+
+// TestMain lets this test binary be the provider process, run as
+// `open-conduit extension-run aws artifact-provider` runs it: Main with the
+// subcommand, its identity from the environment.
+func TestMain(m *testing.M) {
+	if os.Getenv(providerEnv) != "" {
+		os.Exit(Main([]string{ArtifactProvider}))
+	}
+	os.Exit(m.Run())
+}
+
+var bucketRuns atomic.Int64
+
+// artifactFake is a fake S3 that the fixture key pair can call, and a
+// location for a fresh store in it each call.
+func artifactFake(t *testing.T) (*awstest.Server, func() string) {
+	t.Helper()
+	fake := awstest.New(FixtureRegion)
+	t.Cleanup(fake.Close)
+	fake.AddKey(FixtureKeyID, FixtureSecret, FixtureAccount, "arn:aws:iam::"+FixtureAccount+":user/open-conduit")
+	return fake, func() string {
+		return fmt.Sprintf("s3://artifacts/oc/run%d?region=%s&endpoint=%s", bucketRuns.Add(1), FixtureRegion, url.QueryEscape(fake.URL))
+	}
+}
+
+func fixtureKeys(context.Context) (Keys, error) {
+	return Keys{AccessKeyID: FixtureKeyID, SecretAccessKey: FixtureSecret}, nil
+}
+
+func testBackend(part, maxCopy int64) *artifactBackend {
+	return &artifactBackend{o: Options{Now: time.Now}, keys: fixtureKeys, part: part, maxCopy: maxCopy}
+}
+
+// corrupt flips a byte of ref's object in the fake, keeping its length.
+func corrupt(fake *awstest.Server) func(*testing.T, string, storage.ArtifactRef) {
+	return func(t *testing.T, location string, ref storage.ArtifactRef) {
+		c, err := ParseArtifactLocation(location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys := fake.Keys(c.Bucket + "/" + c.root() + "objects/" + ref.ID + "/")
+		if len(keys) != 1 {
+			t.Fatalf("objects for %s: %v", ref.ID, keys)
+		}
+		b, _ := fake.Object(keys[0])
+		if len(b) == 0 {
+			t.Fatalf("%s is empty", keys[0])
+		}
+		b[0] ^= 0xff
+		fake.PutObject(keys[0], b)
+	}
+}
+
+// The store meets the artifact contract whether content goes up in one PUT,
+// in parts copied into place with one CopyObject, or in parts copied in
+// parts (part sizes shrunk so the suite's small contents take each path).
+func TestS3ArtifactConformance(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		part, maxCopy int64
+	}{
+		{"single_put", s3PartSize, s3MaxCopy},
+		{"multipart", 4, s3MaxCopy},
+		{"multipart_copy", 4, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, location := artifactFake(t)
+			conformance.RunArtifacts(t, conformance.ArtifactHarness{
+				Backend:  testBackend(tc.part, tc.maxCopy),
+				Location: func(*testing.T, string) string { return location() },
+				Corrupt:  corrupt(fake),
+			})
+		})
+	}
+}
+
+// The same store as a provider process the host starts: this test binary
+// running Main with the artifact-provider subcommand, signing with the key
+// pair in its environment.
+func TestS3ArtifactProviderConformance(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake, location := artifactFake(t)
+	t.Setenv(providerEnv, "1")
+	t.Setenv("AWS_ACCESS_KEY_ID", FixtureKeyID)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", FixtureSecret)
+	backend := artifactstore.Command(exe)
+	conformance.RunArtifacts(t, conformance.ArtifactHarness{
+		Backend:  backend,
+		Location: func(*testing.T, string) string { return location() },
+		Corrupt:  corrupt(fake),
+	})
+	s, err := backend.Open(context.Background(), location())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if shared, stated := s.(storage.ArtifactReach).SharesLocation(); !shared || !stated {
+		t.Fatalf("a bucket store said shared=%v stated=%v", shared, stated)
+	}
+	// The negative control: without an identity the provider can't open
+	// the bucket.
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("PATH", "")
+	if s, err := backend.Open(context.Background(), location()); err == nil {
+		s.Close()
+		t.Fatal("opened a bucket with no identity")
+	}
+}
+
+func TestParseArtifactLocation(t *testing.T) {
+	c, err := ParseArtifactLocation("s3://my-bucket/oc/prod/?region=auto&endpoint=https%3A%2F%2Facct.r2.cloudflarestorage.com")
+	if err != nil || c != (S3Config{Bucket: "my-bucket", Region: "auto", Prefix: "oc/prod", Endpoint: "https://acct.r2.cloudflarestorage.com"}) {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+	if c, err := ParseArtifactLocation("s3://my-bucket?region=eu-west-2"); err != nil || c.Prefix != "" {
+		t.Fatalf("no prefix: %+v, %v", c, err)
+	}
+	for _, bad := range []string{
+		"",
+		"/abs/path",
+		"s3:///prefix?region=eu-west-2",
+		"https://my-bucket/p?region=eu-west-2",
+		"s3://my-bucket/p",
+		"s3://my-bucket/p?region=eu-west-2&profile=x",
+		"s3://my-bucket/p?region=eu-west-2&region=eu-west-1",
+		"s3://my-bucket/../p?region=eu-west-2",
+		"s3://key:secret@my-bucket/p?region=eu-west-2",
+		"s3://my.bucket/p?region=eu-west-2",
+		"s3://my-bucket/p?region=eu-west-2&endpoint=ftp%3A%2F%2Fhost",
+	} {
+		if _, err := ParseArtifactLocation(bad); !errors.Is(err, storage.ErrInvalid) {
+			t.Errorf("%q: got %v, want ErrInvalid", bad, err)
+		}
+	}
+}
+
+// What a writer that died left in the bucket is cleared up by a later open
+// once it is old enough, and what is younger may be another process's
+// writer, so it stays.
+func TestS3ArtifactOpenClearsUpDeadWriters(t *testing.T) {
+	ctx := context.Background()
+	fake, location := artifactFake(t)
+	b := testBackend(4, s3MaxCopy)
+	loc := location()
+	c, _ := ParseArtifactLocation(loc)
+	pending := c.Bucket + "/" + c.root() + "pending/"
+	dead := func() {
+		s, err := b.Open(ctx, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, err := s.Create(ctx, "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Two parts up, and the process gone without a Close.
+		if _, err = io.WriteString(w, "eight by"); err != nil {
+			t.Fatal(err)
+		}
+		fake.PutObject(pending+"0123", []byte("a completed upload never copied"))
+	}
+	dead()
+	if fake.OpenUploads() != 1 {
+		t.Fatalf("%d uploads open", fake.OpenUploads())
+	}
+	fake.Age(s3Stale + time.Hour)
+	dead()
+	s, err := b.Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if n := fake.OpenUploads(); n != 1 {
+		t.Fatalf("after the sweep %d uploads are open, want the young one alone", n)
+	}
+	if keys := fake.Keys(pending); len(keys) != 1 {
+		t.Fatalf("pending objects after the sweep: %v", keys)
+	}
+}
+
+// Content larger than a part is uploaded as it is written, and nothing but
+// the published object is left once it commits; an aborted one leaves
+// nothing at all.
+func TestS3ArtifactLargeWriteLeavesOnlyTheObject(t *testing.T) {
+	ctx := context.Background()
+	fake, location := artifactFake(t)
+	loc := location()
+	c, _ := ParseArtifactLocation(loc)
+	s, err := testBackend(4, 8).Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	content := strings.Repeat("0123456789", 5)
+	w, _ := s.Create(ctx, "application/x-ndjson; charset=utf-8")
+	if _, err := io.WriteString(w, content); err != nil {
+		t.Fatal(err)
+	}
+	if fake.OpenUploads() != 1 {
+		t.Fatalf("parts weren't sent as written: %d uploads", fake.OpenUploads())
+	}
+	ref, err := w.Commit(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := fake.Keys(c.Bucket + "/")
+	if len(keys) != 1 || !strings.HasPrefix(keys[0], c.Bucket+"/oc/") || !strings.Contains(keys[0], "/objects/"+ref.ID+"/"+ref.SHA256+"/m") || fake.OpenUploads() != 0 {
+		t.Fatalf("after commit the bucket holds %v and %d uploads", keys, fake.OpenUploads())
+	}
+	r, err := s.Open(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != content {
+		t.Fatalf("read %q, %v", got, err)
+	}
+	w, _ = s.Create(ctx, "text/plain")
+	_, _ = io.WriteString(w, content)
+	_ = w.Close()
+	if keys := fake.Keys(c.Bucket + "/"); len(keys) != 1 || fake.OpenUploads() != 0 {
+		t.Fatalf("an aborted write left %v and %d uploads", keys, fake.OpenUploads())
+	}
+}
+
+// A page of the bucket's listing holds fewer keys than the store was asked
+// for, so List reads on, and objects in the prefix that this store didn't
+// write are passed over.
+func TestS3ArtifactListReadsPastShortPagesAndStrangers(t *testing.T) {
+	ctx := context.Background()
+	fake, location := artifactFake(t)
+	fake.S3PageSize = 2
+	loc := location()
+	c, _ := ParseArtifactLocation(loc)
+	s, err := testBackend(s3PartSize, s3MaxCopy).Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	want := map[string]bool{}
+	for i := 0; i < 5; i++ {
+		w, _ := s.Create(ctx, "text/plain")
+		_, _ = fmt.Fprintf(w, "content %d", i)
+		ref, err := w.Commit(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want[ref.ID] = true
+	}
+	fake.PutObject(c.Bucket+"/"+c.root()+"objects/not-ours.txt", []byte("x"))
+	got, err := s.List(ctx, "", 1000)
+	if err != nil || len(got) != 5 {
+		t.Fatalf("listed %d, %v", len(got), err)
+	}
+	for i, a := range got {
+		if !want[a.Ref.ID] || (i > 0 && got[i-1].Ref.ID >= a.Ref.ID) || a.PublishedAt.IsZero() {
+			t.Fatalf("listing %d: %+v", i, a)
+		}
+	}
+	rest, err := s.List(ctx, got[1].Ref.ID, 2)
+	if err != nil || len(rest) != 2 || rest[0].Ref.ID != got[2].Ref.ID || rest[1].Ref.ID != got[3].Ref.ID {
+		t.Fatalf("after %s: %+v, %v", got[1].Ref.ID, rest, err)
+	}
+}
