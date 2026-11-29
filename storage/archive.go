@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"sort"
+	"sync"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -54,6 +57,52 @@ type EventArchive interface {
 	CorrelationEvents(ctx context.Context, key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error)
 	// Close releases the archive. Calls after it are ErrInvalid.
 	Close() error
+}
+
+// EventArchiveReach is an EventArchive that says whether another host can
+// reach what it holds. Over state several hosts share, an Event retired into
+// an archive only this host can read would be out of a successor's reach and
+// lost with this host, so the host retires Events there only when the
+// archive states it is shared. shared is the answer, and stated is false
+// when the archive can't say, which claims neither.
+type EventArchiveReach interface {
+	SharesLocation() (shared, stated bool)
+}
+
+var eventArchiveBackends = struct {
+	sync.Mutex
+	m map[string]EventArchiveBackend
+}{m: map[string]EventArchiveBackend{}}
+
+// RegisterEventArchiveBackend makes an event archive backend selectable by
+// name, as RegisterBackend does a coordination backend. Registering a name
+// twice panics.
+func RegisterEventArchiveBackend(name string, b EventArchiveBackend) {
+	eventArchiveBackends.Lock()
+	defer eventArchiveBackends.Unlock()
+	if name == "" || b == nil {
+		panic("storage: RegisterEventArchiveBackend needs a name and a backend")
+	}
+	if _, dup := eventArchiveBackends.m[name]; dup {
+		panic(fmt.Sprintf("storage: event archive backend %q registered twice", name))
+	}
+	eventArchiveBackends.m[name] = b
+}
+
+// LookupEventArchiveBackend returns the event archive backend registered
+// under name.
+func LookupEventArchiveBackend(name string) (EventArchiveBackend, error) {
+	eventArchiveBackends.Lock()
+	defer eventArchiveBackends.Unlock()
+	if b, ok := eventArchiveBackends.m[name]; ok {
+		return b, nil
+	}
+	names := make([]string, 0, len(eventArchiveBackends.m))
+	for n := range eventArchiveBackends.m {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return nil, fmt.Errorf("storage: no event archive backend %q is built into this binary (it has %v)", name, names)
 }
 
 // SameAcceptedEvent reports whether a and b are the same record: the same

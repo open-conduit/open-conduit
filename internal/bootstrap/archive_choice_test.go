@@ -1,0 +1,176 @@
+package bootstrap
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/internal/backup"
+	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// sharedTestArchive is the built-in archive claiming another host can reach
+// it, standing in for an archive backend on a shared service.
+const sharedTestArchive = "test-shared-archive"
+
+type reachArchiveBackend struct{ shared, stated bool }
+
+func (b reachArchiveBackend) Open(ctx context.Context, location string) (storage.EventArchive, error) {
+	a, err := sqlite.ArchiveBackend.Open(ctx, location)
+	if err != nil {
+		return nil, err
+	}
+	return reachArchive{a, b.shared, b.stated}, nil
+}
+
+type reachArchive struct {
+	storage.EventArchive
+	shared, stated bool
+}
+
+func (a reachArchive) SharesLocation() (bool, bool) { return a.shared, a.stated }
+
+// unstatedArchive hides the built-in archive's statement of where it is.
+type unstatedArchive struct{ storage.EventArchive }
+
+func init() {
+	storage.RegisterEventArchiveBackend(sharedTestArchive, reachArchiveBackend{shared: true, stated: true})
+}
+
+func writeStorageChoice(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, storageFile), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Without storage.json, or with it naming the built-in archive in its own
+// place, the directory keeps its own archive at archive/. A named one is
+// looked up and opened where it is, and an unknown or nameless one is
+// refused rather than replaced by an empty archive.
+func TestStorageChoiceSelectsTheEventArchive(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	e, err := archiveOf(dir)
+	if err != nil || e.name != sqlite.Name || e.location != filepath.Join(dir, backup.ArchiveDir) || e.chosen {
+		t.Fatalf("default: %+v, %v", e, err)
+	}
+	if events, closeEvents, err := openEventArchive(ctx, dir); err != nil || events != nil {
+		t.Fatalf("an absent default archive was opened: %v, %v", events, err)
+	} else {
+		closeEvents()
+	}
+	writeStorageChoice(t, dir, `{"backend":"sqlite","archive":{"backend":"sqlite","location":"`+filepath.Join(dir, backup.ArchiveDir)+`"}}`)
+	if e, err := archiveOf(dir); err != nil || e.chosen {
+		t.Fatalf("the directory's own archive, named: %+v, %v", e, err)
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "events")
+	writeStorageChoice(t, dir, `{"backend":"sqlite","archive":{"backend":"`+sharedTestArchive+`","location":"`+elsewhere+`"}}`)
+	e, err = archiveOf(dir)
+	if err != nil || e.name != sharedTestArchive || e.location != elsewhere || !e.chosen {
+		t.Fatalf("named: %+v, %v", e, err)
+	}
+	events, closeEvents, err := openEventArchive(ctx, dir)
+	if err != nil || events == nil {
+		t.Fatalf("a named archive wasn't opened: %v", err)
+	}
+	if !archiveShared(events) {
+		t.Fatal("the named archive's statement was lost")
+	}
+	closeEvents()
+	if _, err := os.Stat(elsewhere); err != nil {
+		t.Fatalf("not opened where it was named: %v", err)
+	}
+
+	writeStorageChoice(t, dir, `{"backend":"sqlite","archive":{"backend":"nowhere"}}`)
+	if _, err := archiveOf(dir); err == nil || !strings.Contains(err.Error(), "nowhere") {
+		t.Fatalf("unknown archive backend: %v", err)
+	}
+	writeStorageChoice(t, dir, `{"backend":"sqlite","archive":{"location":"/tmp/x"}}`)
+	if _, err := archiveOf(dir); err == nil || !strings.Contains(err.Error(), "archive: backend is required") {
+		t.Fatalf("nameless archive: %v", err)
+	}
+}
+
+// Only an archive that states another host can reach it counts as shared.
+func TestArchiveSharedNeedsAStatement(t *testing.T) {
+	ctx := context.Background()
+	local, err := sqlite.ArchiveBackend.Open(ctx, filepath.Join(t.TempDir(), "archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if archiveShared(local) {
+		t.Fatal("the built-in archive claimed another host can reach it")
+	}
+	if archiveShared(unstatedArchive{local}) {
+		t.Fatal("an archive that says nothing counted as shared")
+	}
+	if archiveShared(reachArchive{local, true, false}) {
+		t.Fatal("an unstated answer counted as shared")
+	}
+	if !archiveShared(reachArchive{local, true, true}) {
+		t.Fatal("a shared archive didn't count")
+	}
+}
+
+// On shared state over an archive another host can reach, the pass runs and
+// doctor reports it archiving, still listing a rebuild it won't attempt. The
+// control is TestSharedStateKeepsEventsLive, where the archive is local.
+func TestSharedArchiveArchivesOnSharedState(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	d := rebuildDaemon(t, now)
+	d.sharedState, d.archiveShared = true, true
+	pass := &countingArchiver{wrapAt: 1}
+	d.runArchivePass(ctx, pass, config.Settings{ArchiveFinishedDays: 30})
+	if pass.calls != 1 {
+		t.Fatalf("ran %d pages over a shared archive", pass.calls)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"version":1,"settings":{"archive_finished_days":30},"connections":[],"scopes":[{"id":"org","name":"org"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	configs, err := management.OpenConfig(ctx, d.coord, d.now, config.Registry{}, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.configs = configs
+	d.report("database_rebuild", "", rebuildOnSharedState)
+	c := d.eventArchiveCheck(ctx)
+	if c.Status != runtime.CheckOK || c.Code != "archiving" || len(c.Items) == 0 || !strings.HasPrefix(c.Items[len(c.Items)-1], rebuildOnSharedState) {
+		t.Fatalf("doctor: %+v", c)
+	}
+}
+
+// An in-place restore puts archived Events in the directory's own archive,
+// so it refuses a directory whose storage.json names one elsewhere instead
+// of leaving that archive behind unnoticed.
+func TestInPlaceRestoreRefusesANamedArchive(t *testing.T) {
+	dir := t.TempDir()
+	own := storageChoice{Backend: sqlite.Name, Archive: &archiveChoice{Backend: sqlite.Name, Location: filepath.Join(dir, backup.ArchiveDir)}}
+	if err := keepsStorage(dir, own, cli.RestoreOptions{}); err != nil {
+		t.Fatalf("the directory's own archive: %v", err)
+	}
+	if err := keepsStorage(dir, storageChoice{Backend: sqlite.Name, Archive: &archiveChoice{Backend: sqlite.Name}}, cli.RestoreOptions{}); err != nil {
+		t.Fatalf("the built-in archive at its default: %v", err)
+	}
+	for _, a := range []*archiveChoice{
+		{Backend: sharedTestArchive, Location: "/srv/events"},
+		{Backend: sqlite.Name, Location: filepath.Join(t.TempDir(), "elsewhere")},
+	} {
+		err := keepsStorage(dir, storageChoice{Backend: sqlite.Name, Archive: a}, cli.RestoreOptions{})
+		if err == nil || !strings.Contains(err.Error(), "event archive") {
+			t.Fatalf("%+v: %v", a, err)
+		}
+	}
+}

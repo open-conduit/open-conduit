@@ -32,11 +32,9 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
-	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/internal/telemetry"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
@@ -191,6 +189,9 @@ type daemon struct {
 	// sharedState is set when this daemon holds its state under the instance
 	// lease, so a successor on another host may take it over.
 	sharedState bool
+	// archiveShared is set when the event archive states that another host
+	// can reach it, so on shared state Events may be retired into it.
+	archiveShared bool
 	// servableConfig is the stored generation refuseUnservableConfig last
 	// found this host can serve.
 	servableConfig uint64
@@ -534,12 +535,17 @@ func Serve(ctx context.Context, o Options) (err error) {
 		}
 	}
 	d.recordBuild(ctx, store)
-	archive, err := sqlite.ArchiveBackend.Open(ctx, filepath.Join(o.StateDir, backup.ArchiveDir))
+	archived, err := archiveOf(o.StateDir)
+	if err != nil {
+		return fmt.Errorf("event archive: %w", err)
+	}
+	archive, err := archived.open(ctx)
 	if err != nil {
 		return fmt.Errorf("event archive: %w", err)
 	}
 	defer archive.Close()
 	d.events = archive
+	d.archiveShared = archiveShared(archive)
 	d.compactor = compactorOf(store)
 
 	logFile, err := openLog(o.LifecycleLog)

@@ -22,12 +22,13 @@ import (
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 )
 
-// storageFile is a state directory's choice of coordination backend and
-// artifact backend. It lives in the state directory rather than the config
+// storageFile is a state directory's choice of coordination backend,
+// artifact backend and event archive backend. It lives in the state directory rather than the config
 // file because the config's generations are stored in the coordination
 // state itself, and because the offline state commands (backup, state
 // check, auth recover) have only the state directory to go on. Without it
-// the directory uses SQLite at conduit.db and the file store at artifacts.
+// the directory uses SQLite at conduit.db, the file store at artifacts and
+// SQLite's event archive at archive.
 const storageFile = "storage.json"
 
 // storageChoice is storage.json:
@@ -49,10 +50,20 @@ const storageFile = "storage.json"
 //	"artifacts": {"backend": "s3", "command": "/usr/local/bin/open-conduit",
 //	              "args": ["extension-run", "aws", "artifact-provider"],
 //	              "location": "s3://bucket/prefix?region=eu-west-2"}
+//
+// archive names a registered storage.EventArchiveBackend and its location
+// the same way; without it the archive is SQLite's at <state>/archive.
 type storageChoice struct {
 	Backend   string           `json:"backend"`
 	Location  string           `json:"location,omitempty"`
 	Artifacts *artifactsChoice `json:"artifacts,omitempty"`
+	Archive   *archiveChoice   `json:"archive,omitempty"`
+}
+
+// archiveChoice is storage.json's event archive backend.
+type archiveChoice struct {
+	Backend  string `json:"backend"`
+	Location string `json:"location,omitempty"`
 }
 
 // artifactsChoice is storage.json's artifact backend.
@@ -102,6 +113,16 @@ type artifactStorage struct {
 	location string
 }
 
+// eventArchiveStorage is a state directory's resolved event archive backend.
+type eventArchiveStorage struct {
+	name     string
+	backend  storage.EventArchiveBackend
+	location string
+	// chosen is set when storage.json names the archive, so it isn't the
+	// directory's own default.
+	chosen bool
+}
+
 // readChoice reads stateDir's storage.json, or the zero choice without one.
 func readChoice(stateDir string) (storageChoice, error) {
 	var choice storageChoice
@@ -125,6 +146,9 @@ func readChoice(stateDir string) (storageChoice, error) {
 	}
 	if choice.Artifacts != nil && choice.Artifacts.Backend == "" {
 		return choice, fmt.Errorf("%s: artifacts: backend is required", storageFile)
+	}
+	if choice.Archive != nil && choice.Archive.Backend == "" {
+		return choice, fmt.Errorf("%s: archive: backend is required", storageFile)
 	}
 	return choice, nil
 }
@@ -177,6 +201,47 @@ func artifactsOf(stateDir string) (artifactStorage, error) {
 		return a, fmt.Errorf("%s: artifacts: %w", storageFile, err)
 	}
 	return a, nil
+}
+
+// archiveOf reads stateDir's storage choice and finds its event archive
+// backend. An unknown one is an error: nothing falls back to the built-in
+// archive, which would start an empty archive beside the real one.
+func archiveOf(stateDir string) (eventArchiveStorage, error) {
+	stateDir, err := filepath.Abs(stateDir)
+	if err != nil {
+		return eventArchiveStorage{}, err
+	}
+	e := eventArchiveStorage{name: sqlite.Name, location: filepath.Join(stateDir, backup.ArchiveDir)}
+	choice, err := readChoice(stateDir)
+	if err != nil {
+		return e, err
+	}
+	if c := choice.Archive; c != nil {
+		e.name = c.Backend
+		if c.Location != "" {
+			e.location = c.Location
+		}
+		e.chosen = c.Backend != sqlite.Name || filepath.Clean(e.location) != filepath.Join(stateDir, backup.ArchiveDir)
+	}
+	if e.backend, err = storage.LookupEventArchiveBackend(e.name); err != nil {
+		return e, fmt.Errorf("%s: archive: %w", storageFile, err)
+	}
+	return e, nil
+}
+
+func (e eventArchiveStorage) open(ctx context.Context) (storage.EventArchive, error) {
+	return e.backend.Open(ctx, e.location)
+}
+
+// archiveShared reports whether events states that another host can reach
+// it. One that can't say counts as on this host.
+func archiveShared(events storage.EventArchive) bool {
+	r, ok := events.(storage.EventArchiveReach)
+	if !ok {
+		return false
+	}
+	shared, stated := r.SharesLocation()
+	return shared && stated
 }
 
 func (c coordination) open(ctx context.Context) (storage.Database, error) {

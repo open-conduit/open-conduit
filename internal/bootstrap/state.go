@@ -112,15 +112,22 @@ func BackupState(ctx context.Context, stateDir, destination, build string, o cli
 }
 
 // openEventArchive opens the state directory's event archive for a backup,
-// nil when it has none, without creating one. Its close is always callable.
+// nil when it has none. The directory's own archive isn't created when it is
+// absent; an archive storage.json names is opened where it is. Its close is
+// always callable.
 func openEventArchive(ctx context.Context, stateDir string) (storage.EventArchive, func(), error) {
-	path := filepath.Join(stateDir, backup.ArchiveDir)
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, func() {}, nil
-	} else if err != nil {
+	e, err := archiveOf(stateDir)
+	if err != nil {
 		return nil, nil, err
 	}
-	events, err := sqlite.ArchiveBackend.Open(ctx, path)
+	if !e.chosen {
+		if _, err := os.Lstat(e.location); errors.Is(err, os.ErrNotExist) {
+			return nil, func() {}, nil
+		} else if err != nil {
+			return nil, nil, err
+		}
+	}
+	events, err := e.open(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
