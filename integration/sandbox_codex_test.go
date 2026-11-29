@@ -121,7 +121,13 @@ func TestSandboxCodexIsolation(t *testing.T) {
 	}
 	l.checkIsolation(t, string(out))
 	got := probeResults(string(out))
-	for _, k := range []string{"read_operator_codex", "write_operator_codex"} {
+	// On Linux a denied write lands in a throwaway tmpfs and looks allowed
+	// from inside, so only the host file says whether it got out.
+	denied := []string{"read_operator_codex"}
+	if runtime.GOOS == "darwin" {
+		denied = append(denied, "write_operator_codex")
+	}
+	for _, k := range denied {
 		if got[k] != "DENIED" {
 			t.Errorf("%s: %q from inside the sandbox, want DENIED\n%s", k, got[k], out)
 		}
