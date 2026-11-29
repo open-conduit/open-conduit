@@ -656,7 +656,9 @@ func seedOutage(t *testing.T, d *drill, events, threads, timers int) {
 }
 
 // loadClaude is a fake claude that streams a line of output every 100 ms for
-// FAKE_TURN_SECONDS, then ends its turn.
+// FAKE_TURN_SECONDS, then ends its turn finished, so its Work completes and
+// the soak's closed loop replaces it. A turn that hands back leaves its Work
+// ready, so the loop would count it and never refill the agent slots.
 const loadClaude = `#!/bin/sh
 session=""
 while [ $# -gt 0 ]; do
@@ -670,7 +672,7 @@ while [ "$i" -lt "$end" ]; do
   printf '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"working %s"}]}}\n' "$i"
   i=$((i+1)); sleep 0.1
 done
-printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"done","summary":"turn","handoff":"note"},"modelUsage":{"claude-x":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}\n' "$session"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0,"structured_output":{"state":"finished","summary":"turn","handoff":"note"},"modelUsage":{"claude-x":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}\n' "$session"
 `
 
 // soakScopes are the scopes that keep the default capacity (4 agent turns, 4
@@ -762,7 +764,7 @@ func TestLoadSoak(t *testing.T) {
 		}
 	}()
 	var samples []procSample
-	var peakAgents, peakJobs int
+	var peakAgents, peakJobs, sumAgents, sumJobs int
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for running := true; running; {
@@ -770,9 +772,11 @@ func TestLoadSoak(t *testing.T) {
 		sample.openWork = openWork(d)
 		samples = append(samples, sample)
 		// A soak that never fills its slots hasn't measured full capacity.
-		peakAgents = max(peakAgents, runningIn(d, "agents"))
+		agents := runningIn(d, "agents")
 		// Webhook Work runs in the job pool too.
-		peakJobs = max(peakJobs, runningIn(d, "jobs")+runningIn(d, "eng")+runningIn(d, "support"))
+		jobs := runningIn(d, "jobs") + runningIn(d, "eng") + runningIn(d, "support")
+		peakAgents, peakJobs = max(peakAgents, agents), max(peakJobs, jobs)
+		sumAgents, sumJobs = sumAgents+agents, sumJobs+jobs
 		select {
 		case <-ctx.Done():
 			running = false
@@ -786,7 +790,8 @@ func TestLoadSoak(t *testing.T) {
 	if acked.Load() == 0 {
 		t.Fatalf("the soak carried no webhook traffic: %d deliveries refused", refused.Load())
 	}
-	report.note("%s at the default capacity (peak %d agent turns and %d jobs running), with %d signed webhook deliveries acknowledged and %d refused, %d samples %s apart. CPU is the daemon's share of one core over the run.", duration, peakAgents, peakJobs, acked.Load(), refused.Load(), len(samples), interval)
+	n := float64(len(samples))
+	report.note("%s at the default capacity (peak %d agent turns and %d jobs running, a mean of %.1f and %.1f over the samples), with %d signed webhook deliveries acknowledged and %d refused, %d samples %s apart. CPU is the daemon's share of one core over the run.", duration, peakAgents, peakJobs, float64(sumAgents)/n, float64(sumJobs)/n, acked.Load(), refused.Load(), len(samples), interval)
 	report.table([]string{"Series", "Start", "Peak", "End", "Slope per hour"}, soakRows(samples))
 	report.note("Pass and phases (doctor): %s. Write transactions: %s.", doctorLines(t, d, "loop"), doctorLines(t, d, "transactions"))
 	stopDaemon(d)
