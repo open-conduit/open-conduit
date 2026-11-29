@@ -192,6 +192,8 @@ var Methods = []Method{
 	{Name: "artifact.abort", Direction: ExtensionToHost, Contract: []string{"storage.ArtifactWriter.Close (without Commit)"}},
 	{Name: "secret.resolve", Direction: ExtensionToHost, Contract: []string{"host:connectionSecrets / host:bindingSecrets / resolver.ResolveNames"}},
 	{Name: "secret.serve", Direction: HostToExtension, Provides: "secret_schemes", Contract: []string{"extension.SecretProvider.Serve", "extension.SecretRequest", "extension.SecretRefusal"}},
+	{Name: "secret.store", Direction: HostToExtension, Provides: "secret_schemes.store", Contract: []string{"extension.SecretWriter.Store", "extension.SecretWrite"}},
+	{Name: "secret.delete", Direction: HostToExtension, Provides: "secret_schemes.store", Contract: []string{"extension.SecretWriter.Delete"}},
 
 	// Background tasks, telemetry and operator surfaces.
 	{Name: "task.run", Direction: HostToExtension, Provides: "tasks", Contract: []string{"host:Projector.Converge", "host:Ensure", "host:Executor.Maintain", "host:manageHooks", "host:hostWatch", "host:publishJobRuns"}},

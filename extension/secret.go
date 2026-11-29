@@ -46,3 +46,36 @@ var secretCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // ValidSecretCode reports whether code is a safe refusal code.
 func ValidSecretCode(code string) bool { return secretCode.MatchString(code) }
+
+// SecretWrite is one value the host asks a provider to store: Name is the
+// name the operator gave it in the daemon's secret store (a safe secret
+// name, [a-z][a-z0-9_-]*), Value the value, and Config the operator's
+// opaque config for the scheme's store (settings.secret_store.config), or
+// nil when there is none.
+type SecretWrite struct {
+	Scheme string
+	Name   string
+	Value  string
+	Config []byte
+}
+
+// SecretWriter is the optional write side of a SecretProvider, for a scheme
+// whose manifest declaration is writable: the host stores a value the
+// operator gave it (PUT /v1/secrets/{name}, setup, the Secrets page)
+// through the package instead of its own keyring or secrets file.
+//
+// Store saves w.Value under a place the package chooses for w.Name (for a
+// cloud secrets manager, a secret named under a prefix the operator
+// configures), creating it or replacing its value, and returns the
+// reference text that reads it back through Serve: what follows
+// "<scheme>:" in a secret slot. Delete removes what a reference Store
+// returned names; removing what is already gone succeeds. Either refuses
+// with a SecretRefusal and a safe code; any other error is reported as
+// provider_failed with its text discarded. The host decides who may write
+// (the admin role), checks the daemon policy's schemes, bounds each call,
+// never logs, records or replays the value, and drops what it holds for
+// the reference once a write ends.
+type SecretWriter interface {
+	Store(ctx context.Context, w SecretWrite) (reference string, err error)
+	Delete(ctx context.Context, r SecretRequest) error
+}
