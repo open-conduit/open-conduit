@@ -323,7 +323,7 @@ func TestRestoredDirectoryRecordsItsArtifactBackend(t *testing.T) {
 		t.Fatalf("chosen restore target: %+v %v", target, err)
 	}
 	dir := t.TempDir()
-	if err := recordChoiceWith("", choice)(dir, "sqlite"); err != nil {
+	if err := recordChoiceWith("", choice, nil)(dir, "sqlite"); err != nil {
 		t.Fatal(err)
 	}
 	a, err := artifactsOf(dir)

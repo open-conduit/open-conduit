@@ -153,9 +153,9 @@ func TestSharedArchiveArchivesOnSharedState(t *testing.T) {
 	}
 }
 
-// An in-place restore puts archived Events in the directory's own archive,
-// so it refuses a directory whose storage.json names one elsewhere instead
-// of leaving that archive behind unnoticed.
+// An in-place restore refuses a directory whose storage.json names an
+// archive elsewhere, rather than leave that archive behind unnoticed, until
+// the operator names where the bundle's archived Events go.
 func TestInPlaceRestoreRefusesANamedArchive(t *testing.T) {
 	dir := t.TempDir()
 	own := storageChoice{Backend: sqlite.Name, Archive: &archiveChoice{Backend: sqlite.Name, Location: filepath.Join(dir, backup.ArchiveDir)}}
@@ -170,9 +170,50 @@ func TestInPlaceRestoreRefusesANamedArchive(t *testing.T) {
 		{Backend: sqlite.Name, Location: filepath.Join(t.TempDir(), "elsewhere")},
 	} {
 		err := keepsStorage(dir, storageChoice{Backend: sqlite.Name, Archive: a}, cli.RestoreOptions{})
-		if err == nil || !strings.Contains(err.Error(), "event archive") {
+		if err == nil || !strings.Contains(err.Error(), "--archive NAME --archive-location LOC") {
 			t.Fatalf("%+v: %v", a, err)
 		}
+		for _, o := range []cli.RestoreOptions{{ArchiveBackend: sharedTestArchive, ArchiveLocation: "/srv/new-events"}, {ArchiveBackend: sqlite.Name}} {
+			if err := keepsStorage(dir, storageChoice{Backend: sqlite.Name, Archive: a}, o); err != nil {
+				t.Fatalf("%+v with %+v named: %v", a, o, err)
+			}
+		}
+	}
+}
+
+// A restore's archive comes from --archive and --archive-location: the
+// built-in archive in the directory by default, recording nothing, and a
+// named one recorded in storage.json. A location without a backend, a
+// backend other than the built-in one without a location, and an unknown
+// backend are refused before anything is restored.
+func TestRestoreTargetNamesTheArchive(t *testing.T) {
+	target, _, err := restoreTarget(cli.RestoreOptions{})
+	if err != nil || target.EventArchive != sqlite.ArchiveBackend || target.EventArchiveLocation != "" || restoredArchiveChoice(cli.RestoreOptions{}) != nil {
+		t.Fatalf("default: %+v, %v", target, err)
+	}
+	for name, o := range map[string]cli.RestoreOptions{
+		"location_no_backend": {ArchiveLocation: "/srv/events"},
+		"backend_no_location": {ArchiveBackend: sharedTestArchive},
+		"unknown_backend":     {ArchiveBackend: "nowhere", ArchiveLocation: "/srv/events"},
+		"database_location":   {ArchiveBackend: sharedTestArchive, ArchiveLocation: "host=db dbname=c search_path=oc", DatabaseLocation: "host=db dbname=c search_path=oc"},
+	} {
+		if _, _, err := restoreTarget(o); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+	elsewhere := filepath.Join(t.TempDir(), "events")
+	o := cli.RestoreOptions{ArchiveBackend: sharedTestArchive, ArchiveLocation: elsewhere}
+	target, _, err = restoreTarget(o)
+	if err != nil || target.EventArchiveLocation != elsewhere {
+		t.Fatalf("named: %+v, %v", target, err)
+	}
+	dir := t.TempDir()
+	if err := recordChoiceWith("", nil, restoredArchiveChoice(o))(dir, sqlite.Name); err != nil {
+		t.Fatal(err)
+	}
+	e, err := archiveOf(dir)
+	if err != nil || e.name != sharedTestArchive || e.location != elsewhere || !e.chosen {
+		t.Fatalf("recorded: %+v, %v", e, err)
 	}
 }
 

@@ -265,3 +265,125 @@ func TestABundleWithoutAnArchiveStaysReadableByOlderBinaries(t *testing.T) {
 		t.Fatalf("manifest names an archive: %s", data)
 	}
 }
+
+// A restore into a named archive imports the bundle's records there and
+// none into the restored directory, refuses an archive that already holds
+// Events before anything is copied, and leaves the archive alone when the
+// bundle doesn't check out.
+func TestRestoreIntoANamedArchive(t *testing.T) {
+	ctx := context.Background()
+	s := newArchiveState(t)
+	bundle := s.create(t, s.archive)
+	restore := func(t *testing.T, bundle, location string) (string, error) {
+		t.Helper()
+		destination := filepath.Join(t.TempDir(), "restored")
+		err := Restore(ctx, bundle, destination, Trust{AcceptUnsigned: true}, archiveNow, nil, lookup, Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, EventArchiveLocation: location}, nil)
+		return destination, err
+	}
+	held := func(t *testing.T, location string) []domain.AcceptedEvent {
+		t.Helper()
+		a, err := sqlite.ArchiveBackend.Open(ctx, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		got, err := a.Events(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	t.Run("imports_there", func(t *testing.T) {
+		location := filepath.Join(t.TempDir(), "named")
+		destination, err := restore(t, bundle, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := held(t, location)
+		if len(got) != 1 || !storage.SameAcceptedEvent(got[0], s.whole) {
+			t.Fatalf("the named archive holds %+v, want the retired Event", got)
+		}
+		if _, err := os.Lstat(filepath.Join(destination, ArchiveDir)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the restored directory has its own archive too: %v", err)
+		}
+	})
+	t.Run("refuses_one_in_use", func(t *testing.T) {
+		location := filepath.Join(t.TempDir(), "named")
+		a, err := sqlite.ArchiveBackend.Open(ctx, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := s.whole
+		other.Event.ID, other.Event.DeliveryID, other.Sequence = "other", "other", 99
+		if err := a.PutEvents(ctx, []domain.AcceptedEvent{other}); err != nil {
+			t.Fatal(err)
+		}
+		a.Close()
+		destination, err := restore(t, bundle, location)
+		if err == nil || !strings.Contains(err.Error(), "already holds Events") {
+			t.Fatalf("got %v", err)
+		}
+		if _, statErr := os.Lstat(destination); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatal("published a restore over an archive in use")
+		}
+		if got := held(t, location); len(got) != 1 || got[0].Event.ID != "other" {
+			t.Fatalf("the archive in use changed: %+v", got)
+		}
+	})
+	t.Run("untouched_by_a_bundle_that_fails", func(t *testing.T) {
+		bad := s.create(t, s.archive)
+		path := filepath.Join(bad, "manifest.json")
+		m, err := readManifest(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Archive.Through++
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		location := filepath.Join(t.TempDir(), "named")
+		if _, err := restore(t, bad, location); err == nil || !strings.Contains(err.Error(), "taken through sequence") {
+			t.Fatalf("got %v", err)
+		}
+		if got := held(t, location); len(got) != 0 {
+			t.Fatalf("a refused bundle wrote %d records to the named archive", len(got))
+		}
+	})
+}
+
+// refusingRestore is a backend whose Restore refuses at write time, as a
+// server does a schema an archive already made tables in.
+type refusingRestore struct{ storage.Backend }
+
+var errRefusedAtWrite = errors.New("refused when written")
+
+func (refusingRestore) Restore(context.Context, string, string, time.Time) error {
+	return errRefusedAtWrite
+}
+
+// The database is written before the named archive, so a database refused
+// only when it is written leaves the archive without the bundle's Events.
+func TestANamedArchiveWaitsForTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	s := newArchiveState(t)
+	bundle := s.create(t, s.archive)
+	location := filepath.Join(t.TempDir(), "named")
+	destination := filepath.Join(t.TempDir(), "restored")
+	refusing := func(string) (storage.Backend, error) { return refusingRestore{sqlite.Backend}, nil }
+	err := Restore(ctx, bundle, destination, Trust{AcceptUnsigned: true}, archiveNow, nil, refusing, Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, EventArchiveLocation: location}, nil)
+	if !errors.Is(err, errRefusedAtWrite) {
+		t.Fatalf("got %v, want the database's refusal", err)
+	}
+	a, err := sqlite.ArchiveBackend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if got, err := a.Events(ctx, 0, 0); err != nil || len(got) != 0 {
+		t.Fatalf("the named archive holds %d records after the database was refused (%v)", len(got), err)
+	}
+}

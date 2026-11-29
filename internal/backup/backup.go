@@ -437,9 +437,13 @@ type Target struct {
 	Artifacts        storage.ArtifactBackend
 	ArtifactLocation string
 	// EventArchive is the backend a bundle's event archive is restored
-	// into, at ArchiveDir in the restored directory. A bundle holding an
-	// archive is refused without one.
-	EventArchive storage.EventArchiveBackend
+	// into, at EventArchiveLocation, or, when that is empty, at ArchiveDir
+	// in the restored directory. A bundle holding an archive is refused
+	// without one. An archive at EventArchiveLocation must hold no Events
+	// yet; it is written only once the bundle has been checked, never by a
+	// CheckOnly restore, and can't be taken back after.
+	EventArchive         storage.EventArchiveBackend
+	EventArchiveLocation string
 	// CheckOnly checks the bundle as a restore would and publishes the
 	// directory without a database: the snapshot is read through the
 	// backend's ReadSnapshot, which verifies it as Restore would, and not
@@ -563,7 +567,19 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	// if a later step (syncing the parent) fails.
 	var external storage.ArtifactStore
 	var imported []domain.ArtifactRef
-	var published, wrote bool
+	var published, wrote, archived bool
+	// A named archive is opened and checked empty before anything is
+	// copied, as a named artifact store is.
+	var named storage.EventArchive
+	if target.EventArchiveLocation != "" && !target.CheckOnly {
+		if target.EventArchive == nil {
+			return fmt.Errorf("backup: an event archive location needs its backend: %w", storage.ErrInvalid)
+		}
+		if named, err = openEmptyArchive(ctx, target.EventArchive, target.EventArchiveLocation); err != nil {
+			return err
+		}
+		defer named.Close()
+	}
 	if target.ArtifactLocation != "" {
 		if external, err = openEmpty(ctx, target.Artifacts, target.ArtifactLocation); err != nil {
 			return err
@@ -650,9 +666,19 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			}
 		}
 		err := backend.ReadSnapshot(ctx, database, now, func(tx storage.Tx) error {
-			// Before a named database is written, so a bundle whose archive
-			// doesn't stand behind its tombstones leaves that location alone.
-			if err := restoreBundleArchive(ctx, archiveCopies, m.Archive, target.EventArchive, filepath.Join(stage, ArchiveDir), tx); err != nil {
+			// Before a named database or archive is written, so a bundle
+			// whose archive doesn't stand behind its tombstones leaves those
+			// locations alone. A named archive is only checked here and
+			// imported once the whole bundle has been.
+			var staged storage.EventArchive
+			if m.Archive != nil && named == nil {
+				var err error
+				if staged, err = target.EventArchive.Open(ctx, filepath.Join(stage, ArchiveDir)); err != nil {
+					return err
+				}
+				defer staged.Close()
+			}
+			if err := restoreBundleArchive(ctx, archiveCopies, m.Archive, staged, tx); err != nil {
 				return err
 			}
 			xs, err := tx.ListExecutions("")
@@ -697,11 +723,23 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			return err
 		}
 		wrote = target.Database != ""
+		// After the database, so a database refused only when it is
+		// written (a location an archive shares, say) leaves the named
+		// archive without the bundle's Events.
+		if named != nil && m.Archive != nil {
+			archived = true
+			if err := importBundleArchive(ctx, archiveCopies, m.Archive, named, nil); err != nil {
+				return err
+			}
+		}
 		if record != nil {
 			return record(stage, m.backend())
 		}
 		return nil
 	})
+	if err != nil && archived && !published {
+		err = fmt.Errorf("backup: the event archive at %s now holds the bundle's archived Events but the restore failed after writing them; nothing uses it, so clear it before restoring there again: %w", target.EventArchiveLocation, err)
+	}
 	if err != nil && wrote && !published {
 		return fmt.Errorf("backup: %s now holds the restored database but the restore failed after writing it; nothing uses it, so clear it before restoring there again: %w", target.Database, err)
 	}

@@ -89,6 +89,9 @@ type ServeRequest struct {
 	// RestoreDatabaseLocation is --restore's database location, as backup
 	// restore's --database-location.
 	RestoreDatabaseLocation string
+	// RestoreArchive and RestoreArchiveLocation are --restore's event
+	// archive, as backup restore's --archive and --archive-location.
+	RestoreArchive, RestoreArchiveLocation string
 	// RestoreStartConfig is --restore-start-config: the config to start on
 	// in place of the bundle's generation, published by the restore itself.
 	RestoreStartConfig string
@@ -155,7 +158,7 @@ func (o *operator) restoreBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := offlineCtx()
 	defer cancel()
-	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
+	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore: %s\n", err)
 		return false
@@ -196,7 +199,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 // parseServe resolves serve's flags (shared with service install); code is
 // the exit code when they are invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
-	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "probe-addr")
+	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "probe-addr")
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	trustedProxy := fs.fs.Bool("management-trusted-proxy", false, "")
 	noTunnel := fs.fs.Bool("no-tunnel", false, "")
@@ -270,6 +273,10 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	r.RestoreArtifacts, r.RestoreArtifactsLocation = fs.get("restore-artifacts"), fs.get("restore-artifacts-location")
 	r.RestoreArtifactsCommand, r.RestoreArtifactsArgs = fs.get("restore-artifacts-command"), *restoreArtifactsArgs
 	r.RestoreDatabaseLocation = fs.get("restore-database-location")
+	r.RestoreArchive, r.RestoreArchiveLocation = fs.get("restore-archive"), fs.get("restore-archive-location")
+	if r.Restore == "" && (r.RestoreArchive != "" || r.RestoreArchiveLocation != "") {
+		return ServeRequest{}, usageError(o.errOut, "--restore-archive and --restore-archive-location go with --restore BUNDLE")
+	}
 	r.RestoreReplica = o.abs(fs.get("restore-replica"))
 	r.RestoreArtifactsFrom, r.RestoreArchiveFrom = o.abs(fs.get("restore-artifacts-from")), o.abs(fs.get("restore-archive-from"))
 	if r.Restore != "" && r.RestoreReplica != "" {

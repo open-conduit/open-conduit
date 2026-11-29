@@ -260,7 +260,7 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	now := time.Now().UTC()
 	stamp := now.Format("20060102T150405Z")
 	stage := filepath.Join(stateDir, ".restore-"+stamp)
-	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice), o, policy)); err != nil {
+	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice, restoredArchiveChoice(o)), o, policy)); err != nil {
 		// Refused before the write: the record must not outlive it, or
 		// whatever is put at the location later would pass for a leftover.
 		if o.DatabaseLocation != "" {
@@ -296,6 +296,9 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	if l := previous.Location; o.DatabaseLocation != "" && l != "" && filepath.Clean(l) != filepath.Join(stateDir, "conduit.db") {
 		report.LaterTimeline = append(report.LaterTimeline, cli.LaterEntry{Path: l, Note: "the replaced database, which " + aside + " names: left where it is"})
 	}
+	if e := previous.Archive; e != nil && namedArchive(stateDir, e) {
+		report.LaterTimeline = append(report.LaterTimeline, cli.LaterEntry{Path: e.Location, Note: "the replaced event archive, which " + aside + " names: left where it is"})
+	}
 	if a := previous.Artifacts; a != nil && a.Location != "" && a.Location != filepath.Join(stateDir, "artifacts") {
 		report.LaterTimeline = append(report.LaterTimeline, cli.LaterEntry{Path: a.Location, Note: "the replaced artifact store, which " + aside + " names: left where it is"})
 	}
@@ -319,16 +322,17 @@ func refuseSharedReplace(stateDir, location string) error {
 // being asked. An external database needs the operator to name the empty
 // location the bundle's database goes to; an external or non-default artifact store
 // needs the operator to name the store the bundle's artifacts go to (an
-// empty one), or --artifacts files to move to the directory's own. A
-// restore puts archived Events in the directory's own archive, so an event
-// archive storage.json names elsewhere is refused until that choice is
-// removed, rather than left behind unnoticed.
+// empty one), or --artifacts files to move to the directory's own. An event
+// archive storage.json names elsewhere needs the same: the empty archive the
+// bundle's archived Events go to (--archive NAME --archive-location LOC), or
+// --archive sqlite for the directory's own, rather than being left behind
+// unnoticed.
 func keepsStorage(stateDir string, previous storageChoice, o cli.RestoreOptions) error {
 	if o.DatabaseLocation == "" && previous.Location != "" && filepath.Clean(previous.Location) != filepath.Join(stateDir, "conduit.db") {
 		return fmt.Errorf("%s names a database outside the state directory (%s): name the empty location the bundle's database goes to (--database-location LOC)", storageFile, previous.Location)
 	}
-	if e := previous.Archive; e != nil && (e.Backend != sqlite.Name || (e.Location != "" && filepath.Clean(e.Location) != filepath.Join(stateDir, backup.ArchiveDir))) {
-		return fmt.Errorf("%s names the %s event archive at %s, and a restore puts archived Events in the state directory's own archive: remove the archive choice from %s to restore into the directory", storageFile, e.Backend, e.Location, storageFile)
+	if e := previous.Archive; e != nil && o.ArchiveBackend == "" && namedArchive(stateDir, e) {
+		return fmt.Errorf("%s names the %s event archive at %s: name the empty archive the bundle's archived Events go to (--archive NAME --archive-location LOC), or --archive sqlite to move them into the state directory", storageFile, e.Backend, e.Location)
 	}
 	a := previous.Artifacts
 	if a == nil || o.ArtifactBackend != "" {
@@ -338,6 +342,12 @@ func keepsStorage(stateDir string, previous storageChoice, o cli.RestoreOptions)
 		return nil
 	}
 	return fmt.Errorf("%s names the %s artifact store at %s: name the empty store the bundle's artifacts go to (--artifacts NAME --artifacts-location LOC), or --artifacts files to move them into the state directory", storageFile, a.Backend, a.Location)
+}
+
+// namedArchive reports whether e is an event archive other than the
+// directory's own.
+func namedArchive(stateDir string, e *archiveChoice) bool {
+	return e.Backend != sqlite.Name || (e.Location != "" && filepath.Clean(e.Location) != filepath.Join(stateDir, backup.ArchiveDir))
 }
 
 // removeStaleStages removes the stages restores left in stateDir when they
