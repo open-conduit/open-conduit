@@ -440,6 +440,17 @@ type Target struct {
 	// into, at ArchiveDir in the restored directory. A bundle holding an
 	// archive is refused without one.
 	EventArchive storage.EventArchiveBackend
+	// CheckOnly checks the bundle as a restore would and publishes the
+	// directory without a database: the snapshot is read through the
+	// backend's ReadSnapshot, which verifies it as Restore would, and not
+	// restored, and record isn't called. It is how a bundle is verified
+	// whose backend keeps its state on a server, where there is no private
+	// place to restore it to. Database must be empty.
+	CheckOnly bool
+	// Read, when set, is called once inside the snapshot read, after the
+	// bundle's references have been checked, over the state the restore
+	// would publish.
+	Read func(storage.Tx) error
 }
 
 // Restore verifies all bundle bytes before publishing a new isolated state
@@ -477,12 +488,25 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	if err := refuseNewer(m, backend); err != nil {
 		return err
 	}
-	if target.Database != "" {
+	switch {
+	case target.CheckOnly && target.Database != "":
+		return fmt.Errorf("backup: a check restores no database, so it names no location: %w", storage.ErrInvalid)
+	case target.Database != "":
 		switch present, err := backend.Present(ctx, target.Database); {
 		case err != nil:
 			return err
 		case present:
 			return fmt.Errorf("backup: %s already holds state: restore into an empty location (if an earlier restore to it stopped, clear what it left): %w", target.Database, os.ErrExist)
+		}
+	case !target.CheckOnly:
+		// The database goes into the directory, which only a backend whose
+		// locations are paths can hold: refuse before anything is copied.
+		abs, err := filepath.Abs(destination)
+		if err != nil {
+			return err
+		}
+		if _, err := backend.Present(ctx, filepath.Join(abs, snapshotName)); err != nil {
+			return fmt.Errorf("backup: the bundle's %s database can't be kept in a state directory: name the empty location it goes to (--database-location LOC): %w", m.backend(), err)
 		}
 	}
 	// The bundle may be somewhere others can write, so its database is read
@@ -654,10 +678,16 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 					return fmt.Errorf("backup: referenced artifact omitted or changed")
 				}
 			}
+			if target.Read != nil {
+				return target.Read(tx)
+			}
 			return nil
 		})
 		if err != nil {
 			return err
+		}
+		if target.CheckOnly {
+			return nil
 		}
 		location := target.Database
 		if location == "" {

@@ -1,8 +1,113 @@
 package postgres
 
+import (
+	"context"
+	"database/sql"
+	"time"
+
+	"github.com/open-conduit/open-conduit/storage"
+)
+
 // MapError is mapError, for the tests of how server errors map onto the
 // contract's.
 var MapError = mapError
 
 // MaxOpenConns is the bound on s's pool.
 func MaxOpenConns(s *Store) int { return s.db.Stats().MaxOpenConnections }
+
+// ParseLocation resolves a location as the backend does, returning its schema
+// and pool bound.
+func ParseLocation(loc string) (schema string, conns int, err error) {
+	l, err := parseLocation(loc)
+	return l.schema, l.conns, err
+}
+
+// ReplicationFacts are what the recovery point is stated from.
+type ReplicationFacts = replicationFacts
+
+// Standby is one row of pg_stat_replication.
+type Standby = standby
+
+// NewFacts builds the facts a server would report.
+func NewFacts(inRecovery bool, syncNames, syncCommit string, standbys ...Standby) ReplicationFacts {
+	return replicationFacts{inRecovery: inRecovery, syncNames: syncNames, syncCommit: syncCommit, standbys: standbys}
+}
+
+// RecoveryPointOf states the recovery point from f.
+func RecoveryPointOf(f ReplicationFacts) storage.RecoveryPoint { return f.recoveryPoint() }
+
+// The weakened stores below each break one part of the instance lease in
+// this backend's own code, for the negative controls.
+
+// StaleEpoch is s comparing no named holder: a write naming any reference
+// runs unfenced, so a superseded tenure still commits.
+func StaleEpoch(s *Store) storage.Database { return staleEpoch{s} }
+
+type staleEpoch struct{ *Store }
+
+func (w staleEpoch) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return w.run(ctx, g, g.Instance == nil, func(t *transaction) error { return fn(t) })
+}
+
+// Nameless is s admitting a write that names no holder while one is
+// recorded.
+func Nameless(s *Store) storage.Database { return nameless{s} }
+
+type nameless struct{ *Store }
+
+func (w nameless) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return w.run(ctx, g, g.Instance != nil, func(t *transaction) error { return fn(t) })
+}
+
+// UnfencedTakeover is s taking over from another owner without fencing the
+// Execution leases that owner's host held.
+func UnfencedTakeover(s *Store) storage.Database { return unfencedTakeover{s} }
+
+type unfencedTakeover struct{ *Store }
+
+func (w unfencedTakeover) AcquireInstance(ctx context.Context, owner string, ttl time.Duration) (storage.InstanceRef, error) {
+	var ref storage.InstanceRef
+	err := w.lease(ctx, func(t *transaction) error {
+		r, ok, err := t.instance()
+		if err != nil {
+			return err
+		}
+		if ok && r.owner != owner && r.live {
+			return storage.ErrInstanceHeld
+		}
+		ref = storage.InstanceRef{Owner: owner, Epoch: r.epoch + 1}
+		_, err = t.exec(`INSERT INTO instance_lease(id, owner, epoch, expires_at) VALUES (1, $1, $2, clock_timestamp() + $3 * interval '1 microsecond')
+			ON CONFLICT(id) DO UPDATE SET owner=excluded.owner, epoch=excluded.epoch, expires_at=excluded.expires_at`, ref.Owner, int64(ref.Epoch), micros(ttl))
+		return err
+	})
+	return ref, err
+}
+
+// BlindRaise is p raising whatever the state is now, without asking whether
+// anything committed since it was preserved.
+func BlindRaise(p storage.Prior) storage.Prior { return blindRaise{p.(*prior)} }
+
+type blindRaise struct{ *prior }
+
+func (b blindRaise) Raise(ctx context.Context) error {
+	tx, err := b.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	b.digest, err = stateDigest(ctx, tx, b.loc.schema)
+	tx.Rollback()
+	if err != nil {
+		return err
+	}
+	return b.prior.Raise(ctx)
+}
+
+// WithStandby fills in a standby row as pg_stat_replication would.
+func WithStandby(s Standby, name, syncState string, caughtUp bool, lagSeconds float64) Standby {
+	s.name = name
+	s.state = sql.NullString{String: "streaming", Valid: true}
+	s.syncState = sql.NullString{String: syncState, Valid: syncState != ""}
+	s.caughtUp = caughtUp
+	s.flushLag = sql.NullFloat64{Float64: lagSeconds, Valid: !caughtUp}
+	return s
+}

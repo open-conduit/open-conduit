@@ -1,10 +1,11 @@
-// Package postgres implements serializable coordination storage on
-// PostgreSQL, so state can live where more than one host can reach it.
+// Package postgres implements coordination storage on PostgreSQL, so state
+// can live where more than one host can reach it: the storage contract's
+// Store and Viewer, the backend lifecycle (storage.Backend, storage.Database)
+// and the instance lease that keeps one writer among the hosts sharing it
+// (storage.SharedBackend, storage.InstanceLeaser). It registers as postgres.
 //
-// It is the storage contract's Store and Viewer only. The backend lifecycle
-// (storage.Backend, storage.Database), the instance lease, the event archive
-// and record-format upgrades are not here yet, and the backend is not
-// registered, so storage.json cannot select it.
+// A location is a connection string naming a database and one schema in it
+// (see location). It needs PostgreSQL 13 or later.
 package postgres
 
 import (
@@ -17,8 +18,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" database/sql driver
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -27,33 +28,55 @@ import (
 // records it in the metadata table under schema_version when it creates the
 // schema, and refuses a schema whose recorded version is newer
 // (storage.ErrSchemaNewer) or unknown. Upgrades from older versions come
-// with the first change to the schema.
+// with the first change to the schema's tables.
 const SchemaVersion uint32 = 1
+
+// RecordFormat is the version of the records this binary writes, which Open
+// records under record_format and raises, never lowers. Records are the JSON
+// of the domain types, decoded into this binary's structs and re-encoded on
+// every write, so an older binary would drop any field it doesn't know from
+// each record it rewrote: Open, Inspect and AcquireInstance refuse state at
+// a higher format (storage.ErrRecordsNewer) before changing anything. Bump it
+// whenever a stored record gains or loses a field;
+// TestRecordFieldsArePinned fails until a field change comes with a bump.
+//
+// Format 1 is the store from before it was a registered backend, which
+// recorded no format and had no instance lease. Format 2 is the first
+// written under the instance lease.
+const RecordFormat uint32 = 2
+
+// minServerVersion is the oldest PostgreSQL the store runs on (13). It uses
+// nothing newer, and refuses an older server rather than run on one it was
+// never tried against.
+const minServerVersion = 130000
 
 // lockTimeout bounds how long a write transaction waits for the writer lock
 // another holds: SQLite's busy timeout. Past it the transaction aborts with
 // storage.ErrTransient, having committed nothing.
 const lockTimeout = 5 * time.Second
 
-// Store is coordination storage in one PostgreSQL schema: the first schema
-// on the DSN's search_path.
+// Store is coordination storage in one PostgreSQL schema.
 type Store struct {
-	db     *sql.DB
-	schema string
+	db  *sql.DB
+	loc location
 }
 
 var (
-	_ storage.Store  = (*Store)(nil)
-	_ storage.Viewer = (*Store)(nil)
+	_ storage.Store          = (*Store)(nil)
+	_ storage.Viewer         = (*Store)(nil)
+	_ storage.Database       = (*Store)(nil)
+	_ storage.InstanceLeaser = (*Store)(nil)
 )
 
-// Open connects to the database dsn names (a pgx connection string, URL or
-// keyword/value), creates the schema in the first schema on its search_path
-// if it holds none yet, and checks the version of one that does. It never
-// resets or downgrades a schema, and refuses one that holds other tables but
-// no Open Conduit metadata.
-func Open(ctx context.Context, dsn string) (*Store, error) {
-	db, err := sql.Open("pgx", dsn)
+// Open connects to the state a location names (see location), creates its
+// schema and tables when they are absent, and checks the versions of state
+// already there. It never resets or downgrades the state, and refuses a
+// schema that holds other tables but no Open Conduit metadata. Raising the
+// stored record format or adding a missing derived object happens only in a
+// transaction that finds no live instance holder (storage.ErrInstanceHeld
+// otherwise); up-to-date state is opened without a write.
+func Open(ctx context.Context, loc string) (*Store, error) {
+	l, err := parseLocation(loc)
 	if err != nil {
 		return nil, err
 	}
@@ -62,79 +85,301 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	// on a server other hosts share, and past its max_connections a new
 	// transaction would be refused. Callers beyond the bound queue in this
 	// process under their own context instead.
-	db.SetMaxOpenConns(MaxConns)
-	db.SetMaxIdleConns(MaxConns)
-	s := &Store{db: db}
-	if s.schema, err = migrate(ctx, db); err != nil {
-		db.Close()
+	s := &Store{db: l.open(), loc: l}
+	if err = s.migrate(ctx); err != nil {
+		s.db.Close()
 		return nil, err
 	}
 	return s, nil
 }
 
-// MaxConns bounds the connections a Store opens: one writer at a time,
-// with room for Views and a lease renewal beside it.
+// MaxConns is the default bound on the connections a Store opens: one writer
+// at a time, with room for Views and a lease renewal beside it. A location's
+// pool_max_conns replaces it.
 const MaxConns = 8
 
 func (s *Store) Close() error { return s.db.Close() }
 
 // Schema is the PostgreSQL schema the store keeps its tables in.
-func (s *Store) Schema() string { return s.schema }
+func (s *Store) Schema() string { return s.loc.schema }
 
 func (s *Store) SchemaVersion() uint32 { return SchemaVersion }
 
-// migrate creates the schema's tables, or checks the version of those
-// already there, and returns the schema's name. It runs under an advisory
-// lock keyed by the schema, in a read committed transaction, so two
-// processes opening one new schema together create it once: the second
-// waits for the first, and its next statement sees what the first made.
-func migrate(ctx context.Context, db *sql.DB) (string, error) {
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+// Stored is the versions the state is stored at.
+func (s *Store) Stored(ctx context.Context) (storage.StoredVersion, error) {
+	return storedVersions(ctx, s.db)
+}
+
+// queryRower is a database, a connection or a transaction.
+type queryRower interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// storedVersions reads the versions recorded in the metadata table. State
+// without a record_format entry is format 1.
+func storedVersions(ctx context.Context, q queryRower) (storage.StoredVersion, error) {
+	var schema string
+	var records sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT (SELECT value FROM metadata WHERE key='schema_version'), (SELECT value FROM metadata WHERE key='record_format')`).Scan(&schema, &records); err != nil {
+		return storage.StoredVersion{}, fmt.Errorf("postgres: invalid schema metadata: %w", mapError(err))
+	}
+	v := storage.StoredVersion{Records: 1}
+	n, err := strconv.ParseUint(schema, 10, 32)
+	if err != nil || n == 0 {
+		return v, fmt.Errorf("postgres: invalid schema version %q", schema)
+	}
+	v.Schema = uint32(n)
+	if records.Valid {
+		if n, err = strconv.ParseUint(records.String, 10, 32); err != nil || n == 0 {
+			return v, fmt.Errorf("postgres: invalid record format %q", records.String)
+		}
+		v.Records = uint32(n)
+	}
+	return v, nil
+}
+
+// refuseNewer refuses state stored at versions this binary doesn't write,
+// and a schema it doesn't know.
+func refuseNewer(v storage.StoredVersion) error {
+	switch {
+	case v.Schema > SchemaVersion:
+		return fmt.Errorf("postgres: %w (schema %d; this binary supports %d): use a matching newer binary", storage.ErrSchemaNewer, v.Schema, SchemaVersion)
+	case v.Schema != SchemaVersion:
+		return fmt.Errorf("postgres: unknown schema version %d", v.Schema)
+	case v.Records > RecordFormat:
+		return fmt.Errorf("postgres: %w (format %d; this binary writes %d) and would lose the fields it doesn't know: run the newer binary, or restore the bundle taken before the upgrade with open-conduit backup restore", storage.ErrRecordsNewer, v.Records, RecordFormat)
+	}
+	return nil
+}
+
+// migrateKey is the advisory lock every change to a schema's objects takes,
+// so two processes opening or restoring one schema together do it once.
+func migrateKey(schema string) string { return "open-conduit:" + schema }
+
+// priorKey is the advisory lock a Prior holds while it preserves the state,
+// which Open must not raise meanwhile.
+func priorKey(schema string) string { return "open-conduit-prior:" + schema }
+
+// presence is what a schema holds.
+type presence int
+
+const (
+	absent  presence = iota // no schema, or an empty one
+	ours                    // Open Conduit's metadata
+	foreign                 // tables, none of them ours
+)
+
+func examine(ctx context.Context, q queryRower, schema string) (presence, error) {
+	var tables, meta int
+	if err := q.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE tablename='metadata') FROM pg_tables WHERE schemaname=$1`, schema).Scan(&tables, &meta); err != nil {
+		return absent, mapError(err)
+	}
+	switch {
+	case meta > 0:
+		return ours, nil
+	case tables > 0:
+		return foreign, nil
+	}
+	return absent, nil
+}
+
+func refuseForeign(l location) error {
+	return fmt.Errorf("postgres: %s holds tables but no Open Conduit metadata; refusing to share it: %w", l.described, storage.ErrInvalid)
+}
+
+// checkServer refuses a server too old for the store, or a session whose
+// schema isn't the location's (a service or options overriding it).
+func checkServer(ctx context.Context, q queryRower, l location) error {
+	var version int
+	var path string
+	if err := q.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int, current_setting('search_path')`).Scan(&version, &path); err != nil {
+		return mapError(err)
+	}
+	if version < minServerVersion {
+		return fmt.Errorf("postgres: the server is version %d; the store needs PostgreSQL 13 or later: %w", version, storage.ErrInvalid)
+	}
+	if path != l.schema {
+		return fmt.Errorf("postgres: the session's search_path is %q, not the location's %q: %w", path, l.schema, storage.ErrInvalid)
+	}
+	return nil
+}
+
+// migrate creates the schema's objects, or checks the versions of those
+// already there and brings them up to date. It runs under the schema's
+// advisory lock, in a read committed transaction, so two processes opening
+// one new schema together create it once: the second waits for the first,
+// and its next statement sees what the first made. Every check that can
+// refuse runs before anything is written.
+func (s *Store) migrate(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return "", err
+		return mapError(err)
 	}
 	defer tx.Rollback()
-	var schema sql.NullString
-	if err = tx.QueryRowContext(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
-		return "", err
+	if err = checkServer(ctx, tx, s.loc); err != nil {
+		return err
 	}
-	if !schema.Valid {
-		return "", fmt.Errorf("postgres: no schema on the search_path exists: create it, or name one that does")
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
+		return mapError(err)
 	}
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "open-conduit:"+schema.String); err != nil {
-		return "", err
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", migrateKey(s.loc.schema)); err != nil {
+		return mapError(err)
 	}
-	var tables, ours int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE tablename='metadata') FROM pg_tables WHERE schemaname=$1`, schema.String).Scan(&tables, &ours); err != nil {
-		return "", err
+	var free bool
+	if err = tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock_shared(hashtextextended($1, 0))", priorKey(s.loc.schema)).Scan(&free); err != nil {
+		return mapError(err)
 	}
-	switch {
-	case ours == 0 && tables != 0:
-		return "", fmt.Errorf("postgres: schema %q holds tables but no Open Conduit metadata; refusing to share it", schema.String)
-	case ours == 0:
-		for _, statement := range schemaStatements {
-			if _, err = tx.ExecContext(ctx, statement); err != nil {
-				return "", fmt.Errorf("postgres: creating the schema: %w", err)
+	if !free {
+		return fmt.Errorf("postgres: %s is being preserved before an upgrade: %w", s.loc.described, storage.ErrInUse)
+	}
+	switch p, err := examine(ctx, tx, s.loc.schema); {
+	case err != nil:
+		return err
+	case p == foreign:
+		return refuseForeign(s.loc)
+	case p == absent:
+		if err = create(ctx, tx, s.loc.schema); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('schema_version',$1),('record_format',$2)", strconv.FormatUint(uint64(SchemaVersion), 10), strconv.FormatUint(uint64(RecordFormat), 10)); err != nil {
+			return mapError(err)
+		}
+		return mapError(tx.Commit())
+	}
+	stored, err := storedVersions(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err = refuseNewer(stored); err != nil {
+		return err
+	}
+	missing, err := missingDerived(ctx, tx, s.loc.schema)
+	if err != nil {
+		return err
+	}
+	if stored.Records >= RecordFormat && len(missing) == 0 {
+		// Up to date: nothing is written.
+		return nil
+	}
+	if err = raise(ctx, tx, s.loc.schema, missing); err != nil {
+		return err
+	}
+	return mapError(tx.Commit())
+}
+
+// create makes the schema, if it is absent, and every object in it.
+func create(ctx context.Context, tx *sql.Tx, schema string) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&exists); err != nil {
+		return mapError(err)
+	}
+	if !exists {
+		// Quoted, so a name that is also a keyword is still a name; the
+		// names parseLocation admits are already lower case.
+		if _, err := tx.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
+			return fmt.Errorf("postgres: creating schema %s: %w", schema, mapError(err))
+		}
+	}
+	statements := append([]string{}, schemaStatements...)
+	for _, d := range derived {
+		statements = append(statements, d.statements...)
+	}
+	for _, statement := range statements {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return fmt.Errorf("postgres: creating the schema: %w", mapError(err))
+		}
+	}
+	return nil
+}
+
+// raise brings older state up to date in tx: it takes the writer lock, so no
+// write is in flight, admits the change (no live holder; an expired one's
+// tenure ends), creates the derived objects missing and raises the record
+// format. The caller holds the schema's advisory lock and commits.
+func raise(ctx context.Context, tx *sql.Tx, schema string, missing []derivedObject) error {
+	if _, err := tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
+		return mapError(err)
+	}
+	if err := admitUpgrade(ctx, tx, schema); err != nil {
+		return err
+	}
+	for _, d := range missing {
+		for _, statement := range d.statements {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("postgres: adding %s: %w", d.name, mapError(err))
 			}
 		}
-		if _, err = tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('schema_version',$1)", strconv.FormatUint(uint64(SchemaVersion), 10)); err != nil {
-			return "", err
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('record_format',$1)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE metadata.value::bigint < excluded.value::bigint`, strconv.FormatUint(uint64(RecordFormat), 10))
+	return mapError(err)
+}
+
+// admitUpgrade is the check an upgrade makes under the writer lock. A live
+// holder refuses it, judged by the server's clock. A holder past its expiry
+// may still renew, so its tenure ends here and it can't come back to write
+// over the upgrade; its owner and epoch stay, so the same owner can still
+// adopt its attempts. State from before the lease has no holder.
+func admitUpgrade(ctx context.Context, tx *sql.Tx, schema string) error {
+	var leased bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_tables WHERE schemaname=$1 AND tablename='instance_lease')`, schema).Scan(&leased); err != nil || !leased {
+		return mapError(err)
+	}
+	var live sql.NullBool
+	switch err := tx.QueryRowContext(ctx, `SELECT expires_at > clock_timestamp() FROM instance_lease WHERE id=1`).Scan(&live); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return mapError(err)
+	case !live.Valid:
+		return nil
+	case live.Bool:
+		return fmt.Errorf("postgres: not upgrading the state under a live instance: %w", storage.ErrInstanceHeld)
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE instance_lease SET expires_at=NULL WHERE id=1`)
+	return mapError(err)
+}
+
+// derivedObject is an object Open adds to state that lacks it, under the
+// same rule as a format raise: only with no live holder, because what it
+// adds can change what every later write does. An existing object is never
+// replaced, so a changed definition needs a new name.
+type derivedObject struct {
+	name       string
+	statements []string
+}
+
+// missingDerived is the derived objects the schema lacks.
+func missingDerived(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, schema string) ([]derivedObject, error) {
+	rows, err := q.QueryContext(ctx, `SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1`, schema)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	present := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, mapError(err)
+		}
+		present[name] = true
+	}
+	err = rows.Err()
+	if closeErr := rows.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, mapError(err)
+	}
+	var missing []derivedObject
+	for _, d := range derived {
+		if !present[d.name] {
+			missing = append(missing, d)
 		}
 	}
-	var stored string
-	if err = tx.QueryRowContext(ctx, "SELECT value FROM metadata WHERE key='schema_version'").Scan(&stored); err != nil {
-		return "", fmt.Errorf("postgres: invalid schema metadata: %w", err)
-	}
-	version, err := strconv.ParseUint(stored, 10, 32)
-	switch {
-	case err != nil:
-		return "", fmt.Errorf("postgres: invalid schema version %q", stored)
-	case version > uint64(SchemaVersion):
-		return "", fmt.Errorf("postgres: %w (schema %d; this binary supports %d): use a matching newer binary", storage.ErrSchemaNewer, version, SchemaVersion)
-	case version != uint64(SchemaVersion):
-		return "", fmt.Errorf("postgres: unknown schema version %d", version)
-	}
-	return schema.String, tx.Commit()
+	return missing, nil
 }
 
 // textC is the type of every text column: the "C" collation compares and
@@ -142,11 +387,12 @@ func migrate(ctx context.Context, db *sql.DB) (string, error) {
 // the database's default collation.
 const textC = `TEXT COLLATE "C"`
 
-// schemaStatements create version 1. Records are the JSON of the domain
-// types, kept as bytes (BYTEA) exactly as encoding/json wrote them, as the
-// SQLite backend keeps them. What the reads select, order and index by is
-// kept beside each record in its own columns, written with it, rather than
-// extracted from the JSON.
+// schemaStatements create the tables of version 1. Records are the JSON of
+// the domain types, kept as bytes (BYTEA) exactly as encoding/json wrote
+// them, as the SQLite backend keeps them. What the reads select, order and
+// index by is kept beside each record in its own columns, written with it,
+// rather than extracted from the JSON. The indexes and the instance lease
+// are derived objects (derived), which Open adds to state that lacks them.
 var schemaStatements = []string{
 	`CREATE TABLE metadata (key ` + textC + ` PRIMARY KEY, value TEXT NOT NULL)`,
 	// writer is never read or written: every Transact locks it (EXCLUSIVE,
@@ -163,51 +409,66 @@ var schemaStatements = []string{
 	`CREATE TABLE works (id ` + textC + ` PRIMARY KEY, scope_id ` + textC + ` NOT NULL REFERENCES scopes(id), parent_id ` + textC + ` REFERENCES works(id), ` +
 		`state ` + textC + ` NOT NULL, kind ` + textC + ` NOT NULL, source ` + textC + ` NOT NULL, executor ` + textC + ` NOT NULL, ` +
 		`created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, record BYTEA NOT NULL)`,
-	`CREATE INDEX works_live ON works(id) WHERE ` + liveWork,
-	`CREATE INDEX works_created ON works(created_at, id)`,
-	`CREATE INDEX works_updated ON works(updated_at, id)`,
-	`CREATE INDEX works_state_created ON works(state, created_at, id)`,
-	`CREATE INDEX works_state_updated ON works(state, updated_at, id)`,
-	`CREATE INDEX works_executor_created ON works(executor, state, created_at, id)`,
-	`CREATE INDEX works_executor_updated ON works(executor, state, updated_at, id)`,
-	`CREATE INDEX works_scope ON works(scope_id, state)`,
-	`CREATE INDEX works_source ON works(source, state)`,
-	`CREATE INDEX works_parent ON works(parent_id)`,
 	`CREATE TABLE correlations (source ` + textC + ` NOT NULL, external_id ` + textC + ` NOT NULL, work_id ` + textC + ` NOT NULL REFERENCES works(id), PRIMARY KEY(source,external_id))`,
-	`CREATE INDEX correlation_work ON correlations(work_id)`,
 	// key_source and key_id are NULL for an Event without a correlation key.
 	`CREATE TABLE events (sequence BIGINT PRIMARY KEY CHECK(sequence>0), id ` + textC + ` NOT NULL UNIQUE, source ` + textC + ` NOT NULL, delivery_id ` + textC + ` NOT NULL, ` +
 		`type ` + textC + ` NOT NULL, work_id ` + textC + ` NOT NULL, execution_id ` + textC + ` NOT NULL, key_source ` + textC + `, key_id ` + textC + `, ` +
 		`routed BOOLEAN NOT NULL, routed_work_id ` + textC + ` NOT NULL, scope_id ` + textC + ` NOT NULL, record BYTEA NOT NULL, UNIQUE(source,delivery_id))`,
-	`CREATE INDEX events_unrouted ON events(sequence) WHERE NOT routed`,
-	`CREATE INDEX events_work ON events(work_id, sequence)`,
-	`CREATE INDEX events_routed_work ON events(routed_work_id, sequence)`,
-	`CREATE INDEX events_scope ON events(scope_id, sequence)`,
-	`CREATE INDEX events_type ON events(type, sequence)`,
-	`CREATE INDEX events_unrouted_work ON events(work_id, sequence) WHERE NOT routed`,
-	`CREATE INDEX events_unrouted_execution ON events(execution_id, sequence) WHERE NOT routed`,
-	`CREATE INDEX events_unrouted_key ON events(key_source, key_id, sequence) WHERE NOT routed`,
-	`CREATE INDEX events_unrouted_type ON events(type, sequence) WHERE NOT routed`,
 	// event_tombstones holds what RetireEvent leaves of an Event.
 	`CREATE TABLE event_tombstones (id ` + textC + ` PRIMARY KEY, source ` + textC + ` NOT NULL, delivery_id ` + textC + ` NOT NULL, sequence BIGINT NOT NULL UNIQUE, record BYTEA NOT NULL, UNIQUE(source,delivery_id))`,
 	`CREATE TABLE executions (id ` + textC + ` PRIMARY KEY, work_id ` + textC + ` NOT NULL REFERENCES works(id), attempt BIGINT NOT NULL CHECK(attempt>0), active BOOLEAN NOT NULL, record BYTEA NOT NULL, UNIQUE(work_id,attempt))`,
+	// one_active_attempt is an invariant, not an access path, so it is part
+	// of the tables rather than derived.
 	`CREATE UNIQUE INDEX one_active_attempt ON executions(work_id) WHERE active`,
-	`CREATE INDEX executions_live ON executions(id) WHERE active`,
 	// execution_artifacts is ReferencedArtifacts' and ArtifactHolders'
 	// reverse lookup: the refs each attempt's record holds, latest or earlier.
 	`CREATE TABLE execution_artifacts (artifact_id ` + textC + ` NOT NULL, execution_id ` + textC + ` NOT NULL REFERENCES executions(id), PRIMARY KEY(artifact_id,execution_id))`,
-	`CREATE INDEX execution_artifacts_execution ON execution_artifacts(execution_id)`,
 	`CREATE TABLE timer_versions (id ` + textC + ` PRIMARY KEY, revision BIGINT NOT NULL CHECK(revision>0))`,
 	`CREATE TABLE timers (id ` + textC + ` PRIMARY KEY REFERENCES timer_versions(id), record BYTEA NOT NULL)`,
 	`CREATE TABLE waits (id ` + textC + ` PRIMARY KEY, work_id ` + textC + ` NOT NULL REFERENCES works(id), execution_id ` + textC + ` NOT NULL REFERENCES executions(id), active BOOLEAN NOT NULL, record BYTEA NOT NULL)`,
-	`CREATE INDEX waits_work ON waits(work_id, id)`,
-	`CREATE INDEX waits_active ON waits(id) WHERE active`,
 	// KV keys are bytes, so a prefix and the order are bytes, never a
 	// collation's.
 	`CREATE TABLE kv (namespace ` + textC + ` NOT NULL CHECK(length(namespace)>0), key BYTEA NOT NULL CHECK(length(key)>0), value BYTEA NOT NULL, PRIMARY KEY(namespace,key))`,
 	// audit numbers its records max+1 under the writer lock, so the ledger
 	// has no gaps.
 	`CREATE TABLE audit (sequence BIGINT PRIMARY KEY CHECK(sequence>0), record BYTEA NOT NULL)`,
+}
+
+// derived are the objects Open adds to state that lacks them.
+var derived = []derivedObject{
+	// instance_lease holds the instance lease in one row. A NULL expiry
+	// means no instance holds the state; owner and epoch stay as the last
+	// holder's, so the next acquisition advances the epoch and knows whose
+	// attempts it inherits. Expiry is the server's time.
+	{"instance_lease", []string{`CREATE TABLE IF NOT EXISTS instance_lease (id INTEGER PRIMARY KEY CHECK(id=1), owner ` + textC + ` NOT NULL CHECK(length(owner)>0), epoch BIGINT NOT NULL CHECK(epoch>0), expires_at TIMESTAMPTZ)`}},
+	index("works_live", `works(id) WHERE `+liveWork),
+	index("works_created", `works(created_at, id)`),
+	index("works_updated", `works(updated_at, id)`),
+	index("works_state_created", `works(state, created_at, id)`),
+	index("works_state_updated", `works(state, updated_at, id)`),
+	index("works_executor_created", `works(executor, state, created_at, id)`),
+	index("works_executor_updated", `works(executor, state, updated_at, id)`),
+	index("works_scope", `works(scope_id, state)`),
+	index("works_source", `works(source, state)`),
+	index("works_parent", `works(parent_id)`),
+	index("correlation_work", `correlations(work_id)`),
+	index("events_unrouted", `events(sequence) WHERE NOT routed`),
+	index("events_work", `events(work_id, sequence)`),
+	index("events_routed_work", `events(routed_work_id, sequence)`),
+	index("events_scope", `events(scope_id, sequence)`),
+	index("events_type", `events(type, sequence)`),
+	index("events_unrouted_work", `events(work_id, sequence) WHERE NOT routed`),
+	index("events_unrouted_execution", `events(execution_id, sequence) WHERE NOT routed`),
+	index("events_unrouted_key", `events(key_source, key_id, sequence) WHERE NOT routed`),
+	index("events_unrouted_type", `events(type, sequence) WHERE NOT routed`),
+	index("executions_live", `executions(id) WHERE active`),
+	index("execution_artifacts_execution", `execution_artifacts(execution_id)`),
+	index("waits_work", `waits(work_id, id)`),
+	index("waits_active", `waits(id) WHERE active`),
+}
+
+func index(name, on string) derivedObject {
+	return derivedObject{name, []string{"CREATE INDEX IF NOT EXISTS " + name + " ON " + on}}
 }
 
 // liveWork selects Work not yet finished.
@@ -228,14 +489,22 @@ func (s *Store) SerialWriters() bool { return true }
 // storage.ErrTransient. The caller's context is checked between statements
 // and before COMMIT, and cancels a statement in flight; COMMIT itself runs
 // to its end, so a commit is never reported as anything but what it was.
+//
+// Under the writer lock, before fn runs, the guard's instance reference is
+// compared with the recorded holder (storage.InstanceLeaser): a stale one,
+// or none while a holder is recorded, is storage.ErrInstanceFenced.
 func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
-	if g.Now.IsZero() || fn == nil || !storage.ValidGuard(g) {
+	if fn == nil || !storage.ValidGuard(g) {
 		return storage.ErrInvalid
 	}
-	// No instance lease yet: refuse a holder's reference rather than run
-	// its write unfenced (storage.Guard).
-	if g.Instance != nil {
-		return fmt.Errorf("postgres: no instance lease: %w", storage.ErrInvalid)
+	return s.run(ctx, g, true, func(t *transaction) error { return fn(storage.CheckText(storage.HoldsValidText(t))) })
+}
+
+// run is Transact, with the instance check made only when fenced: the lease's
+// own transactions manage the lease themselves.
+func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*transaction) error) error {
+	if g.Now.IsZero() {
+		return storage.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -259,12 +528,17 @@ func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.T
 	}
 	t := &transaction{tx: tx, ctx: ctx, now: g.Now, live: true}
 	defer func() { t.live = false }()
+	if fenced {
+		if err = t.authorizeInstance(g.Instance); err != nil {
+			return err
+		}
+	}
 	if g.Lease != nil {
 		if err = t.authorize(*g.Lease); err != nil {
 			return err
 		}
 	}
-	if err = fn(storage.CheckText(storage.HoldsValidText(t))); err != nil {
+	if err = fn(t); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {

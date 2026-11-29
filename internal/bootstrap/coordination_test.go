@@ -107,7 +107,7 @@ func TestSharedLocationHasOneOwner(t *testing.T) {
 // one.
 func TestStorageChoiceRefusesWhatItCannotHonour(t *testing.T) {
 	for name, body := range map[string]string{
-		"unknown_backend": `{"backend": "postgres"}`,
+		"unknown_backend": `{"backend": "cockroach"}`,
 		"no_backend":      `{"location": "x"}`,
 		"unknown_field":   `{"backend": "sqlite", "dsn": "x"}`,
 		"trailing_data":   `{"backend": "sqlite"} {}`,
@@ -128,7 +128,7 @@ func TestStorageChoiceRefusesWhatItCannotHonour(t *testing.T) {
 		})
 	}
 	dir := t.TempDir()
-	writeChoice(t, dir, `{"backend": "postgres"}`)
+	writeChoice(t, dir, `{"backend": "cockroach"}`)
 	if _, err := coordinationOf(dir); err == nil || !strings.Contains(err.Error(), "sqlite") {
 		t.Fatalf("unknown backend error should list the built-in ones: %v", err)
 	}

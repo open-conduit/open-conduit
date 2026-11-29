@@ -376,6 +376,28 @@ func recordChoiceWith(location string, art *artifactsChoice) backup.Record {
 	}
 }
 
+// restoresIntoDirectory reports whether the backend named keeps a restored
+// database in a state directory, at conduit.db within dir: one whose
+// locations are paths does, and one whose state is on a server, whose
+// locations aren't paths (it refuses one with storage.ErrInvalid), doesn't.
+func restoresIntoDirectory(ctx context.Context, name, dir string) (bool, error) {
+	b, err := restoreBackends(name)
+	if err != nil {
+		return false, err
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return false, err
+	}
+	switch _, err := b.Present(ctx, filepath.Join(abs, "conduit.db")); {
+	case errors.Is(err, storage.ErrInvalid):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return true, nil
+}
+
 // restoreBackends are the backends a bundle can be restored with: those
 // built into this binary.
 var restoreBackends backup.Backends = storage.LookupBackend

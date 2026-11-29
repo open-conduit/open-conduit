@@ -175,8 +175,30 @@ func VerifyBundle(ctx context.Context, bundle string, o cli.RestoreOptions) (cli
 	dest := filepath.Join(tmp, "state")
 	// Verification restores into the file store in its own temporary
 	// directory, never into a store the operator uses.
-	if err := backup.Restore(ctx, bundle, dest, trust, time.Now().UTC(), retentionExpired, restoreBackends, backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend}, recordChoice); err != nil {
+	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend}
+	inDirectory, err := restoresIntoDirectory(ctx, info.Backend, dest)
+	if err != nil {
 		return info, err
+	}
+	if !inDirectory {
+		// A database on a server has no private place to go: the bundle
+		// is checked as a restore checks it, with its snapshot read and
+		// not restored.
+		target.CheckOnly = true
+		target.Read = func(tx storage.Tx) error {
+			scopes, err := tx.ListScopes()
+			info.Scopes = nil
+			for _, s := range scopes {
+				info.Scopes = append(info.Scopes, string(s.ID))
+			}
+			return err
+		}
+	}
+	if err := backup.Restore(ctx, bundle, dest, trust, time.Now().UTC(), retentionExpired, restoreBackends, target, recordChoice); err != nil {
+		return info, err
+	}
+	if !inDirectory {
+		return info, nil
 	}
 	_, store, err := openState(ctx, dest)
 	if err != nil {

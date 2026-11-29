@@ -58,11 +58,17 @@ type servedDaemon struct {
 // database at location, as a separate host would.
 func serveShared(t *testing.T, root, name, location string, onReady func(), tweak ...func(*Options)) *servedDaemon {
 	t.Helper()
+	return serveBackend(t, root, name, sharedTestBackend, location, onReady, tweak...)
+}
+
+// serveBackend is serveShared over the backend named.
+func serveBackend(t *testing.T, root, name, backend, location string, onReady func(), tweak ...func(*Options)) *servedDaemon {
+	t.Helper()
 	state := filepath.Join(root, name)
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	choice := `{"backend":"` + sharedTestBackend + `","location":"` + location + `"}`
+	choice := `{"backend":"` + backend + `","location":"` + location + `"}`
 	if err := os.WriteFile(filepath.Join(state, storageFile), []byte(choice), 0o600); err != nil {
 		t.Fatal(err)
 	}
