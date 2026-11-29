@@ -370,6 +370,16 @@ func (s *Store) snapshot(ctx context.Context, path string, read func(storage.Tx)
 		return mapError(err)
 	}
 	defer tx.Rollback()
+	// The one transaction idleTimeout doesn't bound. Between its statements
+	// the client syncs and verifies the file it wrote, and read may copy a
+	// whole event archive, all of which grows with the state, so the server
+	// would end a large backup part way. A read-only snapshot takes only
+	// ACCESS SHARE locks, so it never holds up a writer or a takeover, and
+	// no statement in it can fail and revert this as a failed LOCK TABLE
+	// would. The caller's context bounds it instead.
+	if _, err = tx.ExecContext(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
+		return mapError(err)
+	}
 	if err = publishSnapshot(path, func(w io.Writer) error { return dumpTo(ctx, tx, s.loc.schema, w) }); err != nil {
 		return err
 	}
