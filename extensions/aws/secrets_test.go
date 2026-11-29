@@ -2,9 +2,12 @@ package aws_test
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/extensions/aws"
 	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
 	"github.com/open-conduit/open-conduit/protocol/sdk/sdktest"
@@ -13,7 +16,7 @@ import (
 // secretsHarness serves the package's secret scheme against the fake,
 // with the daemon's own identity the fixture's key pair (or none) and the
 // environment env.
-func secretsHarness(t *testing.T, identity bool, env map[string]string) (*sdktest.Host, *awstest.Server) {
+func secretsHarness(t testing.TB, identity bool, env map[string]string) (*sdktest.Host, *awstest.Server) {
 	t.Helper()
 	fake := awstest.New(aws.FixtureRegion)
 	fake.Now = now
@@ -100,5 +103,76 @@ func TestManifestDeclaresTheSecretScheme(t *testing.T) {
 	}
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The package's write side passes the shared secret writer cases over the
+// wire, against the fake Secrets Manager.
+func TestSecretsManagerStoreConforms(t *testing.T) {
+	conformance.RunSecretWriter(t, func(t testing.TB) (conformance.WritableSecretProvider, string) {
+		h, _ := secretsHarness(t, true, nil)
+		return h.SecretProvider(aws.SecretScheme), aws.SecretScheme
+	})
+}
+
+func TestSecretsManagerStore(t *testing.T) {
+	ctx := context.Background()
+	h, fake := secretsHarness(t, true, nil)
+	// The default prefix.
+	got, err := h.StoreSecret(ctx, aws.SecretScheme, "github-token", "ghp_one", nil)
+	if err != nil || got.Reference != "open-conduit/github-token" || got.Code != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if v, ok, _ := fake.Secret("open-conduit/github-token"); !ok || v != "ghp_one" {
+		t.Fatalf("stored %q, %v", v, ok)
+	}
+	// The operator's prefix and KMS key.
+	got, err = h.StoreSecret(ctx, aws.SecretScheme, "slack-bot", "xoxb", json.RawMessage(`{"prefix": "prod/oc/", "kms_key_id": "alias/oc"}`))
+	if err != nil || got.Reference != "prod/oc/slack-bot" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if k := fake.SecretKMSKey("prod/oc/slack-bot"); k != "alias/oc" {
+		t.Fatalf("created with KMS key %q", k)
+	}
+	// A secret scheduled for deletion is restored and replaced.
+	if res, err := h.DeleteSecret(ctx, aws.SecretScheme, "open-conduit/github-token"); err != nil || res.Code != "" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if _, _, deleting := fake.Secret("open-conduit/github-token"); !deleting {
+		t.Fatal("delete did not schedule the secret for deletion")
+	}
+	if got, err = h.StoreSecret(ctx, aws.SecretScheme, "github-token", "ghp_two", nil); err != nil || got.Code != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if v, _, deleting := fake.Secret("open-conduit/github-token"); v != "ghp_two" || deleting {
+		t.Fatalf("restored %q, deleting %v", v, deleting)
+	}
+	// Refusals carry safe codes, never the value.
+	fake.AddSecret("open-conduit/locked", "x", true)
+	for name, c := range map[string]struct {
+		name, config, code string
+	}{
+		"denied":         {"locked", "", "denied"},
+		"unknown config": {"a", `{"region": "us-east-1"}`, "invalid_config"},
+		"bad prefix":     {"a", `{"prefix": "has space/"}`, "invalid_name"},
+	} {
+		var config json.RawMessage
+		if c.config != "" {
+			config = json.RawMessage(c.config)
+		}
+		got, err := h.StoreSecret(ctx, aws.SecretScheme, c.name, "s3cr3t", config)
+		if err != nil || got.Code != c.code || got.Reference != "" || strings.Contains(got.Code, "s3cr3t") {
+			t.Errorf("%s: %+v, %v; want %s", name, got, err, c.code)
+		}
+	}
+	h, _ = secretsHarness(t, false, nil)
+	if got, err := h.StoreSecret(ctx, aws.SecretScheme, "a", "b", nil); err != nil || got.Code != "no_identity" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestManifestDeclaresTheSchemeWritable(t *testing.T) {
+	if m := aws.Manifest(); !m.Provides.SecretSchemes[0].Writable || !slices.Contains(m.Enabled(), "secret.store") {
+		t.Fatalf("%+v", m.Provides.SecretSchemes)
 	}
 }

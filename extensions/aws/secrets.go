@@ -26,7 +26,9 @@ import (
 // so the credentials it serves can't depend on a secret it serves. The
 // region is the ARN's, else AWS_REGION or AWS_DEFAULT_REGION, and
 // AWS_ENDPOINT_URL_SECRETS_MANAGER or AWS_ENDPOINT_URL replaces the
-// regional endpoint, as for an AWS SDK.
+// regional endpoint, as for an AWS SDK. The scheme is writable: the
+// daemon's secret store can keep a value in the secret <prefix><name>
+// (secrets.Store), the prefix being settings.secret_store.config's.
 const SecretScheme = Name + "-sm"
 
 var secretARN = regexp.MustCompile(`^arn:aws[a-z-]*:secretsmanager:([a-z0-9-]+):\d{12}:secret:.+$`)
@@ -52,68 +54,9 @@ func (s *secrets) Serve(ctx context.Context, r extension.SecretRequest) (string,
 	if id == "" || strings.Contains(field, "#") {
 		return "", &extension.SecretRefusal{Code: "invalid_reference"}
 	}
-	region := ""
-	if m := secretARN.FindStringSubmatch(id); m != nil {
-		region = m[1]
-	} else if region = s.getenv("AWS_REGION"); region == "" {
-		region = s.getenv("AWS_DEFAULT_REGION")
-	}
-	if region == "" {
-		return "", &extension.SecretRefusal{Code: "no_region"}
-	}
-	keys, err := s.keys(ctx)
-	if err != nil || keys.AccessKeyID == "" || keys.SecretAccessKey == "" {
-		return "", &extension.SecretRefusal{Code: "no_identity"}
-	}
-	endpoint := s.getenv("AWS_ENDPOINT_URL_SECRETS_MANAGER")
-	if endpoint == "" {
-		endpoint = s.getenv("AWS_ENDPOINT_URL")
-	}
-	if endpoint == "" {
-		endpoint = "https://secretsmanager." + region + ".amazonaws.com"
-	}
-	body, _ := json.Marshal(map[string]string{"SecretId": id})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(endpoint, "/")+"/", bytes.NewReader(body))
+	raw, err := s.call(ctx, id, "GetSecretValue", map[string]any{"SecretId": id})
 	if err != nil {
-		return "", &extension.SecretRefusal{Code: "invalid_endpoint"}
-	}
-	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
-	req.Header.Set("X-Amz-Target", "secretsmanager.GetSecretValue")
-	now := time.Now
-	if s.o.Now != nil {
-		now = s.o.Now
-	}
-	sigv4.Sign(req, body, sigv4.Key{ID: keys.AccessKeyID, Secret: keys.SecretAccessKey, Token: keys.SessionToken}, region, "secretsmanager", now())
-	hc := s.o.HTTP
-	if hc == nil {
-		hc = &http.Client{Timeout: 30 * time.Second}
-	}
-	// Never follow a redirect: a signed request goes only where it was
-	// signed for.
-	client := *hc
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", errors.New("aws: secrets manager unreachable")
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", errors.New("aws: secrets manager answer unreadable")
-	}
-	if resp.StatusCode/100 != 2 {
-		var e struct {
-			Type string `json:"__type"`
-		}
-		_ = json.Unmarshal(raw, &e)
-		_, typ, _ := strings.Cut(e.Type, "#")
-		if typ == "" {
-			typ = e.Type
-		}
-		if code, ok := secretErrors[typ]; ok {
-			return "", &extension.SecretRefusal{Code: code}
-		}
-		return "", errors.New("aws: secrets manager refused the call")
+		return "", err
 	}
 	var out struct {
 		SecretString *string `json:"SecretString"`
@@ -138,10 +81,164 @@ func (s *secrets) Serve(ctx context.Context, r extension.SecretRequest) (string,
 	return v, nil
 }
 
+// DefaultSecretPrefix is what a stored secret's name starts with when the
+// store's config names no prefix.
+const DefaultSecretPrefix = "open-conduit/"
+
+// secretName is what a Secrets Manager secret's name may hold.
+var secretName = regexp.MustCompile(`^[A-Za-z0-9/_+=.@-]{0,256}$`)
+
+// storeConfig is the operator's settings.secret_store.config for aws-sm:
+// the prefix a stored name goes under, and the KMS key a secret it creates
+// is encrypted with (Secrets Manager's own key when unset).
+type storeConfig struct {
+	Prefix   *string `json:"prefix"`
+	KMSKeyID string  `json:"kms_key_id"`
+}
+
+// Store writes a value the operator gave the daemon's secret store into the
+// secret <prefix><name>, in the region Serve reads it from, creating it, or
+// replacing its value when it exists (restoring it first when it is
+// scheduled for deletion), and answers that name as the reference.
+func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, error) {
+	var c storeConfig
+	if len(w.Config) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(w.Config))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&c) != nil {
+			return "", &extension.SecretRefusal{Code: "invalid_config"}
+		}
+	}
+	prefix := DefaultSecretPrefix
+	if c.Prefix != nil {
+		prefix = *c.Prefix
+	}
+	id := prefix + w.Name
+	if w.Name == "" || !secretName.MatchString(id) || strings.HasPrefix(id, "arn:") {
+		return "", &extension.SecretRefusal{Code: "invalid_name"}
+	}
+	create := map[string]any{"Name": id, "SecretString": w.Value, "Description": "Stored by Open Conduit"}
+	if c.KMSKeyID != "" {
+		create["KmsKeyId"] = c.KMSKeyID
+	}
+	put := map[string]any{"SecretId": id, "SecretString": w.Value}
+	_, err := s.call(ctx, id, "CreateSecret", create)
+	if code := secretRefusal(err); code == "exists" || code == "unavailable" {
+		if _, err = s.call(ctx, id, "PutSecretValue", put); secretRefusal(err) == "unavailable" {
+			if _, err = s.call(ctx, id, "RestoreSecret", map[string]any{"SecretId": id}); err == nil {
+				_, err = s.call(ctx, id, "PutSecretValue", put)
+			}
+		}
+	}
+	if err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+// RecoveryDays is how long a secret Delete removes can still be restored:
+// Secrets Manager's shortest recovery window.
+const RecoveryDays = 7
+
+// Delete schedules the secret a stored reference names for deletion after
+// RecoveryDays. One that is gone, or already scheduled, is removed.
+func (s *secrets) Delete(ctx context.Context, r extension.SecretRequest) error {
+	if r.Reference == "" || strings.Contains(r.Reference, "#") {
+		return &extension.SecretRefusal{Code: "invalid_reference"}
+	}
+	_, err := s.call(ctx, r.Reference, "DeleteSecret", map[string]any{"SecretId": r.Reference, "RecoveryWindowInDays": RecoveryDays})
+	if code := secretRefusal(err); code == "not_found" || code == "unavailable" {
+		return nil
+	}
+	return err
+}
+
+func secretRefusal(err error) string {
+	var r *extension.SecretRefusal
+	if errors.As(err, &r) {
+		return r.Code
+	}
+	return ""
+}
+
+// call makes one signed Secrets Manager call about the secret id (a name or
+// an ARN, whose region it is sent to) and answers its body, or a refusal
+// with a safe code. AWS's own messages are never passed on.
+func (s *secrets) call(ctx context.Context, id, target string, in map[string]any) ([]byte, error) {
+	region := ""
+	if m := secretARN.FindStringSubmatch(id); m != nil {
+		region = m[1]
+	} else if region = s.getenv("AWS_REGION"); region == "" {
+		region = s.getenv("AWS_DEFAULT_REGION")
+	}
+	if region == "" {
+		return nil, &extension.SecretRefusal{Code: "no_region"}
+	}
+	keys, err := s.keys(ctx)
+	if err != nil || keys.AccessKeyID == "" || keys.SecretAccessKey == "" {
+		return nil, &extension.SecretRefusal{Code: "no_identity"}
+	}
+	endpoint := s.getenv("AWS_ENDPOINT_URL_SECRETS_MANAGER")
+	if endpoint == "" {
+		endpoint = s.getenv("AWS_ENDPOINT_URL")
+	}
+	if endpoint == "" {
+		endpoint = "https://secretsmanager." + region + ".amazonaws.com"
+	}
+	body, _ := json.Marshal(in)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(endpoint, "/")+"/", bytes.NewReader(body))
+	if err != nil {
+		return nil, &extension.SecretRefusal{Code: "invalid_endpoint"}
+	}
+	req.Header.Set("Content-Type", "application/x-amz-json-1.1")
+	req.Header.Set("X-Amz-Target", "secretsmanager."+target)
+	now := time.Now
+	if s.o.Now != nil {
+		now = s.o.Now
+	}
+	sigv4.Sign(req, body, sigv4.Key{ID: keys.AccessKeyID, Secret: keys.SecretAccessKey, Token: keys.SessionToken}, region, "secretsmanager", now())
+	hc := s.o.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: 30 * time.Second}
+	}
+	// Never follow a redirect: a signed request goes only where it was
+	// signed for.
+	client := *hc
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("aws: secrets manager unreachable")
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, errors.New("aws: secrets manager answer unreadable")
+	}
+	if resp.StatusCode/100 != 2 {
+		var e struct {
+			Type string `json:"__type"`
+		}
+		_ = json.Unmarshal(raw, &e)
+		_, typ, _ := strings.Cut(e.Type, "#")
+		if typ == "" {
+			typ = e.Type
+		}
+		if code, ok := secretErrors[typ]; ok {
+			return nil, &extension.SecretRefusal{Code: code}
+		}
+		return nil, errors.New("aws: secrets manager refused the call")
+	}
+	return raw, nil
+}
+
 // secretErrors are Secrets Manager's error types the package names, as
 // safe codes. Any other is provider_failed.
 var secretErrors = map[string]string{
-	"ResourceNotFoundException":   "not_found",
+	"ResourceNotFoundException": "not_found",
+	"ResourceExistsException":   "exists",
+	"LimitExceededException":    "limit_exceeded",
+	"EncryptionFailure":         "encryption_failed",
+
 	"AccessDeniedException":       "denied",
 	"DecryptionFailure":           "decryption_failed",
 	"InvalidRequestException":     "unavailable",

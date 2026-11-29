@@ -2,8 +2,9 @@
 // for tests and certification, so neither needs an AWS account. It checks
 // each request's Signature Version 4 against the key pairs it knows,
 // answers sts:GetCallerIdentity and sts:AssumeRole in STS's XML and
-// secretsmanager:GetSecretValue in its JSON, and records each AssumeRole it
-// served.
+// Secrets Manager's GetSecretValue, CreateSecret, PutSecretValue,
+// DeleteSecret and RestoreSecret in its JSON, and records each AssumeRole
+// it served.
 package awstest
 
 import (
@@ -48,7 +49,9 @@ type Server struct {
 	untagged map[string]bool // roles whose trust policy denies sts:TagSession
 	assumed  []Assumed
 	secrets  map[string]string // SecretString by secret ID
-	denied   map[string]bool   // secret IDs the keys may not read
+	denied   map[string]bool   // secret IDs the keys may not read or write
+	deleting map[string]bool   // secret IDs scheduled for deletion
+	kms      map[string]string // the KMS key each created secret names
 
 	objects  map[string][]byte         // S3 objects by bucket/key
 	modified map[string]time.Time      // when each object was written
@@ -67,7 +70,7 @@ type key struct {
 
 // New starts a fake for region.
 func New(region string) *Server {
-	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, secrets: map[string]string{}, denied: map[string]bool{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
+	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -97,6 +100,22 @@ func (s *Server) AddSecret(id, value string, denied bool) {
 	s.denied[id] = denied
 }
 
+// Secret is the SecretString the fake holds under id, whether it holds one
+// and whether it is scheduled for deletion.
+func (s *Server) Secret(id string) (value string, ok, deleting bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	value, ok = s.secrets[id]
+	return value, ok, s.deleting[id]
+}
+
+// SecretKMSKey is the KMS key id was created with, if any.
+func (s *Server) SecretKMSKey(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.kms[id]
+}
+
 // Assumed is every AssumeRole the fake has served, in order.
 func (s *Server) Assumed() []Assumed {
 	s.mu.Lock()
@@ -115,7 +134,7 @@ func (s *Server) fail(w http.ResponseWriter, status int, code string) {
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	m := credentialRE.FindStringSubmatch(r.Header.Get("Authorization"))
-	secrets := r.Header.Get("X-Amz-Target") == "secretsmanager.GetSecretValue"
+	target, secrets := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "secretsmanager.")
 	fail := s.fail
 	if secrets {
 		fail = jsonFail
@@ -158,7 +177,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if secrets {
-		s.secret(w, body)
+		s.secret(w, target, body)
 		return
 	}
 	if isS3 {
@@ -194,27 +213,88 @@ func jsonFail(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": "refused for the request"})
 }
 
-// secret answers secretsmanager:GetSecretValue.
-func (s *Server) secret(w http.ResponseWriter, body []byte) {
+// secret answers one Secrets Manager call: GetSecretValue, CreateSecret,
+// PutSecretValue, DeleteSecret or RestoreSecret. A secret scheduled for
+// deletion is an InvalidRequestException to all but RestoreSecret.
+func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 	var in struct {
-		SecretID string `json:"SecretId"`
+		SecretID     string  `json:"SecretId"`
+		Name         string  `json:"Name"`
+		SecretString *string `json:"SecretString"`
+		KmsKeyID     string  `json:"KmsKeyId"`
+		Recovery     int     `json:"RecoveryWindowInDays"`
 	}
-	if json.Unmarshal(body, &in) != nil || in.SecretID == "" {
+	if json.Unmarshal(body, &in) != nil {
+		jsonFail(w, 400, "InvalidParameterException")
+		return
+	}
+	id := in.SecretID
+	if target == "CreateSecret" {
+		id = in.Name
+	}
+	if id == "" {
 		jsonFail(w, 400, "InvalidParameterException")
 		return
 	}
 	s.mu.Lock()
-	v, ok := s.secrets[in.SecretID]
-	denied := s.denied[in.SecretID]
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	v, ok := s.secrets[id]
+	answer := func() {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		out := map[string]any{"ARN": "arn:aws:secretsmanager:" + s.Region + ":111122223333:secret:" + id, "Name": id}
+		if target == "GetSecretValue" {
+			out["SecretString"], out["VersionId"] = v, "v1"
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}
 	switch {
+	case s.denied[id]:
+		jsonFail(w, 400, "AccessDeniedException")
+		return
+	case target == "CreateSecret" && ok && s.deleting[id]:
+		jsonFail(w, 400, "InvalidRequestException")
+		return
+	case target == "CreateSecret" && ok:
+		jsonFail(w, 400, "ResourceExistsException")
+		return
+	case target == "CreateSecret":
+		if in.SecretString == nil {
+			jsonFail(w, 400, "InvalidParameterException")
+			return
+		}
+		s.secrets[id], s.kms[id] = *in.SecretString, in.KmsKeyID
+		answer()
+		return
 	case !ok:
 		jsonFail(w, 400, "ResourceNotFoundException")
-	case denied:
-		jsonFail(w, 400, "AccessDeniedException")
+		return
+	case target == "RestoreSecret":
+		delete(s.deleting, id)
+		answer()
+		return
+	case s.deleting[id]:
+		jsonFail(w, 400, "InvalidRequestException")
+		return
+	}
+	switch target {
+	case "GetSecretValue":
+		answer()
+	case "PutSecretValue":
+		if in.SecretString == nil {
+			jsonFail(w, 400, "InvalidParameterException")
+			return
+		}
+		s.secrets[id] = *in.SecretString
+		answer()
+	case "DeleteSecret":
+		if in.Recovery < 7 || in.Recovery > 30 {
+			jsonFail(w, 400, "InvalidParameterException")
+			return
+		}
+		s.deleting[id] = true
+		answer()
 	default:
-		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ARN": "arn:aws:secretsmanager:" + s.Region + ":111122223333:secret:" + in.SecretID, "Name": in.SecretID, "SecretString": v, "VersionId": "v1"})
+		jsonFail(w, 400, "InvalidAction")
 	}
 }
 
