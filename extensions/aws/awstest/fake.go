@@ -50,11 +50,11 @@ type Server struct {
 	secrets  map[string]string // SecretString by secret ID
 	denied   map[string]bool   // secret IDs the keys may not read
 
-	objects  map[string][]byte    // S3 objects by bucket/key
-	modified map[string]time.Time // when each object was written
+	objects  map[string][]byte         // S3 objects by bucket/key
+	modified map[string]time.Time      // when each object was written
 	uploads  map[string]map[int][]byte // multipart uploads' parts by upload ID and number
-	started  map[string]upload    // each upload's bucket/key and start
-	next     int                  // the last upload ID's number
+	started  map[string]upload         // each upload's bucket/key and start
+	next     int                       // the last upload ID's number
 	// FailS3 refuses a PUT of a bucket/key it returns true for.
 	FailS3 func(key string) bool
 	// S3PageSize bounds a listing's page; zero is 1000.
