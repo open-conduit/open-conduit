@@ -66,10 +66,10 @@ type loadReport struct {
 func newLoadReport(t *testing.T, title string) *loadReport {
 	r := &loadReport{t: t}
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
-	cpu, _ := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+	cpu := cpuModel()
 	load, _ := exec.Command("uptime").Output()
 	at := strings.LastIndex(string(load), "load average")
-	fmt.Fprintf(&r.b, "\n### %s\n\n%s/%s (%s, %d CPUs), %s, commit %s, without -race", title, runtime.GOOS, runtime.GOARCH, strings.TrimSpace(string(cpu)), runtime.NumCPU(), runtime.Version(), strings.TrimSpace(string(commit)))
+	fmt.Fprintf(&r.b, "\n### %s\n\n%s/%s (%s, %d CPUs), %s, commit %s, without -race", title, runtime.GOOS, runtime.GOARCH, cpu, runtime.NumCPU(), runtime.Version(), strings.TrimSpace(string(commit)))
 	if at >= 0 {
 		fmt.Fprintf(&r.b, ", %s", strings.TrimSpace(string(load)[at:]))
 	}
@@ -222,6 +222,9 @@ func sampleDaemon(d *drill, stats string) procSample {
 			kids[pp] = append(kids[pp], p)
 		}
 		s.rssKB, s.cpu = rss[pid], cpu[pid]
+		if ticks, ok := procCPU(pid); ok {
+			s.cpu = ticks // ps gives Linux CPU time in whole seconds
+		}
 		for todo := []int{pid}; len(todo) > 0; {
 			p := todo[0]
 			todo = append(todo[1:], kids[p]...)
@@ -229,7 +232,10 @@ func sampleDaemon(d *drill, stats string) procSample {
 			s.procs++
 		}
 	}
-	if out, err := exec.Command("lsof", "-n", "-P", "-p", strconv.Itoa(pid), "-F", "f").Output(); err == nil {
+	if runtime.GOOS == "linux" {
+		fds, _ := os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fd"))
+		s.fds = len(fds)
+	} else if out, err := exec.Command("lsof", "-n", "-P", "-p", strconv.Itoa(pid), "-F", "f").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.HasPrefix(line, "f") {
 				s.fds++
@@ -315,6 +321,50 @@ func switchCounts(t *testing.T, pids []int) map[int]int64 {
 }
 
 // parseCPUTime reads ps's [[dd-]hh:]mm:ss.cc.
+// cpuModel names the host's processor: from sysctl on macOS and
+// /proc/cpuinfo on Linux.
+func cpuModel() string {
+	if runtime.GOOS == "linux" {
+		b, _ := os.ReadFile("/proc/cpuinfo")
+		for _, line := range strings.Split(string(b), "\n") {
+			if name, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	out, _ := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+	return strings.TrimSpace(string(out))
+}
+
+// procCPU is a Linux process's user and system CPU time from
+// /proc/<pid>/stat, in clock ticks of 1/100 s (USER_HZ).
+func procCPU(pid int) (time.Duration, bool) {
+	if runtime.GOOS != "linux" {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	// The command name is in parentheses and may hold spaces: fields
+	// count from after its closing one, where field 3 (state) is first.
+	at := strings.LastIndexByte(string(b), ')')
+	if at < 0 {
+		return 0, false
+	}
+	f := strings.Fields(string(b)[at+1:])
+	if len(f) < 13 {
+		return 0, false
+	}
+	utime, err1 := strconv.ParseInt(f[11], 10, 64)
+	stime, err2 := strconv.ParseInt(f[12], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return time.Duration(utime+stime) * (time.Second / 100), true
+}
+
 func parseCPUTime(v string) time.Duration {
 	var days int
 	if head, tail, ok := strings.Cut(v, "-"); ok {
