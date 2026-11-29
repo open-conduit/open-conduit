@@ -112,6 +112,7 @@ func StorageCases() []StorageCase {
 		{"kv_prefixes_and_order_are_bytes", kvBytes},
 		{"transient_aborts_commit_nothing_and_retry", transientAborts},
 		{"audit_ledger_numbers_chains_and_pages", auditLedger},
+		{"identifiers_are_utf8_without_nul", identifierText},
 	}
 }
 

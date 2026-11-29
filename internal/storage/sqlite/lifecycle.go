@@ -571,7 +571,7 @@ func (s *Store) Fence(ctx context.Context, now time.Time) error {
 	if now.IsZero() {
 		return storage.ErrInvalid
 	}
-	return s.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+	return s.transactOwn(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		return tx.(*transaction).fenceExecutions(now)
 	})
 }

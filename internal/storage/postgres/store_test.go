@@ -284,20 +284,29 @@ func TestPoolIsBounded(t *testing.T) {
 func TestFailedStatementFailsTheTransaction(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
+	// The store refuses every value the server would before it runs a
+	// statement, so a constraint only this test adds is what fails one.
+	admin, err := sql.Open("pgx", testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err = admin.ExecContext(ctx, "ALTER TABLE "+s.Schema()+".kv ADD CONSTRAINT test_short_value CHECK (length(value) <= 1)"); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
-	err := s.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+	err = s.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		if err := tx.Put("test.kv", "before", []byte("v")); err != nil {
 			return err
 		}
-		// A NUL byte is no text PostgreSQL stores: the statement fails.
-		if err := tx.Put("test.kv\x00", "k", []byte("v")); !errors.Is(err, storage.ErrInvalid) {
-			return fmt.Errorf("a namespace with a NUL byte: %v, want ErrInvalid", err)
+		if err := tx.Put("test.kv", "k", []byte("too long")); !errors.Is(err, storage.ErrConflict) {
+			return fmt.Errorf("a value the constraint refuses: %v, want ErrConflict", err)
 		}
 		_ = tx.Put("test.kv", "after", []byte("v"))
 		return nil
 	})
-	if !errors.Is(err, storage.ErrInvalid) {
-		t.Fatalf("the transaction after a refused value: %v, want ErrInvalid", err)
+	if !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("the transaction after a failed statement: %v, want ErrConflict", err)
 	}
 	if err = s.View(ctx, func(tx storage.Tx) error {
 		for _, k := range []string{"before", "after"} {

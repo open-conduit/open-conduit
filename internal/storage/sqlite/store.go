@@ -718,6 +718,15 @@ func (s *Store) SerialWriters() bool { return true }
 // The caller's cancellation is checked between statements and before COMMIT
 // instead, and the transaction is rolled back before the connection goes back.
 func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	if fn == nil {
+		return storage.ErrInvalid
+	}
+	return s.transactOwn(ctx, g, func(tx storage.Tx) error { return fn(storage.CheckText(tx)) })
+}
+
+// transactOwn is Transact handing fn the store's own transaction, for the
+// store's own writes that need more than storage.Tx.
+func (s *Store) transactOwn(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
 	if rerun {
 		return rerunTransact(ctx, g, s.transact, fn)
 	}
@@ -735,7 +744,7 @@ func (s *Store) transactUnfenced(ctx context.Context, g storage.Guard, fn func(s
 }
 
 func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(storage.Tx) error) error {
-	if g.Now.IsZero() || fn == nil {
+	if g.Now.IsZero() || fn == nil || !storage.ValidGuard(g) {
 		return storage.ErrInvalid
 	}
 	if err := ctx.Err(); err != nil {
@@ -835,7 +844,7 @@ func (s *Store) view(ctx context.Context, fn func(storage.Tx) error) error {
 	defer rollback(work, conn)
 	t := &transaction{conn: conn, caller: ctx, ctx: work, now: time.Now(), live: true}
 	defer func() { t.live = false }()
-	return fn(storage.ReadOnly(t))
+	return fn(storage.ReadOnly(storage.CheckText(t)))
 }
 
 // rollback ends a transaction that did not commit. If ROLLBACK fails the

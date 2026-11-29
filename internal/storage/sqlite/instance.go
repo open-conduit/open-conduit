@@ -102,7 +102,7 @@ func (s *Store) lease(ctx context.Context, now time.Time, fn func(*transaction) 
 // AcquireInstance implements storage.InstanceLeaser, against this host's
 // clock: a SQLite database has one host.
 func (s *Store) AcquireInstance(ctx context.Context, owner string, ttl time.Duration) (storage.InstanceRef, error) {
-	if owner == "" || ttl <= 0 {
+	if owner == "" || !storage.ValidText(owner) || ttl <= 0 {
 		return storage.InstanceRef{}, storage.ErrInvalid
 	}
 	var ref storage.InstanceRef
@@ -137,7 +137,7 @@ func (s *Store) AcquireInstance(ctx context.Context, owner string, ttl time.Dura
 
 // RenewInstance implements storage.InstanceLeaser.
 func (s *Store) RenewInstance(ctx context.Context, ref storage.InstanceRef, ttl time.Duration) error {
-	if ref.Owner == "" || ttl <= 0 {
+	if ref.Owner == "" || !storage.ValidText(ref.Owner) || ttl <= 0 {
 		return storage.ErrInvalid
 	}
 	now := time.Now()
@@ -152,7 +152,7 @@ func (s *Store) RenewInstance(ctx context.Context, ref storage.InstanceRef, ttl 
 
 // ReleaseInstance implements storage.InstanceLeaser.
 func (s *Store) ReleaseInstance(ctx context.Context, ref storage.InstanceRef) error {
-	if ref.Owner == "" {
+	if ref.Owner == "" || !storage.ValidText(ref.Owner) {
 		return storage.ErrInvalid
 	}
 	return s.lease(ctx, time.Now(), func(t *transaction) error {

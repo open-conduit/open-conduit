@@ -412,6 +412,9 @@ func instanceOneHolder(t *testing.T, h LifecycleHarness) error {
 	if err := wantError(func() error { _, err := leaser.AcquireInstance(ctx, "", instanceTTL); return err }(), storage.ErrInvalid); err != nil {
 		return fmt.Errorf("acquire without an owner: %w", err)
 	}
+	if err := wantError(func() error { _, err := leaser.AcquireInstance(ctx, "a\x00b", instanceTTL); return err }(), storage.ErrInvalid); err != nil {
+		return fmt.Errorf("acquire with a NUL byte in the owner: %w", err)
+	}
 	if err := wantError(func() error { _, err := leaser.AcquireInstance(ctx, "a", 0); return err }(), storage.ErrInvalid); err != nil {
 		return fmt.Errorf("acquire without a ttl: %w", err)
 	}

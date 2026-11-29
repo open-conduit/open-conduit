@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -25,6 +26,12 @@ func init() {
 		<-blocking.release
 		return []byte("{}"), nil
 	})
+}
+
+// rawTransaction is the store's own transaction under the storage.CheckText
+// a callback is handed, for a test that runs a statement of its own.
+func rawTransaction(tx storage.Tx) *transaction {
+	return reflect.ValueOf(tx).FieldByName("Tx").Interface().(*transaction)
 }
 
 // A caller cancelled in the middle of a transaction must leave the write lock
@@ -51,7 +58,7 @@ func TestCancelledTransactReleasesWriteLock(t *testing.T) {
 			if err := tx.Put("test", "key", []byte("{}")); err != nil {
 				return err
 			}
-			_, err := read[map[string]any](tx.(*transaction), "SELECT test_block()")
+			_, err := read[map[string]any](rawTransaction(tx), "SELECT test_block()")
 			if err != nil {
 				return err
 			}
