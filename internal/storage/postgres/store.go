@@ -229,7 +229,7 @@ func (s *Store) SerialWriters() bool { return true }
 // and before COMMIT, and cancels a statement in flight; COMMIT itself runs
 // to its end, so a commit is never reported as anything but what it was.
 func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
-	if g.Now.IsZero() || fn == nil {
+	if g.Now.IsZero() || fn == nil || !storage.ValidGuard(g) {
 		return storage.ErrInvalid
 	}
 	// No instance lease yet: refuse a holder's reference rather than run
@@ -264,7 +264,7 @@ func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.T
 			return err
 		}
 	}
-	if err = fn(t); err != nil {
+	if err = fn(storage.CheckText(storage.HoldsValidText(t))); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -300,7 +300,7 @@ func (s *Store) View(ctx context.Context, fn func(storage.Tx) error) error {
 	defer tx.Rollback()
 	t := &transaction{tx: tx, ctx: ctx, now: time.Now(), live: true}
 	defer func() { t.live = false }()
-	return fn(storage.ReadOnly(t))
+	return fn(storage.ReadOnly(storage.CheckText(storage.HoldsValidText(t))))
 }
 
 type transaction struct {
@@ -513,8 +513,10 @@ func mapError(err error) error {
 		case len(e.Code) == 5 && e.Code[:2] == integrityClass:
 			return fmt.Errorf("%w: database constraint: %s", storage.ErrConflict, e.Message)
 		case len(e.Code) == 5 && e.Code[:2] == dataExceptionClass:
-			// The server refused a value it can't store, such as text with
-			// a NUL byte: the input is invalid here, and nothing committed.
+			// The server refused a value it can't store: the input is
+			// invalid here, and nothing committed. Text with a NUL byte or
+			// bytes that aren't UTF-8 never gets this far
+			// (storage.CheckText).
 			return fmt.Errorf("%w: the database can't store a value: %s (SQLSTATE %s)", storage.ErrInvalid, e.Message, e.Code)
 		}
 	}

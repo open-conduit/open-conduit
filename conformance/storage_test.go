@@ -737,6 +737,48 @@ func (t *abortOnceTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, e
 	return t.Tx.AcceptEvent(e)
 }
 
+// escapedNamespace stores a KV namespace with a NUL byte by escaping it,
+// so the store accepts text every other backend refuses.
+type escapedNamespace struct{ storage.Store }
+type escapedNamespaceTx struct{ storage.Tx }
+
+func (b escapedNamespace) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(escapedNamespaceTx{tx}) })
+}
+func (b escapedNamespaceTx) Put(namespace, key string, value []byte) error {
+	return b.Tx.Put(strings.ReplaceAll(namespace, "\x00", `\0`), key, value)
+}
+
+// poisonedByRefusal refuses a KV namespace with a NUL as a server would,
+// failing the statement and so the whole transaction, rather than before
+// any statement runs.
+type poisonedByRefusal struct {
+	storage.Store
+}
+type poisonedByRefusalTx struct {
+	storage.Tx
+	failed *bool
+}
+
+func (b *poisonedByRefusal) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	failed := false
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error {
+		if err := fn(poisonedByRefusalTx{tx, &failed}); err != nil {
+			return err
+		}
+		if failed {
+			return storage.ErrInvalid
+		}
+		return nil
+	})
+}
+func (b poisonedByRefusalTx) Put(namespace, key string, value []byte) error {
+	if !storage.ValidText(namespace) {
+		*b.failed = true
+	}
+	return b.Tx.Put(namespace, key, value)
+}
+
 func TestWeakenedBackendsAreRejected(t *testing.T) {
 	cases := []struct {
 		name, diagnostic string
@@ -781,6 +823,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"kv_prefixes_and_order_are_bytes", "not in byte order", func() storage.Store { return collatedKV{reference.New()} }},
 		{"audit_ledger_numbers_chains_and_pages", "does not chain", func() storage.Store { return &autoincrementAudit{Store: reference.New()} }},
 		{"audit_ledger_numbers_chains_and_pages", "changed in storage", func() storage.Store { return viaLostAudit{reference.New()} }},
+		{"identifiers_are_utf8_without_nul", "a KV namespace with a NUL byte", func() storage.Store { return escapedNamespace{reference.New()} }},
+		{"identifiers_are_utf8_without_nul", "the transaction after refusing a NUL byte", func() storage.Store { return &poisonedByRefusal{Store: reference.New()} }},
 		{"transient_aborts_commit_nothing_and_retry", "reported as a conflict", func() storage.Store {
 			return &abortOnce{Store: reference.New(), abort: storage.ErrConflict, seen: map[string]bool{}}
 		}},

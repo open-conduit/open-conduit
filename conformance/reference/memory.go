@@ -83,7 +83,7 @@ func (m *Memory) transact(ctx context.Context, g storage.Guard, fn func(storage.
 	}
 	// The double has no instance lease, so it can't honour a holder's
 	// reference: refuse it rather than leave that holder unfenced.
-	if g.Now.IsZero() || g.Instance != nil {
+	if g.Now.IsZero() || g.Instance != nil || !storage.ValidGuard(g) {
 		return storage.ErrInvalid
 	}
 	m.cmu.RLock()
@@ -94,7 +94,7 @@ func (m *Memory) transact(ctx context.Context, g storage.Guard, fn func(storage.
 			return err
 		}
 	}
-	if err := fn(t); err != nil {
+	if err := fn(storage.CheckText(t)); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -124,7 +124,7 @@ func (m *Memory) view(ctx context.Context, fn func(storage.Tx) error) error {
 	m.cmu.RLock()
 	t := &transaction{data: copyOf(m.data), now: time.Now()}
 	m.cmu.RUnlock()
-	return fn(storage.ReadOnly(t))
+	return fn(storage.ReadOnly(storage.CheckText(t)))
 }
 
 type transaction struct {
