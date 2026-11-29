@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"strconv"
@@ -136,6 +137,9 @@ func TestServerAbortsAreTransient(t *testing.T) {
 		"55P03": storage.ErrTransient,
 		"23505": storage.ErrConflict,
 		"23503": storage.ErrConflict,
+		"53300": storage.ErrTransient,
+		"22021": storage.ErrInvalid,
+		"22P02": storage.ErrInvalid,
 	} {
 		if got := postgres.MapError(&pgconn.PgError{Code: code}); !errors.Is(got, want) {
 			t.Errorf("SQLSTATE %s: %v, want %v", code, got, want)
@@ -268,6 +272,15 @@ func TestWritersNeverAbortEachOther(t *testing.T) {
 // TestFailedStatementFailsTheTransaction: PostgreSQL aborts a transaction
 // on a statement's error, so a callback that ignores one cannot commit
 // what it did before it; the failure is returned instead.
+// The pool is bounded, so concurrent writers queue in this process rather
+// than holding server connections while they wait for the writer lock.
+func TestPoolIsBounded(t *testing.T) {
+	s := open(t)
+	if got := postgres.MaxOpenConns(s); got != postgres.MaxConns {
+		t.Fatalf("max open connections %d, want %d", got, postgres.MaxConns)
+	}
+}
+
 func TestFailedStatementFailsTheTransaction(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -277,14 +290,14 @@ func TestFailedStatementFailsTheTransaction(t *testing.T) {
 			return err
 		}
 		// A NUL byte is no text PostgreSQL stores: the statement fails.
-		if err := tx.Put("test.kv\x00", "k", []byte("v")); err == nil {
-			return errors.New("a namespace with a NUL byte was stored")
+		if err := tx.Put("test.kv\x00", "k", []byte("v")); !errors.Is(err, storage.ErrInvalid) {
+			return fmt.Errorf("a namespace with a NUL byte: %v, want ErrInvalid", err)
 		}
 		_ = tx.Put("test.kv", "after", []byte("v"))
 		return nil
 	})
-	if err == nil {
-		t.Fatal("the transaction committed after a failed statement")
+	if !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("the transaction after a refused value: %v, want ErrInvalid", err)
 	}
 	if err = s.View(ctx, func(tx storage.Tx) error {
 		for _, k := range []string{"before", "after"} {

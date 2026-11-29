@@ -57,7 +57,13 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxIdleConns(8)
+	// Writers run one at a time under the writer lock, so more connections
+	// than a few add no throughput: they would only hold server processes
+	// on a server other hosts share, and past its max_connections a new
+	// transaction would be refused. Callers beyond the bound queue in this
+	// process under their own context instead.
+	db.SetMaxOpenConns(MaxConns)
+	db.SetMaxIdleConns(MaxConns)
 	s := &Store{db: db}
 	if s.schema, err = migrate(ctx, db); err != nil {
 		db.Close()
@@ -65,6 +71,10 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	}
 	return s, nil
 }
+
+// MaxConns bounds the connections a Store opens: one writer at a time,
+// with room for Views and a lease renewal beside it.
+const MaxConns = 8
 
 func (s *Store) Close() error { return s.db.Close() }
 
@@ -478,7 +488,9 @@ const (
 	serializationFailure = "40001"
 	deadlockDetected     = "40P01"
 	lockNotAvailable     = "55P03"
+	tooManyConnections   = "53300"
 	integrityClass       = "23"
+	dataExceptionClass   = "22"
 )
 
 func mapError(err error) error {
@@ -491,14 +503,19 @@ func mapError(err error) error {
 	var e *pgconn.PgError
 	if errors.As(err, &e) {
 		switch {
-		case e.Code == serializationFailure, e.Code == deadlockDetected, e.Code == lockNotAvailable:
+		case e.Code == serializationFailure, e.Code == deadlockDetected, e.Code == lockNotAvailable, e.Code == tooManyConnections:
 			// The server aborted the transaction (a serialization failure,
-			// a deadlock, or the writer lock not had in time), so nothing it
-			// did committed, a failed COMMIT included: a transient abort,
-			// not a clash over records.
+			// a deadlock, or the writer lock not had in time) or refused the
+			// connection it would have run on, so nothing it did committed,
+			// a failed COMMIT included: a transient abort, not a clash over
+			// records.
 			return fmt.Errorf("%w: %s (SQLSTATE %s)", storage.ErrTransient, e.Message, e.Code)
 		case len(e.Code) == 5 && e.Code[:2] == integrityClass:
 			return fmt.Errorf("%w: database constraint: %s", storage.ErrConflict, e.Message)
+		case len(e.Code) == 5 && e.Code[:2] == dataExceptionClass:
+			// The server refused a value it can't store, such as text with
+			// a NUL byte: the input is invalid here, and nothing committed.
+			return fmt.Errorf("%w: the database can't store a value: %s (SQLSTATE %s)", storage.ErrInvalid, e.Message, e.Code)
 		}
 	}
 	return err
