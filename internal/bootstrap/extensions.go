@@ -694,6 +694,12 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 		ProbeSecrets:    d.probeSecrets(m),
 		Deliver: func(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
 			accepted, added, err := d.ingress.Deliver(ctx, name, delivery)
+			if errors.Is(err, runtime.ErrScopeInactive) {
+				// Not a failure to retry: the sender is answered, and one
+				// inactive entry doesn't fail a delivery shared with others.
+				d.log.Info("delivery dropped: its scope is not active", "source", name, "delivery", delivery.ID)
+				return []domain.AcceptedEvent{}, []bool{}, nil
+			}
 			if err == nil {
 				d.poke()
 			}

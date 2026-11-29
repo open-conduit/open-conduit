@@ -243,6 +243,8 @@ func mapError(err error) *apiError {
 		return fail(409, "generation_conflict", "expected generation is stale")
 	case errors.As(err, &inUse):
 		return fail(409, "scope_in_use", inUse.Detail())
+	case errors.Is(err, runtime.ErrScopeInactive):
+		return fail(409, "scope_inactive", "the scope is disabled or no longer in the configuration")
 	case errors.Is(err, runtime.ErrBudgetPinned):
 		return fail(409, config.PolicyDenied, "the daemon's policy sets a budget this Work is over, and a release doesn't pass it; only the person running the daemon can raise it")
 	case errors.Is(err, runtime.ErrGateHold):

@@ -49,6 +49,8 @@ const doctorNamespace = "core.doctor"
 // one, is more than an interval past due).
 func SourceLag(s IngressStatus, now time.Time, factor int) (failing, lagging bool) {
 	switch {
+	case s.Inactive:
+		return false, false
 	case s.LastError != "":
 		return true, false
 	case s.LastComplete.IsZero() && !s.PacedSince.IsZero():
@@ -185,6 +187,9 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	}
 	var lagging, failing, limited, current []string
 	for _, s := range statuses {
+		if s.Inactive {
+			continue
+		}
 		switch {
 		case s.LastError == "" && s.LastComplete.IsZero():
 			current = append(current, fmt.Sprintf("%s: first reconcile pending (every %s)%s", s.Name, s.Interval, paced(s, now)))
@@ -285,6 +290,15 @@ func routingCheck(ctx context.Context, store storage.Store, now time.Time, age t
 		for _, a := range events {
 			if a.Routed || now.Sub(a.Event.ReceivedAt) < age {
 				continue
+			}
+			// Input a disabled scope holds until it is enabled again is
+			// waiting as it should, not stuck.
+			if scope, e := scopeForEvent(tx, a); e == nil && scope != "" {
+				if state, e := ScopeStateInTx(tx, scope); e != nil {
+					return e
+				} else if state == ScopeDisabled {
+					continue
+				}
 			}
 			item := fmt.Sprintf("%s (%s, unrouted for %s)", a.Event.ID, a.Event.Type, now.Sub(a.Event.ReceivedAt).Round(time.Minute))
 			if f, ok, e := RouteFailureInTx(tx, a.Event.ID); e != nil {

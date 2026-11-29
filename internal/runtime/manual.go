@@ -198,6 +198,9 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 			work, created = w, old
 			return nil
 		}
+		if e := requireScopeActive(tx, m.ScopeID); e != nil {
+			return e
+		}
 		if _, e := effectiveBinding(tx, m.ScopeID, m.Binding); e != nil {
 			return e
 		}

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1060,7 +1061,7 @@ func TestIngressPageTimeoutBoundsOnlyThePush(t *testing.T) {
 	if !f.deadline {
 		t.Fatal("the push ran without the page timeout")
 	}
-	if len(store.deadlines) != 1 || store.deadlines[0] {
+	if len(store.deadlines) == 0 || slices.Contains(store.deadlines, true) {
 		t.Fatalf("acceptance ran under the page timeout: %v", store.deadlines)
 	}
 }

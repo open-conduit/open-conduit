@@ -842,6 +842,35 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 				p = terminalPlan(s.event, p, err)
 			}
 		}
+		// New Work needs an active scope; input to Work that exists doesn't,
+		// so a disabled scope's Work can still be cancelled and drained.
+		opens := predecessor != nil || s.work == nil && p.selected != nil && p.decision.Deliver != extension.DeliverNone && (s.event.Event.CorrelationKey != nil || p.decision.CreateID != "")
+		if opens {
+			var state ScopeState
+			if e := r.transact(ctx, nil, func(tx storage.Tx) error {
+				var e error
+				if state, e = ScopeStateInTx(tx, s.scope.ID); e != nil || state != ScopeRemoved {
+					return e
+				}
+				// Nothing can come of it: record why and let it go.
+				a, e := tx.Event(id)
+				if e != nil || a.Routed {
+					return e
+				}
+				if e = putJSON(tx, routeNamespace, identity(string(id)), RouteRecord{EventID: id, Generation: r.options.Generation, Policy: "unmatched", Reason: "scope_removed"}); e != nil {
+					return e
+				}
+				return tx.MarkRouted(id, "", "unmatched")
+			}); e != nil {
+				return e
+			}
+			switch state {
+			case ScopeRemoved:
+				return nil
+			case ScopeDisabled:
+				return ErrScopeInactive
+			}
+		}
 		var projected *domain.Work
 		if predecessor != nil {
 			w, e := successorWork(id, *predecessor, p.decision)
@@ -977,6 +1006,15 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 			}
 			if !reflect.DeepEqual(fresh.scopes, s.scopes) || !reflect.DeepEqual(fresh.work, s.work) {
 				return errRouteRetry
+			}
+			// A generation may have made the scope inactive since the check
+			// above; going round again takes the path for that state.
+			if opens {
+				if state, e := ScopeStateInTx(tx, s.scope.ID); e != nil {
+					return e
+				} else if state != ScopeActive {
+					return errRouteRetry
+				}
 			}
 			if projected != nil {
 				// Recheck all preexisting pending inputs, including execution-only targets.

@@ -156,6 +156,14 @@ func openConfigChecked(ctx context.Context, store storage.Store, now func() time
 	if err = c.dropImplicitAdmissionLimit(ctx); err != nil {
 		return nil, err
 	}
+	// A store last written by a version that kept no scope states gets them
+	// here, so a scope removed back then is refused from this start on.
+	current, _ := c.Current()
+	if err = store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+		return runtime.SyncScopeStatesInTx(tx, scopesEnabled(current))
+	}); err != nil {
+		return nil, err
+	}
 	return c, nil
 }
 
@@ -569,6 +577,9 @@ func (c *ConfigService) publishLocked(ctx context.Context, s *config.Snapshot, e
 				}
 			}
 		}
+		if err = runtime.SyncScopeStatesInTx(tx, scopesEnabled(s)); err != nil {
+			return err
+		}
 		if err = tx.Put(configNamespace, "generation/"+u64(next), s.Normalized); err != nil {
 			return err
 		}
@@ -639,6 +650,15 @@ func (e *ScopeInUseError) Error() string { return ErrScopeInUse.Error() + ": " +
 
 // Is makes a ScopeInUseError match ErrScopeInUse.
 func (e *ScopeInUseError) Is(target error) bool { return target == ErrScopeInUse }
+
+// scopesEnabled is whether each scope of the generation is enabled.
+func scopesEnabled(s *config.Snapshot) map[domain.ID]bool {
+	out := make(map[domain.ID]bool, len(s.Scopes))
+	for id, scope := range s.Scopes {
+		out[id] = scope.Enabled
+	}
+	return out
+}
 
 func scopeIdle(tx storage.Tx, scope domain.ID) error {
 	works, err := tx.ListWorks()

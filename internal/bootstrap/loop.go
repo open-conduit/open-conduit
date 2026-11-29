@@ -566,6 +566,11 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 				continue
 			}
 			if err = c.router.Route(ctx, p.Event.Event.ID); err != nil {
+				// A disabled scope's input waits until it is enabled again.
+				if errors.Is(err, runtime.ErrScopeInactive) {
+					d.clear("route", p.Event.Event.ID)
+					continue
+				}
 				var re *runtime.RouteError
 				if errors.As(err, &re) && re.DeadLettered {
 					// Routing gave up: the Event is routed as failed, in
