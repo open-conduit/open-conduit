@@ -2,19 +2,19 @@
 
 **Your coding agents finish the job.** Open Conduit turns issues, pull requests, threads and alerts into durable Work that survives waits, restarts and failed runs. Claude Code, a script or a person can run it, with permissions enforced outside the prompt.
 
-***Open Conduit builds itself.*** Its own issues are worked by Open Conduit agents: they post the start comment, open the pull request, fix the red checks and answer the reviews. On 2 November 2026, 158 of the 168 pull requests merged into this repository came from an agent's `agent/issue-N` branch ([see them](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)).
+***Open Conduit builds itself.*** Its own issues are worked by Open Conduit agents: they post the start comment, open the pull request, fix the red checks and answer the reviews. Of the 508 pull requests merged into this repository by 29 November 2026, 489 came from an agent's `agent/issue-N` branch ([see them](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)).
 
 Most agent tools fire once per trigger: an issue is assigned, a job runs, and if the pull request goes red an hour later the next comment starts from scratch. Open Conduit keeps the work, not the run. Three things set it apart:
 
 - **Durable, not fire-and-forget.** Every event is recorded before anything acts on it. Work parks for hours or days and wakes on the merge, the CI result or the reply it is waiting for, even after a restart. A failed attempt is retried; it doesn't fail the Work.
-- **Any executor.** An Execution is one attempt to move Work forward, through whichever executor its binding names. Agents run on Claude Code or the Codex CLI (each a bundled package, like any you could write); a shell command runs with the same history, retries and timeouts; a person can answer an agent's private question or take over its session. Extensions can add other executors.
+- **Any executor.** An Execution is one attempt to move Work forward, through whichever executor its binding names. Agents run on Claude Code or the Codex CLI (each a bundled package, like any you could write), with Anthropic's, OpenAI's or another provider's models, and Work that needs only the toolbelt runs on any OpenAI-compatible model; a shell command runs with the same history, retries and timeouts; a person can answer an agent's private question or take over its session. Extensions can add other executors.
 - **Authority at the host.** Each run gets a toolbelt of only the operations its binding grants, such as "comment on this issue", "open a pull request" or "wait until that PR merges", and the daemon checks every call. A binding can run its agent in a sandbox or a container, away from your credentials and Open Conduit's own state.
 
 And around those:
 
 - **One daemon, every source.** GitHub, Linear, Jira, Slack, schedules and webhooks all feed the same core, with one history and one view of everything in flight, in a terminal UI or a browser.
 - **It improves itself.** Agents report what trips them up and log the corrections they are given. A daily triage turns the reports into fixes, and a sweep folds the corrections into your project's rules.
-- **Runs on your machine.** It is a single local daemon that uses your own CLI and keyring logins. Nothing is hosted for you and no credential ever sits in the config.
+- **Runs where you run it.** On your own machine it is one daemon that uses your CLI and keyring logins. For a team it runs on a server, with a credential and a role for each person and the web view behind your own sign-in ([Share it with a team](https://open-conduit.github.io/open-conduit/guides/team/)). Its image runs on Kubernetes, ECS or Nomad ([Run it on a cluster](https://open-conduit.github.io/open-conduit/guides/headless/)), and on PostgreSQL a standby on another host takes over when the active daemon goes ([Standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/)). Nothing is hosted for you, and no credential ever sits in the config.
 
 [How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Copilot's coding agent, Claude Code GitHub Actions, Devin, OpenHands, Temporal and n8n.
 
@@ -70,6 +70,7 @@ Where to go next:
 
 - [Quick start](https://open-conduit.github.io/open-conduit/start/quick-start/): set it up with Claude, in the browser or by hand, then start the daemon and check it.
 - Workflows: [GitHub engineering](https://open-conduit.github.io/open-conduit/workflows/github/), [Linear and Jira](https://open-conduit.github.io/open-conduit/workflows/linear-jira/), [pull request review](https://open-conduit.github.io/open-conduit/workflows/review-bot/), [Slack support](https://open-conduit.github.io/open-conduit/workflows/slack/), [scheduled jobs](https://open-conduit.github.io/open-conduit/workflows/scheduled-jobs/) and [introspection](https://open-conduit.github.io/open-conduit/workflows/introspection/).
+- Running it for others: [a team on one server](https://open-conduit.github.io/open-conduit/guides/team/), [a cluster](https://open-conduit.github.io/open-conduit/guides/headless/) and [standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/).
 - [Extensions](https://open-conduit.github.io/open-conduit/reference/extensions/): add integrations and executors of your own.
 - [The core in one page](https://open-conduit.github.io/open-conduit/architecture/core/): the design in depth.
 

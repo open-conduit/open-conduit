@@ -2,7 +2,7 @@
 title: "Backup, restore and state recovery"
 ---
 
-This page covers recovering a daemon's progress from one bad Event or a wedged dependency, and Open Conduit's offline recovery commands. The offline commands are backup bundles with verify and restore, a locked local credential reset (`auth recover`) and a read-only state diagnosis (`state check`). This page describes them, with the runbooks for SQLite migration recovery and corrupted state. The commands live in [`internal/backup`](https://github.com/open-conduit/open-conduit/tree/main/internal/backup) and [`internal/cli`](https://github.com/open-conduit/open-conduit/tree/main/internal/cli).
+How to recover a daemon's progress from one bad Event or a wedged dependency, and Open Conduit's offline recovery commands: backup bundles with verify and restore, a locked local credential reset (`auth recover`) and a read-only state diagnosis (`state check`), with the runbooks for SQLite migration recovery and corrupted state. The commands live in [`internal/backup`](https://github.com/open-conduit/open-conduit/tree/main/internal/backup) and [`internal/cli`](https://github.com/open-conduit/open-conduit/tree/main/internal/cli).
 
 ## A stuck Event or a wedged dependency
 

@@ -10,7 +10,7 @@ One daemon can serve a team. It runs on a server under an account of its own, an
 - [named operators](../operating/#more-than-one-operator) give each person a credential and a role
 - [remote runners](../remote-runners/) move the runs to other machines, if you want them there
 
-To run it on Kubernetes, ECS or Nomad instead of a login account, start from the image and [run it on a cluster](../headless/).
+To run it on Kubernetes, ECS or Nomad instead of a login account, start from the image and [run it on a cluster](../headless/). To have a standby on a second server take over when the first goes, keep the state in [PostgreSQL](../postgres/).
 
 ## 1. An account on the server
 
@@ -174,3 +174,18 @@ People still open the view's sign-in URL once, as above. A named operator can be
 ## 5. Runs on other machines
 
 By default runs execute on the server, as `conduit`. To keep heavy builds or untrusted repositories off it, give a binding a [remote runner](../remote-runners/) or a [container](../sandboxes/#containers). The daemon stays on the server and still checks every toolbelt call.
+
+## 6. Limits the config can't exceed
+
+Anyone with the `admin` role can change any part of the config, including its settings and secret references. To set limits that hold even against them, give the daemon a policy: a JSON file the server's own administrator owns, named with `serve --policy FILE` (or `OPEN_CONDUIT_POLICY`) and read once at start. No management route writes it.
+
+```jsonc
+{"version": 1,
+ "executors": ["claude-code", "shell"],
+ "secret_schemes": ["env", "file", "stored"],
+ "limits": {"concurrency": 8},
+ "budgets": [{"unit": "usd", "per": "all", "period": "day", "max": 200}],
+ "isolation": "required"}
+```
+
+A config that breaks a rule is refused with `policy_denied` when it is checked or applied, and a ceiling the config doesn't set runs at the ceiling. An absent list leaves that thing unrestricted; an empty one allows none of it. `doctor`'s `policy` check shows the file's path and digest and anything clamped. Keep the file out of the daemon account's reach, since code running as that account could rewrite a file it owns. [Daemon policy](/open-conduit/architecture/config-management/#daemon-policy) lists every field.

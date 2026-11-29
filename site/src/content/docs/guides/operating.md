@@ -101,6 +101,16 @@ open-conduit events reroute ID                       # route a failed or skipped
 - An Event whose route keeps failing is retried with a growing backoff and, after five failures over at least 15 minutes (or at once when retrying can't help, such as a route whose extension is gone), routed as `failed`. Doctor's `routing` check lists Events still unrouted after ten minutes. `events skip` lets the Work behind one move on; `events reroute` tries an unrouted one now, or accepts a failed or skipped one again as a copy.
 - `doctor --check-secrets` checks connections, credentials, webhooks, bindings and the executors' CLIs.
 
+## Archive old Events
+
+Every Event stays in the live database until you choose otherwise. To move finished history out of it, set a horizon and apply the config:
+
+```json
+"settings": {"archive_finished_days": 30, "archive_unmatched_days": 7}
+```
+
+Once a Work has been finished for `archive_finished_days`, its Events move to the event archive, `archive/` in the state directory (or the archive `storage.json` names, such as [PostgreSQL's](../postgres/)). An Event that opened no Work moves after `archive_unmatched_days`, which defaults to the same and can't be longer. Archived Events stay readable everywhere history is shown (`events get`, `events chain`, the web view) and are carried in backups. Events a Wait still needs stay live. The pass runs with the retention pass, a few pages at a time, and gives the freed space back to the disk as it goes. `doctor`'s `event_archive` check reports how many Events have moved and why the rest stayed. Unset, nothing is archived.
+
 ## More than one operator
 
 By default there is one operator: you, with the token the daemon writes to `private/operator.token` in its state directory. Everything you do is recorded as `operator:local`. To let someone else run controls under their own name, issue them a credential of their own:

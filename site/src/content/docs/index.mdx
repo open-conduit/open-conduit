@@ -19,7 +19,7 @@ hero:
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-Open Conduit is a single daemon on your own machine. It picks up what happens in GitHub, Slack, Linear, Jira, on a schedule or on a webhook, hands each piece of work to the agent or command that should do it, and stays with it until it's done.
+Open Conduit is a daemon you run on your own machine, a team's server or a cluster. It picks up what happens in GitHub, Slack, Linear, Jira, on a schedule or on a webhook, hands each piece of work to the agent or command that should do it, and stays with it until it's done.
 
 ## What makes it different
 
@@ -29,7 +29,7 @@ Open Conduit is a single daemon on your own machine. It picks up what happens in
 		[How waits work](/open-conduit/architecture/timers-waits/)
 	</Card>
 	<Card title="Any executor">
-		Each run goes to whichever executor its binding names. Agents run on Claude Code or the Codex CLI today. A shell command runs the same way, with the same history and retries, and a person can answer an agent's question or take over its session.
+		Each run goes to whichever executor its binding names. Agents run on Claude Code or the Codex CLI, with Anthropic's, OpenAI's or another provider's models, and toolbelt-only Work runs on any OpenAI-compatible model. A shell command runs the same way, with the same history and retries, and a person can answer an agent's question or take over its session.
 		[Executors and bindings](/open-conduit/start/overview/#how-the-pieces-fit)
 	</Card>
 	<Card title="Authority at the host">
@@ -42,7 +42,7 @@ Open Conduit is a single daemon on your own machine. It picks up what happens in
 
 Open Conduit's own issues are worked by Open Conduit agents. They post the start comment, open the pull request, fix the red checks and answer the reviews. Then a person merges.
 
-On 2 November 2026, **158 of the 168** pull requests merged into the repository came from an agent's `agent/issue-N` branch.
+Of the 508 pull requests merged into the repository by 29 November 2026, **489** came from an agent's `agent/issue-N` branch.
 
 [See the merged agent pull requests](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)
 

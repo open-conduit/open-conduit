@@ -3,7 +3,7 @@ title: Run it on a cluster
 description: Run the daemon from its container image on Kubernetes, ECS, Nomad or plain Docker, with every interactive sign-in replaced by a credential the orchestrator supplies.
 ---
 
-Each release publishes an image of the daemon, `ghcr.io/open-conduit/open-conduit`. A deployment needs that image, one volume, a config file and the credentials below, and no login shell. This guide covers what the image holds, what replaces each interactive step of the [team guide](../team/), and what an orchestrator has to respect. A Kubernetes example comes [at the end](#a-kubernetes-example).
+Each release publishes an image of the daemon, `ghcr.io/open-conduit/open-conduit`. A deployment needs that image, one volume, a config file and the credentials below, and no login shell. With the state in PostgreSQL, it can also run a standby that takes over when the active daemon stops ([below](#standbys-on-postgresql)). Each interactive step of the [team guide](../team/) has a replacement here, and a Kubernetes example comes [at the end](#a-kubernetes-example).
 
 ## The image
 
@@ -88,7 +88,7 @@ Never bake a personal login into an image: a `~/.claude` or `gh` sign-in copied 
 
 ## One replica, one volume
 
-The daemon's state belongs to a single writer. A second daemon on the same volume stops at once with `state directory is in use by another instance`. Run exactly one replica: a Kubernetes StatefulSet or a Deployment with the `Recreate` strategy, an ECS service with a maximum of 100% and a minimum healthy of 0%, or a Nomad group with `count = 1`. A rolling update that starts the new container before the old one stops is refused this way until the old one has gone.
+With the default SQLite state, the daemon's state belongs to a single writer on one volume. A second daemon on the same volume stops at once with `state directory is in use by another instance`. Run exactly one replica: a Kubernetes StatefulSet or a Deployment with the `Recreate` strategy, an ECS service with a maximum of 100% and a minimum healthy of 0%, or a Nomad group with `count = 1`. A rolling update that starts the new container before the old one stops is refused this way until the old one has gone.
 
 The volume must be writable by uid `10001`. The daemon creates its state and config directories owner-only (`0700`) under `/home/conduit` and refuses a state directory that anyone else can read or that another user owns. It never changes them itself:
 
@@ -96,11 +96,19 @@ The volume must be writable by uid `10001`. The daemon creates its state and con
 - On Kubernetes, set `fsGroup: 10001` in the pod's `securityContext`.
 - A host directory or a volume created as root needs `chown -R 10001:10001` once, or an init container that does it.
 
-The volume must be a block volume, such as EBS, Persistent Disk or Azure Disk. The daemon refuses to start on EFS, Filestore, Azure Files, NFS, SMB or a FUSE bucket mount, because two pods could then write the same database and silently corrupt it.
+The volume must be a block volume, such as EBS, Persistent Disk or Azure Disk. The daemon refuses to start on EFS, Filestore, Azure Files, NFS, SMB or a FUSE bucket mount, because two pods could then write the same database and silently corrupt it. To share state between pods, use [PostgreSQL](#standbys-on-postgresql) instead.
 
 The control socket is in the state directory, and its path must be at most 100 bytes. Move the state elsewhere with `OPEN_CONDUIT_DATA_DIR`, and keep it on the volume.
 
 [Backups](../backups/) work as on any host, into `backups/` in the state directory by default. Point `--backup-dir` at a second volume, which may be a network mount (doctor warns, so run `backup verify` on its bundles), or copy the bundles off with whatever the cluster already uses. A volume snapshot of a running daemon isn't a consistent backup; a bundle is. To restore one, start the container with `serve --restore BUNDLE` and the bundle mounted: it restores in place before serving, once per bundle, with no shell or separate job ([in a container](../../architecture/recovery/#in-a-container)).
+
+## Standbys on PostgreSQL
+
+With `storage.json` naming a PostgreSQL schema, an S3-compatible artifact store and a PostgreSQL event archive ([Standbys on PostgreSQL](../postgres/)), the state is no longer on the volume, and more than one replica can run. One holds the instance lease and serves; the rest wait as standbys, with `/readyz` failing as `standby`, so the Service sends traffic only to the holder. When the holder's pod goes, a standby takes over within about 40 seconds.
+
+- Each replica still needs a volume of its own for its state directory (`storage.json`, its operator token, workspaces and Claude Code's sessions), so keep the StatefulSet and its `volumeClaimTemplates` and raise `replicas`. A standby can't read another pod's workspaces, so an agent's next attempt after a takeover starts from a fresh checkout and its handoff note.
+- Put `storage.json` in `/home/conduit/.local/state/open-conduit/` on each volume, from an init container or by hand once. Give the database password as `PGPASSWORD` from the Secret, never in the location.
+- Every replica must run the same image, the same mounted config and secrets, and the same policy, or a successor refuses to serve ([what each host must have](../postgres/#what-each-host-must-have)).
 
 ## Stopping and restarting
 
@@ -158,7 +166,7 @@ kind: StatefulSet
 metadata:
   name: open-conduit
 spec:
-  replicas: 1                      # never more: the state has one writer
+  replicas: 1                      # never more on SQLite state: it has one writer
   serviceName: open-conduit
   selector:
     matchLabels: {app: open-conduit}
