@@ -357,6 +357,15 @@ func (d PageDecl) Page() extension.Page {
 type ExtensionDecl struct {
 	Type    string `json:"type"`
 	Ingress bool   `json:"ingress,omitempty"`
+	// IngressScope says which scope an ingress type's entry takes ingress
+	// into. Absent (IngressScopeConfig), its config names it (scope),
+	// which config check holds to the containing scope, so an inherited
+	// entry is overridden or disabled rather than ingesting one upstream
+	// twice. IngressScopeInEffect makes the entry's sources its own in
+	// each scope it is in effect in, as configure lists it there, for a
+	// type whose sources carry only what that scope asked for (the MCP
+	// bridge's event subscriptions); its config names no scope.
+	IngressScope string `json:"ingress_scope,omitempty"`
 	// Settings are the entry config fields that are safe to show the
 	// operator, with their value types. The host reads them from an entry's
 	// config itself, so the operator's view of the config (and `config
@@ -384,6 +393,12 @@ type ExtensionDecl struct {
 	// policy and never the package's.
 	Sandbox string `json:"sandbox,omitempty"`
 }
+
+// Ingress scopes (ExtensionDecl.IngressScope).
+const (
+	IngressScopeConfig   = ""
+	IngressScopeInEffect = "in_effect"
+)
 
 // Entry sandbox modes (ExtensionDecl.Sandbox).
 const (
@@ -1058,6 +1073,9 @@ func (m Manifest) Validate() error {
 		ingress = ingress || x.Ingress
 		settings("extension type", x.Type, x.Settings)
 		fieldDecls("extension type", x.Type, x.Fields, false)
+		if x.IngressScope != IngressScopeConfig && (x.IngressScope != IngressScopeInEffect || !x.Ingress) {
+			fail("extension type %q ingress_scope must be %q on an ingress type, or absent", x.Type, IngressScopeInEffect)
+		}
 		if x.Sandbox != "" && x.Sandbox != EntrySandboxRequired && x.Sandbox != EntrySandboxOptional {
 			fail("extension type %q sandbox must be %q, %q or absent", x.Type, EntrySandboxRequired, EntrySandboxOptional)
 		}
@@ -1405,7 +1423,11 @@ func (m Manifest) Enabled() []string {
 	}
 	set("work_kinds", len(p.WorkKinds) > 0)
 	set("recurrences", len(p.Recurrences) > 0)
-	set("operations", len(p.Operations) > 0 || slices.ContainsFunc(p.Extensions, func(x ExtensionDecl) bool { return x.Operations }))
+	entryOps := slices.ContainsFunc(p.Extensions, func(x ExtensionDecl) bool { return x.Operations })
+	set("operations", len(p.Operations) > 0 || entryOps)
+	// An entry's config may declare a wait (extension.EntryKindWait),
+	// which the manifest can't show.
+	set("operations.wait", entryOps)
 	for _, o := range p.Operations {
 		set("operations.wait", o.Kind == OperationWait)
 		set("operations.emit", o.Kind == OperationEmit)

@@ -193,7 +193,10 @@ func (x *installed) Types() []configType {
 		out = append(out, configType{Kind: protocol.ValidateConnection, Type: c.Type, Validate: x.validator(protocol.ValidateConnection, c.Type)})
 	}
 	for _, e := range p.Extensions {
-		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: e.Ingress, Validate: x.validator(protocol.ValidateExtension, e.Type),
+		// An ingress type whose sources are its entries' in each scope they
+		// are in effect in names no target scope for config check to hold.
+		target := e.Ingress && e.IngressScope != protocol.IngressScopeInEffect
+		out = append(out, configType{Kind: protocol.ValidateExtension, Type: e.Type, Ingress: target, Validate: x.validator(protocol.ValidateExtension, e.Type),
 			Settings: declaredSettings(e.Settings), Describe: x.describe(protocol.ValidateExtension, e.Type, declaredDescribe(e.Describe)), Bindings: x.bindings(e.Type), Operations: x.entryOperations(e), Sandbox: e.Sandbox})
 	}
 	for _, r := range p.Routes {

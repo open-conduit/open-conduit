@@ -113,7 +113,9 @@ type Registry struct {
 	ResourceSettings map[string]func(json.RawMessage) []extension.Setting
 }
 
-// ExtensionType Ingress entries must target their containing scope.
+// ExtensionType Ingress entries must target their containing scope (an
+// ingress type whose manifest declares ingress_scope in_effect isn't held
+// to it: it names no scope).
 type ExtensionType struct {
 	Ingress  bool
 	Validate func(config json.RawMessage, secretNames []string) error
