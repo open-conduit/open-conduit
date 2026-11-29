@@ -160,6 +160,11 @@ func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c
 	if b.Isolation == protocol.IsolationContainer {
 		return credNotConfigured, "no credential: a container binding signs in with a selected secret" + hint
 	}
+	// A sandboxed binding can't reach the daemon's login: the operator's
+	// ~/.codex is denied, so its login is one kept in its own CODEX_HOME.
+	if b.Isolation == protocol.IsolationSandbox {
+		return credNotChecked, "a sandboxed binding signs in with a selected secret or a `codex login` kept in its own CODEX_HOME, never the daemon's, which has no free check (run `CODEX_HOME=<its directory> codex login status`)" + hint
+	}
 	return credNotChecked, "signs in with `codex login` on the daemon's machine, which has no free check (run `codex login status`)" + hint
 }
 
