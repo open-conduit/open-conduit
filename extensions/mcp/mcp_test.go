@@ -138,6 +138,47 @@ func newFixture(t *testing.T, extra ...Tool) *fixture {
 	return f
 }
 
+// legacy makes the fixture's server speak only LegacyVersion.
+func (f *fixture) legacy() { f.cfg.Env[fakeLegacyEnv] = "1" }
+
+// eras runs a test against a server of each revision the bridge speaks.
+func eras(t *testing.T, test func(t *testing.T, legacy bool)) {
+	for _, legacy := range []bool{false, true} {
+		name := ModernVersion
+		if legacy {
+			name = LegacyVersion
+		}
+		t.Run(name, func(t *testing.T) { test(t, legacy) })
+	}
+}
+
+// sessionOf is the bridge's open session with the org/crm entry's server.
+func sessionOf(t *testing.T, b *Bridge) *session {
+	t.Helper()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	es := b.sessions[sessionKey("org", "crm")]
+	if es == nil || es.s == nil {
+		t.Fatal("no session with the server")
+	}
+	return es.s
+}
+
+// checkEra checks the session speaks the revision the server does, and
+// records the extensions a ModernVersion server offers.
+func checkEra(t *testing.T, s *session, legacy bool) {
+	t.Helper()
+	if legacy {
+		if s.modern || s.version != LegacyVersion || s.offers(EventsExtension) {
+			t.Fatalf("a legacy server's session: modern %v, version %s, extensions %v", s.modern, s.version, s.extensions)
+		}
+		return
+	}
+	if !s.modern || s.version != ModernVersion || !s.offers(EventsExtension) || s.offers(TasksExtension) {
+		t.Fatalf("a modern server's session: modern %v, version %s, extensions %v", s.modern, s.version, s.extensions)
+	}
+}
+
 func (f *fixture) raw(t *testing.T) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(f.cfg)
@@ -225,8 +266,13 @@ func TestConfigRefusals(t *testing.T) {
 // asks for its own launch, the server runs in the directory the host made,
 // inside the wrapper, with the entry's secret and none of the daemon's
 // other variables. The tool's content and structured content come back.
-func TestStdioCallInTheSandbox(t *testing.T) {
+func TestStdioCallInTheSandbox(t *testing.T) { eras(t, testStdioCallInTheSandbox) }
+
+func testStdioCallInTheSandbox(t *testing.T, legacy bool) {
 	f := newFixture(t)
+	if legacy {
+		f.legacy()
+	}
 	h := &fakeHost{t: t, secrets: map[string]string{"crm_token": "s3cret"}}
 	b := newBridge(t)
 	out, err := f.call(t, b, h, "lookup", "", `{"id":"c-1"}`)
@@ -256,6 +302,7 @@ func TestStdioCallInTheSandbox(t *testing.T) {
 	if !strings.Contains(seen.Dir, "crm-") {
 		t.Fatalf("the server ran in %s, not the directory the host made", seen.Dir)
 	}
+	checkEra(t, sessionOf(t, b), legacy)
 	env := h.asked[0].Env
 	if !slices.Contains(env, "HOME=/home/op") || slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "DAEMON_SECRET=") }) {
 		t.Fatalf("launch env = %v", env)
@@ -277,6 +324,19 @@ func TestStdioCallInTheSandbox(t *testing.T) {
 	}
 	// The changed config started a new server.
 	if len(h.asked) != 2 {
+		t.Fatalf("launches = %d, want a new one for the changed config", len(h.asked))
+	}
+	if legacy {
+		return
+	}
+	// A server that asks for input the bridge can't give fails the call.
+	f.cfg.Tools = append(f.cfg.Tools, Tool{Name: "ask", Description: "Asks.", InputSchema: json.RawMessage(`{"type":"object"}`)})
+	writeTools(t, f.tools, ServerTool{Name: "lookup", Description: lookupDescription, InputSchema: lookupSchema},
+		ServerTool{Name: "ask", Description: "Asks.", InputSchema: json.RawMessage(`{"type":"object"}`)})
+	if _, err := f.call(t, b, h, "ask", "", `{}`); code(err) != "tool_failed" || !strings.Contains(err.Error(), "asked for input") {
+		t.Fatalf("a call that asks for input: %v", err)
+	}
+	if len(h.asked) != 3 {
 		t.Fatalf("launches = %d, want a new one for the changed config", len(h.asked))
 	}
 }
@@ -398,8 +458,10 @@ func TestRetries(t *testing.T) {
 // A remote server is reached over streamable HTTP with the entry's secret
 // as its bearer token, keeping the session it assigns, and its event
 // stream answers are read; it is checked for drift the same way.
-func TestHTTPServer(t *testing.T) {
-	srv := &httpServer{toolsFile: tempFile(t, "tools.json"), callsFile: tempFile(t, "calls.txt"), token: "tok"}
+func TestHTTPServer(t *testing.T) { eras(t, testHTTPServer) }
+
+func testHTTPServer(t *testing.T, legacy bool) {
+	srv := &httpServer{toolsFile: tempFile(t, "tools.json"), callsFile: tempFile(t, "calls.txt"), token: "tok", legacy: legacy}
 	writeTools(t, srv.toolsFile, ServerTool{Name: "lookup", Description: lookupDescription, InputSchema: lookupSchema})
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
@@ -426,9 +488,26 @@ func TestHTTPServer(t *testing.T) {
 	}
 	srv.mu.Lock()
 	last := srv.headers[len(srv.headers)-1]
+	methods := slices.Clone(srv.methods)
 	srv.mu.Unlock()
-	if last.Get("X-Org") != "acme" || last.Get("Mcp-Session-Id") != "session-1" || last.Get("MCP-Protocol-Version") != ProtocolVersion {
-		t.Fatalf("headers = %v", last)
+	checkEra(t, sessionOf(t, b), legacy)
+	if legacy {
+		// It didn't know server/discover, so it was initialized and its
+		// session kept.
+		if last.Get("X-Org") != "acme" || last.Get("Mcp-Session-Id") != "session-1" || last.Get("MCP-Protocol-Version") != LegacyVersion {
+			t.Fatalf("headers = %v", last)
+		}
+		if want := []string{"server/discover", "initialize", "notifications/initialized", "tools/list", "tools/call"}; !slices.Equal(methods, want) {
+			t.Fatalf("requests = %v, want %v", methods, want)
+		}
+	} else {
+		// Every request stands alone, with no session.
+		if last.Get("X-Org") != "acme" || last.Get("Mcp-Session-Id") != "" || last.Get("MCP-Protocol-Version") != ModernVersion || last.Get("Mcp-Method") != "tools/call" || last.Get("Mcp-Name") != "lookup" {
+			t.Fatalf("headers = %v", last)
+		}
+		if want := []string{"server/discover", "tools/list", "tools/call"}; !slices.Equal(methods, want) {
+			t.Fatalf("requests = %v, want %v", methods, want)
+		}
 	}
 	writeTools(t, srv.toolsFile, ServerTool{Name: "lookup", Description: "Something else.", InputSchema: lookupSchema})
 	if _, err := call(); code(err) != "drifted" {
@@ -578,5 +657,159 @@ func TestKilledPackageTakesItsServers(t *testing.T) {
 			t.Fatalf("server %d outlived its package", pid)
 		}
 		runtime.Gosched()
+	}
+}
+
+// Over HTTP in ModernVersion, an argument the tool's schema marks with
+// x-mcp-header is sent as an Mcp-Param header too: a plain value as it
+// is, one that isn't plain ASCII in base64, and none for an argument the
+// call leaves out. A tool whose marks break the revision's rules isn't
+// called. A server of an older revision gets no such headers.
+func TestHTTPParamHeaders(t *testing.T) {
+	schema := json.RawMessage(`{"type":"object","properties":{"id":{"type":"string","x-mcp-header":"Customer"},"where":{"type":"object","properties":{"region":{"type":"string","x-mcp-header":"Region"},"limit":{"type":"integer","x-mcp-header":"Limit"}}}}}`)
+	bad := json.RawMessage(`{"type":"object","properties":{"score":{"type":"number","x-mcp-header":"Score"}}}`)
+	eras(t, func(t *testing.T, legacy bool) {
+		srv := &httpServer{toolsFile: tempFile(t, "tools.json"), callsFile: tempFile(t, "calls.txt"), token: "tok", legacy: legacy}
+		writeTools(t, srv.toolsFile, ServerTool{Name: "lookup", Description: lookupDescription, InputSchema: schema}, ServerTool{Name: "score", Description: "Score.", InputSchema: bad})
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+		cfg, _ := json.Marshal(Config{URL: ts.URL + "/mcp", BearerSecret: "crm_token",
+			Tools: []Tool{{Name: "lookup", Description: lookupDescription, InputSchema: schema}, {Name: "score", Description: "Score.", InputSchema: bad}}})
+		h := &fakeHost{t: t, secrets: map[string]string{"crm_token": "tok"}}
+		b := New(Options{HTTPClient: ts.Client()})
+		defer b.Close()
+		call := func(op, input string) error {
+			_, err := b.Serve(context.Background(), h, Call{Type: HTTPType, Entry: "crm", Scope: "org", Config: cfg, Operation: op, Input: domain.Payload{Data: json.RawMessage(input)}})
+			return err
+		}
+		if err := call("lookup", `{"id":"c-9","where":{"region":"Zürich","limit":5}}`); err != nil {
+			t.Fatal(err)
+		}
+		srv.mu.Lock()
+		last := srv.headers[len(srv.headers)-1]
+		srv.mu.Unlock()
+		want := map[string]string{"Customer": "c-9", "Region": "=?base64?WsO8cmljaA==?=", "Limit": "5"}
+		if legacy {
+			want = map[string]string{}
+		}
+		for _, name := range []string{"Customer", "Region", "Limit"} {
+			if got := last.Get("Mcp-Param-" + name); got != want[name] {
+				t.Errorf("Mcp-Param-%s = %q, want %q", name, got, want[name])
+			}
+		}
+		if err := call("lookup", `{"id":"c-9"}`); err != nil {
+			t.Fatal(err)
+		}
+		srv.mu.Lock()
+		last = srv.headers[len(srv.headers)-1]
+		srv.mu.Unlock()
+		if last.Get("Mcp-Param-Region") != "" || last.Get("Mcp-Param-Customer") != want["Customer"] {
+			t.Fatalf("headers for a call without region = %v", last)
+		}
+		err := call("score", `{"score":1.5}`)
+		if legacy {
+			if err != nil {
+				t.Fatalf("a legacy server's tool with a number header: %v", err)
+			}
+			return
+		}
+		if code(err) != "invalid_tool" {
+			t.Fatalf("a tool with a number header: %v", err)
+		}
+		if got := calls(t, srv.callsFile); slices.Contains(got, "score") {
+			t.Fatalf("the tool was called: %v", got)
+		}
+	})
+}
+
+// The marks a schema may make, and those the revision refuses.
+func TestHeaderMarks(t *testing.T) {
+	for _, c := range []struct {
+		name, schema string
+		ok           bool
+	}{
+		{"none", `{"type":"object","properties":{"id":{"type":"string"}}}`, true},
+		{"a boolean", `{"type":"object","properties":{"dry":{"type":"boolean","x-mcp-header":"Dry-Run"}}}`, true},
+		{"a property named for the keyword", `{"type":"object","properties":{"x-mcp-header":{"type":"string"}}}`, true},
+		{"a mark in an enum's value", `{"type":"object","properties":{"k":{"type":"object","enum":[{"x-mcp-header":"no"}]}}}`, true},
+		{"an empty name", `{"type":"object","properties":{"id":{"type":"string","x-mcp-header":""}}}`, false},
+		{"a name with a space", `{"type":"object","properties":{"id":{"type":"string","x-mcp-header":"Customer Id"}}}`, false},
+		{"a name twice", `{"type":"object","properties":{"a":{"type":"string","x-mcp-header":"Id"},"b":{"type":"string","x-mcp-header":"id"}}}`, false},
+		{"an object", `{"type":"object","properties":{"a":{"type":"object","x-mcp-header":"A"}}}`, false},
+		{"through items", `{"type":"object","properties":{"a":{"type":"array","items":{"type":"object","properties":{"b":{"type":"string","x-mcp-header":"B"}}}}}}`, false},
+		{"through anyOf", `{"type":"object","anyOf":[{"properties":{"b":{"type":"string","x-mcp-header":"B"}}}]}`, false},
+		{"on the root", `{"type":"string","x-mcp-header":"Root"}`, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := headerMarks(json.RawMessage(c.schema))
+			if (err == nil) != c.ok {
+				t.Fatalf("headerMarks = %v, want ok %v", err, c.ok)
+			}
+		})
+	}
+	for in, want := range map[string]string{"plain": "plain", "a b": "a b", " lead": "=?base64?IGxlYWQ=?=", "=?base64?eA==?=": "=?base64?PT9iYXNlNjQ/ZUE9PT89?=", "tab\t": "=?base64?dGFiCQ==?="} {
+		if got := headerText(in); got != want {
+			t.Errorf("headerText(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// scripted is a transport that answers each method as told.
+type scripted map[string]message
+
+func (s scripted) roundTrip(_ context.Context, id int64, req []byte, _ http.Header) (message, error) {
+	var m message
+	_ = json.Unmarshal(req, &m)
+	r, ok := s[m.Method]
+	if !ok {
+		return message{}, &statusError{400}
+	}
+	r.ID = json.RawMessage(strconv.FormatInt(id, 10))
+	return r, nil
+}
+func (scripted) notify(context.Context, []byte, http.Header) error { return nil }
+func (scripted) close() error                                      { return nil }
+
+// What server/discover answers decides the revision: ModernVersion when
+// it is listed, initialize when it isn't or the server doesn't know the
+// method, and a refusal when the server speaks only later revisions.
+func TestDiscoverChoosesTheRevision(t *testing.T) {
+	initialized := message{Result: json.RawMessage(`{"protocolVersion":"2025-03-26"}`)}
+	for _, c := range []struct {
+		name     string
+		discover *message
+		modern   bool
+		version  string
+		fails    bool
+	}{
+		{"modern", &message{Result: json.RawMessage(`{"supportedVersions":["2026-07-28"],"capabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}`)}, true, ModernVersion, false},
+		{"another modern revision only, with an older one", &message{Result: json.RawMessage(`{"supportedVersions":["2027-01-01","2025-11-25"]}`)}, false, "2025-03-26", false},
+		{"method not found", &message{Error: &rpcError{Code: -32601, Message: "no"}}, false, "2025-03-26", false},
+		{"invalid params", &message{Error: &rpcError{Code: -32602, Message: "no"}}, false, "2025-03-26", false},
+		{"an HTTP error", nil, false, "2025-03-26", false},
+		{"only later revisions", &message{Error: &rpcError{Code: codeUnsupportedVersion, Message: "Unsupported protocol version", Data: json.RawMessage(`{"supported":["2027-01-01"]}`)}}, false, "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tr := scripted{"initialize": initialized}
+			if c.discover != nil {
+				tr["server/discover"] = *c.discover
+			}
+			s, err := start(context.Background(), tr)
+			if c.fails {
+				if err == nil || !strings.Contains(err.Error(), "2027-01-01") {
+					t.Fatalf("start = %v, want a refusal naming the server's revisions", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.modern != c.modern || s.version != c.version {
+				t.Fatalf("session: modern %v, version %s", s.modern, s.version)
+			}
+			if c.modern != s.offers(TasksExtension) {
+				t.Fatalf("extensions = %v", s.extensions)
+			}
+		})
 	}
 }

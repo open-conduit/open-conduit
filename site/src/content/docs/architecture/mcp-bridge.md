@@ -1,6 +1,6 @@
 ---
 title: "The MCP bridge"
-description: "How the mcp package turns the tools an operator lists from MCP servers into toolbelt operations: entry operations, the pinned description and schema, retries, the sandboxed stdio launch and remote servers."
+description: "How the mcp package turns the tools an operator lists from MCP servers into toolbelt operations: entry operations, the pinned description and schema, retries, the MCP revisions it speaks, the sandboxed stdio launch and remote servers."
 ---
 
 :::tip
@@ -60,6 +60,20 @@ For a tool without `retry_safe`, the bridge marks the request in its KV (`mcp.ca
 
 A tool marked `retry_safe` is sent every time. A task, `mcp-sweep-calls`, deletes marks older than seven days every hour.
 
+## Revisions
+
+The bridge speaks MCP 2026-07-28 to a server that offers it, and 2025-06-18 (or an older revision the server answers with) to one that doesn't. It finds out when it starts a session, on whichever transport:
+
+- It sends `server/discover`. A result whose `supportedVersions` lists `2026-07-28` makes the session a 2026-07-28 one, and the server's extensions are read from its `capabilities.extensions` and kept with the session. Nothing uses them yet: they are there so later work can tell whether a server offers Events (`io.modelcontextprotocol/events`) or Tasks (`io.modelcontextprotocol/tasks`).
+- Anything else means the server speaks an older revision, and the bridge initializes it: `initialize` asking for 2025-06-18, then `notifications/initialized`. That covers a JSON-RPC error of any code, an HTTP error status without one, a result that doesn't list 2026-07-28, and no answer within five seconds, since a server of an older revision may ignore a request it doesn't know before `initialize`.
+- The one exception is an unsupported-version error (`-32022`) whose `supported` names only later revisions. Initializing such a server can't work, so the call fails as `server_unavailable` and the message names its revisions.
+
+A 2026-07-28 session is stateless. Every request names the revision, the client and its capabilities in `params._meta` (`io.modelcontextprotocol/protocolVersion`, `…/clientInfo` and `…/clientCapabilities`), and the bridge declares no capabilities. There is no `initialize`, no session ID and no notification but `notifications/cancelled`, which only stdio carries.
+
+Everything above is the same in both: the bridge still lists before each call, pins, guards retries and refuses redirects. A session is kept per entry, as before; for a 2026-07-28 server it holds only the revision and the extensions.
+
+A 2026-07-28 server may answer a call with `resultType: "input_required"`, asking the client for input before it completes. The bridge declares no capabilities, so it has none to give, and the call fails as `tool_failed`.
+
 ## The stdio server and its sandbox
 
 An `mcp-stdio` server is user-supplied code running on the operator's machine, so it runs in the sandbox its entry names, through the host. The bridge asks for the launch with `sandbox.entry_plan`, giving the entry's scope and name, the command and the environment. The host plans it with the provider and policy from the entry's own `sandbox` (an `srt` policy, say), never one the package chooses, with its protected set denied. It makes a fresh directory for the process beneath `<state>/entries/mcp/runs/`, which is both the process's working directory and its run directory ([entry processes](../sandboxes/#entry-processes)). The bridge runs exactly the plan's argv and environment there.
@@ -68,11 +82,16 @@ The server's environment is `PATH`, `HOME`, `LANG` and `LC_ALL` from the daemon,
 
 The bridge keeps one server per entry in each scope. It starts the server on the first call and keeps it for later ones. A server whose entry's config has changed is stopped and started again on the next call, and a server whose entry is gone is stopped when the package is configured. Stopping closes the server's stdin and kills it if it hasn't exited within two seconds. A server stays in the package's process group, so the host's kill of an unresponsive package's group takes its servers with it. On Linux each is also started with a parent-death signal, from a thread kept for the process's life, so it dies with the package however the package dies. The server's directory is removed when it exits. The server's stderr isn't kept, since it may print what the server was given. A restarted daemon clears `<state>/entries`, and the bridge starts servers afresh.
 
-The bridge answers requests the server sends it: `ping`, and a method-not-found error for anything else (sampling, elicitation, roots), since it offers the server no client capabilities.
+The bridge answers requests the server sends it on stdout, as a server of an older revision may: `ping`, and a method-not-found error for anything else (sampling, elicitation, roots), since it offers the server no client capabilities. A 2026-07-28 server sends none.
 
 ## Remote servers
 
-An `mcp-http` entry's server is reached over MCP's streamable HTTP transport. Each message is a POST with `Accept: application/json, text/event-stream`. A response may be JSON or an event stream, and the bridge reads the stream until the response it is waiting for arrives. The session ID the server assigns at `initialize` (`Mcp-Session-Id`) and the negotiated `MCP-Protocol-Version` go with every later request, and the session is ended with a DELETE when the bridge stops using it. The bridge opens no GET stream, because it needs no server notifications: it lists tools before each call. The bridge never follows a redirect, whatever client it is given: a redirect would send the entry's secrets on, perhaps to another host or over plain http. A 3xx fails the call as `server_unavailable`. An error never includes the URL or the headers.
+An `mcp-http` entry's server is reached over MCP's streamable HTTP transport. Each message is a POST with `Accept: application/json, text/event-stream`. A response may be JSON or an event stream, and the bridge reads the stream until the response it is waiting for arrives. An error status whose body is a JSON-RPC error is read as that error, as a 2026-07-28 server answers a request it refuses.
+
+- **On 2026-07-28** every request carries `MCP-Protocol-Version`, `Mcp-Method` (the request's method) and, on `tools/call`, `Mcp-Name` (the tool's name), matching the body, as the revision requires. An argument the tool's input schema marks with `x-mcp-header` is sent as an `Mcp-Param-<name>` header too: a string as it is, an integer in decimal, a boolean as `true` or `false`, and a string that isn't plain printable ASCII, or has leading or trailing whitespace, as `=?base64?…?=`. An argument the call leaves out, or gives as null, sends no header. A schema whose marks break the revision's rules (a name that isn't an HTTP token or appears twice regardless of case, a mark on a value that isn't a string, integer or boolean, or one reached through anything but `properties`) is a tool the revision says a client must not call, so the call is refused as `invalid_tool` and never sent. The bridge reads the marks from the pinned schema, which is the one the server listed, or the call is `drifted`.
+- **On an older revision** the session ID the server assigns at `initialize` (`Mcp-Session-Id`) and the negotiated `MCP-Protocol-Version` go with every later request, and the session is ended with a DELETE when the bridge stops using it. `x-mcp-header` marks are ignored.
+
+The bridge opens no GET stream on an older revision, and no `subscriptions/listen` on 2026-07-28, because it needs no server notifications: it lists tools before each call. The bridge never follows a redirect, whatever client it is given: a redirect would send the entry's secrets on, perhaps to another host or over plain http. A 3xx fails the call as `server_unavailable`. An error never includes the URL or the headers.
 
 ## What a call returns
 
@@ -83,7 +102,8 @@ A successful call's output has schema `mcp.result.v1`: `content`, the tool's con
 | `undeclared` | The entry's config doesn't declare the operation. |
 | `drifted` | The server no longer offers the tool as pinned. |
 | `tool_error` | The tool reported an error (`isError`); the message is its text. |
-| `tool_failed` | The server refused the call with a JSON-RPC error. |
+| `tool_failed` | The server refused the call with a JSON-RPC error, or asked for input the bridge can't give. |
+| `invalid_tool` | The tool's input schema marks an argument as a header in a way MCP 2026-07-28 doesn't allow, so it isn't called over HTTP. |
 | `server_unavailable` | The server didn't start, list its tools or answer. A call it didn't answer may or may not have run. |
 | `sandbox_refused` | The sandbox refused the launch (`sandbox_denied` or `sandbox_unavailable`), and nothing ran. |
 | `unknown_outcome`, `already_done` | A repeat of a call that isn't safe to retry ([retries](#retries)). |
@@ -96,14 +116,15 @@ Calls are ordinary toolbelt operations, so each appears in run history as a `too
 
 - **Only process sandboxes.** An `mcp-stdio` server runs in a process sandbox provider such as `srt`. Entry processes can't yet run in a container provider such as Docker.
 - **Pinning is by hand.** The operator copies each tool's description and input schema from the server into the config, for example from the MCP Inspector, and copies them again to approve a change. There is no command that fetches and pins them yet.
-- **Tools only.** MCP resources and prompts aren't bridged, and a server's requests to the client (sampling, elicitation, roots) are refused.
+- **Tools only.** MCP resources and prompts aren't bridged, and a server's requests to the client (sampling, elicitation, roots) are refused. On 2026-07-28 a server's request for input before it completes a call fails the call.
+- **Extensions are only recorded.** The bridge reads the extensions a 2026-07-28 server offers but uses none, Events and Tasks included.
 - **A description is guidance.** An operation's guidance is at most 4096 bytes, so a tool whose description is longer is refused at config check.
 
 ## Evidence
 
-- `extensions/mcp` tests run a fake MCP server, the test binary itself, over stdio and an `httptest` server over streamable HTTP. They cover listing across pages, a call with content and structured content, a tool the server offers but the entry doesn't list (`undeclared`, never sent), a rewritten description, a changed schema and a withdrawn tool (`drifted`, never sent, then accepted once re-applied), a reordered schema (no change), the sandboxed launch (the host is asked for the entry's own launch, the server runs in the directory it made, inside its wrapper, with the entry's secret and none of the daemon's other variables), a refused sandbox (nothing runs), retries (a repeat answered from the mark, an unknown outcome refused, a retry-safe tool sent again, marks swept), the bearer token and session on HTTP, configure stopping a dropped entry's server and removing its directory, a redirect whose target never sees the secret headers, a rotated secret relaunching the server with the new value and a revoked one stopping calls, and a package killed by its process group taking a server that ignores its closed stdin with it.
+- `extensions/mcp` tests run a fake MCP server, the test binary itself, over stdio and an `httptest` server over streamable HTTP, each speaking either 2026-07-28 or only 2025-06-18. A call through the sandbox over stdio and a call over HTTP run against both: the session is in the server's revision, a 2026-07-28 server's `io.modelcontextprotocol/events` is recorded as offered, a 2026-07-28 request over HTTP carries the revision, method and tool name as headers and no session, and a 2025-06-18 server is initialized and its session kept. The fake 2026-07-28 server refuses a request without its `_meta` or with headers that don't match the body, so the bridge can't pass by speaking the old revision. They also cover `server/discover`'s answers (a listed revision, one that isn't listed, a method-not-found or other error, an HTTP error, only later revisions), `x-mcp-header` (values sent plain and in base64, none for a missing argument, the rules that refuse a tool, and no headers to an older server), a call that asks for input, and listing across pages, a call with content and structured content, a tool the server offers but the entry doesn't list (`undeclared`, never sent), a rewritten description, a changed schema and a withdrawn tool (`drifted`, never sent, then accepted once re-applied), a reordered schema (no change), the sandboxed launch (the host is asked for the entry's own launch, the server runs in the directory it made, inside its wrapper, with the entry's secret and none of the daemon's other variables), a refused sandbox (nothing runs), retries (a repeat answered from the mark, an unknown outcome refused, a retry-safe tool sent again, marks swept), the bearer token and session on HTTP, configure stopping a dropped entry's server and removing its directory, a redirect whose target never sees the secret headers, a rotated secret relaunching the server with the new value and a revoked one stopping calls, and a package killed by its process group taking a server that ignores its closed stdin with it.
 - `internal/bootstrap` tests the host's side of the launch: the entry's own provider and policy, a fresh directory beneath the package's runs, the state directory denied, and refusal for an entry without a sandbox, an entry of another package's type, or another scope.
-- `TestMCPBridgeThroughTheDaemon` runs the bundled package in the real daemon with a test sandbox provider. An agent's call reaches the server inside the sandbox, with the operator's policy, in the host's directory and with the entry's secret. A tool the entry doesn't list isn't callable, and a remote tool whose description has changed is refused as drifted.
+- `TestMCPBridgeThroughTheDaemon` runs the bundled package in the real daemon with a test sandbox provider, once with servers on 2026-07-28 and once with servers on 2025-06-18 only. An agent's call reaches the server inside the sandbox, with the operator's policy, in the host's directory and with the entry's secret. A tool the entry doesn't list isn't callable, and a remote tool whose description has changed is refused as drifted.
 
 ## History
 
@@ -114,3 +135,4 @@ These notes record how this part was built. They describe the code at the time; 
 - **#660** asked for a Chat Completions executor that runs toolbelt-only Work, with user-supplied tools. Its design made every tool a toolbelt operation and proposed the MCP bridge on a new contract for operations that config declares.
 - **#663** added that contract, [entry operations](../extension-protocol/#entry-operations).
 - **#664** added the bridge and [entry sandboxes](../sandboxes/#entry-processes), so its stdio servers run in the sandbox their entry names.
+- **#926** taught the bridge MCP 2026-07-28, which the Events and Tasks extensions require, falling back to 2025-06-18 for older servers, and recorded the extensions a server offers. It is part 1 of the plan in #922.

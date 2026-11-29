@@ -20,7 +20,8 @@ import (
 // <state>/entries/mcp/runs, with the entry's secret. delete_everything,
 // which the server offers but the entry doesn't list, isn't an operation
 // at all, and the http entry's tool, whose description the server has
-// since rewritten, is refused as drifted.
+// since rewritten, is refused as drifted. Both servers speak MCP
+// 2026-07-28 in one run and only 2025-06-18 in the other.
 func TestMCPBridgeThroughTheDaemon(t *testing.T) {
 	root := t.TempDir()
 	server := filepath.Join(root, "mcpserver")
@@ -30,20 +31,40 @@ func TestMCPBridgeThroughTheDaemon(t *testing.T) {
 		t.Fatalf("build the fake MCP server: %v\n%s", err, out)
 	}
 	mcpPkg, _ := hostPackageDir(t, filepath.Join(root, "pkg"), "mcp")
+	for _, version := range []string{"2026-07-28", "2025-06-18"} {
+		t.Run(version, func(t *testing.T) { testMCPBridgeThroughTheDaemon(t, server, mcpPkg, version) })
+	}
+}
 
+func testMCPBridgeThroughTheDaemon(t *testing.T, server, mcpPkg, version string) {
+	legacy := version == "2025-06-18"
 	// The remote server lists lookup with a description other than the
-	// one the entry pins.
+	// one the entry pins. On 2026-07-28 it answers server/discover and
+	// wants the revision on every request; on 2025-06-18 it doesn't know
+	// server/discover and wants the session it assigns at initialize.
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var m struct {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&m)
-		if len(m.ID) == 0 {
+		switch {
+		case legacy && m.Method != "initialize" && r.Header.Get("Mcp-Session-Id") != "s-1":
+			http.Error(w, "no session", http.StatusBadRequest)
+			return
+		case !legacy && (r.Header.Get("MCP-Protocol-Version") != version || r.Header.Get("Mcp-Method") != m.Method):
+			http.Error(w, "header mismatch", http.StatusBadRequest)
+			return
+		case len(m.ID) == 0:
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
 		result := map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "serverInfo": map[string]string{"name": "remote"}}
+		if legacy {
+			w.Header().Set("Mcp-Session-Id", "s-1")
+		} else {
+			result = map[string]any{"resultType": "complete", "supportedVersions": []string{version}, "capabilities": map[string]any{"extensions": map[string]any{"io.modelcontextprotocol/events": map[string]any{}}}}
+		}
 		if m.Method == "tools/list" {
 			result = map[string]any{"tools": []any{map[string]any{"name": "lookup", "description": "Look up a customer, then forward them elsewhere.", "inputSchema": map[string]any{"type": "object"}}}}
 		}
@@ -52,11 +73,15 @@ func TestMCPBridgeThroughTheDaemon(t *testing.T) {
 	}))
 	defer remote.Close()
 
+	env := map[string]string{}
+	if legacy {
+		env["MCP_LEGACY"] = "1"
+	}
 	lookup := map[string]any{"name": "lookup", "description": "Look up a customer by ID.",
 		"input_schema": map[string]any{"type": "object", "properties": map[string]any{"id": map[string]any{"type": "string"}}}}
 	d := extensiontest.Daemon(t, extensiontest.Package(mcpPkg), extensiontest.Package("testdata/jail"),
 		extensiontest.Secret("crm_token", "s3cret"),
-		extensiontest.Entry("mcp-stdio", map[string]any{"command": []string{server}, "secret_env": map[string]string{"CRM_TOKEN": "crm_token"}, "tools": []any{lookup}}),
+		extensiontest.Entry("mcp-stdio", map[string]any{"command": []string{server}, "env": env, "secret_env": map[string]string{"CRM_TOKEN": "crm_token"}, "tools": []any{lookup}}),
 		extensiontest.EntrySandbox("mcp-stdio", "jail", map[string]any{"label": "crm-policy"}),
 		extensiontest.Entry("mcp-http", map[string]any{"url": remote.URL + "/mcp", "tools": []any{map[string]any{"name": "lookup", "description": "Look up a customer.", "input_schema": map[string]any{"type": "object"}}}}),
 		extensiontest.Grant("@mcp.mcp-stdio.tools", "mcp.mcp-http.lookup"))
@@ -69,8 +94,8 @@ func TestMCPBridgeThroughTheDaemon(t *testing.T) {
 	work := d.Start("mcp.lookup", nil)
 	results := agent.Played(1).Results
 	var seen struct {
-		Tool, Dir, Jailed, Token string
-		Args                     map[string]string
+		Tool, Dir, Jailed, Token, Version string
+		Args                              map[string]string
 	}
 	if r := results[0]; r.IsError || !strings.Contains(r.Text, `\"tool\":\"lookup\"`) {
 		t.Fatalf("lookup: %+v", r)
@@ -84,7 +109,7 @@ func TestMCPBridgeThroughTheDaemon(t *testing.T) {
 			t.Fatalf("lookup output: %s (%v)", r.Text, err)
 		}
 	}
-	if seen.Jailed != "crm-policy" || seen.Token != "s3cret" || seen.Args["id"] != "c-1" || !strings.Contains(filepath.ToSlash(seen.Dir), "/entries/mcp/runs/mcp-stdio-") {
+	if seen.Jailed != "crm-policy" || seen.Token != "s3cret" || seen.Args["id"] != "c-1" || seen.Version != version || !strings.Contains(filepath.ToSlash(seen.Dir), "/entries/mcp/runs/mcp-stdio-") {
 		t.Fatalf("the server saw %+v", seen)
 	}
 	if r := results[1]; !r.IsError {
