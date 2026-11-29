@@ -325,6 +325,13 @@ func newFlags(name string, names ...string) *flags {
 }
 func (f *flags) get(n string) string { return *f.values[n] }
 
+// repeated is a flag given once per value, in order (--artifacts-arg).
+func (f *flags) repeated(n string) *[]string {
+	var out []string
+	f.fs.Func(n, "", func(v string) error { out = append(out, v); return nil })
+	return &out
+}
+
 // parse permits flags before and after positional arguments.
 func (f *flags) parse(args []string) ([]string, error) {
 	var positional []string

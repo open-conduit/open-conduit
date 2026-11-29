@@ -44,6 +44,17 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	case "args":
+		// Serves only when started with providerArgs, as a provider
+		// reached through a subcommand of a larger binary is.
+		if strings.Join(os.Args[1:], " ") != strings.Join(providerArgs, " ") {
+			fmt.Fprintln(os.Stderr, "started with", os.Args[1:])
+			os.Exit(4)
+		}
+		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, artifacts.Backend); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
 	case "lying":
 		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, lyingBackend{}); err != nil {
 			os.Exit(1)
@@ -52,6 +63,9 @@ func TestMain(m *testing.M) {
 	}
 	os.Exit(2)
 }
+
+// providerArgs are what the "args" provider must be started with.
+var providerArgs = []string{"extension-run", "test", "artifact-provider"}
 
 func provider(t *testing.T, mode string) storage.ArtifactBackend {
 	t.Helper()
@@ -266,6 +280,7 @@ func TestStorageChoiceNamesAProvider(t *testing.T) {
 		"relative_command": `{"backend":"sqlite","artifacts":{"backend":"p","command":"bin/p","location":"x"}}`,
 		"no_location":      `{"backend":"sqlite","artifacts":{"backend":"p","command":"` + exe + `"}}`,
 		"built_in_name":    `{"backend":"sqlite","artifacts":{"backend":"files","command":"` + exe + `","location":"x"}}`,
+		"args_no_command":  `{"backend":"sqlite","artifacts":{"backend":"files","args":["x"]}}`,
 	} {
 		bad := t.TempDir()
 		writeChoice(t, bad, body)
@@ -273,6 +288,47 @@ func TestStorageChoiceNamesAProvider(t *testing.T) {
 			t.Errorf("%s: got %v, want ErrInvalid", name, err)
 		}
 	}
+}
+
+// storage.json's args reach the provider, so a store can be served by a
+// subcommand of a binary that does other things (open-conduit extension-run
+// aws artifact-provider). The same provider started without them refuses,
+// the negative control.
+func TestStorageChoiceStartsTheProviderWithItsArgs(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(providerEnv, "args")
+	location := filepath.Join(t.TempDir(), "store")
+	dir := t.TempDir()
+	writeChoice(t, dir, `{"backend":"sqlite","artifacts":{"backend":"test-provider","command":"`+exe+`","args":["`+strings.Join(providerArgs, `","`)+`"],"location":"`+location+`"}}`)
+	_, s, err := openArtifacts(context.Background(), dir)
+	if err != nil {
+		t.Fatalf("open with args: %v", err)
+	}
+	if _, err := publish(s, "with args"); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	bare := t.TempDir()
+	writeChoice(t, bare, `{"backend":"sqlite","artifacts":{"backend":"test-provider","command":"`+exe+`","location":"`+location+`"}}`)
+	if _, s, err := openArtifacts(context.Background(), bare); err == nil {
+		_ = s.Close()
+		t.Fatal("a provider that needs its args opened without them")
+	}
+}
+
+func publish(s storage.Artifacts, content string) (storage.ArtifactRef, error) {
+	w, err := s.Create(context.Background(), "text/plain")
+	if err != nil {
+		return storage.ArtifactRef{}, err
+	}
+	if _, err = io.WriteString(w, content); err != nil {
+		_ = w.Close()
+		return storage.ArtifactRef{}, err
+	}
+	return w.Commit(context.Background())
 }
 
 // io.Reader allows a read of nothing with no error. The SDK reads past it,

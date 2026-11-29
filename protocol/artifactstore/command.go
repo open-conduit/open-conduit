@@ -37,18 +37,23 @@ const (
 )
 
 // Command is the storage.ArtifactBackend served by the provider executable
-// at path, which must be absolute: the daemon and the offline commands
-// resolve it the same way from any working directory.
-func Command(path string) storage.ArtifactBackend { return command{path: path} }
+// at path, started with args, which must be absolute: the daemon and the
+// offline commands resolve it the same way from any working directory.
+func Command(path string, args ...string) storage.ArtifactBackend {
+	return command{path: path, args: append([]string(nil), args...)}
+}
 
-type command struct{ path string }
+type command struct {
+	path string
+	args []string
+}
 
 // Open starts the provider and opens location in it.
 func (c command) Open(ctx context.Context, location string) (storage.ArtifactStore, error) {
 	if !filepath.IsAbs(c.path) {
 		return nil, fmt.Errorf("artifact provider command %q is not an absolute path: %w", c.path, storage.ErrInvalid)
 	}
-	s := &client{path: c.path, location: location, slots: make(chan struct{}, maxConcurrent)}
+	s := &client{path: c.path, args: c.args, location: location, slots: make(chan struct{}, maxConcurrent)}
 	if _, err := s.current(ctx); err != nil {
 		return nil, err
 	}
@@ -60,6 +65,7 @@ func (c command) Open(ctx context.Context, location string) (storage.ArtifactSto
 // writer's or reader's handle means nothing to the new process.
 type client struct {
 	path, location string
+	args           []string
 	slots          chan struct{}
 
 	mu       sync.Mutex
@@ -104,7 +110,7 @@ func (s *client) current(ctx context.Context) (*process, error) {
 	if s.failed != nil && time.Since(s.failedAt) < restartBackoff {
 		return nil, s.failed
 	}
-	p, err := start(ctx, s.path, s.location)
+	p, err := start(ctx, s.path, s.args, s.location)
 	if err != nil {
 		s.failed, s.failedAt = err, time.Now()
 		return nil, err
@@ -113,9 +119,9 @@ func (s *client) current(ctx context.Context) (*process, error) {
 	return p, nil
 }
 
-func start(ctx context.Context, path, location string) (*process, error) {
+func start(ctx context.Context, path string, args []string, location string) (*process, error) {
 	// Not CommandContext: the process outlives the call that starts it.
-	cmd := exec.Command(path)
+	cmd := exec.Command(path, args...)
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

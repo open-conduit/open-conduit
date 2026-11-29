@@ -23,6 +23,7 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 	}
 	var calls []call
 	var artifacts, startConfig string
+	var artifactArgs []string
 	var served int
 	var result BackupInfo
 	var failure error
@@ -36,7 +37,7 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 		}, Cwd: root, Serve: func(ServeRequest) int { served++; return 0 },
 			State: &StateOps{RestoreInPlace: func(_ context.Context, bundle, stateDir string, o RestoreOptions) (BackupInfo, error) {
 				calls = append(calls, call{bundle, stateDir, o.Once})
-				artifacts, startConfig = o.ArtifactBackend, o.StartConfig
+				artifacts, startConfig, artifactArgs = o.ArtifactBackend, o.StartConfig, o.ArtifactArgs
 				return result, failure
 			}},
 			Service: &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit"}}
@@ -61,6 +62,21 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 	result = ok
 	if msg, code := run("serve", "--restore", "b", "--restore-artifacts", "files", "--restore-start-config", "new.json"); code != 0 || served != 1 || len(calls) != 1 || !calls[0].once || artifacts != "files" || startConfig != filepath.Join(root, "new.json") {
 		t.Fatalf("serve --restore: %d %q served %d %+v", code, msg, served, calls)
+	}
+	// A provider's args reach the restore in order, one flag per arg.
+	calls, served = nil, 0
+	for _, args := range [][]string{
+		{"serve", "--restore", "b", "--restore-artifacts", "s3", "--restore-artifacts-location", "s3://b?region=r", "--restore-artifacts-command", "/bin/oc", "--restore-artifacts-arg", "extension-run", "--restore-artifacts-arg", "aws", "--restore-artifacts-arg", "artifact-provider"},
+		{"backup", "restore", "b", "--in-place", "--artifacts", "s3", "--artifacts-location", "s3://b?region=r", "--artifacts-command", "/bin/oc", "--artifacts-arg", "extension-run", "--artifacts-arg", "aws", "--artifacts-arg", "artifact-provider"},
+	} {
+		artifactArgs = nil
+		if msg, code := run(args...); code != 0 || strings.Join(artifactArgs, " ") != "extension-run aws artifact-provider" {
+			t.Fatalf("%v: %d %q, args %q", args[:2], code, msg, artifactArgs)
+		}
+	}
+	served = 1
+	if msg, code := run("serve", "--restore-artifacts-arg", "x"); code == 0 || !strings.Contains(msg, "go with --restore") {
+		t.Fatalf("--restore-artifacts-arg alone: %d %q", code, msg)
 	}
 	failure = errors.New("bad bundle")
 	if _, code := run("serve", "--restore", "b"); code != 1 || served != 1 {

@@ -9,7 +9,7 @@ In Go, a provider passes its `storage.ArtifactBackend` to [`artifactstore.Serve`
 
 ## Process and framing
 
-The host starts the executable with no arguments and the host's environment. Messages are JSON-RPC 2.0 on stdin and stdout, one JSON object per line, each at most 16 MiB. Stderr is the provider's log, and nothing else may be written to stdout.
+The host starts the executable with the arguments `storage.json`'s `args` gives (none without it) and the host's environment. Messages are JSON-RPC 2.0 on stdin and stdout, one JSON object per line, each at most 16 MiB. Stderr is the provider's log, and nothing else may be written to stdout.
 
 The provider exits when its stdin closes. After 5 seconds the host kills it. If it dies, the host starts it again on the next call, and handles from the old process are gone. The host may run several provider processes against one location, one for each command or daemon that has the store open.
 

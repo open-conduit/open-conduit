@@ -43,11 +43,12 @@ const storageFile = "storage.json"
 // in one daemon at a time. artifacts names a registered
 // storage.ArtifactBackend and its location the same way; without it the
 // store is the file store at <state>/artifacts. With a command, artifacts
-// names a provider executable instead (protocol/artifactstore), so a store
-// can be installed without rebuilding the binary:
+// names a provider executable instead (protocol/artifactstore), started
+// with args, so a store can be installed without rebuilding the binary:
 //
-//	"artifacts": {"backend": "s3", "command": "/usr/local/bin/oc-s3",
-//	              "location": "s3://bucket/prefix"}
+//	"artifacts": {"backend": "s3", "command": "/usr/local/bin/open-conduit",
+//	              "args": ["extension-run", "aws", "artifact-provider"],
+//	              "location": "s3://bucket/prefix?region=eu-west-2"}
 type storageChoice struct {
 	Backend   string           `json:"backend"`
 	Location  string           `json:"location,omitempty"`
@@ -62,11 +63,17 @@ type artifactsChoice struct {
 	// backend. A state directory is the operator's own: a restore writes
 	// this from the operator's flags and never takes it from a bundle.
 	Command string `json:"command,omitempty"`
+	// Args are the arguments Command is started with, from the same
+	// place.
+	Args []string `json:"args,omitempty"`
 }
 
 // backend resolves the choice: its provider, or a built-in backend.
 func (c artifactsChoice) resolve() (storage.ArtifactBackend, error) {
 	if c.Command == "" {
+		if len(c.Args) > 0 {
+			return nil, fmt.Errorf("artifact backend %q has args but no command: %w", c.Backend, storage.ErrInvalid)
+		}
 		return storage.LookupArtifactBackend(c.Backend)
 	}
 	if !filepath.IsAbs(c.Command) {
@@ -78,7 +85,7 @@ func (c artifactsChoice) resolve() (storage.ArtifactBackend, error) {
 	if _, err := storage.LookupArtifactBackend(c.Backend); err == nil {
 		return nil, fmt.Errorf("artifact provider %q has the name of a built-in backend: %w", c.Backend, storage.ErrInvalid)
 	}
-	return artifactstore.Command(c.Command), nil
+	return artifactstore.Command(c.Command, c.Args...), nil
 }
 
 // coordination is a state directory's resolved coordination backend.
@@ -204,12 +211,12 @@ func openArtifacts(ctx context.Context, stateDir string) (artifactStorage, stora
 // before anything is restored, so an unknown one refuses the restore.
 func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error) {
 	if o.ArtifactBackend == "" {
-		if o.ArtifactLocation != "" || o.ArtifactCommand != "" {
+		if o.ArtifactLocation != "" || o.ArtifactCommand != "" || len(o.ArtifactArgs) > 0 {
 			return backup.Target{}, nil, fmt.Errorf("an artifact location or command needs its backend (--artifacts NAME)")
 		}
 		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend}, nil, nil
 	}
-	choice := &artifactsChoice{Backend: o.ArtifactBackend, Location: o.ArtifactLocation, Command: o.ArtifactCommand}
+	choice := &artifactsChoice{Backend: o.ArtifactBackend, Location: o.ArtifactLocation, Command: o.ArtifactCommand, Args: o.ArtifactArgs}
 	if o.ArtifactLocation == "" && o.ArtifactBackend != artifacts.BackendName {
 		return backup.Target{}, nil, fmt.Errorf("artifact backend %q needs a location (--artifacts-location)", o.ArtifactBackend)
 	}
