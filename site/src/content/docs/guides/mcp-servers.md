@@ -127,6 +127,26 @@ Limit an event to one with `"delivery": ["poll"]` or `["webhook"]`. The subscrip
 
 The agent is also resumed, rather than left waiting, when the server says it may have skipped events (it is told to check with the server's tools), and when the subscription ends: the server ended it, or changed or dropped the event. An event the server changes is refused as `drifted`, as a tool is, until you re-apply its description and schemas.
 
+## Long-running tools
+
+A tool that takes minutes, such as a deploy or a build, would otherwise hold the agent's call for up to `timeout_seconds` or fail. If the server is on MCP 2026-07-28 and offers the tasks extension, mark the tool `"task": true`:
+
+```json
+{
+  "name": "deploy",
+  "description": "Deploy a commit to production.",
+  "input_schema": { "type": "object", "properties": { "sha": { "type": "string" } } },
+  "task": true
+}
+```
+
+The server can then run a call as a task. When it does, the call returns at once, saying the tool is running. The tool also gains a wait, `mcp.<entry>.<operation>_wait` (here `mcp.ci.deploy_wait`), in the same toolset, so `@mcp.ci.tools` grants both. When the agent needs the result, it calls the wait with a `reason`, the `task` the call answered with (which can be left out when only one is running), and optionally `until`, and ends its turn. The bridge checks the task at the interval the server suggests and resumes the agent with the tool's result once the task ends. If the task fails, the agent gets the server's error instead.
+
+- A server that answers the call straight away, or doesn't offer tasks, answers it as any other call is answered.
+- If the agent's Work ends first, for example because it is cancelled or times out, the bridge asks the server to cancel the task.
+- The bridge can't answer a task that asks for input. It cancels that task and tells the agent why.
+- A retry follows the same rules as any other call: a task tool that isn't `retry_safe` never starts a second task for the same request.
+
 ## When the server changes a tool
 
 The tool's description and schema in your config are what you approved. Before every call, the bridge checks that the server still offers the tool with exactly that description and schema. If the server has rewritten the description, changed the schema or dropped the tool, the call is refused as `drifted` and the server isn't called. That matters because a description is text the agent reads as instructions.
@@ -135,7 +155,7 @@ To accept the change, look at the new description and schema in the Inspector, c
 
 ## Retries
 
-A call can be cut off after the server got it and before its answer was recorded. By default the bridge never sends such a call again: a retry with the same request is refused as `unknown_outcome`, and the agent is told to check before asking again. A retry that comes after the answer was recorded gets the same answer without reaching the server. Mark a tool `"retry_safe": true` when sending it twice does no harm, such as a lookup or a search, and it is sent every time.
+A call can be cut off after the server got it and before its answer was recorded. By default the bridge never sends such a call again: a retry with the same request is refused as `unknown_outcome`, and the agent is told to check before asking again. A retry that comes after the answer was recorded gets the same answer without reaching the server. Mark a tool `"retry_safe": true` when sending it twice does no harm, such as a lookup or a search, and it is sent every time. A call that became a [task](#long-running-tools) answers a retry that it is running, without starting a second task.
 
 ## If you load MCP servers into Claude Code
 
@@ -152,3 +172,5 @@ Unless a binding sets `strict_mcp`, Claude Code also loads the MCP servers in yo
 | `invalid_tool` | The server's schema for the tool marks an argument as an HTTP header in a way MCP 2026-07-28 doesn't allow. The server has to fix its schema; until it does the tool can't be called over HTTP. |
 | `unsupported` | A wait on a server that doesn't offer events, or on an event that can't be delivered here: one the server offers only by webhook, from a stdio entry or without an `https` public URL. |
 | `invalid_arguments` | The wait's arguments don't match the event's input schema, or the server refused them. |
+| `no_task` | A tool's wait was called with no task to wait on: the Work hasn't called the tool, the server answered at once with the result, or `task` names a task none of its calls started. |
+| `ambiguous_task` | The Work has several of the tool's tasks running, so the wait has to name one with `task`. |

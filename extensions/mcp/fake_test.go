@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -54,13 +55,115 @@ const (
 	fakeQueueEnv     = "MCP_FAKE_QUEUE"
 	fakePollErrEnv   = "MCP_FAKE_POLL_ERR"
 	fakeTruncatedEnv = "MCP_FAKE_TRUNCATED"
+	// fakeTasksEnv names the file of the tasks the fake holds, by ID;
+	// with it the ModernVersion fake offers the tasks extension, and its
+	// deploy tool answers a call that declares tasks with a new working
+	// task. Each tasks request is appended to the calls file as
+	// <method>:<task ID>.
+	fakeTasksEnv = "MCP_FAKE_TASKS"
 )
 
+// fakeTask is a task the fake holds: a test sets its status, and its
+// result or error, by rewriting the tasks file.
+type fakeTask struct {
+	Status string          `json:"status"`
+	Result json.RawMessage `json:"result,omitempty"`
+	Error  map[string]any  `json:"error,omitempty"`
+}
+
+func readFakeTasks(path string) map[string]fakeTask {
+	tasks := map[string]fakeTask{}
+	raw, _ := os.ReadFile(path)
+	_ = json.Unmarshal(raw, &tasks)
+	return tasks
+}
+
+func writeFakeTasks(path string, tasks map[string]fakeTask) {
+	b, _ := json.Marshal(tasks)
+	_ = os.WriteFile(path, b, 0o600)
+}
+
+// declaresTasks reports whether a ModernVersion request declares the tasks
+// extension in its client capabilities.
+func declaresTasks(m message) bool {
+	var p struct {
+		Meta struct {
+			Caps struct {
+				Extensions map[string]json.RawMessage `json:"extensions"`
+			} `json:"io.modelcontextprotocol/clientCapabilities"`
+		} `json:"_meta"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	_, ok := p.Meta.Caps.Extensions[TasksExtension]
+	return ok
+}
+
+// answerTasks answers a tasks request, or a call of deploy that becomes a
+// task; ok is false for anything else.
+func answerTasks(m message, f fakeEventFiles, callsFile string, reply map[string]any) bool {
+	if f.tasks == "" {
+		return false
+	}
+	var p struct {
+		Name   string `json:"name"`
+		TaskID string `json:"taskId"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	logCall := func(s string) {
+		c, _ := os.OpenFile(callsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		fmt.Fprintln(c, s)
+		c.Close()
+	}
+	tasks := readFakeTasks(f.tasks)
+	switch {
+	case m.Method == "tools/call" && p.Name == "deploy" && declaresTasks(m):
+		logCall("deploy")
+		id := "task-" + strconv.Itoa(len(tasks)+1)
+		tasks[id] = fakeTask{Status: "working"}
+		writeFakeTasks(f.tasks, tasks)
+		reply["result"] = map[string]any{"resultType": "task", "taskId": id, "status": "working", "createdAt": "2026-11-29T10:00:00Z",
+			"lastUpdatedAt": "2026-11-29T10:00:00Z", "ttlMs": 86400000, "pollIntervalMs": 5000}
+	case m.Method == "tasks/get" || m.Method == "tasks/cancel":
+		logCall(m.Method + ":" + p.TaskID)
+		if !declaresTasks(m) {
+			reply["error"] = map[string]any{"code": -32021, "message": "Missing required client capability"}
+			return true
+		}
+		t, ok := tasks[p.TaskID]
+		if !ok {
+			reply["error"] = map[string]any{"code": -32602, "message": "Task has expired"}
+			return true
+		}
+		if m.Method == "tasks/cancel" {
+			if t.Status == "working" || t.Status == "input_required" {
+				tasks[p.TaskID] = fakeTask{Status: "cancelled"}
+				writeFakeTasks(f.tasks, tasks)
+			}
+			reply["result"] = map[string]any{"resultType": "complete"}
+			return true
+		}
+		res := map[string]any{"resultType": "complete", "taskId": p.TaskID, "status": t.Status, "createdAt": "2026-11-29T10:00:00Z",
+			"lastUpdatedAt": "2026-11-29T10:00:00Z", "ttlMs": 86400000, "pollIntervalMs": 5000}
+		switch t.Status {
+		case "completed":
+			res["result"] = t.Result
+		case "failed":
+			res["error"] = t.Error
+		case "input_required":
+			res["inputRequests"] = map[string]any{"q1": map[string]any{"method": "elicitation/create", "params": map[string]any{"message": "Which region?"}}}
+		}
+		reply["result"] = res
+	default:
+		return false
+	}
+	return true
+}
+
 // fakeEventFiles are the files of the fake's events.
-type fakeEventFiles struct{ events, queue, pollErr, truncated string }
+type fakeEventFiles struct{ events, queue, pollErr, truncated, tasks string }
 
 func fakeEventFilesFromEnv() fakeEventFiles {
-	return fakeEventFiles{os.Getenv(fakeEventsEnv), os.Getenv(fakeQueueEnv), os.Getenv(fakePollErrEnv), os.Getenv(fakeTruncatedEnv)}
+	return fakeEventFiles{os.Getenv(fakeEventsEnv), os.Getenv(fakeQueueEnv), os.Getenv(fakePollErrEnv), os.Getenv(fakeTruncatedEnv), os.Getenv(fakeTasksEnv)}
 }
 
 // answerEvents answers an events request other than events/subscribe and
@@ -207,8 +310,12 @@ func answer(m message, legacy bool, toolsFile, callsFile string, ev fakeEventFil
 	case m.Method == "initialize" && legacy:
 		reply["result"] = map[string]any{"protocolVersion": LegacyVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "fake", "version": "1"}}
 	case m.Method == "server/discover" && !legacy:
+		exts := maps.Clone(fakeExtensions)
+		if ev.tasks != "" {
+			exts[TasksExtension] = map[string]any{}
+		}
 		reply["result"] = map[string]any{"resultType": "complete", "supportedVersions": []string{ModernVersion},
-			"capabilities": map[string]any{"tools": map[string]any{}, "extensions": fakeExtensions},
+			"capabilities": map[string]any{"tools": map[string]any{}, "extensions": exts},
 			"_meta":        map[string]any{"io.modelcontextprotocol/serverInfo": map[string]string{"name": "fake", "version": "1"}}}
 	case m.Method == "tools/list":
 		var tools []ServerTool
@@ -225,6 +332,7 @@ func answer(m message, legacy bool, toolsFile, callsFile string, ev fakeEventFil
 			}
 		}
 		reply["result"] = page
+	case !legacy && answerTasks(m, ev, callsFile, reply):
 	case m.Method == "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
@@ -381,8 +489,13 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var p struct{ Name string }
 		_ = json.Unmarshal(m.Params, &p)
+		var tp struct {
+			TaskID string `json:"taskId"`
+		}
+		_ = json.Unmarshal(m.Params, &tp)
 		named := m.Method == "tools/call" || strings.HasPrefix(m.Method, "events/") && m.Method != "events/list"
-		if r.Header.Get("MCP-Protocol-Version") != ModernVersion || r.Header.Get("Mcp-Method") != m.Method || (named && r.Header.Get("Mcp-Name") != p.Name) {
+		task := strings.HasPrefix(m.Method, "tasks/")
+		if r.Header.Get("MCP-Protocol-Version") != ModernVersion || r.Header.Get("Mcp-Method") != m.Method || (named && r.Header.Get("Mcp-Name") != p.Name) || (task && r.Header.Get("Mcp-Name") != tp.TaskID) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32020,"message":"Header mismatch"}}`, m.ID)

@@ -17,6 +17,12 @@
 // events extension, becomes the wait operation
 // mcp.<entry>.<operation>_wait (events.go): the agent asks to be woken
 // when the event happens, and the bridge holds the subscription for it.
+//
+// A tool the config marks task, on a server that offers MCP's tasks
+// extension, may answer a call with a task instead of its result
+// (tasks.go): the call returns at once saying it is running, and the
+// tool's wait operation mcp.<entry>.<operation>_wait parks the agent until
+// the bridge, polling the task, has its result.
 package mcp
 
 import (
@@ -87,7 +93,9 @@ type Event struct {
 // approved: its description and input schema exactly as the server gave
 // them. Summary is the operation's one-line summary (default the
 // description's first line). RetrySafe says a call may be sent again when
-// its outcome wasn't recorded; by default it isn't.
+// its outcome wasn't recorded; by default it isn't. Task lets the server
+// run a call as a task, and gives the tool the wait operation
+// <operation>_wait, in the same toolset, to wait for its result.
 type Tool struct {
 	Name        string          `json:"name"`
 	Operation   string          `json:"operation,omitempty"`
@@ -95,6 +103,7 @@ type Tool struct {
 	Description string          `json:"description"`
 	InputSchema json.RawMessage `json:"input_schema"`
 	RetrySafe   bool            `json:"retry_safe,omitempty"`
+	Task        bool            `json:"task,omitempty"`
 	Toolset     string          `json:"toolset,omitempty"`
 }
 
@@ -210,11 +219,25 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 			return Config{}, configError(field+"/operation", "two tools become the same operation; give one another operation")
 		}
 		ops[op] = true
+		if t.Task {
+			if !extension.EntryOperationSegment(t.wait()) {
+				return Config{}, configError(field+"/operation", "the tool's operation is too long to take "+WaitSuffix+" for its wait; give it a shorter operation")
+			}
+			if ops[t.wait()] {
+				return Config{}, configError(field+"/operation", "the tool's wait is named like another operation of the entry; give one another operation")
+			}
+			ops[t.wait()] = true
+		}
 		if !validSchema(t.InputSchema) {
 			return Config{}, configError(field+"/input_schema", "input_schema is the tool's inputSchema exactly as the server lists it, a JSON Schema object")
 		}
 		if _, err := t.decl(); err != nil {
 			return Config{}, configError(field, err.Error())
+		}
+		if t.Task {
+			if _, err := t.waitDecl(); err != nil {
+				return Config{}, configError(field, err.Error())
+			}
 		}
 	}
 	events := map[string]bool{}
@@ -342,6 +365,10 @@ func Declared(typ string, raw json.RawMessage) ([]extension.EntryOperationDecl, 
 	for _, t := range c.Tools {
 		d, _ := t.decl()
 		out = append(out, d)
+		if t.Task {
+			w, _ := t.waitDecl()
+			out = append(out, w)
+		}
 	}
 	for _, e := range c.Events {
 		d, _ := e.decl()
@@ -387,6 +414,22 @@ func (c Config) event(op string) (Event, bool) {
 		}
 	}
 	return Event{}, false
+}
+
+// Follows reports whether the entry has anything the bridge follows for a
+// wait, events or task tools, so it needs an ingress source of its own.
+func (c Config) Follows() bool {
+	return len(c.Events) > 0 || slices.ContainsFunc(c.Tools, func(t Tool) bool { return t.Task })
+}
+
+// taskTool finds the task tool whose wait operation op names.
+func (c Config) taskTool(op string) (Tool, bool) {
+	for _, t := range c.Tools {
+		if t.Task && t.wait() == op {
+			return t, true
+		}
+	}
+	return Tool{}, false
 }
 
 // tool finds the tool that operation op names.

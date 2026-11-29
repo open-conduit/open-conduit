@@ -36,7 +36,7 @@ const Version = "0.1.0"
 const markAge = 7 * 24 * time.Hour
 
 func fields(stdio bool) []protocol.FieldDecl {
-	tools := protocol.FieldDecl{Name: "tools", Help: "The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools) and retry_safe (default false). An entry lists tools, events or both."}
+	tools := protocol.FieldDecl{Name: "tools", Help: "The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools), retry_safe (default false) and task (default false: true lets a server that offers MCP tasks run a call as a task, and gives the tool the wait operation <operation>_wait for its result). An entry lists tools, events or both."}
 	events := protocol.FieldDecl{Name: "events", Help: "The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait."}
 	timeout := protocol.FieldDecl{Name: "timeout_seconds", Default: "60", Help: "How long one call, or the server's start, may take."}
 	if stdio {
@@ -116,14 +116,16 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 	ext.Manifest.Command = protocol.HostRunCommand(Name)
 	ext.Manifest.Provides.Webhooks = true
 	ext.Manifest.Provides.Render = true
-	ext.Manifest.Provides.Schemas = append(ext.Manifest.Provides.Schemas, protocol.SchemaDecl{Name: strings.TrimSuffix(mcp.SchemaEvent, ".v1"), Versions: []int{1}})
+	ext.Manifest.Provides.Schemas = append(ext.Manifest.Provides.Schemas,
+		protocol.SchemaDecl{Name: strings.TrimSuffix(mcp.SchemaEvent, ".v1"), Versions: []int{1}},
+		protocol.SchemaDecl{Name: strings.TrimSuffix(mcp.SchemaTask, ".v1"), Versions: []int{1}})
 	var host atomic.Pointer[sdk.Host]
 	call := func(ctx context.Context, c sdk.EntryCall) mcp.Call {
 		return mcp.Call{Type: c.Type, Entry: c.Entry, Scope: c.Authority.ScopeID, Config: c.Config,
-			Operation: c.Operation.Name, RequestID: extension.CallRequestID(ctx), Input: c.Input}
+			Operation: c.Operation.Name, RequestID: extension.CallRequestID(ctx), Input: c.Input, Work: c.Authority.WorkID}
 	}
 	serve := func(ctx context.Context, h *sdk.Host, c sdk.EntryCall) (domain.Payload, error) {
-		return b.Serve(ctx, h, call(ctx, c))
+		return b.Serve(ctx, eventHost{h}, call(ctx, c))
 	}
 	wait := func(ctx context.Context, h *sdk.Host, c sdk.EntryCall) (extension.WaitPlan, error) {
 		return b.Wait(ctx, eventHost{h}, c.Authority, call(ctx, c))
@@ -195,15 +197,16 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 		for _, e := range p.Entries {
 			entries = append(entries, mcp.ConfiguredEntry{Scope: domain.ID(e.ScopeID), Name: e.Name, Type: e.Type, Config: e.Config})
 			cfg, err := mcp.Parse(e.Type, e.Config)
-			if err != nil || len(cfg.Events) == 0 || p.DryRun {
+			if err != nil || !cfg.Follows() || p.DryRun {
 				continue
 			}
-			// Each entry with events is an ingress source, which its
-			// subscriptions' Events are accepted through.
+			// Each entry with events or task tools is an ingress source,
+			// which its subscriptions' and tasks' Events are accepted
+			// through.
 			ns := mcp.Namespace(domain.ID(e.ScopeID), e.Name)
 			next[ns] = true
 			out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, IntervalSeconds: 3600, Families: decl})
-			webhooks = webhooks || e.Type == mcp.HTTPType
+			webhooks = webhooks || e.Type == mcp.HTTPType && len(cfg.Events) > 0
 		}
 		if webhooks {
 			out.WebhookPaths = append(out.WebhookPaths, "/"+Name+mcp.WebhookPath)

@@ -23,7 +23,7 @@ func TestManifest(t *testing.T) {
 			t.Errorf("extension type %+v", x)
 		}
 	}
-	if !m.Provides.Webhooks || len(m.Provides.Families) != 4 {
+	if !m.Provides.Webhooks || len(m.Provides.Families) != 6 {
 		t.Fatalf("webhooks %v, families %+v", m.Provides.Webhooks, m.Provides.Families)
 	}
 	for _, f := range m.Provides.Families {
