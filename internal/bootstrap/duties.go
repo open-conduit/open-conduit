@@ -264,6 +264,9 @@ func (d *daemon) quiescence(ctx context.Context) (management.Quiescence, error) 
 			return q, err
 		}
 		for _, s := range sources {
+			if s.Inactive {
+				continue
+			}
 			q.Obligations = append(q.Obligations, management.QuiescenceObligation{Duty: "ingress:" + s.Name, Due: s.NextDue, Latest: s.NextDue})
 		}
 	}

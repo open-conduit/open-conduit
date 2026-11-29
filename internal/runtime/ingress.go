@@ -266,6 +266,10 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	if err != nil {
 		return nil, nil, err
 	}
+	// An inactive scope's source takes nothing, so its provider isn't asked.
+	if err = storage.View(ctx, i.store, i.now(), func(tx storage.Tx) error { return requireScopeActive(tx, r.source.ScopeID) }); err != nil {
+		return nil, nil, err
+	}
 	callCtx, cancel := context.WithTimeout(ctx, i.options.PageTimeout)
 	result, err := r.adapter.Push(callCtx, r.source, delivery)
 	cancel()
@@ -283,6 +287,11 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	var added []bool
 	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		accepted, added = []domain.AcceptedEvent{}, []bool{}
+		// Checked again here: a generation may have dropped the scope while
+		// the provider was answering.
+		if err := requireScopeActive(tx, r.source.ScopeID); err != nil {
+			return err
+		}
 		for _, observation := range result.Observations {
 			if err := validateObservation(tx, r, observation); err != nil {
 				return err
@@ -329,6 +338,9 @@ type IngressStatus struct {
 	// PacedSince is when the provider began deferring the current
 	// generation's pages (a rate limit); zero when it isn't.
 	PacedSince time.Time
+	// Inactive is a source whose scope the active generation has disabled or
+	// removed. It isn't scanned, so it is neither due nor behind.
+	Inactive bool
 }
 
 func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
@@ -348,6 +360,11 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 				return err
 			}
 			status := IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince}
+			scopeState, err := ScopeStateInTx(tx, r.source.ScopeID)
+			if err != nil {
+				return err
+			}
+			status.Inactive = scopeState != ScopeActive
 			for _, family := range r.families {
 				status.Families = append(status.Families, family)
 				if !family.ReDerivable {

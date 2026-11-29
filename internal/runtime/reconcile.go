@@ -128,6 +128,9 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		if e := getJSON(tx, ns, "state", &claimed); e != nil {
 			return e
 		}
+		if e := requireScopeActive(tx, r.source.ScopeID); e != nil {
+			return e
+		}
 		now := i.now()
 		if onlyDue && now.Before(claimed.NextDue) {
 			return ErrIngressBusy
@@ -211,6 +214,11 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		now := i.now()
 		if state.LeaseToken != token || !now.Before(state.LeaseUntil) {
 			return ErrScanLeaseLost
+		}
+		// A generation may have dropped the scope during the provider call.
+		// The lease lapses on its own, and the source isn't due meanwhile.
+		if e := requireScopeActive(tx, r.source.ScopeID); e != nil {
+			return e
 		}
 		prefix := "stage/" + identity(page.ScanID) + "/"
 		staged, e := tx.List(ns, prefix)
@@ -542,7 +550,7 @@ func (i *Ingress) DueSources(ctx context.Context) ([]string, error) {
 	now := i.now()
 	names := []string{}
 	for _, status := range statuses {
-		if !now.Before(status.NextDue) {
+		if !status.Inactive && !now.Before(status.NextDue) {
 			names = append(names, status.Name)
 		}
 	}
@@ -560,6 +568,10 @@ func (i *Ingress) ReconcileSource(ctx context.Context, name string) (ReconcileRe
 	result, e := i.reconcile(ctx, name, true)
 	if errors.Is(e, ErrIngressBusy) {
 		return result, e
+	}
+	if errors.Is(e, ErrScopeInactive) {
+		result.Accepted, result.ErrorCode = []domain.AcceptedEvent{}, "scope_inactive"
+		return result, nil
 	}
 	if e != nil && !errors.Is(e, ErrIngressProvider) && !errors.Is(e, extension.ErrInvalid) && !errors.Is(e, extension.ErrConflict) && !errors.Is(e, ErrScanLeaseLost) && !errors.Is(e, storage.ErrInvalid) && !errors.Is(e, storage.ErrConflict) && !errors.Is(e, storage.ErrNotFound) {
 		return result, e
