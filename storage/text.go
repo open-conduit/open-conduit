@@ -30,6 +30,8 @@ import (
 // refused input. Text a stored record already carries, written before the
 // rule, is kept: the record can still be updated, finished or cancelled,
 // an Event redelivered, and a KV namespace that holds entries written to.
+// A correlation key a stored Work carries is kept by every record: the
+// Events, Waits and Timers the runtime writes for that Work copy it.
 // A read, or a write naming a record, by such text finds what is stored
 // under it, so on a store that never held any it finds nothing.
 
@@ -159,10 +161,50 @@ func CheckText(tx Tx) Tx { return checkText{tx} }
 
 type checkText struct{ Tx }
 
+// unkept is keys without those a stored Work already carries: the
+// runtime copies a Work's keys into the new Events, Waits and Timers it
+// writes for it, so a key the Work keeps is kept by those too.
+func (c checkText) unkept(keys []domain.CorrelationKey) ([]domain.CorrelationKey, error) {
+	if validKeys(keys) {
+		return keys, nil
+	}
+	out := make([]domain.CorrelationKey, 0, len(keys))
+	for _, k := range keys {
+		if !validKey(k) {
+			_, err := c.Tx.WorkByCorrelation(k)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, ErrNotFound) {
+				return nil, err
+			}
+		}
+		out = append(out, k)
+	}
+	return out, nil
+}
+
+// eventKeyKept is e without its correlation key when a stored Work
+// carries the key.
+func (c checkText) eventKeyKept(e domain.Event) (domain.Event, error) {
+	if e.CorrelationKey == nil {
+		return e, nil
+	}
+	keys, err := c.unkept([]domain.CorrelationKey{*e.CorrelationKey})
+	if err == nil && len(keys) == 0 {
+		e.CorrelationKey = nil
+	}
+	return e, err
+}
+
 func (c checkText) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
-	// Only a redelivery of an Event already stored may carry such text:
-	// the store answers it as the duplicate it is.
-	if err := keptBy(eventTexts(e), func() (domain.AcceptedEvent, error) { return c.Tx.EventByDelivery(e.Source, e.DeliveryID) },
+	// Otherwise only a redelivery of an Event already stored may carry
+	// such text: the store answers it as the duplicate it is.
+	checked, err := c.eventKeyKept(e)
+	if err != nil {
+		return domain.AcceptedEvent{}, false, err
+	}
+	if err := keptBy(eventTexts(checked), func() (domain.AcceptedEvent, error) { return c.Tx.EventByDelivery(e.Source, e.DeliveryID) },
 		func(a domain.AcceptedEvent) []string { return eventTexts(a.Event) }); err != nil {
 		return domain.AcceptedEvent{}, false, err
 	}
@@ -184,7 +226,12 @@ func (c checkText) SetEventScope(eventID, scopeID domain.ID) error {
 }
 
 func (c checkText) PutWork(w domain.Work, expected domain.Revision) error {
-	if err := keptBy(workTexts(w), func() (domain.Work, error) { return c.Tx.Work(w.ID) }, workTexts); err != nil {
+	checked := w
+	var err error
+	if checked.CorrelationKeys, err = c.unkept(w.CorrelationKeys); err != nil {
+		return err
+	}
+	if err := keptBy(workTexts(checked), func() (domain.Work, error) { return c.Tx.Work(w.ID) }, workTexts); err != nil {
 		return err
 	}
 	return c.Tx.PutWork(w, expected)
@@ -219,7 +266,12 @@ func (c checkText) Claim(execution domain.ID, owner string, ttl time.Duration) (
 }
 
 func (c checkText) PutTimer(t domain.Timer, expected domain.Revision) error {
-	if err := keptBy(timerTexts(t), func() (domain.Timer, error) { return c.Tx.Timer(t.ID) }, timerTexts); err != nil {
+	checked := t
+	var err error
+	if checked.Event, err = c.eventKeyKept(t.Event); err != nil {
+		return err
+	}
+	if err := keptBy(timerTexts(checked), func() (domain.Timer, error) { return c.Tx.Timer(t.ID) }, timerTexts); err != nil {
 		return err
 	}
 	return c.Tx.PutTimer(t, expected)
@@ -228,7 +280,12 @@ func (c checkText) PutTimer(t domain.Timer, expected domain.Revision) error {
 func (c checkText) FireTimer(id domain.ID, expected domain.Revision, next *domain.Timer) error {
 	if next != nil {
 		// A rearm keeps what the timer it replaces carried.
-		if err := keptBy(timerTexts(*next), func() (domain.Timer, error) { return c.Tx.Timer(id) }, timerTexts); err != nil {
+		checked := *next
+		var err error
+		if checked.Event, err = c.eventKeyKept(next.Event); err != nil {
+			return err
+		}
+		if err := keptBy(timerTexts(checked), func() (domain.Timer, error) { return c.Tx.Timer(id) }, timerTexts); err != nil {
 			return err
 		}
 	}
@@ -236,7 +293,12 @@ func (c checkText) FireTimer(id domain.ID, expected domain.Revision, next *domai
 }
 
 func (c checkText) PutWait(w domain.Wait, expected domain.Revision) error {
-	if err := keptBy(waitTexts(w), func() (domain.Wait, error) { return c.Tx.Wait(w.ID) }, waitTexts); err != nil {
+	checked := w
+	var err error
+	if checked.Match.Keys, err = c.unkept(w.Match.Keys); err != nil {
+		return err
+	}
+	if err := keptBy(waitTexts(checked), func() (domain.Wait, error) { return c.Tx.Wait(w.ID) }, waitTexts); err != nil {
 		return err
 	}
 	return c.Tx.PutWait(w, expected)
