@@ -1,6 +1,6 @@
 ---
 title: Add tools from MCP servers
-description: Give every agent the tools of an MCP server, local or remote, as toolbelt operations, with the server sandboxed, its secrets kept from the model and every call in run history.
+description: Give every agent the tools of an MCP server, local or remote, as toolbelt operations, and let them wait on its events, with the server sandboxed, its secrets kept from the model and every call in run history.
 ---
 
 An MCP server is the quickest way to give agents a tool of your own, such as looking up a customer in your CRM, without writing an extension. The `mcp` package runs the server, or reaches it over HTTP, and turns each tool you list into a toolbelt operation such as `mcp.crm.lookup_customer`. Every executor that reaches the toolbelt gets it: Claude Code, Codex, the [Chat Completions executor](../chat-completions/) and shell scripts. Grants, gates and run history apply as they do to any other operation, and the server's secrets reach the server, never the model.
@@ -95,6 +95,38 @@ Each tool is the operation `mcp.<entry>.<operation>`: here `mcp.crm.lookup_custo
 
 A tool whose server name isn't a valid operation name, such as `lookupCustomer`, takes `"operation": "lookup_customer"`. A tool can join a toolset of its own with `"toolset": "read"`, granted as `@mcp.crm.read`, instead of `tools`.
 
+## Wait on a server's events
+
+A server on MCP 2026-07-28 that offers the events extension can tell an agent when something happens: an email arriving, an incident opening. List each event type you take in the entry's `events`, with its description and schemas exactly as the server's `events/list` gives them:
+
+```json
+"events": [
+  {
+    "name": "email.received",
+    "description": "Fires when a new email arrives in the inbox",
+    "input_schema": {
+      "type": "object",
+      "properties": { "from": { "type": "string" } }
+    },
+    "payload_schema": {
+      "type": "object",
+      "properties": { "subject": { "type": "string" }, "from": { "type": "string" } }
+    }
+  }
+]
+```
+
+Each becomes a wait, `mcp.<entry>.<operation>_wait`: here `mcp.mail.email_received_wait`. Grant them all with `@mcp.mail.events`. An agent calls it with a `reason`, the event's `arguments` and optionally `until`, ends its turn, and is resumed with the event when it comes. It never handles a subscription, a cursor or a secret. An entry can list events without any tools.
+
+How the events arrive is the bridge's choice:
+
+- **Webhook**, for an `mcp-http` entry when the server offers it and Open Conduit has an `https` public URL (`settings.webhooks.public_url`, or a tunnel's). The bridge makes a signing secret, gives the server a callback beneath `/mcp/events/`, and checks every delivery's signature and time before accepting it.
+- **Poll** otherwise, as for every `mcp-stdio` server, at the interval the server asks for.
+
+Limit an event to one with `"delivery": ["poll"]` or `["webhook"]`. The subscription is refreshed only while an agent waits on it, and let go once none does.
+
+The agent is also resumed, rather than left waiting, when the server says it may have skipped events (it is told to check with the server's tools), and when the subscription ends: the server ended it, or changed or dropped the event. An event the server changes is refused as `drifted`, as a tool is, until you re-apply its description and schemas.
+
 ## When the server changes a tool
 
 The tool's description and schema in your config are what you approved. Before every call, the bridge checks that the server still offers the tool with exactly that description and schema. If the server has rewritten the description, changed the schema or dropped the tool, the call is refused as `drifted` and the server isn't called. That matters because a description is text the agent reads as instructions.
@@ -118,3 +150,5 @@ Unless a binding sets `strict_mcp`, Claude Code also loads the MCP servers in yo
 | `server_unavailable` | The server didn't start or answer. Run its command, or reach its URL, by hand to see why. A secret it needs may have no value in the scope. |
 | `tool_error`, `tool_failed` | The tool or the server refused the call, or the server asked for input the bridge can't give. The message says which. |
 | `invalid_tool` | The server's schema for the tool marks an argument as an HTTP header in a way MCP 2026-07-28 doesn't allow. The server has to fix its schema; until it does the tool can't be called over HTTP. |
+| `unsupported` | A wait on a server that doesn't offer events, or on an event that can't be delivered here: one the server offers only by webhook, from a stdio entry or without an `https` public URL. |
+| `invalid_arguments` | The wait's arguments don't match the event's input schema, or the server refused them. |

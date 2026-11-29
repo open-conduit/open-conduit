@@ -568,7 +568,8 @@ Extension entry `config`:
 | `secret_headers` |  | Headers set from the entry's secrets: header to secret name. |
 | `bearer_secret` |  | A secret the entry selects, sent as the bearer token. |
 | `timeout_seconds` | `60` | How long one call, or the server's start, may take. |
-| `tools` |  | Required. The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools) and retry_safe (default false). |
+| `tools` |  | The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools) and retry_safe (default false). An entry lists tools, events or both. |
+| `events` |  | The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait. |
 
 ### MCP bridge (mcp-stdio) (`mcp-stdio`)
 
@@ -582,7 +583,8 @@ Extension entry `config`:
 | `env` |  | Variables the server sees, besides PATH, HOME and LANG. |
 | `secret_env` |  | Variables set from the entry's secrets: variable to secret name. |
 | `timeout_seconds` | `60` | How long one call, or the server's start, may take. |
-| `tools` |  | Required. The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools) and retry_safe (default false). |
+| `tools` |  | The tools taken from the server, each with name, its description and input_schema exactly as the server lists them, and optionally operation, summary, toolset (default tools) and retry_safe (default false). An entry lists tools, events or both. |
+| `events` |  | The event types taken from the server (MCP 2026-07-28 with the events extension), each with name, its description, input_schema and payload_schema exactly as events/list gives them, and optionally operation (default the name with dots as underscores), summary, toolset (default events) and delivery (webhook, poll or both, the default). Each becomes the wait operation <operation>_wait. |
 
 ### ngrok tunnel (`ngrok`)
 

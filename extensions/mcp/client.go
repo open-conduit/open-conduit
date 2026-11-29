@@ -31,8 +31,9 @@ const (
 	LegacyVersion = "2025-06-18"
 )
 
-// EventsExtension and TasksExtension are the extensions later work looks
-// for in a server's capabilities. The bridge uses neither yet.
+// EventsExtension is the extension a server offers events with, which the
+// bridge's event waits use; TasksExtension is one later work looks for in
+// a server's capabilities.
 const (
 	EventsExtension = "io.modelcontextprotocol/events"
 	TasksExtension  = "io.modelcontextprotocol/tasks"
@@ -134,9 +135,15 @@ func (s *session) request(id int64, method string, params map[string]any) ([]byt
 		if params == nil {
 			params = map[string]any{}
 		}
-		params["_meta"] = map[string]any{metaVersion: s.version, metaClientInfo: clientInfo, metaCapabilities: map[string]any{}}
+		// The bridge declares events, which it understands, only on the
+		// events requests it sends.
+		caps := map[string]any{}
+		if strings.HasPrefix(method, "events/") {
+			caps["extensions"] = map[string]any{EventsExtension: map[string]any{}}
+		}
+		params["_meta"] = map[string]any{metaVersion: s.version, metaClientInfo: clientInfo, metaCapabilities: caps}
 		h.Set("Mcp-Method", method)
-		if name, ok := params["name"].(string); ok && method == "tools/call" {
+		if name, ok := params["name"].(string); ok && (method == "tools/call" || strings.HasPrefix(method, "events/")) {
 			h.Set("Mcp-Name", headerText(name))
 		}
 	}
@@ -314,6 +321,105 @@ func (s *session) callTool(ctx context.Context, name string, schema, args json.R
 		return CallResult{}, &rpcError{Code: -32603, Message: errInputRequired.Error()}
 	}
 	return out, err
+}
+
+// ServerEvent is an event type as a server lists it (events/list).
+type ServerEvent struct {
+	Name          string          `json:"name"`
+	Description   string          `json:"description,omitempty"`
+	Delivery      []string        `json:"delivery,omitempty"`
+	InputSchema   json.RawMessage `json:"inputSchema,omitempty"`
+	PayloadSchema json.RawMessage `json:"payloadSchema,omitempty"`
+}
+
+// Occurrence is one event a server delivers: in a poll's result, or as a
+// webhook's body.
+type Occurrence struct {
+	EventID   string          `json:"eventId"`
+	Name      string          `json:"name"`
+	Timestamp string          `json:"timestamp"`
+	Data      json.RawMessage `json:"data"`
+	Cursor    *string         `json:"cursor,omitempty"`
+}
+
+// pollResult is an events/poll result.
+type pollResult struct {
+	Events     []Occurrence `json:"events"`
+	Cursor     *string      `json:"cursor"`
+	Truncated  bool         `json:"truncated"`
+	HasMore    bool         `json:"hasMore"`
+	NextPollMs int64        `json:"nextPollMs"`
+}
+
+// subscribeResult is an events/subscribe result.
+type subscribeResult struct {
+	ID            string  `json:"id"`
+	RefreshBefore *string `json:"refreshBefore"`
+	Cursor        *string `json:"cursor"`
+	Truncated     bool    `json:"truncated"`
+}
+
+// events lists every event type the server offers now.
+func (s *session) events(ctx context.Context) ([]ServerEvent, error) {
+	var all []ServerEvent
+	cursor := ""
+	for range maxPages {
+		var params map[string]any
+		if cursor != "" {
+			params = map[string]any{"cursor": cursor}
+		}
+		var page struct {
+			Events     []ServerEvent `json:"events"`
+			NextCursor string        `json:"nextCursor,omitempty"`
+		}
+		if err := s.call(ctx, "events/list", params, nil, &page); err != nil {
+			return nil, fmt.Errorf("events/list: %w", err)
+		}
+		all = append(all, page.Events...)
+		if page.NextCursor == "" {
+			return all, nil
+		}
+		cursor = page.NextCursor
+	}
+	return nil, errors.New("events/list: the server's list doesn't end")
+}
+
+// eventCall sends one of the events requests that names a subscription
+// (events/poll, events/subscribe, events/unsubscribe): over HTTP, the
+// arguments the event's pinned input schema marks with x-mcp-header go as
+// Mcp-Param headers too.
+func (s *session) eventCall(ctx context.Context, method, name string, schema, args json.RawMessage, params map[string]any, out any) error {
+	var extra http.Header
+	if _, ok := s.t.(*httpTransport); ok {
+		var err error
+		if extra, err = paramHeaders(schema, args); err != nil {
+			return err
+		}
+	}
+	params["name"], params["arguments"] = name, args
+	return s.call(ctx, method, params, extra, out)
+}
+
+// poll asks for the events after cursor (nil: start from now).
+func (s *session) poll(ctx context.Context, name string, schema, args json.RawMessage, cursor *string) (pollResult, error) {
+	var out pollResult
+	err := s.eventCall(ctx, "events/poll", name, schema, args, map[string]any{"cursor": cursor, "maxEvents": maxPollEvents}, &out)
+	return out, err
+}
+
+// subscribe asks for, or refreshes, a webhook subscription to url, signed
+// with secret, from cursor, for about ttl.
+func (s *session) subscribe(ctx context.Context, name string, schema, args json.RawMessage, url, secret string, cursor *string, ttl time.Duration) (subscribeResult, error) {
+	var out subscribeResult
+	err := s.eventCall(ctx, "events/subscribe", name, schema, args, map[string]any{
+		"delivery": map[string]any{"mode": "webhook", "url": url, "secret": secret},
+		"cursor":   cursor, "ttlMs": ttl.Milliseconds()}, &out)
+	return out, err
+}
+
+// unsubscribe ends a webhook subscription to url.
+func (s *session) unsubscribe(ctx context.Context, name string, schema, args json.RawMessage, url string) error {
+	return s.eventCall(ctx, "events/unsubscribe", name, schema, args, map[string]any{"delivery": map[string]any{"url": url}}, nil)
 }
 
 func (s *session) close() error { return s.t.close() }
