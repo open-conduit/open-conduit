@@ -66,12 +66,15 @@ const (
 // Loss is the families' loss limitation.
 const Loss = "an event the MCP server sends while the bridge can't accept it is lost unless the server replays it from the subscription's cursor; when the server reports it skipped events, the bridge records mcp.event.skipped"
 
-// Families are the bridge's event families. None is re-derivable: the
-// server keeps no history the bridge could read again.
+// Families are the bridge's event and task families. None is
+// re-derivable: the server keeps no history the bridge could read again.
 func Families() []extension.EventFamily {
 	var out []extension.EventFamily
 	for _, t := range []string{TypeOccurred, TypeSkipped, TypeEnded, TypeSubscription} {
 		out = append(out, extension.EventFamily{Type: t, Loss: Loss})
+	}
+	for _, t := range []string{TypeTaskStatus, TypeTaskEnded} {
+		out = append(out, extension.EventFamily{Type: t, Loss: TaskLoss})
 	}
 	return out
 }
@@ -363,6 +366,9 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 	if err != nil {
 		return extension.WaitPlan{}, refuse("undeclared", "the entry's config no longer declares this operation")
 	}
+	if tool, ok := cfg.taskTool(c.Operation); ok {
+		return b.taskWait(ctx, h, a, c, tool)
+	}
 	ev, ok := cfg.event(c.Operation)
 	if !ok {
 		return extension.WaitPlan{}, refuse("undeclared", "the entry's config no longer declares this operation")
@@ -373,20 +379,9 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 	if len(bytes.TrimSpace(c.Input.Data)) == 0 || dec.Decode(&in) != nil {
 		return extension.WaitPlan{}, refuse("invalid_input", "the input is {reason, arguments?, until?}")
 	}
-	in.Reason = strings.TrimSpace(in.Reason)
-	if in.Reason == "" || len(in.Reason) > maxReason || strings.ContainsAny(in.Reason, "\n\t") {
-		return extension.WaitPlan{}, refuse("invalid_input", fmt.Sprintf("reason is one line of at most %d bytes on what you are waiting for", maxReason))
-	}
-	var until *time.Time
-	if in.Until != "" {
-		t, err := time.Parse(time.RFC3339, in.Until)
-		if err != nil {
-			return extension.WaitPlan{}, refuse("invalid_input", "until is an ISO 8601 time with Z or an offset, such as 2026-10-25T09:00:00Z")
-		}
-		if !t.After(b.o.Now()) {
-			return extension.WaitPlan{}, refuse("invalid_input", "until has already passed")
-		}
-		until = &t
+	until, err := b.waitTerms(&in.Reason, in.Until)
+	if err != nil {
+		return extension.WaitPlan{}, err
 	}
 	args, err := canonical(in.Arguments)
 	if err != nil {
@@ -666,12 +661,14 @@ type EventPayload struct {
 
 // envelope is a delivery the bridge hands its own ingress source: one
 // Event of kind Kind for each holder, identified by ID within the holder.
+// An event family's carries Payload, a task family's Task.
 type envelope struct {
 	Kind    string       `json:"kind"`
 	ID      string       `json:"id"`
 	Holders []string     `json:"holders"`
 	At      time.Time    `json:"at"`
 	Payload EventPayload `json:"payload"`
+	Task    *TaskPayload `json:"task,omitempty"`
 }
 
 // DeliveryContentType is the content type of the bridge's deliveries to
@@ -704,10 +701,19 @@ func Push(src extension.Source, d extension.Delivery) (extension.PushResult, err
 		return out, extension.ErrInvalid
 	}
 	var env envelope
-	if err := json.Unmarshal(d.Body, &env); err != nil || env.ID == "" || len(env.Holders) == 0 || !slices.Contains([]string{TypeOccurred, TypeSkipped, TypeEnded, TypeSubscription}, env.Kind) {
+	if err := json.Unmarshal(d.Body, &env); err != nil || env.ID == "" || len(env.Holders) == 0 {
 		return out, extension.ErrInvalid
 	}
-	data, _ := json.Marshal(env.Payload)
+	payload := domain.Payload{Schema: SchemaEvent}
+	switch {
+	case taskFamily(env.Kind) && env.Task != nil:
+		payload.Schema = SchemaTask
+		payload.Data, _ = json.Marshal(env.Task)
+	case slices.Contains([]string{TypeOccurred, TypeSkipped, TypeEnded, TypeSubscription}, env.Kind) && env.Task == nil:
+		payload.Data, _ = json.Marshal(env.Payload)
+	default:
+		return out, extension.ErrInvalid
+	}
 	at := env.At.UTC()
 	if at.IsZero() {
 		at = d.ReceivedAt.UTC()
@@ -720,7 +726,7 @@ func Push(src extension.Source, d extension.Delivery) (extension.PushResult, err
 		sum := sha256.Sum256([]byte(src.Namespace + "\x00" + id))
 		out.Events = append(out.Events, domain.Event{ID: domain.ID("mcp-" + hex.EncodeToString(sum[:20])), Type: env.Kind, Source: src.Namespace, DeliveryID: id,
 			OccurredAt: at, ReceivedAt: at, CorrelationKey: &domain.CorrelationKey{Source: src.Namespace, ExternalID: k},
-			Data: domain.Payload{Schema: SchemaEvent, Data: data}})
+			Data: payload})
 	}
 	return out, nil
 }
@@ -784,7 +790,8 @@ func holderKeys(hs []holder) []string {
 
 // Tick is the events task's run: it polls each subscription that is due,
 // refreshes each webhook due a refresh, and lets go of those no wait
-// holds any more. It returns when it next has something to do.
+// holds any more; and it polls each task that is due (tickTasks). It
+// returns when it next has something to do.
 func (b *Bridge) Tick(ctx context.Context, h EventHost) (time.Time, error) {
 	entries, err := h.List(ctx, SubsNamespace, "")
 	if err != nil {
@@ -805,7 +812,7 @@ func (b *Bridge) Tick(ctx context.Context, h EventHost) (time.Time, error) {
 			next = earliest(next, at)
 		}
 	}
-	return next, nil
+	return b.tickTasks(ctx, h, next)
 }
 
 func earliest(a, b time.Time) time.Time {
@@ -1265,14 +1272,25 @@ func Sign(secret, id, ts string, body []byte) string {
 // be read).
 func RenderEvent(e domain.Event, source func(domain.ID) (domain.Event, bool)) (string, bool) {
 	src := e
-	if e.Type == TypeWoke {
+	if e.Type == TypeWoke || e.Type == TypeTaskWoke {
+		what := "An MCP event wait"
+		if e.Type == TypeTaskWoke {
+			what = "A wait on an MCP task"
+		}
 		var ok bool
 		if source == nil {
-			return "### An MCP event wait ended\nWhat ended it could not be read.", true
+			return "### " + what + " ended\nWhat ended it could not be read.", true
 		}
 		if src, ok = source(e.CausationID); !ok {
-			return "### An MCP event wait ended\nWhat ended it could not be read.", true
+			return "### " + what + " ended\nWhat ended it could not be read.", true
 		}
+	}
+	if src.Data.Schema == SchemaTask {
+		var p TaskPayload
+		if json.Unmarshal(src.Data.Data, &p) != nil {
+			return "", false
+		}
+		return renderTask(src.Type, p)
 	}
 	var p EventPayload
 	if src.Data.Schema != SchemaEvent || json.Unmarshal(src.Data.Data, &p) != nil {

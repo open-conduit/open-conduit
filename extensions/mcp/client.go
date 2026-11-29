@@ -32,8 +32,8 @@ const (
 )
 
 // EventsExtension is the extension a server offers events with, which the
-// bridge's event waits use; TasksExtension is one later work looks for in
-// a server's capabilities.
+// bridge's event waits use; TasksExtension is the one a server runs a
+// long tool call as a task with (tasks.go).
 const (
 	EventsExtension = "io.modelcontextprotocol/events"
 	TasksExtension  = "io.modelcontextprotocol/tasks"
@@ -72,9 +72,29 @@ type CallResult struct {
 	Content           []json.RawMessage `json:"content"`
 	StructuredContent json.RawMessage   `json:"structuredContent,omitempty"`
 	IsError           bool              `json:"isError,omitempty"`
-	// ResultType is "complete" or "input_required" in ModernVersion, and
-	// absent before it.
+	// ResultType is "complete", "input_required" or, to a client that
+	// declared the tasks extension, "task" in ModernVersion, and absent
+	// before it.
 	ResultType string `json:"resultType,omitempty"`
+	// The task, when ResultType is "task".
+	ServerTask
+}
+
+// ServerTask is a task as the tasks extension describes it: in a
+// tools/call result of resultType "task", or a tasks/get result, which
+// carries the call's result once it completed and its error once it
+// failed.
+type ServerTask struct {
+	TaskID         string          `json:"taskId,omitempty"`
+	Status         string          `json:"status,omitempty"`
+	StatusMessage  string          `json:"statusMessage,omitempty"`
+	CreatedAt      string          `json:"createdAt,omitempty"`
+	LastUpdatedAt  string          `json:"lastUpdatedAt,omitempty"`
+	TTLMs          *int64          `json:"ttlMs,omitempty"`
+	PollIntervalMs int64           `json:"pollIntervalMs,omitempty"`
+	Result         json.RawMessage `json:"result,omitempty"`
+	Error          *rpcError       `json:"error,omitempty"`
+	InputRequests  json.RawMessage `json:"inputRequests,omitempty"`
 }
 
 // rpcError is a JSON-RPC error a server answered.
@@ -123,10 +143,13 @@ func (s *session) offers(extension string) bool {
 }
 
 // request is a request's body and its HTTP headers. A ModernVersion
-// request carries the revision, the client and its capabilities (none)
-// in its _meta, and over HTTP the revision, the method and, for
-// tools/call, the tool's name as headers too.
-func (s *session) request(id int64, method string, params map[string]any) ([]byte, http.Header) {
+// request carries the revision, the client and its capabilities in its
+// _meta, and over HTTP the revision, the method and, for tools/call, the
+// tool's name (for tasks/*, the task's ID) as headers too. The client
+// declares an extension only on the requests that use it: events on
+// events/*, and tasks on tasks/* and on a tools/call that may become a
+// task (tasks).
+func (s *session) request(id int64, method string, params map[string]any, tasks bool) ([]byte, http.Header) {
 	h := http.Header{}
 	if s.version != "" {
 		h.Set("MCP-Protocol-Version", s.version)
@@ -135,16 +158,20 @@ func (s *session) request(id int64, method string, params map[string]any) ([]byt
 		if params == nil {
 			params = map[string]any{}
 		}
-		// The bridge declares events, which it understands, only on the
-		// events requests it sends.
 		caps := map[string]any{}
-		if strings.HasPrefix(method, "events/") {
+		switch {
+		case strings.HasPrefix(method, "events/"):
 			caps["extensions"] = map[string]any{EventsExtension: map[string]any{}}
+		case strings.HasPrefix(method, "tasks/") || tasks:
+			caps["extensions"] = map[string]any{TasksExtension: map[string]any{}}
 		}
 		params["_meta"] = map[string]any{metaVersion: s.version, metaClientInfo: clientInfo, metaCapabilities: caps}
 		h.Set("Mcp-Method", method)
 		if name, ok := params["name"].(string); ok && (method == "tools/call" || strings.HasPrefix(method, "events/")) {
 			h.Set("Mcp-Name", headerText(name))
+		}
+		if id, ok := params["taskId"].(string); ok && strings.HasPrefix(method, "tasks/") {
+			h.Set("Mcp-Name", headerText(id))
 		}
 	}
 	var p any
@@ -163,8 +190,13 @@ func (s *session) request(id int64, method string, params map[string]any) ([]byt
 // call sends a request, with extra headers (over HTTP), and decodes its
 // result into out.
 func (s *session) call(ctx context.Context, method string, params map[string]any, extra http.Header, out any) error {
+	return s.send(ctx, method, params, extra, false, out)
+}
+
+// send is call, declaring the tasks extension on a tools/call when tasks.
+func (s *session) send(ctx context.Context, method string, params map[string]any, extra http.Header, tasks bool, out any) error {
 	id := s.nextID.Add(1)
-	req, h := s.request(id, method, params)
+	req, h := s.request(id, method, params, tasks)
 	for k, v := range extra {
 		h[k] = v
 	}
@@ -303,8 +335,9 @@ var errInputRequired = errors.New("the server asked for input before completing 
 
 // callTool calls a tool. schema is the tool's pinned input schema: over
 // HTTP in ModernVersion, the arguments it marks with x-mcp-header go as
-// Mcp-Param headers too.
-func (s *session) callTool(ctx context.Context, name string, schema, args json.RawMessage) (CallResult, error) {
+// Mcp-Param headers too. With tasks, the call declares the tasks
+// extension, so the server may answer with a task (resultType "task").
+func (s *session) callTool(ctx context.Context, name string, schema, args json.RawMessage, tasks bool) (CallResult, error) {
 	if len(bytes.TrimSpace(args)) == 0 || string(bytes.TrimSpace(args)) == "null" {
 		args = json.RawMessage(`{}`)
 	}
@@ -316,11 +349,27 @@ func (s *session) callTool(ctx context.Context, name string, schema, args json.R
 		}
 	}
 	var out CallResult
-	err := s.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, extra, &out)
+	err := s.send(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, extra, tasks, &out)
 	if err == nil && out.ResultType == "input_required" {
 		return CallResult{}, &rpcError{Code: -32603, Message: errInputRequired.Error()}
 	}
+	if err == nil && out.ResultType == "task" && (!tasks || out.TaskID == "") {
+		return CallResult{}, errors.New("the server answered with a task the bridge didn't ask for, or one without an ID")
+	}
 	return out, err
+}
+
+// getTask asks for a task's state, and its result once it has one.
+func (s *session) getTask(ctx context.Context, id string) (ServerTask, error) {
+	var out ServerTask
+	err := s.call(ctx, "tasks/get", map[string]any{"taskId": id}, nil, &out)
+	return out, err
+}
+
+// cancelTask asks the server to cancel a task. Cancelling is cooperative:
+// the server may finish it anyway.
+func (s *session) cancelTask(ctx context.Context, id string) error {
+	return s.call(ctx, "tasks/cancel", map[string]any{"taskId": id}, nil, nil)
 }
 
 // ServerEvent is an event type as a server lists it (events/list).

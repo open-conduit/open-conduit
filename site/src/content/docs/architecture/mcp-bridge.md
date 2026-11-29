@@ -1,6 +1,6 @@
 ---
 title: "The MCP bridge"
-description: "How the mcp package turns the tools an operator lists from MCP servers into toolbelt operations, and their events into waits: entry operations, the pinned description and schema, retries, the MCP revisions it speaks, event subscriptions by webhook or poll, the sandboxed stdio launch and remote servers."
+description: "How the mcp package turns the tools an operator lists from MCP servers into toolbelt operations, and their events into waits: entry operations, the pinned description and schema, retries, the MCP revisions it speaks, event subscriptions by webhook or poll, long tool calls as MCP tasks, the sandboxed stdio launch and remote servers."
 ---
 
 :::tip
@@ -11,7 +11,7 @@ The MCP bridge lets an operator give agents their own tools without writing an e
 
 The alternative, an operator's MCP servers loaded straight into Claude Code (as a binding without `strict_mcp` does), bypasses all of that. Those calls are invisible to Open Conduit and unchecked by it, the server's secrets sit in the agent's config, and other executors don't get the tools.
 
-The bridge is the bundled package [`extensions/mcp`](https://github.com/open-conduit/open-conduit/tree/main/extensions/mcp), served as `open-conduit extension-run mcp`. It is built on public contracts any installed package can use: [entry operations](../extension-protocol/#entry-operations), calls and waits, and [entry sandboxes](../sandboxes/#entry-processes), and for [events](#events) translated waits with a dependency, ingress sources and families, a webhook path, a planned task and its KV. Nothing in the core knows about MCP.
+The bridge is the bundled package [`extensions/mcp`](https://github.com/open-conduit/open-conduit/tree/main/extensions/mcp), served as `open-conduit extension-run mcp`. It is built on public contracts any installed package can use: [entry operations](../extension-protocol/#entry-operations), calls and waits, and [entry sandboxes](../sandboxes/#entry-processes), and for [events](#events) and [tasks](#tasks) translated waits with a dependency, ingress sources and families, a webhook path, a planned task and its KV. Nothing in the core knows about MCP.
 
 ## Entry types
 
@@ -37,6 +37,7 @@ Each tool in `tools` is:
 | `summary` | The operation's one-line summary. Default: the description's first line, cut to 200 bytes. |
 | `toolset` | The toolset within the entry the operation joins, default `tools`. |
 | `retry_safe` | Whether a call may be sent again when its outcome wasn't recorded. Default `false`. |
+| `task` | Whether a server that offers MCP Tasks may run a call as a [task](#tasks). It also gives the tool the wait operation `<operation>_wait`, in the same toolset. Default `false`. |
 
 The package answers `validate` with one [entry operation](../extension-protocol/#entry-operations) per tool, read from the config alone, so `config check` resolves grants without starting a server. The operation is `mcp.<entry>.<operation>`, with the description as its guidance and the pinned schema as its input. `@mcp.<entry>.tools` grants every tool of an entry that keeps the default toolset.
 
@@ -57,6 +58,7 @@ For a tool without `retry_safe`, the bridge marks the request in its KV (`mcp.ca
 - The same request again, once its outcome is recorded, gets the same answer without reaching the server. A result larger than 256 KiB isn't kept, so its repeat is refused as `already_done`.
 - The same request again while the mark has no outcome, because the call went out and nothing came back, is refused as `unknown_outcome`. The agent is told to check the system the tool acts on before asking again with a new request.
 - A call with no request ID isn't marked.
+- A call that became a [task](#tasks) records the task's ID with its mark, and its outcome is the answer that the call is running. The same request again gets that answer, so it never starts a second task. A call cut off before the server's answer came back is `unknown_outcome`, as any other is, so it isn't sent again either, even if the server started a task for it.
 
 A tool marked `retry_safe` is sent every time. A task, `mcp-sweep-calls`, deletes marks older than seven days every hour.
 
@@ -64,11 +66,11 @@ A tool marked `retry_safe` is sent every time. A task, `mcp-sweep-calls`, delete
 
 The bridge speaks MCP 2026-07-28 to a server that offers it, and 2025-06-18 (or an older revision the server answers with) to one that doesn't. It finds out when it starts a session, on whichever transport:
 
-- It sends `server/discover`. A result whose `supportedVersions` lists `2026-07-28` makes the session a 2026-07-28 one, and the server's extensions are read from its `capabilities.extensions` and kept with the session. An [event wait](#events) needs the server to offer Events (`io.modelcontextprotocol/events`); Tasks (`io.modelcontextprotocol/tasks`) is recorded for later work.
+- It sends `server/discover`. A result whose `supportedVersions` lists `2026-07-28` makes the session a 2026-07-28 one, and the server's extensions are read from its `capabilities.extensions` and kept with the session. An [event wait](#events) needs the server to offer Events (`io.modelcontextprotocol/events`), and a [task](#tasks) needs it to offer Tasks (`io.modelcontextprotocol/tasks`).
 - Anything else means the server speaks an older revision, and the bridge initializes it: `initialize` asking for 2025-06-18, then `notifications/initialized`. That covers a JSON-RPC error of any code, an HTTP error status without one, a result that doesn't list 2026-07-28, and no answer within five seconds, since a server of an older revision may ignore a request it doesn't know before `initialize`.
 - The one exception is an unsupported-version error (`-32022`) whose `supported` names only later revisions. Initializing such a server can't work, so the call fails as `server_unavailable` and the message names its revisions.
 
-A 2026-07-28 session is stateless. Every request names the revision, the client and its capabilities in `params._meta` (`io.modelcontextprotocol/protocolVersion`, `…/clientInfo` and `…/clientCapabilities`). The bridge declares no capabilities, but for the events extension on its own `events/*` requests. There is no `initialize`, no session ID and no notification but `notifications/cancelled`, which only stdio carries.
+A 2026-07-28 session is stateless. Every request names the revision, the client and its capabilities in `params._meta` (`io.modelcontextprotocol/protocolVersion`, `…/clientInfo` and `…/clientCapabilities`). The bridge declares no capabilities except two extensions: Events, on its own `events/*` requests, and Tasks, on `tasks/*` requests and on a `tools/call` that may become a task. There is no `initialize`, no session ID and no notification but `notifications/cancelled`, which only stdio carries.
 
 Everything above is the same in both: the bridge still lists before each call, pins, guards retries and refuses redirects. A session is kept per entry, as before; for a 2026-07-28 server it holds only the revision and the extensions.
 
@@ -142,6 +144,41 @@ The bridge renders each for the agent's next turn, the alias included, marking a
 
 The task refreshes a webhook subscription at four fifths of its grant, and polls a poll's when it is due, but only for the waits that still hold it. A wait holds it while its Work isn't finished, the Work's latest event wait is this one (a second wait by the same Work takes the first's place), and the Work is parked on a Wait the bridge declared since, or hasn't parked yet within fifteen minutes of asking (the segment that asked may still be running). `state.waits` is enough to tell: it gives each Wait's state, owner and time. A wait that no longer holds it is released, and a subscription no wait holds is let go: a webhook is unsubscribed, or lapses at its grant if that fails, and a poll just stops. So a Work that wakes, is cancelled or times out costs at most one grant. Nothing new was needed in the core.
 
+## Tasks
+
+A tool can take longer than a call should block for: a deploy, a build, a report. MCP's [tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663)) lets a 2026-07-28 server answer such a call with a task, which the client follows with `tasks/get`. The bridge follows it, so the agent asks for the outcome and never handles a task ID.
+
+### The call
+
+A tool the entry marks `task: true` declares Tasks on its `tools/call` when four things hold: the call comes from a Work, the server offers Tasks, the host can accept Events for it, and the session is 2026-07-28. The server decides. It may answer at once with the result, as any call is answered, or with `resultType: "task"` and the task's ID, status, `ttlMs` and `pollIntervalMs`. A task answer doesn't block the call. The bridge records the task in its KV (`mcp.tasks`), keyed by scope, entry and the server's task ID, with the Work that called it. It accepts a `started` Event on the task's own key, wakes the `mcp-events` task, and answers the call with schema `mcp.task.v1`: the tool, its wait, the task's status, and `next`, which tells the agent the call is running and to call `mcp.<entry>.<operation>_wait` when it needs the result. If the bridge can't record the task, nothing would follow it, so it cancels the task and refuses the call as `server_unavailable`. A tool without `task`, a server without Tasks, or a call outside a Work, is answered synchronously as before.
+
+An entry operation's name can't hold a dot, so the wait is `<operation>_wait`, as an event's is. It must not collide with another of the entry's operations, and config check refuses one that does.
+
+### The wait
+
+`mcp.<entry>.<operation>_wait` takes `reason` and `until`, as an event wait does, and nothing else. It waits on the latest task that this Work's calls of the tool started. A Work with none is refused as `no_task`. Its plan waits for `mcp.task.woke`, with one dependency on the task's key for `mcp.task.ended`. The dependency isn't `from_now`, so a task that ended before the agent waited wakes the wait at once with its outcome, and waiting again after waking does the same.
+
+### Polling
+
+The `mcp-events` task polls each task with `tasks/get` when it is due. It tells the host when it next has something to do, and never polls in a loop. A task is due at the server's `pollIntervalMs` (at least a second apart, 30 seconds when the server names none). Each change of status, status message or `lastUpdatedAt` is accepted as a `mcp.task.status` Event on the task's key. Once the task ends, its outcome is accepted as `mcp.task.ended`:
+
+- **`completed`** carries the tool's result under `result`, shaped as `mcp.result.v1` (`content` and `structured_content`). A result whose tool reported `isError` is reported as `failed`, with the tool's result and its text as the reason. A result over 256 KiB isn't carried, and is reported as `failed`, saying so.
+- **`failed`** carries the server's JSON-RPC error.
+- **`cancelled`** says the server cancelled it.
+- **Given up on:** reported as `failed` with the reason. This covers a task the server no longer knows (`-32602`, as for one that expired), any other error the server answers `tasks/get` with, a task still running after its `ttlMs` has run out, and an entry whose config no longer marks the tool `task`.
+
+An outcome the host doesn't accept is polled for again, with the backoff the bridge uses for a server it can't reach (a minute, doubling to half an hour). The task is kept, done, until its Work ends, and is then forgotten.
+
+### Input
+
+A task whose status is `input_required` is asking the client to answer its `inputRequests` (an elicitation, say) with `tasks/update`. The bridge declares no capability to answer such requests, so nothing could answer them, and the task would wait for ever. Instead the bridge cancels the task and ends the wait as `failed`, saying the server asked for input it can't give.
+
+### Cancellation
+
+A Work that ends while its task runs, because it was cancelled, timed out or finished, has the task cancelled on the next poll with `tasks/cancel`. The cancellation is recorded as a `mcp.task.status` Event (`cancelled`, or `abandoned` if the server couldn't be reached), and the bridge stops polling. Cancellation is cooperative: the server may finish the task anyway, and nothing more is asked of it. A wait's `until` passing doesn't cancel the task, because the Work is still running and may wait again.
+
+The bridge doesn't use `notifications/tasks`. Those need a held `subscriptions/listen` stream, and polling covers everything the bridge needs.
+
 ## What a call returns
 
 A successful call's output has schema `mcp.result.v1`: `content`, the tool's content blocks as the server returned them, and `structured_content` when it gave any. Refusals are operation errors with these codes:
@@ -157,18 +194,21 @@ A successful call's output has schema `mcp.result.v1`: `content`, the tool's con
 | `sandbox_refused` | The sandbox refused the launch (`sandbox_denied` or `sandbox_unavailable`), and nothing ran. |
 | `unknown_outcome`, `already_done` | A repeat of a call that isn't safe to retry ([retries](#retries)). |
 
-A wait's plan output, also `mcp.result.v1`, says what it waits for and how it is delivered. A wait is refused with `undeclared` or `drifted` as a call is, and with `invalid_input` (its `reason` or `until`), `invalid_arguments` (arguments the pinned schema or the server refuses), `unsupported` (a server that doesn't offer events, or an event neither mode can deliver here), `forbidden` and `subscribe_refused` (the server wouldn't subscribe), `invalid_event` (its schema's `x-mcp-header` marks) and `server_unavailable`.
+A call that became a [task](#tasks) returns at once with schema `mcp.task.v1`, saying it is running and naming its wait. A task wait's plan output has the same schema; it is refused with `undeclared`, `invalid_input` and `no_task`.
+
+An event wait's plan output, also `mcp.result.v1`, says what it waits for and how it is delivered. A wait is refused with `undeclared` or `drifted` as a call is, and with `invalid_input` (its `reason` or `until`), `invalid_arguments` (arguments the pinned schema or the server refuses), `unsupported` (a server that doesn't offer events, or an event neither mode can deliver here), `forbidden` and `subscribe_refused` (the server wouldn't subscribe), `invalid_event` (its schema's `x-mcp-header` marks) and `server_unavailable`.
 
 ## Trail
 
-Calls are ordinary toolbelt operations, so each appears in run history as a `toolbelt.*` record linked to its Work and Execution, with its grant check, any gate's decision and its outcome, refusals included. The host logs each sandboxed launch with the entry, provider, plan digest and summary. An event wait is a Wait in run history, with the event in its description; each delivery is an Event on the wait's key, linked by causation to the alias that woke the Work; and the subscription's steps are `mcp.subscription` Events on the same key.
+Calls are ordinary toolbelt operations, so each appears in run history as a `toolbelt.*` record linked to its Work and Execution, with its grant check, any gate's decision and its outcome, refusals included. The host logs each sandboxed launch with the entry, provider, plan digest and summary. An event wait is a Wait in run history, with the event in its description; each delivery is an Event on the wait's key, linked by causation to the alias that woke the Work; and the subscription's steps are `mcp.subscription` Events on the same key. A task's trail is on its own key, beginning with the call that started it: `mcp.task.status` for the start, each status change and a cancellation, and `mcp.task.ended` for the outcome, which the alias that woke the Work names as its causation.
 
 ## Limitations
 
 - **Only process sandboxes.** An `mcp-stdio` server runs in a process sandbox provider such as `srt`. Entry processes can't yet run in a container provider such as Docker.
 - **Pinning is by hand.** The operator copies each tool's description and input schema from the server into the config, for example from the MCP Inspector, and copies them again to approve a change. There is no command that fetches and pins them yet.
 - **Tools and events only.** MCP resources and prompts aren't bridged, and a server's requests to the client (sampling, elicitation, roots) are refused. On 2026-07-28 a server's request for input before it completes a call fails the call.
-- **Events are waits.** An operator can't yet declare a standing subscription whose events start Work through a route, and MCP Tasks aren't used. Push delivery (`events/stream`) isn't used either.
+- **Events are waits.** An operator can't yet declare a standing subscription whose events start Work through a route. Push delivery (`events/stream`) isn't used either.
+- **A task can't be given input.** A task that asks for input is cancelled. Its completion is polled for, not pushed (`notifications/tasks` isn't used).
 - **Webhooks need a public https URL.** Without one, or for a stdio server, events are polled.
 - **The webhook secret is in the bridge's KV.** The host has no store an extension writes secrets to, so the secret the bridge mints is kept with its subscription. It never appears in an Event, a plan or a log.
 - **Arguments are checked against a subset of JSON Schema.** The server checks them in full.
@@ -178,6 +218,7 @@ Calls are ordinary toolbelt operations, so each appears in run history as a `too
 
 - `extensions/mcp` tests run a fake MCP server, the test binary itself, over stdio and an `httptest` server over streamable HTTP, each speaking either 2026-07-28 or only 2025-06-18. A call through the sandbox over stdio and a call over HTTP run against both: the session is in the server's revision, a 2026-07-28 server's `io.modelcontextprotocol/events` is recorded as offered, a 2026-07-28 request over HTTP carries the revision, method and tool name as headers and no session, and a 2025-06-18 server is initialized and its session kept. The fake 2026-07-28 server refuses a request without its `_meta` or with headers that don't match the body, so the bridge can't pass by speaking the old revision. They also cover `server/discover`'s answers (a listed revision, one that isn't listed, a method-not-found or other error, an HTTP error, only later revisions), `x-mcp-header` (values sent plain and in base64, none for a missing argument, the rules that refuse a tool, and no headers to an older server), a call that asks for input, and listing across pages, a call with content and structured content, a tool the server offers but the entry doesn't list (`undeclared`, never sent), a rewritten description, a changed schema and a withdrawn tool (`drifted`, never sent, then accepted once re-applied), a reordered schema (no change), the sandboxed launch (the host is asked for the entry's own launch, the server runs in the directory it made, inside its wrapper, with the entry's secret and none of the daemon's other variables), a refused sandbox (nothing runs), retries (a repeat answered from the mark, an unknown outcome refused, a retry-safe tool sent again, marks swept), the bearer token and session on HTTP, configure stopping a dropped entry's server and removing its directory, a redirect whose target never sees the secret headers, a rotated secret relaunching the server with the new value and a revoked one stopping calls, and a package killed by its process group taking a server that ignores its closed stdin with it.
 - `extensions/mcp` event tests run the same fakes with events: a wait woken by a poll and one by a webhook delivery (an occurrence from before the wait doesn't wake it), a forged signature and a stale timestamp refused with no Event, a redelivery deduplicated, a changed or dropped event refused as `drifted` with nothing subscribed, an event the entry doesn't list never subscribed to, arguments the pinned schema refuses, a gap and a truncated poll recorded, a `terminated` envelope and a poll answered `NotFound` or `schema_changed` waking the wait with the reason, a refresh while a wait holds it and an unsubscribe once its Work has woken and waits on something else, or been cancelled, two waits sharing a subscription on keys of their own, a wait that joins an open poll not woken by what came before it, a wait that joined while the subscription was being ended woken with it, and a webhook the server won't verify falling back to polling.
+- `extensions/mcp` task tests run the fake 2026-07-28 server with Tasks. They cover: a long call that returns at once and parks the Work on its wait, which is polled no sooner than the server suggests and woken with the tool's result; a failed task, a tool error, a task asking for input (cancelled) and one the server no longer knows, each waking the wait with the reason; a cancelled Work cancelling the task on the server and stopping the polling; a repeated non-retry-safe request answered with the first task, and one cut off after the server started a task, which isn't sent again; and a task tool answered synchronously by a server without Tasks, outside a Work, or on a host that can't follow it.
 - `internal/bootstrap` tests the host's side of the launch: the entry's own provider and policy, a fresh directory beneath the package's runs, the state directory denied, and refusal for an entry without a sandbox, an entry of another package's type, or another scope.
 - `TestMCPBridgeThroughTheDaemon` runs the bundled package in the real daemon with a test sandbox provider, once with servers on 2026-07-28 and once with servers on 2025-06-18 only. An agent's call reaches the server inside the sandbox, with the operator's policy, in the host's directory and with the entry's secret. A tool the entry doesn't list isn't callable, and a remote tool whose description has changed is refused as drifted. `TestMCPEventWaitThroughTheDaemon` parks a Work on a stdio server's event and wakes it with the occurrence the task's next poll brings.
 
@@ -192,3 +233,4 @@ These notes record how this part was built. They describe the code at the time; 
 - **#664** added the bridge and [entry sandboxes](../sandboxes/#entry-processes), so its stdio servers run in the sandbox their entry names.
 - **#926** taught the bridge MCP 2026-07-28, which the Events and Tasks extensions require, falling back to 2025-06-18 for older servers, and recorded the extensions a server offers. It is part 1 of the plan in #922.
 - **#927**, part 2, let agents wait on a server's events: entry operations of kind `wait`, subscriptions held by webhook or poll through each entry's ingress source, and teardown through the grant. It added `ingress_scope: in_effect`, so an ingress type's entries need not name the scope they ingest into, and opened `operation.wait` to any package whose types declare entry operations.
+- **#929**, part 4, let a tool's call run as an MCP task. It reuses #927's translated wait on a key of the bridge's own, its ingress source and the `mcp-events` task, which now polls tasks as well as subscriptions.

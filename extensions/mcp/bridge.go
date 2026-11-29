@@ -37,8 +37,9 @@ const CallsNamespace = Name + ".calls"
 
 // Call is one call of a bridged operation: the entry's type, its scope and
 // name, its config as that scope has it, the operation's name within the
-// entry, the toolbelt request ID ("" when the caller gave none) and the
-// input.
+// entry, the toolbelt request ID ("" when the caller gave none), the
+// input, and the Work that called it ("" outside one), which a call that
+// becomes a task is followed for.
 type Call struct {
 	Type, Entry string
 	Scope       domain.ID
@@ -46,6 +47,7 @@ type Call struct {
 	Operation   string
 	RequestID   string
 	Input       domain.Payload
+	Work        domain.ID
 }
 
 // ResultSchema is the schema of a call's output: the tool's content
@@ -126,7 +128,9 @@ func digest(typ string, config json.RawMessage) string {
 
 // Serve serves one call: it finds the tool the operation names in the
 // entry's config, checks that the server still offers it exactly as
-// pinned, guards a call that isn't safe to retry, and calls it.
+// pinned, guards a call that isn't safe to retry, and calls it. A call of
+// a task tool from a Work, on a host that is an EventHost, may become a
+// task the bridge follows (tasks.go).
 func (b *Bridge) Serve(ctx context.Context, h Host, c Call) (domain.Payload, error) {
 	cfg, err := Parse(c.Type, c.Config)
 	if err != nil {
@@ -160,16 +164,16 @@ func (b *Bridge) Serve(ctx context.Context, h Host, c Call) (domain.Payload, err
 			return out, err
 		}
 	}
-	out, err := b.send(ctx, c, s, tool)
+	out, err := b.send(ctx, h, c, s, tool)
 	if guard {
 		b.settle(ctx, h, c, out, err)
 	}
 	return out, err
 }
 
-// send calls the tool and maps its result.
-func (b *Bridge) send(ctx context.Context, c Call, s *session, tool Tool) (domain.Payload, error) {
-	res, err := s.callTool(ctx, tool.Name, tool.InputSchema, c.Input.Data)
+// send calls the tool and maps its result, or the task it became.
+func (b *Bridge) send(ctx context.Context, h Host, c Call, s *session, tool Tool) (domain.Payload, error) {
+	res, err := s.callTool(ctx, tool.Name, tool.InputSchema, c.Input.Data, asTask(tool, c, h, s))
 	if err != nil {
 		var rpc *rpcError
 		var bad *headerError
@@ -181,6 +185,9 @@ func (b *Bridge) send(ctx context.Context, c Call, s *session, tool Tool) (domai
 		}
 		b.drop(c, s)
 		return domain.Payload{}, refuse("server_unavailable", "the MCP server didn't answer the call, which may or may not have run: "+limit(err.Error()))
+	}
+	if res.ResultType == "task" {
+		return b.started(ctx, h, c, s, tool, res.ServerTask)
 	}
 	if res.IsError {
 		return domain.Payload{}, refuse("tool_error", limit(text(res.Content)))
@@ -218,14 +225,18 @@ func sameJSON(a, b json.RawMessage) bool {
 // callMark is what the bridge keeps of a call that isn't safe to retry:
 // when it was sent and, once it has an outcome, the outcome, so the same
 // request is answered the same way. Output is kept only up to
-// maxKeptOutput bytes.
+// maxKeptOutput bytes, with its schema (ResultSchema when empty). Task is
+// the server's ID for the task the call became, if it became one, so a
+// repeat answers that it is running rather than starting another.
 type callMark struct {
 	At      string          `json:"at"`
 	Done    bool            `json:"done,omitempty"`
 	Code    string          `json:"code,omitempty"`
 	Message string          `json:"message,omitempty"`
 	Output  json.RawMessage `json:"output,omitempty"`
+	Schema  string          `json:"schema,omitempty"`
 	Kept    bool            `json:"kept,omitempty"`
+	Task    string          `json:"task,omitempty"`
 }
 
 const maxKeptOutput = 256 << 10
@@ -264,7 +275,11 @@ func (b *Bridge) mark(ctx context.Context, h Host, c Call) (out domain.Payload, 
 	case !prior.Kept:
 		return domain.Payload{}, refuse("already_done", "this call already succeeded, and its result was too large to keep for a repeat; the tool isn't marked retry_safe, so it isn't sent again"), true
 	}
-	return domain.Payload{Schema: ResultSchema, Data: prior.Output}, nil, true
+	schema := prior.Schema
+	if schema == "" {
+		schema = ResultSchema
+	}
+	return domain.Payload{Schema: schema, Data: prior.Output}, nil, true
 }
 
 // settle records a marked call's outcome. A call cut off before it was
@@ -279,6 +294,14 @@ func (b *Bridge) settle(ctx context.Context, h Host, c Call, out domain.Payload,
 		m.Code, m.Message = oe.Code, oe.Message
 	} else if len(out.Data) <= maxKeptOutput {
 		m.Output, m.Kept = out.Data, true
+		if out.Schema != ResultSchema {
+			m.Schema = out.Schema
+		}
+	}
+	if oe == nil && out.Schema == SchemaTask {
+		var p TaskPayload
+		_ = json.Unmarshal(out.Data, &p)
+		m.Task = p.Task
 	}
 	raw, _ := json.Marshal(m)
 	_ = h.Update(context.WithoutCancel(ctx), CallsNamespace, markKey(c), func([]byte, bool) ([]byte, error) { return raw, nil })
