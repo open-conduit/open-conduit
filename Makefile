@@ -200,8 +200,10 @@ drill-replication:
 	OPEN_CONDUIT_LITESTREAM='$(CURDIR)/bin/litestream-$(LITESTREAM_VERSION)/litestream' $(GO) test -race -timeout $(TEST_TIMEOUT) -count=1 -v -run '^TestDaemonReplicationDrill$$' ./integration
 
 # test-postgres runs the PostgreSQL storage backend's tests, the shared
-# storage and lifecycle suites among them, and the daemon and offline commands
-# on a PostgreSQL location (bootstrap's Postgres tests), against a throwaway
+# storage and lifecycle suites among them, the daemon and offline commands
+# on a PostgreSQL location (bootstrap's Postgres tests), and the takeover
+# drills over PostgreSQL (a killed, a stopped and a partitioned holder, each
+# daemon on its own network path to the server), against a throwaway
 # server: a container on a free port docker picks, removed afterwards whether
 # the tests pass or not. Needs docker. Not part of check.
 POSTGRES_IMAGE ?= postgres:17
@@ -220,7 +222,8 @@ test-postgres:
 	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable"; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap
+	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap; \
+	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration
 
 # #36 history growth: routing, the idle routing pass, Poll and the Work list
 # against 1k, 10k and 50k retained events on real SQLite. Not part of check.

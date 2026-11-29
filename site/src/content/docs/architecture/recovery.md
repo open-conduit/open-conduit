@@ -249,7 +249,7 @@ It writes a new directory only, so there is no `--in-place` form.
 
 ## Taking over on another host
 
-Automatic takeover needs a storage backend that implements `storage.SharedBackend`, because only state several hosts can reach can be fenced from the old host ([instance lease](../domain-storage/#instance-lease)). The release's `postgres` backend implements it: give every host's state directory the same `storage.json`, naming one schema on one PostgreSQL server ([which shared database](../domain-storage/#instance-lease)), and the daemon that holds the lease serves while the others wait as standbys. The daemon's side is drilled against a stand-in, and against PostgreSQL on one machine (see below).
+Automatic takeover needs a storage backend that implements `storage.SharedBackend`, because only state several hosts can reach can be fenced from the old host ([instance lease](../domain-storage/#instance-lease)). The release's `postgres` backend implements it: give every host's state directory the same `storage.json`, naming one schema on one PostgreSQL server ([which shared database](../domain-storage/#instance-lease)), and the daemon that holds the lease serves while the others wait as standbys. It is drilled against PostgreSQL with each daemon on its own state directory and its own network path to the server (see below).
 
 | Backend | Automatic takeover | Recovery point (`doctor`'s `recovery_point`) | After losing the host |
 | --- | --- | --- | --- |
@@ -278,15 +278,24 @@ Each host has its own state directory, which must be on a local filesystem. Only
 | Run directories, toolbelt sockets, local processes | Each host | **Lost.** Their attempts are fenced and retried, so the Work survives. An attempt on a remote runner survives only if its executor can prove and adopt it |
 | Workspaces, agent homes | Each host | **Lost.** Workspaces are made again from the remote, so unpushed work is gone, and an agent's next turn starts from its handoff note |
 
+### What the drills prove
+
+The takeover drills over PostgreSQL (`integration/daemon_postgres_takeover_test.go`, under `make test-postgres`) run two real `serve` processes over one schema. Each has a state directory of its own and reaches the server through a TCP proxy of its own, its own network path, so the drill can cut one host off from the server and not the other. Each starts with the holder running an attempt and the standby waiting:
+
+- **A killed holder** (`TestPostgresTakeoverFromKilledHolder`). The standby takes over only once the lease has expired by the server's clock. It fences the holder's Execution lease, and the attempt fails and retries under the successor.
+- **A stopped holder** (`TestPostgresPausedHolderCommitsNothing`). The holder is stopped with `SIGSTOP` at whatever point it has reached, mid-transaction included. The standby takes over once the lease expires. Woken, the holder stops as superseded and changes no row, which is checked with a digest of every table, taken with the successor stopped and neither daemon's session busy on the server.
+- **A network partition** (`TestPostgresPartitionedHolderIsFenced`). The holder's path to the server stops passing bytes without closing, as a partition does, while the standby's path stays up. The standby takes over once the lease expires. When the partition heals, what the holder had in flight arrives, it finds it was fenced, stops, and changes no row.
+
+A holder cut off or stopped mid-transaction would keep its transaction open on the server, and with it the writer lock the successor needs, until TCP gave up. So every session the backend opens sets `idle_in_transaction_session_timeout` (ten seconds), and the server ends such a session and rolls its transaction back, a reader's as well as a writer's ([PostgreSQL](../domain-storage/#instance-lease)). A successor therefore waits at most that, plus the lease, before it writes.
+
+The same takeovers also run through the SQLite stand-in, with the other drills that need only the daemon's side (`TestDaemonTakeover*`).
+
 ### What hasn't been proved
 
-The drills run real daemons over one database on one machine: the takeover drills through the SQLite stand-in, and `TestDaemonsShareAPostgresLocation` (`make test-postgres`) two daemons over one PostgreSQL schema, the second taking over once the first stops. These have not been run:
-
-- A failover between two real hosts, or a holder killed or paused over PostgreSQL. The kill and pause drills run on the stand-in only.
-- A network partition. The drills pause and kill the holder instead.
-- A real tunnel moving between hosts.
-- A live attempt adopted across a takeover. The drills prove that an attempt which can't be adopted is fenced and retried.
-- Two real binary versions side by side. The upgrade tests set the stored format back to stand in for an older binary.
+- **Two separate machines, or a managed database's own failover.** The drills separate the daemons' state directories and network paths but run on one machine, against one server. A drill across two cloud machines against a managed PostgreSQL needs a cloud account, and is the operator's to run.
+- **A real tunnel moving between hosts.** A tunnel provider (ngrok, Cloudflare) needs an account and a public hostname. The drills prove that a standby opens no webhook listener while the holder's lease is live, and that the successor opens its own once it takes over, which is where a tunnel provider attaches.
+- **A live attempt adopted across a takeover.** Every shipped executor's adoptable attempts run on the holder's own host, as a local process or a container in that host's runtime, so a successor on another host can't prove them alive and fences and retries them instead, as the drills show. Adoption across hosts needs an executor whose attempts run off the host.
+- **Two real binary versions side by side.** No release yet ships the PostgreSQL backend, and its schema and record format are still at their first versions, so there is no older version to run beside this one. The upgrade tests set the stored format back to stand in for an older binary. The first change that raises the PostgreSQL backend's `SchemaVersion` or `RecordFormat` is the one to come with a drill of the previous release's binary handing over to the new one.
 
 ## SQLite migration recovery
 
