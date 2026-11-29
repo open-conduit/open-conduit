@@ -85,6 +85,22 @@ open-conduit backup restore ./bundle --in-place --trust-key ed25519:...
 
 A fetch needs a trust key, because anyone who can write to the bucket can put a bundle there. `--accept-unsigned` takes a bundle with no signature instead.
 
+## Replicate continuously
+
+A bundle is a point to go back to, at most a day old with the default schedule. To keep the recovery point to seconds on SQLite, also run [Litestream](https://litestream.io) beside the daemon on `conduit.db` (tested at v0.5.18, with `truncate-page-n: 0`). Litestream copies only the database, so keep artifacts in an object-store artifact backend or copy `artifacts/` (and `archive/`) on a schedule.
+
+After losing the host, restore the replica and turn it into a state directory:
+
+```sh
+litestream restore -config litestream.yml -o /recovered/conduit.db /var/lib/open-conduit/conduit.db
+open-conduit backup restore-replica /recovered/conduit.db --to ~/oc-restored \
+  --artifacts-from /recovered/artifacts --archive-from /recovered/archive
+open-conduit --data-dir ~/oc-restored serve
+open-conduit --data-dir ~/oc-restored drain end    # once the old host is stopped for good
+```
+
+A replica restore starts drained, because nothing in it shows the old host has stopped, and reports any artifacts and archived Events it couldn't bring back. In a container, `serve --restore-replica DATABASE` does the same before serving. [Continuous replication](/open-conduit/architecture/recovery/#continuous-replication) has the Litestream config and the rest of the detail. For a standby that takes over by itself, keep the state in [PostgreSQL](../postgres/) instead.
+
 ## Move to a new host
 
 The bundle carries the config: the database holds every config generation, secret references included, and the daemon starts from the active one. It doesn't carry what the references point at (keyring entries, `secrets.json`, environment variables) or the packages you installed, so set those up on the new host first.
