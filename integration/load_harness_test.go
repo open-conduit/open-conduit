@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"bufio"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -59,12 +61,17 @@ func loadDuration(t *testing.T, name string, def time.Duration) time.Duration {
 
 // loadReport writes a scenario's results to the log and OC_LOAD_REPORT.
 type loadReport struct {
-	t *testing.T
-	b strings.Builder
+	t     *testing.T
+	title string
+	b     strings.Builder
+	// raw holds every measurement behind the tables, by file, header first,
+	// for OC_LOAD_RAW.
+	raw   map[string][][]string
+	order []string
 }
 
 func newLoadReport(t *testing.T, title string) *loadReport {
-	r := &loadReport{t: t}
+	r := &loadReport{t: t, title: title, raw: map[string][][]string{}}
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
 	cpu := cpuModel()
 	load, _ := exec.Command("uptime").Output()
@@ -88,8 +95,59 @@ func (r *loadReport) table(head []string, rows [][]string) {
 
 func (r *loadReport) note(format string, args ...any) { fmt.Fprintf(&r.b, format+"\n\n", args...) }
 
+// rows records raw rows behind a table, for OC_LOAD_RAW: each name becomes
+// one CSV file with header as its first line.
+func (r *loadReport) rows(name string, header []string, rows ...[]string) {
+	if _, ok := r.raw[name]; !ok {
+		r.raw[name] = [][]string{header}
+		r.order = append(r.order, name)
+	}
+	r.raw[name] = append(r.raw[name], rows...)
+}
+
+// durations records every duration behind a spread, in nanoseconds, after
+// the labels that pick out its row of the table.
+func (r *loadReport) durations(name string, header, labels []string, ds []time.Duration) {
+	rows := make([][]string, len(ds))
+	for i, d := range ds {
+		rows[i] = append(slices.Clone(labels), strconv.FormatInt(int64(d), 10))
+	}
+	r.rows(name, append(slices.Clone(header), "nanoseconds"), rows...)
+}
+
+// writeRaw writes the raw rows as <scenario>-<name>.csv to the directory
+// OC_LOAD_RAW names, by default <OC_LOAD_REPORT without .md>-raw beside the
+// report, so a published table can always be traced to its measurements.
+func (r *loadReport) writeRaw() {
+	dir := os.Getenv("OC_LOAD_RAW")
+	if report := os.Getenv("OC_LOAD_REPORT"); dir == "" && report != "" {
+		dir = strings.TrimSuffix(report, ".md") + "-raw"
+	}
+	if dir == "" || len(r.order) == 0 {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		r.t.Error(err)
+		return
+	}
+	slug := strings.ReplaceAll(strings.ToLower(r.title), " ", "-")
+	for _, name := range r.order {
+		f, err := os.Create(filepath.Join(dir, slug+"-"+name+".csv"))
+		if err != nil {
+			r.t.Error(err)
+			return
+		}
+		w := csv.NewWriter(f)
+		_ = w.WriteAll(r.raw[name])
+		if err := errors.Join(w.Error(), f.Close()); err != nil {
+			r.t.Error(err)
+		}
+	}
+}
+
 func (r *loadReport) flush() {
 	r.t.Log(r.b.String())
+	r.writeRaw()
 	path := os.Getenv("OC_LOAD_REPORT")
 	if path == "" {
 		return
@@ -199,8 +257,9 @@ type procSample struct {
 	procs, goroutines, fds        int
 	cpu                           time.Duration
 	dbBytes, walBytes, artifactsB int64
-	// openWork is the unfinished Work, where the scenario samples it.
-	openWork int
+	// openWork is the unfinished Work, and agents and jobs the running
+	// attempts in each pool, where the scenario samples them.
+	openWork, agents, jobs int
 }
 
 // sampleDaemon reads the daemon's process, its descendants and its state's

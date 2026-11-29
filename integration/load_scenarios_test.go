@@ -199,6 +199,7 @@ func TestLoadScheduler(t *testing.T) {
 					t.Fatalf("no lifecycle records for step %q at %d retained, %d/s", name, retained, rate)
 				}
 				rows = append(rows, append([]string{strconv.Itoa(retained), strconv.Itoa(rate), name}, spreadOf(steps[name])...))
+				report.durations("steps", []string{"retained_events", "events_per_second", "step"}, []string{strconv.Itoa(retained), strconv.Itoa(rate), name}, steps[name])
 			}
 			passes = append(passes, []string{strconv.Itoa(retained), strconv.Itoa(rate), doctorLines(t, d, "loop")})
 		}
@@ -423,6 +424,8 @@ func TestLoadIngress(t *testing.T) {
 		}
 		perSecond := float64(len(acked)) / took.Seconds()
 		s, a := spreadOf(routed), spreadOf(ack.d)
+		report.durations("ack", []string{"offered_per_second"}, []string{strconv.Itoa(rate)}, ack.d)
+		report.durations("routed", []string{"offered_per_second"}, []string{strconv.Itoa(rate)}, routed)
 		rows = append(rows, []string{strconv.Itoa(rate), fmt.Sprintf("%.1f", perSecond), strconv.FormatInt(refused.Load(), 10), a[1], a[3], s[0], s[1], s[2], s[3]})
 		stopDaemon(w.d)
 	}
@@ -491,6 +494,8 @@ func TestLoadContention(t *testing.T) {
 	}()
 	wg.Wait()
 	rows := [][]string{append([]string{"TUI refresh (Work and Events)"}, spreadOf(tui.d)...), append([]string{"Management list loop"}, spreadOf(lists.d)...)}
+	report.durations("reads", []string{"reader"}, []string{"tui"}, tui.d)
+	report.durations("reads", []string{"reader"}, []string{"list"}, lists.d)
 	report.table([]string{"Reader", "Reads", "p50", "p95", "p99"}, rows)
 	report.note("Webhook deliveries acknowledged: %d. Write transactions (doctor): %s.", pushed.Load(), doctorLines(t, d, "transactions"))
 	stopDaemon(d)
@@ -770,12 +775,13 @@ func TestLoadSoak(t *testing.T) {
 	for running := true; running; {
 		sample := sampleDaemon(d, stats)
 		sample.openWork = openWork(d)
-		samples = append(samples, sample)
 		// A soak that never fills its slots hasn't measured full capacity.
 		agents := runningIn(d, "agents")
 		// Webhook Work runs in the job pool too.
 		jobs := runningIn(d, "jobs") + runningIn(d, "eng") + runningIn(d, "support")
 		peakAgents, peakJobs = max(peakAgents, agents), max(peakJobs, jobs)
+		sample.agents, sample.jobs = agents, jobs
+		samples = append(samples, sample)
 		sumAgents, sumJobs = sumAgents+agents, sumJobs+jobs
 		select {
 		case <-ctx.Done():
@@ -793,6 +799,7 @@ func TestLoadSoak(t *testing.T) {
 	n := float64(len(samples))
 	report.note("%s at the default capacity (peak %d agent turns and %d jobs running, a mean of %.1f and %.1f over the samples), with %d signed webhook deliveries acknowledged and %d refused, %d samples %s apart. CPU is the daemon's share of one core over the run.", duration, peakAgents, peakJobs, float64(sumAgents)/n, float64(sumJobs)/n, acked.Load(), refused.Load(), len(samples), interval)
 	report.table([]string{"Series", "Start", "Peak", "End", "Slope per hour"}, soakRows(samples))
+	report.rows("samples", sampleHeader, sampleRows(samples)...)
 	report.note("Pass and phases (doctor): %s. Write transactions: %s.", doctorLines(t, d, "loop"), doctorLines(t, d, "transactions"))
 	stopDaemon(d)
 }
@@ -814,6 +821,18 @@ func runningIn(d *drill, scope string) int {
 		return 0
 	}
 	return len(page.Items)
+}
+
+// sampleHeader and sampleRows are every soak sample, for OC_LOAD_RAW.
+var sampleHeader = []string{"at", "daemon_rss_kb", "tree_rss_kb", "processes", "goroutines", "open_files", "daemon_cpu_ns", "db_bytes", "wal_bytes", "artifacts_bytes", "open_work", "agents_running", "jobs_running"}
+
+func sampleRows(samples []procSample) [][]string {
+	rows := make([][]string, len(samples))
+	for i, s := range samples {
+		n := func(v int64) string { return strconv.FormatInt(v, 10) }
+		rows[i] = []string{s.at.UTC().Format(time.RFC3339Nano), n(s.rssKB), n(s.treeRSSKB), strconv.Itoa(s.procs), strconv.Itoa(s.goroutines), strconv.Itoa(s.fds), n(int64(s.cpu)), n(s.dbBytes), n(s.walBytes), n(s.artifactsB), strconv.Itoa(s.openWork), strconv.Itoa(s.agents), strconv.Itoa(s.jobs)}
+	}
+	return rows
 }
 
 func soakRows(samples []procSample) [][]string {
