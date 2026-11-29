@@ -41,6 +41,16 @@ var ArchiveBackend storage.EventArchiveBackend = archiveBackend{}
 
 type archiveBackend struct{}
 
+// The built-in archive registers under the backend's own name, and is the
+// archive a state directory uses when its configuration names none.
+func init() { storage.RegisterEventArchiveBackend(Name, ArchiveBackend) }
+
+var _ storage.EventArchiveReach = (*eventArchive)(nil)
+
+// SharesLocation states that the archive is on this host: Open refuses a
+// network filesystem, so no other host can read it.
+func (a *eventArchive) SharesLocation() (shared, stated bool) { return false, true }
+
 var (
 	archiveFile   = regexp.MustCompile(`^events-([0-9]{4}-[0-9]{2})\.db$`)
 	archivePeriod = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}$`)

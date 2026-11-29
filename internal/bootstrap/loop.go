@@ -203,10 +203,10 @@ func (d *daemon) runArchivePass(ctx context.Context, archiver eventArchiver, s c
 	if !on {
 		return
 	}
-	// The archive is on this host's disk. A pass would retire Events from the
-	// shared log into it, out of reach of a successor on another host and lost
-	// with this one, so they stay live.
-	if d.sharedState {
+	// An archive on this host's disk, or one that can't say, would take
+	// Events retired from the shared log out of reach of a successor on
+	// another host and lose them with this one, so they stay live.
+	if d.archiveOnThisHost() {
 		return
 	}
 	var scanned, archived int
@@ -489,7 +489,7 @@ func (d *daemon) eventArchiveCheck(ctx context.Context) runtime.Check {
 	if code := d.reportedCode("database_compaction", ""); code != "" {
 		return runtime.Check{Name: name, Status: runtime.CheckWarn, Code: code, Detail: "the last pass couldn't return free space to the disk"}
 	}
-	if d.sharedState {
+	if d.archiveOnThisHost() {
 		return sharedArchiveCheck(name, r.Archived, rebuild == rebuildOnSharedState)
 	}
 	items := make([]string, 0, len(r.LastLap))
@@ -497,7 +497,20 @@ func (d *daemon) eventArchiveCheck(ctx context.Context) runtime.Check {
 		items = append(items, fmt.Sprintf("%s: %d", why, n))
 	}
 	slices.Sort(items)
+	if rebuild == rebuildOnSharedState {
+		items = append(items, rebuildNotAttemptedItem)
+	}
 	return runtime.Check{Name: name, Status: runtime.CheckOK, Code: "archiving", Detail: fmt.Sprintf("%d Events archived; the last full pass left these live", r.Archived), Items: items}
+}
+
+// rebuildNotAttemptedItem is doctor's note of a rebuild due on shared state.
+const rebuildNotAttemptedItem = rebuildOnSharedState + ": this database predates incremental compaction, and a rewrite would stop the instance lease being renewed, so none is attempted; its free space stays in the file and is reused"
+
+// archiveOnThisHost reports whether this daemon holds shared state over an
+// event archive that hasn't stated another host can reach it, where no
+// archive pass runs.
+func (d *daemon) archiveOnThisHost() bool {
+	return d.sharedState && !d.archiveShared
 }
 
 // sharedArchiveCheck is doctor's account of an archive setting that shared
@@ -505,13 +518,13 @@ func (d *daemon) eventArchiveCheck(ctx context.Context) runtime.Check {
 // the disk of the host that archived them, so it counts them, and it names a
 // rebuild that is due and won't be attempted.
 func sharedArchiveCheck(name string, archived uint64, rebuildDue bool) runtime.Check {
-	detail := "settings.archive_finished_days is set, but the event archive is on this host's disk and a successor on another host couldn't read it, so Events stay in the shared database"
+	detail := "settings.archive_finished_days is set, but the event archive doesn't state that another host can reach it, so a successor there couldn't read it and Events stay in the shared database; choose an event archive backend other hosts can reach"
 	if archived > 0 {
 		detail += fmt.Sprintf("; %d Events archived earlier are readable only on the host that holds their archive directory", archived)
 	}
 	c := runtime.Check{Name: name, Status: runtime.CheckWarn, Code: archiveOffOnSharedState, Detail: detail}
 	if rebuildDue {
-		c.Items = []string{rebuildOnSharedState + ": this database predates incremental compaction, and a rewrite would stop the instance lease being renewed, so none is attempted; its free space stays in the file and is reused"}
+		c.Items = []string{rebuildNotAttemptedItem}
 	}
 	return c
 }

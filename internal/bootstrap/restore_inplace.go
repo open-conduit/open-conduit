@@ -18,6 +18,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -318,10 +319,16 @@ func refuseSharedReplace(stateDir, location string) error {
 // being asked. An external database needs the operator to name the empty
 // location the bundle's database goes to; an external or non-default artifact store
 // needs the operator to name the store the bundle's artifacts go to (an
-// empty one), or --artifacts files to move to the directory's own.
+// empty one), or --artifacts files to move to the directory's own. A
+// restore puts archived Events in the directory's own archive, so an event
+// archive storage.json names elsewhere is refused until that choice is
+// removed, rather than left behind unnoticed.
 func keepsStorage(stateDir string, previous storageChoice, o cli.RestoreOptions) error {
 	if o.DatabaseLocation == "" && previous.Location != "" && filepath.Clean(previous.Location) != filepath.Join(stateDir, "conduit.db") {
 		return fmt.Errorf("%s names a database outside the state directory (%s): name the empty location the bundle's database goes to (--database-location LOC)", storageFile, previous.Location)
+	}
+	if e := previous.Archive; e != nil && (e.Backend != sqlite.Name || (e.Location != "" && filepath.Clean(e.Location) != filepath.Join(stateDir, backup.ArchiveDir))) {
+		return fmt.Errorf("%s names the %s event archive at %s, and a restore puts archived Events in the state directory's own archive: remove the archive choice from %s to restore into the directory", storageFile, e.Backend, e.Location, storageFile)
 	}
 	a := previous.Artifacts
 	if a == nil || o.ArtifactBackend != "" {
