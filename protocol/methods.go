@@ -92,7 +92,7 @@ var Methods = []Method{
 
 	// Toolbelt operations registered by the extension.
 	{Name: "operation.call", Direction: HostToExtension, Provides: "operations", Contract: []string{"extension.Operation.Handler", "extension.OperationError", "extension.CallRequestID", "extension.Registration.EntryHandler", "extension.EntryCall"}},
-	{Name: "operation.wait", Direction: HostToExtension, Provides: "operations.wait", Contract: []string{"extension.Operation.Wait", "extension.WaitPlan", "extension.Dependency"}},
+	{Name: "operation.wait", Direction: HostToExtension, Provides: "operations.wait", Contract: []string{"extension.Operation.Wait", "extension.WaitPlan", "extension.Dependency", "extension.Registration.EntryWaitHandler"}},
 	{Name: "operation.emit", Direction: HostToExtension, Provides: "operations.emit", Contract: []string{"extension.Operation.Emit", "extension.EmitPlan"}},
 	{Name: "emit.commit", Direction: HostToExtension, Provides: "operations.commit", InTransaction: true, Contract: []string{"extension.EmitPlan.Commit", "extension.Emitted", "extension.EmitCommit"}},
 	{Name: "wait.progress", Direction: ExtensionToHost, Provides: "operations.wait", Contract: []string{"host:runtime.SetWaitProgressInTx", "host:inproc.Host.WaitProgress"}},

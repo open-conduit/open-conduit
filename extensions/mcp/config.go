@@ -12,6 +12,11 @@
 // a server that adds a tool grants nothing and one that rewrites a
 // description or schema is refused until the operator re-applies the
 // change.
+//
+// Each event type the config lists, from a server that offers MCP's
+// events extension, becomes the wait operation
+// mcp.<entry>.<operation>_wait (events.go): the agent asks to be woken
+// when the event happens, and the bridge holds the subscription for it.
 package mcp
 
 import (
@@ -44,7 +49,38 @@ const (
 	// DefaultTimeoutSeconds bounds one call, and a server's start.
 	DefaultTimeoutSeconds = 60
 	maxTimeoutSeconds     = 3600
+	// DefaultEventToolset is the toolset an event's wait operation joins
+	// unless it names another, so @mcp.<entry>.events grants every wait.
+	DefaultEventToolset = "events"
+	// WaitSuffix ends the name of an event's wait operation.
+	WaitSuffix = "_wait"
 )
+
+// The delivery modes an entry may allow an event (Event.Delivery). The
+// bridge doesn't use push (events/stream).
+const (
+	DeliveryWebhook = "webhook"
+	DeliveryPoll    = "poll"
+)
+
+// Event is one event type the operator takes from the server: the
+// server's name for it, the operation its wait is named for (Operation,
+// default Name with each dot an underscore), and what was approved: its
+// description, input schema and payload schema exactly as the server
+// lists them. Summary is the wait operation's one-line summary (default
+// the description's first line). Delivery is the delivery modes the
+// entry allows it, webhook and poll by default; the bridge picks one the
+// server offers too.
+type Event struct {
+	Name          string          `json:"name"`
+	Operation     string          `json:"operation,omitempty"`
+	Summary       string          `json:"summary,omitempty"`
+	Description   string          `json:"description"`
+	InputSchema   json.RawMessage `json:"input_schema"`
+	PayloadSchema json.RawMessage `json:"payload_schema"`
+	Delivery      []string        `json:"delivery,omitempty"`
+	Toolset       string          `json:"toolset,omitempty"`
+}
 
 // Tool is one tool the operator takes from the server: the server's name
 // for it, the operation it becomes (Operation, default Name), and what was
@@ -77,7 +113,8 @@ type Config struct {
 	SecretHeaders  map[string]string `json:"secret_headers,omitempty"`
 	BearerSecret   string            `json:"bearer_secret,omitempty"`
 	TimeoutSeconds int               `json:"timeout_seconds,omitempty"`
-	Tools          []Tool            `json:"tools"`
+	Tools          []Tool            `json:"tools,omitempty"`
+	Events         []Event           `json:"events,omitempty"`
 }
 
 var (
@@ -154,8 +191,8 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 	if c.TimeoutSeconds < 0 || c.TimeoutSeconds > maxTimeoutSeconds {
 		return Config{}, configError("timeout_seconds", fmt.Sprintf("timeout_seconds is between 1 and %d (default %d)", maxTimeoutSeconds, DefaultTimeoutSeconds))
 	}
-	if len(c.Tools) == 0 {
-		return Config{}, configError("tools", "list the tools to take from the server; a tool not listed is never offered")
+	if len(c.Tools) == 0 && len(c.Events) == 0 {
+		return Config{}, configError("tools", "list the tools or events to take from the server; one not listed is never offered")
 	}
 	names, ops := map[string]bool{}, map[string]bool{}
 	for i := range c.Tools {
@@ -177,6 +214,40 @@ func Parse(typ string, raw json.RawMessage) (Config, error) {
 			return Config{}, configError(field+"/input_schema", "input_schema is the tool's inputSchema exactly as the server lists it, a JSON Schema object")
 		}
 		if _, err := t.decl(); err != nil {
+			return Config{}, configError(field, err.Error())
+		}
+	}
+	events := map[string]bool{}
+	for i := range c.Events {
+		e := &c.Events[i]
+		field := fmt.Sprintf("events/%d", i)
+		if e.Name == "" || events[e.Name] {
+			return Config{}, configError(field+"/name", "each event names an event type of the server, once")
+		}
+		events[e.Name] = true
+		op := e.wait()
+		if !extension.EntryOperationSegment(e.op()) || !extension.EntryOperationSegment(op) {
+			return Config{}, configError(field+"/operation", "the event's name can't name an operation: set operation to a lower-case letter then letters, digits, - or _, short enough to take "+WaitSuffix)
+		}
+		if ops[op] {
+			return Config{}, configError(field+"/operation", "the event's wait is named like another operation of the entry; give one another operation")
+		}
+		ops[op] = true
+		if !validSchema(e.InputSchema) {
+			return Config{}, configError(field+"/input_schema", "input_schema is the event's inputSchema exactly as the server lists it, a JSON Schema object")
+		}
+		if !validSchema(e.PayloadSchema) {
+			return Config{}, configError(field+"/payload_schema", "payload_schema is the event's payloadSchema exactly as the server lists it, a JSON Schema object")
+		}
+		for _, d := range e.Delivery {
+			if d != DeliveryWebhook && d != DeliveryPoll {
+				return Config{}, configError(field+"/delivery", "delivery lists the modes the entry allows: webhook, poll or both")
+			}
+		}
+		if e.Delivery != nil && len(e.Delivery) == 0 {
+			return Config{}, configError(field+"/delivery", "delivery lists at least one mode, or is left out for both")
+		}
+		if _, err := e.decl(); err != nil {
 			return Config{}, configError(field, err.Error())
 		}
 	}
@@ -223,11 +294,15 @@ func (t Tool) toolset() string {
 
 // summary is the configured summary, or the description's first line cut
 // to the toolbelt's limit at a character boundary.
-func (t Tool) summary() string {
-	if t.Summary != "" {
-		return t.Summary
+func (t Tool) summary() string { return summaryOf(t.Summary, t.Description) }
+
+// summaryOf is a configured summary, or the description's first line cut
+// to the toolbelt's limit at a character boundary.
+func summaryOf(summary, description string) string {
+	if summary != "" {
+		return summary
 	}
-	line, _, _ := strings.Cut(strings.TrimSpace(t.Description), "\n")
+	line, _, _ := strings.Cut(strings.TrimSpace(description), "\n")
 	line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
 	if len(line) <= extension.MaxSummary {
 		return line
@@ -263,9 +338,13 @@ func Declared(typ string, raw json.RawMessage) ([]extension.EntryOperationDecl, 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]extension.EntryOperationDecl, 0, len(c.Tools))
+	out := make([]extension.EntryOperationDecl, 0, len(c.Tools)+len(c.Events))
 	for _, t := range c.Tools {
 		d, _ := t.decl()
+		out = append(out, d)
+	}
+	for _, e := range c.Events {
+		d, _ := e.decl()
 		out = append(out, d)
 	}
 	return out, nil
@@ -298,6 +377,16 @@ func Validate(typ string, raw json.RawMessage, secretNames []string) error {
 		return check("bearer_secret", c.BearerSecret)
 	}
 	return nil
+}
+
+// event finds the event whose wait operation op names.
+func (c Config) event(op string) (Event, bool) {
+	for _, e := range c.Events {
+		if e.wait() == op {
+			return e, true
+		}
+	}
+	return Event{}, false
 }
 
 // tool finds the tool that operation op names.

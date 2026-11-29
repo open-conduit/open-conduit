@@ -78,6 +78,10 @@ type Bridge struct {
 	o        Options
 	mu       sync.Mutex
 	sessions map[string]*entrySession
+	// entries are the generation's entries by scope and name, and public
+	// the host's public URL, for the events task and webhook deliveries.
+	entries map[string]eventEntry
+	public  string
 }
 
 type entrySession struct {
@@ -392,10 +396,13 @@ func (es *entrySession) close() {
 // as they were, given each entry's scope, name, type and config.
 func (b *Bridge) Configure(entries []ConfiguredEntry) {
 	keep := map[string]string{}
+	current := map[string]eventEntry{}
 	for _, e := range entries {
 		keep[sessionKey(e.Scope, e.Name)] = digest(e.Type, e.Config)
+		current[sessionKey(e.Scope, e.Name)] = eventEntry{typ: e.Type, config: e.Config}
 	}
 	b.mu.Lock()
+	b.entries = current
 	var stale []*entrySession
 	for k, es := range b.sessions {
 		if keep[k] != es.digest {

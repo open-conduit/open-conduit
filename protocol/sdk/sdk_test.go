@@ -341,3 +341,50 @@ func TestEntryOperationsOverTheWire(t *testing.T) {
 		t.Fatalf("an undeclared call reached Serve: %+v", served)
 	}
 }
+
+// An entry operation of kind wait is planned through operation.wait by
+// the entry type's Wait, and the kinds never cross: a wait isn't served
+// through operation.call, nor a call planned through operation.wait.
+func TestEntryWaitOperationsOverTheWire(t *testing.T) {
+	ext := sdk.New("bridge")
+	var planned []sdk.EntryCall
+	ext.EntryOperations("mcp", sdk.EntryType{
+		Declared: func(json.RawMessage) ([]extension.EntryOperationDecl, error) {
+			return []extension.EntryOperationDecl{{Name: "lookup", Summary: "a tool"}, {Name: "arrived", Summary: "wait for one", Kind: extension.EntryKindWait}}, nil
+		},
+		Serve: func(context.Context, *sdk.Host, sdk.EntryCall) (domain.Payload, error) {
+			return domain.Payload{}, nil
+		},
+		Wait: func(_ context.Context, _ *sdk.Host, c sdk.EntryCall) (extension.WaitPlan, error) {
+			planned = append(planned, c)
+			return extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{"bridge.woke"}}, Description: "an email"},
+				Dependencies: []extension.Dependency{{ID: "sub", SourceKey: domain.CorrelationKey{Source: "bridge/s/crm", ExternalID: "sub/1"}, Types: []string{"bridge.event"}, AliasType: "bridge.woke"}}}, nil
+		},
+	})
+	host, _, _ := serve(t, ext)
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	params := func(local string) protocol.OperationParams {
+		return protocol.OperationParams{Operation: "bridge.crm." + local, Authority: protocol.Authority{ScopeID: "s"},
+			Entry: &protocol.OperationEntry{Type: "mcp", Name: "crm", Operation: local, Config: json.RawMessage(`{}`)}}
+	}
+	var plan protocol.WaitPlan
+	if err := host.Call(ctx, "operation.wait", params("arrived"), &plan); err != nil || len(planned) != 1 || planned[0].Operation.Name != "arrived" {
+		t.Fatalf("a declared entry wait: %v %+v", err, planned)
+	}
+	if p := plan.Extension(); p.Wait.Description != "an email" || len(p.Dependencies) != 1 || p.Dependencies[0].SourceKey.ExternalID != "sub/1" {
+		t.Fatalf("plan = %+v", p)
+	}
+	var res protocol.OperationResult
+	if err := host.Call(ctx, "operation.call", params("arrived"), &res); protocol.ErrorCode(err) != protocol.CodeUndeclared {
+		t.Fatalf("a wait served as a call: %v", err)
+	}
+	if err := host.Call(ctx, "operation.wait", params("lookup"), &plan); protocol.ErrorCode(err) != protocol.CodeUndeclared {
+		t.Fatalf("a call planned as a wait: %v", err)
+	}
+	if len(planned) != 1 {
+		t.Fatalf("a mismatched call reached Wait: %+v", planned)
+	}
+}

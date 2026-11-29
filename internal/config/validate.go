@@ -113,7 +113,9 @@ type Registry struct {
 	ResourceSettings map[string]func(json.RawMessage) []extension.Setting
 }
 
-// ExtensionType Ingress entries must target their containing scope.
+// ExtensionType Ingress entries must target their containing scope (an
+// ingress type whose manifest declares ingress_scope in_effect isn't held
+// to it: it names no scope).
 type ExtensionType struct {
 	Ingress  bool
 	Validate func(config json.RawMessage, secretNames []string) error
@@ -1204,7 +1206,7 @@ func (v *validator) declareEntryOperations() {
 // sameEntryOperation reports whether two entries declare an operation the
 // same way, so one registration serves both.
 func sameEntryOperation(a, b extension.EntryOperationDecl) bool {
-	return a.Name == b.Name && a.Summary == b.Summary && a.Guidance == b.Guidance && a.Toolset == b.Toolset && jsonEqual(a.Input, b.Input)
+	return a.Name == b.Name && a.Kind == b.Kind && a.Summary == b.Summary && a.Guidance == b.Guidance && a.Toolset == b.Toolset && jsonEqual(a.Input, b.Input)
 }
 
 func jsonEqual(a, b json.RawMessage) bool {

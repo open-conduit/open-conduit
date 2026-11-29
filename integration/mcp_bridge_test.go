@@ -120,3 +120,49 @@ func testMCPBridgeThroughTheDaemon(t *testing.T, server, mcpPkg, version string)
 	}
 	d.WaitWork(work.ID, "completed")
 }
+
+// TestMCPEventWaitThroughTheDaemon parks a Work on an MCP server's event
+// through the bundled bridge in the real daemon, and wakes it. The agent
+// calls the stdio entry's email_received_wait, which the entry's config
+// pins from the server's events/list, and ends its turn; the bridge opens
+// the subscription as a poll, its mcp-events task polls when the server
+// says, and the email the next poll brings is accepted through the
+// entry's ingress source on the wait's key, which wakes the Work with it.
+func TestMCPEventWaitThroughTheDaemon(t *testing.T) {
+	root := t.TempDir()
+	server := filepath.Join(root, "mcpserver")
+	build := exec.Command("go", "build", "-o", server, "./integration/testdata/mcpserver")
+	build.Dir = ".."
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the fake MCP server: %v\n%s", err, out)
+	}
+	mcpPkg, _ := hostPackageDir(t, filepath.Join(root, "pkg"), "mcp")
+	email := map[string]any{"name": "email.received", "description": "Fires when a new email arrives in the inbox",
+		"input_schema":   map[string]any{"type": "object", "properties": map[string]any{"from": map[string]any{"type": "string"}}},
+		"payload_schema": map[string]any{"type": "object"}}
+	d := extensiontest.Daemon(t, extensiontest.Package(mcpPkg), extensiontest.Package("testdata/jail"),
+		extensiontest.Entry("mcp-stdio", map[string]any{"command": []string{server}, "events": []any{email}}),
+		extensiontest.EntrySandbox("mcp-stdio", "jail", map[string]any{"label": "mail-policy"}),
+		// The harness makes an entry of each type; the http one is idle.
+		extensiontest.Entry("mcp-http", map[string]any{"url": "https://mcp.invalid/mcp", "tools": []any{map[string]any{"name": "lookup", "description": "Look up a customer.", "input_schema": map[string]any{"type": "object"}}}}),
+		extensiontest.Grant("@mcp.mcp-stdio.events"))
+	agent := d.Agent().
+		Call("mcp.mcp-stdio.email_received_wait", map[string]any{"reason": "Sam's reply about lunch", "arguments": map[string]any{"from": "sam@example.com"}}).
+		Ends("waiting").
+		Turn().Ends("completed")
+
+	work := d.Start("mcp.events", nil)
+	if r := agent.Played(1).Results[0]; r.IsError || !strings.Contains(r.Text, "email.received") {
+		t.Fatalf("the wait: %+v", r)
+	}
+	resumed := agent.Played(2)
+	got := d.Events("mcp.event.occurred")
+	if len(got) != 1 || got[0].Data == nil || !strings.Contains(string(got[0].Data.Data), "Re: lunch") || !strings.Contains(string(got[0].Data.Data), "sam@example.com") {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	// The Work woke with the occurrence, aliased into it.
+	if !strings.Contains(resumed.Input, `"type":"mcp.event.woke"`) || !strings.Contains(resumed.Input, `"causation_id":"`+got[0].ID+`"`) {
+		t.Fatalf("the Work woke with %q", resumed.Input)
+	}
+	d.WaitWork(work.ID, "completed")
+}

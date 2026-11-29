@@ -19,8 +19,27 @@ func TestManifest(t *testing.T) {
 		t.Fatalf("extensions = %+v", m.Provides.Extensions)
 	}
 	for _, x := range m.Provides.Extensions {
-		if sb, ok := want[x.Type]; !ok || !x.Operations || x.Sandbox != sb {
+		if sb, ok := want[x.Type]; !ok || !x.Operations || x.Sandbox != sb || !x.Ingress || x.IngressScope != protocol.IngressScopeInEffect {
 			t.Errorf("extension type %+v", x)
 		}
+	}
+	if !m.Provides.Webhooks || len(m.Provides.Families) != 4 {
+		t.Fatalf("webhooks %v, families %+v", m.Provides.Webhooks, m.Provides.Families)
+	}
+	for _, f := range m.Provides.Families {
+		if f.ReDerivable || f.Loss == "" {
+			t.Errorf("family %+v", f)
+		}
+	}
+}
+
+// The fixture's delivery is one the bridge's ingress accepts.
+func TestFixture(t *testing.T) {
+	f, err := NewFixture()
+	if err != nil || f.Ingress == nil || len(f.Entries) != 1 {
+		t.Fatalf("fixture = %+v, %v", f, err)
+	}
+	if _, err := mcp.Parse(f.Entries[0].Type, f.Entries[0].Config); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -409,6 +409,8 @@ func TestManifestRejections(t *testing.T) {
 	}
 	cases := map[string][2]string{
 		"secret actions, no actions": {`"webhooks": true,`, `"webhooks": true, "secret_actions": true,`},
+		"ingress scope unknown":      {`"type": "chat", "ingress": true`, `"type": "chat", "ingress": true, "ingress_scope": "everywhere"`},
+		"ingress scope, no ingress":  {`"type": "chat", "ingress": true`, `"type": "chat", "ingress": true}, {"type": "chat-notes", "ingress_scope": "in_effect"`},
 		"unknown toolbelt":           {`"setup":`, `"executors": [{"name": "chat-agent", "capabilities": {"toolbelt": "http"}}], "setup":`},
 		"unsupported protocol":       {`"protocol": [1]`, `"protocol": [2]`},
 		"reserved name":              {`"name": "chat"`, `"name": "core"`},

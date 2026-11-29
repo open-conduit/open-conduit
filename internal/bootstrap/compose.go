@@ -358,6 +358,7 @@ func (d *daemon) registerPackageTools(belt *runtime.Toolbelt, s *config.Snapshot
 		if ops := s.EntryOperations[x.Name()]; len(ops) > 0 {
 			reg.EntryOperations = ops
 			reg.EntryHandler = x.r.EntryHandler(entryIn(s, x))
+			reg.EntryWaitHandler = x.r.EntryWaitHandler(entryIn(s, x))
 		}
 		if len(reg.Operations) == 0 && len(reg.EntryOperations) == 0 && len(reg.EventTypes) == 0 && reg.Gate == nil && reg.StartGate == nil {
 			continue

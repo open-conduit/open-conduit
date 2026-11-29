@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -42,7 +43,70 @@ const (
 	// server/discover and must be initialized. Without it the fake speaks
 	// only ModernVersion and knows no initialize.
 	fakeLegacyEnv = "MCP_FAKE_LEGACY"
+	// fakeEventsEnv names the file the ModernVersion fake reads its event
+	// types from on every events/list; fakeQueueEnv the file of
+	// occurrences it has, which a poll's cursor indexes; fakePollErrEnv a
+	// file whose JSON-RPC error, when it holds one, answers every poll;
+	// and fakeTruncatedEnv a file whose presence marks a poll's result
+	// truncated. Each events request is appended to the calls file as
+	// <method>:<event>.
+	fakeEventsEnv    = "MCP_FAKE_EVENTS"
+	fakeQueueEnv     = "MCP_FAKE_QUEUE"
+	fakePollErrEnv   = "MCP_FAKE_POLL_ERR"
+	fakeTruncatedEnv = "MCP_FAKE_TRUNCATED"
 )
+
+// fakeEventFiles are the files of the fake's events.
+type fakeEventFiles struct{ events, queue, pollErr, truncated string }
+
+func fakeEventFilesFromEnv() fakeEventFiles {
+	return fakeEventFiles{os.Getenv(fakeEventsEnv), os.Getenv(fakeQueueEnv), os.Getenv(fakePollErrEnv), os.Getenv(fakeTruncatedEnv)}
+}
+
+// answerEvents answers an events request other than events/subscribe and
+// events/unsubscribe, which only the HTTP fake serves; ok is false for
+// any other method.
+func answerEvents(m message, f fakeEventFiles, callsFile string, reply map[string]any) bool {
+	if !strings.HasPrefix(m.Method, "events/") || f.events == "" {
+		return false
+	}
+	var p struct {
+		Name   string  `json:"name"`
+		Cursor *string `json:"cursor"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	if m.Method != "events/list" {
+		c, _ := os.OpenFile(callsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		fmt.Fprintln(c, m.Method+":"+p.Name)
+		c.Close()
+	}
+	switch m.Method {
+	case "events/list":
+		var events []ServerEvent
+		raw, _ := os.ReadFile(f.events)
+		_ = json.Unmarshal(raw, &events)
+		reply["result"] = map[string]any{"resultType": "complete", "events": events}
+	case "events/poll":
+		if raw, _ := os.ReadFile(f.pollErr); len(raw) > 0 {
+			reply["error"] = json.RawMessage(raw)
+			return true
+		}
+		var queue []Occurrence
+		raw, _ := os.ReadFile(f.queue)
+		_ = json.Unmarshal(raw, &queue)
+		from := len(queue)
+		if p.Cursor != nil {
+			from, _ = strconv.Atoi(*p.Cursor)
+		}
+		from = min(from, len(queue))
+		_, err := os.Stat(f.truncated)
+		reply["result"] = map[string]any{"resultType": "complete", "events": append([]Occurrence{}, queue[from:]...), "cursor": strconv.Itoa(len(queue)),
+			"truncated": err == nil, "hasMore": false, "nextPollMs": 30000}
+	default:
+		reply["error"] = map[string]any{"code": -32601, "message": "unknown method"}
+	}
+	return true
+}
 
 // fakeExtensions are the extensions the ModernVersion fake offers.
 var fakeExtensions = map[string]any{EventsExtension: map[string]any{"listChanged": true}}
@@ -116,7 +180,8 @@ func serveStdio(in io.Reader, out io.Writer) {
 		if legacy && m.Method == "tools/call" {
 			fmt.Fprintln(out, `{"jsonrpc":"2.0","id":"s1","method":"roots/list"}`)
 		}
-		b, _ := json.Marshal(answer(m, legacy, os.Getenv(fakeToolsEnv), os.Getenv(fakeCallsEnv)))
+		reply := answer(m, legacy, os.Getenv(fakeToolsEnv), os.Getenv(fakeCallsEnv), fakeEventFilesFromEnv())
+		b, _ := json.Marshal(reply)
 		fmt.Fprintln(out, string(b))
 	}
 }
@@ -126,7 +191,7 @@ func serveStdio(in io.Reader, out io.Writer) {
 // listed one to a page, so a client must follow the cursor. A
 // ModernVersion request that doesn't name the revision in its _meta, with
 // the client's capabilities, is refused.
-func answer(m message, legacy bool, toolsFile, callsFile string) map[string]any {
+func answer(m message, legacy bool, toolsFile, callsFile string, ev fakeEventFiles) map[string]any {
 	reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
 	if !legacy {
 		var p struct {
@@ -186,7 +251,9 @@ func answer(m message, legacy bool, toolsFile, callsFile string) map[string]any 
 			res["resultType"] = "complete"
 		}
 	default:
-		reply["error"] = map[string]any{"code": -32601, "message": "unknown method"}
+		if legacy || !answerEvents(m, ev, callsFile, reply) {
+			reply["error"] = map[string]any{"code": -32601, "message": "unknown method"}
+		}
 	}
 	return reply
 }
@@ -204,6 +271,79 @@ type httpServer struct {
 	sessions                    int
 	headers                     []http.Header
 	methods                     []string
+	// events are the fake's event files. post delivers a signed body to
+	// a webhook URL, as the server would, returning the status and body;
+	// now is the server's clock, for the grants it makes. subscribed
+	// holds each webhook subscription's URL and secret, by URL.
+	events     fakeEventFiles
+	post       func(url string, h http.Header, body []byte) (int, []byte)
+	now        func() time.Time
+	subscribed map[string]string
+	// refuseSubscribe, when set, answers every subscribe with it.
+	refuseSubscribe map[string]any
+}
+
+// send POSTs a signed body to url with secret, as the server delivers.
+func (s *httpServer) send(url, secret, id string, body []byte) (int, []byte) {
+	ts := strconv.FormatInt(s.now().Unix(), 10)
+	h := http.Header{}
+	h.Set("Content-Type", "application/json")
+	h.Set("webhook-id", id)
+	h.Set("webhook-timestamp", ts)
+	h.Set("webhook-signature", Sign(secret, id, ts, body))
+	h.Set("X-MCP-Subscription-Id", "sub_1")
+	return s.post(url, h, body)
+}
+
+// subscribeEvents answers events/subscribe and events/unsubscribe.
+func (s *httpServer) subscribeEvents(m message, reply map[string]any) {
+	var p struct {
+		Name     string `json:"name"`
+		Delivery struct {
+			URL    string `json:"url"`
+			Secret string `json:"secret"`
+		} `json:"delivery"`
+		TTLMs int64 `json:"ttlMs"`
+	}
+	_ = json.Unmarshal(m.Params, &p)
+	c, _ := os.OpenFile(s.callsFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	fmt.Fprintln(c, m.Method+":"+p.Name)
+	c.Close()
+	if m.Method == "events/unsubscribe" {
+		s.mu.Lock()
+		delete(s.subscribed, p.Delivery.URL)
+		s.mu.Unlock()
+		reply["result"] = map[string]any{"resultType": "complete"}
+		return
+	}
+	if s.refuseSubscribe != nil {
+		reply["error"] = s.refuseSubscribe
+		return
+	}
+	if !strings.HasPrefix(p.Delivery.URL, "https://") || !strings.HasPrefix(p.Delivery.Secret, "whsec_") {
+		reply["error"] = map[string]any{"code": -32602, "message": "InvalidParams"}
+		return
+	}
+	s.mu.Lock()
+	_, known := s.subscribed[p.Delivery.URL]
+	s.mu.Unlock()
+	if !known {
+		// Verify the endpoint before delivering to it.
+		nonce := "nonce-" + strconv.Itoa(len(p.Delivery.URL))
+		status, body := s.send(p.Delivery.URL, p.Delivery.Secret, "msg_verification_1", []byte(`{"type":"verification","challenge":"`+nonce+`"}`))
+		var echo struct{ Challenge string }
+		if status/100 != 2 || json.Unmarshal(body, &echo) != nil || echo.Challenge != nonce {
+			reply["error"] = map[string]any{"code": -32027, "message": "CallbackEndpointError", "data": map[string]any{"reason": "challenge_failed"}}
+			return
+		}
+	}
+	s.mu.Lock()
+	if s.subscribed == nil {
+		s.subscribed = map[string]string{}
+	}
+	s.subscribed[p.Delivery.URL] = p.Delivery.Secret
+	s.mu.Unlock()
+	reply["result"] = map[string]any{"resultType": "complete", "id": "sub_1", "refreshBefore": s.now().Add(time.Duration(p.TTLMs) * time.Millisecond).UTC().Format(time.RFC3339), "cursor": "c0", "truncated": false}
 }
 
 func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -241,7 +381,8 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else {
 		var p struct{ Name string }
 		_ = json.Unmarshal(m.Params, &p)
-		if r.Header.Get("MCP-Protocol-Version") != ModernVersion || r.Header.Get("Mcp-Method") != m.Method || (m.Method == "tools/call" && r.Header.Get("Mcp-Name") != p.Name) {
+		named := m.Method == "tools/call" || strings.HasPrefix(m.Method, "events/") && m.Method != "events/list"
+		if r.Header.Get("MCP-Protocol-Version") != ModernVersion || r.Header.Get("Mcp-Method") != m.Method || (named && r.Header.Get("Mcp-Name") != p.Name) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32020,"message":"Header mismatch"}}`, m.ID)
@@ -252,7 +393,13 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	reply := answer(m, s.legacy, s.toolsFile, s.callsFile)
+	var reply map[string]any
+	if !s.legacy && (m.Method == "events/subscribe" || m.Method == "events/unsubscribe") {
+		reply = map[string]any{"jsonrpc": "2.0", "id": m.ID}
+		s.subscribeEvents(m, reply)
+	} else {
+		reply = answer(m, s.legacy, s.toolsFile, s.callsFile, s.events)
+	}
 	b, _ := json.Marshal(reply)
 	if e, ok := reply["error"].(map[string]any); ok && !s.legacy {
 		w.Header().Set("Content-Type", "application/json")

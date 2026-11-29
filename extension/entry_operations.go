@@ -30,14 +30,26 @@ import (
 // one line), when and how to use it (Guidance, Markdown) and the JSON
 // Schema of its input (Input, an object). Toolset optionally names a
 // toolset within the entry the operation joins, which config grants as
-// "@<registration>.<entry>.<toolset>".
+// "@<registration>.<entry>.<toolset>". Kind is what the operation does:
+// EntryKindCall (the default, "") answers the call, and EntryKindWait
+// parks the caller on a translated wait (WaitPlan), as a fixed
+// operation's Wait does.
 type EntryOperationDecl struct {
 	Name     string          `json:"name"`
 	Summary  string          `json:"summary,omitempty"`
 	Guidance string          `json:"guidance,omitempty"`
 	Input    json.RawMessage `json:"input,omitempty"`
 	Toolset  string          `json:"toolset,omitempty"`
+	Kind     string          `json:"kind,omitempty"`
 }
+
+// The kinds of entry operation (EntryOperationDecl.Kind).
+const (
+	// EntryKindCall is an operation its EntryHandler answers.
+	EntryKindCall = ""
+	// EntryKindWait is a translated wait its EntryWaitHandler plans.
+	EntryKindWait = "wait"
+)
 
 // EntryOperation is an entry operation as a Registration carries it: the
 // entry that declares it, its declaration, and the scopes of the
@@ -61,6 +73,12 @@ type EntryCall struct {
 // the call's request ID (CallRequestID) in the same way.
 type EntryHandler func(context.Context, Authority, EntryCall) (domain.Payload, error)
 
+// EntryWaitHandler plans the translated waits of a registration's entry
+// operations of kind EntryKindWait. It receives validated authority, as
+// Operation.Wait does, and its plan is declared under the same fence and
+// checks as a fixed operation's.
+type EntryWaitHandler func(context.Context, Authority, EntryCall) (WaitPlan, error)
+
 var operationName = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,127}$`)
 
 // OperationName reports whether s may name a toolbelt operation: a
@@ -83,7 +101,7 @@ func EntryOperationName(owner, entry, op string) string { return owner + "." + e
 
 // CheckEntryOperationDecl reports what is wrong with d as an operation an
 // entry declares: its name, its toolset's name, its summary, guidance or
-// input schema.
+// input schema, or its kind.
 func CheckEntryOperationDecl(d EntryOperationDecl) error {
 	if !EntryOperationSegment(d.Name) {
 		return fmt.Errorf("%w: entry operation %q must be a lower-case letter then letters, digits, - or _", ErrInvalid, d.Name)
@@ -94,6 +112,9 @@ func CheckEntryOperationDecl(d EntryOperationDecl) error {
 	if len(d.Guidance) > MaxGuidance {
 		return fmt.Errorf("%w: entry operation %q: guidance is longer than %d bytes", ErrInvalid, d.Name, MaxGuidance)
 	}
+	if d.Kind != EntryKindCall && d.Kind != EntryKindWait {
+		return fmt.Errorf("%w: entry operation %q: kind %q must be empty (a call) or %q", ErrInvalid, d.Name, d.Kind, EntryKindWait)
+	}
 	if err := ValidateOperationDoc(d.Summary, d.Input); err != nil {
 		return fmt.Errorf("entry operation %q: %w", d.Name, err)
 	}
@@ -102,18 +123,16 @@ func CheckEntryOperationDecl(d EntryOperationDecl) error {
 
 // ExpandEntryOperations are r's entry operations as operations, each named
 // <r.Name>.<entry>.<name> (EntryOperationName) and served by r's
-// EntryHandler, with the scopes each may be called from by name. A
+// EntryHandler (or, for one of kind EntryKindWait, planned by its
+// EntryWaitHandler), with the scopes each may be called from by name. A
 // toolbelt registers them with r's other operations, under the same
 // namespace and conflict checks, and refuses a call of one from a scope it
 // isn't listed for as ErrUndeclared. It refuses a malformed entry or
-// operation name, or entry operations without a handler, as ErrInvalid,
-// and a name declared twice as ErrConflict.
+// operation name, or entry operations without the handler their kind
+// needs, as ErrInvalid, and a name declared twice as ErrConflict.
 func ExpandEntryOperations(r Registration) ([]Operation, map[string][]domain.ID, error) {
 	if len(r.EntryOperations) == 0 {
 		return nil, nil, nil
-	}
-	if r.EntryHandler == nil {
-		return nil, nil, fmt.Errorf("%w: extension %q registers entry operations without an entry handler", ErrInvalid, r.Name)
 	}
 	var ops []Operation
 	scopes := map[string][]domain.ID{}
@@ -132,11 +151,26 @@ func ExpandEntryOperations(r Registration) ([]Operation, map[string][]domain.ID,
 			return nil, nil, fmt.Errorf("%w: operation %q is declared twice by %s", ErrConflict, name, r.Name)
 		}
 		scopes[name] = slices.Clone(e.Scopes)
-		entry, local, handler := e.Entry, e.Name, r.EntryHandler
-		ops = append(ops, Operation{Name: name, Summary: e.Summary, Guidance: e.Guidance, Input: e.Input,
-			Handler: func(ctx context.Context, a Authority, in domain.Payload) (domain.Payload, error) {
+		entry, local := e.Entry, e.Name
+		op := Operation{Name: name, Summary: e.Summary, Guidance: e.Guidance, Input: e.Input}
+		if e.Kind == EntryKindWait {
+			plan := r.EntryWaitHandler
+			if plan == nil {
+				return nil, nil, fmt.Errorf("%w: extension %q registers entry wait operations without an entry wait handler", ErrInvalid, r.Name)
+			}
+			op.Wait = func(ctx context.Context, a Authority, in domain.Payload) (WaitPlan, error) {
+				return plan(ctx, a, EntryCall{Entry: entry, Operation: local, Input: in})
+			}
+		} else {
+			handler := r.EntryHandler
+			if handler == nil {
+				return nil, nil, fmt.Errorf("%w: extension %q registers entry operations without an entry handler", ErrInvalid, r.Name)
+			}
+			op.Handler = func(ctx context.Context, a Authority, in domain.Payload) (domain.Payload, error) {
 				return handler(ctx, a, EntryCall{Entry: entry, Operation: local, Input: in})
-			}})
+			}
+		}
+		ops = append(ops, op)
 	}
 	return ops, scopes, nil
 }

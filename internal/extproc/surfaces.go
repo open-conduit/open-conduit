@@ -115,6 +115,25 @@ func (r *Remote) EntryHandler(entry func(scope domain.ID, name string) (typ stri
 	}
 }
 
+// EntryWaitHandler plans the package's entry operations of kind
+// extension.EntryKindWait through operation.wait, with the entry each is
+// called through in the caller's scope, as EntryHandler serves the rest.
+func (r *Remote) EntryWaitHandler(entry func(scope domain.ID, name string) (typ string, config json.RawMessage, ok bool)) extension.EntryWaitHandler {
+	return func(ctx context.Context, a extension.Authority, c extension.EntryCall) (extension.WaitPlan, error) {
+		typ, config, ok := entry(a.ScopeID, c.Entry)
+		if !ok {
+			return extension.WaitPlan{}, extension.ErrUndeclared
+		}
+		var out protocol.WaitPlan
+		params := protocol.OperationParams{Operation: extension.EntryOperationName(r.m.Name, c.Entry, c.Operation), Authority: protocol.FromAuthority(a), Input: protocol.FromPayload(c.Input), RequestID: extension.CallRequestID(ctx),
+			Entry: &protocol.OperationEntry{Type: typ, Name: c.Entry, Operation: c.Operation, Config: config}}
+		if err := r.p.Call(ctx, "operation.wait", params, &out); err != nil {
+			return extension.WaitPlan{}, err
+		}
+		return out.Extension(), nil
+	}
+}
+
 // validated is what the package said about a config object it validated.
 type validated struct {
 	lines      []protocol.DescribeLine
