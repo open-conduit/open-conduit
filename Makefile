@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-packages require-node
+.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -198,6 +198,27 @@ LITESTREAM_VERSION ?= v0.5.18
 drill-replication:
 	GOBIN='$(CURDIR)/bin/litestream-$(LITESTREAM_VERSION)' CGO_ENABLED=0 $(GO) install github.com/benbjohnson/litestream/cmd/litestream@$(LITESTREAM_VERSION)
 	OPEN_CONDUIT_LITESTREAM='$(CURDIR)/bin/litestream-$(LITESTREAM_VERSION)/litestream' $(GO) test -race -timeout $(TEST_TIMEOUT) -count=1 -v -run '^TestDaemonReplicationDrill$$' ./integration
+
+# test-postgres runs the PostgreSQL storage backend's tests, the shared
+# storage suite among them, against a throwaway server: a container on a free
+# port docker picks, removed afterwards whether the tests pass or not. Needs
+# docker. Not part of check.
+POSTGRES_IMAGE ?= postgres:17
+test-postgres:
+	@set -eu; \
+	name="open-conduit-test-postgres-$$$$"; \
+	trap 'docker rm -f "$$name" >/dev/null 2>&1 || true' EXIT; \
+	trap 'exit 130' INT TERM; \
+	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
+	ready=0; \
+	for i in $$(seq 1 120); do \
+		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
+		sleep 0.5; \
+	done; \
+	if [ "$$ready" != 1 ]; then echo "test-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
+	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
+	OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres:test@127.0.0.1:$$port/conduit?sslmode=disable" \
+		$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...
 
 # #36 history growth: routing, the idle routing pass, Poll and the Work list
 # against 1k, 10k and 50k retained events on real SQLite. Not part of check.
