@@ -79,6 +79,10 @@ A server you reach over HTTP needs no sandbox, since nothing runs on your machin
 
 `bearer_secret` sends a secret as `Authorization: Bearer …`. A server that wants another header takes `secret_headers`, a map from header name to secret name, and plain ones take `headers`. The URL must be `https`.
 
+## Which MCP revision
+
+You don't choose one. The bridge asks each server, local or remote, which revisions it speaks, and uses MCP 2026-07-28 when the server offers it and 2025-06-18 or the server's own older revision when it doesn't. Servers on either work the same way: pinning, retries, secrets and the sandbox don't change. [Revisions](../../architecture/mcp-bridge/#revisions) has the detail.
+
 ## Grant the tools
 
 Each tool is the operation `mcp.<entry>.<operation>`: here `mcp.crm.lookup_customer`. Grant it by name, or grant every tool of the entry with the toolset `@mcp.crm.tools`, in the scope's `authorization.operations` and the binding's `operations`:
@@ -112,4 +116,5 @@ Unless a binding sets `strict_mcp`, Claude Code also loads the MCP servers in yo
 | `drifted` | Review the server's change and re-apply it ([above](#when-the-server-changes-a-tool)). |
 | `sandbox_refused` | The policy refused the launch: the message names what. Check `open-conduit doctor` and the policy. |
 | `server_unavailable` | The server didn't start or answer. Run its command, or reach its URL, by hand to see why. A secret it needs may have no value in the scope. |
-| `tool_error`, `tool_failed` | The tool or the server refused the call. The message is theirs. |
+| `tool_error`, `tool_failed` | The tool or the server refused the call, or the server asked for input the bridge can't give. The message says which. |
+| `invalid_tool` | The server's schema for the tool marks an argument as an HTTP header in a way MCP 2026-07-28 doesn't allow. The server has to fix its schema; until it does the tool can't be called over HTTP. |

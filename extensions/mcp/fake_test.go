@@ -38,7 +38,14 @@ const (
 	// fakeRunsEnv is the directory a package makes its servers' run
 	// directories in, so the test that started it removes them.
 	fakeRunsEnv = "MCP_FAKE_RUNS"
+	// fakeLegacyEnv makes the fake speak only LegacyVersion: it knows no
+	// server/discover and must be initialized. Without it the fake speaks
+	// only ModernVersion and knows no initialize.
+	fakeLegacyEnv = "MCP_FAKE_LEGACY"
 )
+
+// fakeExtensions are the extensions the ModernVersion fake offers.
+var fakeExtensions = map[string]any{EventsExtension: map[string]any{"listChanged": true}}
 
 // packageHost launches a server as it is asked, in a fresh directory
 // under fakeRunsEnv.
@@ -103,24 +110,42 @@ func serveStdio(in io.Reader, out io.Writer) {
 		if json.Unmarshal(sc.Bytes(), &m) != nil || len(m.ID) == 0 {
 			continue
 		}
-		// Ask the client something first, as a server may: the bridge
-		// must answer it and carry on.
-		if m.Method == "tools/call" {
+		legacy := os.Getenv(fakeLegacyEnv) != ""
+		// Ask the client something first, as a server of an older
+		// revision may: the bridge must answer it and carry on.
+		if legacy && m.Method == "tools/call" {
 			fmt.Fprintln(out, `{"jsonrpc":"2.0","id":"s1","method":"roots/list"}`)
 		}
-		b, _ := json.Marshal(answer(m, os.Getenv(fakeToolsEnv), os.Getenv(fakeCallsEnv)))
+		b, _ := json.Marshal(answer(m, legacy, os.Getenv(fakeToolsEnv), os.Getenv(fakeCallsEnv)))
 		fmt.Fprintln(out, string(b))
 	}
 }
 
-// answer is the fake server's response to one request. The tools are
-// listed one to a page, so a client must follow the cursor.
-func answer(m message, toolsFile, callsFile string) map[string]any {
+// answer is the fake server's response to one request, as a server of
+// LegacyVersion (legacy) or ModernVersion would give it. The tools are
+// listed one to a page, so a client must follow the cursor. A
+// ModernVersion request that doesn't name the revision in its _meta, with
+// the client's capabilities, is refused.
+func answer(m message, legacy bool, toolsFile, callsFile string) map[string]any {
 	reply := map[string]any{"jsonrpc": "2.0", "id": m.ID}
-	switch m.Method {
-	case "initialize":
-		reply["result"] = map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "fake", "version": "1"}}
-	case "tools/list":
+	if !legacy {
+		var p struct {
+			Meta map[string]json.RawMessage `json:"_meta"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		if string(p.Meta[metaVersion]) != `"`+ModernVersion+`"` || p.Meta[metaCapabilities] == nil {
+			reply["error"] = map[string]any{"code": codeUnsupportedVersion, "message": "Unsupported protocol version", "data": map[string]any{"supported": []string{ModernVersion}}}
+			return reply
+		}
+	}
+	switch {
+	case m.Method == "initialize" && legacy:
+		reply["result"] = map[string]any{"protocolVersion": LegacyVersion, "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]string{"name": "fake", "version": "1"}}
+	case m.Method == "server/discover" && !legacy:
+		reply["result"] = map[string]any{"resultType": "complete", "supportedVersions": []string{ModernVersion},
+			"capabilities": map[string]any{"tools": map[string]any{}, "extensions": fakeExtensions},
+			"_meta":        map[string]any{"io.modelcontextprotocol/serverInfo": map[string]string{"name": "fake", "version": "1"}}}
+	case m.Method == "tools/list":
 		var tools []ServerTool
 		raw, _ := os.ReadFile(toolsFile)
 		_ = json.Unmarshal(raw, &tools)
@@ -135,7 +160,7 @@ func answer(m message, toolsFile, callsFile string) map[string]any {
 			}
 		}
 		reply["result"] = page
-	case "tools/call":
+	case m.Method == "tools/call":
 		var p struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
@@ -145,6 +170,9 @@ func answer(m message, toolsFile, callsFile string) map[string]any {
 		fmt.Fprintln(f, p.Name)
 		f.Close()
 		switch p.Name {
+		case "ask":
+			reply["result"] = map[string]any{"resultType": "input_required", "requestState": "opaque"}
+			return reply
 		case "fail":
 			reply["result"] = map[string]any{"isError": true, "content": []any{map[string]string{"type": "text", "text": "no such customer"}}}
 		case "reject":
@@ -154,6 +182,9 @@ func answer(m message, toolsFile, callsFile string) map[string]any {
 			text, _ := json.Marshal(map[string]any{"args": p.Arguments, "dir": wd, "token": os.Getenv("CRM_TOKEN"), "pid": os.Getpid(), "jailed": os.Getenv("JAILED"), "leaked": os.Getenv("DAEMON_SECRET")})
 			reply["result"] = map[string]any{"content": []any{map[string]string{"type": "text", "text": string(text)}}, "structuredContent": map[string]any{"ok": true}}
 		}
+		if res, ok := reply["result"].(map[string]any); ok && !legacy {
+			res["resultType"] = "complete"
+		}
 	default:
 		reply["error"] = map[string]any{"code": -32601, "message": "unknown method"}
 	}
@@ -161,13 +192,18 @@ func answer(m message, toolsFile, callsFile string) map[string]any {
 }
 
 // httpServer serves the fake over streamable HTTP: it requires the bearer
-// token, assigns a session at initialize and requires it after, and
-// answers tools/call as an event stream.
+// token and answers tools/call as an event stream. As a LegacyVersion
+// server (legacy) it assigns a session at initialize and requires it
+// after; as a ModernVersion one it requires the revision, the method and
+// a call's tool name as headers matching the body, and answers an error
+// with an error status.
 type httpServer struct {
 	toolsFile, callsFile, token string
+	legacy                      bool
 	mu                          sync.Mutex
 	sessions                    int
 	headers                     []http.Header
+	methods                     []string
 }
 
 func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +215,9 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodDelete {
+		if !s.legacy {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
 		return
 	}
 	var m message
@@ -186,20 +225,45 @@ func (s *httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if m.Method == "initialize" {
-		s.mu.Lock()
-		s.sessions++
-		w.Header().Set("Mcp-Session-Id", "session-"+strconv.Itoa(s.sessions))
-		s.mu.Unlock()
-	} else if !strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "session-") {
-		http.Error(w, "no session", http.StatusBadRequest)
-		return
+	s.mu.Lock()
+	s.methods = append(s.methods, m.Method)
+	s.mu.Unlock()
+	if s.legacy {
+		if m.Method == "initialize" {
+			s.mu.Lock()
+			s.sessions++
+			w.Header().Set("Mcp-Session-Id", "session-"+strconv.Itoa(s.sessions))
+			s.mu.Unlock()
+		} else if !strings.HasPrefix(r.Header.Get("Mcp-Session-Id"), "session-") {
+			http.Error(w, "no session", http.StatusBadRequest)
+			return
+		}
+	} else {
+		var p struct{ Name string }
+		_ = json.Unmarshal(m.Params, &p)
+		if r.Header.Get("MCP-Protocol-Version") != ModernVersion || r.Header.Get("Mcp-Method") != m.Method || (m.Method == "tools/call" && r.Header.Get("Mcp-Name") != p.Name) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32020,"message":"Header mismatch"}}`, m.ID)
+			return
+		}
 	}
 	if len(m.ID) == 0 {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	b, _ := json.Marshal(answer(m, s.toolsFile, s.callsFile))
+	reply := answer(m, s.legacy, s.toolsFile, s.callsFile)
+	b, _ := json.Marshal(reply)
+	if e, ok := reply["error"].(map[string]any); ok && !s.legacy {
+		w.Header().Set("Content-Type", "application/json")
+		if e["code"] == -32601 {
+			w.WriteHeader(http.StatusNotFound)
+		} else {
+			w.WriteHeader(http.StatusBadRequest)
+		}
+		_, _ = w.Write(b)
+		return
+	}
 	if m.Method == "tools/call" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n\n")

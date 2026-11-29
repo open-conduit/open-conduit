@@ -165,9 +165,13 @@ func (b *Bridge) Serve(ctx context.Context, h Host, c Call) (domain.Payload, err
 
 // send calls the tool and maps its result.
 func (b *Bridge) send(ctx context.Context, c Call, s *session, tool Tool) (domain.Payload, error) {
-	res, err := s.callTool(ctx, tool.Name, c.Input.Data)
+	res, err := s.callTool(ctx, tool.Name, tool.InputSchema, c.Input.Data)
 	if err != nil {
 		var rpc *rpcError
+		var bad *headerError
+		if errors.As(err, &bad) {
+			return domain.Payload{}, refuse("invalid_tool", "the MCP server's tool can't be called over HTTP: "+limit(bad.Error())+"; the server must fix its schema")
+		}
 		if errors.As(err, &rpc) {
 			return domain.Payload{}, refuse("tool_failed", "the MCP server refused the call: "+limit(rpc.Message))
 		}
@@ -417,7 +421,8 @@ func (b *Bridge) Close() {
 	b.Configure(nil)
 }
 
-// start starts and initializes the entry's server.
+// start starts the entry's server and opens a session with it, in
+// ModernVersion when it speaks it and an older revision when it doesn't.
 func (b *Bridge) start(ctx context.Context, h Host, c Call, cfg Config, secrets map[string]string) (*session, error) {
 	var t transport
 	var err error

@@ -10,17 +10,51 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
-// ProtocolVersion is the MCP revision the bridge asks for. A server that
-// answers with another revision it supports is spoken to in that one: the
-// bridge uses only initialize, tools/list and tools/call, which every
-// revision since 2024-11-05 carries the same way.
-const ProtocolVersion = "2025-06-18"
+// The MCP revisions the bridge speaks. ModernVersion is stateless: each
+// request names its revision and the client's capabilities in its _meta,
+// and the server's capabilities come from server/discover. LegacyVersion
+// is what the bridge asks for at initialize when a server doesn't speak
+// ModernVersion; a server that answers with another revision it supports
+// is spoken to in that one, since the bridge uses only initialize,
+// tools/list and tools/call, which every revision from 2024-11-05 to
+// 2025-11-25 carries the same way.
+const (
+	ModernVersion = "2026-07-28"
+	LegacyVersion = "2025-06-18"
+)
+
+// EventsExtension and TasksExtension are the extensions later work looks
+// for in a server's capabilities. The bridge uses neither yet.
+const (
+	EventsExtension = "io.modelcontextprotocol/events"
+	TasksExtension  = "io.modelcontextprotocol/tasks"
+)
+
+// The _meta keys of a ModernVersion request.
+const (
+	metaVersion      = "io.modelcontextprotocol/protocolVersion"
+	metaClientInfo   = "io.modelcontextprotocol/clientInfo"
+	metaCapabilities = "io.modelcontextprotocol/clientCapabilities"
+)
+
+// codeUnsupportedVersion is the error a ModernVersion server answers a
+// request in a revision it doesn't speak with, listing those it does.
+const codeUnsupportedVersion = -32022
+
+// discoverWait bounds the wait for an answer to server/discover. A server
+// that speaks only an older revision may never answer a request it
+// doesn't know before initialize, and the bridge then initializes it.
+var discoverWait = 5 * time.Second
+
+var clientInfo = map[string]string{"name": "open-conduit-mcp-bridge", "version": "1"}
 
 // maxMessage bounds one message from a server.
 const maxMessage = 16 << 20
@@ -37,12 +71,16 @@ type CallResult struct {
 	Content           []json.RawMessage `json:"content"`
 	StructuredContent json.RawMessage   `json:"structuredContent,omitempty"`
 	IsError           bool              `json:"isError,omitempty"`
+	// ResultType is "complete" or "input_required" in ModernVersion, and
+	// absent before it.
+	ResultType string `json:"resultType,omitempty"`
 }
 
 // rpcError is a JSON-RPC error a server answered.
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *rpcError) Error() string { return fmt.Sprintf("server error %d: %s", e.Code, e.Message) }
@@ -57,32 +95,73 @@ type message struct {
 }
 
 // transport carries JSON-RPC messages to one server. roundTrip sends a
-// request and returns its response; notify sends a notification.
+// request and returns its response; notify sends a notification. headers
+// are the request's HTTP headers, which only the HTTP transport sends.
 type transport interface {
-	roundTrip(ctx context.Context, id int64, req []byte) (message, error)
-	notify(ctx context.Context, msg []byte) error
+	roundTrip(ctx context.Context, id int64, req []byte, headers http.Header) (message, error)
+	notify(ctx context.Context, msg []byte, headers http.Header) error
 	close() error
 }
 
-// session is an initialized connection to a server.
+// session is a connection to a server in the revision it was found to
+// speak: ModernVersion (modern), or the one it answered initialize with.
 type session struct {
-	t      transport
-	nextID atomic.Int64
+	t       transport
+	nextID  atomic.Int64
+	modern  bool
+	version string
+	// extensions are the extensions a ModernVersion server offers, from
+	// server/discover (capabilities.extensions), by identifier.
+	extensions map[string]json.RawMessage
 }
 
-func request(id int64, method string, params any) []byte {
+// offers reports whether the server offers the extension.
+func (s *session) offers(extension string) bool {
+	_, ok := s.extensions[extension]
+	return ok
+}
+
+// request is a request's body and its HTTP headers. A ModernVersion
+// request carries the revision, the client and its capabilities (none)
+// in its _meta, and over HTTP the revision, the method and, for
+// tools/call, the tool's name as headers too.
+func (s *session) request(id int64, method string, params map[string]any) ([]byte, http.Header) {
+	h := http.Header{}
+	if s.version != "" {
+		h.Set("MCP-Protocol-Version", s.version)
+	}
+	if s.modern {
+		if params == nil {
+			params = map[string]any{}
+		}
+		params["_meta"] = map[string]any{metaVersion: s.version, metaClientInfo: clientInfo, metaCapabilities: map[string]any{}}
+		h.Set("Mcp-Method", method)
+		if name, ok := params["name"].(string); ok && method == "tools/call" {
+			h.Set("Mcp-Name", headerText(name))
+		}
+	}
+	var p any
+	if len(params) > 0 {
+		p = params
+	}
 	b, _ := json.Marshal(struct {
 		JSONRPC string `json:"jsonrpc"`
 		ID      int64  `json:"id"`
 		Method  string `json:"method"`
 		Params  any    `json:"params,omitempty"`
-	}{"2.0", id, method, params})
-	return b
+	}{"2.0", id, method, p})
+	return b, h
 }
 
-func (s *session) call(ctx context.Context, method string, params, out any) error {
+// call sends a request, with extra headers (over HTTP), and decodes its
+// result into out.
+func (s *session) call(ctx context.Context, method string, params map[string]any, extra http.Header, out any) error {
 	id := s.nextID.Add(1)
-	resp, err := s.t.roundTrip(ctx, id, request(id, method, params))
+	req, h := s.request(id, method, params)
+	for k, v := range extra {
+		h[k] = v
+	}
+	resp, err := s.t.roundTrip(ctx, id, req, h)
 	if err != nil {
 		return err
 	}
@@ -98,27 +177,88 @@ func (s *session) call(ctx context.Context, method string, params, out any) erro
 	return nil
 }
 
-// start initializes a session over t.
+// start opens a session over t. It asks the server with server/discover
+// whether it speaks ModernVersion, and initializes it in an older
+// revision when it doesn't: when it answers with an error, an HTTP error
+// status, a result that doesn't list ModernVersion, or not at all.
 func start(ctx context.Context, t transport) (*session, error) {
-	s := &session{t: t}
+	s := &session{t: t, modern: true, version: ModernVersion}
+	modern, err := s.discover(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if modern {
+		return s, nil
+	}
+	s.modern, s.version, s.extensions = false, "", nil
+	if err := s.initialize(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// discover asks the server for its revisions and capabilities, and
+// reports whether it speaks ModernVersion.
+func (s *session) discover(ctx context.Context) (bool, error) {
+	probe, cancel := context.WithTimeout(ctx, discoverWait)
+	defer cancel()
+	var res struct {
+		SupportedVersions []string `json:"supportedVersions"`
+		Capabilities      struct {
+			Extensions map[string]json.RawMessage `json:"extensions"`
+		} `json:"capabilities"`
+	}
+	err := s.call(probe, "server/discover", nil, nil, &res)
+	var rpc *rpcError
+	var status *statusError
+	switch {
+	case err == nil:
+		if !slices.Contains(res.SupportedVersions, ModernVersion) {
+			return false, nil
+		}
+		s.extensions = res.Capabilities.Extensions
+		return true, nil
+	case errors.As(err, &rpc):
+		if rpc.Code == codeUnsupportedVersion {
+			// A server of a later revision: initialize serves it only
+			// if it also speaks an older one.
+			var data struct {
+				Supported []string `json:"supported"`
+			}
+			_ = json.Unmarshal(rpc.Data, &data)
+			if len(data.Supported) > 0 && !slices.ContainsFunc(data.Supported, func(v string) bool { return v < ModernVersion }) {
+				return false, fmt.Errorf("server/discover: the server speaks only MCP %s, which the bridge doesn't", strings.Join(data.Supported, ", "))
+			}
+		}
+		return false, nil
+	case errors.As(err, &status):
+		return false, nil
+	case ctx.Err() == nil && probe.Err() != nil:
+		// No answer: a server that ignores what it doesn't know.
+		return false, nil
+	}
+	return false, fmt.Errorf("server/discover: %w", err)
+}
+
+// initialize starts a session in an older revision.
+func (s *session) initialize(ctx context.Context) error {
 	var init struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	params := map[string]any{"protocolVersion": ProtocolVersion, "capabilities": map[string]any{},
-		"clientInfo": map[string]string{"name": "open-conduit-mcp-bridge", "version": "1"}}
-	if err := s.call(ctx, "initialize", params, &init); err != nil {
-		return nil, fmt.Errorf("initialize: %w", err)
+	params := map[string]any{"protocolVersion": LegacyVersion, "capabilities": map[string]any{}, "clientInfo": clientInfo}
+	if err := s.call(ctx, "initialize", params, nil, &init); err != nil {
+		return fmt.Errorf("initialize: %w", err)
 	}
 	if init.ProtocolVersion == "" {
-		return nil, errors.New("initialize: the server named no protocol version")
+		return errors.New("initialize: the server named no protocol version")
 	}
-	if h, ok := t.(*httpTransport); ok {
-		h.version.Store(init.ProtocolVersion)
+	s.version = init.ProtocolVersion
+	h := http.Header{}
+	h.Set("MCP-Protocol-Version", s.version)
+	if err := s.t.notify(ctx, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`), h); err != nil {
+		return fmt.Errorf("initialized: %w", err)
 	}
-	if err := t.notify(ctx, []byte(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)); err != nil {
-		return nil, fmt.Errorf("initialized: %w", err)
-	}
-	return s, nil
+	return nil
 }
 
 // maxPages bounds a tools/list walk.
@@ -129,15 +269,15 @@ func (s *session) tools(ctx context.Context) ([]ServerTool, error) {
 	var all []ServerTool
 	cursor := ""
 	for range maxPages {
-		var params any
+		var params map[string]any
 		if cursor != "" {
-			params = map[string]string{"cursor": cursor}
+			params = map[string]any{"cursor": cursor}
 		}
 		var page struct {
 			Tools      []ServerTool `json:"tools"`
 			NextCursor string       `json:"nextCursor,omitempty"`
 		}
-		if err := s.call(ctx, "tools/list", params, &page); err != nil {
+		if err := s.call(ctx, "tools/list", params, nil, &page); err != nil {
 			return nil, fmt.Errorf("tools/list: %w", err)
 		}
 		all = append(all, page.Tools...)
@@ -149,12 +289,30 @@ func (s *session) tools(ctx context.Context) ([]ServerTool, error) {
 	return nil, errors.New("tools/list: the server's list doesn't end")
 }
 
-func (s *session) callTool(ctx context.Context, name string, args json.RawMessage) (CallResult, error) {
+// errInputRequired is a ModernVersion server asking for input before it
+// completes a call. The bridge declares no client capabilities, so it has
+// none to give.
+var errInputRequired = errors.New("the server asked for input before completing the call, which the bridge can't give")
+
+// callTool calls a tool. schema is the tool's pinned input schema: over
+// HTTP in ModernVersion, the arguments it marks with x-mcp-header go as
+// Mcp-Param headers too.
+func (s *session) callTool(ctx context.Context, name string, schema, args json.RawMessage) (CallResult, error) {
 	if len(bytes.TrimSpace(args)) == 0 || string(bytes.TrimSpace(args)) == "null" {
 		args = json.RawMessage(`{}`)
 	}
+	var extra http.Header
+	if _, ok := s.t.(*httpTransport); ok && s.modern {
+		var err error
+		if extra, err = paramHeaders(schema, args); err != nil {
+			return CallResult{}, err
+		}
+	}
 	var out CallResult
-	err := s.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, &out)
+	err := s.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args}, extra, &out)
+	if err == nil && out.ResultType == "input_required" {
+		return CallResult{}, &rpcError{Code: -32603, Message: errInputRequired.Error()}
+	}
 	return out, err
 }
 
@@ -236,7 +394,7 @@ func (t *stdioTransport) write(b []byte) error {
 	return err
 }
 
-func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte) (message, error) {
+func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte, _ http.Header) (message, error) {
 	ch := make(chan message, 1)
 	t.mu.Lock()
 	if t.err != nil {
@@ -268,7 +426,9 @@ func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte) (m
 	}
 }
 
-func (t *stdioTransport) notify(_ context.Context, msg []byte) error { return t.write(msg) }
+func (t *stdioTransport) notify(_ context.Context, msg []byte, _ http.Header) error {
+	return t.write(msg)
+}
 
 func (t *stdioTransport) close() error {
 	_ = t.w.Close()
@@ -277,17 +437,22 @@ func (t *stdioTransport) close() error {
 
 // httpTransport speaks MCP's streamable HTTP transport: each message is a
 // POST, answered with JSON or with an event stream that carries the
-// response; the session ID the server assigns at initialize goes with
-// every later request.
+// response. A session ID a server of an older revision assigns at
+// initialize goes with every later request; a ModernVersion server
+// assigns none.
 type httpTransport struct {
 	url     string
 	headers http.Header
 	client  *http.Client
 	session atomic.Value // string
-	version atomic.Value // string
 }
 
-func (t *httpTransport) post(ctx context.Context, body []byte) (*http.Response, error) {
+// statusError is an HTTP error status that carried no JSON-RPC error.
+type statusError struct{ code int }
+
+func (e *statusError) Error() string { return fmt.Sprintf("the server answered HTTP %d", e.code) }
+
+func (t *httpTransport) post(ctx context.Context, body []byte, headers http.Header) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.url, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -300,8 +465,8 @@ func (t *httpTransport) post(ctx context.Context, body []byte) (*http.Response, 
 	if s, _ := t.session.Load().(string); s != "" {
 		req.Header.Set("Mcp-Session-Id", s)
 	}
-	if v, _ := t.version.Load().(string); v != "" {
-		req.Header.Set("MCP-Protocol-Version", v)
+	for k, v := range headers {
+		req.Header[k] = v
 	}
 	resp, err := t.client.Do(req)
 	if err != nil {
@@ -318,18 +483,27 @@ func (t *httpTransport) post(ctx context.Context, body []byte) (*http.Response, 
 	return resp, nil
 }
 
-func (t *httpTransport) roundTrip(ctx context.Context, id int64, req []byte) (message, error) {
-	resp, err := t.post(ctx, req)
+func (t *httpTransport) roundTrip(ctx context.Context, id int64, req []byte, headers http.Header) (message, error) {
+	resp, err := t.post(ctx, req, headers)
 	if err != nil {
 		return message{}, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxMessage))
-		return message{}, fmt.Errorf("the server answered HTTP %d", resp.StatusCode)
-	}
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	body := io.LimitReader(resp.Body, maxMessage)
+	if resp.StatusCode/100 != 2 {
+		// A ModernVersion server answers a request it refuses, before it
+		// acts on it, with a 4xx and the JSON-RPC error in the body. A
+		// 5xx stays a status error whatever its body: the server may
+		// have failed partway through a call, so its outcome is unknown.
+		var m message
+		if resp.StatusCode/100 == 4 && media == "application/json" && json.NewDecoder(body).Decode(&m) == nil && m.Error != nil {
+			_, _ = io.Copy(io.Discard, body)
+			return message{Error: m.Error}, nil
+		}
+		_, _ = io.Copy(io.Discard, body)
+		return message{}, &statusError{resp.StatusCode}
+	}
 	want := strconv.FormatInt(id, 10)
 	if media == "text/event-stream" {
 		return readEvents(body, want)
@@ -375,20 +549,21 @@ func readEvents(r io.Reader, want string) (message, error) {
 	return message{}, errors.New("the server's event stream ended without a response")
 }
 
-func (t *httpTransport) notify(ctx context.Context, msg []byte) error {
-	resp, err := t.post(ctx, msg)
+func (t *httpTransport) notify(ctx context.Context, msg []byte, headers http.Header) error {
+	resp, err := t.post(ctx, msg, headers)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxMessage))
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("the server answered HTTP %d", resp.StatusCode)
+		return &statusError{resp.StatusCode}
 	}
 	return nil
 }
 
-// close ends the server's session, when it assigned one.
+// close ends the server's session, when it assigned one (only a server of
+// an older revision does).
 func (t *httpTransport) close() error {
 	s, _ := t.session.Load().(string)
 	if s == "" {
