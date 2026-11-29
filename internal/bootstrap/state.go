@@ -241,7 +241,7 @@ func RestoreState(ctx context.Context, bundle, destination string, o cli.Restore
 	if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
 		return info, err
 	}
-	if err := backup.Restore(ctx, bundle, destination, trust, time.Now().UTC(), retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice), o, policy)); err != nil {
+	if err := backup.Restore(ctx, bundle, destination, trust, time.Now().UTC(), retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice, restoredArchiveChoice(o)), o, policy)); err != nil {
 		return info, err
 	}
 	if err := os.Chmod(destination, 0o700); err != nil {
@@ -294,7 +294,7 @@ func RestoreReplica(ctx context.Context, replica, destination string, o cli.Repl
 	}
 	now := time.Now().UTC()
 	source := backup.ReplicaSource{Database: replica, Artifacts: o.ArtifactsFrom, Archive: o.ArchiveFrom}
-	report, err := backup.RestoreReplica(ctx, source, destination, now, retentionExpired, sqlite.Name, restoreBackends, target, drainedReplica(ctx, withStartConfig(ctx, recordChoiceWith("", choice), o.RestoreOptions, policy), destination, now))
+	report, err := backup.RestoreReplica(ctx, source, destination, now, retentionExpired, sqlite.Name, restoreBackends, target, drainedReplica(ctx, withStartConfig(ctx, recordChoiceWith("", choice, nil), o.RestoreOptions, policy), destination, now))
 	if err != nil {
 		return info, err
 	}
@@ -331,6 +331,9 @@ func checkReplicaTarget(o cli.ReplicaOptions, target backup.Target) error {
 	}
 	if target.Database != "" {
 		return fmt.Errorf("a replica restores into the new directory: --database-location doesn't apply")
+	}
+	if target.EventArchiveLocation != "" {
+		return fmt.Errorf("a replica restores archived Events into the new directory's own archive (--archive-from): --archive and --archive-location don't apply")
 	}
 	return nil
 }

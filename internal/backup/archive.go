@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
@@ -252,9 +253,9 @@ func copyBundleSegments(ctx context.Context, bundle, private string, m *archiveM
 
 // restoreBundleArchive checks the private segment copies at paths against
 // their manifest and the tombstones of the snapshot tx reads, and imports
-// them at location. Without an archive in the bundle, the snapshot must have
-// no tombstones.
-func restoreBundleArchive(ctx context.Context, paths []string, m *archiveManifest, backend storage.EventArchiveBackend, location string, tx storage.Tx) (err error) {
+// them into out as it goes; with out nil it only checks. Without an archive
+// in the bundle, the snapshot must have no tombstones.
+func restoreBundleArchive(ctx context.Context, paths []string, m *archiveManifest, out storage.EventArchive, tx storage.Tx) error {
 	cover := retiredCover{tx: tx}
 	if m == nil {
 		return cover.done()
@@ -266,17 +267,32 @@ func restoreBundleArchive(ctx context.Context, paths []string, m *archiveManifes
 	if m.Through != through {
 		return fmt.Errorf("backup: the event archive was taken through sequence %d but the database is at %d", m.Through, through)
 	}
+	if err := importBundleArchive(ctx, paths, m, out, cover.see); err != nil {
+		return err
+	}
+	return cover.done()
+}
+
+// importBundleArchive reads the records of the private segment copies at
+// paths in sequence order, checks their order and count against m, calls
+// see, when set, with each, and puts them into out, when set, a page at a
+// time.
+func importBundleArchive(ctx context.Context, paths []string, m *archiveManifest, out storage.EventArchive, see func(domain.AcceptedEvent) error) error {
 	in, err := openSegmentPaths(paths)
 	if err != nil {
 		return err
 	}
 	defer in.close()
-	out, err := backend.Open(ctx, location)
-	if err != nil {
+	batch := make([]domain.AcceptedEvent, 0, archivePage)
+	put := func() error {
+		if out == nil || len(batch) == 0 {
+			batch = batch[:0]
+			return nil
+		}
+		err := out.PutEvents(ctx, batch)
+		batch = batch[:0]
 		return err
 	}
-	defer func() { err = errors.Join(err, out.Close()) }()
-	batch := make([]domain.AcceptedEvent, 0, archivePage)
 	var previous, records uint64
 	for {
 		line, err := in.next()
@@ -290,29 +306,42 @@ func restoreBundleArchive(ctx context.Context, paths []string, m *archiveManifes
 		if err := json.Unmarshal(line, &a); err != nil {
 			return fmt.Errorf("backup: event archive: %w", err)
 		}
-		if a.Sequence <= previous || a.Sequence > through {
+		if a.Sequence <= previous || a.Sequence > m.Through {
 			return fmt.Errorf("backup: event archive record at sequence %d is out of order or past the snapshot", a.Sequence)
 		}
 		previous = a.Sequence
-		if err := cover.see(a); err != nil {
-			return err
+		if see != nil {
+			if err := see(a); err != nil {
+				return err
+			}
 		}
 		records++
 		if batch = append(batch, a); len(batch) == archivePage {
-			if err := out.PutEvents(ctx, batch); err != nil {
+			if err := put(); err != nil {
 				return err
 			}
-			batch = batch[:0]
 		}
 	}
 	if records != m.Records {
 		return fmt.Errorf("backup: event archive holds %d records, the manifest says %d", records, m.Records)
 	}
-	if err := cover.done(); err != nil {
-		return err
+	return put()
+}
+
+// openEmptyArchive opens the archive a restore imports into and refuses one
+// that already holds records, so a restore never mixes a bundle's history
+// into an archive in use.
+func openEmptyArchive(ctx context.Context, b storage.EventArchiveBackend, location string) (storage.EventArchive, error) {
+	a, err := b.Open(ctx, location)
+	if err != nil {
+		return nil, err
 	}
-	if len(batch) > 0 {
-		return out.PutEvents(ctx, batch)
+	held, err := a.Events(ctx, 0, 1)
+	if err == nil && len(held) > 0 {
+		err = fmt.Errorf("backup: the event archive at %s already holds Events; a restore imports only into an empty one: %w", location, fs.ErrExist)
 	}
-	return nil
+	if err != nil {
+		return nil, errors.Join(err, a.Close())
+	}
+	return a, nil
 }

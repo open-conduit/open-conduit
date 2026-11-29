@@ -22,7 +22,7 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 		once             bool
 	}
 	var calls []call
-	var artifacts, startConfig string
+	var artifacts, startConfig, archive, archiveLocation string
 	var artifactArgs []string
 	var served int
 	var result BackupInfo
@@ -38,6 +38,7 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 			State: &StateOps{RestoreInPlace: func(_ context.Context, bundle, stateDir string, o RestoreOptions) (BackupInfo, error) {
 				calls = append(calls, call{bundle, stateDir, o.Once})
 				artifacts, startConfig, artifactArgs = o.ArtifactBackend, o.StartConfig, o.ArtifactArgs
+				archive, archiveLocation = o.ArchiveBackend, o.ArchiveLocation
 				return result, failure
 			}},
 			Service: &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit"}}
@@ -74,6 +75,16 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 			t.Fatalf("%v: %d %q, args %q", args[:2], code, msg, artifactArgs)
 		}
 	}
+	// The event archive a restore imports into reaches it from either command.
+	for _, args := range [][]string{
+		{"serve", "--restore", "b", "--restore-archive", "postgres", "--restore-archive-location", "host=db dbname=c search_path=oc_archive"},
+		{"backup", "restore", "b", "--in-place", "--archive", "postgres", "--archive-location", "host=db dbname=c search_path=oc_archive"},
+	} {
+		archive, archiveLocation = "", ""
+		if msg, code := run(args...); code != 0 || archive != "postgres" || archiveLocation != "host=db dbname=c search_path=oc_archive" {
+			t.Fatalf("%v: %d %q, archive %q at %q", args[:2], code, msg, archive, archiveLocation)
+		}
+	}
 	served = 1
 	if msg, code := run("serve", "--restore-artifacts-arg", "x"); code == 0 || !strings.Contains(msg, "go with --restore") {
 		t.Fatalf("--restore-artifacts-arg alone: %d %q", code, msg)
@@ -106,6 +117,9 @@ func TestRestoreInPlaceCommands(t *testing.T) {
 		{[]string{"serve", "--restore-artifacts-from", "a"}, "go with --restore-replica"},
 		{[]string{"serve", "--restore-archive-from", "a"}, "go with --restore-replica"},
 		{[]string{"serve", "--restore-replica", "r", "--restore-database-location", "l"}, "doesn't apply"},
+		{[]string{"serve", "--restore-archive", "postgres"}, "go with --restore BUNDLE"},
+		{[]string{"serve", "--restore-replica", "r", "--restore-archive-location", "l"}, "go with --restore BUNDLE"},
+		{[]string{"backup", "restore-replica", "r", "--to", "d", "--archive", "postgres"}, "--archive-from DIR"},
 		{[]string{"service", "install", "--restore-replica", "r"}, "takes no --restore"},
 		{[]string{"backup", "restore-replica", "r"}, "--to DIR"},
 		{[]string{"backup", "restore-replica", "r", "--to", "d", "--in-place"}, "--to DIR"},

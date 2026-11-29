@@ -118,6 +118,21 @@ func TestDaemonsShareAPostgresLocation(t *testing.T) {
 	if report, err := CheckState(ctx, restored); err != nil || !report.OK {
 		t.Fatalf("state check of the restored directory: %+v, %v", report, err)
 	}
+	// A restore can put the archived Events in a PostgreSQL archive too, which
+	// the restored directory then names and opens as shared.
+	archivedAt := postgresLocation(t)
+	withArchive := filepath.Join(root, "restored-with-archive")
+	if _, err := RestoreState(ctx, bundle, withArchive, cli.RestoreOptions{DatabaseLocation: postgresLocation(t), ArchiveBackend: postgres.Name, ArchiveLocation: archivedAt, AcceptUnsigned: true}); err != nil {
+		t.Fatalf("backup restore --archive postgres: %v", err)
+	}
+	events, closeEvents, err := openEventArchive(ctx, withArchive)
+	if err != nil || events == nil || !archiveShared(events) {
+		t.Fatalf("the restored directory's archive: %v, %v", events, err)
+	}
+	closeEvents()
+	if report, err := CheckState(ctx, withArchive); err != nil || !report.OK {
+		t.Fatalf("state check of the directory restored with an archive: %+v, %v", report, err)
+	}
 }
 
 // A daemon on PostgreSQL state an older binary left keeps a verified bundle

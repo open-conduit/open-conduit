@@ -40,6 +40,8 @@ When `storage.json` names an artifact store outside the state directory, `--in-p
 
 When `storage.json` names a database outside the state directory, such as one on a database server, name an empty location for the restore with `--database-location LOC`, in the backend's own terms. The restored `storage.json` records it. A location that already holds state is refused, and a bundle that fails its checks writes nothing there.
 
+When `storage.json` names an event archive outside the state directory, such as a PostgreSQL archive, name an empty one for the bundle's archived Events with `--archive NAME --archive-location LOC`, or `--archive sqlite` to put them in the restored directory's own archive. The restored `storage.json` records it. An archive that already holds Events is refused.
+
 `backup restore BUNDLE --to DIR` writes a new directory instead, never over an existing one, to inspect a bundle or to restore on a new host (below). To move an install to another machine, follow [Moving a daemon](../../architecture/recovery/#moving-a-daemon-to-another-machine), which drains it first and starts it on a config for the new machine (`--start-config FILE`).
 
 ## Sign your bundles

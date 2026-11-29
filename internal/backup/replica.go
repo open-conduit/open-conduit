@@ -64,7 +64,7 @@ type ReplicaReport struct {
 // which already holds its content (an object store), and it is only checked.
 func RestoreReplica(ctx context.Context, src ReplicaSource, destination string, now time.Time, expired Expired, name string, backends Backends, target Target, record Record) (ReplicaReport, error) {
 	var report ReplicaReport
-	if now.IsZero() || target.Artifacts == nil || target.EventArchive == nil || target.Database != "" {
+	if now.IsZero() || target.Artifacts == nil || target.EventArchive == nil || target.Database != "" || target.EventArchiveLocation != "" {
 		return report, storage.ErrInvalid
 	}
 	backend, err := backends(name)

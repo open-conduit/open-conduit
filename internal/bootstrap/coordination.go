@@ -327,11 +327,15 @@ func openArtifacts(ctx context.Context, stateDir string) (artifactStorage, stora
 // operator names (cli.RestoreOptions). The artifact backend is looked up
 // before anything is restored, so an unknown one refuses the restore.
 func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error) {
+	archive, err := restoreArchive(o)
+	if err != nil {
+		return backup.Target{}, nil, err
+	}
 	if o.ArtifactBackend == "" {
 		if o.ArtifactLocation != "" || o.ArtifactCommand != "" || len(o.ArtifactArgs) > 0 {
 			return backup.Target{}, nil, fmt.Errorf("an artifact location or command needs its backend (--artifacts NAME)")
 		}
-		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend}, nil, nil
+		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation}, nil, nil
 	}
 	choice := &artifactsChoice{Backend: o.ArtifactBackend, Location: o.ArtifactLocation, Command: o.ArtifactCommand, Args: o.ArtifactArgs}
 	if o.ArtifactLocation == "" && o.ArtifactBackend != artifacts.BackendName {
@@ -345,7 +349,37 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 		// The default store: nothing to record.
 		choice = nil
 	}
-	return backup.Target{Database: o.DatabaseLocation, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: sqlite.ArchiveBackend}, choice, nil
+	return backup.Target{Database: o.DatabaseLocation, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation}, choice, nil
+}
+
+// restoreArchive is the event archive backend a restore imports into: the
+// one the operator names (--archive), at the location they name, or the
+// built-in archive in the restored directory. It is looked up before
+// anything is restored, so an unknown one refuses the restore.
+func restoreArchive(o cli.RestoreOptions) (storage.EventArchiveBackend, error) {
+	if o.ArchiveBackend == "" {
+		if o.ArchiveLocation != "" {
+			return nil, fmt.Errorf("an event archive location needs its backend (--archive NAME)")
+		}
+		return sqlite.ArchiveBackend, nil
+	}
+	if o.ArchiveLocation == "" && o.ArchiveBackend != sqlite.Name {
+		return nil, fmt.Errorf("event archive backend %q needs a location (--archive-location)", o.ArchiveBackend)
+	}
+	b, err := storage.LookupEventArchiveBackend(o.ArchiveBackend)
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+// restoredArchiveChoice is the archive choice a restore records: the one
+// the operator named, or nil for the directory's own.
+func restoredArchiveChoice(o cli.RestoreOptions) *archiveChoice {
+	if o.ArchiveLocation == "" {
+		return nil
+	}
+	return &archiveChoice{Backend: o.ArchiveBackend, Location: o.ArchiveLocation}
 }
 
 // recordChoice writes a restored directory's storage choice when its
@@ -354,21 +388,21 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 // directory, before publishing, so the location is left to its default
 // (<state>/conduit.db, where the snapshot was restored).
 func recordChoice(stateDir, backendName string) error {
-	return recordChoiceWith("", nil)(stateDir, backendName)
+	return recordChoiceWith("", nil, nil)(stateDir, backendName)
 }
 
 // recordChoiceWith is recordChoice that also records the database location
-// a restore wrote to and the artifact backend it imported into, when they
-// are not the defaults.
-func recordChoiceWith(location string, art *artifactsChoice) backup.Record {
+// a restore wrote to and the artifact backend and event archive it imported
+// into, when they are not the defaults.
+func recordChoiceWith(location string, art *artifactsChoice, arc *archiveChoice) backup.Record {
 	return func(stateDir, backendName string) error {
 		if backendName == "" {
 			backendName = sqlite.Name
 		}
-		if backendName == sqlite.Name && location == "" && art == nil {
+		if backendName == sqlite.Name && location == "" && art == nil && arc == nil {
 			return nil
 		}
-		data, err := json.Marshal(storageChoice{Backend: backendName, Location: location, Artifacts: art})
+		data, err := json.Marshal(storageChoice{Backend: backendName, Location: location, Artifacts: art, Archive: arc})
 		if err != nil {
 			return err
 		}
