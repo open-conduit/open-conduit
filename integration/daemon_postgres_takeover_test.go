@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/url"
@@ -198,17 +199,43 @@ func newPostgresTakeover(t *testing.T) *pgTakeover {
 	return &pgTakeover{takeoverFixture: f, schema: schema, holderPath: paths["a"], standbyPath: paths["b"]}
 }
 
-// quiet waits until neither daemon has a statement running or a transaction
-// open on the server, so nothing it began can still commit.
+// quiet waits until neither daemon has a session on the server that could
+// still commit a row: a statement running on its own, a transaction that has
+// written, or one holding the writer lock every write takes first. A
+// read-only transaction left open (a backup's snapshot, which the idle limit
+// spares) can commit nothing, and nor can a statement blocked sending its
+// results to a stopped daemon, so neither counts. If they don't go quiet it
+// reports what each busy session is doing.
 func (f *pgTakeover) quiet(t *testing.T) {
 	t.Helper()
-	waitFor(t, "the daemons' sessions idle on the server", func() bool {
-		var busy int
-		if err := f.db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE application_name IN ('drill-a','drill-b') AND state <> 'idle'`).Scan(&busy); err != nil {
+	const busy = `FROM pg_stat_activity a WHERE application_name IN ('drill-a','drill-b') AND state <> 'idle' AND (
+		(state = 'active' AND wait_event IS DISTINCT FROM 'ClientWrite')
+		OR backend_xid IS NOT NULL
+		OR EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid = a.pid AND l.relation = 'writer'::regclass))`
+	if eventually(45*time.Second, func() bool {
+		var n int
+		if err := f.db.QueryRow(`SELECT count(*) ` + busy).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		return busy == 0
-	})
+		return n == 0
+	}) {
+		return
+	}
+	rows, err := f.db.Query(`SELECT application_name, pid, state, coalesce(wait_event_type, ''), coalesce(wait_event, ''), extract(epoch FROM now() - state_change)::int, left(query, 120) ` + busy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var sessions strings.Builder
+	for rows.Next() {
+		var app, state, waitType, wait, query string
+		var pid, secs int
+		if err := rows.Scan(&app, &pid, &state, &waitType, &wait, &secs, &query); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&sessions, "%s pid %d: %s for %ds, waiting %s/%s: %s\n", app, pid, state, secs, waitType, wait, query)
+	}
+	t.Fatalf("the daemons' sessions stayed busy on the server:\n%s", sessions.String())
 }
 
 // digest is a digest of every row in the state.
