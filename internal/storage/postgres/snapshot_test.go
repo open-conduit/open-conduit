@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -270,5 +271,87 @@ func TestRestoreRefusesASchemaWithOtherTables(t *testing.T) {
 	}
 	if _, err := postgres.Backend.Present(ctx, destination); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("a schema with only other tables: %v", err)
+	}
+}
+
+// A large snapshot restores through COPY, table by table, and every row
+// arrives.
+func TestLargeSnapshotRestores(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	const rows = 100_000
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	f, err := os.Create(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(postgres.WriteGeneratedSnapshot(f, rows), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	destination := freshLocation(t)
+	if err := postgres.Backend.Restore(ctx, snapshot, destination, snapshotNow); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("pgx", destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM kv WHERE namespace='lockstep.kv'").Scan(&n); err != nil || n != rows {
+		t.Fatalf("%d rows restored, %v; want %d", n, err, rows)
+	}
+	s, err := postgres.Backend.Open(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.IntegrityCheck(ctx); err != nil {
+		t.Fatalf("the restored state's integrity check: %v", err)
+	}
+}
+
+// What the stream can't see without a set of keys, the integrity check asks
+// the server: an Event both live and retired, and a key the tables no longer
+// declare.
+func TestIntegrityCheckAsksTheServer(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	for name, want := range map[string]struct{ damage, says string }{
+		"live_and_retired":   {`INSERT INTO event_tombstones SELECT id, source, delivery_id, sequence, convert_to(jsonb_set(convert_from(record, 'UTF8')::jsonb, '{Retired}', 'true')::text, 'UTF8') FROM events LIMIT 1`, "both live and retired"},
+		"foreign_key_gone":   {`ALTER TABLE works DROP CONSTRAINT works_scope_id_fkey`, "foreign keys"},
+		"timer_off_its_line": {`UPDATE timer_versions SET revision = revision + 5`, "isn't its version"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			location := freshLocation(t)
+			s, err := postgres.Open(ctx, location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			c := conformance.NewClock()
+			if err := s.Transact(ctx, storage.Guard{Now: c.Now()}, func(tx storage.Tx) error {
+				if err := tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0); err != nil {
+					return err
+				}
+				if err := tx.PutWork(domain.Work{ID: "work", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
+					return err
+				}
+				e := domain.Event{ID: "e1", Type: "test.event", Source: "test", DeliveryID: "d1", OccurredAt: c.Now(), ReceivedAt: c.Now()}
+				if _, _, err := tx.AcceptEvent(e); err != nil {
+					return err
+				}
+				return tx.PutTimer(domain.Timer{ID: "timer", FireAt: c.Now().Add(time.Hour), Event: domain.Event{ID: "e2", Type: "test.event", Source: "test", DeliveryID: "d2"}}, 0)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.IntegrityCheck(ctx); err != nil {
+				t.Fatalf("healthy state: %v", err)
+			}
+			raw(t, location, want.damage)
+			if err := s.IntegrityCheck(ctx); err == nil || !strings.Contains(err.Error(), want.says) {
+				t.Fatalf("the integrity check: %v, want it to say %q", err, want.says)
+			}
+		})
 	}
 }

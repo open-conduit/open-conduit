@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"github.com/open-conduit/open-conduit/domain"
 )
 
 // IntegrityCheck examines the whole of the stored state, in one REPEATABLE
@@ -22,11 +20,15 @@ import (
 //   - what holds across records: correlations matching the Work's keys,
 //     the artifact lookup matching the attempts' records, timer versions,
 //     no Event both live and retired, the sequence counter at or past every
-//     sequence used, and the audit ledger chaining from its first record.
+//     sequence used, and the audit ledger chaining from its first record;
+//   - the primary and foreign keys the tables declare still being there, so
+//     the server goes on enforcing them.
 //
-// It can't see damage beneath the rows: a corrupt page or index is the
-// server's to find (data checksums, the amcheck extension), and keys and
-// foreign keys the server enforces itself.
+// The rows are read as a stream through the snapshot verifier (scanner), and
+// what needs a set of keys is asked of the server (crossCheck), so it holds a
+// row at a time however large the state. It can't see damage beneath the
+// rows: a corrupt page or index is the server's to find (data checksums, the
+// amcheck extension).
 func (s *Store) IntegrityCheck(ctx context.Context) error {
 	return integrityCheck(ctx, s.db, s.loc.schema)
 }
@@ -50,20 +52,43 @@ func integrityCheck(ctx context.Context, db *sql.DB, schema string) error {
 		w.CloseWithError(err)
 		done <- err
 	}()
-	d, parseErr := parseDump(r)
+	_, scanErr := scanDump(r, nil)
 	stopped := errors.New("postgres: the integrity check stopped reading")
 	r.CloseWithError(stopped)
 	if err := <-done; err != nil && !errors.Is(err, stopped) {
 		return err
 	}
-	if parseErr != nil {
-		return fmt.Errorf("postgres: integrity check failed: %w", parseErr)
+	if scanErr != nil {
+		return fmt.Errorf("postgres: integrity check failed: %w", scanErr)
 	}
-	if _, err = verifyDump(d); err != nil {
+	if err = crossCheck(ctx, tx); err != nil {
 		return fmt.Errorf("postgres: integrity check failed: %w", err)
 	}
 	return nil
 }
+
+// crossCheck asks the server what holds across records and needs a set of
+// keys to see, which no constraint declares: no Event both live and retired,
+// and every timer's revision its version. Restore runs it on the loaded state
+// before it commits, and the integrity check on the stored state.
+func crossCheck(ctx context.Context, q queryRower) error {
+	for _, c := range []struct{ query, says string }{
+		{`SELECT EXISTS(SELECT 1 FROM events e JOIN event_tombstones t ON t.id=e.id OR t.sequence=e.sequence)`, "an Event is both live and retired"},
+		{`SELECT EXISTS(SELECT 1 FROM timers t JOIN timer_versions v USING (id) WHERE (convert_from(t.record, 'UTF8')::jsonb->>'Revision')::bigint IS DISTINCT FROM v.revision)`, "a timer's revision isn't its version"},
+	} {
+		var found bool
+		if err := q.QueryRowContext(ctx, c.query).Scan(&found); err != nil {
+			return mapError(err)
+		}
+		if found {
+			return badSnapshot("%s", c.says)
+		}
+	}
+	return nil
+}
+
+// foreignKeys is how many foreign keys the tables declare.
+const foreignKeys = 9
 
 // checkShape holds the schema to the tables this binary reads and writes.
 func checkShape(ctx context.Context, tx *sql.Tx, schema string) error {
@@ -123,157 +148,17 @@ func checkShape(ctx context.Context, tx *sql.Tx, schema string) error {
 	if !unique {
 		return fail("the unique index one_active_attempt is missing")
 	}
-	return nil
-}
-
-// verifyDump decodes a dump's records and checks what must hold across them,
-// returning the decoded state.
-func verifyDump(d *dump) (*snapshotState, error) {
-	s, err := decodeState(d)
-	if err != nil {
-		return nil, err
+	var keyed, foreign int
+	if err = tx.QueryRowContext(ctx, `SELECT count(DISTINCT c.conrelid) FILTER (WHERE c.contype='p'), count(*) FILTER (WHERE c.contype='f')
+		FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1`, schema).Scan(&keyed, &foreign); err != nil {
+		return mapError(err)
 	}
-	live := map[domain.ID]bool{}
-	var highest uint64
-	sequences := map[uint64]bool{}
-	for _, a := range s.events {
-		live[a.Event.ID] = true
-		sequences[a.Sequence] = true
-		highest = max(highest, a.Sequence)
+	tables := len(snapshotTables) + 1 // writer
+	if _, ok := have["instance_lease"]; !ok {
+		tables--
 	}
-	for _, a := range s.tombstones {
-		if live[a.Event.ID] || sequences[a.Sequence] {
-			return nil, fmt.Errorf("%w: Event %s is both live and retired", errSnapshot, a.Event.ID)
-		}
-		highest = max(highest, a.Sequence)
-	}
-	if len(d.rows["event_sequence"]) != 1 {
-		return nil, fmt.Errorf("%w: the sequence counter is missing", errSnapshot)
-	}
-	if s.sequence < highest {
-		return nil, fmt.Errorf("%w: the sequence counter %d is behind sequence %d", errSnapshot, s.sequence, highest)
-	}
-	for _, r := range d.rows["timer_versions"] {
-		if r[1].(int64) <= 0 {
-			return nil, fmt.Errorf("%w: timer %s has version %d", errSnapshot, str(r[0]), r[1])
-		}
-	}
-	if _, _, err := domain.VerifyAuditChain(0, "", s.audit); err != nil {
-		return nil, fmt.Errorf("%w: %v", errSnapshot, err)
-	}
-	if err := checkKeys(d, s); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-// checkKeys holds a dump to the keys, references and checks its tables
-// declare, so a snapshot that verifies is one Restore can load: the server
-// enforces them on live state, and nothing does on a file.
-func checkKeys(d *dump, s *snapshotState) error {
-	bad := func(format string, args ...any) error {
-		return fmt.Errorf("%w: "+format, append([]any{errSnapshot}, args...)...)
-	}
-	unique := func(table string, key func(dumpRow) string) error {
-		seen := map[string]bool{}
-		for _, r := range d.rows[table] {
-			k := key(r)
-			if seen[k] {
-				return bad("%s has two rows keyed %q", table, k)
-			}
-			seen[k] = true
-		}
-		return nil
-	}
-	col := func(i int) func(dumpRow) string { return func(r dumpRow) string { return fmt.Sprint(r[i]) } }
-	cols := func(is ...int) func(dumpRow) string {
-		return func(r dumpRow) string {
-			parts := make([]string, len(is))
-			for j, i := range is {
-				parts[j] = fmt.Sprint(r[i])
-			}
-			return fmt.Sprint(parts)
-		}
-	}
-	for _, u := range []struct {
-		table string
-		key   func(dumpRow) string
-	}{
-		{"metadata", col(0)}, {"event_sequence", col(0)}, {"scopes", col(0)}, {"works", col(0)},
-		{"correlations", cols(0, 1)}, {"events", col(0)}, {"events", col(1)}, {"events", cols(2, 3)},
-		{"event_tombstones", col(0)}, {"event_tombstones", col(3)}, {"event_tombstones", cols(1, 2)},
-		{"executions", col(0)}, {"executions", cols(1, 2)}, {"execution_artifacts", cols(0, 1)},
-		{"timer_versions", col(0)}, {"timers", col(0)}, {"waits", col(0)}, {"kv", cols(0, 1)},
-		{"audit", col(0)}, {"instance_lease", col(0)},
-	} {
-		if err := unique(u.table, u.key); err != nil {
-			return err
-		}
-	}
-	for _, r := range d.rows["event_sequence"] {
-		if r[0].(int64) != 1 || r[1].(int64) < 0 {
-			return bad("the sequence counter row is %v", r)
-		}
-	}
-	for _, sc := range s.scopes {
-		if _, ok := s.scopes[sc.ParentID]; sc.ParentID != "" && !ok {
-			return bad("scope %s names a parent it lacks", sc.ID)
-		}
-	}
-	for _, w := range s.works {
-		if _, ok := s.scopes[w.ScopeID]; !ok {
-			return bad("Work %s names a scope it lacks", w.ID)
-		}
-		if _, ok := s.works[w.ParentID]; w.ParentID != "" && !ok {
-			return bad("Work %s names a parent it lacks", w.ID)
-		}
-	}
-	for _, a := range append(append([]domain.AcceptedEvent{}, s.events...), s.tombstones...) {
-		if a.Sequence == 0 {
-			return bad("Event %s has no sequence", a.Event.ID)
-		}
-	}
-	active := map[domain.ID]bool{}
-	for _, x := range s.executions {
-		if _, ok := s.works[x.WorkID]; !ok {
-			return bad("attempt %s names Work it lacks", x.ID)
-		}
-		if x.Attempt == 0 {
-			return bad("attempt %s has no number", x.ID)
-		}
-		if !x.State.Terminal() {
-			if active[x.WorkID] {
-				return bad("Work %s has two live attempts", x.WorkID)
-			}
-			active[x.WorkID] = true
-		}
-	}
-	versioned := map[string]bool{}
-	for _, v := range d.rows["timer_versions"] {
-		versioned[str(v[0])] = true
-	}
-	for _, r := range d.rows["timers"] {
-		if !versioned[str(r[0])] {
-			return bad("timer %s has no version", str(r[0]))
-		}
-	}
-	for _, w := range s.waits {
-		if _, ok := s.works[w.WorkID]; !ok {
-			return bad("wait %s names Work it lacks", w.ID)
-		}
-		if _, ok := s.executions[w.ExecutionID]; !ok {
-			return bad("wait %s names an attempt it lacks", w.ID)
-		}
-	}
-	for _, r := range d.rows["kv"] {
-		if str(r[0]) == "" || len(r[1].([]byte)) == 0 {
-			return bad("a KV entry has an empty namespace or key")
-		}
-	}
-	for _, r := range d.rows["instance_lease"] {
-		if r[0].(int64) != 1 || str(r[1]) == "" || r[2].(int64) <= 0 {
-			return bad("the instance lease row is %v", r)
-		}
+	if keyed != tables || foreign != foreignKeys {
+		return fail("the tables declare %d primary keys and %d foreign keys, not %d and %d", keyed, foreign, tables, foreignKeys)
 	}
 	return nil
 }

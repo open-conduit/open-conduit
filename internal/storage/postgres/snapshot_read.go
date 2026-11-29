@@ -3,6 +3,7 @@ package postgres
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"sort"
 	"strings"
@@ -14,9 +15,7 @@ import (
 
 // snapshotState is a snapshot's records decoded, which ReadSnapshot reads
 // without a server: a restore checks a bundle with it before it writes to a
-// database it couldn't take back. Decoding it is also how a snapshot's
-// records are verified, since every record must decode as its domain type
-// and agree with the columns kept beside it.
+// database it couldn't take back. It is the whole state in memory (loadState).
 type snapshotState struct {
 	sequence   uint64
 	events     []domain.AcceptedEvent // by sequence
@@ -46,144 +45,140 @@ func str(v any) string {
 	return v.(string)
 }
 
-// decodeState decodes and cross-checks d's records.
-func decodeState(d *dump) (*snapshotState, error) {
+// loadState reads the snapshot at path, which verifySnapshot has verified,
+// into memory, and checks what needs the whole of it. It holds every record
+// of the state, decoded: memory on the order of the state's size, events and
+// the audit ledger included. Only ReadSnapshot pays it, because it has to
+// answer any read without a server; verifying, restoring and the integrity
+// check stream instead.
+func loadState(path string) (*snapshotState, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	s := &snapshotState{
 		works: map[domain.ID]domain.Work{}, executions: map[domain.ID]domain.Execution{}, timers: map[domain.ID]domain.Timer{},
 		waits: map[domain.ID]domain.Wait{}, scopes: map[domain.ID]domain.Scope{}, kv: map[string]map[string][]byte{},
 	}
-	mismatch := func(table, id string) error {
-		return fmt.Errorf("%w: the %s row %q doesn't agree with its record", errSnapshot, table, id)
-	}
-	for _, r := range d.rows["event_sequence"] {
-		s.sequence = uint64(r[1].(int64))
-	}
-	for _, r := range d.rows["scopes"] {
-		v, err := decodeRecord[domain.Scope]("scopes", r[2])
-		if err != nil {
-			return nil, err
-		}
-		if string(v.ID) != r[0] || string(v.ParentID) != str(r[1]) {
-			return nil, mismatch("scopes", str(r[0]))
-		}
-		s.scopes[v.ID] = v
-	}
-	for _, r := range d.rows["works"] {
-		v, err := decodeRecord[domain.Work]("works", r[9])
-		if err != nil {
-			return nil, err
-		}
-		if string(v.ID) != r[0] || string(v.ScopeID) != r[1] || string(v.ParentID) != str(r[2]) || string(v.State) != r[3] || v.Kind != r[4] ||
-			storage.WorkSource(v) != r[5] || v.LatestExecutor != r[6] || v.CreatedAt.UnixNano() != r[7] || v.UpdatedAt.UnixNano() != r[8] {
-			return nil, mismatch("works", str(r[0]))
-		}
-		s.works[v.ID] = v
-	}
-	keys := 0
-	for _, w := range s.works {
-		keys += len(w.CorrelationKeys)
-	}
-	if len(d.rows["correlations"]) != keys {
-		return nil, fmt.Errorf("%w: the correlations don't match the Work's keys", errSnapshot)
-	}
-	for _, r := range d.rows["correlations"] {
-		w, ok := s.works[domain.ID(str(r[2]))]
-		if !ok || !slices.Contains(w.CorrelationKeys, domain.CorrelationKey{Source: str(r[0]), ExternalID: str(r[1])}) {
-			return nil, fmt.Errorf("%w: the correlations don't match the Work's keys", errSnapshot)
-		}
-	}
-	for _, r := range d.rows["events"] {
-		a, err := decodeRecord[domain.AcceptedEvent]("events", r[12])
-		if err != nil {
-			return nil, err
-		}
-		var ks, kid string
-		if k := a.Event.CorrelationKey; k != nil {
-			ks, kid = k.Source, k.ExternalID
-		}
-		if int64(a.Sequence) != r[0] || string(a.Event.ID) != r[1] || a.Event.Source != r[2] || a.Event.DeliveryID != r[3] || a.Event.Type != r[4] ||
-			string(a.Event.WorkID) != r[5] || string(a.Event.ExecutionID) != r[6] || ks != str(r[7]) || kid != str(r[8]) ||
-			a.Routed != r[9] || string(a.RoutedWorkID) != r[10] || string(a.ScopeID) != r[11] || a.Retired {
-			return nil, mismatch("events", str(r[1]))
-		}
-		s.events = append(s.events, a)
-	}
-	for _, r := range d.rows["event_tombstones"] {
-		a, err := decodeRecord[domain.AcceptedEvent]("event_tombstones", r[4])
-		if err != nil {
-			return nil, err
-		}
-		if string(a.Event.ID) != r[0] || a.Event.Source != r[1] || a.Event.DeliveryID != r[2] || int64(a.Sequence) != r[3] || !a.Retired {
-			return nil, mismatch("event_tombstones", str(r[0]))
-		}
-		s.tombstones = append(s.tombstones, a)
-	}
-	refs := map[[2]string]bool{}
-	for _, r := range d.rows["executions"] {
-		x, err := decodeRecord[domain.Execution]("executions", r[4])
-		if err != nil {
-			return nil, err
-		}
-		if string(x.ID) != r[0] || string(x.WorkID) != r[1] || int64(x.Attempt) != r[2] || x.State.Terminal() == r[3] {
-			return nil, mismatch("executions", str(r[0]))
-		}
-		s.executions[x.ID] = x
-		for _, ref := range x.AllArtifacts() {
-			if ref.ID != "" {
-				refs[[2]string{ref.ID, string(x.ID)}] = true
+	versions := map[domain.ID]int64{}
+	if _, err := scanDump(f, func(t *tableSpec, r dumpRow, record any) error {
+		switch v := record.(type) {
+		case domain.Scope:
+			s.scopes[v.ID] = v
+		case domain.Work:
+			s.works[v.ID] = v
+		case domain.AcceptedEvent:
+			if t.name == "events" {
+				s.events = append(s.events, v)
+			} else {
+				s.tombstones = append(s.tombstones, v)
 			}
+		case domain.Execution:
+			s.executions[v.ID] = v
+		case domain.Timer:
+			s.timers[v.ID] = v
+		case domain.Wait:
+			s.waits[v.ID] = v
+		case domain.AuditRecord:
+			s.audit = append(s.audit, v)
 		}
+		switch t.name {
+		case "event_sequence":
+			s.sequence = uint64(r[1].(int64))
+		case "timer_versions":
+			versions[domain.ID(str(r[0]))] = r[1].(int64)
+		case "kv":
+			ns := str(r[0])
+			if s.kv[ns] == nil {
+				s.kv[ns] = map[string][]byte{}
+			}
+			s.kv[ns][string(r[1].([]byte))] = r[2].([]byte)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
-	if len(d.rows["execution_artifacts"]) != len(refs) {
-		return nil, fmt.Errorf("%w: the artifact references don't match the attempts' records", errSnapshot)
-	}
-	for _, r := range d.rows["execution_artifacts"] {
-		if !refs[[2]string{str(r[0]), str(r[1])}] {
-			return nil, fmt.Errorf("%w: the artifact references don't match the attempts' records", errSnapshot)
-		}
-	}
-	versions := map[string]int64{}
-	for _, r := range d.rows["timer_versions"] {
-		versions[str(r[0])] = r[1].(int64)
-	}
-	for _, r := range d.rows["timers"] {
-		v, err := decodeRecord[domain.Timer]("timers", r[1])
-		if err != nil {
-			return nil, err
-		}
-		if string(v.ID) != r[0] || int64(v.Revision) != versions[str(r[0])] {
-			return nil, mismatch("timers", str(r[0]))
-		}
-		s.timers[v.ID] = v
-	}
-	for _, r := range d.rows["waits"] {
-		v, err := decodeRecord[domain.Wait]("waits", r[4])
-		if err != nil {
-			return nil, err
-		}
-		if string(v.ID) != r[0] || string(v.WorkID) != r[1] || string(v.ExecutionID) != r[2] || (v.State == domain.WaitActive) != r[3] {
-			return nil, mismatch("waits", str(r[0]))
-		}
-		s.waits[v.ID] = v
-	}
-	for _, r := range d.rows["kv"] {
-		ns := str(r[0])
-		if s.kv[ns] == nil {
-			s.kv[ns] = map[string][]byte{}
-		}
-		s.kv[ns][string(r[1].([]byte))] = r[2].([]byte)
-	}
-	for _, r := range d.rows["audit"] {
-		v, err := decodeRecord[domain.AuditRecord]("audit", r[1])
-		if err != nil {
-			return nil, err
-		}
-		if int64(v.Sequence) != r[0] {
-			return nil, mismatch("audit", fmt.Sprint(r[0]))
-		}
-		s.audit = append(s.audit, v)
+	if err := s.check(versions); err != nil {
+		return nil, err
 	}
 	return s, nil
+}
+
+// check holds the loaded state to what the server enforces on live state and
+// a restore: foreign keys, the secondary unique keys, one live attempt per
+// Work, no Event both live and retired, and each timer's revision matching
+// its version.
+func (s *snapshotState) check(versions map[domain.ID]int64) error {
+	bad := badSnapshot
+	for _, sc := range s.scopes {
+		if _, ok := s.scopes[sc.ParentID]; sc.ParentID != "" && !ok {
+			return bad("scope %s names a parent it lacks", sc.ID)
+		}
+	}
+	for _, w := range s.works {
+		if _, ok := s.scopes[w.ScopeID]; !ok {
+			return bad("Work %s names a scope it lacks", w.ID)
+		}
+		if _, ok := s.works[w.ParentID]; w.ParentID != "" && !ok {
+			return bad("Work %s names a parent it lacks", w.ID)
+		}
+	}
+	ids := map[domain.ID]bool{}
+	for _, list := range [][]domain.AcceptedEvent{s.events, s.tombstones} {
+		seen := map[[2]string]bool{}
+		for _, a := range list {
+			if ids[a.Event.ID] {
+				return bad("Event %s is there twice, or both live and retired", a.Event.ID)
+			}
+			ids[a.Event.ID] = true
+			d := [2]string{a.Event.Source, a.Event.DeliveryID}
+			if seen[d] {
+				return bad("two Events have delivery %v", d)
+			}
+			seen[d] = true
+		}
+	}
+	sequences := map[uint64]bool{}
+	for _, a := range s.events {
+		sequences[a.Sequence] = true
+	}
+	for _, a := range s.tombstones {
+		if sequences[a.Sequence] {
+			return bad("sequence %d is both live and retired", a.Sequence)
+		}
+	}
+	attempts, live := map[[2]any]bool{}, map[domain.ID]bool{}
+	for _, x := range s.executions {
+		if _, ok := s.works[x.WorkID]; !ok {
+			return bad("attempt %s names Work it lacks", x.ID)
+		}
+		k := [2]any{x.WorkID, x.Attempt}
+		if attempts[k] {
+			return bad("Work %s has two attempts numbered %d", x.WorkID, x.Attempt)
+		}
+		attempts[k] = true
+		if !x.State.Terminal() {
+			if live[x.WorkID] {
+				return bad("Work %s has two live attempts", x.WorkID)
+			}
+			live[x.WorkID] = true
+		}
+	}
+	for _, tm := range s.timers {
+		if v, ok := versions[tm.ID]; !ok || v != int64(tm.Revision) {
+			return bad("timer %s has no matching version", tm.ID)
+		}
+	}
+	for _, w := range s.waits {
+		if _, ok := s.works[w.WorkID]; !ok {
+			return bad("wait %s names Work it lacks", w.ID)
+		}
+		if _, ok := s.executions[w.ExecutionID]; !ok {
+			return bad("wait %s names an attempt it lacks", w.ID)
+		}
+	}
+	return nil
 }
 
 // snapshotTx reads a snapshotState as storage.Tx. It is only ever handed out

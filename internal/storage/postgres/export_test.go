@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"io"
 	"time"
 
 	"github.com/open-conduit/open-conduit/storage"
@@ -110,4 +111,12 @@ func WithStandby(s Standby, name, syncState string, caughtUp bool, lagSeconds fl
 	s.caughtUp = caughtUp
 	s.flushLag = sql.NullFloat64{Float64: lagSeconds, Valid: !caughtUp}
 	return s
+}
+
+// WriteGeneratedSnapshot writes a valid snapshot of n KV entries in namespace
+// lockstep.kv to w.
+func WriteGeneratedSnapshot(w io.Writer, n int) error {
+	consumed := n
+	_, err := io.Copy(w, newLockstep(n, n, &consumed))
+	return err
 }

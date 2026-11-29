@@ -35,11 +35,10 @@ import (
 //
 // Values are JSON strings for text, numbers for integers, booleans, base64
 // strings for bytes and RFC 3339 strings for times, and null only where the
-// column allows it. A snapshot is verified as a whole before anything acts on
-// it: the digest, every table present once in order with its columns, the row
-// counts, the versions matching the metadata rows, and every record decoding
-// as its domain type (snapshotState). Indexes aren't in it: a restore creates
-// them.
+// column allows it. Each table's rows are in its primary key's order. A
+// snapshot is verified as a stream (scanner) before anything acts on it, so
+// verifying one holds a line at a time and not the state. Indexes aren't in
+// it: a restore creates them.
 
 const (
 	snapshotFormat  = "open-conduit-postgres-snapshot"
@@ -143,12 +142,6 @@ type snapshotEnd struct {
 
 // dumpRow is one row's values: string, int64, bool, []byte, time.Time or nil.
 type dumpRow []any
-
-// dump is the parsed content of a snapshot.
-type dump struct {
-	versions storage.StoredVersion
-	rows     map[string][]dumpRow
-}
 
 // dumpTo writes the state q reads as a snapshot to w. q is a transaction
 // that sees one committed state. A table the state lacks (state from before
@@ -284,127 +277,6 @@ func badSnapshot(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{errSnapshot}, args...)...)
 }
 
-// readDump reads and verifies the snapshot at path.
-func readDump(path string) (*dump, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return parseDump(f)
-}
-
-// parseDump reads and verifies a snapshot from in.
-func parseDump(in io.Reader) (*dump, error) {
-	r := bufio.NewReaderSize(in, 1<<16)
-	hash := sha256.New()
-	next := func() ([]byte, error) {
-		b, err := r.ReadBytes('\n')
-		if errors.Is(err, io.EOF) {
-			if len(b) == 0 {
-				return nil, badSnapshot("it ends early")
-			}
-			return nil, badSnapshot("its last line is unterminated")
-		}
-		return b, err
-	}
-	strict := func(b []byte, v any) error {
-		d := json.NewDecoder(bytes.NewReader(b))
-		d.DisallowUnknownFields()
-		d.UseNumber()
-		if err := d.Decode(v); err != nil {
-			return badSnapshot("%v", err)
-		}
-		if d.More() {
-			return badSnapshot("a line holds more than one value")
-		}
-		return nil
-	}
-	b, err := next()
-	if err != nil {
-		return nil, err
-	}
-	hash.Write(b)
-	var h snapshotHeader
-	if err := strict(b, &h); err != nil {
-		return nil, err
-	}
-	if h.Format != snapshotFormat || h.Version != snapshotVersion {
-		return nil, badSnapshot("format %q version %d", h.Format, h.Version)
-	}
-	d := &dump{versions: storage.StoredVersion{Schema: h.Schema, Records: h.Records}, rows: map[string][]dumpRow{}}
-	for _, t := range snapshotTables {
-		if b, err = next(); err != nil {
-			return nil, err
-		}
-		hash.Write(b)
-		var th tableHeader
-		if err := strict(b, &th); err != nil {
-			return nil, err
-		}
-		if th.Table != t.name || len(th.Columns) != len(t.columns) {
-			return nil, badSnapshot("table %q where %s was due", th.Table, t.name)
-		}
-		for i, c := range t.columns {
-			if th.Columns[i] != c.name {
-				return nil, badSnapshot("%s has column %q where %s was due", t.name, th.Columns[i], c.name)
-			}
-		}
-		rows := []dumpRow{}
-		for {
-			if b, err = next(); err != nil {
-				return nil, err
-			}
-			hash.Write(b)
-			if len(b) > 0 && b[0] == '{' {
-				var end tableEnd
-				if err := strict(b, &end); err != nil {
-					return nil, err
-				}
-				if end.Rows == nil || *end.Rows != len(rows) {
-					return nil, badSnapshot("%s has %d rows, and says otherwise", t.name, len(rows))
-				}
-				break
-			}
-			var raw []json.RawMessage
-			if err := strict(b, &raw); err != nil {
-				return nil, err
-			}
-			v, err := decodeRow(t, raw)
-			if err != nil {
-				return nil, err
-			}
-			rows = append(rows, v)
-		}
-		d.rows[t.name] = rows
-	}
-	if b, err = next(); err != nil {
-		return nil, err
-	}
-	var end snapshotEnd
-	if err := strict(b, &end); err != nil {
-		return nil, err
-	}
-	if end.SHA256 != hex.EncodeToString(hash.Sum(nil)) {
-		return nil, badSnapshot("its digest doesn't match its content")
-	}
-	if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
-		return nil, badSnapshot("there is data after its end")
-	}
-	meta := map[string]string{}
-	for _, v := range d.rows["metadata"] {
-		meta[v[0].(string)] = v[1].(string)
-	}
-	records := "1"
-	if v, ok := meta["record_format"]; ok {
-		records = v
-	}
-	if meta["schema_version"] != fmt.Sprint(h.Schema) || records != fmt.Sprint(h.Records) || h.Schema == 0 || h.Records == 0 {
-		return nil, badSnapshot("its header's versions are not its metadata's")
-	}
-	return d, nil
-}
-
 func decodeRow(t tableSpec, raw []json.RawMessage) (dumpRow, error) {
 	if len(raw) != len(t.columns) {
 		return nil, badSnapshot("a row of %s has %d values", t.name, len(raw))
@@ -453,7 +325,7 @@ func decodeRow(t tableSpec, raw []json.RawMessage) (dumpRow, error) {
 }
 
 // publishSnapshot writes a snapshot with write into a private file beside
-// path, verifies it by reading it back whole, and publishes it at path only
+// path, verifies it by reading it back as a stream, and publishes it at path only
 // if nothing is there (fs.ErrExist otherwise).
 func publishSnapshot(path string, write func(io.Writer) error) error {
 	if _, err := os.Lstat(path); err == nil {
@@ -476,7 +348,7 @@ func publishSnapshot(path string, write func(io.Writer) error) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	if _, err = readDump(tmp); err != nil {
+	if _, err = verifySnapshot(tmp); err != nil {
 		return fmt.Errorf("postgres: the snapshot written didn't verify: %w", err)
 	}
 	if err = os.Link(tmp, path); err != nil {

@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -301,10 +302,14 @@ func (p *prior) Close() error {
 // Restore publishes a snapshot into an absent schema in one transaction,
 // with every Execution lease fenced and the tenure the snapshot recorded
 // ended before it commits, so nothing can open the restored state before
-// then. The snapshot is read and verified whole first, and state newer than
-// this binary writes is refused, before anything reaches the destination.
-// A destination holding any state, or other tables, is refused with
-// fs.ErrExist.
+// then. It reads the snapshot twice, as a stream both times: first to verify
+// it, refusing state newer than this binary writes, before anything reaches
+// the destination; then to load it, table by table through COPY, verifying it
+// again on the way, so a file changed between the two reads still fails
+// before the commit. What needs a set of keys the server checks, through the
+// tables' constraints and crossCheck. A destination holding any state, or
+// other tables, is refused with fs.ErrExist. Memory stays at a row and a COPY
+// buffer, however large the snapshot.
 func (backend) Restore(ctx context.Context, snapshot, destination string, now time.Time) error {
 	if now.IsZero() {
 		return storage.ErrInvalid
@@ -313,22 +318,29 @@ func (backend) Restore(ctx context.Context, snapshot, destination string, now ti
 	if err != nil {
 		return err
 	}
-	d, err := readDump(snapshot)
+	versions, err := verifySnapshot(snapshot)
 	if err != nil {
 		return err
 	}
-	if err = refuseNewer(d.versions); err != nil {
+	if err = refuseNewer(versions); err != nil {
 		return err
 	}
-	if _, err = verifyDump(d); err != nil {
+	f, err := os.Open(snapshot)
+	if err != nil {
 		return err
 	}
+	defer f.Close()
 	db := l.open()
 	defer db.Close()
 	if err = checkServer(ctx, db, l); err != nil {
 		return err
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return mapError(err)
 	}
@@ -349,10 +361,24 @@ func (backend) Restore(ctx context.Context, snapshot, destination string, now ti
 	if _, err = tx.ExecContext(ctx, "DELETE FROM event_sequence"); err != nil {
 		return mapError(err)
 	}
-	for _, t := range snapshotTables {
-		if err = load(ctx, tx, t, d.rows[t.name]); err != nil {
+	sc, err := newScanner(f)
+	if err != nil {
+		return err
+	}
+	for {
+		t, err := sc.nextTable()
+		if err != nil {
+			return err
+		}
+		if t == nil {
+			break
+		}
+		if err = copyTable(ctx, conn, sc, t); err != nil {
 			return fmt.Errorf("postgres: restoring %s: %w", t.name, err)
 		}
+	}
+	if err = crossCheck(ctx, tx); err != nil {
+		return err
 	}
 	t := &transaction{tx: tx, ctx: ctx, now: now.UTC(), live: true}
 	err = t.fenceExecutions(now.UTC())
@@ -366,83 +392,61 @@ func (backend) Restore(ctx context.Context, snapshot, destination string, now ti
 	return mapError(tx.Commit())
 }
 
-// load inserts rows into t, parents before children.
-func load(ctx context.Context, tx *sql.Tx, t tableSpec, rows []dumpRow) error {
-	switch t.name {
-	case "scopes":
-		rows = parentsFirst(rows, 0, 1)
-	case "works":
-		rows = parentsFirst(rows, 0, 2)
+// copyTable streams the table the scanner is in into the server with COPY, on
+// the connection the restore's transaction is open on. A foreign key is
+// checked at the end of the statement, so a child row may come before its
+// parent.
+func copyTable(ctx context.Context, conn *sql.Conn, sc *scanner, t *tableSpec) error {
+	names := make([]string, len(t.columns))
+	for i, c := range t.columns {
+		names[i] = c.name
 	}
-	const params = 60000
-	batch := max(1, params/len(t.columns))
-	for start := 0; start < len(rows); start += batch {
-		chunk := rows[start:min(start+batch, len(rows))]
-		var b strings.Builder
-		args := make([]any, 0, len(chunk)*len(t.columns))
-		b.WriteString("INSERT INTO " + t.name + "(" + t.columnList() + ") VALUES ")
-		for i, r := range chunk {
-			if i > 0 {
-				b.WriteByte(',')
-			}
-			b.WriteByte('(')
-			for j := range t.columns {
-				if j > 0 {
-					b.WriteByte(',')
-				}
-				args = append(args, r[j])
-				fmt.Fprintf(&b, "$%d", len(args))
-			}
-			b.WriteByte(')')
-		}
-		if _, err := tx.ExecContext(ctx, b.String(), args...); err != nil {
-			return mapError(err)
-		}
+	src := &tableSource{sc: sc}
+	err := conn.Raw(func(driverConn any) error {
+		_, err := driverConn.(*stdlib.Conn).Conn().CopyFrom(ctx, pgx.Identifier{t.name}, names, src)
+		return err
+	})
+	if src.err != nil {
+		return src.err
 	}
-	return nil
+	return mapError(err)
 }
 
-// parentsFirst orders rows so each comes after the row its parent column
-// names, keeping the order otherwise.
-func parentsFirst(rows []dumpRow, id, parent int) []dumpRow {
-	placed := map[string]bool{}
-	out := make([]dumpRow, 0, len(rows))
-	pending := rows
-	for len(pending) > 0 {
-		var next []dumpRow
-		for _, r := range pending {
-			if p := str(r[parent]); p == "" || placed[p] {
-				out = append(out, r)
-				placed[str(r[id])] = true
-			} else {
-				next = append(next, r)
-			}
-		}
-		if len(next) == len(pending) {
-			// A parent the snapshot lacks: the foreign key refuses it.
-			return append(out, next...)
-		}
-		pending = next
-	}
-	return out
+// tableSource is one table's rows as pgx.CopyFromSource, pulled from the
+// scanner as COPY sends them.
+type tableSource struct {
+	sc  *scanner
+	row dumpRow
+	err error
 }
 
-// ReadSnapshot reads a snapshot without a server: it is verified whole as
-// Restore verifies it, fenced as Restore would fence it, and read in memory,
-// so nothing is published or touched. A restore checks a bundle this way
-// before it writes to a database it couldn't take back.
+func (s *tableSource) Next() bool {
+	row, _, ok, err := s.sc.nextRow()
+	s.row, s.err = row, err
+	return ok && err == nil
+}
+func (s *tableSource) Values() ([]any, error) { return s.row, nil }
+func (s *tableSource) Err() error             { return s.err }
+
+// ReadSnapshot reads a snapshot without a server: it is verified as a stream
+// as Restore verifies it, then loaded into memory, checked for what the
+// server would enforce, fenced as Restore would fence it, and read there, so
+// nothing is published or touched. A restore checks a bundle this way before
+// it writes to a database it couldn't take back, and so does a verify of one.
+// The loaded state is every record, decoded: memory on the order of the
+// state's size, events and the audit ledger included (loadState).
 func (backend) ReadSnapshot(ctx context.Context, snapshot string, now time.Time, read func(storage.Tx) error) error {
 	if read == nil || now.IsZero() {
 		return storage.ErrInvalid
 	}
-	d, err := readDump(snapshot)
+	versions, err := verifySnapshot(snapshot)
 	if err != nil {
 		return err
 	}
-	if err = refuseNewer(d.versions); err != nil {
+	if err = refuseNewer(versions); err != nil {
 		return err
 	}
-	s, err := verifyDump(d)
+	s, err := loadState(snapshot)
 	if err != nil {
 		return err
 	}
