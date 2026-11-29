@@ -36,6 +36,14 @@ type fakeHost struct {
 	entries []string
 	dirs    []string
 	kv      map[string][]byte
+	updates int
+}
+
+// writes counts the KV updates made so far.
+func (h *fakeHost) writes() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.updates
 }
 
 func (h *fakeHost) EntrySandbox(_ context.Context, scope domain.ID, entry string, _ extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, string, error) {
@@ -71,6 +79,7 @@ func (h *fakeHost) Update(_ context.Context, ns, key string, fn func([]byte, boo
 	if h.kv == nil {
 		h.kv = map[string][]byte{}
 	}
+	h.updates++
 	old, found := h.kv[ns+"/"+key]
 	v, err := fn(old, found)
 	if err != nil {

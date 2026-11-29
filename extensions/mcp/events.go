@@ -222,11 +222,16 @@ func pinnedEvent(e Event, listed []ServerEvent) (ServerEvent, error) {
 // poll subscription already open, until a poll that started after it: the
 // first poll after it starts from the cursor the subscription had before
 // the wait, so only what it brings from the wait's time on is the wait's.
+//
+// A standing subscription's holder (standing.go) has Standing set, no
+// Work, and Pointer, the correlation key its occurrences are keyed by.
 type holder struct {
-	Key    string    `json:"key"`
-	Work   domain.ID `json:"work"`
-	At     time.Time `json:"at"`
-	Joined bool      `json:"joined,omitempty"`
+	Key      string    `json:"key"`
+	Work     domain.ID `json:"work,omitempty"`
+	At       time.Time `json:"at"`
+	Joined   bool      `json:"joined,omitempty"`
+	Standing bool      `json:"standing,omitempty"`
+	Pointer  string    `json:"pointer,omitempty"`
 }
 
 // joinSkew is how far before a joined wait's time an occurrence's
@@ -405,14 +410,9 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 	if err != nil {
 		return extension.WaitPlan{}, err
 	}
-	mode := ""
-	if c.Type == HTTPType && ev.allows(DeliveryWebhook) && slices.Contains(server.Delivery, DeliveryWebhook) && b.webhookURL() != "" {
-		mode = DeliveryWebhook
-	} else if ev.allows(DeliveryPoll) && slices.Contains(server.Delivery, DeliveryPoll) {
-		mode = DeliveryPoll
-	}
+	mode := b.modeFor(c.Type, ev, server)
 	if mode == "" {
-		return extension.WaitPlan{}, refuse("unsupported", "the event can't be delivered here: the bridge receives webhooks only from an mcp-http entry when Open Conduit has an https public URL, and otherwise polls, and the server and the entry's delivery allow neither")
+		return extension.WaitPlan{}, errNoMode
 	}
 	ns := Namespace(c.Scope, c.Entry)
 	key := subscriptionKey(c.Scope, c.Entry, ev.Name, args)
@@ -424,6 +424,14 @@ func (b *Bridge) Wait(ctx context.Context, h EventHost, a extension.Authority, c
 		if found && json.Unmarshal(old, &sub) == nil && sub.Event == ev.Name {
 			opened = sub.Opened
 			me.Joined = opened && sub.Mode == DeliveryPoll
+			if sub.Mode == "" {
+				// A standing subscription made it, and the task hasn't
+				// opened it yet.
+				sub.Mode = mode
+				if mode == DeliveryWebhook {
+					sub.Secret, sub.URL = mintSecret(), b.webhookURL()+"/"+key
+				}
+			}
 		} else {
 			me.Joined = false
 			// The wait opens it; the task picks it up only if that is cut
@@ -599,12 +607,17 @@ func subscribeRefusal(err error) error {
 }
 
 // endFor takes one holder off a subscription a wait couldn't open, and
-// ends it for any other wait that joined meanwhile.
+// ends it for any other wait that joined meanwhile. A subscription a
+// standing subscription the config lists still holds isn't the wait's to
+// end: only the wait's holder comes off, and the task tries again where
+// the server couldn't be reached, or ends it as the task would, recording
+// it for doctor, where the server refused.
 func (b *Bridge) endFor(ctx context.Context, h EventHost, key, holderKey string, why error) {
 	var sub subscription
 	var others []string
+	standing := false
 	_ = h.Update(ctx, SubsNamespace, key, func(old []byte, found bool) ([]byte, error) {
-		others = nil
+		others, standing = nil, false
 		if !found || json.Unmarshal(old, &sub) != nil {
 			return nil, nil
 		}
@@ -612,9 +625,20 @@ func (b *Bridge) endFor(ctx context.Context, h EventHost, key, holderKey string,
 			if x.Key != holderKey {
 				others = append(others, x.Key)
 			}
+			standing = standing || x.Standing && b.wantsStanding(x)
 		}
-		return nil, nil
+		if !standing {
+			return nil, nil
+		}
+		sub.Holders = slices.DeleteFunc(sub.Holders, func(x holder) bool { return x.Key == holderKey })
+		return json.Marshal(sub)
 	})
+	if standing {
+		if !transient(why) {
+			b.end(ctx, h, key, sub, nil, reasonOf(why))
+		}
+		return
+	}
 	if len(others) > 0 {
 		b.deliver(ctx, h, Namespace(sub.Scope, sub.Entry), others, envelope{Kind: TypeEnded, ID: "ended/" + randomHex(8), Payload: sub.payload("", reasonOf(why))})
 	}
@@ -657,6 +681,10 @@ type EventPayload struct {
 	Reason        string          `json:"reason,omitempty"`
 	Action        string          `json:"action,omitempty"`
 	RefreshBefore string          `json:"refresh_before,omitempty"`
+	// Correlation is a standing subscription's occurrence's correlation
+	// value, and Description the event's pinned description.
+	Correlation string `json:"correlation,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // envelope is a delivery the bridge hands its own ingress source: one
@@ -748,6 +776,9 @@ func (b *Bridge) held(ctx context.Context, h EventHost, holders []holder) (kept,
 }
 
 func (b *Bridge) holds(ctx context.Context, h EventHost, x holder, now time.Time) bool {
+	if x.Standing {
+		return b.wantsStanding(x)
+	}
 	raw, _, err := h.Get(ctx, WaitsNamespace, string(x.Work))
 	var latest latestWait
 	if err == nil && json.Unmarshal(raw, &latest) == nil && latest.Holder != x.Key {
@@ -793,6 +824,14 @@ func holderKeys(hs []holder) []string {
 // holds any more; and it polls each task that is due (tickTasks). It
 // returns when it next has something to do.
 func (b *Bridge) Tick(ctx context.Context, h EventHost) (time.Time, error) {
+	// The standing subscriptions change only with the config, so they
+	// are reconciled once for each generation Configure gives.
+	if gen := b.generation(); gen != b.reconciledGeneration() {
+		if err := b.reconcile(ctx, h); err != nil {
+			return time.Time{}, err
+		}
+		b.setReconciled(gen)
+	}
 	entries, err := h.List(ctx, SubsNamespace, "")
 	if err != nil {
 		return time.Time{}, err
@@ -804,7 +843,7 @@ func (b *Bridge) Tick(ctx context.Context, h EventHost) (time.Time, error) {
 		if json.Unmarshal(e.Value, &sub) != nil {
 			continue
 		}
-		if sub.NextAt.After(now) {
+		if sub.NextAt.After(now) && !b.dropsStanding(sub) {
 			next = earliest(next, sub.NextAt)
 			continue
 		}
@@ -856,7 +895,19 @@ func (b *Bridge) tend(ctx context.Context, h EventHost, key string, sub subscrip
 		return b.retry(ctx, h, key, sub), true
 	}
 	if !sub.Opened {
-		if err := b.open(ctx, h, s, ev, key, &sub); err != nil {
+		err := error(nil)
+		if sub.Mode == "" {
+			err = b.choose(ctx, h, s, c, ev, key, &sub)
+		}
+		if err == nil {
+			err = b.open(ctx, h, s, ev, key, &sub)
+		}
+		if err != nil {
+			// A standing subscription tries again while the server
+			// can't be reached; a wait is told at once.
+			if transient(err) && slices.ContainsFunc(kept, func(x holder) bool { return x.Standing }) {
+				return b.retry(ctx, h, key, sub), true
+			}
 			b.end(ctx, h, key, sub, gone, reasonOf(err))
 			return time.Time{}, false
 		}
@@ -953,6 +1004,7 @@ func (b *Bridge) end(ctx context.Context, h EventHost, key string, sub subscript
 		}
 		return nil, nil
 	})
+	b.recordEnded(ctx, h, key, last, why)
 	b.deliver(ctx, h, Namespace(sub.Scope, sub.Entry), holderKeys(last), envelope{Kind: TypeEnded, ID: "ended/" + randomHex(8), Payload: sub.payload("", why)})
 }
 
@@ -1021,7 +1073,7 @@ func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, e
 			b.deliver(ctx, h, ns, holderKeys(kept), envelope{Kind: TypeSkipped, ID: "truncated/" + randomHex(8), Payload: sub.payload("", "the MCP server started later than the subscription's cursor, so events may have been skipped")})
 		}
 		for _, o := range res.Events {
-			if !b.deliver(ctx, h, ns, holdersFor(kept, o), occurrence(sub, o)) {
+			if !b.deliverOccurrence(ctx, h, sub, kept, o) {
 				// Not accepted: keep the cursor, so the next poll asks
 				// for it again.
 				return b.retry(ctx, h, key, sub), true
@@ -1054,20 +1106,9 @@ func (b *Bridge) pollDue(ctx context.Context, h EventHost, c Call, s *session, e
 		return time.Time{}, false
 	}
 	for _, o := range polled {
-		b.deliver(ctx, h, ns, holdersFor(late, o), occurrence(sub, o))
+		b.deliverOccurrence(ctx, h, sub, late, o)
 	}
 	return at, true
-}
-
-// holdersFor are the keys of the holders an occurrence is for.
-func holdersFor(hs []holder, o Occurrence) []string {
-	var out []string
-	for _, x := range hs {
-		if x.isFor(o) {
-			out = append(out, x.Key)
-		}
-	}
-	return out
 }
 
 func occurrence(sub subscription, o Occurrence) envelope {
@@ -1211,7 +1252,7 @@ func (b *Bridge) received(w http.ResponseWriter, r *http.Request, h EventHost, k
 			return
 		}
 		kept, _ := b.held(ctx, h, sub.Holders)
-		if !b.deliver(ctx, h, ns, holderKeys(kept), occurrence(sub, o)) {
+		if !b.deliverOccurrence(ctx, h, sub, kept, o) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -1300,7 +1341,13 @@ func RenderEvent(e domain.Event, source func(domain.ID) (domain.Event, bool)) (s
 	switch src.Type {
 	case TypeOccurred:
 		fmt.Fprintf(&b, "### The MCP server reported %s (entry %s)\n", p.Event, p.Entry)
+		if d := strings.TrimSpace(p.Description); d != "" {
+			fmt.Fprintf(&b, "%s\n\n", d)
+		}
 		fmt.Fprintf(&b, "Event ID: %s\nAt: %s\n", p.EventID, p.Timestamp)
+		if p.Correlation != "" {
+			fmt.Fprintf(&b, "Correlation: %s\n", p.Correlation)
+		}
 		data := string(p.Data)
 		if len(data) > 16<<10 {
 			data = data[:16<<10] + "…"

@@ -1,9 +1,11 @@
 package integration_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -165,4 +167,55 @@ func TestMCPEventWaitThroughTheDaemon(t *testing.T) {
 		t.Fatalf("the Work woke with %q", resumed.Input)
 	}
 	d.WaitWork(work.ID, "completed")
+}
+
+// TestMCPStandingSubscriptionThroughTheDaemon runs a standing subscription
+// through the real daemon: applying the config opens it with no Work
+// waiting, the task's next poll brings an occurrence, and the generated
+// mcp-event route makes it Work of its own, which the agent runs to
+// completion with the occurrence as its input.
+func TestMCPStandingSubscriptionThroughTheDaemon(t *testing.T) {
+	root := t.TempDir()
+	server := filepath.Join(root, "mcpserver")
+	build := exec.Command("go", "build", "-o", server, "./integration/testdata/mcpserver")
+	build.Dir = ".."
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build the fake MCP server: %v\n%s", err, out)
+	}
+	mcpPkg, _ := hostPackageDir(t, filepath.Join(root, "pkg"), "mcp")
+	email := map[string]any{"name": "email.received", "description": "Fires when a new email arrives in the inbox",
+		"input_schema":   map[string]any{"type": "object", "properties": map[string]any{"from": map[string]any{"type": "string"}}},
+		"payload_schema": map[string]any{"type": "object"}}
+	d := extensiontest.Daemon(t, extensiontest.Package(mcpPkg), extensiontest.Package("testdata/jail"),
+		extensiontest.Entry("mcp-stdio", map[string]any{"command": []string{server}, "events": []any{email},
+			"subscriptions": []any{map[string]any{"event": "email.received", "arguments": map[string]any{"from": "ops@example.com"}, "correlation_key": "/subject"}}}),
+		extensiontest.EntrySandbox("mcp-stdio", "jail", map[string]any{"label": "mail-policy"}),
+		extensiontest.Entry("mcp-http", map[string]any{"url": "https://mcp.invalid/mcp", "tools": []any{map[string]any{"name": "lookup", "description": "Look up a customer.", "input_schema": map[string]any{"type": "object"}}}}))
+	agent := d.Agent().Call("read_context", map[string]any{}).Ends("completed")
+
+	got := d.Events("mcp.event.occurred")
+	if len(got) != 1 || got[0].Data == nil || !strings.Contains(string(got[0].Data.Data), "Re: lunch") || !strings.Contains(string(got[0].Data.Data), "ops@example.com") {
+		t.Fatalf("occurrences = %+v", got)
+	}
+	if got[0].CorrelationKey == nil || !strings.HasPrefix(got[0].CorrelationKey.ExternalID, "standing/") || !strings.Contains(string(got[0].Data.Data), `"correlation":"Re: lunch"`) {
+		t.Fatalf("occurrence key = %+v, data %s", got[0].CorrelationKey, got[0].Data.Data)
+	}
+	if turn := agent.Played(1); !strings.Contains(turn.Input, `"type":"mcp.event.occurred"`) || !strings.Contains(turn.Input, got[0].ID) {
+		t.Fatalf("the Work started with %q", turn.Input)
+	}
+	var routed string
+	d.Until("the occurrence to be routed", extensiontest.Deadline, func() bool {
+		page, err := d.Client().Events(context.Background(), url.Values{"scope_id": {extensiontest.ScopeID}, "type": {"mcp.event.occurred"}})
+		if err != nil || len(page.Items) == 0 {
+			return false
+		}
+		routed = page.Items[0].RoutedWorkID
+		return routed != ""
+	})
+	if want := got[0].Source + "/" + got[0].CorrelationKey.ExternalID; routed != want {
+		t.Fatalf("routed to %s, want %s", routed, want)
+	}
+	if w := d.WaitWork(routed, "completed"); w.Kind != "mcp.event" {
+		t.Fatalf("work = %+v", w)
+	}
 }

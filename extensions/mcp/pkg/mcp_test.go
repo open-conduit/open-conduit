@@ -1,6 +1,8 @@
 package mcpext
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extensions/mcp"
@@ -41,5 +43,44 @@ func TestFixture(t *testing.T) {
 	}
 	if _, err := mcp.Parse(f.Entries[0].Type, f.Entries[0].Config); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The fixture's route cases are the mcp-event route's own decisions, as
+// the conformance runner will check.
+func TestFixtureRoutes(t *testing.T) {
+	f, err := NewFixture()
+	if err != nil || len(f.Routes) != 5 {
+		t.Fatalf("routes = %+v, %v", f.Routes, err)
+	}
+	for i, c := range f.Routes {
+		d, err := mcp.Route{}.Match(context.Background(), c.Input.Extension())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := json.Marshal(protocol.FromRouteDecision(d))
+		want, _ := json.Marshal(c.Want)
+		if string(got) != string(want) {
+			t.Errorf("case %d: got %s, want %s", i, got, want)
+		}
+	}
+}
+
+// The drift check asks the server, so it is declared deep and runs under
+// doctor --check-secrets; the state check is ordinary.
+func TestChecksDeclared(t *testing.T) {
+	want := map[string]bool{"mcp-subscriptions": false, "mcp-subscriptions-drift": true}
+	for _, c := range Manifest().Provides.Checks {
+		deep, ok := want[c.Name]
+		if !ok {
+			continue
+		}
+		if c.Deep != deep {
+			t.Errorf("check %s deep = %v", c.Name, c.Deep)
+		}
+		delete(want, c.Name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("undeclared checks: %v", want)
 	}
 }

@@ -84,6 +84,12 @@ type Bridge struct {
 	// the host's public URL, for the events task and webhook deliveries.
 	entries map[string]eventEntry
 	public  string
+	// standing are the standing subscriptions the generation lists, by
+	// subscription key.
+	standing map[string]standingSpec
+	// gen counts the generations Configure has given, and reconciled is
+	// the last the events task reconciled the standing subscriptions for.
+	gen, reconciled uint64
 }
 
 type entrySession struct {
@@ -424,8 +430,11 @@ func (b *Bridge) Configure(entries []ConfiguredEntry) {
 		keep[sessionKey(e.Scope, e.Name)] = digest(e.Type, e.Config)
 		current[sessionKey(e.Scope, e.Name)] = eventEntry{typ: e.Type, config: e.Config}
 	}
+	standing := standingSpecs(entries)
 	b.mu.Lock()
 	b.entries = current
+	b.standing = standing
+	b.gen++
 	var stale []*entrySession
 	for k, es := range b.sessions {
 		if keep[k] != es.digest {
