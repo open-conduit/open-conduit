@@ -544,6 +544,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 		return fmt.Errorf("event archive: %w", err)
 	}
 	defer archive.Close()
+	if err := archived.holdsHistory(ctx, store, d.now(), archive); err != nil {
+		return fmt.Errorf("event archive: %w", err)
+	}
 	d.events = archive
 	d.archiveShared = archiveShared(archive)
 	d.compactor = compactorOf(store)

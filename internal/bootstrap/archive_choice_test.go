@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
@@ -172,5 +173,85 @@ func TestInPlaceRestoreRefusesANamedArchive(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "event archive") {
 			t.Fatalf("%+v: %v", a, err)
 		}
+	}
+}
+
+// A named archive that would cut off Events already archived is refused: one
+// beside a directory whose own archive holds Events, and one lacking the
+// earliest Event the database retired. The controls are the same named
+// archive once it holds that Event, and the directory's own archive, which
+// isn't checked this way.
+func TestNamedArchiveMustHoldTheRetiredHistory(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 22, 9, 0, 0, 0, time.UTC)
+	dir := t.TempDir()
+	db, err := sqlite.Open(ctx, filepath.Join(dir, "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ownArchive, err := sqlite.ArchiveBackend.Open(ctx, filepath.Join(dir, backup.ArchiveDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	retireInto(t, db, ownArchive, "evt-old", now)
+	if err := ownArchive.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	own, err := archiveOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := own.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := own.holdsHistory(ctx, db, now, events); err != nil {
+		t.Fatalf("the directory's own archive: %v", err)
+	}
+	_ = events.Close()
+
+	elsewhere := filepath.Join(t.TempDir(), "events")
+	writeStorageChoice(t, dir, `{"backend":"sqlite","archive":{"backend":"`+sharedTestArchive+`","location":"`+elsewhere+`"}}`)
+	named, err := archiveOf(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err = named.open(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Close()
+	if err := named.holdsHistory(ctx, db, now, events); err == nil || !strings.Contains(err.Error(), "still holds archived Events") || !strings.Contains(err.Error(), elsewhere) {
+		t.Fatalf("beside a populated own archive: %v", err)
+	}
+
+	// The records left on another host: the directory's own archive is gone,
+	// and the named one lacks the retired Event.
+	if err := os.RemoveAll(filepath.Join(dir, backup.ArchiveDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := named.holdsHistory(ctx, db, now, events); err == nil || !strings.Contains(err.Error(), "evt-old") {
+		t.Fatalf("lacking the retired Event: %v", err)
+	}
+
+	// Moved across, it is accepted.
+	var record domain.AcceptedEvent
+	if err := db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		r, err := tx.Event("evt-old")
+		record = r
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	moved := record
+	moved.Retired = false
+	moved.Event.Data.Data = []byte(wiredBody)
+	if err := events.PutEvents(ctx, []domain.AcceptedEvent{moved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := named.holdsHistory(ctx, db, now, events); err != nil {
+		t.Fatalf("holding the history: %v", err)
 	}
 }

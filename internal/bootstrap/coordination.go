@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
@@ -121,6 +123,8 @@ type eventArchiveStorage struct {
 	// chosen is set when storage.json names the archive, so it isn't the
 	// directory's own default.
 	chosen bool
+	// own is where the directory's own archive is, whichever is chosen.
+	own string
 }
 
 // readChoice reads stateDir's storage.json, or the zero choice without one.
@@ -211,7 +215,8 @@ func archiveOf(stateDir string) (eventArchiveStorage, error) {
 	if err != nil {
 		return eventArchiveStorage{}, err
 	}
-	e := eventArchiveStorage{name: sqlite.Name, location: filepath.Join(stateDir, backup.ArchiveDir)}
+	own := filepath.Join(stateDir, backup.ArchiveDir)
+	e := eventArchiveStorage{name: sqlite.Name, location: own, own: own}
 	choice, err := readChoice(stateDir)
 	if err != nil {
 		return e, err
@@ -231,6 +236,53 @@ func archiveOf(stateDir string) (eventArchiveStorage, error) {
 
 func (e eventArchiveStorage) open(ctx context.Context) (storage.EventArchive, error) {
 	return e.backend.Open(ctx, e.location)
+}
+
+// holdsHistory refuses a named archive that would cut off Events already
+// archived: one beside a directory whose own archive still holds Events, or
+// one that lacks the earliest Event the database has retired (archived on
+// another host, say). Either way reads would answer those Events with their
+// tombstones alone and nothing would say so, so the daemon doesn't start
+// until the operator moves the records or removes the choice. The
+// directory's own archive is left to the checks it always had.
+func (e eventArchiveStorage) holdsHistory(ctx context.Context, store storage.Store, now time.Time, events storage.EventArchive) error {
+	if !e.chosen {
+		return nil
+	}
+	if _, err := os.Lstat(e.own); err == nil {
+		own, err := sqlite.ArchiveBackend.Open(ctx, e.own)
+		if err != nil {
+			return fmt.Errorf("%s names the %s event archive at %s, and the directory's own archive at %s can't be checked for Events: %w", storageFile, e.name, e.location, e.own, err)
+		}
+		held, err := own.Events(ctx, 0, 1)
+		_ = own.Close()
+		if err != nil {
+			return err
+		}
+		if len(held) > 0 {
+			return fmt.Errorf("%s names the %s event archive at %s, but the directory's own archive at %s still holds archived Events, which reads would no longer find: move them into the named archive, or remove the archive choice: %w", storageFile, e.name, e.location, e.own, storage.ErrInvalid)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var first *domain.AcceptedEvent
+	if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		var err error
+		first, err = backup.FirstRetired(tx)
+		return err
+	}); err != nil {
+		return err
+	}
+	if first == nil {
+		return nil
+	}
+	switch _, err := events.Event(ctx, first.Event.ID); {
+	case errors.Is(err, storage.ErrNotFound):
+		return fmt.Errorf("%s names the %s event archive at %s, which doesn't hold retired Event %s (sequence %d), so Events archived elsewhere would be cut off: move them into the named archive, or name the archive that holds them: %w", storageFile, e.name, e.location, first.Event.ID, first.Sequence, storage.ErrInvalid)
+	case err != nil:
+		return err
+	}
+	return nil
 }
 
 // archiveShared reports whether events states that another host can reach

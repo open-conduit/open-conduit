@@ -82,6 +82,14 @@ func (c *retiredCover) next() (*domain.AcceptedEvent, error) {
 	}
 }
 
+// FirstRetired is the earliest Event tx has retired whose record an archive
+// must still hold, nil when there is none. A tombstone a replica restore
+// recorded as lost is passed over, as a bundle passes it over.
+func FirstRetired(tx storage.Tx) (*domain.AcceptedEvent, error) {
+	c := retiredCover{tx: tx}
+	return c.next()
+}
+
 func (c *retiredCover) see(a domain.AcceptedEvent) error {
 	head, err := c.next()
 	if err != nil || head == nil {
