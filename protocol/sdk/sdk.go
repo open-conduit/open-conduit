@@ -681,13 +681,14 @@ func (s *Server) ingress(ctx context.Context, method string, raw json.RawMessage
 	return protocol.FromSnapshot(snap), nil
 }
 
-// entryOperation serves a call of an entry operation: only operation.call,
-// only of an operation the entry's config, as the host sent it, declares
-// under the name called, and only through the entry type's Serve.
+// entryOperation serves a call of an entry operation: only of an
+// operation the entry's config, as the host sent it, declares under the
+// name called, and only through the entry type's Serve (operation.call) or
+// Wait (operation.wait, for one of kind extension.EntryKindWait).
 func (s *Server) entryOperation(ctx context.Context, method string, p protocol.OperationParams) (any, error) {
 	e := p.Entry
 	t, ok := s.ext.EntryTypes[e.Type]
-	if method != "operation.call" || !ok || t.Declared == nil || t.Serve == nil {
+	if method != "operation.call" && method != "operation.wait" || !ok || t.Declared == nil {
 		return nil, protocol.Errorf(protocol.CodeUndeclared, "unknown operation")
 	}
 	decls, err := t.Declared(e.Config)
@@ -699,7 +700,18 @@ func (s *Server) entryOperation(ctx context.Context, method string, p protocol.O
 		return nil, protocol.Errorf(protocol.CodeUndeclared, "unknown operation")
 	}
 	ctx = extension.WithCallRequestID(ctx, p.RequestID)
-	out, err := t.Serve(ctx, s.host, EntryCall{Type: e.Type, Entry: e.Name, Config: e.Config, Operation: decls[i], Authority: p.Authority.Extension(), Input: p.Input.Domain()})
+	call := EntryCall{Type: e.Type, Entry: e.Name, Config: e.Config, Operation: decls[i], Authority: p.Authority.Extension(), Input: p.Input.Domain()}
+	if wait := decls[i].Kind == extension.EntryKindWait; wait != (method == "operation.wait") || wait && t.Wait == nil || !wait && t.Serve == nil {
+		return nil, protocol.Errorf(protocol.CodeUndeclared, "operation kind mismatch")
+	}
+	if method == "operation.wait" {
+		plan, err := t.Wait(ctx, s.host, call)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FromWaitPlan(plan), nil
+	}
+	out, err := t.Serve(ctx, s.host, call)
 	if err != nil {
 		return nil, err
 	}

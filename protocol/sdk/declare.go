@@ -487,6 +487,11 @@ type EntryType struct {
 	Declared func(config json.RawMessage) ([]extension.EntryOperationDecl, error)
 	// Serve serves a call of one of them.
 	Serve func(ctx context.Context, h *Host, c EntryCall) (domain.Payload, error)
+	// Wait plans the translated wait of one of kind
+	// extension.EntryKindWait: the caller parks on the plan, as on a fixed
+	// wait operation's (Wait). A type whose configs declare such
+	// operations must set it.
+	Wait func(ctx context.Context, h *Host, c EntryCall) (extension.WaitPlan, error)
 	// Sandbox declares that an entry of the type names a sandbox for the
 	// processes the extension runs for it (protocol.EntrySandboxRequired
 	// or protocol.EntrySandboxOptional), which Host.EntrySandbox plans

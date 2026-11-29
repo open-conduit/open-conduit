@@ -523,8 +523,11 @@ type Registration struct {
 	// <Name>.<entry>.<name> alongside Operations and under the same
 	// conflict checks, and callable only from the scopes listed with it.
 	// EntryHandler serves them; it is required when there are any.
-	EntryOperations []EntryOperation
-	EntryHandler    EntryHandler
+	// EntryWaitHandler plans those of kind EntryKindWait instead; it is
+	// required when there are any of those.
+	EntryOperations  []EntryOperation
+	EntryHandler     EntryHandler
+	EntryWaitHandler EntryWaitHandler
 	// DependencyFilter evaluates the opaque Filter of this registration's
 	// dependencies against a type-matching source Event. Its answer must be
 	// pure and deterministic: core calls it inside coordination

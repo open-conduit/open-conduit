@@ -159,8 +159,10 @@ type ValidateParams struct {
 // config check resolves grants against them. They are read from the config
 // alone, so the answer must not depend on anything the package would have
 // to start or reach; the package checks them against what it fronts when it
-// serves a call (OperationParams.Entry). The host keeps them with the
-// describe lines.
+// serves a call (OperationParams.Entry). One of kind
+// extension.EntryKindWait is a translated wait, planned through
+// operation.wait rather than served through operation.call. The host keeps
+// them with the describe lines.
 type ValidateResult struct {
 	Mode      string          `json:"mode,omitempty"`
 	Playbook  string          `json:"playbook,omitempty"`
