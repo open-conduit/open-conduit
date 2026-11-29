@@ -265,7 +265,7 @@ Each host has its own state directory, which must be on a local filesystem. Only
 | What | Where it lives | At a takeover |
 | --- | --- | --- |
 | Work, Events, timers, config generations, audit ledger, package KV, drain, the record of the enforced policy, the list cursor key | The shared store | **Shared.** The successor continues from the last commit |
-| Artifacts | The artifact store | **Shared only if that store is.** The default file store is on one host, and `doctor` warns with `artifacts_on_this_host` |
+| Artifacts | The artifact store | **Shared only if that store is.** The default file store is on one host, and `doctor` warns with `artifacts_on_this_host`. The release's [S3-compatible store](../aws-extension/#s3-compatible-artifact-store) is shared |
 | Policy file | Each host | **Must be provided.** A daemon whose policy differs from the recorded one [doesn't serve](../domain-storage/#instance-lease) until it has that policy or an operator accepts the change |
 | Installed packages (`extensions/` beside the config) | Each host | **Must be provided.** A daemon that can't validate the stored generation doesn't serve, and the shared config is left alone |
 | Config file, `secrets.json`, keychain entries and `cmd:` programs | Each host | **Must be provided.** The stored generation is what runs, and its secret references resolve on the host that holds it. `open-conduit portability` lists what is tied to a machine |

@@ -15,7 +15,9 @@
 // It also serves the aws-sm secret reference scheme (SecretScheme), so a
 // secret slot can name an AWS Secrets Manager secret the daemon reads with
 // its own identity, and the s3 backup destination (S3Destination), so the
-// host can ship backup bundles to a bucket with that same identity.
+// host can ship backup bundles to a bucket with that same identity. Its
+// artifact-provider subcommand serves the daemon's artifact store from an
+// S3-compatible bucket with that identity too (ArtifactBackend).
 //
 // It is an installed package on protocol/sdk alone, so a third party could
 // have written it.

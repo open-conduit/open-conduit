@@ -141,6 +141,8 @@ type RestoreOptions struct {
 	// ArtifactCommand is the absolute path of the provider executable that
 	// serves ArtifactBackend, when it isn't built into this binary.
 	ArtifactCommand string
+	// ArtifactArgs are the arguments ArtifactCommand is started with.
+	ArtifactArgs []string
 	// DatabaseLocation is where the bundle's backend restores its database,
 	// in that backend's terms (a path, a connection string). It must hold no
 	// state, and the directory's storage.json records it. Empty is conduit.db
@@ -259,9 +261,10 @@ func (o *operator) backup(args []string) int {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
 	if len(args) < 2 {
-		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--artifacts NAME --artifacts-location LOC] [--trust-key KEYS] [--accept-unsigned] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
+		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
 	}
 	f := newFlags("backup", "to", "database-location", "artifacts", "artifacts-location", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
+	artifactArgs := f.repeated("artifacts-arg")
 	inPlace := f.fs.Bool("in-place", false, "")
 	unsigned := f.fs.Bool("unsigned", false, "")
 	acceptUnsigned := f.fs.Bool("accept-unsigned", false, "")
@@ -291,7 +294,7 @@ func (o *operator) backup(args []string) int {
 	case "verify":
 		return o.emit(o.env.State.Verify(cx, o.abs(pos[0]), RestoreOptions{ConfigPath: o.configPath(f.get("config")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}))
 	case "restore":
-		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}
+		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
 		}
@@ -308,7 +311,7 @@ func (o *operator) backup(args []string) int {
 		if (f.get("to") != "") == *inPlace {
 			return usageError(o.errOut, "backup restore-replica needs --to DIR (an absent directory) or --in-place (the daemon's own state directory, holding no database, with the daemon stopped)")
 		}
-		ro := ReplicaOptions{RestoreOptions: RestoreOptions{ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), DatabaseLocation: f.get("database-location"), ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY"))}}
+		ro := ReplicaOptions{RestoreOptions: RestoreOptions{ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, DatabaseLocation: f.get("database-location"), ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY"))}}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
 		}

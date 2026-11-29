@@ -4,10 +4,18 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// upload is a multipart upload's object and when it was started.
+type upload struct {
+	key string
+	at  time.Time
+}
 
 func s3Fail(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/xml")
@@ -23,12 +31,40 @@ func (s *Server) Object(key string) ([]byte, bool) {
 	return b, ok
 }
 
+// Keys are the stored objects' bucket/keys beginning with prefix, in order.
+func (s *Server) Keys(prefix string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for k := range s.objects {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // PutObject stores an S3 object directly, as someone with write access to
 // the bucket could.
 func (s *Server) PutObject(key string, data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.objects[key] = bytes.Clone(data)
+	s.put(key, bytes.Clone(data))
+}
+
+// Age makes an object, or every multipart upload, look written d earlier,
+// as one a writer left long ago would.
+func (s *Server) Age(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, at := range s.modified {
+		s.modified[k] = at.Add(-d)
+	}
+	for id, u := range s.started {
+		u.at = u.at.Add(-d)
+		s.started[id] = u
+	}
 }
 
 // OpenUploads counts multipart uploads neither completed nor aborted.
@@ -38,24 +74,36 @@ func (s *Server) OpenUploads() int {
 	return len(s.uploads)
 }
 
-// s3 serves the path-style calls a backup destination makes.
+func (s *Server) put(key string, data []byte) {
+	s.objects[key] = data
+	s.modified[key] = s.Now()
+}
+
+// s3 serves the path-style calls a backup destination and an artifact
+// store make.
 func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := strings.TrimPrefix(r.URL.Path, "/")
 	q := r.URL.Query()
-	upload := q.Get("uploadId")
+	uploadID := q.Get("uploadId")
+	source := r.Header.Get("X-Amz-Copy-Source")
 	switch {
 	case r.Method == http.MethodGet && q.Get("list-type") == "2":
-		s.s3List(w, key, q.Get("prefix"), q.Get("delimiter"), q.Get("continuation-token"))
+		maxKeys, _ := strconv.Atoi(q.Get("max-keys"))
+		s.s3List(w, key, q.Get("prefix"), q.Get("delimiter"), q.Get("start-after"), q.Get("continuation-token"), maxKeys)
+	case r.Method == http.MethodGet && q.Has("uploads"):
+		s.s3Uploads(w, key, q.Get("prefix"), q.Get("key-marker"), q.Get("upload-id-marker"))
 	case r.Method == http.MethodPost && q.Has("uploads"):
-		id := fmt.Sprintf("upload-%d", len(s.uploads)+len(s.objects)+1)
-		s.uploads[id] = nil
+		s.next++
+		id := fmt.Sprintf("upload-%d", s.next)
+		s.uploads[id] = map[int][]byte{}
+		s.started[id] = upload{key, s.Now()}
 		fmt.Fprintf(w, `<InitiateMultipartUploadResult><UploadId>%s</UploadId></InitiateMultipartUploadResult>`, id)
-	case r.Method == http.MethodPut && upload != "":
-		parts, ok := s.uploads[upload]
+	case r.Method == http.MethodPut && uploadID != "":
+		parts, ok := s.uploads[uploadID]
 		n, err := strconv.Atoi(q.Get("partNumber"))
-		if !ok || err != nil || n != len(parts)+1 {
+		if !ok || err != nil || n < 1 || n > 10000 || s.started[uploadID].key != key {
 			s3Fail(w, 404, "NoSuchUpload")
 			return
 		}
@@ -63,26 +111,62 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 			s3Fail(w, 503, "SlowDown")
 			return
 		}
-		s.uploads[upload] = append(parts, bytes.Clone(body))
-		w.Header().Set("ETag", fmt.Sprintf(`"part-%d"`, n))
-	case r.Method == http.MethodPost && upload != "":
-		parts, ok := s.uploads[upload]
-		if !ok || strings.Count(string(body), "<Part>") != len(parts) {
+		part := bytes.Clone(body)
+		if source != "" {
+			data, ok := s.copySource(w, source)
+			if !ok {
+				return
+			}
+			var from, to int
+			if n, err := fmt.Sscanf(r.Header.Get("X-Amz-Copy-Source-Range"), "bytes=%d-%d", &from, &to); err != nil || n != 2 || from > to || to >= len(data) {
+				s3Fail(w, 400, "InvalidRange")
+				return
+			}
+			part = bytes.Clone(data[from : to+1])
+			fmt.Fprintf(w, `<CopyPartResult><ETag>"part-%d"</ETag></CopyPartResult>`, n)
+		} else {
+			w.Header().Set("ETag", fmt.Sprintf(`"part-%d"`, n))
+		}
+		parts[n] = part
+	case r.Method == http.MethodPost && uploadID != "":
+		parts, ok := s.uploads[uploadID]
+		if !ok || strings.Count(string(body), "<Part>") != len(parts) || s.started[uploadID].key != key {
 			s3Fail(w, 400, "InvalidPart")
 			return
 		}
-		s.objects[key] = bytes.Join(parts, nil)
-		delete(s.uploads, upload)
+		joined := make([][]byte, len(parts))
+		for n, part := range parts {
+			if n > len(parts) {
+				s3Fail(w, 400, "InvalidPartOrder")
+				return
+			}
+			joined[n-1] = part
+		}
+		s.put(key, bytes.Join(joined, nil))
+		delete(s.uploads, uploadID)
+		delete(s.started, uploadID)
 		fmt.Fprint(w, `<CompleteMultipartUploadResult></CompleteMultipartUploadResult>`)
-	case r.Method == http.MethodDelete && upload != "":
-		delete(s.uploads, upload)
+	case r.Method == http.MethodDelete && uploadID != "":
+		delete(s.uploads, uploadID)
+		delete(s.started, uploadID)
 		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodDelete:
+		delete(s.objects, key)
+		delete(s.modified, key)
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPut && source != "":
+		data, ok := s.copySource(w, source)
+		if !ok {
+			return
+		}
+		s.put(key, bytes.Clone(data))
+		fmt.Fprint(w, `<CopyObjectResult><ETag>"copied"</ETag></CopyObjectResult>`)
 	case r.Method == http.MethodPut:
 		if s.FailS3 != nil && s.FailS3(key) {
 			s3Fail(w, 503, "SlowDown")
 			return
 		}
-		s.objects[key] = bytes.Clone(body)
+		s.put(key, bytes.Clone(body))
 	case r.Method == http.MethodHead:
 		if _, ok := s.objects[key]; !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -92,6 +176,18 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 	default:
 		s3Fail(w, 405, "MethodNotAllowed")
 	}
+}
+
+// copySource is the object an x-amz-copy-source header names, /bucket/key
+// URL-encoded.
+func (s *Server) copySource(w http.ResponseWriter, source string) ([]byte, bool) {
+	name, err := url.PathUnescape(strings.TrimPrefix(source, "/"))
+	data, ok := s.objects[name]
+	if err != nil || !ok {
+		s3Fail(w, 404, "NoSuchKey")
+		return nil, false
+	}
+	return data, true
 }
 
 func (s *Server) s3Get(w http.ResponseWriter, r *http.Request, key string) {
@@ -116,13 +212,54 @@ func (s *Server) s3Get(w http.ResponseWriter, r *http.Request, key string) {
 	_, _ = w.Write(data[from : to+1])
 }
 
-func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, token string) {
+// s3Uploads lists uploads by key then upload ID, S3PageSize at a time,
+// after the markers.
+func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix, keyMarker, idMarker string) {
+	root := strings.TrimSuffix(bucket, "/") + "/"
+	type entry struct{ name, id string }
+	var all []entry
+	for id, u := range s.started {
+		if name, ok := strings.CutPrefix(u.key, root); ok && strings.HasPrefix(name, prefix) {
+			if keyMarker == "" || name > keyMarker || (name == keyMarker && id > idMarker) {
+				all = append(all, entry{name, id})
+			}
+		}
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].name != all[j].name {
+			return all[i].name < all[j].name
+		}
+		return all[i].id < all[j].id
+	})
+	page := s.S3PageSize
+	if page <= 0 {
+		page = 1000
+	}
+	var b strings.Builder
+	b.WriteString("<ListMultipartUploadsResult>")
+	for _, e := range all[:min(page, len(all))] {
+		fmt.Fprintf(&b, "<Upload><Key>%s</Key><UploadId>%s</UploadId><Initiated>%s</Initiated></Upload>", esc(e.name), esc(e.id), s.started[e.id].at.UTC().Format(time.RFC3339))
+	}
+	if len(all) > page {
+		last := all[page-1]
+		fmt.Fprintf(&b, "<IsTruncated>true</IsTruncated><NextKeyMarker>%s</NextKeyMarker><NextUploadIdMarker>%s</NextUploadIdMarker>", esc(last.name), esc(last.id))
+	} else {
+		b.WriteString("<IsTruncated>false</IsTruncated>")
+	}
+	b.WriteString("</ListMultipartUploadsResult>")
+	w.Header().Set("Content-Type", "application/xml")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write([]byte(b.String()))
+}
+
+func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, startAfter, token string, maxKeys int) {
 	root := strings.TrimSuffix(bucket, "/") + "/"
 	sizes := map[string]int{}
+	times := map[string]time.Time{}
 	common := map[string]bool{}
 	for k, v := range s.objects {
 		name, ok := strings.CutPrefix(k, root)
-		if !ok || !strings.HasPrefix(name, prefix) {
+		if !ok || !strings.HasPrefix(name, prefix) || name <= startAfter {
 			continue
 		}
 		if delimiter != "" {
@@ -131,7 +268,7 @@ func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, token 
 				continue
 			}
 		}
-		sizes[name] = len(v)
+		sizes[name], times[name] = len(v), s.modified[k]
 	}
 	entries := make([]string, 0, len(sizes)+len(common))
 	for k := range sizes {
@@ -145,10 +282,14 @@ func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, token 
 	if page <= 0 {
 		page = 1000
 	}
+	if maxKeys > 0 && maxKeys < page {
+		page = maxKeys
+	}
 	start := 0
 	if token != "" {
 		start, _ = strconv.Atoi(token)
 	}
+	start = min(start, len(entries))
 	end := min(start+page, len(entries))
 	var b strings.Builder
 	b.WriteString("<ListBucketResult>")
@@ -156,7 +297,7 @@ func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, token 
 		if common[e] {
 			fmt.Fprintf(&b, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", esc(e))
 		} else {
-			fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", esc(e), sizes[e])
+			fmt.Fprintf(&b, "<Contents><Key>%s</Key><Size>%d</Size><LastModified>%s</LastModified></Contents>", esc(e), sizes[e], times[e].UTC().Format(time.RFC3339))
 		}
 	}
 	if end < len(entries) {

@@ -82,8 +82,10 @@ type ServeRequest struct {
 	// artifact store, as backup restore's --artifacts and
 	// --artifacts-location.
 	RestoreArtifacts, RestoreArtifactsLocation string
-	// RestoreArtifactsCommand is --restore's --artifacts-command.
+	// RestoreArtifactsCommand and RestoreArtifactsArgs are --restore's
+	// --artifacts-command and --artifacts-arg.
 	RestoreArtifactsCommand string
+	RestoreArtifactsArgs    []string
 	// RestoreDatabaseLocation is --restore's database location, as backup
 	// restore's --database-location.
 	RestoreDatabaseLocation string
@@ -153,7 +155,7 @@ func (o *operator) restoreBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := offlineCtx()
 	defer cancel()
-	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
+	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore: %s\n", err)
 		return false
@@ -177,7 +179,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := offlineCtx()
 	defer cancel()
-	info, err := o.env.State.RestoreReplicaInPlace(cx, r.RestoreReplica, r.StateDir, ReplicaOptions{RestoreOptions: RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, StartConfig: r.RestoreStartConfig, Once: true}, ArtifactsFrom: r.RestoreArtifactsFrom, ArchiveFrom: r.RestoreArchiveFrom})
+	info, err := o.env.State.RestoreReplicaInPlace(cx, r.RestoreReplica, r.StateDir, ReplicaOptions{RestoreOptions: RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true}, ArtifactsFrom: r.RestoreArtifactsFrom, ArchiveFrom: r.RestoreArchiveFrom})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore-replica: %s\n", err)
 		return false
@@ -195,6 +197,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 // the exit code when they are invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "probe-addr")
+	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	trustedProxy := fs.fs.Bool("management-trusted-proxy", false, "")
 	noTunnel := fs.fs.Bool("no-tunnel", false, "")
 	dryRun := fs.fs.Bool("dry-run", false, "")
@@ -265,7 +268,7 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	r.NoUpdates = *noUpdates
 	r.Restore = o.abs(fs.get("restore"))
 	r.RestoreArtifacts, r.RestoreArtifactsLocation = fs.get("restore-artifacts"), fs.get("restore-artifacts-location")
-	r.RestoreArtifactsCommand = fs.get("restore-artifacts-command")
+	r.RestoreArtifactsCommand, r.RestoreArtifactsArgs = fs.get("restore-artifacts-command"), *restoreArtifactsArgs
 	r.RestoreDatabaseLocation = fs.get("restore-database-location")
 	r.RestoreReplica = o.abs(fs.get("restore-replica"))
 	r.RestoreArtifactsFrom, r.RestoreArchiveFrom = o.abs(fs.get("restore-artifacts-from")), o.abs(fs.get("restore-archive-from"))
@@ -278,8 +281,8 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	if r.RestoreReplica != "" && r.RestoreDatabaseLocation != "" {
 		return ServeRequest{}, usageError(o.errOut, "--restore-database-location doesn't apply to --restore-replica, which restores into the state directory")
 	}
-	if r.Restore == "" && r.RestoreReplica == "" && (r.RestoreArtifacts != "" || r.RestoreArtifactsLocation != "" || r.RestoreArtifactsCommand != "" || r.RestoreDatabaseLocation != "") {
-		return ServeRequest{}, usageError(o.errOut, "--restore-database-location, --restore-artifacts, --restore-artifacts-location and --restore-artifacts-command go with --restore BUNDLE or --restore-replica DATABASE")
+	if r.Restore == "" && r.RestoreReplica == "" && (r.RestoreArtifacts != "" || r.RestoreArtifactsLocation != "" || r.RestoreArtifactsCommand != "" || len(r.RestoreArtifactsArgs) > 0 || r.RestoreDatabaseLocation != "") {
+		return ServeRequest{}, usageError(o.errOut, "--restore-database-location, --restore-artifacts, --restore-artifacts-location, --restore-artifacts-command and --restore-artifacts-arg go with --restore BUNDLE or --restore-replica DATABASE")
 	}
 	if v := fs.get("restore-start-config"); v != "" {
 		if r.Restore == "" && r.RestoreReplica == "" {
