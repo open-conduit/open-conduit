@@ -139,9 +139,12 @@ func parseLocation(loc string) (location, error) {
 	}, nil
 }
 
-// open connects a pool bounded at the location's limit.
+// open connects a pool bounded at the location's limit, each session's
+// idle transactions bounded by idleTimeout.
 func (l location) open() *sql.DB {
-	db := stdlib.OpenDB(*l.config)
+	config := l.config.Copy()
+	config.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleTimeout.Milliseconds(), 10)
+	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(l.conns)
 	db.SetMaxIdleConns(l.conns)
 	return db
