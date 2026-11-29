@@ -816,7 +816,7 @@ func (v *validator) registration(p string, b Binding) {
 	}
 	if b.Sandbox != nil {
 		if !c.Sandbox {
-			v.fail(p+"/sandbox", "unsupported_capability", fmt.Sprintf("executor %s can't run in a sandbox; select an executor that can (shell, claude-code) or remove sandbox", b.Executor))
+			v.fail(p+"/sandbox", "unsupported_capability", fmt.Sprintf("executor %s can't run in a sandbox; select an executor that can (shell, claude-code, codex) or remove sandbox", b.Executor))
 		}
 		v.sandboxed(p, b)
 	}

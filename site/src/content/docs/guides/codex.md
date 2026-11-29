@@ -85,13 +85,21 @@ A binding with a `container` runs each turn in a container, so the agent can rea
 - **Allow the model's API.** The container's `network.allow` must hold `api.openai.com`, or the provider's host, or the turn is refused before it starts. Add the hosts the work needs as well, such as `github.com`.
 - **Leave `sandbox` at its default**, `danger-full-access`: the container is the boundary, and Codex's own sandboxes may not work inside one.
 
+### Run Codex in a process sandbox
+
+A binding with a `sandbox` runs each turn inside a process sandbox on the host, such as srt, so the agent can reach only what the sandbox's policy grants: not your home's secrets, your own Codex login, or Open Conduit's state. [Process sandboxes](/open-conduit/architecture/sandboxes/) describes the policy and the srt provider.
+
+- **Give Codex a home of its own.** Set `CODEX_HOME` in the binding's `env` to an absolute directory no host-side Codex uses, and grant it in the sandbox's `write` list. Codex keeps its sessions and config there, so the next turn resumes the thread. A binding without one, or with your own `~/.codex`, is refused before anything runs, and your `~/.codex` is out of the sandbox's reach whatever the policy says.
+- **Sign in there.** Your `codex login` stays outside. Select an API key and map it to `CODEX_API_KEY` as [above](#use-an-api-key), use a `provider` with its `api_key_secret`, or sign in once with `CODEX_HOME=<that directory> codex login`. `doctor --check-secrets` can't try a login, so for a sandboxed binding without a key it shows `not_checked` and points you at `CODEX_HOME=<that directory> codex login status`.
+- **Allow the model's API.** The policy's `network.allow` must hold `api.openai.com`, or the provider's host, or the turn is refused before it starts. Add the hosts the work needs as well, such as `github.com`.
+- **On macOS, leave `sandbox` at its default**, `danger-full-access`. macOS doesn't let Codex start its own sandbox inside another, so a sandboxed binding with `workspace-write` or `read-only` is refused there. On Linux the setting is passed to Codex as it is, but whether its own sandbox starts inside the process sandbox hasn't been verified yet, so `danger-full-access` is the safe choice there too.
+
 ## What's different from Claude Code
 
 An agent on Codex works an issue in the same turns: it starts on the issue, ends each turn with a status, and picks the thread up again when a comment, a check result or a merge arrives. A comment that arrives while it's working is taken in at the end of that turn, before it reports. These things differ:
 
 - **No attach.** `open-conduit work attach` can't take over a Codex session yet. Run `codex resume` in the workspace if you need to look inside one.
 - **Plainer messages.** The agent gets each event's type, author, title, link and text, but not the reply hints Claude Code gets, such as which operation answers an inline review comment. It finds those with the GitHub tools itself.
-- **Containers, not process sandboxes.** A binding can run Codex in a [container](#run-codex-in-a-container). A binding with a process `sandbox` is refused for Codex; use a container, or the `sandbox` setting above, Codex's own sandbox.
 - **Usage limits** are retried after a backoff, because Codex doesn't say when a limit resets.
 
 Each turn's Codex events are kept with the run as its transcript artifact, and Codex's own error output as its log.

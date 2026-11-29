@@ -66,6 +66,7 @@ func TestAuthCheck(t *testing.T) {
 		binding("boxed", key, protocol.IsolationContainer, "openai"),
 		binding("login", map[string]any{}, ""),
 		binding("bare-box", map[string]any{}, protocol.IsolationContainer),
+		binding("sandboxed", map[string]any{}, protocol.IsolationSandbox),
 		{Name: "other", Executor: "shell"},
 	}}}}
 	got, err := h.CheckRun(context.Background(), protocol.CheckRunParams{Check: codex.AuthCheckName, Deep: true, Config: cfg})
@@ -83,6 +84,7 @@ func TestAuthCheck(t *testing.T) {
 		"eng/boxed: ok (" + host + ", CODEX_API_KEY)",
 		"eng/login: not_checked (signs in with `codex login` on the daemon's machine, which has no free check (run `codex login status`))",
 		"eng/bare-box: not_configured (no credential: a container binding signs in with a selected secret)",
+		"eng/sandboxed: not_checked (a sandboxed binding signs in with a selected secret or a `codex login` kept in its own CODEX_HOME, never the daemon's, which has no free check (run `CODEX_HOME=<its directory> codex login status`))",
 	}
 	if !slices.Equal(got.Items, want) {
 		t.Errorf("items\n%q\nwant\n%q", got.Items, want)
