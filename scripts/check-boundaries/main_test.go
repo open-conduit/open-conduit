@@ -43,6 +43,10 @@ func TestDependencyClosures(t *testing.T) {
 		{"reference_runtime_leak", []pkg{project("conformance/reference", "internal/runtime")}, "internal/runtime"},
 		{"domain_payload_leak", []pkg{project("domain", "extensions/slack")}, "extensions/slack"},
 		{"executor_sqlite_leak", []pkg{project("extensions/shell", "internal/storage/sqlite")}, "internal/storage/sqlite"},
+		{"postgres_store_uses_contracts", []pkg{project("internal/storage/postgres", "storage", "domain"), project("storage", "domain"), project("domain")}, ""},
+		{"postgres_store_cannot_reach_sqlite", []pkg{project("internal/storage/postgres", "internal/storage/sqlite")}, "internal/storage/sqlite"},
+		{"postgres_store_cannot_reach_runtime", []pkg{project("internal/storage/postgres", "internal/runtime")}, "internal/runtime"},
+		{"runtime_cannot_open_postgres", []pkg{project("internal/runtime", "internal/storage/postgres")}, "internal/storage/postgres"},
 		{"telemetry_uses_contracts", []pkg{project("internal/telemetry", "observability"), project("observability", "domain")}, ""},
 		{"telemetry_runtime_leak", []pkg{project("internal/telemetry", "internal/runtime")}, "internal/runtime"},
 		// Setup is extension-owned (04-02): core CLI hosts extension.Setup

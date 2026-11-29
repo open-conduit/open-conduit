@@ -154,6 +154,11 @@ func allowed(owner, dependency string, test bool) bool {
 		return public(dependency) || under(dependency, "internal/runtime") || test && under(dependency, "internal/storage/sqlite")
 	case under(owner, "internal/storage/sqlite"):
 		return dependency == "domain" || dependency == "storage" || under(dependency, "internal/storage/sqlite")
+	case under(owner, "internal/storage/postgres"):
+		// The PostgreSQL coordination store (#923) implements the storage
+		// contract as SQLite does, and reaches nothing else of this module's:
+		// never SQLite, the runtime or an extension.
+		return dependency == "domain" || dependency == "storage" || under(dependency, "internal/storage/postgres")
 	case under(owner, "internal/artifacts"):
 		return dependency == "domain" || dependency == "storage" || under(dependency, "internal/artifacts")
 	case under(owner, "internal/backup"):
