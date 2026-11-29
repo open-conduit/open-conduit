@@ -140,7 +140,7 @@ A tool that takes minutes, such as a deploy or a build, would otherwise hold the
 }
 ```
 
-The server can then run a call as a task. When it does, the call returns at once, saying the tool is running. The tool also gains a wait, `mcp.<entry>.<operation>_wait` (here `mcp.ci.deploy_wait`), in the same toolset, so `@mcp.ci.tools` grants both. When the agent needs the result, it calls the wait with a `reason`, and optionally `until`, and ends its turn. The bridge checks the task at the interval the server suggests and resumes the agent with the tool's result once the task ends. If the task fails, the agent gets the server's error instead. The agent never handles a task ID.
+The server can then run a call as a task. When it does, the call returns at once, saying the tool is running. The tool also gains a wait, `mcp.<entry>.<operation>_wait` (here `mcp.ci.deploy_wait`), in the same toolset, so `@mcp.ci.tools` grants both. When the agent needs the result, it calls the wait with a `reason`, the `task` the call answered with (which can be left out when only one is running), and optionally `until`, and ends its turn. The bridge checks the task at the interval the server suggests and resumes the agent with the tool's result once the task ends. If the task fails, the agent gets the server's error instead. The agent never handles a task ID.
 
 - A server that answers the call straight away, or doesn't offer tasks, answers it as any other call is answered.
 - If the agent's Work ends first, for example because it is cancelled or times out, the bridge asks the server to cancel the task.
@@ -172,4 +172,5 @@ Unless a binding sets `strict_mcp`, Claude Code also loads the MCP servers in yo
 | `invalid_tool` | The server's schema for the tool marks an argument as an HTTP header in a way MCP 2026-07-28 doesn't allow. The server has to fix its schema; until it does the tool can't be called over HTTP. |
 | `unsupported` | A wait on a server that doesn't offer events, or on an event that can't be delivered here: one the server offers only by webhook, from a stdio entry or without an `https` public URL. |
 | `invalid_arguments` | The wait's arguments don't match the event's input schema, or the server refused them. |
-| `no_task` | A tool's wait was called with no task to wait on: the Work hasn't called the tool, or the server answered at once with the result. |
+| `no_task` | A tool's wait was called with no task to wait on: the Work hasn't called the tool, the server answered at once with the result, or `task` names a task none of its calls started. |
+| `ambiguous_task` | The Work has several of the tool's tasks running, so the wait has to name one with `task`. |

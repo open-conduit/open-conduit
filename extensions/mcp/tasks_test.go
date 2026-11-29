@@ -386,3 +386,100 @@ func TestTaskToolConfig(t *testing.T) {
 		t.Fatal("an entry with a task tool has no ingress source")
 	}
 }
+
+// A Work that calls a task tool twice waits for each call's own task by
+// the task each call answered with; without one the wait is refused as
+// ambiguous, and each wait wakes with its own task's result.
+func TestTwoTasksFromOneWork(t *testing.T) {
+	f := newTaskFixture(t, false)
+	clk := &clock{now: t0}
+	b := New(Options{Now: clk.Now})
+	defer b.Close()
+	b.Configure([]ConfiguredEntry{{Scope: "org", Name: "ci", Type: StdioType, Config: f.cfg}})
+	h := newEventsHost(t)
+	h.works["w1"] = domain.Work{ID: "w1", State: domain.WorkRunning}
+	var ids []string
+	for _, req := range []string{"req-1", "req-2"} {
+		out, err := f.call(t, b, h, "w1", req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := taskPayloadOf(t, out)
+		if !strings.Contains(p.Next, `task "`+p.Task+`"`) {
+			t.Fatalf("next = %q", p.Next)
+		}
+		ids = append(ids, p.Task)
+	}
+	if _, err := f.wait(t, b, h, "w1"); code(err) != "ambiguous_task" {
+		t.Fatalf("a wait that doesn't say which = %v", err)
+	}
+	waitFor := func(id string) (extension.WaitPlan, error) {
+		return b.Wait(context.Background(), h, extension.Authority{WorkID: "w1", ScopeID: "org"}, waitCall(StdioType, "ci", f.cfg, "deploy_wait", `{"reason":"the deploy","task":"`+id+`"}`))
+	}
+	if _, err := waitFor("task-9"); code(err) != "no_task" {
+		t.Fatalf("a task no call started = %v", err)
+	}
+	first, err := waitFor(ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := waitFor(ids[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Dependencies[0].SourceKey == second.Dependencies[0].SourceKey {
+		t.Fatal("both waits are on the same task")
+	}
+	f.set(ids[0], fakeTask{Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"first"}]}`)})
+	f.set(ids[1], fakeTask{Status: "completed", Result: json.RawMessage(`{"content":[{"type":"text","text":"second"}]}`)})
+	clk.Add(5 * time.Second)
+	if _, err := b.Tick(context.Background(), h); err != nil {
+		t.Fatal(err)
+	}
+	for i, plan := range []extension.WaitPlan{first, second} {
+		ended := h.events(TypeTaskEnded, plan.Dependencies[0].SourceKey.ExternalID)
+		want := []string{"first", "second"}[i]
+		if len(ended) != 1 || !strings.Contains(string(taskPayloadOf(t, ended[0].Data).Result.Content[0]), want) {
+			t.Fatalf("task %s: %+v", ids[i], ended)
+		}
+	}
+}
+
+// A task whose entry no longer runs the tool as a task is cancelled on
+// the server before the wait is told it failed, so failed means it isn't
+// running; one whose entry is gone can't be, and the wait is told so.
+func TestTaskConfigDropped(t *testing.T) {
+	for _, dropped := range []bool{false, true} {
+		f := newTaskFixture(t, false)
+		clk := &clock{now: t0}
+		b := New(Options{Now: clk.Now})
+		b.Configure([]ConfiguredEntry{{Scope: "org", Name: "ci", Type: StdioType, Config: f.cfg}})
+		h := newEventsHost(t)
+		plan := f.started(t, b, h, clk)
+		var cfg Config
+		_ = json.Unmarshal(f.cfg, &cfg)
+		cfg.Tools[0].Task = false
+		raw, _ := json.Marshal(cfg)
+		entries := []ConfiguredEntry{{Scope: "org", Name: "ci", Type: StdioType, Config: raw}}
+		if dropped {
+			entries = nil
+		}
+		b.Configure(entries)
+		clk.Add(5 * time.Second)
+		if _, err := b.Tick(context.Background(), h); err != nil {
+			t.Fatal(err)
+		}
+		ended := h.events(TypeTaskEnded, plan.Dependencies[0].SourceKey.ExternalID)
+		if len(ended) != 1 || taskPayloadOf(t, ended[0].Data).Status != "failed" {
+			t.Fatalf("dropped %v: ended %+v", dropped, ended)
+		}
+		cancelled := slices.Contains(calls(t, f.calls), "tasks/cancel:task-1")
+		if cancelled == dropped || (readFakeTasks(f.tasks)["task-1"].Status == "cancelled") == dropped {
+			t.Fatalf("dropped %v: cancelled %v, calls %v", dropped, cancelled, calls(t, f.calls))
+		}
+		if reason := taskPayloadOf(t, ended[0].Data).Reason; dropped != strings.Contains(reason, "couldn't ask") {
+			t.Fatalf("dropped %v: reason %q", dropped, reason)
+		}
+		b.Close()
+	}
+}
