@@ -3,7 +3,7 @@ title: "Operator setup, doctor and engineering controls"
 description: "How an operator sets up, checks and controls Open Conduit: init and config commands, secrets, doctor checks, Work controls, webhooks and tunnels, and dry run."
 ---
 
-This page covers what an operator uses to set up and run Open Conduit on a repository: the `init`, `config` and `secret` commands, the GitHub and Claude Code doctor checks, the Work controls in the management API, the CLI and the TUI, the webhook listener with its tunnels, and dry run. All of it uses public surfaces:
+An operator sets up and runs Open Conduit on a repository with the `init`, `config` and `secret` commands, the GitHub and Claude Code doctor checks, the Work controls in the management API, the CLI and the TUI, the webhook listener with its tunnels, and dry run. All of it uses public surfaces:
 
 - the management API ([B05](../config-management/));
 - the extension contracts;

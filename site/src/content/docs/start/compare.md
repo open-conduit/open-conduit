@@ -7,11 +7,9 @@ Open Conduit is an orchestrator for agents, not an agent itself. It decides whic
 
 This page reflects each product as we understand it in November 2026. Products move quickly: if something here is out of date, [open an issue](https://github.com/open-conduit/open-conduit/issues).
 
-## In one table
-
 | | Where it runs | What starts work | Who does the work | Between runs |
 | --- | --- | --- | --- | --- |
-| **Open Conduit** | a daemon on your machine | GitHub, Linear, Jira, Slack, schedules, webhooks | Claude Code, Codex, a shell command or an extension's executor; a person can step in | Work parks and wakes on the event it waits for |
+| **Open Conduit** | a daemon you run: on a laptop, a team's server or a cluster, with standbys on PostgreSQL | GitHub, Linear, Jira, Slack, schedules, webhooks | Claude Code, Codex, any OpenAI-compatible model, a shell command or an extension's executor; a person can step in | Work parks and wakes on the event it waits for |
 | **Copilot coding agent** | GitHub's cloud | an issue assigned on GitHub, or a request in GitHub or an editor | GitHub's agent | each pull request comment starts a new session |
 | **Claude Code GitHub Actions** | your GitHub Actions runners | a GitHub event or an `@claude` mention | Claude Code | nothing runs; the next event starts a new job |
 | **Devin** | Cognition's cloud | Slack, its web app, issue trackers | Devin | sessions are Devin's own |
@@ -32,7 +30,7 @@ Both put an agent on a GitHub issue or pull request with very little setup, and 
 
 Devin and OpenHands are agents: they write the code. Devin is a hosted product. OpenHands is open source, with a hosted cloud and a self-hosted option.
 
-- **Agent, not orchestrator.** Neither decides which of several executors should handle a piece of work, or holds that work across many runs and waits. Open Conduit could run either as an executor through an extension; it ships with Claude Code and Codex.
+- **Agent, not orchestrator.** Neither decides which of several executors should handle a piece of work, or holds that work across many runs and waits. Open Conduit could run either as an executor through an extension; it ships with Claude Code, Codex and a Chat Completions executor for any OpenAI-compatible model.
 - **Authority.** Open Conduit checks every operation a run asks for against what its binding grants, at the daemon, and can put the run in a sandbox or a container without your credentials. A hosted agent's limits are the ones its platform sets.
 - **Where to pick them instead.** You want a capable agent with its own workspace and UI, and you're happy for its vendor to host it.
 
@@ -46,6 +44,6 @@ Both are durable: a Temporal workflow survives crashes and can wait for days, an
 
 ## What Open Conduit doesn't do
 
-- It isn't hosted. It runs on your machine, or a machine you run, with your own logins.
-- Agent runs use Claude Code or the Codex CLI today. Other agents can be added as executors through extensions.
+- It isn't hosted. You run it: on your own machine, on a server for a [team](/open-conduit/guides/team/), or from its image [on a cluster](/open-conduit/guides/headless/), with [standbys on PostgreSQL](/open-conduit/guides/postgres/) to take over from a lost host.
+- Agents that change code run on Claude Code or the Codex CLI, which can use [other providers' models](/open-conduit/guides/third-party-models/). Work that needs only the toolbelt can run on [any OpenAI-compatible model](/open-conduit/guides/chat-completions/). Other agents can be added as executors through extensions.
 - It's young. Expect rough edges, and read [Getting help](/open-conduit/reference/help/) before relying on it.

@@ -3,7 +3,7 @@ title: What Open Conduit does
 description: The daemon, the five primitives everything is built from, and how integrations plug in.
 ---
 
-Open Conduit runs coding and support agents against the places work arrives: GitHub issues, Slack threads, schedules and its own defect reports. A single local daemon accepts what happens, decides which agent or command handles it, runs that attempt, and keeps going across waits, restarts and failures. You watch and steer it from a terminal UI.
+Open Conduit runs coding and support agents against the places work arrives: GitHub issues, Slack threads, schedules and its own defect reports. One daemon, on your machine, a team's server or a cluster, accepts what happens, decides which agent or command handles it, runs that attempt, and keeps going across waits, restarts and failures. You watch and steer it from a terminal UI or a browser.
 
 ## Five primitives
 
@@ -23,6 +23,6 @@ Each run gets a scoped **toolbelt**: the operations its binding allows, such as 
 
 A binding can also run its agent in a [sandbox or a container](../../guides/sandboxes/), so a run reaches only its workspace, the hosts you allow and its own toolbelt, never your credentials or Open Conduit's own state.
 
-Because GitHub, Slack, scheduled jobs and introspection all go through the same core, they share one history, one retry and timeout model, and one view in the terminal UI.
+Because GitHub, Slack, scheduled jobs and introspection all go through the same core, they share one history, one retry and timeout model, and one view in the terminal UI and the web view.
 
 For the other terms the docs use, such as playbook, generation, hold and marker, see the [glossary](../glossary/). For the design in depth, see [the core in one page](../../architecture/core/).
