@@ -146,7 +146,7 @@ The task refreshes a webhook subscription at four fifths of its grant, and polls
 
 ## Tasks
 
-A tool can take longer than a call should block for: a deploy, a build, a report. MCP's [tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663)) lets a 2026-07-28 server answer such a call with a task, which the client follows with `tasks/get`. The bridge follows it, so the agent asks for the outcome and never handles a task ID.
+A tool can take longer than a call should block for: a deploy, a build, a report. MCP's [tasks extension](https://github.com/modelcontextprotocol/ext-tasks) (`io.modelcontextprotocol/tasks`, [SEP-2663](https://modelcontextprotocol.io/seps/2663)) lets a 2026-07-28 server answer such a call with a task, which the client follows with `tasks/get`. The bridge follows it, so the agent asks for the outcome: it copies the `task` value its call answered with into the wait, and can leave it out when only one task is running.
 
 ### The call
 

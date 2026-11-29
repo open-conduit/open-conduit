@@ -26,7 +26,8 @@ import (
 // task with tasks/get at the interval the server suggests. When the task
 // ends, the bridge accepts an Event on that key, and the Work wakes with
 // the tool's result. A Work that ends first has the task cancelled on the
-// server. The agent never sees a task ID it must keep.
+// server. The agent copies the task its call answered with into the
+// wait, and may leave it out when it has only one running.
 
 // The bridge's task families, accepted through the entry's ingress source
 // on the task's key, and the type they are aliased into the waiting Work

@@ -140,7 +140,7 @@ A tool that takes minutes, such as a deploy or a build, would otherwise hold the
 }
 ```
 
-The server can then run a call as a task. When it does, the call returns at once, saying the tool is running. The tool also gains a wait, `mcp.<entry>.<operation>_wait` (here `mcp.ci.deploy_wait`), in the same toolset, so `@mcp.ci.tools` grants both. When the agent needs the result, it calls the wait with a `reason`, the `task` the call answered with (which can be left out when only one is running), and optionally `until`, and ends its turn. The bridge checks the task at the interval the server suggests and resumes the agent with the tool's result once the task ends. If the task fails, the agent gets the server's error instead. The agent never handles a task ID.
+The server can then run a call as a task. When it does, the call returns at once, saying the tool is running. The tool also gains a wait, `mcp.<entry>.<operation>_wait` (here `mcp.ci.deploy_wait`), in the same toolset, so `@mcp.ci.tools` grants both. When the agent needs the result, it calls the wait with a `reason`, the `task` the call answered with (which can be left out when only one is running), and optionally `until`, and ends its turn. The bridge checks the task at the interval the server suggests and resumes the agent with the tool's result once the task ends. If the task fails, the agent gets the server's error instead.
 
 - A server that answers the call straight away, or doesn't offer tasks, answers it as any other call is answered.
 - If the agent's Work ends first, for example because it is cancelled or times out, the bridge asks the server to cancel the task.
