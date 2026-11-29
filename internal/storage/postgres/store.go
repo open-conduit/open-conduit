@@ -264,7 +264,7 @@ func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.T
 			return err
 		}
 	}
-	if err = fn(storage.CheckText(t)); err != nil {
+	if err = fn(storage.CheckText(storage.HoldsValidText(t))); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -300,7 +300,7 @@ func (s *Store) View(ctx context.Context, fn func(storage.Tx) error) error {
 	defer tx.Rollback()
 	t := &transaction{tx: tx, ctx: ctx, now: time.Now(), live: true}
 	defer func() { t.live = false }()
-	return fn(storage.ReadOnly(storage.CheckText(t)))
+	return fn(storage.ReadOnly(storage.CheckText(storage.HoldsValidText(t))))
 }
 
 type transaction struct {

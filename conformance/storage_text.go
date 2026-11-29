@@ -12,13 +12,14 @@ import (
 )
 
 // identifierText: identifiers and keys are UTF-8 with no NUL byte, in every
-// backend (storage.ValidText, #935). A call that carries one that isn't,
-// whether it writes or reads, is refused with ErrInvalid, and the refusal
-// leaves the transaction usable: a later write in it commits, and nothing
-// the refused call carried is kept. A shared backend that can't store such
-// text must refuse it before the server does, since a failed statement
-// would abort the whole transaction. Free text keeps every byte: a name,
-// display text, a payload, a KV key and value.
+// backend (storage.ValidText, #935). A write that would introduce text that
+// isn't is refused with ErrInvalid, and a read by it, or a write naming a
+// record by it, finds nothing. Neither stops the transaction: a later write
+// in it commits, and nothing the refused call carried is kept. A shared
+// backend that can't store such text must answer before the server sees
+// it, since a failed statement would abort the whole transaction. Free
+// text keeps every byte: a name, display text, a payload, a KV key and
+// value.
 func identifierText(s storage.Store) error {
 	c := NewClock()
 	if err := seed(s, c); err != nil {
@@ -70,20 +71,76 @@ func identifierText(s storage.Store) error {
 			}},
 			{"a KV namespace", func(tx storage.Tx) error { return tx.Put("test.kv."+bad.text, "key", []byte("v")) }},
 			{"a lease owner", func(tx storage.Tx) error { _, err := tx.Claim("execution", bad.text, time.Minute); return err }},
-			{"a read by event ID", func(tx storage.Tx) error { _, err := tx.Event(badID); return err }},
-			{"a read by delivery", func(tx storage.Tx) error { _, err := tx.EventByDelivery("test", bad.text); return err }},
-			{"a read by Work ID", func(tx storage.Tx) error { _, err := tx.Work(badID); return err }},
-			{"a read by correlation", func(tx storage.Tx) error { _, err := tx.WorkByCorrelation(*key); return err }},
-			{"a Work query by kind", func(tx storage.Tx) error { _, err := tx.QueryWorks(storage.WorkQuery{Kind: bad.text}); return err }},
-			{"a read of events by type", func(tx storage.Tx) error { _, err := tx.TypeEvents(bad.text, nil, 0, 0); return err }},
-			{"a KV read", func(tx storage.Tx) error { _, err := tx.Get("test.kv."+bad.text, "key"); return err }},
-			{"a KV list", func(tx storage.Tx) error { _, err := tx.List("test.kv."+bad.text, ""); return err }},
-			{"the artifact holders of an ID", func(tx storage.Tx) error { _, err := tx.ArtifactHolders(bad.text); return err }},
+			{"a Work routed to by a mark", func(tx storage.Tx) error { return tx.MarkRouted("trigger", "work", bad.text) }},
+		}
+		// A read by such text finds nothing: no record can carry it.
+		notFound := func(_ any, err error) error {
+			if !errors.Is(err, storage.ErrNotFound) {
+				return fmt.Errorf("got %v, want %v", err, storage.ErrNotFound)
+			}
+			return nil
+		}
+		empty := func(n int, err error) error {
+			if err != nil || n != 0 {
+				return fmt.Errorf("got %d, %v; want none", n, err)
+			}
+			return nil
+		}
+		reads := []struct {
+			what string
+			read func(storage.Tx) error
+		}{
+			{"an event by ID", func(tx storage.Tx) error { return notFound(tx.Event(badID)) }},
+			{"an event by delivery", func(tx storage.Tx) error { return notFound(tx.EventByDelivery("test", bad.text)) }},
+			{"a Work by ID", func(tx storage.Tx) error { return notFound(tx.Work(badID)) }},
+			{"a Work by correlation", func(tx storage.Tx) error { return notFound(tx.WorkByCorrelation(*key)) }},
+			{"an Execution by ID", func(tx storage.Tx) error { return notFound(tx.Execution(badID)) }},
+			{"a Wait by ID", func(tx storage.Tx) error { return notFound(tx.Wait(badID)) }},
+			{"a Timer by ID", func(tx storage.Tx) error { return notFound(tx.Timer(badID)) }},
+			{"a Scope by ID", func(tx storage.Tx) error { return notFound(tx.Scope(badID)) }},
+			{"a KV entry", func(tx storage.Tx) error { return notFound(tx.Get("test.kv."+bad.text, "key")) }},
+			{"routing an Event by ID", func(tx storage.Tx) error { return notFound(nil, tx.MarkRouted(badID, "work", "matched")) }},
+			{"routing to a Work by ID", func(tx storage.Tx) error { return notFound(nil, tx.MarkRouted("trigger", badID, "matched")) }},
+			{"retiring an Event by ID", func(tx storage.Tx) error { return notFound(nil, tx.RetireEvent(badID)) }},
+			{"a Work query by kind", func(tx storage.Tx) error {
+				w, err := tx.QueryWorks(storage.WorkQuery{Kind: bad.text})
+				return empty(len(w), err)
+			}},
+			{"a Work query by source", func(tx storage.Tx) error {
+				w, err := tx.QueryWorks(storage.WorkQuery{Sources: []string{bad.text}})
+				return empty(len(w), err)
+			}},
+			{"a Work count in a scope", func(tx storage.Tx) error { return empty(tx.CountWorks(storage.WorkQuery{Within: []domain.ID{badID}})) }},
+			{"events by type", func(tx storage.Tx) error { e, err := tx.TypeEvents(bad.text, nil, 0, 0); return empty(len(e), err) }},
+			{"events of a Work", func(tx storage.Tx) error { e, err := tx.WorkEvents(badID, 0, 0); return empty(len(e), err) }},
+			{"events in a scope", func(tx storage.Tx) error {
+				e, err := tx.ScopeEvents([]domain.ID{badID}, 0, 0)
+				return empty(len(e), err)
+			}},
+			{"unrouted events of a type", func(tx storage.Tx) error { e, err := tx.UnroutedOfType([]string{bad.text}); return empty(len(e), err) }},
+			{"unrouted input by key", func(tx storage.Tx) error {
+				e, err := tx.UnroutedInput(storage.InputTarget{Keys: []domain.CorrelationKey{*key}}, 0, 0)
+				return empty(len(e), err)
+			}},
+			{"attempts of a Work", func(tx storage.Tx) error { x, err := tx.ListExecutions(badID); return empty(len(x), err) }},
+			{"waits of a Work", func(tx storage.Tx) error { w, err := tx.ListWaits(badID); return empty(len(w), err) }},
+			{"a KV list", func(tx storage.Tx) error { e, err := tx.List("test.kv."+bad.text, ""); return empty(len(e), err) }},
+			{"a KV delete", func(tx storage.Tx) error { return tx.Delete("test.kv."+bad.text, "key") }},
+			{"artifact holders", func(tx storage.Tx) error { h, err := tx.ArtifactHolders(bad.text); return empty(len(h), err) }},
+			{"referenced artifacts", func(tx storage.Tx) error {
+				r, err := tx.ReferencedArtifacts([]string{bad.text})
+				return empty(len(r), err)
+			}},
 		}
 		if err := transact(s, c, func(tx storage.Tx) error {
 			for _, k := range calls {
 				if err := k.call(tx); !errors.Is(err, storage.ErrInvalid) {
 					return fmt.Errorf("identifier text: %s with %s: got %v, want %v", k.what, bad.name, err, storage.ErrInvalid)
+				}
+			}
+			for _, r := range reads {
+				if err := r.read(tx); err != nil {
+					return fmt.Errorf("identifier text: %s by %s: %w", r.what, bad.name, err)
 				}
 			}
 			// The refusals left the transaction usable.
@@ -101,9 +158,9 @@ func identifierText(s storage.Store) error {
 			if _, err := tx.Event("refused"); !errors.Is(err, storage.ErrNotFound) {
 				return fmt.Errorf("identifier text: an Event refused for %s was kept: %v", bad.name, err)
 			}
-			// A View refuses the same text a Transact does.
-			if _, err := tx.Work(badID); !errors.Is(err, storage.ErrInvalid) {
-				return fmt.Errorf("identifier text: a view's read by a Work ID with %s: got %v, want %v", bad.name, err, storage.ErrInvalid)
+			// A View finds nothing by it either.
+			if _, err := tx.Work(badID); !errors.Is(err, storage.ErrNotFound) {
+				return fmt.Errorf("identifier text: a view's read by a Work ID with %s: got %v, want %v", bad.name, err, storage.ErrNotFound)
 			}
 			return nil
 		}); err != nil {

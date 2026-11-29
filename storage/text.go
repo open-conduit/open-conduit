@@ -1,6 +1,8 @@
 package storage
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -12,19 +14,24 @@ import (
 // looks records up, selects and orders them by this text. A shared backend
 // such as PostgreSQL can't store text with a NUL or bytes that aren't
 // UTF-8, and records are JSON, which turns such bytes into U+FFFD, so an
-// identifier like that never comes back as it went in. Every backend
-// refuses one the same way: with ErrInvalid, before the call reaches the
-// store, so the transaction can go on as after any other refused input.
+// identifier like that never comes back as it went in.
 //
 // The rule covers every domain.ID a call is given or a record carries,
 // and the text a record is found or told apart by: an Event's Type,
 // Source and DeliveryID and its correlation key, a Work's Kind, State and
-// correlation keys, an Execution's executor, binding,
-// state and lease owner, an artifact ID, a Wait's state, match and owner,
-// a lease or instance owner, a KV namespace, an Event's disposition, and
-// the same text in a read's arguments. Everything else may hold any byte:
-// names, display text, descriptions, payloads, audit records, and KV keys
-// and values, which are bytes.
+// correlation keys, an Execution's executor, binding, state and lease
+// owner, an artifact ID, a Wait's state, match and owner, a lease or
+// instance owner, a KV namespace and an Event's disposition. Everything
+// else may hold any byte: names, display text, descriptions, payloads,
+// audit records, and KV keys and values, which are bytes.
+//
+// A write can't introduce such text: it is refused with ErrInvalid before
+// the backend sees it, so the transaction goes on as after any other
+// refused input. Text a stored record already carries, written before the
+// rule, is kept: the record can still be updated, finished or cancelled,
+// an Event redelivered, and a KV namespace that holds entries written to.
+// A read, or a write naming a record, by such text finds what is stored
+// under it, so on a store that never held any it finds nothing.
 
 // ValidText reports whether s may be an identifier or key: it is UTF-8 and
 // holds no NUL byte.
@@ -39,348 +46,576 @@ func validTexts[S ~string](s []S) bool {
 	return true
 }
 
+func validKey(k domain.CorrelationKey) bool { return ValidText(k.Source) && ValidText(k.ExternalID) }
+
 func validKeys(keys []domain.CorrelationKey) bool {
 	for _, k := range keys {
-		if !ValidText(k.Source) || !ValidText(k.ExternalID) {
+		if !validKey(k) {
 			return false
 		}
 	}
 	return true
 }
 
-func validEvent(e domain.Event) bool {
-	return ValidText(string(e.ID)) && ValidText(e.Type) && ValidText(e.Source) && ValidText(e.DeliveryID) &&
-		(e.CorrelationKey == nil || validKeys([]domain.CorrelationKey{*e.CorrelationKey})) &&
-		ValidText(string(e.CausationID)) && ValidText(string(e.WorkID)) && ValidText(string(e.ExecutionID))
+func keyTexts(keys []domain.CorrelationKey) []string {
+	out := make([]string, 0, 2*len(keys))
+	for _, k := range keys {
+		out = append(out, k.Source, k.ExternalID)
+	}
+	return out
 }
 
-func validWork(w domain.Work) bool {
-	return ValidText(string(w.ID)) && ValidText(w.Kind) && ValidText(string(w.ScopeID)) && ValidText(string(w.State)) &&
-		validKeys(w.CorrelationKeys) && ValidText(string(w.ParentID))
+func strs[S ~string](v ...S) []string {
+	out := make([]string, len(v))
+	for i, s := range v {
+		out[i] = string(s)
+	}
+	return out
 }
 
-func validRefs(refs []domain.ArtifactRef) bool {
-	for _, r := range refs {
-		if !ValidText(r.ID) {
+// The identifier text each record carries.
+
+func eventTexts(e domain.Event) []string {
+	out := append(strs(e.ID, e.CausationID, e.WorkID, e.ExecutionID), e.Type, e.Source, e.DeliveryID)
+	if e.CorrelationKey != nil {
+		out = append(out, e.CorrelationKey.Source, e.CorrelationKey.ExternalID)
+	}
+	return out
+}
+
+func workTexts(w domain.Work) []string {
+	return append(append(strs(w.ID, w.ScopeID, w.ParentID), w.Kind, string(w.State)), keyTexts(w.CorrelationKeys)...)
+}
+
+func refTexts(refs []domain.ArtifactRef) []string {
+	out := make([]string, len(refs))
+	for i, r := range refs {
+		out[i] = r.ID
+	}
+	return out
+}
+
+func executionTexts(x domain.Execution) []string {
+	out := append(strs(x.ID, x.WorkID, x.TriggerID), x.ExecutorBinding, x.Executor, string(x.State), x.Lease.Owner)
+	return append(append(out, refTexts(x.Artifacts)...), refTexts(x.EarlierArtifacts)...)
+}
+
+func waitTexts(w domain.Wait) []string {
+	out := append(strs(w.ID, w.WorkID, w.ExecutionID, w.TimeoutTimerID, w.WakeEventID), string(w.State), w.Owner)
+	return append(append(out, keyTexts(w.Match.Keys)...), w.Match.Types...)
+}
+
+func timerTexts(t domain.Timer) []string { return append(strs(t.ID), eventTexts(t.Event)...) }
+
+func scopeTexts(s domain.Scope) []string { return strs(s.ID, s.ParentID) }
+
+// kept reports whether every text in next that isn't valid is one the
+// stored record already carries.
+func kept(next, stored []string) bool {
+	for _, s := range next {
+		if !ValidText(s) && !slices.Contains(stored, s) {
 			return false
 		}
 	}
 	return true
 }
 
-func validExecution(x domain.Execution) bool {
-	return ValidText(string(x.ID)) && ValidText(string(x.WorkID)) && ValidText(x.ExecutorBinding) && ValidText(x.Executor) &&
-		ValidText(string(x.State)) && ValidText(string(x.TriggerID)) && ValidText(x.Lease.Owner) &&
-		validRefs(x.Artifacts) && validRefs(x.EarlierArtifacts)
-}
-
-func validWait(w domain.Wait) bool {
-	return ValidText(string(w.State)) && ValidText(string(w.ID)) && ValidText(string(w.WorkID)) && ValidText(string(w.ExecutionID)) &&
-		validKeys(w.Match.Keys) && validTexts(w.Match.Types) && ValidText(string(w.TimeoutTimerID)) &&
-		ValidText(string(w.WakeEventID)) && ValidText(w.Owner)
+// keptBy is kept against the record read finds: a record not stored keeps
+// nothing, and refuses the write.
+func keptBy[R any](next []string, read func() (R, error), texts func(R) []string) error {
+	if validTexts(next) {
+		return nil
+	}
+	old, err := read()
+	if errors.Is(err, ErrNotFound) {
+		return ErrInvalid
+	}
+	if err != nil {
+		return err
+	}
+	if !kept(next, texts(old)) {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func validLease(l domain.LeaseRef) bool {
 	return ValidText(string(l.ExecutionID)) && ValidText(l.Owner)
 }
 
-func validQuery(q WorkQuery) bool {
-	return validTexts(q.States) && ValidText(string(q.ScopeID)) && ValidText(q.Kind) && ValidText(string(q.ParentID)) &&
-		validTexts(q.Within) && validTexts(q.Sources) && ValidText(q.Executor) && (q.After == nil || ValidText(string(q.After.ID)))
-}
-
 // ValidGuard reports whether g's lease and instance references may be
 // identifiers. A backend's Transact refuses a guard that isn't with
-// ErrInvalid before it reads anything.
+// ErrInvalid before it reads anything: the host makes both, and Claim
+// and AcquireInstance never hand out one that isn't.
 func ValidGuard(g Guard) bool {
 	return (g.Lease == nil || validLease(*g.Lease)) && (g.Instance == nil || ValidText(g.Instance.Owner))
 }
 
-// CheckText is tx with every call whose identifiers or keys hold a NUL byte
-// refused with ErrInvalid before tx sees it. A backend hands its Transact
-// and View callbacks this, so each holds to the rule above the same way.
+// CheckText is tx with every write that would introduce identifier text
+// that isn't valid refused with ErrInvalid before tx sees it, and text a
+// stored record already carries kept. Every backend hands its Transact and
+// View callbacks this, so each holds to the rule above the same way.
 func CheckText(tx Tx) Tx { return checkText{tx} }
 
 type checkText struct{ Tx }
 
-func ids(v ...domain.ID) bool { return validTexts(v) }
-
 func (c checkText) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
-	if !validEvent(e) {
-		return domain.AcceptedEvent{}, false, ErrInvalid
+	// Only a redelivery of an Event already stored may carry such text:
+	// the store answers it as the duplicate it is.
+	if err := keptBy(eventTexts(e), func() (domain.AcceptedEvent, error) { return c.Tx.EventByDelivery(e.Source, e.DeliveryID) },
+		func(a domain.AcceptedEvent) []string { return eventTexts(a.Event) }); err != nil {
+		return domain.AcceptedEvent{}, false, err
 	}
 	return c.Tx.AcceptEvent(e)
 }
 
-func (c checkText) Event(id domain.ID) (domain.AcceptedEvent, error) {
-	if !ids(id) {
-		return domain.AcceptedEvent{}, ErrInvalid
-	}
-	return c.Tx.Event(id)
-}
-
-func (c checkText) UnroutedInput(target InputTarget, after, before uint64) ([]domain.AcceptedEvent, error) {
-	if !ids(target.Work) || !validKeys(target.Keys) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.UnroutedInput(target, after, before)
-}
-
-func (c checkText) UnroutedOfType(types []string) ([]domain.AcceptedEvent, error) {
-	if !validTexts(types) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.UnroutedOfType(types)
-}
-
-func (c checkText) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	if !ids(work) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.WorkEvents(work, after, limit)
-}
-
-func (c checkText) ScopeEvents(scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	if !validTexts(scopes) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.ScopeEvents(scopes, after, limit)
-}
-
-func (c checkText) TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
-	if !ValidText(eventType) || !validTexts(scopes) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.TypeEvents(eventType, scopes, after, limit)
-}
-
-func (c checkText) EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error) {
-	if !ValidText(source) || !ValidText(deliveryID) {
-		return domain.AcceptedEvent{}, ErrInvalid
-	}
-	return c.Tx.EventByDelivery(source, deliveryID)
-}
-
 func (c checkText) MarkRouted(eventID, workID domain.ID, disposition string) error {
-	if !ids(eventID, workID) || !ValidText(disposition) {
+	if !ValidText(disposition) {
 		return ErrInvalid
 	}
 	return c.Tx.MarkRouted(eventID, workID, disposition)
 }
 
 func (c checkText) SetEventScope(eventID, scopeID domain.ID) error {
-	if !ids(eventID, scopeID) {
-		return ErrInvalid
+	if err := keptBy(strs(scopeID), func() (domain.Scope, error) { return c.Tx.Scope(scopeID) }, scopeTexts); err != nil {
+		return err
 	}
 	return c.Tx.SetEventScope(eventID, scopeID)
 }
 
-func (c checkText) RetireEvent(eventID domain.ID) error {
-	if !ids(eventID) {
-		return ErrInvalid
-	}
-	return c.Tx.RetireEvent(eventID)
-}
-
-func (c checkText) QueryWorks(q WorkQuery) ([]domain.Work, error) {
-	if !validQuery(q) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.QueryWorks(q)
-}
-
-func (c checkText) CountWorks(q WorkQuery) (int, error) {
-	if !validQuery(q) {
-		return 0, ErrInvalid
-	}
-	return c.Tx.CountWorks(q)
-}
-
-func (c checkText) WorkFacets(q WorkQuery) (WorkFacets, error) {
-	if !validQuery(q) {
-		return WorkFacets{}, ErrInvalid
-	}
-	return c.Tx.WorkFacets(q)
-}
-
-func (c checkText) Work(id domain.ID) (domain.Work, error) {
-	if !ids(id) {
-		return domain.Work{}, ErrInvalid
-	}
-	return c.Tx.Work(id)
-}
-
-func (c checkText) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
-	if !validKeys([]domain.CorrelationKey{k}) {
-		return domain.Work{}, ErrInvalid
-	}
-	return c.Tx.WorkByCorrelation(k)
-}
-
 func (c checkText) PutWork(w domain.Work, expected domain.Revision) error {
-	if !validWork(w) {
-		return ErrInvalid
+	if err := keptBy(workTexts(w), func() (domain.Work, error) { return c.Tx.Work(w.ID) }, workTexts); err != nil {
+		return err
 	}
 	return c.Tx.PutWork(w, expected)
 }
 
-func (c checkText) ListExecutions(work domain.ID) ([]domain.Execution, error) {
-	if !ids(work) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.ListExecutions(work)
-}
-
-func (c checkText) Execution(id domain.ID) (domain.Execution, error) {
-	if !ids(id) {
-		return domain.Execution{}, ErrInvalid
-	}
-	return c.Tx.Execution(id)
-}
-
 func (c checkText) PutExecution(x domain.Execution, expected domain.Revision) error {
-	if !validExecution(x) {
-		return ErrInvalid
+	if err := keptBy(executionTexts(x), func() (domain.Execution, error) { return c.Tx.Execution(x.ID) }, executionTexts); err != nil {
+		return err
 	}
 	return c.Tx.PutExecution(x, expected)
 }
 
 func (c checkText) SetExecutionExecutor(execution domain.ID, executor string) error {
-	if !ids(execution) || !ValidText(executor) {
+	if !ValidText(executor) {
 		return ErrInvalid
 	}
 	return c.Tx.SetExecutionExecutor(execution, executor)
 }
 
 func (c checkText) PublishFinishedArtifacts(execution domain.ID, refs []domain.ArtifactRef) error {
-	if !ids(execution) || !validRefs(refs) {
+	if !validTexts(refTexts(refs)) {
 		return ErrInvalid
 	}
 	return c.Tx.PublishFinishedArtifacts(execution, refs)
 }
 
-func (c checkText) ReferencedArtifacts(refs []string) ([]string, error) {
-	if !validTexts(refs) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.ReferencedArtifacts(refs)
-}
-
-func (c checkText) ArtifactHolders(id string) ([]domain.ID, error) {
-	if !ValidText(id) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.ArtifactHolders(id)
-}
-
 func (c checkText) Claim(execution domain.ID, owner string, ttl time.Duration) (domain.LeaseRef, error) {
-	if !ids(execution) || !ValidText(owner) {
+	if !ValidText(owner) {
 		return domain.LeaseRef{}, ErrInvalid
 	}
 	return c.Tx.Claim(execution, owner, ttl)
 }
 
-func (c checkText) Renew(l domain.LeaseRef, ttl time.Duration) error {
-	if !validLease(l) {
-		return ErrInvalid
-	}
-	return c.Tx.Renew(l, ttl)
-}
-
-func (c checkText) Release(l domain.LeaseRef) error {
-	if !validLease(l) {
-		return ErrInvalid
-	}
-	return c.Tx.Release(l)
-}
-
-func (c checkText) Timer(id domain.ID) (domain.Timer, error) {
-	if !ids(id) {
-		return domain.Timer{}, ErrInvalid
-	}
-	return c.Tx.Timer(id)
-}
-
-func (c checkText) DeleteTimer(id domain.ID, expected domain.Revision) error {
-	if !ids(id) {
-		return ErrInvalid
-	}
-	return c.Tx.DeleteTimer(id, expected)
-}
-
 func (c checkText) PutTimer(t domain.Timer, expected domain.Revision) error {
-	if !ids(t.ID) || !validEvent(t.Event) {
-		return ErrInvalid
+	if err := keptBy(timerTexts(t), func() (domain.Timer, error) { return c.Tx.Timer(t.ID) }, timerTexts); err != nil {
+		return err
 	}
 	return c.Tx.PutTimer(t, expected)
 }
 
 func (c checkText) FireTimer(id domain.ID, expected domain.Revision, next *domain.Timer) error {
-	if !ids(id) || next != nil && (!ids(next.ID) || !validEvent(next.Event)) {
-		return ErrInvalid
+	if next != nil {
+		// A rearm keeps what the timer it replaces carried.
+		if err := keptBy(timerTexts(*next), func() (domain.Timer, error) { return c.Tx.Timer(id) }, timerTexts); err != nil {
+			return err
+		}
 	}
 	return c.Tx.FireTimer(id, expected, next)
 }
 
-func (c checkText) ListWaits(work domain.ID) ([]domain.Wait, error) {
-	if !ids(work) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.ListWaits(work)
-}
-
-func (c checkText) Wait(id domain.ID) (domain.Wait, error) {
-	if !ids(id) {
-		return domain.Wait{}, ErrInvalid
-	}
-	return c.Tx.Wait(id)
-}
-
 func (c checkText) PutWait(w domain.Wait, expected domain.Revision) error {
-	if !validWait(w) {
-		return ErrInvalid
+	if err := keptBy(waitTexts(w), func() (domain.Wait, error) { return c.Tx.Wait(w.ID) }, waitTexts); err != nil {
+		return err
 	}
 	return c.Tx.PutWait(w, expected)
 }
 
-func (c checkText) Scope(id domain.ID) (domain.Scope, error) {
-	if !ids(id) {
-		return domain.Scope{}, ErrInvalid
-	}
-	return c.Tx.Scope(id)
-}
-
 func (c checkText) PutScope(s domain.Scope, expected domain.Revision) error {
-	if !ids(s.ID, s.ParentID) {
-		return ErrInvalid
+	if err := keptBy(scopeTexts(s), func() (domain.Scope, error) { return c.Tx.Scope(s.ID) }, scopeTexts); err != nil {
+		return err
 	}
 	return c.Tx.PutScope(s, expected)
 }
 
-func (c checkText) Get(namespace, key string) ([]byte, error) {
-	if !ValidText(namespace) {
-		return nil, ErrInvalid
-	}
-	return c.Tx.Get(namespace, key)
-}
-
 func (c checkText) Put(namespace, key string, value []byte) error {
 	if !ValidText(namespace) {
-		return ErrInvalid
+		// A namespace that already holds entries keeps its name.
+		entries, err := c.Tx.List(namespace, "")
+		if err != nil {
+			return err
+		}
+		if len(entries) == 0 {
+			return ErrInvalid
+		}
 	}
 	return c.Tx.Put(namespace, key, value)
 }
 
-func (c checkText) Delete(namespace, key string) error {
+// HoldsValidText is tx for a backend that can't store identifier text that
+// isn't valid, such as PostgreSQL: every call that looks a record up or
+// selects records by such text is answered as finding nothing, without tx
+// seeing it, and every write that would store it is refused with
+// ErrInvalid. The backend answers the same call as one that stores such
+// text answers it when it holds none, and the transaction goes on. A
+// backend hands it under CheckText: CheckText(HoldsValidText(tx)).
+func HoldsValidText(tx Tx) Tx { return holdsValidText{tx} }
+
+type holdsValidText struct{ Tx }
+
+func validIDs(v ...domain.ID) bool { return validTexts(v) }
+
+// only is the valid texts of v, nil when v is nil.
+func only[S ~string](v []S) []S {
+	if v == nil || validTexts(v) {
+		return v
+	}
+	out := make([]S, 0, len(v))
+	for _, s := range v {
+		if ValidText(string(s)) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func onlyKeys(keys []domain.CorrelationKey) []domain.CorrelationKey {
+	if validKeys(keys) {
+		return keys
+	}
+	out := make([]domain.CorrelationKey, 0, len(keys))
+	for _, k := range keys {
+		if validKey(k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func (h holdsValidText) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
+	if !validTexts(eventTexts(e)) {
+		return domain.AcceptedEvent{}, false, ErrInvalid
+	}
+	return h.Tx.AcceptEvent(e)
+}
+
+func (h holdsValidText) Event(id domain.ID) (domain.AcceptedEvent, error) {
+	if !validIDs(id) {
+		return domain.AcceptedEvent{}, ErrNotFound
+	}
+	return h.Tx.Event(id)
+}
+
+func (h holdsValidText) UnroutedInput(target InputTarget, after, before uint64) ([]domain.AcceptedEvent, error) {
+	if !validIDs(target.Work) {
+		target.Work = ""
+	}
+	target.Keys = onlyKeys(target.Keys)
+	return h.Tx.UnroutedInput(target, after, before)
+}
+
+func (h holdsValidText) UnroutedOfType(types []string) ([]domain.AcceptedEvent, error) {
+	return h.Tx.UnroutedOfType(only(types))
+}
+
+func (h holdsValidText) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if !validIDs(work) {
+		return []domain.AcceptedEvent{}, nil
+	}
+	return h.Tx.WorkEvents(work, after, limit)
+}
+
+func (h holdsValidText) ScopeEvents(scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	return h.Tx.ScopeEvents(only(scopes), after, limit)
+}
+
+func (h holdsValidText) TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if !ValidText(eventType) {
+		return []domain.AcceptedEvent{}, nil
+	}
+	return h.Tx.TypeEvents(eventType, only(scopes), after, limit)
+}
+
+func (h holdsValidText) EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error) {
+	if !ValidText(source) || !ValidText(deliveryID) {
+		return domain.AcceptedEvent{}, ErrNotFound
+	}
+	return h.Tx.EventByDelivery(source, deliveryID)
+}
+
+func (h holdsValidText) MarkRouted(eventID, workID domain.ID, disposition string) error {
+	if !validIDs(eventID, workID) {
+		return ErrNotFound
+	}
+	if !ValidText(disposition) {
+		return ErrInvalid
+	}
+	return h.Tx.MarkRouted(eventID, workID, disposition)
+}
+
+func (h holdsValidText) SetEventScope(eventID, scopeID domain.ID) error {
+	if !validIDs(eventID) {
+		return ErrNotFound
+	}
+	if !validIDs(scopeID) {
+		return ErrInvalid
+	}
+	return h.Tx.SetEventScope(eventID, scopeID)
+}
+
+func (h holdsValidText) RetireEvent(eventID domain.ID) error {
+	if !validIDs(eventID) {
+		return ErrNotFound
+	}
+	return h.Tx.RetireEvent(eventID)
+}
+
+// query is q with text no Work can carry made to select no Work: a scalar
+// filter by such text, or a list filter left with none of its values,
+// selects none, which an empty Within says. A page cursor by such text is
+// one this store never handed out.
+func (h holdsValidText) query(q WorkQuery) (WorkQuery, error) {
+	if q.After != nil && !validIDs(q.After.ID) {
+		return q, ErrInvalid
+	}
+	none := !validIDs(q.ScopeID, q.ParentID) || !ValidText(q.Kind) || !ValidText(q.Executor)
+	for _, list := range [][]string{strs(q.States...), strs(q.Within...), q.Sources} {
+		if len(list) > 0 && len(only(list)) == 0 {
+			none = true
+		}
+	}
+	if none {
+		return WorkQuery{Order: q.Order, Within: []domain.ID{}}, nil
+	}
+	q.States, q.Within, q.Sources = only(q.States), only(q.Within), only(q.Sources)
+	return q, nil
+}
+
+func (h holdsValidText) QueryWorks(q WorkQuery) ([]domain.Work, error) {
+	q, err := h.query(q)
+	if err != nil {
+		return nil, err
+	}
+	return h.Tx.QueryWorks(q)
+}
+
+func (h holdsValidText) CountWorks(q WorkQuery) (int, error) {
+	q, err := h.query(q)
+	if err != nil {
+		return 0, err
+	}
+	return h.Tx.CountWorks(q)
+}
+
+func (h holdsValidText) WorkFacets(q WorkQuery) (WorkFacets, error) {
+	q, err := h.query(q)
+	if err != nil {
+		return WorkFacets{}, err
+	}
+	return h.Tx.WorkFacets(q)
+}
+
+func (h holdsValidText) Work(id domain.ID) (domain.Work, error) {
+	if !validIDs(id) {
+		return domain.Work{}, ErrNotFound
+	}
+	return h.Tx.Work(id)
+}
+
+func (h holdsValidText) WorkByCorrelation(k domain.CorrelationKey) (domain.Work, error) {
+	if !validKey(k) {
+		return domain.Work{}, ErrNotFound
+	}
+	return h.Tx.WorkByCorrelation(k)
+}
+
+func (h holdsValidText) PutWork(w domain.Work, expected domain.Revision) error {
+	if !validTexts(workTexts(w)) {
+		return ErrInvalid
+	}
+	return h.Tx.PutWork(w, expected)
+}
+
+func (h holdsValidText) ListExecutions(work domain.ID) ([]domain.Execution, error) {
+	if !validIDs(work) {
+		return []domain.Execution{}, nil
+	}
+	return h.Tx.ListExecutions(work)
+}
+
+func (h holdsValidText) Execution(id domain.ID) (domain.Execution, error) {
+	if !validIDs(id) {
+		return domain.Execution{}, ErrNotFound
+	}
+	return h.Tx.Execution(id)
+}
+
+func (h holdsValidText) PutExecution(x domain.Execution, expected domain.Revision) error {
+	if !validTexts(executionTexts(x)) {
+		return ErrInvalid
+	}
+	return h.Tx.PutExecution(x, expected)
+}
+
+func (h holdsValidText) SetExecutionExecutor(execution domain.ID, executor string) error {
+	if !validIDs(execution) {
+		return ErrNotFound
+	}
+	if !ValidText(executor) {
+		return ErrInvalid
+	}
+	return h.Tx.SetExecutionExecutor(execution, executor)
+}
+
+func (h holdsValidText) PublishFinishedArtifacts(execution domain.ID, refs []domain.ArtifactRef) error {
+	if !validIDs(execution) {
+		return ErrNotFound
+	}
+	if !validTexts(refTexts(refs)) {
+		return ErrInvalid
+	}
+	return h.Tx.PublishFinishedArtifacts(execution, refs)
+}
+
+func (h holdsValidText) ReferencedArtifacts(ids []string) ([]string, error) {
+	if err := ValidReferenceQuery(ids); err != nil {
+		return nil, err
+	}
+	return h.Tx.ReferencedArtifacts(only(ids))
+}
+
+func (h holdsValidText) ArtifactHolders(id string) ([]domain.ID, error) {
+	if id != "" && !ValidText(id) {
+		return []domain.ID{}, nil
+	}
+	return h.Tx.ArtifactHolders(id)
+}
+
+func (h holdsValidText) Claim(execution domain.ID, owner string, ttl time.Duration) (domain.LeaseRef, error) {
+	if !validIDs(execution) {
+		return domain.LeaseRef{}, ErrNotFound
+	}
+	if !ValidText(owner) {
+		return domain.LeaseRef{}, ErrInvalid
+	}
+	return h.Tx.Claim(execution, owner, ttl)
+}
+
+func (h holdsValidText) Renew(l domain.LeaseRef, ttl time.Duration) error {
+	if !validIDs(l.ExecutionID) {
+		return ErrNotFound
+	}
+	return h.Tx.Renew(l, ttl)
+}
+
+func (h holdsValidText) Release(l domain.LeaseRef) error {
+	if !validIDs(l.ExecutionID) {
+		return ErrNotFound
+	}
+	return h.Tx.Release(l)
+}
+
+func (h holdsValidText) Timer(id domain.ID) (domain.Timer, error) {
+	if !validIDs(id) {
+		return domain.Timer{}, ErrNotFound
+	}
+	return h.Tx.Timer(id)
+}
+
+func (h holdsValidText) DeleteTimer(id domain.ID, expected domain.Revision) error {
+	if !validIDs(id) {
+		return ErrNotFound
+	}
+	return h.Tx.DeleteTimer(id, expected)
+}
+
+func (h holdsValidText) PutTimer(t domain.Timer, expected domain.Revision) error {
+	if !validTexts(timerTexts(t)) {
+		return ErrInvalid
+	}
+	return h.Tx.PutTimer(t, expected)
+}
+
+func (h holdsValidText) FireTimer(id domain.ID, expected domain.Revision, next *domain.Timer) error {
+	if !validIDs(id) {
+		return ErrNotFound
+	}
+	if next != nil && !validTexts(timerTexts(*next)) {
+		return ErrInvalid
+	}
+	return h.Tx.FireTimer(id, expected, next)
+}
+
+func (h holdsValidText) ListWaits(work domain.ID) ([]domain.Wait, error) {
+	if !validIDs(work) {
+		return []domain.Wait{}, nil
+	}
+	return h.Tx.ListWaits(work)
+}
+
+func (h holdsValidText) Wait(id domain.ID) (domain.Wait, error) {
+	if !validIDs(id) {
+		return domain.Wait{}, ErrNotFound
+	}
+	return h.Tx.Wait(id)
+}
+
+func (h holdsValidText) PutWait(w domain.Wait, expected domain.Revision) error {
+	if !validTexts(waitTexts(w)) {
+		return ErrInvalid
+	}
+	return h.Tx.PutWait(w, expected)
+}
+
+func (h holdsValidText) Scope(id domain.ID) (domain.Scope, error) {
+	if !validIDs(id) {
+		return domain.Scope{}, ErrNotFound
+	}
+	return h.Tx.Scope(id)
+}
+
+func (h holdsValidText) PutScope(s domain.Scope, expected domain.Revision) error {
+	if !validTexts(scopeTexts(s)) {
+		return ErrInvalid
+	}
+	return h.Tx.PutScope(s, expected)
+}
+
+func (h holdsValidText) Get(namespace, key string) ([]byte, error) {
+	if !ValidText(namespace) {
+		return nil, ErrNotFound
+	}
+	return h.Tx.Get(namespace, key)
+}
+
+func (h holdsValidText) Put(namespace, key string, value []byte) error {
 	if !ValidText(namespace) {
 		return ErrInvalid
 	}
-	return c.Tx.Delete(namespace, key)
+	return h.Tx.Put(namespace, key, value)
 }
 
-func (c checkText) List(namespace, prefix string) ([]Entry, error) {
+func (h holdsValidText) Delete(namespace, key string) error {
 	if !ValidText(namespace) {
-		return nil, ErrInvalid
+		return nil
 	}
-	return c.Tx.List(namespace, prefix)
+	return h.Tx.Delete(namespace, key)
+}
+
+func (h holdsValidText) List(namespace, prefix string) ([]Entry, error) {
+	if !ValidText(namespace) {
+		return []Entry{}, nil
+	}
+	return h.Tx.List(namespace, prefix)
 }
