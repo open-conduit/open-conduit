@@ -340,3 +340,71 @@ func TestPoolBoundFromTheLocation(t *testing.T) {
 		t.Fatalf("max open connections %d, want 3", got)
 	}
 }
+
+// A writer left idle in its transaction, as a holder cut off from the server
+// or stopped mid-transaction is, gives up the writer lock when the server
+// ends its session, so another writer goes ahead, and it commits nothing.
+func TestIdleWriterGivesUpTheWriterLock(t *testing.T) {
+	testDSN(t)
+	defer postgres.SetIdleTimeout(200 * time.Millisecond)()
+	ctx := context.Background()
+	location := freshLocation(t)
+	s, err := postgres.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	holding, release := make(chan struct{}), make(chan struct{})
+	stalled := make(chan error, 1)
+	go func() {
+		stalled <- s.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+			if err := tx.Put("test.idle", "stalled", []byte("x")); err != nil {
+				return err
+			}
+			close(holding)
+			<-release
+			return nil
+		})
+	}()
+	<-holding
+	if err := s.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error { return tx.Put("test.idle", "next", []byte("y")) }); err != nil {
+		t.Fatalf("the next writer behind an idle one: %v", err)
+	}
+	close(release)
+	if err := <-stalled; !errors.Is(err, storage.ErrTransient) {
+		t.Fatalf("the idle writer's commit: %v, want %v", err, storage.ErrTransient)
+	}
+	if err := s.View(ctx, func(tx storage.Tx) error {
+		if _, err := tx.Get("test.idle", "stalled"); !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("the idle writer's write: %v, want none", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A reader left idle in its transaction is ended by the server too, so a
+// host stopped or cut off mid-read holds no snapshot or table lock open.
+func TestIdleReaderIsEndedByTheServer(t *testing.T) {
+	testDSN(t)
+	defer postgres.SetIdleTimeout(200 * time.Millisecond)()
+	ctx := context.Background()
+	s, err := postgres.Open(ctx, freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	err = s.View(ctx, func(tx storage.Tx) error {
+		if _, err := tx.Get("test.idle", "first"); !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("the first read: %v", err)
+		}
+		time.Sleep(time.Second)
+		_, err := tx.Get("test.idle", "second")
+		return err
+	})
+	if err == nil || errors.Is(err, storage.ErrNotFound) {
+		t.Fatalf("a read after the reader sat idle past the timeout: %v, want the session ended", err)
+	}
+}

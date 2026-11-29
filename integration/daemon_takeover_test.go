@@ -43,11 +43,17 @@ type instanceDaemon struct {
 
 func startInstance(t *testing.T, d *drill, name, shared string, flags ...string) *instanceDaemon {
 	t.Helper()
+	return startInstanceOn(t, d, name, "faultinject-shared", shared, flags...)
+}
+
+// startInstanceOn is startInstance on the shared backend and location named.
+func startInstanceOn(t *testing.T, d *drill, name, backend, shared string, flags ...string) *instanceDaemon {
+	t.Helper()
 	state := filepath.Join(d.root, name)
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	choice, _ := json.Marshal(map[string]string{"backend": "faultinject-shared", "location": shared})
+	choice, _ := json.Marshal(map[string]string{"backend": backend, "location": shared})
 	if err := os.WriteFile(filepath.Join(state, "storage.json"), choice, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -137,11 +143,21 @@ type tenure struct {
 	expires int64
 }
 
+// sqliteTenure reads the stand-in's lease, whose expiry is in nanoseconds.
+const sqliteTenure = `SELECT owner, epoch, expires_at FROM instance_lease WHERE id=1`
+
 func readTenure(t *testing.T, db *sql.DB) tenure {
+	t.Helper()
+	return readTenureWith(t, db, sqliteTenure)
+}
+
+// readTenureWith reads the lease with query, which gives its owner, epoch and
+// expiry in Unix nanoseconds.
+func readTenureWith(t *testing.T, db *sql.DB, query string) tenure {
 	t.Helper()
 	var r tenure
 	var expires sql.NullInt64
-	if err := db.QueryRow(`SELECT owner, epoch, expires_at FROM instance_lease WHERE id=1`).Scan(&r.owner, &r.epoch, &expires); err != nil {
+	if err := db.QueryRow(query).Scan(&r.owner, &r.epoch, &expires); err != nil {
 		t.Fatal(err)
 	}
 	r.expires = expires.Int64
@@ -157,13 +173,38 @@ type takeoverFixture struct {
 	work            client.Work
 	attempt         client.Execution
 	before          tenure
+	// tenureSQL reads the lease from db; empty is the stand-in's.
+	tenureSQL string
+}
+
+func (f *takeoverFixture) tenure(t *testing.T) tenure {
+	t.Helper()
+	if f.tenureSQL == "" {
+		return readTenure(t, f.db)
+	}
+	return readTenureWith(t, f.db, f.tenureSQL)
 }
 
 func newTakeover(t *testing.T) *takeoverFixture {
 	t.Helper()
 	d := newDrill(t)
 	shared := filepath.Join(d.root, "shared.db")
-	holder := startInstance(t, d, "a", shared)
+	return newTakeoverWith(t, d, func(name string) *instanceDaemon { return startInstance(t, d, name, shared) }, func() (*sql.DB, string) {
+		db, err := sql.Open("sqlite", "file:"+shared+"?mode=ro&_pragma=busy_timeout(5000)")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, ""
+	})
+}
+
+// newTakeoverWith is newTakeover over the shared state start puts each named
+// daemon on, read through the connection open returns once the holder has
+// made the state, with the query that reads its lease (empty for the
+// stand-in's).
+func newTakeoverWith(t *testing.T, d *drill, start func(name string) *instanceDaemon, open func() (*sql.DB, string)) *takeoverFixture {
+	t.Helper()
+	holder := start("a")
 	waitFor(t, "the holder serving", holder.serving)
 	if _, err := holder.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: "drill.slow", DeliveryID: "takeover-1", CorrelationKey: &client.Key{Source: "drill", ExternalID: "one"}}, "submit-takeover-1"); err != nil {
 		t.Fatal(err)
@@ -180,12 +221,9 @@ func newTakeover(t *testing.T) *takeoverFixture {
 	if err != nil || len(xs.Items) != 1 || xs.Items[0].State != "running" {
 		t.Fatalf("executions: %+v %v", xs.Items, err)
 	}
-	db, err := sql.Open("sqlite", "file:"+shared+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
-	}
+	db, tenureSQL := open()
 	t.Cleanup(func() { db.Close() })
-	standby := startInstance(t, d, "b", shared)
+	standby := start("b")
 	waitFor(t, "the second daemon waiting as a standby", func() bool {
 		return strings.Contains(standby.log(), "another instance holds this state")
 	})
@@ -201,7 +239,9 @@ func newTakeover(t *testing.T) *takeoverFixture {
 	if strings.Contains(standby.log(), "webhook listener serving") {
 		t.Fatal("the standby opened the webhook listener while the holder's lease was live")
 	}
-	return &takeoverFixture{d: d, holder: holder, standby: standby, db: db, work: page.Items[0], attempt: xs.Items[0], before: readTenure(t, db)}
+	f := &takeoverFixture{d: d, holder: holder, standby: standby, db: db, work: page.Items[0], attempt: xs.Items[0], tenureSQL: tenureSQL}
+	f.before = f.tenure(t)
+	return f
 }
 
 // awaitTakeover watches the lease and fails if it changes hands before the
@@ -210,13 +250,13 @@ func newTakeover(t *testing.T) *takeoverFixture {
 // epoch before the expiry proves an early takeover.
 func (f *takeoverFixture) awaitTakeover(t *testing.T) tenure {
 	t.Helper()
-	last := readTenure(t, f.db)
+	last := f.tenure(t)
 	if last.epoch != f.before.epoch {
 		t.Fatalf("the lease moved before the holder stopped: %+v -> %+v", f.before, last)
 	}
 	var now tenure
 	waitFor(t, "the standby acquiring the lease", func() bool {
-		now = readTenure(t, f.db)
+		now = f.tenure(t)
 		if now.epoch == last.epoch {
 			return false
 		}

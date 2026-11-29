@@ -355,3 +355,28 @@ func TestIntegrityCheckAsksTheServer(t *testing.T) {
 		})
 	}
 }
+
+// A backup's read runs over the snapshot's transaction and may sit idle on
+// the server for as long as it copies an event archive, which grows with the
+// state, so the snapshot is the one transaction the idle limit spares.
+func TestSnapshotOutlastsTheIdleLimit(t *testing.T) {
+	testDSN(t)
+	defer postgres.SetIdleTimeout(200 * time.Millisecond)()
+	ctx := context.Background()
+	s, err := postgres.Open(ctx, freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if err := s.Snapshot(ctx, snapshot, func(tx storage.Tx) error {
+		time.Sleep(time.Second)
+		_, err := tx.Get("test.idle", "after")
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("a snapshot whose read sat idle past the limit: %v", err)
+	}
+}

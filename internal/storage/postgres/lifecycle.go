@@ -263,10 +263,11 @@ func (p *prior) Raise(ctx context.Context) error {
 	defer tx.Rollback()
 	// The writer lock comes before the first query, which takes the
 	// transaction's snapshot, so the snapshot holds every write committed.
-	for _, statement := range []string{fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds()), "LOCK TABLE writer IN EXCLUSIVE MODE"} {
-		if _, err = tx.ExecContext(ctx, statement); err != nil {
-			return mapError(err)
-		}
+	if err = bounded(ctx, tx); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
+		return mapError(err)
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", migrateKey(p.loc.schema)); err != nil {
 		return mapError(err)

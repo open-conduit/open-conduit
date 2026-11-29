@@ -55,6 +55,28 @@ const minServerVersion = 130000
 // storage.ErrTransient, having committed nothing.
 const lockTimeout = 5 * time.Second
 
+// idleTimeout bounds how long any session may sit idle in a transaction on
+// the server. A host cut off from the server mid-transaction by a network
+// partition, or stopped, would otherwise keep its transaction open until TCP
+// gives up: a writer's locks with it, so no successor could take over or
+// write, and a reader's snapshot and table locks, which hold back vacuum and
+// a migration. Past it the server ends the session and rolls the transaction
+// back, so it commits nothing. It is a session setting, given as each
+// connection opens, rather than SET LOCAL in a transaction, because the
+// server reverts a transaction's SET LOCAL when the transaction fails, and a
+// failed transaction left idle keeps its locks until it is rolled back. A
+// variable so the tests can shorten it.
+var idleTimeout = 10 * time.Second
+
+// bounded sets tx's lock timeout. Every transaction that takes a lock
+// another may wait on calls it first.
+func bounded(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 // Store is coordination storage in one PostgreSQL schema.
 type Store struct {
 	db  *sql.DB
@@ -219,8 +241,8 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err = checkServer(ctx, tx, s.loc); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
-		return mapError(err)
+	if err = bounded(ctx, tx); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", migrateKey(s.loc.schema)); err != nil {
 		return mapError(err)
@@ -520,8 +542,8 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
-		return mapError(err)
+	if err = bounded(ctx, tx); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
 		return mapError(err)
@@ -763,8 +785,11 @@ const (
 	deadlockDetected     = "40P01"
 	lockNotAvailable     = "55P03"
 	tooManyConnections   = "53300"
-	integrityClass       = "23"
-	dataExceptionClass   = "22"
+	// idleInTransactionTimeout is the server ending a session left idle in a
+	// transaction past idleTimeout: it rolled the transaction back.
+	idleInTransactionTimeout = "25P03"
+	integrityClass           = "23"
+	dataExceptionClass       = "22"
 )
 
 func mapError(err error) error {
@@ -777,7 +802,7 @@ func mapError(err error) error {
 	var e *pgconn.PgError
 	if errors.As(err, &e) {
 		switch {
-		case e.Code == serializationFailure, e.Code == deadlockDetected, e.Code == lockNotAvailable, e.Code == tooManyConnections:
+		case e.Code == serializationFailure, e.Code == deadlockDetected, e.Code == lockNotAvailable, e.Code == tooManyConnections, e.Code == idleInTransactionTimeout:
 			// The server aborted the transaction (a serialization failure,
 			// a deadlock, or the writer lock not had in time) or refused the
 			// connection it would have run on, so nothing it did committed,

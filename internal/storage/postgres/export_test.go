@@ -120,3 +120,10 @@ func WriteGeneratedSnapshot(w io.Writer, n int) error {
 	_, err := io.Copy(w, newLockstep(n, n, &consumed))
 	return err
 }
+
+// SetIdleTimeout shortens idleTimeout for a test, returning what restores it.
+func SetIdleTimeout(d time.Duration) (restore func()) {
+	was := idleTimeout
+	idleTimeout = d
+	return func() { idleTimeout = was }
+}

@@ -98,8 +98,8 @@ func (a *eventArchive) migrate(ctx context.Context) error {
 	if err = checkServer(ctx, tx, a.loc); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
-		return mapError(err)
+	if err = bounded(ctx, tx); err != nil {
+		return err
 	}
 	// migrateKey, the lock the store takes to change a schema's objects
 	// too, so a store and an archive opening one empty schema at once
@@ -204,8 +204,8 @@ func (a *eventArchive) PutEvents(ctx context.Context, events []domain.AcceptedEv
 	// Bounded, so a write queued behind another host's stalled one gives
 	// up with ErrTransient, its Events left live for the next pass, rather
 	// than waiting on a context nothing can cancel.
-	if _, err = tx.ExecContext(work, fmt.Sprintf("SET LOCAL lock_timeout = %d", lockTimeout.Milliseconds())); err != nil {
-		return mapError(err)
+	if err = bounded(work, tx); err != nil {
+		return err
 	}
 	if _, err = tx.ExecContext(work, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", archiveKey(a.loc.schema)); err != nil {
 		return mapError(err)
