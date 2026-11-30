@@ -150,14 +150,14 @@ func (s *Server) workBound(f workFilter) string {
 
 // runsOf is each listed Work's runs, oldest first: its latest
 // maxListedRuns.
-func runsOf(tx storage.Tx, items []any, works map[string]domain.Work) (map[string][]wireRun, error) {
+func runsOf(tx storage.Tx, items []wireWorkWith, works map[string]domain.Work) (map[string][]wireRun, error) {
 	out := map[string][]wireRun{}
 	byID := map[domain.ID]domain.Work{}
 	for _, w := range works {
 		byID[w.ID] = w
 	}
 	for _, it := range items {
-		id := it.(wireWork).ID
+		id := it.ID
 		xs, err := tx.ListExecutions(domain.ID(id))
 		if err != nil {
 			return nil, err
@@ -180,7 +180,7 @@ func runsOf(tx storage.Tx, items []any, works map[string]domain.Work) (map[strin
 // listedWork is a page of Work as queryWork reads it: the response, the
 // runs asked for, and the records and scopes decorate needs.
 type listedWork struct {
-	out    map[string]any
+	out    *wireWorkList
 	runs   map[string][]wireRun
 	byID   map[string]domain.Work
 	scopes map[domain.ID]domain.Scope
@@ -336,16 +336,16 @@ func (s *Server) queryWork(tx storage.Tx, f workFilter, ask map[string]bool) (li
 			all.After = &k
 		}
 	}
-	items := make([]any, 0, len(page))
+	items := make([]wireWorkWith, 0, len(page))
 	for _, w := range page {
-		items = append(items, toWork(w))
+		items = append(items, wireWorkWith{wireWork: toWork(w)})
 		lw.byID[string(w.ID)] = w
 	}
 	next := ""
 	if more && len(page) > 0 {
 		next = s.sign(cursor{Endpoint: "work", Filters: f.q.norm, Bound: bound, Last: f.key(page[len(page)-1]), Expires: s.o.Now().Add(15 * time.Minute).Unix()})
 	}
-	lw.out = map[string]any{"items": items, "next_cursor": next, "total": total}
+	lw.out = &wireWorkList{Items: items, NextCursor: next, Total: total}
 	if ask["runs"] {
 		if lw.runs, err = runsOf(tx, items, lw.byID); err != nil {
 			return lw, err
@@ -367,7 +367,7 @@ func (s *Server) queryWork(tx storage.Tx, f workFilter, ask map[string]bool) (li
 }
 
 // listWork lists Work by the query, with the total that match.
-func (s *Server) listWork(c *call) (int, any, error) {
+func (s *Server) listWork(c *call) (int, *wireWorkList, error) {
 	q, err := s.query(c, "work", listFilters["work"]...)
 	if err != nil {
 		return 0, nil, err
@@ -395,7 +395,7 @@ func (s *Server) listWork(c *call) (int, any, error) {
 	}
 	out, runs, byID, scopes := lw.out, lw.runs, lw.byID, lw.scopes
 	if len(ask) > 0 {
-		s.decorate(c.ctx, out["items"].([]any), ask, runs, byID, scopes)
+		s.decorate(c.ctx, out.Items, ask, runs, byID, scopes)
 	}
 	return 200, out, nil
 }
@@ -403,7 +403,7 @@ func (s *Server) listWork(c *call) (int, any, error) {
 // workFacets is what a view of Work can filter on among the Work that
 // match the query (state, scope_id, kind): the scopes, sources and latest
 // attempts' executors of every such Work.
-func (s *Server) workFacets(c *call) (int, any, error) {
+func (s *Server) workFacets(c *call) (int, *wireWorkFacets, error) {
 	q, err := s.query(c, "work_facets", listFilters["work/facets"]...)
 	if err != nil {
 		return 0, nil, err
@@ -411,7 +411,7 @@ func (s *Server) workFacets(c *call) (int, any, error) {
 	if q.cursor != nil || c.r.URL.Query().Has("limit") {
 		return 0, nil, fail(400, "invalid_filter", "facets take no limit or cursor")
 	}
-	var out map[string]any
+	var out *wireWorkFacets
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		var e error
 		out, e = facetsOf(tx, workFilter{q: q, within: c.scopes()})
@@ -425,7 +425,7 @@ func (s *Server) workFacets(c *call) (int, any, error) {
 
 // facetsOf is GET /work/facets's answer for f in tx, from storage's
 // facets of the Work f selects: their sources as families.
-func facetsOf(tx storage.Tx, f workFilter) (map[string]any, error) {
+func facetsOf(tx storage.Tx, f workFilter) (*wireWorkFacets, error) {
 	q := f.storageQuery(nil)
 	q.Order = ""
 	if f.residual() {
@@ -442,12 +442,12 @@ func facetsOf(tx storage.Tx, f workFilter) (map[string]any, error) {
 	for _, src := range facets.Sources {
 		sources[sourceFamily(src)] = true
 	}
-	return map[string]any{"total": facets.Count, "scope_ids": scopes, "sources": setKeys(sources), "executors": facets.Executors}, nil
+	return &wireWorkFacets{Total: facets.Count, ScopeIDs: scopes, Sources: setKeys(sources), Executors: facets.Executors}, nil
 }
 
 // residualFacets is facetsOf for a filter given an empty value, which
 // storage can't select: every Work storage selects without it, checked.
-func residualFacets(tx storage.Tx, f workFilter) (map[string]any, error) {
+func residualFacets(tx storage.Tx, f workFilter) (*wireWorkFacets, error) {
 	q := f.storageQuery(nil)
 	q.Order = ""
 	ws, err := tx.QueryWorks(q)
@@ -466,7 +466,7 @@ func residualFacets(tx storage.Tx, f workFilter) (map[string]any, error) {
 			executors[w.LatestExecutor] = true
 		}
 	}
-	return map[string]any{"total": total, "scope_ids": setKeys(scopes), "sources": setKeys(sources), "executors": setKeys(executors)}, nil
+	return &wireWorkFacets{Total: total, ScopeIDs: setKeys(scopes), Sources: setKeys(sources), Executors: setKeys(executors)}, nil
 }
 
 func setKeys(m map[string]bool) []string {

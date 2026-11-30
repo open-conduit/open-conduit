@@ -151,13 +151,15 @@ func (s *Server) extensionAnnotations(ctx context.Context, w domain.Work) []Anno
 	return out
 }
 
-func (s *Server) rebindWork(c *call) (int, any, error) {
-	var in struct {
-		ExpectedRevision string `json:"expected_revision"`
-		Binding          string `json:"binding"`
-		Reason           string `json:"reason"`
-	}
-	if err := c.decode(&in); err != nil {
+// wireRebindWorkRequest is the body of POST /v1/work/{id}/rebind.
+type wireRebindWorkRequest struct {
+	ExpectedRevision string `json:"expected_revision"`
+	Binding          string `json:"binding"`
+	Reason           string `json:"reason"`
+}
+
+func (s *Server) rebindWork(c *call, in *wireRebindWorkRequest) (int, *wireRebound, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	rev, err := parseRevision(in.ExpectedRevision)
@@ -171,11 +173,11 @@ func (s *Server) rebindWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0], "binding": in.Binding}, nil
+	return 202, &wireRebound{EventID: string(event), WorkID: c.params[0], Binding: in.Binding}, nil
 }
 
-func (s *Server) holdWork(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) holdWork(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -183,13 +185,13 @@ func (s *Server) holdWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0]}, nil
+	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
 }
 
 // interruptWork stops running Work's current attempt and keeps the Work,
 // with its queued input, for the next attempt (runtime.Control.InterruptWork).
-func (s *Server) interruptWork(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) interruptWork(c *call, in *wireControlRequest) (int, *wireExecutionControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -197,11 +199,11 @@ func (s *Server) interruptWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0], "execution_id": string(execution)}, nil
+	return 202, &wireExecutionControl{EventID: string(event), WorkID: c.params[0], ExecutionID: string(execution)}, nil
 }
 
-func (s *Server) releaseWork(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) releaseWork(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -209,7 +211,7 @@ func (s *Server) releaseWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0]}, nil
+	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
 }
 
 // attachWork returns the attach command for held Work with no live attempt.
@@ -218,9 +220,8 @@ func (s *Server) releaseWork(c *call) (int, any, error) {
 // a process sandbox is refused; Work that ran in a container attaches in one
 // (`open-conduit container attach`), which is the only command its
 // executor may return.
-func (s *Server) attachWork(c *call) (int, any, error) {
-	var in struct{}
-	if err := c.decode(&in); err != nil {
+func (s *Server) attachWork(c *call, in *noBody) (int, *wireAttachCommand, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if s.o.Attach == nil {
@@ -246,7 +247,7 @@ func (s *Server) attachWork(c *call) (int, any, error) {
 	if t.contained && !ContainerAttachCommand(spec.Argv) {
 		return 0, nil, ErrAttachSandboxed
 	}
-	return 200, map[string]any{"work_id": string(t.work.ID), "executor": t.executor, "argv": spec.Argv, "dir": spec.Dir}, nil
+	return 200, &wireAttachCommand{WorkID: string(t.work.ID), Executor: t.executor, Argv: spec.Argv, Dir: spec.Dir}, nil
 }
 
 // ContainerAttachCommand reports whether argv is `<open-conduit> container
@@ -331,9 +332,8 @@ type ContainerAttachment struct {
 // containerAttach makes the attach container for held Work with no live
 // attempt whose latest session ran in a container (what `open-conduit
 // container attach` runs).
-func (s *Server) containerAttach(c *call) (int, any, error) {
-	var in struct{}
-	if err := c.decode(&in); err != nil {
+func (s *Server) containerAttach(c *call, in *noBody) (int, *ContainerAttachment, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if s.o.ContainerAttach == nil {
@@ -360,16 +360,18 @@ func (s *Server) containerAttach(c *call) (int, any, error) {
 	} else if err != nil {
 		return 0, nil, err
 	}
-	return 200, a, nil
+	return 200, &a, nil
+}
+
+// wireContainerDetachRequest is the body of POST /v1/work/{id}/container-detach.
+type wireContainerDetachRequest struct {
+	Ref string `json:"ref"`
 }
 
 // containerDetach removes an attach container of the Work, with what was
 // made for it, once the operator's session ends.
-func (s *Server) containerDetach(c *call) (int, any, error) {
-	var in struct {
-		Ref string `json:"ref"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) containerDetach(c *call, in *wireContainerDetachRequest) (int, *wireDetached, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if s.o.ContainerDetach == nil {
@@ -389,14 +391,16 @@ func (s *Server) containerDetach(c *call) (int, any, error) {
 	if err := s.o.ContainerDetach(c.ctx, w, in.Ref); err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"work_id": string(w.ID), "ref": in.Ref, "removed": true}, nil
+	return 200, &wireDetached{WorkID: string(w.ID), Ref: in.Ref, Removed: true}, nil
 }
 
-func (s *Server) reconcileScope(c *call) (int, any, error) {
-	var in struct {
-		ExpectedRevision string `json:"expected_revision"`
-	}
-	if err := c.decode(&in); err != nil {
+// wireReconcileScopeRequest is the body of POST /v1/scopes/{id}/reconcile.
+type wireReconcileScopeRequest struct {
+	ExpectedRevision string `json:"expected_revision"`
+}
+
+func (s *Server) reconcileScope(c *call, in *wireReconcileScopeRequest) (int, *wireReconcile, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	rev, err := parseRevision(in.ExpectedRevision)
@@ -413,5 +417,5 @@ func (s *Server) reconcileScope(c *call) (int, any, error) {
 	if s.o.Nudge != nil {
 		s.o.Nudge()
 	}
-	return 202, map[string]any{"event_id": string(event), "scope_id": c.params[0], "sources": sources}, nil
+	return 202, &wireReconcile{EventID: string(event), ScopeID: c.params[0], Sources: sources}, nil
 }

@@ -542,7 +542,7 @@ type route struct {
 	target   target
 	mutation bool
 	idem     bool
-	handler  func(*Server, *call) (int, any, error)
+	handler  handlerSpec
 }
 
 type call struct {
@@ -562,99 +562,101 @@ type call struct {
 	// what the handler noted for the call's audit record (note), and
 	// recorded that it recorded its success in its own transaction
 	// (auditInTx).
-	rt       *route
+	rt *route
+	// in is the request the route's handler decodes its body into.
+	in       any
 	target   string
 	detail   map[string]string
 	recorded bool
 }
 
 var routes = []route{
-	{"GET", []string{"health"}, targetAny, false, false, (*Server).health},
-	{"GET", []string{"capacity"}, targetDaemon, false, false, (*Server).capacity},
-	{"GET", []string{"quiescence"}, targetDaemon, false, false, (*Server).quiescence},
-	{"POST", []string{"quiescence", "stop"}, targetDaemon, true, false, (*Server).stopIfQuiescent},
-	{"GET", []string{"drain"}, targetDaemon, false, false, (*Server).drainStatus},
-	{"GET", []string{"portability"}, targetDaemon, false, false, (*Server).portability},
-	{"POST", []string{"drain"}, targetDaemon, true, false, (*Server).drainBegin},
-	{"DELETE", []string{"drain"}, targetDaemon, true, false, (*Server).drainEnd},
-	{"GET", []string{"schema"}, targetAny, false, false, (*Server).schema},
-	{"GET", []string{"scopes"}, targetList, false, false, (*Server).listScopes},
-	{"GET", []string{"scopes", "*"}, targetScope, false, false, (*Server).getScope},
-	{"GET", []string{"work"}, targetList, false, false, (*Server).listWork},
-	{"GET", []string{"work", "facets"}, targetList, false, false, (*Server).workFacets},
-	{"GET", []string{"work", "*"}, targetWork, false, false, (*Server).getWork},
-	{"GET", []string{"work", "*", "actions"}, targetWork, false, false, (*Server).listWorkActions},
-	{"GET", []string{"scopes", "*", "actions"}, targetScope, false, false, (*Server).listScopeActions},
-	{"GET", []string{"work", "*", "panels"}, targetWork, false, false, (*Server).listWorkPanels},
+	{"GET", []string{"health"}, targetAny, false, false, respond((*Server).health)},
+	{"GET", []string{"capacity"}, targetDaemon, false, false, respond((*Server).capacity)},
+	{"GET", []string{"quiescence"}, targetDaemon, false, false, respond((*Server).quiescence)},
+	{"POST", []string{"quiescence", "stop"}, targetDaemon, true, false, accept((*Server).stopIfQuiescent)},
+	{"GET", []string{"drain"}, targetDaemon, false, false, respond((*Server).drainStatus)},
+	{"GET", []string{"portability"}, targetDaemon, false, false, respond((*Server).portability)},
+	{"POST", []string{"drain"}, targetDaemon, true, false, accept((*Server).drainBegin)},
+	{"DELETE", []string{"drain"}, targetDaemon, true, false, respond((*Server).drainEnd)},
+	{"GET", []string{"schema"}, targetAny, false, false, respond((*Server).schema)},
+	{"GET", []string{"scopes"}, targetList, false, false, respond((*Server).listScopes)},
+	{"GET", []string{"scopes", "*"}, targetScope, false, false, respond((*Server).getScope)},
+	{"GET", []string{"work"}, targetList, false, false, respond((*Server).listWork)},
+	{"GET", []string{"work", "facets"}, targetList, false, false, respond((*Server).workFacets)},
+	{"GET", []string{"work", "*"}, targetWork, false, false, respond((*Server).getWork)},
+	{"GET", []string{"work", "*", "actions"}, targetWork, false, false, respond((*Server).listWorkActions)},
+	{"GET", []string{"scopes", "*", "actions"}, targetScope, false, false, respond((*Server).listScopeActions)},
+	{"GET", []string{"work", "*", "panels"}, targetWork, false, false, respond((*Server).listWorkPanels)},
 	// A WebSocket opens with a GET, but this acts on the Work: requiredRole
 	// and audited treat it as the control it is.
-	{"GET", []string{"work", "*", "terminal"}, targetWork, false, false, (*Server).openTerminal},
+	{"GET", []string{"work", "*", "terminal"}, targetWork, false, false, raw((*Server).openTerminal)},
 	// A candidate's text is the whole daemon's config, so it is read
 	// daemon-wide, as GET /config is.
-	{"GET", []string{"work", "*", "config-candidate"}, targetDaemon, false, false, (*Server).configCandidate},
-	{"GET", []string{"pages"}, targetDaemon, false, false, (*Server).listPages},
-	{"GET", []string{"extensions"}, targetAny, false, false, (*Server).listExtensions},
-	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, (*Server).listScopePanels},
-	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, (*Server).routeSamples},
-	{"GET", []string{"events"}, targetList, false, false, (*Server).listEvents},
-	{"GET", []string{"events", "*"}, targetEvent, false, false, (*Server).getEvent},
-	{"GET", []string{"events", "*", "route"}, targetEvent, false, false, (*Server).eventRoute},
-	{"GET", []string{"executions"}, targetList, false, false, (*Server).listExecutions},
-	{"GET", []string{"executions", "*"}, targetExecution, false, false, (*Server).getExecution},
-	{"GET", []string{"waits"}, targetList, false, false, (*Server).listWaits},
-	{"GET", []string{"waits", "*"}, targetWait, false, false, (*Server).getWait},
-	{"GET", []string{"runs"}, targetList, false, false, (*Server).listRuns},
-	{"GET", []string{"runs", "*"}, targetExecution, false, false, (*Server).getRun},
-	{"GET", []string{"runs", "*", "live"}, targetExecution, false, false, (*Server).liveRun},
-	{"GET", []string{"doctor"}, targetDaemon, false, false, (*Server).doctor},
-	{"GET", []string{"config"}, targetDaemon, false, false, (*Server).config},
-	{"GET", []string{"config", "export"}, targetDaemon, false, false, (*Server).exportConfig},
-	{"GET", []string{"artifacts"}, targetList, false, false, (*Server).listArtifacts},
-	{"GET", []string{"artifacts", "*", "content"}, targetArtifact, false, false, (*Server).artifactContent},
-	{"POST", []string{"events"}, targetBodyScope, true, true, (*Server).postEvent},
-	{"POST", []string{"work"}, targetBodyScope, true, true, (*Server).postWork},
-	{"POST", []string{"work", "*", "cancel"}, targetWork, true, true, (*Server).cancelWork},
-	{"POST", []string{"work", "*", "retry"}, targetWork, true, true, (*Server).retryWork},
-	{"POST", []string{"work", "*", "wake"}, targetWork, true, true, (*Server).wakeWork},
-	{"POST", []string{"work", "*", "rebind"}, targetWork, true, true, (*Server).rebindWork},
-	{"POST", []string{"work", "*", "hold"}, targetWork, true, true, (*Server).holdWork},
-	{"POST", []string{"work", "*", "interrupt"}, targetWork, true, true, (*Server).interruptWork},
-	{"POST", []string{"work", "*", "release"}, targetWork, true, true, (*Server).releaseWork},
-	{"POST", []string{"work", "*", "attach"}, targetWork, true, true, (*Server).attachWork},
-	{"POST", []string{"work", "*", "container-attach"}, targetWork, true, true, (*Server).containerAttach},
-	{"POST", []string{"work", "*", "container-detach"}, targetWork, true, true, (*Server).containerDetach},
-	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, (*Server).invokeWorkAction},
-	{"POST", []string{"scopes", "*", "reconcile"}, targetScope, true, true, (*Server).reconcileScope},
-	{"POST", []string{"scopes", "*", "route", "trace"}, targetScope, true, false, (*Server).traceRoute},
-	{"POST", []string{"scopes", "*", "actions", "*", "*"}, targetScope, true, true, (*Server).invokeScopeAction},
-	{"POST", []string{"executions", "*", "cancel"}, targetExecution, true, true, (*Server).cancelExecution},
-	{"POST", []string{"events", "*", "skip"}, targetEvent, true, true, (*Server).skipEvent},
-	{"POST", []string{"events", "*", "reroute"}, targetEvent, true, true, (*Server).rerouteEvent},
-	{"POST", []string{"config", "validate"}, targetDaemon, true, false, (*Server).validateConfig},
-	{"POST", []string{"config", "apply"}, targetDaemon, true, true, (*Server).applyConfig},
-	{"GET", []string{"config", "includes", "*"}, targetInclude, false, false, (*Server).getInclude},
-	{"POST", []string{"config", "includes", "*", "apply"}, targetInclude, true, true, (*Server).applyInclude},
-	{"GET", []string{"audit"}, targetDaemon, false, false, (*Server).audit},
-	{"GET", []string{"secrets"}, targetDaemon, false, false, (*Server).listSecrets},
-	{"PUT", []string{"secrets", "*"}, targetDaemon, true, false, (*Server).putSecret},
-	{"DELETE", []string{"secrets", "*"}, targetDaemon, true, false, (*Server).deleteSecret},
-	{"POST", []string{"releases", "install"}, targetDaemon, true, false, (*Server).installRelease},
-	{"POST", []string{"auth", "rotate"}, targetAny, true, false, (*Server).rotate},
-	{"GET", []string{"auth", "operators"}, targetDaemon, false, false, (*Server).listOperators},
-	{"POST", []string{"auth", "operators"}, targetDaemon, true, false, (*Server).addOperator},
-	{"POST", []string{"auth", "revoke"}, targetAny, true, true, (*Server).revoke},
-	{"GET", []string{"auth", "issuers"}, targetDaemon, false, false, (*Server).listIssuersRoute},
-	{"PUT", []string{"auth", "issuers", "*"}, targetDaemon, true, false, (*Server).putIssuer},
-	{"DELETE", []string{"auth", "issuers", "*"}, targetDaemon, true, false, (*Server).deleteIssuer},
-	{"POST", []string{"toolbelt", "call"}, targetToolbelt, true, false, (*Server).toolbeltCall},
-	{"GET", []string{"toolbelt", "guidance"}, targetToolbelt, false, false, (*Server).toolbeltGuidance},
-	{"GET", []string{"toolbelt", "serving"}, targetToolbelt, false, false, (*Server).toolbeltServing},
-	{"POST", []string{"toolbelt", "git"}, targetToolbelt, true, false, (*Server).gitSessionOpen},
-	{"DELETE", []string{"toolbelt", "git", "*"}, targetToolbelt, true, false, (*Server).gitSessionEnd},
+	{"GET", []string{"work", "*", "config-candidate"}, targetDaemon, false, false, respond((*Server).configCandidate)},
+	{"GET", []string{"pages"}, targetDaemon, false, false, respond((*Server).listPages)},
+	{"GET", []string{"extensions"}, targetAny, false, false, respond((*Server).listExtensions)},
+	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, respond((*Server).listScopePanels)},
+	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, respond((*Server).routeSamples)},
+	{"GET", []string{"events"}, targetList, false, false, respond((*Server).listEvents)},
+	{"GET", []string{"events", "*"}, targetEvent, false, false, respond((*Server).getEvent)},
+	{"GET", []string{"events", "*", "route"}, targetEvent, false, false, respond((*Server).eventRoute)},
+	{"GET", []string{"executions"}, targetList, false, false, respond((*Server).listExecutions)},
+	{"GET", []string{"executions", "*"}, targetExecution, false, false, respond((*Server).getExecution)},
+	{"GET", []string{"waits"}, targetList, false, false, respond((*Server).listWaits)},
+	{"GET", []string{"waits", "*"}, targetWait, false, false, respond((*Server).getWait)},
+	{"GET", []string{"runs"}, targetList, false, false, respond((*Server).listRuns)},
+	{"GET", []string{"runs", "*"}, targetExecution, false, false, respond((*Server).getRun)},
+	{"GET", []string{"runs", "*", "live"}, targetExecution, false, false, respond((*Server).liveRun)},
+	{"GET", []string{"doctor"}, targetDaemon, false, false, respond((*Server).doctor)},
+	{"GET", []string{"config"}, targetDaemon, false, false, respond((*Server).config)},
+	{"GET", []string{"config", "export"}, targetDaemon, false, false, respond((*Server).exportConfig)},
+	{"GET", []string{"artifacts"}, targetList, false, false, respond((*Server).listArtifacts)},
+	{"GET", []string{"artifacts", "*", "content"}, targetArtifact, false, false, raw((*Server).artifactContent)},
+	{"POST", []string{"events"}, targetBodyScope, true, true, accept((*Server).postEvent)},
+	{"POST", []string{"work"}, targetBodyScope, true, true, accept((*Server).postWork)},
+	{"POST", []string{"work", "*", "cancel"}, targetWork, true, true, accept((*Server).cancelWork)},
+	{"POST", []string{"work", "*", "retry"}, targetWork, true, true, accept((*Server).retryWork)},
+	{"POST", []string{"work", "*", "wake"}, targetWork, true, true, accept((*Server).wakeWork)},
+	{"POST", []string{"work", "*", "rebind"}, targetWork, true, true, accept((*Server).rebindWork)},
+	{"POST", []string{"work", "*", "hold"}, targetWork, true, true, accept((*Server).holdWork)},
+	{"POST", []string{"work", "*", "interrupt"}, targetWork, true, true, accept((*Server).interruptWork)},
+	{"POST", []string{"work", "*", "release"}, targetWork, true, true, accept((*Server).releaseWork)},
+	{"POST", []string{"work", "*", "attach"}, targetWork, true, true, accept((*Server).attachWork)},
+	{"POST", []string{"work", "*", "container-attach"}, targetWork, true, true, accept((*Server).containerAttach)},
+	{"POST", []string{"work", "*", "container-detach"}, targetWork, true, true, accept((*Server).containerDetach)},
+	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, accept((*Server).invokeWorkAction)},
+	{"POST", []string{"scopes", "*", "reconcile"}, targetScope, true, true, accept((*Server).reconcileScope)},
+	{"POST", []string{"scopes", "*", "route", "trace"}, targetScope, true, false, accept((*Server).traceRoute)},
+	{"POST", []string{"scopes", "*", "actions", "*", "*"}, targetScope, true, true, accept((*Server).invokeScopeAction)},
+	{"POST", []string{"executions", "*", "cancel"}, targetExecution, true, true, accept((*Server).cancelExecution)},
+	{"POST", []string{"events", "*", "skip"}, targetEvent, true, true, accept((*Server).skipEvent)},
+	{"POST", []string{"events", "*", "reroute"}, targetEvent, true, true, accept((*Server).rerouteEvent)},
+	{"POST", []string{"config", "validate"}, targetDaemon, true, false, accept((*Server).validateConfig)},
+	{"POST", []string{"config", "apply"}, targetDaemon, true, true, accept((*Server).applyConfig)},
+	{"GET", []string{"config", "includes", "*"}, targetInclude, false, false, respond((*Server).getInclude)},
+	{"POST", []string{"config", "includes", "*", "apply"}, targetInclude, true, true, accept((*Server).applyInclude)},
+	{"GET", []string{"audit"}, targetDaemon, false, false, respond((*Server).audit)},
+	{"GET", []string{"secrets"}, targetDaemon, false, false, respond((*Server).listSecrets)},
+	{"PUT", []string{"secrets", "*"}, targetDaemon, true, false, accept((*Server).putSecret)},
+	{"DELETE", []string{"secrets", "*"}, targetDaemon, true, false, accept((*Server).deleteSecret)},
+	{"POST", []string{"releases", "install"}, targetDaemon, true, false, accept((*Server).installRelease)},
+	{"POST", []string{"auth", "rotate"}, targetAny, true, false, accept((*Server).rotate)},
+	{"GET", []string{"auth", "operators"}, targetDaemon, false, false, respond((*Server).listOperators)},
+	{"POST", []string{"auth", "operators"}, targetDaemon, true, false, accept((*Server).addOperator)},
+	{"POST", []string{"auth", "revoke"}, targetAny, true, true, accept((*Server).revoke)},
+	{"GET", []string{"auth", "issuers"}, targetDaemon, false, false, respond((*Server).listIssuersRoute)},
+	{"PUT", []string{"auth", "issuers", "*"}, targetDaemon, true, false, accept((*Server).putIssuer)},
+	{"DELETE", []string{"auth", "issuers", "*"}, targetDaemon, true, false, respond((*Server).deleteIssuer)},
+	{"POST", []string{"toolbelt", "call"}, targetToolbelt, true, false, raw((*Server).toolbeltCall)},
+	{"GET", []string{"toolbelt", "guidance"}, targetToolbelt, false, false, raw((*Server).toolbeltGuidance)},
+	{"GET", []string{"toolbelt", "serving"}, targetToolbelt, false, false, raw((*Server).toolbeltServing)},
+	{"POST", []string{"toolbelt", "git"}, targetToolbelt, true, false, raw((*Server).gitSessionOpen)},
+	{"DELETE", []string{"toolbelt", "git", "*"}, targetToolbelt, true, false, raw((*Server).gitSessionEnd)},
 	// A git exchange streams git's own body, not JSON, so it is not read
 	// as a mutation's.
-	{"GET", []string{"toolbelt", "git", "*", "*"}, targetToolbelt, false, false, (*Server).gitRelay},
-	{"POST", []string{"toolbelt", "git", "*", "*"}, targetToolbelt, false, false, (*Server).gitRelay},
+	{"GET", []string{"toolbelt", "git", "*", "*"}, targetToolbelt, false, false, raw((*Server).gitRelay)},
+	{"POST", []string{"toolbelt", "git", "*", "*"}, targetToolbelt, false, false, raw((*Server).gitRelay)},
 }
 
 // listFilters are each list endpoint's query filters, by path; every list
@@ -944,7 +946,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 // ledger when nothing else did: a call that changed something storage
 // couldn't join (a secret, a release) is recorded once it returns.
 func (s *Server) handle(c *call) (int, any, error) {
-	status, data, err := c.rt.handler(s, c)
+	status, data, err := c.rt.handler.fn(s, c)
 	if err == nil && audited(c.rt) {
 		if !c.recorded && !eventAudited[strings.Join(c.rt.pattern, "/")] {
 			s.auditAfter(c.ctx, c.auditRecord(domain.AuditOK))
@@ -1149,7 +1151,19 @@ func decodeStrict(b []byte, v any) error {
 	d.DisallowUnknownFields()
 	return d.Decode(v)
 }
-func (c *call) decode(v any) error {
+
+// decode reads the call's body into the request its route declares
+// (accept), refusing unknown, duplicate and null fields.
+func (c *call) decode() error {
+	if c.in == nil {
+		return fmt.Errorf("management: route %s declares no request body", c.rt.method+" "+strings.Join(c.rt.pattern, "/"))
+	}
+	return c.decodeInto(c.in)
+}
+
+// decodeInto is decode into v, for the routes the published description
+// leaves out (the toolbelt).
+func (c *call) decodeInto(v any) error {
 	if err := decodeStrict(c.body, v); err != nil {
 		return fail(400, "malformed", "request body is malformed or has unknown, duplicate or null fields")
 	}
@@ -1251,37 +1265,44 @@ func (s *Server) query(c *call, endpoint string, allowed ...string) (listQuery, 
 	return q, nil
 }
 
-type keyed struct {
+type keyed[T any] struct {
 	key  string
-	item any
+	item T
+}
+
+// wireList is a page of a list: its items and the cursor for the next
+// page, empty on the last.
+type wireList[T any] struct {
+	Items      []T    `json:"items"`
+	NextCursor string `json:"next_cursor"`
 }
 
 // page applies keyset pagination over (created_at,id)-ordered keys with a
 // captured upper bound for the traversal.
-func (s *Server) page(endpoint string, q listQuery, bound string, items []keyed) map[string]any {
-	lazy := make([]lazyKeyed, len(items))
+func page[T any](s *Server, endpoint string, q listQuery, bound string, items []keyed[T]) *wireList[T] {
+	lazy := make([]lazyKeyed[T], len(items))
 	for i, it := range items {
-		lazy[i] = lazyKeyed{key: it.key, build: func() (any, bool, error) { return it.item, true, nil }}
+		lazy[i] = lazyKeyed[T]{key: it.key, build: func() (T, bool, error) { return it.item, true, nil }}
 	}
-	out, _ := s.lazyPage(endpoint, q, bound, lazy)
+	out, _ := lazyPage(s, endpoint, q, bound, lazy)
 	return out
 }
 
 // lazyKeyed is a list item built only once the page reaches it; build
 // reports whether the item belongs in the list after all.
-type lazyKeyed struct {
+type lazyKeyed[T any] struct {
 	key   string
-	build func() (item any, ok bool, err error)
+	build func() (item T, ok bool, err error)
 }
 
 // lazyPage is page over items built on demand, so a page costs the items it
 // returns (and those build drops), not every item in the list.
-func (s *Server) lazyPage(endpoint string, q listQuery, bound string, items []lazyKeyed) (map[string]any, error) {
+func lazyPage[T any](s *Server, endpoint string, q listQuery, bound string, items []lazyKeyed[T]) (*wireList[T], error) {
 	sort.Slice(items, func(i, j int) bool { return items[i].key < items[j].key })
 	if q.cursor != nil {
 		bound = q.cursor.Bound
 	}
-	out := []any{}
+	out := []T{}
 	next, last := "", ""
 	for _, it := range items {
 		if it.key > bound || q.cursor != nil && it.key <= q.cursor.Last {
@@ -1301,7 +1322,7 @@ func (s *Server) lazyPage(endpoint string, q listQuery, bound string, items []la
 		out = append(out, item)
 		last = it.key
 	}
-	return map[string]any{"items": out, "next_cursor": next}, nil
+	return &wireList[T]{Items: out, NextCursor: next}, nil
 }
 
 func createdKey(t time.Time, id domain.ID) string {
