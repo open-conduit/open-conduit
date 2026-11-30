@@ -296,7 +296,7 @@ func toWireIssuer(r issuerRecord) wireIssuer {
 
 // listIssuersRoute is GET /auth/issuers (admin): every trusted issuer, with its
 // config and group table.
-func (s *Server) listIssuersRoute(c *call) (int, any, error) {
+func (s *Server) listIssuersRoute(c *call) (int, *wireIssuers, error) {
 	var out []wireIssuer
 	err := s.read(c.ctx, func(tx storage.Tx) error {
 		out = nil
@@ -312,11 +312,19 @@ func (s *Server) listIssuersRoute(c *call) (int, any, error) {
 	if out == nil {
 		out = []wireIssuer{}
 	}
-	return 200, map[string]any{"issuers": out}, nil
+	return 200, &wireIssuers{Issuers: out}, nil
 }
 
 // maxGroup is the longest group name an issuer's table takes.
 const maxGroup = 256
+
+// wirePutIssuerRequest is the body of PUT /v1/auth/issuers/{id}.
+type wirePutIssuerRequest struct {
+	Type   string            `json:"type"`
+	Config json.RawMessage   `json:"config"`
+	Groups map[string]string `json:"groups"`
+	Grants []groupGrant      `json:"grants"`
+}
 
 // putIssuer is PUT /auth/issuers/{id} (admin): trust an issuer, or replace
 // its type, config and group table. The verifier type must be one a
@@ -325,17 +333,11 @@ const maxGroup = 256
 // left out grants nothing. Grants, rows of {group, scope, role}, give a
 // group's members view or operate at a scope's subtree instead.
 // Credentials verified under the previous record are verified again.
-func (s *Server) putIssuer(c *call) (int, any, error) {
+func (s *Server) putIssuer(c *call, in *wirePutIssuerRequest) (int, *wireIssuer, error) {
 	id := c.params[0]
-	var in struct {
-		Type   string            `json:"type"`
-		Config json.RawMessage   `json:"config"`
-		Groups map[string]string `json:"groups"`
-		Grants []groupGrant      `json:"grants"`
-	}
 	var out wireIssuer
 	err := func() error {
-		if err := c.decode(&in); err != nil {
+		if err := c.decode(); err != nil {
 			return err
 		}
 		if !ValidOperatorName(id) {
@@ -412,12 +414,12 @@ func (s *Server) putIssuer(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // deleteIssuer is DELETE /auth/issuers/{id} (admin): stop trusting an
 // issuer. Its credentials are refused from the next request on.
-func (s *Server) deleteIssuer(c *call) (int, any, error) {
+func (s *Server) deleteIssuer(c *call) (int, *wireRemovedIssuer, error) {
 	id := c.params[0]
 	err := s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
 		if _, err := tx.Get(authNamespace, "issuer/"+id); err != nil {
@@ -432,5 +434,5 @@ func (s *Server) deleteIssuer(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"id": id}, nil
+	return 200, &wireRemovedIssuer{ID: id}, nil
 }

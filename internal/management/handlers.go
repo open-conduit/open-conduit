@@ -21,7 +21,7 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-func (s *Server) health(c *call) (int, any, error) {
+func (s *Server) health(c *call) (int, *wireHealth, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -35,7 +35,7 @@ func (s *Server) health(c *call) (int, any, error) {
 			components[k] = v
 		}
 	}
-	return 200, map[string]any{"state": HealthState(s.phase(), components), "version": s.o.Version, "instance_id": s.o.InstanceID, "config_generation": u64(generation), "components": components}, nil
+	return 200, &wireHealth{State: HealthState(s.phase(), components), Version: s.o.Version, InstanceID: s.o.InstanceID, ConfigGeneration: u64(generation), Components: components}, nil
 }
 
 func (s *Server) phase() string {
@@ -83,7 +83,7 @@ type Pool struct {
 	Waiting int `json:"waiting"`
 }
 
-func (s *Server) capacity(c *call) (int, any, error) {
+func (s *Server) capacity(c *call) (int, *wireCapacity, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -95,7 +95,7 @@ func (s *Server) capacity(c *call) (int, any, error) {
 		}
 		pools = append(pools, got...)
 	}
-	return 200, map[string]any{"pools": pools}, nil
+	return 200, &wireCapacity{Pools: pools}, nil
 }
 
 // Quiescence is GET /quiescence: whether the daemon has anything in flight
@@ -171,7 +171,7 @@ type QuiescenceStartup struct {
 	FirstPassMS int64     `json:"first_pass_ms"`
 }
 
-func (s *Server) quiescence(c *call) (int, any, error) {
+func (s *Server) quiescence(c *call) (int, *Quiescence, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -182,18 +182,17 @@ func (s *Server) quiescence(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, q, nil
+	return 200, &q, nil
 }
 
 // stopIfQuiescent is POST /quiescence/stop: the daemon stops only if it is
 // quiescent, with the stop and its audit record committed together.
-func (s *Server) stopIfQuiescent(c *call) (int, any, error) {
+func (s *Server) stopIfQuiescent(c *call, in *noBody) (int, *QuiescenceStop, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
 	if len(c.body) > 0 {
-		var in struct{}
-		if err := c.decode(&in); err != nil {
+		if err := c.decode(); err != nil {
 			return 0, nil, err
 		}
 	}
@@ -207,7 +206,7 @@ func (s *Server) stopIfQuiescent(c *call) (int, any, error) {
 	if !out.Stopped {
 		c.note("outcome", "not_quiescent")
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // Portability is GET /portability: everything tied to this machine, for an
@@ -260,7 +259,7 @@ type PortableDirectory struct {
 	Why  string `json:"why"`
 }
 
-func (s *Server) portability(c *call) (int, any, error) {
+func (s *Server) portability(c *call) (int, *Portability, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -271,7 +270,7 @@ func (s *Server) portability(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // DrainControl is the daemon's drain, as the management API serves it.
@@ -288,7 +287,7 @@ func (s *Server) drainControl() (DrainControl, error) {
 	return s.o.Drain, nil
 }
 
-func (s *Server) drainStatus(c *call) (int, any, error) {
+func (s *Server) drainStatus(c *call) (int, *runtime.DrainStatus, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -300,14 +299,16 @@ func (s *Server) drainStatus(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
-func (s *Server) drainBegin(c *call) (int, any, error) {
-	var in struct {
-		Reason string `json:"reason"`
-	}
-	if err := c.decode(&in); err != nil {
+// wireDrainBeginRequest is the body of POST /v1/drain.
+type wireDrainBeginRequest struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Server) drainBegin(c *call, in *wireDrainBeginRequest) (int, *runtime.DrainStatus, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	d, err := s.drainControl()
@@ -321,10 +322,10 @@ func (s *Server) drainBegin(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
-func (s *Server) drainEnd(c *call) (int, any, error) {
+func (s *Server) drainEnd(c *call) (int, *runtime.DrainStatus, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -339,19 +340,19 @@ func (s *Server) drainEnd(c *call) (int, any, error) {
 	if s.o.Nudge != nil {
 		s.o.Nudge()
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
-func (s *Server) schema(c *call) (int, any, error) {
+func (s *Server) schema(c *call) (int, *wireSchema, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"api_version": "1", "contract_version": strconv.Itoa(int(extension.ContractVersion)), "operations": s.o.Toolbelt.Operations(), "event_types": s.o.Toolbelt.EventTypes()}, nil
+	return 200, &wireSchema{APIVersion: APIVersion, ContractVersion: strconv.Itoa(int(extension.ContractVersion)), Operations: s.o.Toolbelt.Operations(), EventTypes: s.o.Toolbelt.EventTypes()}, nil
 }
 
 // ---- scopes ----
 
-func (s *Server) listScopes(c *call) (int, any, error) {
+func (s *Server) listScopes(c *call) (int, *wireList[wireScope], error) {
 	q, err := s.query(c, "scopes", listFilters["scopes"]...)
 	if err != nil {
 		return 0, nil, err
@@ -363,7 +364,7 @@ func (s *Server) listScopes(c *call) (int, any, error) {
 	if narrow && !ValidRole(role) {
 		return 0, nil, fail(400, "invalid_filter", "may must be a role: view, operate, configure or admin")
 	}
-	var items []keyed
+	var items []keyed[wireScope]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		items = nil
 		// may keeps only the scopes the caller holds role in, so a client
@@ -388,16 +389,16 @@ func (s *Server) listScopes(c *call) (int, any, error) {
 			if v, ok := q.filters["enabled"]; ok && strconv.FormatBool(enabled) != v {
 				continue
 			}
-			items = append(items, keyed{createdKey(sc.CreatedAt, sc.ID), toScope(sc, enabled)})
+			items = append(items, keyed[wireScope]{createdKey(sc.CreatedAt, sc.ID), toScope(sc, enabled)})
 		}
 		return e
 	})
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, s.page("scopes", q, s.nowBound(), items), nil
+	return 200, page(s, "scopes", q, s.nowBound(), items), nil
 }
-func (s *Server) getScope(c *call) (int, any, error) {
+func (s *Server) getScope(c *call) (int, *wireScope, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -408,7 +409,7 @@ func (s *Server) getScope(c *call) (int, any, error) {
 	if etag(c, sc.Revision) {
 		return 0, nil, nil
 	}
-	return 200, toScope(sc, s.o.Config.Enabled(sc.ID)), nil
+	return 200, ptr(toScope(sc, s.o.Config.Enabled(sc.ID))), nil
 }
 
 // ---- work ----
@@ -424,7 +425,7 @@ func matchAny(q listQuery, name, value string) bool {
 	want, ok := q.filters[name]
 	return !ok || slices.Contains(strings.Split(want, ","), value)
 }
-func (s *Server) getWork(c *call) (int, any, error) {
+func (s *Server) getWork(c *call) (int, *workDetail, error) {
 	extensions, err := annotationsQuery(c)
 	if err != nil {
 		return 0, nil, err
@@ -440,7 +441,7 @@ func (s *Server) getWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, d, nil
+	return 200, &d, nil
 }
 
 // annotationsQuery parses GET /work/{id}'s one query parameter:
@@ -460,7 +461,7 @@ func annotationsQuery(c *call) (extensions bool, err error) {
 
 // ---- events ----
 
-func (s *Server) listEvents(c *call) (int, any, error) {
+func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 	q, err := s.query(c, "events", listFilters["events"]...)
 	if err != nil {
 		return 0, nil, err
@@ -475,11 +476,11 @@ func (s *Server) listEvents(c *call) (int, any, error) {
 			return 0, nil, fail(400, "invalid_filter", "after_sequence must be a decimal string")
 		}
 	}
-	var out []any
+	var out []wireEventWith
 	var next string
 	start := after
 	err = s.read(c.ctx, func(tx storage.Tx) error {
-		out, next, after = []any{}, "", start
+		out, next, after = []wireEventWith{}, "", start
 		bound := uint64(0)
 		if q.cursor != nil {
 			last, _ := strconv.ParseUint(q.cursor.Last, 10, 64)
@@ -548,7 +549,7 @@ func (s *Server) listEvents(c *call) (int, any, error) {
 					return nil
 				}
 				if !ask["route"] {
-					out = append(out, toEvent(a, scope))
+					out = append(out, wireEventWith{wireEvent: toEvent(a, scope)})
 					continue
 				}
 				r, e := routeOf(tx, a, scope)
@@ -562,17 +563,17 @@ func (s *Server) listEvents(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"items": out, "next_cursor": next}, nil
+	return 200, &wireList[wireEventWith]{Items: out, NextCursor: next}, nil
 }
 
 // getEvent returns one accepted Event; with=route adds the route that
 // GET /events/{id}/route returns for it, as the list form does.
-func (s *Server) getEvent(c *call) (int, any, error) {
+func (s *Server) getEvent(c *call) (int, *wireEventWith, error) {
 	ask, err := withOnly(c, "route")
 	if err != nil {
 		return 0, nil, err
 	}
-	var out any
+	var out wireEventWith
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		a, e := s.o.History.Event(c.ctx, tx, domain.ID(c.params[0]))
 		if e != nil {
@@ -583,7 +584,7 @@ func (s *Server) getEvent(c *call) (int, any, error) {
 			return e
 		}
 		if !ask["route"] {
-			out = toEvent(a, scope)
+			out = wireEventWith{wireEvent: toEvent(a, scope)}
 			return nil
 		}
 		r, e := routeOf(tx, a, scope)
@@ -593,12 +594,12 @@ func (s *Server) getEvent(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // eventRoute explains how an accepted Event was routed: its disposition and
 // the durable route decision (route, binding, generation, policy, reason).
-func (s *Server) eventRoute(c *call) (int, any, error) {
+func (s *Server) eventRoute(c *call) (int, *wireEventRoute, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -618,21 +619,23 @@ func (s *Server) eventRoute(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, out, nil
+	return 200, &out, nil
+}
+
+// wireTraceRouteRequest is the body of POST /v1/scopes/{id}/route/trace.
+type wireTraceRouteRequest struct {
+	Type           string     `json:"type"`
+	Source         string     `json:"source"`
+	CorrelationKey *keyIn     `json:"correlation_key"`
+	WorkID         string     `json:"work_id"`
+	Data           *payloadIn `json:"data"`
 }
 
 // traceRoute is a read-only dry run: how a hypothetical Event would route
 // in the scope now. Nothing is accepted, routed or recorded, so it takes no
 // Idempotency-Key.
-func (s *Server) traceRoute(c *call) (int, any, error) {
-	var in struct {
-		Type           string     `json:"type"`
-		Source         string     `json:"source"`
-		CorrelationKey *keyIn     `json:"correlation_key"`
-		WorkID         string     `json:"work_id"`
-		Data           *payloadIn `json:"data"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) traceRoute(c *call, in *wireTraceRouteRequest) (int, *wireRouteTrace, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if in.Type == "" || len(in.Type) > 256 {
@@ -660,12 +663,12 @@ func (s *Server) traceRoute(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, toRouteTrace(t), nil
+	return 200, ptr(toRouteTrace(t)), nil
 }
 
 // routeSamples lists the sample Events the scope's route handlers offer
 // for a trace ("Suppose a new issue is opened").
-func (s *Server) routeSamples(c *call) (int, any, error) {
+func (s *Server) routeSamples(c *call) (int, *wireRouteSamples, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -684,7 +687,7 @@ func (s *Server) routeSamples(c *call) (int, any, error) {
 		}
 		out = append(out, w)
 	}
-	return 200, map[string]any{"items": out}, nil
+	return 200, &wireRouteSamples{Items: out}, nil
 }
 
 // routeOf is a's routing explanation, for GET /events/{id}/route and
@@ -720,12 +723,12 @@ func routeOf(tx storage.Tx, a domain.AcceptedEvent, scope domain.ID) (wireEventR
 
 // ---- executions ----
 
-func (s *Server) listExecutions(c *call) (int, any, error) {
+func (s *Server) listExecutions(c *call) (int, *wireList[wireExecution], error) {
 	q, err := s.query(c, "executions", listFilters["executions"]...)
 	if err != nil {
 		return 0, nil, err
 	}
-	var items []keyed
+	var items []keyed[wireExecution]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		items = nil
 		xs, e := tx.ListExecutions(domain.ID(q.filters["work_id"]))
@@ -745,16 +748,16 @@ func (s *Server) listExecutions(c *call) (int, any, error) {
 			if !c.sees(scope) || !match(q, "scope_id", string(scope)) || !match(q, "state", string(x.State)) || !match(q, "work_id", string(x.WorkID)) {
 				continue
 			}
-			items = append(items, keyed{createdKey(x.CreatedAt, x.ID), toExecution(x, scope)})
+			items = append(items, keyed[wireExecution]{createdKey(x.CreatedAt, x.ID), toExecution(x, scope)})
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, s.page("executions", q, s.nowBound(), items), nil
+	return 200, page(s, "executions", q, s.nowBound(), items), nil
 }
-func (s *Server) getExecution(c *call) (int, any, error) {
+func (s *Server) getExecution(c *call) (int, *wireExecution, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -774,17 +777,17 @@ func (s *Server) getExecution(c *call) (int, any, error) {
 	if etag(c, x.Revision) {
 		return 0, nil, nil
 	}
-	return 200, toExecution(x, w.ScopeID), nil
+	return 200, ptr(toExecution(x, w.ScopeID)), nil
 }
 
 // ---- waits ----
 
-func (s *Server) listWaits(c *call) (int, any, error) {
+func (s *Server) listWaits(c *call) (int, *wireList[wireWait], error) {
 	q, err := s.query(c, "waits", listFilters["waits"]...)
 	if err != nil {
 		return 0, nil, err
 	}
-	var out map[string]any
+	var out *wireList[wireWait]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		// Active Waits are read through their index, not every Wait ever
 		// registered.
@@ -798,7 +801,7 @@ func (s *Server) listWaits(c *call) (int, any, error) {
 		if e != nil {
 			return e
 		}
-		var items []lazyKeyed
+		var items []lazyKeyed[wireWait]
 		for _, wait := range waits {
 			if _, ok := q.filters["scope_id"]; ok || c.reach != nil {
 				w, e := tx.Work(wait.WorkID)
@@ -813,9 +816,9 @@ func (s *Server) listWaits(c *call) (int, any, error) {
 				continue
 			}
 			// Its due time reads its timer: only for the page.
-			items = append(items, lazyKeyed{key: createdKey(wait.CreatedAt, wait.ID), build: func() (any, bool, error) { return toWait(wait, waitDue(tx, wait)), true, nil }})
+			items = append(items, lazyKeyed[wireWait]{key: createdKey(wait.CreatedAt, wait.ID), build: func() (wireWait, bool, error) { return toWait(wait, waitDue(tx, wait)), true, nil }})
 		}
-		out, e = s.lazyPage("waits", q, s.nowBound(), items)
+		out, e = lazyPage(s, "waits", q, s.nowBound(), items)
 		return e
 	})
 	if err != nil {
@@ -823,7 +826,7 @@ func (s *Server) listWaits(c *call) (int, any, error) {
 	}
 	return 200, out, nil
 }
-func (s *Server) getWait(c *call) (int, any, error) {
+func (s *Server) getWait(c *call) (int, *wireWait, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -840,7 +843,7 @@ func (s *Server) getWait(c *call) (int, any, error) {
 	if etag(c, wait.Revision) {
 		return 0, nil, nil
 	}
-	return 200, toWait(wait, due), nil
+	return 200, ptr(toWait(wait, due)), nil
 }
 
 // waitDue is when a Wait's timeout fires: zero without a timer, or once
@@ -902,7 +905,7 @@ func (s *Server) artifacts(c *call, keep func(domain.Execution) bool) ([]wireArt
 	})
 	return out, xs, err
 }
-func (s *Server) listArtifacts(c *call) (int, any, error) {
+func (s *Server) listArtifacts(c *call) (int, *wireList[wireArtifact], error) {
 	q, err := s.query(c, "artifacts", listFilters["artifacts"]...)
 	if err != nil {
 		return 0, nil, err
@@ -914,14 +917,14 @@ func (s *Server) listArtifacts(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	var items []keyed
+	var items []keyed[wireArtifact]
 	for i, a := range all {
 		if !match(q, "work_id", a.WorkID) || !match(q, "execution_id", a.ExecutionID) || !match(q, "kind", a.MediaType) {
 			continue
 		}
-		items = append(items, keyed{fmt.Sprintf("%s/%010d", a.ExecutionID, i), a})
+		items = append(items, keyed[wireArtifact]{fmt.Sprintf("%s/%010d", a.ExecutionID, i), a})
 	}
-	return 200, s.page("artifacts", q, "\xff", items), nil
+	return 200, page(s, "artifacts", q, "\xff", items), nil
 }
 
 var rangePattern = regexp.MustCompile(`^bytes=(\d*)-(\d*)$`)
@@ -1045,17 +1048,19 @@ func (k *keyIn) domain() *domain.CorrelationKey {
 	return &domain.CorrelationKey{Source: k.Source, ExternalID: k.ExternalID}
 }
 
-func (s *Server) postEvent(c *call) (int, any, error) {
-	var in struct {
-		ScopeID        string     `json:"scope_id"`
-		Type           string     `json:"type"`
-		DeliveryID     string     `json:"delivery_id"`
-		Data           *payloadIn `json:"data"`
-		CorrelationKey *keyIn     `json:"correlation_key"`
-		WorkID         string     `json:"work_id"`
-		CausationID    string     `json:"causation_id"`
-	}
-	if err := c.decode(&in); err != nil {
+// wirePostEventRequest is the body of POST /v1/events.
+type wirePostEventRequest struct {
+	ScopeID        string     `json:"scope_id"`
+	Type           string     `json:"type"`
+	DeliveryID     string     `json:"delivery_id"`
+	Data           *payloadIn `json:"data"`
+	CorrelationKey *keyIn     `json:"correlation_key"`
+	WorkID         string     `json:"work_id"`
+	CausationID    string     `json:"causation_id"`
+}
+
+func (s *Server) postEvent(c *call, in *wirePostEventRequest) (int, *wireEvent, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if in.ScopeID == "" {
@@ -1069,19 +1074,21 @@ func (s *Server) postEvent(c *call) (int, any, error) {
 	if added {
 		status = 201
 	}
-	return status, toEvent(accepted, domain.ID(in.ScopeID)), nil
+	return status, ptr(toEvent(accepted, domain.ID(in.ScopeID))), nil
 }
 
-func (s *Server) postWork(c *call) (int, any, error) {
-	var in struct {
-		ScopeID         string     `json:"scope_id"`
-		Kind            string     `json:"kind"`
-		Context         *payloadIn `json:"context"`
-		CorrelationKeys []keyIn    `json:"correlation_keys"`
-		ParentID        string     `json:"parent_id"`
-		Binding         string     `json:"binding"`
-	}
-	if err := c.decode(&in); err != nil {
+// wirePostWorkRequest is the body of POST /v1/work.
+type wirePostWorkRequest struct {
+	ScopeID         string     `json:"scope_id"`
+	Kind            string     `json:"kind"`
+	Context         *payloadIn `json:"context"`
+	CorrelationKeys []keyIn    `json:"correlation_keys"`
+	ParentID        string     `json:"parent_id"`
+	Binding         string     `json:"binding"`
+}
+
+func (s *Server) postWork(c *call, in *wirePostWorkRequest) (int, *wireCreatedWork, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	var ks []domain.CorrelationKey
@@ -1092,17 +1099,12 @@ func (s *Server) postWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 201, map[string]any{"work": toWork(w), "event_id": string(created.Event.ID)}, nil
+	return 201, &wireCreatedWork{Work: toWork(w), EventID: string(created.Event.ID)}, nil
 }
 
-type controlIn struct {
-	ExpectedRevision string `json:"expected_revision"`
-	Reason           string `json:"reason"`
-}
-
-func (s *Server) control(c *call) (domain.Revision, string, error) {
-	var in controlIn
-	if err := c.decode(&in); err != nil {
+// control reads a control's body: the revision it acts on and its reason.
+func (s *Server) control(c *call, in *wireControlRequest) (domain.Revision, string, error) {
+	if err := c.decode(); err != nil {
 		return 0, "", err
 	}
 	rev, err := parseRevision(in.ExpectedRevision)
@@ -1111,8 +1113,8 @@ func (s *Server) control(c *call) (domain.Revision, string, error) {
 	}
 	return rev, in.Reason, err
 }
-func (s *Server) cancelWork(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) cancelWork(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1120,10 +1122,10 @@ func (s *Server) cancelWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0]}, nil
+	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
 }
-func (s *Server) retryWork(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) retryWork(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1131,10 +1133,10 @@ func (s *Server) retryWork(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": c.params[0]}, nil
+	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
 }
-func (s *Server) cancelExecution(c *call) (int, any, error) {
-	rev, reason, err := s.control(c)
+func (s *Server) cancelExecution(c *call, in *wireControlRequest) (int, *wireExecutionControl, error) {
+	rev, reason, err := s.control(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1142,15 +1144,12 @@ func (s *Server) cancelExecution(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "work_id": string(work), "execution_id": c.params[0]}, nil
+	return 202, &wireExecutionControl{EventID: string(event), WorkID: string(work), ExecutionID: c.params[0]}, nil
 }
 
 // eventReason reads an Event control's {reason}.
-func eventReason(c *call) (string, error) {
-	var in struct {
-		Reason string `json:"reason"`
-	}
-	if err := c.decode(&in); err != nil {
+func eventReason(c *call, in *wireReasonRequest) (string, error) {
+	if err := c.decode(); err != nil {
 		return "", err
 	}
 	if len(in.Reason) > 1024 {
@@ -1160,8 +1159,8 @@ func eventReason(c *call) (string, error) {
 }
 
 // skipEvent routes an unrouted Event as skipped (issue #342).
-func (s *Server) skipEvent(c *call) (int, any, error) {
-	reason, err := eventReason(c)
+func (s *Server) skipEvent(c *call, in *wireReasonRequest) (int, *wireEventControl, error) {
+	reason, err := eventReason(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1169,13 +1168,22 @@ func (s *Server) skipEvent(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "routed_event_id": c.params[0]}, nil
+	return 202, &wireEventControl{EventID: string(event), RoutedEventID: c.params[0]}, nil
+}
+
+// wireWakeWorkRequest is the body of POST /v1/work/{id}/wake.
+type wireWakeWorkRequest struct {
+	ExpectedRevision string     `json:"expected_revision"`
+	Type             string     `json:"type"`
+	DeliveryID       string     `json:"delivery_id"`
+	Data             *payloadIn `json:"data"`
+	CorrelationKey   *keyIn     `json:"correlation_key"`
 }
 
 // rerouteEvent routes an Event again: an unrouted one at once, one routing
 // gave up on or skipped as an accepted copy.
-func (s *Server) rerouteEvent(c *call) (int, any, error) {
-	reason, err := eventReason(c)
+func (s *Server) rerouteEvent(c *call, in *wireReasonRequest) (int, *wireEventControl, error) {
+	reason, err := eventReason(c, in)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -1183,17 +1191,10 @@ func (s *Server) rerouteEvent(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 202, map[string]any{"event_id": string(event), "routed_event_id": string(routed)}, nil
+	return 202, &wireEventControl{EventID: string(event), RoutedEventID: string(routed)}, nil
 }
-func (s *Server) wakeWork(c *call) (int, any, error) {
-	var in struct {
-		ExpectedRevision string     `json:"expected_revision"`
-		Type             string     `json:"type"`
-		DeliveryID       string     `json:"delivery_id"`
-		Data             *payloadIn `json:"data"`
-		CorrelationKey   *keyIn     `json:"correlation_key"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) wakeWork(c *call, in *wireWakeWorkRequest) (int, *wireWake, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	rev, err := parseRevision(in.ExpectedRevision)
@@ -1206,7 +1207,7 @@ func (s *Server) wakeWork(c *call) (int, any, error) {
 	}
 	var scope domain.ID
 	_ = s.read(c.ctx, func(tx storage.Tx) error { var e error; scope, e = runtime.EventScopeInTx(tx, accepted); return e })
-	return 202, map[string]any{"event": toEvent(accepted, scope), "matched": matched}, nil
+	return 202, &wireWake{Event: toEvent(accepted, scope), Matched: matched}, nil
 }
 
 // config is the active generation's wiring: each scope's authorization
@@ -1215,7 +1216,7 @@ func (s *Server) wakeWork(c *call) (int, any, error) {
 // config sets up (a schedule's jobs) and a summary of each extension's,
 // executor's and resource's config. It carries no opaque config and no
 // secret reference text.
-func (s *Server) config(c *call) (int, any, error) {
+func (s *Server) config(c *call) (int, *wireConfig, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -1265,7 +1266,7 @@ func (s *Server) config(c *call) (int, any, error) {
 		}
 		out.Scopes = append(out.Scopes, sc)
 	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // executorSettings is the executor registration's settings allowlist, if
@@ -1277,18 +1278,20 @@ func executorSettings(reg config.Registry, executor string) func(json.RawMessage
 	return nil
 }
 
-func (s *Server) validateConfig(c *call) (int, any, error) {
-	var in struct {
-		Config json.RawMessage `json:"config"`
-	}
-	if err := c.decode(&in); err != nil {
+// wireValidateConfigRequest is the body of POST /v1/config/validate.
+type wireValidateConfigRequest struct {
+	Config json.RawMessage `json:"config"`
+}
+
+func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *wireValidatedConfig, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	snapshot, err := s.o.Config.Validate(in.Config)
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"valid": true, "candidate_hash": snapshot.FileHash, "config": snapshot.Redacted()}, nil
+	return 200, &wireValidatedConfig{Valid: true, CandidateHash: snapshot.FileHash, Config: snapshot.Redacted()}, nil
 }
 
 // applyConfig applies config, or config_text: the file's text as a JSON
@@ -1297,7 +1300,7 @@ func (s *Server) validateConfig(c *call) (int, any, error) {
 // exportConfig is the active generation as config file text, with secret
 // references as reference text (never values): what config apply would take
 // back, and the path of the config file the daemon saves to. It is for an operator whose config file is gone or out of step.
-func (s *Server) exportConfig(c *call) (int, any, error) {
+func (s *Server) exportConfig(c *call) (int, *wireExportedConfig, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -1309,17 +1312,19 @@ func (s *Server) exportConfig(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"generation": u64(generation), "hash": snap.Hash, "path": s.o.Config.Path(), "config_text": string(text)}, nil
+	return 200, &wireExportedConfig{Generation: u64(generation), Hash: snap.Hash, Path: s.o.Config.Path(), ConfigText: string(text)}, nil
 }
 
-func (s *Server) applyConfig(c *call) (int, any, error) {
-	var in struct {
-		Config             json.RawMessage `json:"config"`
-		ConfigText         *string         `json:"config_text"`
-		CandidateHash      string          `json:"candidate_hash"`
-		ExpectedGeneration string          `json:"expected_generation"`
-	}
-	if err := c.decode(&in); err != nil {
+// wireApplyConfigRequest is the body of POST /v1/config/apply.
+type wireApplyConfigRequest struct {
+	Config             json.RawMessage `json:"config"`
+	ConfigText         *string         `json:"config_text"`
+	CandidateHash      string          `json:"candidate_hash"`
+	ExpectedGeneration string          `json:"expected_generation"`
+}
+
+func (s *Server) applyConfig(c *call, in *wireApplyConfigRequest) (int, *wireAppliedConfig, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	expected, err := strconv.ParseUint(in.ExpectedGeneration, 10, 64)
@@ -1337,13 +1342,13 @@ func (s *Server) applyConfig(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"generation": u64(generation), "hash": hash}, nil
+	return 200, &wireAppliedConfig{Generation: u64(generation), Hash: hash}, nil
 }
 
 // getInclude is a submitted include's fragment as its team edits it: the
 // scope it sits under, the text POST /config/includes/{name}/apply takes
 // back, and the hash that apply names as the one it replaces.
-func (s *Server) getInclude(c *call) (int, any, error) {
+func (s *Server) getInclude(c *call) (int, *wireInclude, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -1351,22 +1356,24 @@ func (s *Server) getInclude(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"name": f.Name, "parent": f.Parent, "generation": u64(generation), "hash": f.Hash, "fragment_text": string(f.Text)}, nil
+	return 200, &wireInclude{Name: f.Name, Parent: f.Parent, Generation: u64(generation), Hash: f.Hash, FragmentText: string(f.Text)}, nil
+}
+
+// wireApplyIncludeRequest is the body of POST /v1/config/includes/{id}/apply.
+type wireApplyIncludeRequest struct {
+	Fragment     json.RawMessage `json:"fragment"`
+	FragmentText *string         `json:"fragment_text"`
+	ExpectedHash string          `json:"expected_hash"`
 }
 
 // applyInclude applies a submitted include's fragment, given as fragment
 // (JSON) or fragment_text (its text as a JSON string), over expected_hash,
 // the fragment it replaces. It is recorded in the operator trail under the
 // caller.
-func (s *Server) applyInclude(c *call) (status int, data any, err error) {
+func (s *Server) applyInclude(c *call, in *wireApplyIncludeRequest) (status int, data *wireAppliedConfig, err error) {
 	name := c.params[0]
 	defer func() { s.observeOperator(c, "operator.include_applied", name, "", err) }()
-	var in struct {
-		Fragment     json.RawMessage `json:"fragment"`
-		FragmentText *string         `json:"fragment_text"`
-		ExpectedHash string          `json:"expected_hash"`
-	}
-	if err = c.decode(&in); err != nil {
+	if err = c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if in.ExpectedHash == "" {
@@ -1383,7 +1390,7 @@ func (s *Server) applyInclude(c *call) (status int, data any, err error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"generation": u64(generation), "hash": hash}, nil
+	return 200, &wireAppliedConfig{Generation: u64(generation), Hash: hash}, nil
 }
 
 // ConfigCandidate is a configuration a Work proposes: the changes it is
@@ -1418,7 +1425,7 @@ type wireChange struct {
 // text, the generation it is based on and its hash, ready for POST
 // /config/apply. It is an operator-class read: the text may carry
 // reference text.
-func (s *Server) configCandidate(c *call) (int, any, error) {
+func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -1442,17 +1449,11 @@ func (s *Server) configCandidate(c *call) (int, any, error) {
 		changes = append(changes, wireChange(x))
 	}
 	c.w.Header().Set("Cache-Control", "no-store")
-	out := map[string]any{"base_generation": cand.BaseGeneration, "changes": changes}
+	out := wireConfigCandidate{BaseGeneration: cand.BaseGeneration, Changes: changes, ApproveAll: cand.ApproveAll, Validate: cand.Validate}
 	if cand.Hash != "" {
-		out["config_text"], out["candidate_hash"] = string(cand.Text), cand.Hash
+		out.ConfigText, out.CandidateHash = string(cand.Text), cand.Hash
 	}
-	if cand.ApproveAll != "" {
-		out["approve_all"] = cand.ApproveAll
-	}
-	if cand.Validate != "" {
-		out["validate"] = cand.Validate
-	}
-	return 200, out, nil
+	return 200, &out, nil
 }
 
 // Page is a page an extension contributes to the web view.
@@ -1463,20 +1464,9 @@ type Page struct {
 
 // listPages lists the pages extensions contribute (extension.Page), for
 // the web view's navigation and its generic page.
-func (s *Server) listPages(c *call) (int, any, error) {
+func (s *Server) listPages(c *call) (int, *wirePages, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
-	}
-	type wirePage struct {
-		Extension string   `json:"extension"`
-		ID        string   `json:"id"`
-		Title     string   `json:"title"`
-		Summary   string   `json:"summary,omitempty"`
-		Entry     string   `json:"entry"`
-		WorkKind  string   `json:"work_kind"`
-		Start     string   `json:"start"`
-		Compose   []string `json:"compose,omitempty"`
-		Route     string   `json:"route,omitempty"`
 	}
 	out := []wirePage{}
 	if s.o.Pages != nil {
@@ -1484,7 +1474,7 @@ func (s *Server) listPages(c *call) (int, any, error) {
 			out = append(out, wirePage{Extension: p.Extension, ID: p.ID, Title: p.Title, Summary: p.Summary, Entry: p.Entry, WorkKind: p.WorkKind, Start: p.Start, Compose: p.Compose, Route: p.Route})
 		}
 	}
-	return 200, map[string]any{"pages": out}, nil
+	return 200, &wirePages{Pages: out}, nil
 }
 
 // Extension is one installed extension package as GET /extensions lists
@@ -1498,15 +1488,9 @@ type Extension struct {
 
 // listExtensions lists the installed extension packages (Options.Extensions)
 // by name: the web view's source labels, and which of them are running.
-func (s *Server) listExtensions(c *call) (int, any, error) {
+func (s *Server) listExtensions(c *call) (int, *wireExtensions, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
-	}
-	type wireExtension struct {
-		Name    string `json:"name"`
-		Title   string `json:"title"`
-		Version string `json:"version,omitempty"`
-		Running bool   `json:"running"`
 	}
 	out := []wireExtension{}
 	if s.o.Extensions != nil {
@@ -1515,17 +1499,19 @@ func (s *Server) listExtensions(c *call) (int, any, error) {
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return 200, map[string]any{"extensions": out}, nil
+	return 200, &wireExtensions{Extensions: out}, nil
+}
+
+// wireRotateRequest is the body of POST /v1/auth/rotate.
+type wireRotateRequest struct {
+	ExpectedTokenID string `json:"expected_token_id"`
 }
 
 // rotate never stores the replacement in idempotency history; a lost response
 // recovers through the locked local CLI (RecoverOperator). The replacement
 // belongs to the same operator.
-func (s *Server) rotate(c *call) (int, any, error) {
-	var in struct {
-		ExpectedTokenID string `json:"expected_token_id"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) rotate(c *call, in *wireRotateRequest) (int, *wireRotated, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if c.who.issuer != "" {
@@ -1566,19 +1552,21 @@ func (s *Server) rotate(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	c.w.Header().Set("Cache-Control", "no-store")
-	return 200, map[string]any{"token_id": file.TokenID, "token": file.Token}, nil
+	return 200, &wireRotated{TokenID: file.TokenID, Token: file.Token}, nil
+}
+
+// wireRevokeRequest is the body of POST /v1/auth/revoke.
+type wireRevokeRequest struct {
+	TokenID string `json:"token_id"`
+	Reason  string `json:"reason"`
 }
 
 // revoke revokes an operator credential (otok_) or an execution token. An
 // operator may revoke its own credential or a named operator's; the owner's
 // own credential is revoked only by itself, or by auth recover, so no named
 // operator can lock the owner out.
-func (s *Server) revoke(c *call) (int, any, error) {
-	var in struct {
-		TokenID string `json:"token_id"`
-		Reason  string `json:"reason"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) revoke(c *call, in *wireRevokeRequest) (int, *wireRevoked, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	c.target = "credential/" + in.TokenID
@@ -1630,13 +1618,13 @@ func (s *Server) revoke(c *call) (int, any, error) {
 		if err != nil {
 			return 0, nil, err
 		}
-		return 200, map[string]any{"token_id": in.TokenID, "revoked_at": ts(at)}, nil
+		return 200, &wireRevoked{TokenID: in.TokenID, RevokedAt: ts(at)}, nil
 	}
 	at, err := s.o.Toolbelt.RevokeID(c.ctx, in.TokenID)
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"token_id": in.TokenID, "revoked_at": ts(at)}, nil
+	return 200, &wireRevoked{TokenID: in.TokenID, RevokedAt: ts(at)}, nil
 }
 
 type wireOperator struct {
@@ -1656,7 +1644,7 @@ type wireOperator struct {
 
 // listOperators is GET /auth/operators: every operator credential, active or
 // revoked, by name. It never shows a token.
-func (s *Server) listOperators(c *call) (int, any, error) {
+func (s *Server) listOperators(c *call) (int, *wireOperators, error) {
 	var out []wireOperator
 	err := s.read(c.ctx, func(tx storage.Tx) error {
 		out = []wireOperator{}
@@ -1689,7 +1677,16 @@ func (s *Server) listOperators(c *call) (int, any, error) {
 		}
 		return out[i].CreatedAt < out[j].CreatedAt
 	})
-	return 200, map[string]any{"operators": out}, nil
+	return 200, &wireOperators{Operators: out}, nil
+}
+
+// wireAddOperatorRequest is the body of POST /v1/auth/operators.
+type wireAddOperatorRequest struct {
+	Name   string  `json:"name"`
+	Role   string  `json:"role"`
+	Grants []Grant `json:"grants"`
+	ActFor string  `json:"act_for"`
+	TTL    string  `json:"ttl"`
 }
 
 // addOperator is POST /auth/operators: a credential for a named operator,
@@ -1705,15 +1702,8 @@ func (s *Server) listOperators(c *call) (int, any, error) {
 // scope's subtree; with grants, role (the daemon-wide one) may be left
 // out, and the operator then holds nothing beyond its grants. act_for
 // lets the credential act for subjects of that one kind (see subject.go).
-func (s *Server) addOperator(c *call) (int, any, error) {
-	var in struct {
-		Name   string  `json:"name"`
-		Role   string  `json:"role"`
-		Grants []Grant `json:"grants"`
-		ActFor string  `json:"act_for"`
-		TTL    string  `json:"ttl"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) addOperator(c *call, in *wireAddOperatorRequest) (int, *wireIssuedOperator, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if in.ActFor != "" {
@@ -1775,14 +1765,11 @@ func (s *Server) addOperator(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	c.w.Header().Set("Cache-Control", "no-store")
-	out := map[string]any{"name": in.Name, "role": in.Role, "grants": readGrants(in.Grants), "token_id": file.TokenID, "token": file.Token}
-	if in.ActFor != "" {
-		out["act_for"] = in.ActFor
-	}
+	out := wireIssuedOperator{Name: in.Name, Role: in.Role, Grants: readGrants(in.Grants), TokenID: file.TokenID, Token: file.Token, ActFor: in.ActFor}
 	if !expires.IsZero() {
-		out["expires_at"] = ts(expires)
+		out.ExpiresAt = ts(expires)
 	}
-	return 201, out, nil
+	return 201, &out, nil
 }
 
 // SweepOperators deletes the record of every operator credential whose
@@ -1894,7 +1881,7 @@ func (s *Server) toolbeltCall(c *call) (int, any, error) {
 		ExecutionID string          `json:"execution_id"`
 		Capability  string          `json:"capability"`
 	}
-	if err := c.decode(&in); err != nil {
+	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
 	}
 	if in.RequestID == "" {

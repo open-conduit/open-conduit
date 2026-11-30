@@ -200,7 +200,7 @@ func toRun(r runtime.Run) wireRun {
 	return out
 }
 
-func (s *Server) listRuns(c *call) (int, any, error) {
+func (s *Server) listRuns(c *call) (int, *wireList[wireRun], error) {
 	q, err := s.query(c, "runs", listFilters["runs"]...)
 	if err != nil {
 		return 0, nil, err
@@ -211,14 +211,14 @@ func (s *Server) listRuns(c *call) (int, any, error) {
 	// for every run would cost the whole history on every page. The
 	// executor is only in the attempt state, so that filter is checked as
 	// each run is built.
-	var out map[string]any
+	var out *wireList[wireRun]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		xs, e := tx.ListExecutions(domain.ID(q.filters["work_id"]))
 		if e != nil {
 			return e
 		}
 		works := map[domain.ID]domain.Work{}
-		var items []lazyKeyed
+		var items []lazyKeyed[wireRun]
 		for _, x := range xs {
 			w, ok := works[x.WorkID]
 			if !ok {
@@ -234,15 +234,15 @@ func (s *Server) listRuns(c *call) (int, any, error) {
 			if !c.sees(w.ScopeID) || !match(q, "scope_id", string(w.ScopeID)) || !match(q, "state", string(x.State)) || !match(q, "executor_binding", x.ExecutorBinding) || !match(q, "work_kind", w.Kind) || !match(q, "outcome", outcome) || !match(q, "work_id", string(x.WorkID)) {
 				continue
 			}
-			items = append(items, lazyKeyed{key: createdKey(x.CreatedAt, x.ID), build: func() (any, bool, error) {
+			items = append(items, lazyKeyed[wireRun]{key: createdKey(x.CreatedAt, x.ID), build: func() (wireRun, bool, error) {
 				r, e := runtime.RunOfInTx(tx, x, works)
 				if e != nil {
-					return nil, false, e
+					return wireRun{}, false, e
 				}
 				return toRun(r), match(q, "executor", r.Executor), nil
 			}})
 		}
-		out, e = s.lazyPage("runs", q, s.nowBound(), items)
+		out, e = lazyPage(s, "runs", q, s.nowBound(), items)
 		return e
 	})
 	if err != nil {
@@ -251,7 +251,7 @@ func (s *Server) listRuns(c *call) (int, any, error) {
 	return 200, out, nil
 }
 
-func (s *Server) getRun(c *call) (int, any, error) {
+func (s *Server) getRun(c *call) (int, *wireRun, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -262,7 +262,8 @@ func (s *Server) getRun(c *call) (int, any, error) {
 	if etag(c, r.Execution.Revision) {
 		return 0, nil, nil
 	}
-	return 200, toRun(r), nil
+	run := toRun(r)
+	return 200, &run, nil
 }
 
 // LiveTail bounds each output GET /runs/{id}/live returns by default;
@@ -275,7 +276,7 @@ const (
 // liveRun returns what a running attempt has written so far, through its
 // executor's optional extension.LiveExecutor: the same outputs, in the same
 // order, as the artifacts its result will publish.
-func (s *Server) liveRun(c *call) (int, any, error) {
+func (s *Server) liveRun(c *call) (int, *wireLiveRun, error) {
 	values := c.r.URL.Query()
 	tail := int64(LiveTail)
 	for k := range values {
@@ -304,11 +305,26 @@ func (s *Server) liveRun(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	items := make([]map[string]any, 0, len(outputs))
+	items := make([]wireLiveOutput, 0, len(outputs))
 	for _, o := range outputs {
-		items = append(items, map[string]any{"name": o.Name, "media_type": o.MediaType, "size": o.Size, "content": strings.ToValidUTF8(string(o.Content), "")})
+		items = append(items, wireLiveOutput{Name: o.Name, MediaType: o.MediaType, Size: o.Size, Content: strings.ToValidUTF8(string(o.Content), "")})
 	}
-	return 200, map[string]any{"run_id": string(r.Execution.ID), "outputs": items}, nil
+	return 200, &wireLiveRun{RunID: string(r.Execution.ID), Outputs: items}, nil
+}
+
+// wireLiveRun is what a running attempt has written so far.
+type wireLiveRun struct {
+	RunID   string           `json:"run_id"`
+	Outputs []wireLiveOutput `json:"outputs"`
+}
+
+// wireLiveOutput is one output's tail: Size is the whole output's length,
+// Content at most the tail asked for.
+type wireLiveOutput struct {
+	Name      string `json:"name"`
+	MediaType string `json:"media_type"`
+	Size      int64  `json:"size"`
+	Content   string `json:"content"`
 }
 
 // ---- doctor ----
@@ -335,7 +351,7 @@ func checkRank(status string) int {
 // extension-contributed checks (exporters, host watches, connection reach).
 // check_secrets=true explicitly resolves scoped references, reporting only
 // names and stable codes.
-func (s *Server) doctor(c *call) (int, any, error) {
+func (s *Server) doctor(c *call) (int, *wireDoctor, error) {
 	values := c.r.URL.Query()
 	checkSecrets := false
 	for k, v := range values {
@@ -369,7 +385,13 @@ func (s *Server) doctor(c *call) (int, any, error) {
 		}
 		out = append(out, wireCheck{Name: ch.Name, Status: ch.Status, Code: ch.Code, Detail: ch.Detail, Items: ch.Items})
 	}
-	return 200, map[string]any{"state": state, "checks": out}, nil
+	return 200, &wireDoctor{State: state, Checks: out}, nil
+}
+
+// wireDoctor is the worst check's status and every check.
+type wireDoctor struct {
+	State  string      `json:"state"`
+	Checks []wireCheck `json:"checks"`
 }
 
 func (s *Server) configChecks(ctx context.Context, checkSecrets bool) []runtime.Check {

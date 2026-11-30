@@ -219,7 +219,7 @@ func auditClient(ctx context.Context) string {
 // most 1000). An exporter streams it to a SIEM by asking again after the
 // last sequence it holds, and checks the chain as it goes
 // (domain.VerifyAuditChain); next_after is where to ask from next.
-func (s *Server) audit(c *call) (int, any, error) {
+func (s *Server) audit(c *call) (int, *wireAuditPage, error) {
 	q := c.r.URL.Query()
 	for k := range q {
 		if k != "after" && k != "limit" {
@@ -255,7 +255,7 @@ func (s *Server) audit(c *call) (int, any, error) {
 		out = append(out, toWireAudit(r))
 		next = r.Sequence
 	}
-	return 200, map[string]any{"records": out, "next_after": u64(next)}, nil
+	return 200, &wireAuditPage{Records: out, NextAfter: u64(next)}, nil
 }
 
 const maxAuditPage = 1000

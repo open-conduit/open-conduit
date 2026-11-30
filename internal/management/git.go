@@ -163,7 +163,7 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 	var in struct {
 		URL string `json:"url"`
 	}
-	if err := c.decode(&in); err != nil {
+	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
 	}
 	repo, err := gitRepository(in.URL)

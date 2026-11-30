@@ -89,14 +89,16 @@ func choices(a extension.Action) []string {
 	return a.Choices
 }
 
-func (s *Server) listScopeActions(c *call) (int, any, error) { return s.listActions(c, false) }
-func (s *Server) listWorkActions(c *call) (int, any, error)  { return s.listActions(c, true) }
-func (s *Server) invokeScopeAction(c *call) (int, any, error) {
-	return s.invokeAction(c, false)
+func (s *Server) listScopeActions(c *call) (int, *wireActions, error) { return s.listActions(c, false) }
+func (s *Server) listWorkActions(c *call) (int, *wireActions, error)  { return s.listActions(c, true) }
+func (s *Server) invokeScopeAction(c *call, in *wireActionRequest) (int, *wireActed, error) {
+	return s.invokeAction(c, in, false)
 }
-func (s *Server) invokeWorkAction(c *call) (int, any, error) { return s.invokeAction(c, true) }
+func (s *Server) invokeWorkAction(c *call, in *wireActionRequest) (int, *wireActed, error) {
+	return s.invokeAction(c, in, true)
+}
 
-func (s *Server) listActions(c *call, work bool) (int, any, error) {
+func (s *Server) listActions(c *call, work bool) (int, *wireActions, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -106,14 +108,11 @@ func (s *Server) listActions(c *call, work bool) (int, any, error) {
 	}
 	v, cancel := s.viewer(c.ctx)
 	defer cancel()
-	return 200, map[string]any{"actions": v.view(t, true, false).actions}, nil
+	return 200, &wireActions{Actions: v.view(t, true, false).actions}, nil
 }
 
-func (s *Server) invokeAction(c *call, work bool) (int, any, error) {
-	var in struct {
-		Input string `json:"input"`
-	}
-	if err := c.decode(&in); err != nil {
+func (s *Server) invokeAction(c *call, in *wireActionRequest, work bool) (int, *wireActed, error) {
+	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if len(in.Input) > 4096 {
@@ -136,5 +135,5 @@ func (s *Server) invokeAction(c *call, work bool) (int, any, error) {
 	if added {
 		status = 201
 	}
-	return status, map[string]any{"event": toEvent(accepted, t.Scope.ID), "message": msg}, nil
+	return status, &wireActed{Event: toEvent(accepted, t.Scope.ID), Message: msg}, nil
 }

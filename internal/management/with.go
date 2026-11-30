@@ -270,6 +270,22 @@ func (v *viewer) prune(tv targetView) targetView {
 
 // wireWorkWith is a listed Work with what with= asked for. A nil field was
 // not asked for; an asked-for field is a list, empty when there is nothing.
+// wireWorkList is a page of the Work list, with the total that match.
+type wireWorkList struct {
+	Items      []wireWorkWith `json:"items"`
+	NextCursor string         `json:"next_cursor"`
+	Total      int            `json:"total"`
+}
+
+// wireWorkFacets is what a view of Work can filter on among the Work that
+// match: its scopes, source families and latest attempts' executors.
+type wireWorkFacets struct {
+	Total     int      `json:"total"`
+	ScopeIDs  []string `json:"scope_ids"`
+	Sources   []string `json:"sources"`
+	Executors []string `json:"executors"`
+}
+
 type wireWorkWith struct {
 	wireWork
 	Actions *[]wireAction `json:"actions,omitempty"`
@@ -281,11 +297,11 @@ type wireWorkWith struct {
 // decorate adds each listed Work's runs, and its actions and panels,
 // computed as GET /work/{id}/actions and /panels compute them, viewWorkers
 // at a time.
-func (s *Server) decorate(ctx context.Context, items []any, ask map[string]bool, runs map[string][]wireRun, works map[string]domain.Work, scopes map[domain.ID]domain.Scope) {
+func (s *Server) decorate(ctx context.Context, items []wireWorkWith, ask map[string]bool, runs map[string][]wireRun, works map[string]domain.Work, scopes map[domain.ID]domain.Scope) {
 	if ask["runs"] && !ask["actions"] && !ask["panels"] {
 		for i, it := range items {
-			r := runs[it.(wireWork).ID]
-			items[i] = wireWorkWith{wireWork: it.(wireWork), Runs: &r}
+			r := runs[it.ID]
+			items[i].Runs = &r
 		}
 		return
 	}
@@ -299,8 +315,7 @@ func (s *Server) decorate(ctx context.Context, items []any, ask map[string]bool,
 		go func() {
 			defer wg.Done()
 			for i := range next {
-				ww, _ := items[i].(wireWork)
-				w := works[ww.ID]
+				w := works[items[i].ID]
 				views[i] = v.view(extension.ActionTarget{Scope: scopes[w.ScopeID], Work: &w}, ask["actions"], ask["panels"])
 			}
 		}()
@@ -311,7 +326,7 @@ func (s *Server) decorate(ctx context.Context, items []any, ask map[string]bool,
 	close(next)
 	wg.Wait()
 	for i, it := range items {
-		out := wireWorkWith{wireWork: it.(wireWork)}
+		out := wireWorkWith{wireWork: it.wireWork}
 		tv := v.prune(views[i])
 		if ask["actions"] {
 			out.Actions = &tv.actions

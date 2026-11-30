@@ -56,10 +56,10 @@ type wireLink struct {
 	URL   string `json:"url"`
 }
 
-func (s *Server) listScopePanels(c *call) (int, any, error) { return s.listPanels(c, false) }
-func (s *Server) listWorkPanels(c *call) (int, any, error)  { return s.listPanels(c, true) }
+func (s *Server) listScopePanels(c *call) (int, *wirePanels, error) { return s.listPanels(c, false) }
+func (s *Server) listWorkPanels(c *call) (int, *wirePanels, error)  { return s.listPanels(c, true) }
 
-func (s *Server) listPanels(c *call, work bool) (int, any, error) {
+func (s *Server) listPanels(c *call, work bool) (int, *wirePanels, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
 	}
@@ -69,7 +69,7 @@ func (s *Server) listPanels(c *call, work bool) (int, any, error) {
 	}
 	v, cancel := s.viewer(c.ctx)
 	defer cancel()
-	return 200, map[string]any{"panels": v.view(t, false, true).panels}, nil
+	return 200, &wirePanels{Panels: v.view(t, false, true).panels}, nil
 }
 
 func refersToActions(p extension.Panel) bool {

@@ -131,7 +131,7 @@ func (s *Server) secretStore() (*config.SecretStore, error) {
 // provider's store being its scheme), with where it is stored, whether it
 // resolves now and which references in the active config name it. Values
 // are read only to check they resolve, and never returned.
-func (s *Server) listSecrets(c *call) (int, any, error) {
+func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 	var err error
 	defer func() { s.observeOperator(c, "operator.secrets_listed", "", "", err) }()
 	store, err := s.secretStore()
@@ -250,7 +250,13 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 	if snapshot != nil {
 		def = snapshot.Settings.SecretStore.Scheme
 	}
-	return 200, map[string]any{"secrets": out, "default_store": def}, nil
+	return 200, &wireSecrets{Secrets: out, DefaultStore: def}, nil
+}
+
+// wirePutSecretRequest is the body of PUT /v1/secrets/{id}.
+type wirePutSecretRequest struct {
+	Value *string `json:"value"`
+	Store string  `json:"store"`
 }
 
 // putSecret is PUT /secrets/{name}: store or replace the value in the body
@@ -265,12 +271,8 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 // stored:NAME reads the secrets file, then a provider store, then the
 // keyring, so a write that a store earlier in that order would shadow is
 // refused, and a default write of a name a store already holds goes there.
-func (s *Server) putSecret(c *call) (int, any, error) {
+func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredSecret, error) {
 	name := c.params[0]
-	var in struct {
-		Value *string `json:"value"`
-		Store string  `json:"store"`
-	}
 	var err error
 	defer func() {
 		s.observeOperator(c, "operator.secret_stored", name, storeOf(in.Store), err)
@@ -279,7 +281,7 @@ func (s *Server) putSecret(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	if err = c.decode(&in); err != nil {
+	if err = c.decode(); err != nil {
 		return 0, nil, err
 	}
 	if in.Value == nil {
@@ -341,7 +343,7 @@ func (s *Server) putSecret(c *call) (int, any, error) {
 				return 0, nil, err
 			}
 		}
-		return 200, map[string]any{"name": name, "store": stored, "reference": ref, "fell_back": fellBack}, nil
+		return 200, &wireStoredSecret{Name: name, Store: stored, Reference: ref, FellBack: fellBack}, nil
 	}
 	in.Store = target
 	c.note("store", target)
@@ -370,14 +372,14 @@ func (s *Server) putSecret(c *call) (int, any, error) {
 	if prior != nil && prior.Reference != ref && store.Cache != nil {
 		store.Cache.Forget(prior.Reference)
 	}
-	return 200, map[string]any{"name": name, "store": target, "reference": ref, "fell_back": false}, nil
+	return 200, &wireStoredSecret{Name: name, Store: target, Reference: ref}, nil
 }
 
 // deleteSecret is DELETE /secrets/{name}: remove the name from the keyring,
 // the secrets file and the provider store that holds it, refused while a
 // reference in the active config reads it from any of them. No apply
 // commits between the check and the removal.
-func (s *Server) deleteSecret(c *call) (int, any, error) {
+func (s *Server) deleteSecret(c *call, in *noBody) (int, *wireRemovedSecret, error) {
 	name := c.params[0]
 	var err error
 	defer func() { s.observeOperator(c, "operator.secret_removed", name, "", err) }()
@@ -386,8 +388,7 @@ func (s *Server) deleteSecret(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	if len(c.body) > 0 {
-		var in struct{}
-		if err = c.decode(&in); err != nil {
+		if err = c.decode(); err != nil {
 			return 0, nil, err
 		}
 	}
@@ -451,7 +452,7 @@ func (s *Server) deleteSecret(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, map[string]any{"name": name, "removed": true}, nil
+	return 200, &wireRemovedSecret{Name: name, Removed: true}, nil
 }
 
 func storeOf(store string) string {

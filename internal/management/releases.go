@@ -17,18 +17,20 @@ type Releases interface {
 // installTimeout bounds checking for, downloading and installing a release.
 const installTimeout = 5 * time.Minute
 
+// wireInstallReleaseRequest is the body of POST /v1/releases/install.
+type wireInstallReleaseRequest struct {
+	Version string `json:"version"`
+}
+
 // installRelease is POST /releases/install: put the latest release in
 // place of the daemon's binaries. It needs admin, is refused over the
 // network, and installs only the version the caller names when it is
 // still the latest, so a stale page installs nothing. Each call is
 // recorded in the operator trail, refused or not.
-func (s *Server) installRelease(c *call) (int, any, error) {
-	var in struct {
-		Version string `json:"version"`
-	}
+func (s *Server) installRelease(c *call, in *wireInstallReleaseRequest) (int, *wireInstalledRelease, error) {
 	var err error
 	defer func() { s.observeOperator(c, "operator.release_installed", in.Version, "", err) }()
-	if err = c.decode(&in); err != nil {
+	if err = c.decode(); err != nil {
 		return 0, nil, err
 	}
 	c.note("version", in.Version)
@@ -55,5 +57,5 @@ func (s *Server) installRelease(c *call) (int, any, error) {
 		err = fail(502, "install_failed", ierr.Error())
 		return 0, nil, err
 	}
-	return 200, map[string]any{"version": latest}, nil
+	return 200, &wireInstalledRelease{Version: latest}, nil
 }

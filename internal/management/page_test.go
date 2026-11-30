@@ -15,10 +15,10 @@ func TestLazyPageBuildsOnlyThePage(t *testing.T) {
 	now := time.Unix(1000, 0)
 	s := &Server{o: Options{Now: func() time.Time { return now }, CursorKey: []byte("key")}}
 	var built []int
-	items := func() []lazyKeyed {
-		var out []lazyKeyed
+	items := func() []lazyKeyed[int] {
+		var out []lazyKeyed[int]
 		for i := range 10 {
-			out = append(out, lazyKeyed{key: fmt.Sprintf("%020d/%d", i, i), build: func() (any, bool, error) {
+			out = append(out, lazyKeyed[int]{key: fmt.Sprintf("%020d/%d", i, i), build: func() (int, bool, error) {
 				built = append(built, i)
 				return i, i%3 != 1, nil // 1, 4 and 7 drop out
 			}})
@@ -28,19 +28,19 @@ func TestLazyPageBuildsOnlyThePage(t *testing.T) {
 		return out
 	}
 	bound := s.nowBound()
-	var got []any
+	var got []int
 	q := listQuery{limit: 3}
 	for pages := 1; ; pages++ {
 		built = nil
-		out, err := s.lazyPage("runs", q, bound, items())
+		out, err := lazyPage(s, "runs", q, bound, items())
 		if err != nil {
 			t.Fatal(err)
 		}
-		got = append(got, out["items"].([]any)...)
+		got = append(got, out.Items...)
 		if pages == 1 && !slices.Equal(built, []int{0, 1, 2, 3, 4, 5}) {
 			t.Fatalf("first page built %v, want up to the item after it", built)
 		}
-		next := out["next_cursor"].(string)
+		next := out.NextCursor
 		if next == "" {
 			if pages != 3 {
 				t.Fatalf("%d pages, want 3", pages)
@@ -53,7 +53,7 @@ func TestLazyPageBuildsOnlyThePage(t *testing.T) {
 		}
 		q.cursor = &c
 	}
-	if want := []any{0, 2, 3, 5, 6, 8, 9}; !slices.Equal(got, want) {
+	if want := []int{0, 2, 3, 5, 6, 8, 9}; !slices.Equal(got, want) {
 		t.Fatalf("pages returned %v, want %v", got, want)
 	}
 }
