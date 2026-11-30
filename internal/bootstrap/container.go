@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,7 +247,7 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 	if f, ok := p.(extension.ContainerForwarder); ok && socket != "" {
 		host, err := f.Forward(ctx, domain.Payload{Schema: extension.ContainerConfigSchema, Data: append([]byte(nil), desc.Config...)})
 		if err == nil && host != "" {
-			if err = forwardAddress(host); err == nil {
+			if err = extension.ForwardAddress(host); err == nil {
 				_, err = d.endpoints.ServeTCP(state.ExecutionID, host)
 			}
 		}
@@ -748,19 +747,6 @@ func (d *daemon) sweepTerminals(ctx context.Context, all bool) {
 	} else if n > 0 {
 		d.log.Info("closed terminals no process was serving", "closed", n)
 	}
-}
-
-// forwardAddress checks an address a provider names for an execution's
-// toolbelt forward before the host serves on it: a literal loopback or
-// private IP (macOS's loopback, a Linux bridge's gateway), never an
-// unspecified one or a name, so no package can have the toolbelt served
-// on every interface or a public one.
-func forwardAddress(host string) error {
-	ip := net.ParseIP(host)
-	if ip == nil || ip.IsUnspecified() || !(ip.IsLoopback() || ip.IsPrivate()) {
-		return fmt.Errorf("the provider named %q, not a loopback or private IP address", host)
-	}
-	return nil
 }
 
 // ignoreMissing is err, unless it says the file wasn't there.

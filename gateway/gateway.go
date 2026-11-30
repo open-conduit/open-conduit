@@ -62,7 +62,9 @@ type Options struct {
 	Socket string
 	// Forward is where each toolbelt connection goes: "unix:<socket>" or
 	// "tcp:<file>", a file holding the host port, read for each connection
-	// so a restarted daemon's new port is picked up.
+	// so a restarted daemon's new port is picked up. A tcp forward is
+	// mutual TLS, with the CA and client certificate the host writes
+	// beside the file (extension.DialForward).
 	Forward string
 	// ForwardHost is the host a tcp forward dials (host.docker.internal).
 	ForwardHost string
@@ -430,19 +432,17 @@ func (g *Gateway) serveForward(l net.Listener) {
 	}
 }
 
-// dialToolbelt reaches the execution's toolbelt on the host.
+// dialToolbelt reaches the execution's toolbelt on the host: its socket,
+// or over mutual TLS the port the host serves, with the CA and client
+// certificate beside the port file (extension.DialForward), read for each
+// connection, never in cleartext.
 func (g *Gateway) dialToolbelt() (net.Conn, error) {
-	d := net.Dialer{Timeout: 10 * time.Second}
 	if path, ok := strings.CutPrefix(g.o.Forward, "unix:"); ok {
+		d := net.Dialer{Timeout: 10 * time.Second}
 		return d.Dial("unix", path)
 	}
 	file, _ := strings.CutPrefix(g.o.Forward, "tcp:")
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return nil, fmt.Errorf("no toolbelt port: %v", err)
-	}
-	port := strings.TrimSpace(string(raw))
-	return d.Dial("tcp", net.JoinHostPort(g.o.ForwardHost, port))
+	return extension.DialForward(context.Background(), file, g.o.ForwardHost)
 }
 
 // Parse reads `serve` flags, the image's contract: --listen (the proxy's

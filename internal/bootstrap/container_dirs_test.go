@@ -50,21 +50,6 @@ func TestAdoptLegacyContainerDirs(t *testing.T) {
 	}
 }
 
-// TestForwardAddress: the host serves a toolbelt forward only on a literal
-// loopback or private address a provider names.
-func TestForwardAddress(t *testing.T) {
-	for _, ok := range []string{"127.0.0.1", "172.17.0.1", "::1"} {
-		if err := forwardAddress(ok); err != nil {
-			t.Fatalf("%s refused: %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"0.0.0.0", "::", "8.8.8.8", "localhost", "example.com", ""} {
-		if err := forwardAddress(bad); err == nil {
-			t.Fatalf("%q accepted", bad)
-		}
-	}
-}
-
 // TestContainerSwitches: a container provider package gets the host's
 // container switches that are set, and nothing else of the daemon's
 // OPEN_CONDUIT_* environment.
