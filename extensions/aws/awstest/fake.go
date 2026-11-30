@@ -63,6 +63,8 @@ type Server struct {
 	FailS3 func(key string) bool
 	// S3PageSize bounds a listing's page; zero is 1000.
 	S3PageSize int
+	// S3Listed, when set, is told the prefix of every object listing.
+	S3Listed func(prefix string)
 }
 
 type key struct {

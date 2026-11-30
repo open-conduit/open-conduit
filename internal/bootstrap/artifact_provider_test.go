@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol/artifactstore"
 	"github.com/open-conduit/open-conduit/storage"
@@ -224,6 +226,55 @@ func TestProviderRestartsAfterItDies(t *testing.T) {
 	}
 }
 
+// A provider started again after it died claims the store again for the
+// installation that claimed it, so its sweep resumes, and refuses the store
+// if another installation took the location over meanwhile. A claim's
+// refusal crosses the process boundary naming the owner, and a provider
+// whose store keeps no marker says so.
+func TestProviderClaimsAgainAfterItDies(t *testing.T) {
+	ctx := context.Background()
+	const mine, theirs = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	for _, takenOver := range []bool{false, true} {
+		t.Setenv(crashMarkerEnv, filepath.Join(t.TempDir(), "crashed"))
+		location := filepath.Join(t.TempDir(), "store")
+		s, err := provider(t, "crash").Open(ctx, location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owned := s.(storage.OwnedLocation)
+		if err := owned.Claim(ctx, storage.Ownership{Installation: mine}); err != nil {
+			t.Fatal(err)
+		}
+		if err := owned.Claim(ctx, storage.Ownership{Installation: theirs}); !errors.Is(err, storage.ErrOwnedElsewhere) || !strings.Contains(err.Error(), mine) || !strings.Contains(err.Error(), location) {
+			t.Fatalf("another installation's claim through the provider: %v", err)
+		}
+		if _, err = s.List(ctx, "", 10); err == nil {
+			t.Fatal("the call the provider died during succeeded")
+		}
+		if takenOver {
+			if err := localfs.WriteOwner(location, theirs, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err = s.List(ctx, "", 10)
+		switch {
+		case takenOver && !errors.Is(err, storage.ErrOwnedElsewhere):
+			t.Fatalf("a restarted provider on a location taken over: %v, want ErrOwnedElsewhere", err)
+		case !takenOver && err != nil:
+			t.Fatalf("store did not recover: %v", err)
+		}
+		_ = s.Close()
+	}
+	s, err := provider(t, "stutter").Open(ctx, filepath.Join(t.TempDir(), "store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.(storage.OwnedLocation).Claim(ctx, storage.Ownership{Installation: mine}); !errors.Is(err, storage.ErrOwnershipUnsupported) {
+		t.Fatalf("a provider whose store keeps no marker: %v", err)
+	}
+}
+
 // crashBackend's process exits during its first List, once per marker.
 type crashBackend struct{ marker string }
 
@@ -238,6 +289,14 @@ func (b crashBackend) Open(ctx context.Context, location string) (storage.Artifa
 type crashStore struct {
 	storage.ArtifactStore
 	marker string
+}
+
+func (c crashStore) Claim(ctx context.Context, o storage.Ownership) error {
+	return c.ArtifactStore.(storage.OwnedLocation).Claim(ctx, o)
+}
+
+func (c crashStore) CheckOwner(ctx context.Context, installation string) error {
+	return c.ArtifactStore.(storage.OwnedLocation).CheckOwner(ctx, installation)
 }
 
 func (c crashStore) List(ctx context.Context, after string, limit int) ([]storage.StoredArtifact, error) {

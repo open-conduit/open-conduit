@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/open-conduit/open-conduit/storage"
@@ -110,25 +111,20 @@ func ParseArtifactLocation(location string) (S3Config, error) {
 
 // Open opens the store at location. It lists the bucket once, so a bucket
 // or identity that can't be reached fails here rather than on first use,
-// and answers. Clearing up what writers that died long ago left behind
-// goes on in the background, on the store's own context, so a backlog of
-// it never holds up the open, which the host bounds.
+// and answers. It changes nothing in the bucket: clearing up what writers
+// that died long ago left behind waits for the store to be claimed
+// (Claim), since until then the prefix may be another installation's.
 func (b *artifactBackend) Open(ctx context.Context, location string) (storage.ArtifactStore, error) {
 	c, err := ParseArtifactLocation(location)
 	if err != nil {
 		return nil, err
 	}
 	cx, cancel := context.WithCancel(context.Background())
-	a := &s3Artifacts{s3: &s3Store{o: b.o, keys: b.keys}, c: c, part: b.part, maxCopy: b.maxCopy, copyPart: b.copyPart, ctx: cx, cancel: cancel, writers: map[*s3Writer]struct{}{}}
+	a := &s3Artifacts{s3: &s3Store{o: b.o, keys: b.keys}, c: c, part: b.part, maxCopy: b.maxCopy, copyPart: b.copyPart, ctx: cx, cancel: cancel, writers: map[*s3Writer]struct{}{}, swept: make(chan struct{})}
 	if _, err := a.page(ctx, a.objects(), "", 1, ""); err != nil {
 		cancel()
 		return nil, fmt.Errorf("open %s: %w", location, err)
 	}
-	a.swept = make(chan struct{})
-	go func() {
-		defer close(a.swept)
-		a.sweep(a.ctx)
-	}()
 	return a, nil
 }
 
@@ -137,8 +133,12 @@ type s3Artifacts struct {
 	s3                      *s3Store
 	c                       S3Config
 	part, maxCopy, copyPart int64
-	// swept closes when the open's sweep has finished.
-	swept chan struct{}
+	// swept closes when the sweep a claim starts has finished; sweeping
+	// starts it once.
+	swept    chan struct{}
+	sweeping sync.Once
+	// started is set once the sweep has started, so Close waits for it.
+	started atomic.Bool
 	// ctx is the store's own, for writes and reads that outlive the call
 	// that started them; Close cancels it.
 	ctx    context.Context
@@ -713,7 +713,9 @@ func (a *s3Artifacts) Close() error {
 		_ = w.Close()
 	}
 	a.cancel()
-	<-a.swept
+	if a.started.Load() {
+		<-a.swept
+	}
 	return nil
 }
 
@@ -755,7 +757,7 @@ func (a *s3Artifacts) sweep(ctx context.Context) {
 			break
 		}
 		for _, u := range page.Uploads {
-			if strings.HasPrefix(u.Key, a.pending()) && u.Initiated.Before(cutoff) {
+			if a.sweepable(u.Key) && u.Initiated.Before(cutoff) {
 				a.abortUpload(ctx, u.Key, u.UploadID)
 			}
 		}
@@ -772,7 +774,7 @@ func (a *s3Artifacts) sweep(ctx context.Context) {
 			return
 		}
 		for _, x := range p.Contents {
-			if x.LastModified.Before(cutoff) {
+			if a.sweepable(x.Key) && x.LastModified.Before(cutoff) {
 				if err := a.deleteObject(ctx, x.Key); err != nil {
 					logf("removing %s: %v", x.Key, err)
 				}

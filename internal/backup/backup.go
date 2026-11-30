@@ -455,6 +455,16 @@ type Target struct {
 	// bundle's references have been checked, over the state the restore
 	// would publish.
 	Read func(storage.Tx) error
+	// Installation, when set, reads the installation the bundle is of from
+	// its state ("" for one from before installations had an ID). A named
+	// artifact location or event archive is claimed for it
+	// (storage.OwnedLocation) before anything is imported there, so a
+	// restore never fills a location another installation owns; for a
+	// bundle without one, a location claimed by anyone is refused.
+	Installation func(storage.Tx) (string, error)
+	// TakeOver replaces another installation's claim on the named
+	// locations instead of refusing them, as the operator forced.
+	TakeOver bool
 }
 
 // Restore verifies all bundle bytes before publishing a new isolated state
@@ -571,6 +581,10 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	// A named archive is opened and checked empty before anything is
 	// copied, as a named artifact store is.
 	var named storage.EventArchive
+	claim, err := restoreClaim(ctx, backend, database, now, target)
+	if err != nil {
+		return err
+	}
 	if target.EventArchiveLocation != "" && !target.CheckOnly {
 		if target.EventArchive == nil {
 			return fmt.Errorf("backup: an event archive location needs its backend: %w", storage.ErrInvalid)
@@ -579,12 +593,18 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			return err
 		}
 		defer named.Close()
+		if err = claim("event archive", named); err != nil {
+			return err
+		}
 	}
 	if target.ArtifactLocation != "" {
 		if external, err = openEmpty(ctx, target.Artifacts, target.ArtifactLocation); err != nil {
 			return err
 		}
 		defer external.Close()
+		if err = claim("artifact store", external); err != nil {
+			return err
+		}
 		defer func() {
 			if err == nil || published {
 				return
@@ -999,6 +1019,48 @@ func Inspect(bundle string) (Info, error) {
 		build, _ = parseRecords(build)
 	}
 	return Info{PreUpgrade: preUpgrade, Records: m.records(), Backend: m.backend(), Schema: m.Schema, Build: build, CreatedAt: m.CreatedAt, Artifacts: len(m.Artifacts) + len(m.SharedArtifacts), Omitted: len(m.Omitted), DatabaseSHA256: m.DatabaseSHA256}, nil
+}
+
+// restoreClaim reads the bundle's installation (Target.Installation) and
+// answers with how a named location is claimed for it.
+func restoreClaim(ctx context.Context, backend storage.Backend, database string, now time.Time, target Target) (func(what string, location any) error, error) {
+	if target.Installation == nil || target.CheckOnly || (target.ArtifactLocation == "" && target.EventArchiveLocation == "") {
+		return func(string, any) error { return nil }, nil
+	}
+	var installation string
+	if err := backend.ReadSnapshot(ctx, database, now, func(tx storage.Tx) error {
+		var err error
+		installation, err = target.Installation(tx)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return func(what string, location any) error {
+		owned, ok := location.(storage.OwnedLocation)
+		if !ok {
+			return nil
+		}
+		var err error
+		switch {
+		case installation != "":
+			err = owned.Claim(ctx, storage.Ownership{Installation: installation, TakeOver: target.TakeOver})
+		case target.TakeOver:
+			// Nothing to claim it for: the daemon's first start makes the
+			// ID, and a claim another installation holds would refuse it.
+			if err = owned.CheckOwner(ctx, ""); errors.Is(err, storage.ErrOwnedElsewhere) {
+				return fmt.Errorf("backup: the %s: %w; the bundle predates installation IDs, so it can't take the location over: clear the location's ownership marker first", what, err)
+			}
+		default:
+			err = owned.CheckOwner(ctx, "")
+		}
+		switch {
+		case errors.Is(err, storage.ErrOwnershipUnsupported):
+			return nil
+		case errors.Is(err, storage.ErrOwnedElsewhere):
+			return fmt.Errorf("backup: the %s: %w; restore into a location of its own, or take this one over with --take-over-storage", what, err)
+		}
+		return err
+	}, nil
 }
 
 // openEmpty opens the store a restore imports into and refuses one that

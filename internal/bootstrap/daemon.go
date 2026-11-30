@@ -541,6 +541,14 @@ func Serve(ctx context.Context, o Options) (err error) {
 		}
 	}
 	d.recordBuild(ctx, store)
+	// The installation's ID, made on its first start, claims the event
+	// archive and the artifact store before either is used, so a
+	// storage.json copied from another installation can't turn this one
+	// loose on that one's data.
+	if err = d.openInstallation(ctx, store); err != nil {
+		return err
+	}
+	ownership := storage.Ownership{Installation: d.containerHost()}
 	archived, err := archiveOf(o.StateDir)
 	if err != nil {
 		return fmt.Errorf("event archive: %w", err)
@@ -550,6 +558,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 		return fmt.Errorf("event archive: %w", err)
 	}
 	defer archive.Close()
+	unmarked, err := claimStorage(ctx, ownership, ownedStorage{"event archive", archive})
+	if err != nil {
+		return err
+	}
 	if err := archived.holdsHistory(ctx, store, d.now(), archive); err != nil {
 		return fmt.Errorf("event archive: %w", err)
 	}
@@ -648,10 +660,19 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.rebuildAtStart(ctx, d.compactor, d.storedSettings(ctx))
 	// The store is the state directory's chosen artifact backend; an
 	// unknown one stops the daemon rather than open an empty store.
-	if _, d.artifacts, err = openArtifacts(context.Background(), o.StateDir); err != nil {
+	_, artifacts, err := openArtifacts(context.Background(), o.StateDir)
+	if err != nil {
 		return fmt.Errorf("artifacts: %w", err)
 	}
+	d.artifacts = artifacts
 	defer d.artifacts.Close()
+	more, err := claimStorage(ctx, ownership, ownedStorage{"artifact store", artifacts})
+	if err != nil {
+		return err
+	}
+	for _, what := range append(unmarked, more...) {
+		d.log.Warn("storage can't record which installation owns it; nothing stops another installation using it", "storage", what)
+	}
 	d.backups.source = backend
 	if err = d.startBackups(backend.name, store); err != nil {
 		return fmt.Errorf("backups: %w", err)
@@ -677,9 +698,6 @@ func Serve(ctx context.Context, o Options) (err error) {
 	defer d.stopRunning()
 	d.openResources()
 	d.openSandboxes()
-	if err = d.openContainers(ctx); err != nil {
-		return err
-	}
 	d.sites.dir = filepath.Join(d.o.StateDir, "sites")
 	// The packages are catalogued before the configuration opens, so their
 	// validators check it (07-03), and those the generation it opens uses
@@ -942,7 +960,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}

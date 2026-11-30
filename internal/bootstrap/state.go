@@ -683,6 +683,8 @@ func checkState(ctx context.Context, stateDir string) (cli.StateReport, error) {
 		add("artifacts", "ok", "complete", fmt.Sprintf("%s store: %d referenced artifacts present", art.name, refs))
 		files.Close()
 	}
+	owned := stateOwnership(ctx, stateDir, store)
+	add(owned.Name, owned.Status, owned.Code, strings.Join(append([]string{owned.Detail}, owned.Items...), "; "))
 	if lostRefs > 0 {
 		add("artifacts_lost", "info", "lost_in_restore", fmt.Sprintf("%d artifact references point at content a replica restore couldn't bring back", lostRefs))
 	}

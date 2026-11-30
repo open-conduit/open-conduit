@@ -32,6 +32,9 @@ type ArtifactHarness struct {
 	// Corrupt changes the stored bytes of ref at location without
 	// changing their length. The store at location is closed.
 	Corrupt func(t *testing.T, location string, ref storage.ArtifactRef)
+	// Nested names a location inside location, for a backend whose
+	// locations nest (a prefix, a directory); nil when they don't.
+	Nested func(location string) string
 }
 
 // ArtifactCase is one artifact guarantee.
@@ -65,6 +68,9 @@ func ArtifactCases() []ArtifactCase {
 		{"list_pages_committed_content_once_in_id_order", artifactList},
 		{"import_publishes_exactly_the_ref_or_nothing", artifactImport},
 		{"identical_content_gets_a_new_id", artifactFreshID},
+		{"a_claimed_location_refuses_another_installation", artifactRefusesAnotherInstallation},
+		{"a_forced_take_over_replaces_the_claim", artifactTakeOver},
+		{"a_nested_location_is_refused_to_another_installation", artifactRefusesNested},
 	}
 }
 

@@ -128,6 +128,11 @@ func (o *operator) offlineDoctor(cx context.Context, nr *notRunningError) client
 	if o.env.FilesystemCheck != nil {
 		d.Checks = append(d.Checks, o.env.FilesystemCheck(o.stateDir()))
 	}
+	if o.env.OwnershipCheck != nil {
+		if c, ok := o.env.OwnershipCheck(cx, o.stateDir()); ok {
+			d.Checks = append(d.Checks, c)
+		}
+	}
 	path := o.configPath("")
 	if data, err := os.ReadFile(path); err != nil {
 		d.Checks = append(d.Checks, client.Check{Name: "config", Status: "fail", Code: "missing", Detail: fmt.Sprintf("no config at %s; create one with open-conduit init", path)})

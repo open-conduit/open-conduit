@@ -824,3 +824,71 @@ func (s *Store) Close() error {
 }
 
 var _ storage.ArtifactStore = (*Store)(nil)
+
+var _ storage.OwnedLocation = (*Store)(nil)
+
+// Claim records the installation that owns the store's directory in its
+// marker (localfs.OwnerFile). A directory holding another installation's
+// store, or one inside it, is refused too: the outer store's collection and
+// clean-up don't reach into a nested one today, but one moved or opened
+// with a different layout would. A store being claimed for the first time
+// reads its tree, but for objects/, for a nested marker; once claimed, a
+// store made inside it later finds this marker above it instead.
+func (s *Store) Claim(ctx context.Context, o storage.Ownership) error {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	holder, err := localfs.ReadOwner(s.root)
+	if err != nil {
+		return err
+	}
+	write, err := storage.ClaimOf("the artifact store at "+s.root, holder, o)
+	if err != nil {
+		return err
+	}
+	if err := s.nested(o.Installation, holder == ""); err != nil {
+		return err
+	}
+	if !write {
+		return nil
+	}
+	return localfs.WriteOwner(s.root, o.Installation, time.Now())
+}
+
+// CheckOwner reports a claim on the store's directory, or one nesting with
+// it, that isn't installation's.
+func (s *Store) CheckOwner(ctx context.Context, installation string) error {
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if err := s.available(); err != nil {
+		return err
+	}
+	holder, err := localfs.ReadOwner(s.root)
+	if err != nil {
+		return err
+	}
+	if err := storage.CheckOf("the artifact store at "+s.root, holder, installation); err != nil {
+		return err
+	}
+	return s.nested(installation, holder == "")
+}
+
+func (s *Store) nested(installation string, within bool) error {
+	// objects/ holds every committed artifact and is never read for
+	// markers, so the first claim of a large store stays quick; a store
+	// nested in it is out of this one's reach, which reads only its own
+	// fan-out layout there.
+	holder, where, err := localfs.NestedOwner(s.root, installation, within, "objects")
+	if err != nil {
+		return err
+	}
+	if holder != "" {
+		return fmt.Errorf("the artifact store at %s nests with %s: %w", s.root, where, storage.OwnedBy("the artifact store at "+where, holder))
+	}
+	return nil
+}

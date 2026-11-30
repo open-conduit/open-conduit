@@ -50,6 +50,25 @@ func (b weakenedArchiveBackend) Open(ctx context.Context, location string) (stor
 	return weakenedArchive{a, b.mode}, nil
 }
 
+// Claim accepts every installation in mode "unowned" and drops a takeover
+// in mode "takeover"; otherwise it is the archive's.
+func (a weakenedArchive) Claim(ctx context.Context, o storage.Ownership) error {
+	switch a.mode {
+	case "unowned":
+		return nil
+	case "takeover":
+		o.TakeOver = false
+	}
+	return a.EventArchive.(storage.OwnedLocation).Claim(ctx, o)
+}
+
+func (a weakenedArchive) CheckOwner(ctx context.Context, installation string) error {
+	if a.mode == "unowned" {
+		return nil
+	}
+	return a.EventArchive.(storage.OwnedLocation).CheckOwner(ctx, installation)
+}
+
 func (a weakenedArchive) PutEvents(ctx context.Context, events []domain.AcceptedEvent) error {
 	if a.mode == "encoding" {
 		for _, e := range events {
@@ -147,6 +166,8 @@ func TestWeakenedEventArchivesAreRejected(t *testing.T) {
 		{"type", "scope_and_type_reads_select_by_the_record", "type events"},
 		{"correlation", "correlation_events_select_by_the_key", "correlation events"},
 		{"forgets", "records_survive_reopen", "records after reopen"},
+		{"unowned", "a_claimed_archive_refuses_another_installation", "want ErrOwnedElsewhere"},
+		{"takeover", "a_forced_take_over_replaces_the_claim", "a forced takeover"},
 	} {
 		t.Run(negative.mode, func(t *testing.T) {
 			var dirs []string

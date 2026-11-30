@@ -61,6 +61,11 @@ const (
 	MethodImportWrite  = "artifactstore.import_write"
 	MethodImportFinish = "artifactstore.import_finish"
 	MethodImportAbort  = "artifactstore.import_abort"
+	// MethodClaim and MethodCheckOwner are the store's ownership marker
+	// (storage.OwnedLocation). A provider whose store keeps none answers
+	// them with protocol.CodeMethodNotFound.
+	MethodClaim      = "artifactstore.claim"
+	MethodCheckOwner = "artifactstore.check_owner"
 )
 
 // Methods lists every method a provider serves.
@@ -68,6 +73,7 @@ var Methods = []string{
 	MethodInitialize, MethodCreate, MethodWrite, MethodCommit, MethodAbort,
 	MethodOpen, MethodRead, MethodCloseReader, MethodDelete, MethodList,
 	MethodImportBegin, MethodImportWrite, MethodImportFinish, MethodImportAbort,
+	MethodClaim, MethodCheckOwner,
 }
 
 // Error codes for the storage errors the shared protocol has no code for.
@@ -76,6 +82,9 @@ var Methods = []string{
 const (
 	CodeCorrupt = "artifact_corrupt"
 	CodeInUse   = "artifact_in_use"
+	// CodeOwnedElsewhere is storage.ErrOwnedElsewhere; its message names
+	// the conflict and crosses to the host.
+	CodeOwnedElsewhere = "artifact_owned_elsewhere"
 )
 
 // Ref is an artifact reference on the wire.
@@ -132,6 +141,17 @@ type ReadResult struct {
 	EOF   bool   `json:"eof,omitempty"`
 }
 
+// ClaimParams is MethodClaim's input (storage.Ownership).
+type ClaimParams struct {
+	Installation string `json:"installation"`
+	TakeOver     bool   `json:"take_over,omitempty"`
+}
+
+// CheckOwnerParams is MethodCheckOwner's input.
+type CheckOwnerParams struct {
+	Installation string `json:"installation"`
+}
+
 // ListParams is MethodList's input.
 type ListParams struct {
 	After string `json:"after,omitempty"`
@@ -154,6 +174,10 @@ func encodeError(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.Is(err, storage.ErrOwnedElsewhere):
+		return protocol.Errorf(CodeOwnedElsewhere, err.Error())
+	case errors.Is(err, storage.ErrOwnershipUnsupported):
+		return protocol.Errorf(protocol.CodeMethodNotFound, "the store keeps no ownership marker")
 	case errors.Is(err, storage.ErrCorrupt):
 		return protocol.Errorf(CodeCorrupt, "artifact content is corrupt")
 	case errors.Is(err, storage.ErrInUse):
@@ -179,6 +203,16 @@ func decodeError(err error) error {
 		code = op.Code
 	}
 	switch code {
+	case CodeOwnedElsewhere:
+		msg := "another installation owns the location"
+		var pe *protocol.Error
+		switch {
+		case op != nil && op.Message != "":
+			msg = op.Message
+		case errors.As(err, &pe) && pe.Message != "":
+			msg = pe.Message
+		}
+		return ownedElsewhere(msg)
 	case CodeCorrupt:
 		return fmt.Errorf("artifact provider: %w", storage.ErrCorrupt)
 	case CodeInUse:
@@ -192,6 +226,12 @@ func decodeError(err error) error {
 	}
 	return fmt.Errorf("artifact provider: %w", err)
 }
+
+// ownedElsewhere is storage.ErrOwnedElsewhere as the provider described it.
+type ownedElsewhere string
+
+func (e ownedElsewhere) Error() string        { return "artifact provider: " + string(e) }
+func (e ownedElsewhere) Is(target error) bool { return target == storage.ErrOwnedElsewhere }
 
 // Serve runs backend as a provider over in and out until the host closes
 // the connection or ctx ends. It closes whatever the host left open.
@@ -302,6 +342,26 @@ func (s *server) serve(ctx context.Context, method string, raw json.RawMessage) 
 		return nil, err
 	}
 	switch method {
+	case MethodClaim:
+		var p ClaimParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		owned, ok := store.(storage.OwnedLocation)
+		if !ok {
+			return nil, storage.ErrOwnershipUnsupported
+		}
+		return struct{}{}, owned.Claim(ctx, storage.Ownership{Installation: p.Installation, TakeOver: p.TakeOver})
+	case MethodCheckOwner:
+		var p CheckOwnerParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		owned, ok := store.(storage.OwnedLocation)
+		if !ok {
+			return nil, storage.ErrOwnershipUnsupported
+		}
+		return struct{}{}, owned.CheckOwner(ctx, p.Installation)
 	case MethodCreate:
 		var p CreateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

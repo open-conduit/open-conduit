@@ -166,6 +166,12 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 			s3Fail(w, 503, "SlowDown")
 			return
 		}
+		// A conditional write (If-None-Match: *) creates the object only
+		// when it is absent, as S3 does.
+		if _, held := s.objects[key]; held && r.Header.Get("If-None-Match") == "*" {
+			s3Fail(w, 412, "PreconditionFailed")
+			return
+		}
 		s.put(key, bytes.Clone(body))
 	case r.Method == http.MethodHead:
 		if _, ok := s.objects[key]; !ok {
@@ -253,6 +259,9 @@ func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix, keyMarker, idM
 }
 
 func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, startAfter, token string, maxKeys int) {
+	if s.S3Listed != nil {
+		s.S3Listed(prefix)
+	}
 	root := strings.TrimSuffix(bucket, "/") + "/"
 	sizes := map[string]int{}
 	times := map[string]time.Time{}

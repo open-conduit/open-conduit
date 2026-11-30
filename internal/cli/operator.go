@@ -61,6 +61,11 @@ type Env struct {
 	// can say why a daemon refuses to start on it. Only the open-conduit
 	// entrypoint supplies it.
 	FilesystemCheck func(stateDir string) client.Check
+	// OwnershipCheck reports whether another installation has claimed the
+	// stopped daemon's artifact store or event archive, so doctor can say
+	// why it refuses to start; ok is false when it can't look. Only the
+	// open-conduit entrypoint supplies it.
+	OwnershipCheck func(ctx context.Context, stateDir string) (check client.Check, ok bool)
 	// Extensions manages installed extension packages and runs the
 	// conformance runner (07-03); only the open-conduit entrypoint
 	// supplies it.

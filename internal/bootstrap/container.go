@@ -59,7 +59,14 @@ func (c *containerState) reconcileFailed() error {
 // openContainers loads this installation's container labels, making its
 // ID on first start.
 func (d *daemon) openContainers(ctx context.Context) error {
-	hosts, err := d.loadContainerHosts(ctx)
+	return d.openInstallation(ctx, d.coord)
+}
+
+// openInstallation is openContainers on store, which the daemon does as
+// soon as its state is open: the ID claims the artifact store and event
+// archive (claimStorage) before either is used.
+func (d *daemon) openInstallation(ctx context.Context, store storage.Store) error {
+	hosts, err := d.loadContainerHosts(ctx, store)
 	if err != nil {
 		return fmt.Errorf("the container host label: %w", err)
 	}
@@ -156,9 +163,9 @@ func legacyContainerHost(state string) string {
 // hash as a former label, since a daemon upgraded mid-run still has
 // containers under it. They are kept in the store, so a restored backup
 // keeps the ID: it is the same installation.
-func (d *daemon) loadContainerHosts(ctx context.Context) (extension.ContainerHosts, error) {
+func (d *daemon) loadContainerHosts(ctx context.Context, store storage.Store) (extension.ContainerHosts, error) {
 	var hosts extension.ContainerHosts
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := store.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
 		raw, err := tx.Get(containerHostNamespace, containerHostKey)
 		if err == nil {
 			var r containerHostRecord
