@@ -198,7 +198,7 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 		}
 	}
 	// A stored: reference counts against the entry it reads, in the order
-	// the resolver reads them. With none, it has a row of its own, so a
+	// the resolver reads them, skipping the stores the policy leaves out. With none, it has a row of its own, so a
 	// reference to a value not stored yet shows as failing.
 	for ref, pointers := range refs {
 		name, ok := strings.CutPrefix(ref, config.StoredScheme+":")
@@ -207,11 +207,11 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 		}
 		k := key{config.StoredScheme, name, ""}
 		switch {
-		case slices.Contains(names, name):
+		case slices.Contains(names, name) && store.Policy.AllowsScheme(config.StoreFile):
 			k.store = config.StoreFile
 		case inProvider[name] != (key{}):
 			k = inProvider[name]
-		case found[key{config.StoreKeyring, name, ""}] != "":
+		case found[key{config.StoreKeyring, name, ""}] != "" && store.Policy.AllowsScheme(config.StoreKeyring):
 			k.store = config.StoreKeyring
 		}
 		if _, ok := found[k]; !ok {
@@ -309,7 +309,9 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 		err = secretStoreError(err)
 		return 0, nil, err
 	}
-	inFile := slices.Contains(names, name)
+	// A secrets file the policy leaves out isn't read by stored:, so it
+	// shadows nothing.
+	inFile := slices.Contains(names, name) && store.Policy.AllowsScheme(config.StoreFile)
 	target := in.Store
 	switch {
 	case target != "":

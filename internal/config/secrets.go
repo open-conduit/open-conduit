@@ -127,7 +127,8 @@ func (r *Resolver) ResolveNamed(ctx context.Context, name, ref string) (string, 
 		return "", &secretError{code: "invalid_reference"}
 	}
 	scheme, rest, _ := strings.Cut(ref, ":")
-	if !r.Policy.AllowsScheme(scheme) {
+	// A stored: reference is checked store by store as it is read.
+	if scheme != StoredScheme && !r.Policy.AllowsScheme(scheme) {
 		return "", &secretError{code: PolicyDenied}
 	}
 	var v string
@@ -169,13 +170,15 @@ func (r *Resolver) ResolveNamed(ctx context.Context, name, ref string) (string, 
 
 // stored reads the value the daemon's secret store holds under name: the
 // secrets file's if it has the name, else the provider reference's the
-// store wrote it to (Stored), else the keyring's. The store refuses a write
-// a store earlier in that order would shadow, so the order can't serve a
-// stale value. A secrets file that exists but can't be read, or a record
-// of provider writes that can't be read, fails rather than falling through
-// to a value it might replace.
+// store wrote it to (Stored), else the keyring's. It reads only the stores
+// the policy allows, so a policy that leaves out the file and the keyring
+// means neither is read, and a provider reference is checked as any other.
+// The store refuses a write a store earlier in that order would shadow, so
+// the order can't serve a stale value. A secrets file that exists but
+// can't be read, or a record of provider writes that can't be read, fails
+// rather than falling through to a value it might replace.
 func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
-	if r.SecretsFile != "" {
+	if r.SecretsFile != "" && r.Policy.AllowsScheme(StoreFile) {
 		_, err := os.Lstat(r.SecretsFile)
 		switch {
 		case err == nil:
@@ -200,6 +203,9 @@ func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
 			}
 			return v, ""
 		}
+	}
+	if !r.Policy.AllowsScheme(StoreKeyring) {
+		return "", "stored_missing"
 	}
 	v, err := r.fromKeyring(ctx, name)
 	if err != nil {

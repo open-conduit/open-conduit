@@ -257,3 +257,45 @@ func TestUnregisteredNames(t *testing.T) {
 		t.Fatalf("an unrelated error named %v", got)
 	}
 }
+
+// A stored: reference is allowed when the policy allows the store it
+// resolves to: settings.secret_store's scheme, or the keyring or the file
+// when there is none. Listing stored allows nothing.
+func TestPolicyJudgesStoredReferencesByTheirStore(t *testing.T) {
+	reg := func(policy string) Registry {
+		return Registry{Policy: mustPolicy(t, policy), SecretSchemes: map[string]string{"vault": "vault"}, WritableSecretSchemes: map[string]bool{"vault": true}}
+	}
+	doc := func(store string) []byte {
+		settings := `{}`
+		if store != "" {
+			settings = `{"secret_store":{"scheme":"` + store + `"}}`
+		}
+		return []byte(`{"version":1,"settings":` + settings + `,"connections":[],
+ "scopes":[{"id":"root","name":"Root","secret_refs":{"token":"stored:model-key"}}]}`)
+	}
+	const ref = "scopes/0/secret_refs/token"
+	only := `{"version":1,"secret_schemes":["vault"]}`
+	if _, err := Validate(doc("vault"), reg(only)); err != nil {
+		t.Fatalf("stored: resolving to the allowed provider: %v", err)
+	}
+	// Negative controls: the same reference resolving to the keyring or the
+	// file is refused, and naming stored doesn't allow it.
+	for _, store := range []string{"", StoreKeyring, StoreFile} {
+		if _, err := Validate(doc(store), reg(only)); denied(t, err)[ref] == "" {
+			t.Fatalf("store %q: stored: allowed: %v", store, err)
+		}
+	}
+	if _, err := Validate(doc(""), reg(`{"version":1,"secret_schemes":["stored","vault"]}`)); denied(t, err)[ref] == "" {
+		t.Fatalf("listing stored allowed it: %v", err)
+	}
+	for _, c := range []struct{ policy, store string }{
+		{`{"version":1,"secret_schemes":["file"]}`, ""},
+		{`{"version":1,"secret_schemes":["keyring"]}`, ""},
+		{`{"version":1,"secret_schemes":["keyring"]}`, StoreKeyring},
+		{`{"version":1,"secret_schemes":["vault","file"]}`, "vault"},
+	} {
+		if _, err := Validate(doc(c.store), reg(c.policy)); err != nil {
+			t.Fatalf("%s with store %q: %v", c.policy, c.store, err)
+		}
+	}
+}
