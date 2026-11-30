@@ -34,6 +34,8 @@ type fakeContainers struct {
 		policy extension.ContainerPolicy
 	}
 	n int
+	// size is the size Create reports, nil for none.
+	size *extension.ContainerSize
 }
 
 func newFakeContainers() *fakeContainers {
@@ -54,7 +56,7 @@ func (f *fakeContainers) Create(_ context.Context, p extension.ContainerPlan, la
 	id := "c" + string(rune('0'+f.n))
 	f.created = append(f.created, labels)
 	f.containers[id] = &extension.ContainerState{Ref: extension.ContainerRef{ID: id, Labels: labels}, Daemon: f.daemon, Image: p.Image}
-	return extension.ContainerCreated{Ref: extension.ContainerRef{ID: id, Labels: labels}, Daemon: f.daemon, Argv: []string{"open-conduit", "container", "run", id}}, nil
+	return extension.ContainerCreated{Ref: extension.ContainerRef{ID: id, Labels: labels}, Daemon: f.daemon, Argv: []string{"open-conduit", "container", "run", id}, Size: f.size}, nil
 }
 
 // start is what the wrapper's helper does: it starts the container.
@@ -191,8 +193,8 @@ func TestContainerLaunchCreatesAndPins(t *testing.T) {
 	if _, err := sized.bind(newFakeContainers(), containerConfig(testImage, `,"limits":{"cpus":4,"memory":"8g"}`), nil).Launch(context.Background(), sized.needs(), sized.launch()); err != nil {
 		t.Fatal(err)
 	}
-	if got := sized.pins[0]; got.CPUs != 4 || got.Memory != "8g" {
-		t.Errorf("pin %+v, want the planned cpus and memory", got)
+	if got := sized.pins[0]; got.CPUs != 4 || got.Memory != "8g" || got.Size != nil {
+		t.Errorf("pin %+v, want the planned cpus and memory and no reported size", got)
 	}
 	l := f.created[0]
 	if l[extension.ContainerLabelHost] != "host-a" || l[extension.ContainerLabelExecution] != "x" || l[extension.ContainerLabelSegment] != "1" || l[extension.ContainerLabelDigest] != p.Digest {
@@ -203,6 +205,47 @@ func TestContainerLaunchCreatesAndPins(t *testing.T) {
 	}
 	if !contains(f.planned.needs.Deny, h.state) || !contains(f.planned.needs.Read, filepath.Dir(h.toolbelt)) {
 		t.Errorf("needs %+v, want the protected set and the shared paths merged", f.planned.needs)
+	}
+}
+
+// A provider that reports the size it provisioned has it pinned beside the
+// limits the binding asked for; one that reports an incomplete size has its
+// container removed and the launch refused.
+func TestContainerLaunchPinsTheReportedSize(t *testing.T) {
+	const gib = int64(1) << 30
+	h := newContainerHost(t)
+	f := newFakeContainers()
+	f.size = &extension.ContainerSize{CPUs: 4, MemoryBytes: 16 * gib}
+	if _, err := h.bind(f, containerConfig(testImage, `,"limits":{"cpus":3,"memory":"12g"}`), nil).Launch(context.Background(), h.needs(), h.launch()); err != nil {
+		t.Fatal(err)
+	}
+	got := h.pins[0]
+	if got.Size == nil || *got.Size != *f.size || got.Size == f.size || got.CPUs != 3 || got.Memory != "12g" {
+		t.Errorf("pin %+v (size %+v), want the reported size copied beside the planned limits", got, got.Size)
+	}
+	for _, bad := range []extension.ContainerSize{{CPUs: 4}, {MemoryBytes: gib}, {CPUs: -1, MemoryBytes: gib}} {
+		h := newContainerHost(t)
+		f := newFakeContainers()
+		f.size = &bad
+		_, err := h.bind(f, containerConfig(testImage, ""), nil).Launch(context.Background(), h.needs(), h.launch())
+		if !errors.Is(err, extension.ErrSandboxUnavailable) || len(h.pins) != 0 || len(f.removed) != 1 {
+			t.Errorf("size %+v: err %v, pins %+v, removed %v; want refused, unpinned and removed", bad, err, h.pins, f.removed)
+		}
+	}
+}
+
+func TestParseMemory(t *testing.T) {
+	const kib, mib, gib = int64(1) << 10, int64(1) << 20, int64(1) << 30
+	for in, want := range map[string]int64{"512": 512, "512b": 512, "64k": 64 * kib, "8192m": 8 * gib, "8g": 8 * gib, "8G": 8 * gib, "8gb": 8 * gib, "8GiB": 8 * gib, "1t": 1024 * gib, "300Mi": 300 * mib,
+		"1.5g": 3 * gib / 2, "0.5G": gib / 2, "512 m": 512 * mib, "8 GiB": 8 * gib, "1p": 1 << 50, "1.0000000001k": kib} {
+		if got, err := extension.ParseMemory(in); err != nil || got != want {
+			t.Errorf("ParseMemory(%q) = %d, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"", "g", "8x", "8 gigs", "1.5.2g", "-1g", "8  g", ".5g", "99999999999p"} {
+		if _, err := extension.ParseMemory(bad); err == nil {
+			t.Errorf("ParseMemory(%q) accepted", bad)
+		}
 	}
 }
 
@@ -304,6 +347,13 @@ func TestParseContainerConfig(t *testing.T) {
 	}
 	if _, err := extension.ParseContainerConfig(containerConfig(testImage, `,"limits":{"cpus":4,"memory":"8g","pids":2048}`).Data); err != nil {
 		t.Errorf("good config: %v", err)
+	}
+	// limits.memory is the provider's to read: the host loads one it
+	// can't convert rather than refuse a config the provider runs.
+	for _, mem := range []string{"1.5g", "512 m", "lots"} {
+		if c, err := extension.ParseContainerConfig(containerConfig(testImage, `,"limits":{"memory":"`+mem+`"}`).Data); err != nil || c.Limits.Memory != mem {
+			t.Errorf("memory %q: %+v %v", mem, c, err)
+		}
 	}
 	if c, err := extension.ParseContainerConfig(containerConfig(testImage, `,"connection":"cloud-a"`).Data); err != nil || c.Connection != "cloud-a" {
 		t.Errorf("a config naming a connection: %+v %v", c, err)

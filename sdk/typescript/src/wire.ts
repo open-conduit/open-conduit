@@ -655,6 +655,16 @@ export const ContainerPlan = t.object(
 );
 export type ContainerPlan = Infer<typeof ContainerPlan>;
 
+/** A machine's size (extension.ContainerSize): CPUs, which may be fractional, and memory in bytes. */
+export const ContainerSize = t.object(
+  {
+    cpus: t.optional(t.number()),
+    memory_bytes: t.optional(t.integer()),
+  },
+  open,
+);
+export type ContainerSize = Infer<typeof ContainerSize>;
+
 export const ContainerCreated = t.object(
   {
     ref: ContainerRef,
@@ -664,6 +674,10 @@ export const ContainerCreated = t.object(
     // The provider's own record of the container, which the host pins and
     // hands back to container_provider.reattach.
     record: t.optional(Payload),
+    // The machine the provider actually provisioned (its rounding, its
+    // instance type, its default), absent when it can't tell. The host
+    // pins it and the usage record carries it in place of the limits.
+    size: t.optional(ContainerSize),
   },
   open,
 );
@@ -684,6 +698,7 @@ export const ContainerPin = t.object(
     site: t.optional(t.string()),
     cpus: t.optional(t.number()),
     memory: t.optional(t.string()),
+    size: t.optional(ContainerSize),
     paths: t.optional(SandboxPaths),
     token_file: t.optional(t.string()),
     record: t.optional(Payload),

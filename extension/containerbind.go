@@ -480,6 +480,10 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	if err != nil {
 		return SandboxPlan{}, fmt.Errorf("%w: could not create the container: %v", ErrSandboxUnavailable, err)
 	}
+	if s := created.Size; s != nil && (s.CPUs <= 0 || s.MemoryBytes <= 0) {
+		_ = b.Provider.Remove(ctx, created.Ref)
+		return SandboxPlan{}, fmt.Errorf("%w: the provider reported an incomplete size for the container (cpus %v, memory %d bytes)", ErrSandboxUnavailable, s.CPUs, s.MemoryBytes)
+	}
 	if created.Ref.ID == "" || created.Daemon == "" || len(created.Argv) == 0 {
 		_ = b.Provider.Remove(ctx, created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: the provider returned an incomplete container", ErrSandboxUnavailable)
@@ -514,6 +518,10 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	}
 	pin := ContainerPin{Digest: plan.Digest, Summary: plan.Summary, Image: plan.Image, Daemon: created.Daemon, ID: created.Ref.ID, Run: g.Run, At: b.Now(), CPUs: cfg.Limits.CPUs, Memory: cfg.Limits.Memory,
 		Paths: &launched, TokenFile: tokenFile, Record: created.Record, Instance: b.Instance}
+	if created.Size != nil {
+		size := *created.Size
+		pin.Size = &size
+	}
 	if atSite {
 		pin.Workspace, pin.Site = g.Workspace, res.Site
 	}

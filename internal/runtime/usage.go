@@ -86,7 +86,7 @@ func recordUsageInTx(tx storage.Tx, state *AttemptState, stored AttemptState, fo
 			record.EndedAt = &ended
 		}
 		if c := g.Container; c != nil {
-			record.Container = &domain.UsageContainer{Provider: c.Provider, Image: c.Image, Digest: c.Digest, ID: c.ID, CPUs: c.CPUs, Memory: c.Memory}
+			record.Container = &domain.UsageContainer{Provider: c.Provider, Image: c.Image, Digest: c.Digest, ID: c.ID, CPUs: c.CPUs, Memory: c.Memory, Size: usageSize(*c)}
 		}
 		if at.IsZero() {
 			at = g.StartedAt
@@ -127,4 +127,23 @@ func usageRoutableInTx(tx storage.Tx, id domain.ID, limits CausalLimits) (bool, 
 		return false, err
 	}
 	return info.Depth < info.Limits.MaxDepth, nil
+}
+
+// usageSize is the machine a pinned container ran on: the size its
+// provider reported, else the limits its binding planned, else unknown. A
+// pin from before providers reported a size falls back the same way.
+func usageSize(c extension.ContainerPin) *domain.UsageSize {
+	if c.Size != nil {
+		return &domain.UsageSize{Source: domain.SizeProvider, CPUs: c.Size.CPUs, MemoryBytes: c.Size.MemoryBytes}
+	}
+	if c.CPUs == 0 && c.Memory == "" {
+		return &domain.UsageSize{Source: domain.SizeUnknown}
+	}
+	size := &domain.UsageSize{Source: domain.SizeRequested, CPUs: c.CPUs}
+	// limits.memory is the provider's to read: one the host can't convert
+	// is left out of the size, as a limit the binding didn't set is.
+	if c.Memory != "" {
+		size.MemoryBytes, _ = extension.ParseMemory(c.Memory)
+	}
+	return size
 }
