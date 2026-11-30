@@ -267,7 +267,7 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	}
 
 	if o.DatabaseLocation != "" {
-		if err := claimDatabase(ctx, passwordOf(o.DatabasePassword), stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
+		if err := claimDatabase(ctx, passwordOf(o.DatabasePassword), stateDir, o.DatabaseLocation, digest, bundle, restoredBackend(o, info.Backend), report); err != nil {
 			return info, err
 		}
 	}
@@ -278,7 +278,7 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 		// Refused before the write: the record must not outlive it, or
 		// whatever is put at the location later would pass for a leftover.
 		if o.DatabaseLocation != "" {
-			if backend, lookup := restoreBackendsFor(o)(info.Backend); lookup == nil {
+			if backend, lookup := restoreBackendsFor(o)(restoredBackend(o, info.Backend)); lookup == nil {
 				if present, perr := backend.Present(ctx, o.DatabaseLocation); perr == nil && !present {
 					_ = os.Remove(filepath.Join(stateDir, restoreIntent))
 				}
