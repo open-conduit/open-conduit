@@ -185,7 +185,8 @@ const cutOff = "cut_off"
 const maybeRun = "unknown: your last attempt ended while this call was in progress, so it may or may not have taken effect. Check (for example by reading what it would have changed) before making it again."
 
 // callOutcome is what a tool call did to the turn: nothing, or ended it
-// with a wait or a declared outcome.
+// with a wait (the core wait, or any operation whose result parks the run)
+// or a declared outcome.
 type callOutcome struct {
 	ended   string // "", extension.Wait or extension.DeclareOutcome
 	kind    domain.OutcomeKind
@@ -266,6 +267,12 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 		}
 		return "error: " + toolError(err), callOutcome{}
 	}
+	if result.Wait != nil && op != extension.DeclareOutcome {
+		// The call parked the run, whichever operation made it (the core
+		// wait or a package's): the host has released the run's authority,
+		// so the turn ends here as it does on wait.
+		out = callOutcome{ended: extension.Wait, summary: firstNonEmpty(out.summary, result.Wait.Description)}
+	}
 	var shown any
 	switch op {
 	case extension.ReadContext:
@@ -288,6 +295,14 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 				shown = result.Output.Data
 			} else {
 				shown = result.Output
+			}
+		}
+		if result.Wait != nil {
+			// The model sees the wait it is parked on, with any output.
+			if result.Output != nil {
+				shown = map[string]any{"output": shown, "wait": result.Wait}
+			} else {
+				shown = result.Wait
 			}
 		}
 	}
