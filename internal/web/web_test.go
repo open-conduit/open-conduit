@@ -569,8 +569,8 @@ func testNonce(s *Server) string {
 }
 
 // TestActsForTheSignedInPerson: behind a sign-in proxy that passes each
-// person's credential, every call acts for that person, a request without
-// one is refused rather than served as the view, and the view caches no
+// person's credential, a request needs nothing else (no session of the
+// view's own), every call acts for that person, and the view caches no
 // one's reads for another.
 func TestActsForTheSignedInPerson(t *testing.T) {
 	if _, err := New(newFake(), Options{Addr: addr, SubjectHeader: "X-Token: x"}); err == nil {
@@ -590,7 +590,6 @@ func TestActsForTheSignedInPerson(t *testing.T) {
 		}
 		req := httptest.NewRequest("GET", path, nil)
 		req.Host = "open-conduit.localhost:7420"
-		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testSession(s)})
 		if token != "" {
 			req.Header.Set("X-Forwarded-Access-Token", token)
 		}
@@ -655,5 +654,178 @@ func TestActsForTheSignedInPerson(t *testing.T) {
 	}
 	if reads < 4 {
 		t.Fatalf("a cached read served another person: %v", f.calls)
+	}
+}
+
+// proxyBrowser opens h's front page as a browser behind a sign-in proxy
+// passing token, as the first thing it does, and returns the nonce cookie
+// the view gave it and the form token its pages carry.
+func proxyBrowser(t *testing.T, s *Server, h http.Handler, token string) (*http.Cookie, string) {
+	t.Helper()
+	req := httptest.NewRequest("GET", "/", nil)
+	req.Host = "open-conduit.localhost:7420"
+	req.Header.Set(s.opts.SubjectHeader, token)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("first visit as %s: %d %s", token, w.Code, w.Body)
+	}
+	for _, c := range w.Result().Cookies() {
+		if c.Name == browserCookie {
+			if !c.HttpOnly || c.SameSite != http.SameSiteLaxMode {
+				t.Fatalf("browser cookie %+v", c)
+			}
+			csrf := sessionMAC(s.csrf, "form."+c.Value)
+			if !strings.Contains(w.Body.String(), csrf) {
+				t.Fatal("the page carries no form token for its browser")
+			}
+			return &http.Cookie{Name: c.Name, Value: c.Value}, csrf
+		}
+	}
+	t.Fatalf("no browser cookie on a first visit: %v", w.Header()["Set-Cookie"])
+	return nil, ""
+}
+
+func proxyPost(h http.Handler, target, header, token string, cookie *http.Cookie, form url.Values) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", target, strings.NewReader(form.Encode()))
+	req.Host = "open-conduit.localhost:7420"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if token != "" {
+		req.Header.Set(header, token)
+	}
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+// refusesNoOne is the rule behind a sign-in proxy: a request the proxy
+// sent no credential with is refused, for a page or a change, and the
+// daemon is never called for it. It returns what broke the rule, or "".
+func refusesNoOne(h http.Handler, f *fake, header string) string {
+	f.calls = nil
+	for _, target := range []string{"/", "/work?id=wrk_1", "/attention"} {
+		req := httptest.NewRequest("GET", target, nil)
+		req.Host = "open-conduit.localhost:7420"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), header) {
+			return "GET " + target + " without a credential: " + strconv.Itoa(w.Code)
+		}
+	}
+	if w := proxyPost(h, "/work/cancel", header, "", nil, url.Values{"work": {"wrk_1"}}); w.Code != http.StatusUnauthorized {
+		return "a change without a credential: " + strconv.Itoa(w.Code)
+	}
+	if len(f.calls) != 0 || len(f.controls) != 0 {
+		return "called the daemon for no one: " + strings.Join(f.calls, ", ")
+	}
+	return ""
+}
+
+// TestRefusesARequestWithoutTheProxysCredential: behind a sign-in proxy,
+// the view never falls back to its own credential. The negative control is
+// a view that does, serving a request without the header as itself: the
+// rule catches it.
+func TestRefusesARequestWithoutTheProxysCredential(t *testing.T) {
+	const header = "X-Forwarded-Access-Token"
+	f := newFake()
+	s, err := New(f, Options{Addr: addr, SubjectHeader: header, Now: func() time.Time { return time.Date(2026, 10, 28, 3, 0, 0, 0, time.UTC) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if broke := refusesNoOne(s.Handler(addr), f, header); broke != "" {
+		t.Fatal(broke)
+	}
+
+	// The negative control: without the header, it serves the request as
+	// the view's own signed-in credential.
+	own, _ := New(f, Options{Addr: addr, Now: s.opts.Now})
+	proxied, itself := s.Handler(addr), own.Handler(addr)
+	fallsBack := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(header) != "" {
+			proxied.ServeHTTP(w, r)
+			return
+		}
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: testSession(own)})
+		itself.ServeHTTP(w, r)
+	})
+	if refusesNoOne(fallsBack, f, header) == "" {
+		t.Fatal("a view that falls back to its own credential passed")
+	}
+}
+
+// TestProxiedChangesNeedTheBrowsersFormToken: behind a sign-in proxy a
+// change needs no session of the view's own, but still needs the form
+// token of a page this browser loaded, never another browser's, and an
+// Origin, when sent, naming the view.
+func TestProxiedChangesNeedTheBrowsersFormToken(t *testing.T) {
+	const header = "X-Forwarded-Access-Token"
+	f := newFake()
+	s, err := New(f, Options{Addr: addr, SubjectHeader: header, Now: func() time.Time { return time.Date(2026, 10, 28, 3, 0, 0, 0, time.UTC) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler(addr)
+	alice, aliceCSRF := proxyBrowser(t, s, h, "tok-alice")
+	bob, bobCSRF := proxyBrowser(t, s, h, "tok-bob")
+	if alice.Value == bob.Value || aliceCSRF == bobCSRF {
+		t.Fatal("two browsers share a nonce")
+	}
+	cancel := func(cookie *http.Cookie, csrf string) *httptest.ResponseRecorder {
+		return proxyPost(h, "/work/cancel", header, "tok-alice", cookie, url.Values{"work": {"wrk_1"}, "csrf": {csrf}})
+	}
+	for name, w := range map[string]*httptest.ResponseRecorder{
+		"no form token":           cancel(alice, ""),
+		"another browser's token": cancel(alice, bobCSRF),
+		"no browser cookie":       cancel(nil, aliceCSRF),
+		"a planted nonce":         cancel(&http.Cookie{Name: browserCookie, Value: "not-a-nonce"}, sessionMAC(s.csrf, "form.not-a-nonce")),
+	} {
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s: %d", name, w.Code)
+		}
+	}
+	if len(f.controls) != 0 {
+		t.Fatalf("a refused change reached the daemon: %v", f.controls)
+	}
+	req := httptest.NewRequest("POST", "/work/cancel", strings.NewReader(url.Values{"work": {"wrk_1"}, "csrf": {aliceCSRF}}.Encode()))
+	req.Host = "open-conduit.localhost:7420"
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set(header, "tok-alice")
+	req.Header.Set("Origin", "https://evil.example")
+	req.AddCookie(alice)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin change: %d", w.Code)
+	}
+	if w := cancel(alice, aliceCSRF); w.Code != http.StatusSeeOther {
+		t.Fatalf("alice's own change: %d %s", w.Code, w.Body)
+	}
+	if len(f.controls) != 1 {
+		t.Fatalf("alice's change: %v", f.controls)
+	}
+	// Signing in and out is the proxy's: no sign-in URL, no sign-out.
+	if w := proxyPost(h, "/signout", header, "tok-alice", alice, url.Values{"csrf": {aliceCSRF}}); w.Code == http.StatusOK || w.Code == http.StatusSeeOther {
+		t.Fatalf("signed out behind a proxy: %d", w.Code)
+	}
+	req = httptest.NewRequest("GET", "/", nil)
+	req.Host = "open-conduit.localhost:7420"
+	req.Header.Set(header, "tok-alice")
+	req.AddCookie(alice)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if strings.Contains(w.Body.String(), `action="/signout"`) || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("a returning browser was offered sign-out or a new nonce: %v", w.Header()["Set-Cookie"])
+	}
+	// Through an HTTPS proxy the cookie can't be planted from a sibling name.
+	req = httptest.NewRequest("GET", "/", nil)
+	req.Host = DefaultHost
+	req.Header.Set(header, "tok-alice")
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if c := w.Header().Get("Set-Cookie"); !strings.HasPrefix(c, "__Host-"+browserCookie+"=") || !strings.Contains(c, "Secure") {
+		t.Fatalf("browser cookie through an HTTPS proxy: %q", c)
 	}
 }
