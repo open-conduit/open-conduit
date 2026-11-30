@@ -173,6 +173,10 @@ The proxy is then the sign-in, and needs nothing but the header: there is no sig
 
 A named operator can be acted for too: a frontend of your own, with a credential issued `--act-for operator`, sends `Open-Conduit-Subject: operator:alice` and acts with alice's role and grants. A frontend can also act for people of its own kind, who have no role: issued `--act-for acme-ui`, it sends `Open-Conduit-Subject: acme-ui:alice`, and alice may answer and approve (actions) but nothing else, so a `human` entry's `responders` can name `acme-ui:alice`. The [HTTP API reference](../../reference/http-api/#acting-for-someone) has the detail.
 
+### Name it and link back to your portal
+
+When people reach the view from a portal of your own, tell it so: `--web-name "Acme agents"` names the deployment beside the Open Conduit wordmark and in each page's title, and `--web-portal-url https://portal.acme.example --web-portal-label "Acme portal"` puts a link back to the portal in the header (`open-conduit web` takes them as `--name`, `--portal-url` and `--portal-label`). The URL is an `https://` URL or a path on the view's own name such as `/portal`; the label defaults to "Portal". This names the deployment; it doesn't restyle the view.
+
 ## 5. Runs on other machines
 
 By default runs execute on the server, as `conduit`. To keep heavy builds or untrusted repositories off it, give a binding a [remote runner](../remote-runners/) or a [container](../sandboxes/#containers). The daemon stays on the server and still checks every toolbelt call.

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{with .Page.NeedsYou}}({{.}}) {{end}}{{.Page.Title}} · Open Conduit</title>
+<title>{{with .Page.NeedsYou}}({{.}}) {{end}}{{.Page.Title}}{{with .Page.Name}} · {{.}}{{end}} · Open Conduit</title>
 <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 <link rel="preload" href="/static/fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/fonts.css">
@@ -22,6 +22,9 @@
       <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="5" fill="var(--ink)"/><path d="M7 11h11a4 4 0 0 1 0 8h-4" stroke="var(--signal)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="10" cy="19" r="2.5" fill="var(--paper)"/></svg>
       <span>Open<b>Conduit</b></span>
     </a>
+    {{- with .Page.Name}}
+    <span class="deployment">{{.}}</span>
+    {{- end}}
     <nav class="nav" aria-label="Primary">
       <a href="/" class="nav-item{{if eq .Page.Nav "runs"}} is-on{{end}}"{{if eq .Page.Nav "runs"}} aria-current="page"{{end}} title="g then r">Runs</a>
       <a href="/attention" class="nav-item{{if eq .Page.Nav "attention"}} is-on{{end}}"{{if eq .Page.Nav "attention"}} aria-current="page"{{end}} title="g then a">Needs you{{with .Page.NeedsYou}}<span class="nav-count" aria-label="{{.}} items">{{.}}</span>{{end}}</a>
@@ -32,6 +35,9 @@
       {{- end}}
     </nav>
     <div class="bar-tools">
+      {{- with .Page.PortalURL}}
+      <a class="portal-link" href="{{.}}"><span aria-hidden="true">←</span> {{$.Page.PortalLabel}}</a>
+      {{- end}}
       <button type="button" class="jump" data-palette hidden><span>Jump to work…</span><kbd class="kbd">⌘K</kbd></button>
       <button type="button" class="btn btn-quiet btn-icon" data-theme-toggle hidden aria-label="Switch theme" title="Theme">☾</button>
     </div>

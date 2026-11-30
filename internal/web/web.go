@@ -146,6 +146,14 @@ type Options struct {
 	// of its own and serves no sign-in URL. Empty acts as the view's own
 	// credential, for everyone.
 	SubjectHeader string
+	// Name names the deployment beside the wordmark and in each page's
+	// title ("Acme agents"), for a view a company fronts with its own
+	// portal; the Open Conduit wordmark stays. Empty shows none.
+	Name string
+	// PortalURL links back to the portal in front of the view, shown in
+	// the header as PortalLabel ("Portal" when empty). It is an https://
+	// URL or a path on the view's own origin; empty shows no link.
+	PortalURL, PortalLabel string
 }
 
 const (
@@ -219,6 +227,9 @@ func New(src Source, opts Options) (*Server, error) {
 	}
 	if h := opts.SubjectHeader; h != "" && (strings.ContainsAny(h, ": \t") || http.CanonicalHeaderKey(h) == "Cookie") {
 		return nil, fmt.Errorf("subject header %q must be a header name, such as X-Forwarded-Access-Token", h)
+	}
+	if err := checkBranding(&opts); err != nil {
+		return nil, err
 	}
 	in := SignIn{Login: secret(), Session: secret()}
 	if opts.SignIn != nil {

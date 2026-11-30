@@ -74,6 +74,10 @@ type ServeRequest struct {
 	ManagementTrustedProxy                                                  bool
 	WebSubjectHeader                                                        string
 	WebTokenFile                                                            string
+	// WebName names the deployment in the view's header, and
+	// WebPortalURL, labelled WebPortalLabel, links back to the portal in
+	// front of it (web.Options.Name, PortalURL and PortalLabel).
+	WebName, WebPortalURL, WebPortalLabel string
 	// Restore is a bundle to restore into StateDir in place before
 	// serving, once (serve --restore): a container restores from a mounted
 	// bundle with no shell and no separate job.
@@ -199,7 +203,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 // parseServe resolves serve's flags (shared with service install); code is
 // the exit code when they are invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
-	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "probe-addr")
+	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr")
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	trustedProxy := fs.fs.Bool("management-trusted-proxy", false, "")
 	noTunnel := fs.fs.Bool("no-tunnel", false, "")
@@ -264,7 +268,11 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	if (r.WebSubjectHeader == "") != (r.WebTokenFile == "") {
 		return ServeRequest{}, usageError(o.errOut, "--web-subject-header and --web-token-file go together: the view acts for the person the proxy passes, with a credential issued --act-for operator")
 	}
-	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != ""
+	r.WebName, r.WebPortalURL, r.WebPortalLabel = fs.get("web-name"), fs.get("web-portal-url"), fs.get("web-portal-label")
+	if r.WebPortalLabel != "" && r.WebPortalURL == "" {
+		return ServeRequest{}, usageError(o.errOut, "--web-portal-label names the link --web-portal-url makes: give the URL too")
+	}
+	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != ""
 	r.ManagementAddr, r.ManagementTrustedProxy = fs.get("management-addr"), *trustedProxy
 	r.ManagementTLSCert, r.ManagementTLSKey, r.ManagementClientCA = o.abs(fs.get("management-tls-cert")), o.abs(fs.get("management-tls-key")), o.abs(fs.get("management-client-ca"))
 	r.WebSignIn = WebSignInPath(r.StateDir)

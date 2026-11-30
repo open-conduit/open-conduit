@@ -206,7 +206,7 @@ func serveWeb(r cli.WebRequest) error {
 		_, err = fmt.Fprintf(r.Out, "%s\nor, if your browser does not resolve *.localhost (%s):\n%s\n", urls[0], web.AddressWarning, urls[1])
 		return err
 	}
-	srv, err := web.New(r.Client, webUpdates(web.Options{Addr: r.Addr, Host: r.Host, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.SignIn), SubjectHeader: r.SubjectHeader}, r.NoUpdates))
+	srv, err := web.New(r.Client, webUpdates(web.Options{Addr: r.Addr, Host: r.Host, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.SignIn), SubjectHeader: r.SubjectHeader, Name: r.Name, PortalURL: r.PortalURL, PortalLabel: r.PortalLabel}, r.NoUpdates))
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func runDaemonWeb(ctx context.Context, r cli.ServeRequest) error {
 	if err != nil {
 		return err
 	}
-	srv, err := web.New(c, webUpdates(web.Options{Addr: r.WebAddr, Host: r.WebHost, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.WebSignIn), SubjectHeader: r.WebSubjectHeader}, r.NoUpdates))
+	srv, err := web.New(c, webUpdates(web.Options{Addr: r.WebAddr, Host: r.WebHost, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.WebSignIn), SubjectHeader: r.WebSubjectHeader, Name: r.WebName, PortalURL: r.WebPortalURL, PortalLabel: r.WebPortalLabel}, r.NoUpdates))
 	if err != nil {
 		return err
 	}
