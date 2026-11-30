@@ -331,8 +331,7 @@ func (b backend) Restore(ctx context.Context, snapshot, destination string, now 
 	if now.IsZero() {
 		return storage.ErrInvalid
 	}
-	l, err := parseWith(destination, b.password)
-	if err != nil {
+	if _, err := parseWith(destination, b.password); err != nil {
 		return err
 	}
 	versions, err := verifySnapshot(snapshot)
@@ -347,6 +346,41 @@ func (b backend) Restore(ctx context.Context, snapshot, destination string, now 
 		return err
 	}
 	defer f.Close()
+	return b.intoAbsent(ctx, destination, now, func(conn *sql.Conn, tx *sql.Tx) error {
+		// create seeds the sequence counter, which the snapshot brings.
+		if _, err := tx.ExecContext(ctx, "DELETE FROM event_sequence"); err != nil {
+			return mapError(err)
+		}
+		sc, err := newScanner(f)
+		if err != nil {
+			return err
+		}
+		for {
+			t, err := sc.nextTable()
+			if err != nil {
+				return err
+			}
+			if t == nil {
+				return nil
+			}
+			if err = copyTable(ctx, conn, sc, t); err != nil {
+				return fmt.Errorf("postgres: restoring %s: %w", t.name, err)
+			}
+		}
+	})
+}
+
+// intoAbsent publishes what load writes into the absent or empty schema
+// destination names, in one transaction: load runs once the tables are
+// created, then what the server can only check across tables is checked,
+// every Execution lease is fenced and the tenure ended, and it commits. A
+// destination holding any state, or other tables, is refused with
+// fs.ErrExist, and nothing is left there when it fails.
+func (b backend) intoAbsent(ctx context.Context, destination string, now time.Time, load func(conn *sql.Conn, tx *sql.Tx) error) error {
+	l, err := parseWith(destination, b.password)
+	if err != nil {
+		return err
+	}
 	db := l.open()
 	defer db.Close()
 	if err = checkSessions(ctx, db, l); err != nil {
@@ -377,25 +411,8 @@ func (b backend) Restore(ctx context.Context, snapshot, destination string, now 
 	if err = create(ctx, tx, l.schema); err != nil {
 		return err
 	}
-	// create seeds the sequence counter, which the snapshot brings.
-	if _, err = tx.ExecContext(ctx, "DELETE FROM event_sequence"); err != nil {
-		return mapError(err)
-	}
-	sc, err := newScanner(f)
-	if err != nil {
+	if err = load(conn, tx); err != nil {
 		return err
-	}
-	for {
-		t, err := sc.nextTable()
-		if err != nil {
-			return err
-		}
-		if t == nil {
-			break
-		}
-		if err = copyTable(ctx, conn, sc, t); err != nil {
-			return fmt.Errorf("postgres: restoring %s: %w", t.name, err)
-		}
 	}
 	if err = crossCheck(ctx, tx); err != nil {
 		return err

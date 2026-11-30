@@ -33,6 +33,7 @@ type state struct {
 	// InstanceEpoch is an imported state's last instance tenure: the double
 	// has no instance lease, so it only carries it through to a dump.
 	InstanceEpoch uint64
+	InstanceOwner string
 }
 type Memory struct {
 	// mu serialises Transact; cmu guards data, the committed state, which a

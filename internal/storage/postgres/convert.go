@@ -1,0 +1,319 @@
+package postgres
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+var (
+	_ storage.Dumper   = backend{}
+	_ storage.Importer = backend{}
+)
+
+// dumpedTables is how a dump covers each table snapshotTables holds: the
+// kind of record it reads it as, or what derives it. TestDumpCoversEveryTable
+// holds snapshotTables to it, and the integrity check holds the schema to
+// snapshotTables, so a new table can't be left out of a dump.
+var dumpedTables = map[string]string{
+	"metadata":            "the versions, which an import writes as its own",
+	"event_sequence":      "the Counters' sequence",
+	"scopes":              "Scope records",
+	"works":               "Work records, and the columns derived from them",
+	"correlations":        "the correlation keys of Work records",
+	"events":              "Event records, and the columns derived from them",
+	"event_tombstones":    "Event records marked Retired",
+	"executions":          "Execution records",
+	"execution_artifacts": "the artifact refs of Execution records",
+	"timer_versions":      "TimerVersion records",
+	"timers":              "Timer records",
+	"waits":               "Wait records",
+	"kv":                  "KV records",
+	"audit":               "Audit records",
+	"instance_lease":      "the Counters' instance epoch and owner",
+}
+
+// Dump implements storage.Dumper. It verifies and indexes the snapshot as
+// ReadSnapshot does, without a server, and reads each record back from the
+// file in dump order, as stored: leases are not fenced.
+func (backend) Dump(ctx context.Context, snapshot string, now time.Time, emit func(storage.Record) error) error {
+	if emit == nil || now.IsZero() {
+		return storage.ErrInvalid
+	}
+	f, err := os.Open(snapshot)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	versions, err := scanDump(f, nil)
+	if err != nil {
+		return err
+	}
+	if err = refuseNewer(versions); err != nil {
+		return err
+	}
+	s, err := indexSnapshot(f, now.UTC())
+	if err != nil {
+		return err
+	}
+	return s.dump(ctx, emit)
+}
+
+// parentFirst orders ids by depth, then ID, from each one's parent.
+func parentFirst(ids []domain.ID, parent func(domain.ID) domain.ID) []domain.ID {
+	depth := func(id domain.ID) int {
+		d := 0
+		for p := parent(id); p != "" && d <= len(ids); p = parent(p) {
+			d++
+		}
+		return d
+	}
+	slices.SortStableFunc(ids, func(a, b domain.ID) int { return cmp.Compare(depth(a), depth(b)) })
+	return ids
+}
+
+func (s *snapshotIndex) dump(ctx context.Context, emit func(storage.Record) error) error {
+	if err := emit(storage.Record{Counters: &storage.Counters{Sequence: s.sequence, InstanceEpoch: s.instance.epoch, InstanceOwner: s.instance.owner}}); err != nil {
+		return err
+	}
+	for _, id := range parentFirst(sortedIDs(s.scopes), func(id domain.ID) domain.ID { return s.scopes[id].parent }) {
+		v, err := record[domain.Scope](s, "scopes", 2, s.scopes[id].rowRef)
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Scope: &v}); err != nil {
+			return err
+		}
+	}
+	for _, id := range parentFirst(sortedIDs(s.works), func(id domain.ID) domain.ID { return s.works[id].parent }) {
+		v, err := s.work(s.works[id].rowRef)
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Work: &v}); err != nil {
+			return err
+		}
+	}
+	for _, id := range sortedIDs(s.executions) {
+		v, err := record[domain.Execution](s, "executions", 4, s.executions[id].rowRef)
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Execution: &v}); err != nil {
+			return err
+		}
+	}
+	live, retired := 0, 0
+	for live < len(s.events) || retired < len(s.tombstones) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var v domain.AcceptedEvent
+		var err error
+		if retired == len(s.tombstones) || live < len(s.events) && s.events[live].seq < s.tombstones[retired].seq {
+			v, err = s.event(false, s.events[live].rowRef)
+			live++
+		} else {
+			v, err = s.event(true, s.tombstones[retired].rowRef)
+			retired++
+		}
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Event: &v}); err != nil {
+			return err
+		}
+	}
+	for _, id := range sortedIDs(s.waits) {
+		v, err := s.wait(s.waits[id].rowRef)
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Wait: &v}); err != nil {
+			return err
+		}
+	}
+	for _, id := range sortedIDs(s.versions) {
+		if err := emit(storage.Record{TimerVersion: &storage.TimerVersion{ID: id, Revision: domain.Revision(s.versions[id])}}); err != nil {
+			return err
+		}
+	}
+	for _, id := range sortedIDs(s.timers) {
+		v, err := record[domain.Timer](s, "timers", 1, s.timers[id])
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Timer: &v}); err != nil {
+			return err
+		}
+	}
+	namespaces := make([]string, 0, len(s.kv))
+	for ns := range s.kv {
+		namespaces = append(namespaces, ns)
+	}
+	slices.Sort(namespaces)
+	read := snapshotTx{s: s}
+	for _, ns := range namespaces {
+		keys := make([]string, 0, len(s.kv[ns]))
+		for k := range s.kv[ns] {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			v, err := read.value(s.kv[ns][k])
+			if err != nil {
+				return err
+			}
+			if err = emit(storage.Record{KV: &storage.KVRecord{Namespace: ns, Key: k, Value: v}}); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range s.audit {
+		v, err := record[domain.AuditRecord](s, "audit", 1, e.rowRef)
+		if err != nil {
+			return err
+		}
+		if err = emit(storage.Record{Audit: &v}); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// Import implements storage.Importer. It reads the whole dump once to check
+// it, refusing a record whose identifier text PostgreSQL can't store, then
+// writes it into the absent schema destination names in one transaction, as
+// Restore does a snapshot: fenced, with the tenure ended, and nothing left
+// there when it fails.
+func (b backend) Import(ctx context.Context, destination string, now time.Time, dump storage.Dump) error {
+	if now.IsZero() || dump == nil {
+		return storage.ErrInvalid
+	}
+	if _, err := parseWith(destination, b.password); err != nil {
+		return err
+	}
+	var check storage.DumpChecker
+	if err := dump(func(r storage.Record) error {
+		if err := check.Check(r); err != nil {
+			return err
+		}
+		if !r.HoldsValidText() {
+			return fmt.Errorf("postgres: %s holds identifier text that isn't UTF-8 or holds a NUL byte, which PostgreSQL can't store: %w", r, storage.ErrInvalid)
+		}
+		if r.Counters != nil && r.Counters.Sequence > maxSequence {
+			return fmt.Errorf("postgres: sequence %d is beyond what it can store: %w", r.Counters.Sequence, storage.ErrInvalid)
+		}
+		return ctx.Err()
+	}); err != nil {
+		return err
+	}
+	if err := check.Done(); err != nil {
+		return err
+	}
+	return b.intoAbsent(ctx, destination, now, func(_ *sql.Conn, tx *sql.Tx) error {
+		// The records are written at this binary's format, whatever the
+		// source stored them at.
+		if _, err := tx.ExecContext(ctx, "INSERT INTO metadata(key,value) VALUES('schema_version',$1),('record_format',$2)",
+			strconv.FormatUint(uint64(SchemaVersion), 10), strconv.FormatUint(uint64(RecordFormat), 10)); err != nil {
+			return mapError(err)
+		}
+		t := &transaction{tx: tx, ctx: ctx, now: now.UTC(), live: true}
+		defer func() { t.live = false }()
+		var again storage.DumpChecker
+		if err := dump(func(r storage.Record) error {
+			if err := again.Check(r); err != nil {
+				return err
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := t.importRecord(r); err != nil {
+				return fmt.Errorf("postgres: importing %s: %w", r, err)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if again.Records() != check.Records() {
+			return fmt.Errorf("postgres: the dump held %d records when read again, not %d: %w", again.Records(), check.Records(), storage.ErrInvalid)
+		}
+		return nil
+	})
+}
+
+// importRecord writes r's row as it stands, with the columns a write keeps
+// beside the record.
+func (t *transaction) importRecord(r storage.Record) error {
+	var err error
+	switch r.Kind() {
+	case storage.RecordCounters:
+		c := r.Counters
+		if _, err = t.exec("UPDATE event_sequence SET last=$1", int64(c.Sequence)); err != nil {
+			return err
+		}
+		if c.InstanceEpoch > 0 {
+			_, err = t.exec("INSERT INTO instance_lease(id, owner, epoch, expires_at) VALUES (1, $1, $2, NULL)", c.InstanceOwner, int64(c.InstanceEpoch))
+		}
+	case storage.RecordScope:
+		err = t.insertRecord("INSERT INTO scopes(id,parent_id,record) VALUES($1,$2,$3)", r.Scope, string(r.Scope.ID), nullable(r.Scope.ParentID))
+	case storage.RecordWork:
+		w := *r.Work
+		if err = t.writeWork(w, false); err != nil {
+			return err
+		}
+		for _, k := range w.CorrelationKeys {
+			if _, err = t.exec("INSERT INTO correlations(source,external_id,work_id) VALUES($1,$2,$3)", k.Source, k.ExternalID, string(w.ID)); err != nil {
+				return err
+			}
+		}
+	case storage.RecordExecution:
+		err = t.writeExecution(*r.Execution, false)
+	case storage.RecordEvent:
+		a := *r.Event
+		if a.Retired {
+			err = t.insertRecord("INSERT INTO event_tombstones(id,source,delivery_id,sequence,record) VALUES($1,$2,$3,$4,$5)", &a,
+				string(a.Event.ID), a.Event.Source, a.Event.DeliveryID, int64(a.Sequence))
+		} else {
+			err = t.writeEvent(a, true)
+		}
+	case storage.RecordWait:
+		v := r.Wait
+		err = t.insertRecord("INSERT INTO waits(id,work_id,execution_id,active,record) VALUES($1,$2,$3,$4,$5)", v,
+			string(v.ID), string(v.WorkID), string(v.ExecutionID), v.State == domain.WaitActive)
+	case storage.RecordTimerVersion:
+		_, err = t.exec("INSERT INTO timer_versions(id,revision) VALUES($1,$2)", string(r.TimerVersion.ID), int64(r.TimerVersion.Revision))
+	case storage.RecordTimer:
+		err = t.insertRecord("INSERT INTO timers(id,record) VALUES($1,$2)", r.Timer, string(r.Timer.ID))
+	case storage.RecordKV:
+		value := r.KV.Value
+		if value == nil {
+			value = []byte{}
+		}
+		_, err = t.exec("INSERT INTO kv(namespace,key,value) VALUES($1,$2,$3)", r.KV.Namespace, []byte(r.KV.Key), value)
+	case storage.RecordAudit:
+		err = t.insertRecord("INSERT INTO audit(sequence,record) VALUES($1,$2)", r.Audit, int64(r.Audit.Sequence))
+	default:
+		return fmt.Errorf("%s: %w", r, storage.ErrInvalid)
+	}
+	return err
+}
+
+// insertRecord runs query with args and record, encoded, as its last
+// argument.
+func (t *transaction) insertRecord(query string, record any, args ...any) error {
+	b, err := encode(record)
+	if err != nil {
+		return err
+	}
+	_, err = t.exec(query, append(args, b)...)
+	return err
+}

@@ -55,6 +55,9 @@ type Counters struct {
 	// state no instance has held, so the first holder after the import
 	// acquires above it.
 	InstanceEpoch uint64 `json:",omitempty"`
+	// InstanceOwner is who held that tenure, "" when InstanceEpoch is zero.
+	// The import keeps it with the tenure ended.
+	InstanceOwner string `json:",omitempty"`
 }
 
 // TimerVersion is the last revision a Timer ID was given.
