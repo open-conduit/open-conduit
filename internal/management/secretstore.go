@@ -207,11 +207,11 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 		}
 		k := key{config.StoredScheme, name, ""}
 		switch {
-		case slices.Contains(names, name) && store.Policy.AllowsScheme(config.StoreFile):
+		case slices.Contains(names, name) && store.Policy.AllowsStoredFrom(config.StoreFile):
 			k.store = config.StoreFile
 		case inProvider[name] != (key{}):
 			k = inProvider[name]
-		case found[key{config.StoreKeyring, name, ""}] != "" && store.Policy.AllowsScheme(config.StoreKeyring):
+		case found[key{config.StoreKeyring, name, ""}] != "" && store.Policy.AllowsStoredFrom(config.StoreKeyring):
 			k.store = config.StoreKeyring
 		}
 		if _, ok := found[k]; !ok {
@@ -311,7 +311,7 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 	}
 	// A secrets file the policy leaves out isn't read by stored:, so it
 	// shadows nothing.
-	inFile := slices.Contains(names, name) && store.Policy.AllowsScheme(config.StoreFile)
+	inFile := slices.Contains(names, name) && store.Policy.AllowsStoredFrom(config.StoreFile)
 	target := in.Store
 	switch {
 	case target != "":

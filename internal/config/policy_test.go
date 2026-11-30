@@ -260,7 +260,7 @@ func TestUnregisteredNames(t *testing.T) {
 
 // A stored: reference is allowed when the policy allows the store it
 // resolves to: settings.secret_store's scheme, or the keyring or the file
-// when there is none. Listing stored allows nothing.
+// when there is none, which listing stored grants as well.
 func TestPolicyJudgesStoredReferencesByTheirStore(t *testing.T) {
 	reg := func(policy string) Registry {
 		return Registry{Policy: mustPolicy(t, policy), SecretSchemes: map[string]string{"vault": "vault"}, WritableSecretSchemes: map[string]bool{"vault": true}}
@@ -285,8 +285,13 @@ func TestPolicyJudgesStoredReferencesByTheirStore(t *testing.T) {
 			t.Fatalf("store %q: stored: allowed: %v", store, err)
 		}
 	}
-	if _, err := Validate(doc(""), reg(`{"version":1,"secret_schemes":["stored","vault"]}`)); denied(t, err)[ref] == "" {
-		t.Fatalf("listing stored allowed it: %v", err)
+	// Listing stored grants the keyring and the file to stored:
+	// references, as it always has, so a policy written for it still holds.
+	if _, err := Validate(doc(""), reg(`{"version":1,"secret_schemes":["env","stored"]}`)); err != nil {
+		t.Fatalf("a policy listing stored: %v", err)
+	}
+	if _, err := Validate(doc("vault"), reg(`{"version":1,"secret_schemes":["stored"]}`)); denied(t, err)[ref] == "" {
+		t.Fatalf("listing stored allowed a provider store: %v", err)
 	}
 	for _, c := range []struct{ policy, store string }{
 		{`{"version":1,"secret_schemes":["file"]}`, ""},

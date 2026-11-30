@@ -178,7 +178,7 @@ func (r *Resolver) ResolveNamed(ctx context.Context, name, ref string) (string, 
 // can't be read, or a record of provider writes that can't be read, fails
 // rather than falling through to a value it might replace.
 func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
-	if r.SecretsFile != "" && r.Policy.AllowsScheme(StoreFile) {
+	if r.SecretsFile != "" && r.Policy.AllowsStoredFrom(StoreFile) {
 		_, err := os.Lstat(r.SecretsFile)
 		switch {
 		case err == nil:
@@ -204,7 +204,7 @@ func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
 			return v, ""
 		}
 	}
-	if !r.Policy.AllowsScheme(StoreKeyring) {
+	if !r.Policy.AllowsStoredFrom(StoreKeyring) {
 		return "", "stored_missing"
 	}
 	v, err := r.fromKeyring(ctx, name)

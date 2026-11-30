@@ -129,7 +129,7 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	defer s.mu.Unlock()
 	// A secrets file the policy leaves out is never read, so it neither
 	// holds a name nor shadows a write.
-	file := s.Policy.AllowsScheme(StoreFile)
+	file := s.Policy.AllowsStoredFrom(StoreFile)
 	values := map[string]string{}
 	if file {
 		var err error
@@ -145,7 +145,7 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	// back to the file, or only the one it allows. A name the file holds
 	// stays there.
 	if store == "" {
-		keyring := s.Policy.AllowsScheme(StoreKeyring)
+		keyring := s.Policy.AllowsStoredFrom(StoreKeyring)
 		switch {
 		case !keyring && !file:
 			return "", false, ErrStorePolicy

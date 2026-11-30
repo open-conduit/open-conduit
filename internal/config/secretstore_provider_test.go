@@ -281,6 +281,13 @@ func TestStoredSkipsStoresThePolicyLeavesOut(t *testing.T) {
 	if got, code := resolve(`{"version":1,"secret_schemes":["keyring"]}`, "stored:other"); got != "from-keyring" {
 		t.Fatalf("the keyring allowed: %q %s", got, code)
 	}
+	// Listing stored grants both local stores to stored:, as it always has.
+	if got, code := resolve(`{"version":1,"secret_schemes":["stored"]}`, "stored:other"); got != "from-keyring" {
+		t.Fatalf("stored listed, the keyring: %q %s", got, code)
+	}
+	if got, code := resolve(`{"version":1,"secret_schemes":["stored","vault"]}`, "stored:api"); got != "from-file" {
+		t.Fatalf("stored listed, the file: %q %s", got, code)
+	}
 	// A secrets file the policy leaves out isn't even opened.
 	if err := os.WriteFile(file, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
@@ -290,5 +297,21 @@ func TestStoredSkipsStoresThePolicyLeavesOut(t *testing.T) {
 	}
 	if _, code := resolve(`{"version":1,"secret_schemes":["file","vault"]}`, "stored:api"); code != "file_invalid" {
 		t.Fatalf("an unreadable file the policy allows: %s", code)
+	}
+}
+
+// A policy listing stored lets a write that names no store go to the
+// keyring or the file, as stored: reads them, while a write naming one
+// still needs its scheme.
+func TestSecretStoreStoredGrant(t *testing.T) {
+	ctx := context.Background()
+	s := &SecretStore{File: filepath.Join(t.TempDir(), "secrets.json"), Keyring: recordingKeyring{}, Policy: mustPolicy(t, `{"version":1,"secret_schemes":["env","stored"]}`)}
+	if ref, _, err := s.Set(ctx, "api", "v", ""); err != nil || ref != "keyring:api" {
+		t.Fatalf("default write: %s %v", ref, err)
+	}
+	for _, store := range []string{StoreKeyring, StoreFile} {
+		if _, _, err := s.Set(ctx, "api", "v", store); !errors.Is(err, ErrStorePolicy) {
+			t.Fatalf("write naming %s: %v", store, err)
+		}
 	}
 }

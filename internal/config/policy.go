@@ -222,10 +222,9 @@ func ParsePolicy(data []byte) (*Policy, error) {
 func allowedBy(list []string, v string) bool { return list == nil || slices.Contains(list, v) }
 
 // AllowsScheme reports whether a secret reference may use scheme. A
-// stored: reference is judged by the store it reads (AllowsStored), never
-// by a stored entry, which allows nothing.
+// stored: reference is judged by the store it reads (AllowsStored).
 func (p *Policy) AllowsScheme(scheme string) bool {
-	return p == nil || (scheme != StoredScheme && allowedBy(p.SecretSchemes, scheme))
+	return p == nil || allowedBy(p.SecretSchemes, scheme)
 }
 
 // AllowsStored reports whether a stored: reference may be used where the
@@ -233,13 +232,26 @@ func (p *Policy) AllowsScheme(scheme string) bool {
 // scheme, "" for the keyring with the file as fallback): whether the
 // policy allows the store such a reference resolves to. A stored:
 // reference means wherever this installation stores secrets, so it is
-// allowed exactly when that store's scheme is, and resolution reads no
+// allowed when that store is (AllowsStoredFrom), and resolution reads no
 // store the policy leaves out (Resolver.stored).
 func (p *Policy) AllowsStored(defaultStore string) bool {
 	if defaultStore == "" {
-		return p.AllowsScheme(StoreKeyring) || p.AllowsScheme(StoreFile)
+		return p.AllowsStoredFrom(StoreKeyring) || p.AllowsStoredFrom(StoreFile)
 	}
-	return p.AllowsScheme(defaultStore)
+	return p.AllowsStoredFrom(defaultStore)
+}
+
+// AllowsStoredFrom reports whether the daemon's secret store may use store
+// for what stored: references read and for a write that names no store:
+// when the policy allows its scheme, or, for the keyring and the file, when
+// it lists stored, the explicit grant of both for stored: references. A
+// write that names the keyring or the file (and so a keyring: or file:
+// reference) still needs that scheme itself.
+func (p *Policy) AllowsStoredFrom(store string) bool {
+	if p.AllowsScheme(store) {
+		return true
+	}
+	return (store == StoreKeyring || store == StoreFile) && slices.Contains(p.SecretSchemes, StoredScheme)
 }
 
 // AllowsPassEnv reports whether pass_env may name the daemon variable.
