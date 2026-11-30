@@ -387,6 +387,7 @@ func TestRestoreIntoAPostgresRoleThroughAPasswordSource(t *testing.T) {
 	// Named before PGPASSWORD is set wrong, so their drops run after it is
 	// put back.
 	databaseAt, archiveAt := asRole(), asRole()
+	leftAt, newAt, newArchiveAt := asRole(), asRole(), asRole()
 	t.Setenv("PGPASSWORD", "not-the-password")
 	secret := filepath.Join(root, "password")
 	if err := os.WriteFile(secret, []byte("restore-password\n"), 0o600); err != nil {
@@ -431,5 +432,46 @@ func TestRestoreIntoAPostgresRoleThroughAPasswordSource(t *testing.T) {
 	served.cancel()
 	if err := <-served.done; err != nil {
 		t.Fatalf("the restored daemon's clean stop: %v\n%s", err, served.log.text())
+	}
+
+	// An in-place restore that an earlier attempt left an intent for, at a
+	// location reachable only through that attempt's source, asks after the
+	// leftover with the source the intent records, and goes on into a new
+	// location behind its own.
+	if _, err := RestoreState(ctx, bundle, filepath.Join(root, "left"), cli.RestoreOptions{DatabaseLocation: leftAt, DatabasePassword: o.DatabasePassword, AcceptUnsigned: true}); err != nil {
+		t.Fatalf("putting state at the earlier attempt's location: %v", err)
+	}
+	intent := func(password string) {
+		t.Helper()
+		body := `{"location":"` + leftAt + `","database_sha256":"x","bundle":"earlier"` + password + `}`
+		if err := os.WriteFile(filepath.Join(restored, restoreIntent), []byte(body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inPlace := cli.RestoreOptions{DatabaseLocation: newAt, DatabasePassword: o.DatabasePassword, ArchiveBackend: postgres.Name, ArchiveLocation: newArchiveAt, ArchivePassword: o.ArchivePassword, AcceptUnsigned: true}
+	// The negative control: an intent that records no source is asked after
+	// with the environment's wrong password, and refused.
+	intent("")
+	if _, err := RestoreInPlace(ctx, bundle, restored, inPlace); err == nil {
+		t.Fatal("an in-place restore reached the earlier location with the environment's wrong password")
+	}
+	intent(`,"password":{"file":"` + secret + `"}`)
+	info, err := RestoreInPlace(ctx, bundle, restored, inPlace)
+	if err != nil {
+		t.Fatalf("an in-place restore past an earlier attempt's intent: %v", err)
+	}
+	var reported bool
+	for _, e := range info.InPlace.LaterTimeline {
+		reported = reported || e.Path == leftAt
+	}
+	if !reported {
+		t.Fatalf("the earlier attempt's leftover isn't reported: %+v", info.InPlace.LaterTimeline)
+	}
+	recorded, err := readChoice(restored)
+	if err != nil || recorded.Location != newAt || recorded.Password == nil || recorded.Archive == nil || recorded.Archive.Password == nil {
+		t.Fatalf("the directory restored in place names %+v, %v", recorded, err)
+	}
+	if report, err := CheckState(ctx, restored); err != nil || !report.OK {
+		t.Fatalf("state check of the directory restored in place: %+v, %v", report, err)
 	}
 }

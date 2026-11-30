@@ -79,6 +79,11 @@ type databaseIntent struct {
 	Location       string `json:"location"`
 	DatabaseSHA256 string `json:"database_sha256"`
 	Bundle         string `json:"bundle"`
+	// Password is the source the restore connected to Location with, so a
+	// later restore can ask after what it left there with the credential
+	// named for it. It names a source, never a password, as storage.json
+	// does.
+	Password *passwordChoice `json:"password,omitempty"`
 }
 
 func readIntent(stateDir string) (databaseIntent, bool, error) {
@@ -117,10 +122,11 @@ func settleIntent(stateDir string) error {
 // refuses and says so; any other state there is refused with no record. It
 // isn't carried on from: the leftover may hold part of the steps after the
 // write, and a restore doesn't delete a database. A leftover at another
-// location is reported. backends binds this restore's password source,
-// which is used for location alone.
-func claimDatabase(ctx context.Context, backends backup.Backends, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
-	backend, err := backends(backendName)
+// location is reported. password is this restore's source, used for
+// location alone and recorded with it; a leftover elsewhere is asked after
+// with the source its own restore recorded.
+func claimDatabase(ctx context.Context, password *passwordChoice, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
+	backend, err := restoreBackendWith(backendName, password)
 	if err != nil {
 		return err
 	}
@@ -142,13 +148,13 @@ func claimDatabase(ctx context.Context, backends backup.Backends, stateDir, loca
 	}
 	if ok && prior.Location != location {
 		// Another location, perhaps on another server, so it is asked with
-		// the environment's credentials: this restore's password source is
-		// for location alone.
-		plain, err := restoreBackends(backendName)
+		// the source the earlier restore named for it (or the environment's
+		// credentials, when it named none), never this restore's.
+		earlier, err := restoreBackendWith(backendName, prior.Password)
 		if err != nil {
 			return err
 		}
-		left, err := plain.Present(ctx, prior.Location)
+		left, err := earlier.Present(ctx, prior.Location)
 		if err != nil {
 			return err
 		}
@@ -156,7 +162,7 @@ func claimDatabase(ctx context.Context, backends backup.Backends, stateDir, loca
 			report.LaterTimeline = append(report.LaterTimeline, cli.LaterEntry{Path: prior.Location, Note: "the database an earlier restore wrote before it stopped: nothing uses it, so unless you have put state there since, it is safe to clear"})
 		}
 	}
-	data, err := json.Marshal(databaseIntent{Location: location, DatabaseSHA256: digest, Bundle: bundle})
+	data, err := json.Marshal(databaseIntent{Location: location, DatabaseSHA256: digest, Bundle: bundle, Password: password})
 	if err != nil {
 		return err
 	}
@@ -261,7 +267,7 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	}
 
 	if o.DatabaseLocation != "" {
-		if err := claimDatabase(ctx, restoreBackendsFor(o), stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
+		if err := claimDatabase(ctx, passwordOf(o.DatabasePassword), stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
 			return info, err
 		}
 	}

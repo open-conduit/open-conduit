@@ -448,13 +448,17 @@ func restoreBackendsFor(o cli.RestoreOptions) backup.Backends {
 	if choice == nil {
 		return restoreBackends
 	}
-	return func(name string) (storage.Backend, error) {
-		b, err := restoreBackends(name)
-		if err != nil {
-			return nil, err
-		}
-		return withPassword(name, b, choice)
+	return func(name string) (storage.Backend, error) { return restoreBackendWith(name, choice) }
+}
+
+// restoreBackendWith is the restore backend named, bound to the password
+// source choice when there is one.
+func restoreBackendWith(name string, choice *passwordChoice) (storage.Backend, error) {
+	b, err := restoreBackends(name)
+	if err != nil {
+		return nil, err
 	}
+	return withPassword(name, b, choice)
 }
 
 // restoreRecord is the storage choice a restore records: the database
