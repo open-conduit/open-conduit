@@ -793,6 +793,32 @@ export const ContainerForward = t.object(
 );
 export type ContainerForward = Infer<typeof ContainerForward>;
 
+/** The forward's material (extension.ForwardMaterial): where it is served, under which CA, the execution's client certificate and key, and its current token. */
+export const ForwardMaterial = t.object(
+  {
+    host: t.string(),
+    port: t.string(),
+    ca: t.string(),
+    client: t.string(),
+    token: t.string(),
+  },
+  open,
+);
+export type ForwardMaterial = Infer<typeof ForwardMaterial>;
+
+/** Hands a provider declared with deliver_forward the forward's material for a running container (container_provider.deliver_forward). */
+export const ContainerProviderDeliverForwardParams = t.object(
+  {
+    type: t.string(),
+    ref: ContainerRef,
+    material: ForwardMaterial,
+  },
+  open,
+);
+export type ContainerProviderDeliverForwardParams = Infer<
+  typeof ContainerProviderDeliverForwardParams
+>;
+
 export const ContainerProviderPlaceParams = t.object(
   {
     type: t.string(),
@@ -2905,6 +2931,8 @@ export const ContainerDecl = t.object(
     collect: t.optional(t.boolean()),
     // Its containers outlive their wrapper, and a recovered run gets a new one (container_provider.reattach).
     reattach: t.optional(t.boolean()),
+    // Its runs share no filesystem with the host and are handed the forward's material when it changes (container_provider.deliver_forward).
+    deliver_forward: t.optional(t.boolean()),
   },
   open,
 );

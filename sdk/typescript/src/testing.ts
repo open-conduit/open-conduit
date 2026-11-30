@@ -15,7 +15,7 @@
 // checks it, and call for any other method) and inspects what it wrote
 // (kv, events, artifacts, progress, captured). The
 // container provider checks (checkContainerProvider, checkContainerPlacer,
-// checkContainerForwarder) hold a provider to the contract the Go
+// checkContainerForwarder, checkContainerForwardDelivery) hold a provider to the contract the Go
 // conformance suite does, the forward's served under a CA of its own, and
 // checkResourceProvider, checkSandboxProvider and checkTunnelProvider to
 // the contract the host's adapters rely on.
@@ -1303,6 +1303,9 @@ export class TestHost {
       },
       collect: async (ref) => {
         await call(done, "collect", { ref });
+      },
+      deliverForward: async (ref, material) => {
+        await call(done, "deliver_forward", { ref, material });
       },
       reattach: (ref, at) =>
         call(ContainerCreated, "reattach", {
@@ -3331,6 +3334,17 @@ export interface TestContainerProvider {
     },
   ): Promise<TestSiteResult>;
   collect(ref: ContainerRef): Promise<void>;
+  /** Hands the container the forward's material (container_provider.deliver_forward). */
+  deliverForward(
+    ref: ContainerRef,
+    material: {
+      host: string;
+      port: string;
+      ca: string;
+      client: string;
+      token: string;
+    },
+  ): Promise<void>;
   reattach(
     ref: ContainerRef,
     at: {
@@ -3371,10 +3385,12 @@ export {
   checkTunnelProvider,
 } from "./providertest.ts";
 export {
+  checkContainerForwardDelivery,
   checkContainerForwarder,
   checkContainerPlacer,
   checkContainerProvider,
   type ContainerFixture,
+  type ForwardDeliveryFixture,
   type ForwarderFixture,
   type PlacerFixture,
 } from "./containertest.ts";

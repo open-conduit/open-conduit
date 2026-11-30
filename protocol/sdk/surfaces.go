@@ -292,6 +292,19 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.ContainerForward{Address: addr}, nil
+	case "container_provider.deliver_forward":
+		var p protocol.ContainerProviderDeliverForwardParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Containers[p.Type].(extension.ContainerForwardDeliverer)
+		if !ok {
+			return nil, notFound(method)
+		}
+		if err := prov.DeliverForward(ctx, p.Ref.Extension(), p.Material.Extension()); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
 	case "container_provider.collect":
 		var p protocol.ContainerProviderRefParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

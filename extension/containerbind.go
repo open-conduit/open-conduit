@@ -107,6 +107,11 @@ type ContainerBinding struct {
 	// can make the workspace there. Nil: the resource is always made on
 	// the host.
 	AtSite func(Site) ResourceBroker
+	// Forward gives the execution's forward material as the host serves
+	// it now, ok false when it serves no forward for the execution. When
+	// the provider delivers it (DeliversForward), the container is handed
+	// it once created, and again when a recovery adopts or reattaches it.
+	Forward func() (m ForwardMaterial, ok bool, err error)
 }
 
 // BoundContainer is a ContainerBroker bound to one attempt. Its Resources
@@ -510,6 +515,12 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		_ = b.Provider.Remove(ctx, created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: the container was created on %s, not at its placement %s", ErrSandboxUnavailable, created.Daemon, placement.Daemon)
 	}
+	// A run that shares no filesystem with the host has the forward's
+	// material before its wrapper starts it.
+	if err := c.deliverForward(ctx, created.Ref); err != nil {
+		_ = b.Provider.Remove(ctx, created.Ref)
+		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrSandboxUnavailable, err)
+	}
 	// The pin names what the run sees, which a successor on another host
 	// can't resolve through this one's links.
 	launched, tokenFile := paths, b.TokenFile
@@ -747,6 +758,13 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 	}
 	switch {
 	case alive:
+		// The run carries on under its wrapper, reaching the forward this
+		// host serves now.
+		if st.Running {
+			if err := c.deliverForward(ctx, st.Ref); err != nil {
+				return ContainerExit{}, errors.Join(ErrNotAdoptable, err)
+			}
+		}
 		return ContainerExit{}, nil
 	case st.Running:
 		// Never adopted without its wrapper: the host's Stop stops it
@@ -801,6 +819,13 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	if st.StartedAt.IsZero() {
 		return SandboxPlan{}, fmt.Errorf("%w: the container never started", ErrNotAdoptable)
 	}
+	// A running run reaches this host's forward from now on, not the one
+	// it was launched with, before a wrapper of this host's acts for it.
+	if st.Running {
+		if err := c.deliverForward(ctx, ContainerRef{ID: pin.ID, Labels: st.Ref.Labels}); err != nil {
+			return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
+		}
+	}
 	if err := os.MkdirAll(b.Records, 0o700); err != nil {
 		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrNotAdoptable, err)
 	}
@@ -837,6 +862,34 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 		out.Dir = here.Run
 	}
 	return out, nil
+}
+
+// deliverForward hands a provider that delivers it (DeliversForward) the
+// execution's forward material as the host serves it now, for the run in
+// ref. A provider whose runs read the host's files, or a launch with no
+// forward, is handed nothing.
+func (c *BoundContainer) deliverForward(ctx context.Context, ref ContainerRef) error {
+	b := c.b
+	if b.Forward == nil || !DeliversForward(b.Provider) {
+		return nil
+	}
+	m, ok, err := b.Forward()
+	if err != nil {
+		return fmt.Errorf("the toolbelt forward: %v", err)
+	}
+	if !ok {
+		return nil
+	}
+	if err := m.Check(); err != nil {
+		return fmt.Errorf("the toolbelt forward: %v", err)
+	}
+	end := phase(b.Phase, "forward delivery")
+	err = b.Provider.(ContainerForwardDeliverer).DeliverForward(ctx, ref, m)
+	end(err)
+	if err != nil {
+		return fmt.Errorf("could not deliver the toolbelt forward to the run: %v", err)
+	}
+	return nil
 }
 
 // provePinned proves st is the pinned container: on the pinned daemon, the

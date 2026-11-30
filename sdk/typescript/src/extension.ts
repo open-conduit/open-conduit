@@ -107,6 +107,7 @@ import {
   type ContainerPlan,
   ContainerProviderCreateParams,
   ContainerProviderForwardParams,
+  ContainerProviderDeliverForwardParams,
   ContainerProviderListParams,
   ContainerProviderPlaceParams,
   ContainerProviderPlanParams,
@@ -664,6 +665,19 @@ export interface ContainerReattach {
   sameHost: boolean;
 }
 
+/** The forward's material a provider declared with deliverForward is handed for a running container (extension.ForwardMaterial). */
+export interface ForwardMaterial {
+  /** The address the forward is served at (ForwardHostFile) and its port (ForwardPortFile). */
+  host: string;
+  port: string;
+  /** The PEM certificate of the CA that signed the forward's (ForwardCAFile). */
+  ca: string;
+  /** The execution's PEM client certificate and key (ForwardCertFile). */
+  client: string;
+  /** The execution's current toolbelt token, for the run's token file. */
+  token: string;
+}
+
 /**
  * A container provider type (extension.ContainerProvider), which a
  * binding's container config names. The host binds it to an attempt: it
@@ -695,7 +709,10 @@ export interface ContainerReattach {
  * over mutual TLS under its own CA (dialForward reaches it); place and
  * siteRun (both or neither) choose the machine and run commands there;
  * collect brings back what an exited container wrote when its wrapper
- * didn't; reattach gives a recovered run a new wrapper.
+ * didn't; reattach gives a recovered run a new wrapper; deliverForward,
+ * with forward, puts the forward's material where a run that shares no
+ * filesystem with the host reads it (forwardFiles), each time the host
+ * serves the forward again.
  */
 export interface ContainerSpec<S extends Type<unknown>> {
   /** The schema of the container config's provider settings: validate (kind container) refuses settings it doesn't match, at /provider. */
@@ -762,6 +779,18 @@ export interface ContainerSpec<S extends Type<unknown>> {
     at: ContainerReattach,
     ctx: ContainerContext,
   ) => ContainerCreated | Promise<ContainerCreated>;
+  /**
+   * Puts the forward's material where the running container's client reads
+   * it, replacing what was there, before it returns: the files beside the
+   * run's toolbelt path (forwardFiles) and the token at its token file.
+   * Called once the container is created and on each recovery that adopts
+   * or reattaches it. Never in argv, env or the container's record.
+   */
+  deliverForward?: (
+    ref: ContainerRef,
+    material: ForwardMaterial,
+    ctx: ContainerContext,
+  ) => void | Promise<void>;
 }
 
 interface ContainerHandler {
@@ -1329,7 +1358,8 @@ export class Extension {
 
   /**
    * Registers a container provider type and declares it (manifest
-   * containers), with forward, place, collect and reattach as the spec
+   * containers), with forward, place, collect, reattach and
+   * deliverForward as the spec
    * gives them: a binding's container config may then name the type, the
    * host checks it through validate (kind container) against
    * spec.settings and spec.validate, and binds it to each attempt through
@@ -1343,6 +1373,10 @@ export class Extension {
       throw new Error(
         `sdk: container provider type ${type} is registered twice`,
       );
+    if (spec.deliverForward !== undefined && spec.forward === undefined)
+      throw new Error(
+        `sdk: container provider type ${type} delivers a forward but has no forward`,
+      );
     if ((spec.place === undefined) !== (spec.siteRun === undefined))
       throw new Error(
         `sdk: container provider type ${type} needs both place and siteRun to place launches`,
@@ -1355,6 +1389,7 @@ export class Extension {
       ...(spec.place ? { place: true } : {}),
       ...(spec.collect ? { collect: true } : {}),
       ...(spec.reattach ? { reattach: true } : {}),
+      ...(spec.deliverForward ? { deliver_forward: true } : {}),
     });
     return this;
   }
@@ -2132,6 +2167,12 @@ function containerHandler<S extends Type<unknown>>(
           if (r.truncated) out.truncated = true;
           return out;
         }
+        case "container_provider.deliver_forward": {
+          if (spec.deliverForward === undefined) break;
+          const p = params(ContainerProviderDeliverForwardParams, raw);
+          await spec.deliverForward(p.ref, p.material, ctx);
+          return {};
+        }
         case "container_provider.collect": {
           if (spec.collect === undefined) break;
           const p = params(ContainerProviderRefParams, raw);
@@ -2557,6 +2598,7 @@ export class Server {
       case "container_provider.place":
       case "container_provider.site_run":
       case "container_provider.collect":
+      case "container_provider.deliver_forward":
       case "container_provider.reattach": {
         const type = params(typed, raw).type;
         const c = served.containers.get(type);

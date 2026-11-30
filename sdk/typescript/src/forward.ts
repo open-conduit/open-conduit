@@ -16,6 +16,8 @@ import { type TLSSocket, connect } from "node:tls";
 
 /** The file, beside the toolbelt socket, holding the port the host serves the forward on. */
 export const ForwardPortFile = "toolbelt.port";
+/** Beside it, the address the host serves the forward at, which a client told no host dials. */
+export const ForwardHostFile = "toolbelt.host";
 /** Beside it, the PEM certificate of the CA that signs the forward's certificates. */
 export const ForwardCAFile = "toolbelt-ca.pem";
 /** Beside it, the execution's PEM client certificate and its key. */
@@ -81,6 +83,25 @@ function expand(host: string): string {
   return groups.map((g) => g.padStart(4, "0")).join(":");
 }
 
+/**
+ * The forward's material as files by name (extension.ForwardMaterial.Files),
+ * to write owner-only beside the run's toolbelt path, where dialForward
+ * reads them. The token goes in the run's token file instead.
+ */
+export function forwardFiles(m: {
+  host: string;
+  port: string;
+  ca: string;
+  client: string;
+}): Record<string, string> {
+  return {
+    [ForwardHostFile]: `${m.host}\n`,
+    [ForwardPortFile]: `${m.port}\n`,
+    [ForwardCAFile]: m.ca,
+    [ForwardCertFile]: m.client,
+  };
+}
+
 /** The PEM blocks of a type in text, each with its armour. */
 function blocks(pem: string, type: string): string[] {
   const re = new RegExp(
@@ -140,7 +161,9 @@ export async function forwardClientOptions(dir: string): Promise<{
  * (extension.DialForward): the port in portFile at host, over TLS 1.3,
  * verifying the host's certificate for ForwardServerName against the CA
  * in ForwardCAFile beside it and presenting the client certificate in
- * ForwardCertFile. It never falls back to cleartext: missing files, a
+ * ForwardCertFile. An empty host is the one in ForwardHostFile beside the
+ * port file, so a run dials wherever the forward is served now. It never
+ * falls back to cleartext: missing files, a
  * host that doesn't speak TLS or one whose certificate the CA didn't sign
  * reject. The socket it resolves is connected and verified; the host may
  * still refuse the client certificate, which ends the socket.
@@ -159,6 +182,16 @@ export async function dialForward(
   const port = Number(raw.trim());
   if (!Number.isInteger(port) || port <= 0 || port > 65535)
     throw new Error(`toolbelt port file ${portFile} names no port`);
+  if (host === "") {
+    try {
+      host = (
+        await readFile(join(dirname(portFile), ForwardHostFile), "utf8")
+      ).trim();
+    } catch (err) {
+      throw new Error(`no toolbelt forward host: ${String(err)}`);
+    }
+    if (host === "") throw new Error("the toolbelt forward host file is empty");
+  }
   const tls = await forwardClientOptions(dirname(portFile));
   return new Promise((resolve, reject) => {
     const socket = connect({ host, port, ...tls });

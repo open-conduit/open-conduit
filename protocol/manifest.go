@@ -873,6 +873,13 @@ type ContainerDecl struct {
 	// container_provider.reattach for a new wrapper instead of stopping
 	// the container and retrying the attempt.
 	Reattach bool `json:"reattach,omitempty"`
+	// DeliverForward marks a provider declared with forward whose runs
+	// share no filesystem with the host (extension.ContainerForwardDeliverer):
+	// the host calls container_provider.deliver_forward with the forward's
+	// material once a launch's container is created, and again each time a
+	// recovery adopts or reattaches a running one, since a daemon restart
+	// or takeover serves the forward under a new CA, port and address.
+	DeliverForward bool `json:"deliver_forward,omitempty"`
 }
 
 // TunnelDecl declares a tunnel provider type (settings.webhooks.tunnel).
@@ -1281,6 +1288,9 @@ func (m Manifest) Validate() error {
 			fail("container provider %q is declared twice", x.Type)
 		}
 		containers[x.Type] = true
+		if x.DeliverForward && !x.Forward {
+			fail("container provider %q delivers a forward but isn't declared with forward", x.Type)
+		}
 	}
 	tunnels := map[string]bool{}
 	for _, x := range p.Tunnels {
@@ -1475,6 +1485,7 @@ func (m Manifest) Enabled() []string {
 		set("containers.place", c.Place)
 		set("containers.collect", c.Collect)
 		set("containers.reattach", c.Reattach)
+		set("containers.deliver_forward", c.DeliverForward)
 	}
 	set("tunnels", len(p.Tunnels) > 0)
 	set("backup_destinations", len(p.BackupDestinations) > 0)

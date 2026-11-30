@@ -18,7 +18,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createTLSServer } from "node:tls";
 import { ContainerLabel } from "./extension.ts";
-import { ForwardPortFile, forwardAddress } from "./forward.ts";
+import {
+  ForwardCAFile,
+  ForwardCertFile,
+  ForwardPortFile,
+  forwardAddress,
+} from "./forward.ts";
 import { ForwardAuthority } from "./forwardca.ts";
 import {
   type TestContainerPolicy,
@@ -27,6 +32,7 @@ import {
 } from "./testing.ts";
 import type {
   ContainerCreated,
+  ContainerRef,
   ResourceOwner,
   SandboxLaunch,
   SandboxNeeds,
@@ -298,7 +304,7 @@ function closeServer(server: Server, sockets: Set<Socket>): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
 }
 
-function answer(socket: Socket, body: string): void {
+function answer(socket: Socket, body: string, token?: string): void {
   socket.on("error", () => undefined);
   // One HTTP response once the request's head has arrived; what isn't
   // HTTP (a TLS handshake sent to a cleartext forward) is refused at once,
@@ -311,6 +317,18 @@ function answer(socket: Socket, body: string): void {
       return;
     }
     if (!head.includes("\r\n\r\n")) return;
+    // Calls are authorised by the execution's token, as at the host.
+    if (
+      token !== undefined &&
+      !head
+        .split("\r\n")
+        .some((h) => h.toLowerCase() === `authorization: bearer ${token}`)
+    ) {
+      socket.end(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+      );
+      return;
+    }
     socket.end(
       `HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`,
     );
@@ -423,5 +441,107 @@ export async function checkContainerForwarder(
       );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/** A provider whose runs share no filesystem with the host, handed the forward's material (conformance.ForwardDeliveryFixture). */
+export interface ForwardDeliveryFixture {
+  provider: TestContainerProvider;
+  /** A binding's container config the provider forwards for. */
+  config: unknown;
+  /** As ForwarderFixture's. */
+  listenAt?: (address: string) => string;
+  /** Starts a run of the provider's, as a launch's container, and resolves its reference: the one the check delivers to. */
+  run: () => Promise<ContainerRef>;
+  /**
+   * Makes one toolbelt call from the run, as its client does, with only
+   * what was delivered to it: the files it was given (forwardFiles),
+   * dialling the host they name, and its token as the bearer credential.
+   * It resolves the response's body.
+   */
+  call: (ref: ContainerRef) => Promise<string>;
+}
+
+/**
+ * Checks the forward's material reaches a run that shares no filesystem
+ * with the host (conformance.CheckContainerForwardDelivery). The material
+ * exists only in the check's memory. The run must call the forward the
+ * host serves with what the provider delivered, and once the host serves
+ * it again as a restarted or succeeding daemon does (a new CA, port and
+ * token, the old forward gone), the new one after the next delivery: a run
+ * left with what it was first given fails.
+ */
+export async function checkContainerForwardDelivery(
+  f: ForwardDeliveryFixture,
+): Promise<void> {
+  const addr = await f.provider
+    .forward(f.config)
+    .catch((err) => fail(`forward: ${String(err)}`));
+  try {
+    forwardAddress(addr);
+  } catch (err) {
+    fail(`forward: ${String(err)}`);
+  }
+  const at = f.listenAt?.(addr) ?? addr;
+  const ref = await f.run().catch((err) => fail(`run: ${String(err)}`));
+  const execution = "conformance-delivery";
+  for (const when of [
+    "once the run was created",
+    "after the host served the forward again (a restart or takeover)",
+  ]) {
+    const ca = new ForwardAuthority();
+    const creds = ca.credentials(execution, at);
+    const token = randomBytes(16).toString("hex");
+    const want = randomBytes(16).toString("hex");
+    const sockets = new Set<Socket>();
+    const server = createTLSServer(
+      {
+        key: creds.server.key,
+        cert: creds.server.cert,
+        ca: [ca.certificate],
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: "TLSv1.3",
+      },
+      (s) => {
+        if (s.getPeerCertificate().subject?.CN !== execution) {
+          s.destroy();
+          return;
+        }
+        answer(s, want, token);
+      },
+    );
+    server.on("tlsClientError", () => undefined);
+    server.on("connection", (s: Socket) => {
+      sockets.add(s);
+      s.on("close", () => sockets.delete(s));
+    });
+    const port = await listen(server, at);
+    try {
+      await f.provider
+        .deliverForward(ref, {
+          host: at,
+          port: String(port),
+          ca: creds.files[ForwardCAFile]!,
+          client: creds.files[ForwardCertFile]!,
+          token,
+        })
+        .catch((err) =>
+          fail(`${when}, delivering the forward's material: ${String(err)}`),
+        );
+      const got = await f
+        .call(ref)
+        .catch((err) =>
+          fail(
+            `${when}, the run could not call the forward with what was delivered to it: ${String(err)}`,
+          ),
+        );
+      if (got !== want)
+        fail(
+          `${when}, the run's call answered ${show(got)}, not this forward's ${show(want)}`,
+        );
+    } finally {
+      await closeServer(server, sockets);
+    }
   }
 }

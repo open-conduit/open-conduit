@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -150,4 +151,109 @@ func CheckContainerForwarder(f ForwarderFixture) error {
 		return fmt.Errorf("the container called a forward whose certificate the host's CA didn't sign (it answered %q): it doesn't verify the host", got)
 	}
 	return nil
+}
+
+// ForwardDeliveryFixture is a container provider whose runs share no
+// filesystem with the host (extension.ContainerForwardDeliverer), with the
+// means to start a run and make a call from it.
+type ForwardDeliveryFixture struct {
+	Provider interface {
+		extension.ContainerForwarder
+		extension.ContainerForwardDeliverer
+	}
+	// Config is a binding's container config the provider forwards for.
+	Config domain.Payload
+	// Listen is as ForwarderFixture's.
+	Listen func(network, addr string) (net.Listener, error)
+	// Run starts a run of the provider's, as a launch's container, and
+	// returns its reference: the one the check delivers to.
+	Run func(ctx context.Context) (extension.ContainerRef, error)
+	// Call makes one toolbelt call from the run, as its client does, with
+	// only what was delivered to it: the files it was given
+	// (extension.ForwardMaterial.Files), dialling the host they name, and
+	// its token as the bearer credential. It returns the response's body.
+	Call func(ctx context.Context, ref extension.ContainerRef) (string, error)
+}
+
+// CheckContainerForwardDelivery checks the forward's material reaches a
+// run that shares no filesystem with the host (#1014). The material exists
+// only in the check's memory, so a run that reads the host's files reaches
+// nothing. The run must call the forward the host serves with what the
+// provider delivered (the address, port, CA, client certificate and
+// token), and once the host serves it again as a restarted or succeeding
+// daemon does (a new CA, port and token, the old forward gone), it must
+// call the new one after the next delivery: a run left with what it was
+// first given fails.
+func CheckContainerForwardDelivery(f ForwardDeliveryFixture) error {
+	ctx := context.Background()
+	if d, ok := f.Provider.(extension.ContainerForwardDelivering); ok && !d.ForwardDelivering() {
+		return errors.New("the provider doesn't deliver the forward's material (ForwardDelivering is false)")
+	}
+	addr, err := f.Provider.Forward(ctx, f.Config)
+	if err != nil {
+		return fmt.Errorf("forward: %v", err)
+	}
+	if err := extension.ForwardAddress(addr); err != nil {
+		return fmt.Errorf("forward: %v", err)
+	}
+	listen := f.Listen
+	if listen == nil {
+		listen = net.Listen
+	}
+	ref, err := f.Run(ctx)
+	if err != nil {
+		return fmt.Errorf("run: %v", err)
+	}
+	const execution = "conformance-delivery"
+	for i, when := range []string{"once the run was created", "after the host served the forward again (a restart or takeover)"} {
+		ca, err := extension.NewForwardAuthority()
+		if err != nil {
+			return err
+		}
+		l, err := listen("tcp", net.JoinHostPort(addr, "0"))
+		if err != nil {
+			return fmt.Errorf("listen at %s: %v", addr, err)
+		}
+		host, port, _ := net.SplitHostPort(l.Addr().String())
+		creds, err := ca.Credentials(execution, net.ParseIP(host))
+		if err != nil {
+			l.Close()
+			return err
+		}
+		files := creds.Files()
+		m := extension.ForwardMaterial{Host: host, Port: port, CA: files[extension.ForwardCAFile], Client: files[extension.ForwardCertFile], Token: random()}
+		want := random()
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+m.Token {
+				http.Error(w, "not this execution's token", http.StatusUnauthorized)
+				return
+			}
+			_, _ = io.WriteString(w, want)
+		}), ErrorLog: log.New(io.Discard, "", 0)}
+		go func() { _ = srv.Serve(creds.Listen(l)) }()
+		err = func() error {
+			defer srv.Close()
+			if err := f.Provider.DeliverForward(ctx, ref, m); err != nil {
+				return fmt.Errorf("%s, delivering the forward's material: %v", when, err)
+			}
+			got, err := f.Call(ctx, ref)
+			if err != nil {
+				return fmt.Errorf("%s, the run could not call the forward with what was delivered to it: %v", when, err)
+			}
+			if got != want {
+				return fmt.Errorf("%s, the run's call answered %q, not this forward's %q (pass %d)", when, got, want, i+1)
+			}
+			return nil
+		}()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func random() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

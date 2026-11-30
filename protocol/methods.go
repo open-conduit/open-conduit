@@ -151,6 +151,7 @@ var Methods = []Method{
 	{Name: "container_provider.remove", Direction: HostToExtension, Provides: "containers", Contract: []string{"extension.ContainerProvider.Remove"}},
 	{Name: "container_provider.forward", Direction: HostToExtension, Provides: "containers.forward", Contract: []string{"extension.ContainerForwarder.Forward"}},
 	{Name: "container_provider.place", Direction: HostToExtension, Provides: "containers.place", Contract: []string{"extension.ContainerPlacer.Place", "extension.Placement"}},
+	{Name: "container_provider.deliver_forward", Direction: HostToExtension, Provides: "containers.deliver_forward", Contract: []string{"extension.ContainerForwardDeliverer.DeliverForward", "extension.ForwardMaterial"}},
 	{Name: "container_provider.collect", Direction: HostToExtension, Provides: "containers.collect", Contract: []string{"extension.ContainerCollector.Collect"}},
 	{Name: "container_provider.reattach", Direction: HostToExtension, Provides: "containers.reattach", Contract: []string{"extension.ContainerReattacher.Reattach", "extension.ContainerReattach", "extension.ContainerPin"}},
 	{Name: "container_provider.site_run", Direction: HostToExtension, Provides: "containers.place", Contract: []string{"extension.ContainerPlacer.SiteRun", "extension.SiteCommand", "extension.SiteResult"}},

@@ -158,7 +158,27 @@ func TestEndpointsServeTCP(t *testing.T) {
 	if err != nil || !strings.HasSuffix(addr, ":"+strings.TrimSpace(string(raw))) {
 		t.Fatalf("port file %q %v for %s", raw, err, addr)
 	}
-	for _, name := range []string{"toolbelt.port", extension.ForwardCAFile, extension.ForwardCertFile} {
+	if raw, err := os.ReadFile(filepath.Join(dir, extension.ForwardHostFile)); err != nil || string(raw) != "10.0.0.5\n" {
+		t.Fatalf("host file %q %v, want the provider's address", raw, err)
+	}
+	// The same material, with the execution's token, for a provider that
+	// delivers it to a run on another machine.
+	m, ok, err := e.ForwardMaterial("execution/tcp")
+	if err != nil || !ok {
+		t.Fatalf("forward material: %v %v", ok, err)
+	}
+	for name, content := range m.Files() {
+		if raw, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(raw) != content {
+			t.Errorf("%s: the material has %q, the file %q %v", name, content, raw, err)
+		}
+	}
+	if m.Token != "token" || m.Check() != nil {
+		t.Errorf("material token %q, check %v", m.Token, m.Check())
+	}
+	if _, ok, err := e.ForwardMaterial("execution/other"); ok || err != nil {
+		t.Errorf("material for an execution with no forward: %v %v", ok, err)
+	}
+	for _, name := range []string{"toolbelt.port", extension.ForwardHostFile, extension.ForwardCAFile, extension.ForwardCertFile} {
 		if fi, err := os.Stat(filepath.Join(dir, name)); err != nil || fi.Mode().Perm() != 0o600 {
 			t.Fatalf("%s: %v %v, want owner-only", name, fi, err)
 		}
