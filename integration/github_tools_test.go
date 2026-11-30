@@ -1428,6 +1428,33 @@ func TestGitHubIssueOperationsWithoutAnIssue(t *testing.T) {
 	}
 	_, err = e.call(a, gh.OpIssueCreate, "", map[string]any{"title": "x", "body": "y", "backlog": true, "until": "2030-01-01T00:00Z"})
 	refused(t, err, "backlog_held")
+	// Released: the backlog label comes off and the route claims the issue
+	// on its next observation; a second release leaves it as it is.
+	parked := int(backlog["number"].(float64))
+	if _, ok := e.workFor(gh.IssueKey(parked, "")); ok {
+		t.Fatal("a backlogged issue was claimed")
+	}
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": parked}); r["state"] != "released" || r["kept_back"] != nil || len(e.fake.Labels(parked)) != 0 {
+		t.Fatalf("release: %v %v", r, e.fake.Labels(parked))
+	}
+	e.sync()
+	if _, ok := e.workFor(gh.IssueKey(parked, "")); !ok {
+		t.Fatal("a released issue was not claimed")
+	}
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": parked}); r["state"] != "not_on_backlog" {
+		t.Fatalf("second release: %v", r)
+	}
+	// Another skip label a person put there stays, and the result says it
+	// still keeps the issue back.
+	human := e.fake.OpenIssue("Pick a palette", "Needs a designer.", ghAlice, "Backlog", "human")
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": human}); r["state"] != "released" || !strings.Contains(fmt.Sprint(r["kept_back"]), "human") || !equal(e.fake.Labels(human), "human") {
+		t.Fatalf("release kept back: %v %v", r, e.fake.Labels(human))
+	}
+	_, err = e.call(a, gh.OpIssueRelease, "", map[string]any{})
+	refused(t, err, "number_required")
+	e.fake.CloseIssue(human, "completed")
+	_, err = e.call(a, gh.OpIssueRelease, "", map[string]any{"number": human})
+	refused(t, err, "issue_closed")
 
 	// Another project: refused until file_scopes grants it, then filed there.
 	_, err = e.call(a, gh.OpIssueCreate, "", map[string]any{"project": "ops", "title": "Cache the image build", "body": "From triage."})

@@ -44,6 +44,7 @@ func Toolsets() []extension.Toolset {
 	author = append(author, since(3, "github.pr.resolve")...)
 	author = append(author, since(4, "github.pr.edit")...)
 	author = append(author, since(5, OpChecksLog)...)
+	author = append(author, since(6, OpIssueRelease)...)
 	reviewer := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
 		"github.context", "github.issue.view", "github.pr.list", "github.pr.view", "github.pr.comment", "github.pr.reply",
 		"github.pr.resolve", "github.pr.review", "github.checks", "github.attachment.upload", "github.attachment.get", "github.wait")
