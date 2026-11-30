@@ -480,28 +480,11 @@ func Serve(ctx context.Context, o Options) (err error) {
 		if d.stopProbes == nil {
 			return
 		}
-		if err == nil && d.o.AfterStop == AfterStopPark && d.lastStop.Load() != nil && d.phase() != management.PhaseParked {
+		if err == nil && d.o.AfterStop == AfterStopPark && d.lastStop.Load() != nil {
 			d.park(parent)
 		}
 		d.stopProbes()
 	}()
-	// Under AfterStopPark the stop outlives the process that made it: a
-	// start that finds it neither started nor released since parks, before
-	// it takes the lock, the lease or anything else.
-	if o.AfterStop == AfterStopPark {
-		held, err := stillStopped(ctx, o.StateDir)
-		if err != nil {
-			return fmt.Errorf("reading the last stop while quiescent: %w", err)
-		}
-		if held != nil {
-			d.lastStop.Store(held)
-			if d.stopProbes, err = d.startProbes(); err != nil {
-				return err
-			}
-			d.park(ctx)
-			return nil
-		}
-	}
 	// A listener that would serve plaintext to the network, or is
 	// half-configured, stops the start before anything is touched.
 	if err = o.Management.Check(); err != nil {
@@ -559,6 +542,24 @@ func Serve(ctx context.Context, o Options) (err error) {
 	}
 	defer store.Close()
 	d.health.phase.CompareAndSwap(management.PhaseStandby, management.PhaseStarting)
+	// Under AfterStopPark the stop outlives the process that made it: a
+	// start that finds it neither started nor released since writes
+	// nothing, and goes back through the ordinary shutdown into the park.
+	if o.AfterStop == AfterStopPark {
+		var held *management.QuiescenceStopRecord
+		if err = storage.View(ctx, store, d.now(), func(tx storage.Tx) error {
+			var e error
+			held, e = stopStillHeld(tx)
+			return e
+		}); err != nil {
+			return fmt.Errorf("reading the last stop while quiescent: %w", err)
+		}
+		if held != nil {
+			d.lastStop.Store(held)
+			d.log.Info("the last stop while quiescent has not been released; parking", "stopped_at", held.StoppedAt.Format(time.RFC3339))
+			return nil
+		}
+	}
 	if held, ok := store.(*heldDatabase); ok {
 		d.sharedState = true
 		// Superseded, this daemon has no authority left: it stops, and

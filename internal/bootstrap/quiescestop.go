@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"time"
 
@@ -64,41 +63,21 @@ func releasedInTx(tx storage.Tx, stop *management.QuiescenceStopRecord) (*time.T
 	return &r.At, nil
 }
 
-// stillStopped is the stop a start under AfterStopPark keeps to: the latest
-// stop while quiescent, when nothing has started or released it since. It
-// reads the store without changing it or holding anything after; with no
-// store yet there is none.
-func stillStopped(ctx context.Context, stateDir string) (*management.QuiescenceStopRecord, error) {
-	c, err := coordinationOf(stateDir)
-	if err != nil {
+// stopStillHeld is the stop a start under AfterStopPark keeps to: the
+// latest stop while quiescent, when nothing has started or released it
+// since.
+func stopStillHeld(tx storage.Tx) (*management.QuiescenceStopRecord, error) {
+	stop, err := lastStopInTx(tx)
+	if err != nil || stop == nil {
 		return nil, err
 	}
-	store, err := c.backend.Inspect(ctx, c.location)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
+	if started, err := startedSince(tx, stop); err != nil || started != nil {
 		return nil, err
 	}
-	defer store.Close()
-	var held *management.QuiescenceStopRecord
-	err = store.View(ctx, func(tx storage.Tx) error {
-		stop, e := lastStopInTx(tx)
-		if e != nil || stop == nil {
-			return e
-		}
-		started, e := startedSince(tx, stop)
-		if e != nil || started != nil {
-			return e
-		}
-		released, e := releasedInTx(tx, stop)
-		if e != nil || released != nil {
-			return e
-		}
-		held = stop
-		return nil
-	})
-	return held, err
+	if released, err := releasedInTx(tx, stop); err != nil || released != nil {
+		return nil, err
+	}
+	return stop, nil
 }
 
 // startMarker is the latest start: written before the start can change
