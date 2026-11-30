@@ -572,13 +572,46 @@ The store now queues its writers in the process, opens a transaction in one roun
 
 `make load-scheduler` after the change has PostgreSQL's median pass at 24–35 ms, and `routed → queued` at 20 a second still at a median of 12.2 s. `make load-ingress` still fails its settling passes at 10 a second. What remains is passes that make a transaction, or a read under the writer lock, for each item of a backlog: starting Work reads every live Work and its pending input in one write transaction, the poll phase makes two transactions per due timer, and routing makes three per Event.
 
+### The loop's reads and the renewals
+
+The runtime then stopped making a transaction, or a read under the writer lock, for each item of a backlog ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)):
+
+- **Reads off the writer.** What the loop only reads to choose its work goes through a `View`: the start pass's choice of ready Work, `Claim`'s first read, the poll's and `Timers.Due`'s choice of items, and `Route`'s backoff, snapshot and earlier-input reads, each checked again by the transaction that writes ([daemon](../daemon-core-gate/), [routing](../routing-lifecycle/), [timers](../timers-waits/)).
+- **One read where there was one per item.** The start pass reads the input queue once rather than once per Work, and capacity once rather than in every claim: with more ready Work than slots, each pass had claimed every one only for capacity to refuse it under the writer ([capacity](../execution-scheduling/#capacity-pools)). The poll's and the due timers' cursors are written once a round stops rather than after every item.
+- **Renewals share a transaction.** Renewals that arrive while one is being written go in the next transaction together ([recovery and relaunch](../execution-scheduling/#recovery-and-relaunch)). The drill's 100 attempts had made about 76,000 of a recovery run's 119,000 write transactions.
+- **Fewer reads per Event.** An Event's accepted scope comes from its record, and PostgreSQL keeps other KV entries' lookups across a KV write ([PostgreSQL store](../domain-storage/)). A routed Event now takes one `View` of about five statements and one write transaction of about nine round trips.
+
+PostgreSQL now and SQLite were run on the same host and commit (8f738f90), with the load average between 3 and 8; the earlier PostgreSQL columns are the runs above:
+
+| `make load-recovery` | PostgreSQL before #1033 | PostgreSQL after the store's fix | PostgreSQL now | SQLite |
+| --- | ---: | ---: | ---: | ---: |
+| Start to no unrouted Event | 1 m 44 s | 1 m 3 s | 38.1 s | 11.6 s |
+| Start to every due timer fired | 6 m 6 s | 4 m 54 s | 1 m 4 s | 11.5 s |
+| Poll phase, median pass | 29.2 s | 16.6 s | 3.15 s | 350 ms |
+
+| `make load-ingress`, 400 deliveries | PostgreSQL acked/s | 2xx → routed p50 | p99 | SQLite acked/s | 2xx → routed p50 | p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10/s | 10.0 | 351 ms | 895 ms | 10.0 | 1.7 ms | 8.9 ms |
+| 50/s | 50.1 | 1.35 s | 2.61 s | 50.0 | 132 ms | 338 ms |
+| 200/s | 176.4 | 2.99 s | 3.14 s | 198.7 | 507 ms | 722 ms |
+
+`make load-scheduler`, `routed → queued` (median and p99) over 1,000 retained Events, and the loop's median pass:
+
+| Events/s | PostgreSQL | SQLite |
+| ---: | ---: | ---: |
+| 5 | 46 ms, 55.5 ms | 23.2 ms, 25.4 ms |
+| 20 | 6.16 s, 20.2 s | 143 ms, 11.3 s |
+| Median pass | 13–18 ms | 1–2 ms |
+
+All three scenarios now pass on PostgreSQL, ingress for the first time. Recovery is still about three times SQLite's for the drain and five and a half times for the timers. The writer is no longer the bottleneck there: during the drain it is busy about 0.4 s in each second. The time goes on the round trips of routing one Event, then firing one timer, after another, about 3.5 ms an Event where SQLite takes about 1 ms. Each Event's route still commits in a transaction of its own, and so does each timer's firing.
+
 ### To measure
 
 - A managed server (RDS, Aurora, Cloud SQL), or a self-hosted one on a separate quiet machine, so its CPU is the server's alone and the daemons don't compete with it. Every figure on this page so far has the server in a container on the daemons' own host. `make load-postgres` and `make load-on-postgres` run against any server once `OPEN_CONDUIT_TEST_POSTGRES` names it, though the server CPU figure needs `OC_LOAD_PG_CONTAINER`.
 
 ## Gaps
 
-- On PostgreSQL the loop's passes slow to seconds and, under a backlog, to tens of seconds: the poll and route phases ([comparison](#one-daemon-on-postgresql-beside-sqlite)). So recovery from an outage's backlog takes minutes where SQLite takes seconds. The ingress scenario can't complete its settling passes, and work queues for longer at 20 Events a second. The cause is round trips under the one writer lock, not slow queries ([round trips](#round-trips-under-the-writer-lock)): the store's own share is cut, and passes that make a transaction or a read per item of a backlog remain ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)).
+- On PostgreSQL, recovery from an outage's backlog takes three to five and a half times as long as on SQLite: 38 s to route 10,000 Events and 1 m 4 s to fire 1,000 timers, against 11.6 s and 11.5 s ([figures](#the-loops-reads-and-the-renewals)). Work also waits longer for a slot at 20 Events a second, and an Event takes longer from delivery to routed. The cause is round trips, not slow queries: the store's share and the loop's per-item transactions are cut, and each routed Event and each fired timer still commits in a transaction of its own, one after another.
 - No PostgreSQL figure comes from a managed server or a quiet host of its own. The server has always shared the daemons' host, and that host was a busy laptop.
 
 - The [load harness](#what-is-measured) has one published run, on one Linux host. The soak stopped starting Work after 3 h 37 m of its 4 h ([#994](https://github.com/open-conduit/open-conduit/issues/994)), so behaviour over several hours is unproven, and there is no run on macOS or Arm to set beside it.

@@ -578,6 +578,19 @@ func lookupsAfterWrites(s *postgres.Store) error {
 			func() error { return get("two") },
 			func() error { return tx.Delete("test.lookup", "k") },
 			func() error { return get("") },
+			// A write of one entry leaves another's lookup right, and
+			// the entry it wrote reads back as written.
+			func() error { return tx.Put("test.lookup", "other", []byte("first")) },
+			func() error { return get("") },
+			func() error { return tx.Put("test.lookup", "k", []byte("three")) },
+			func() error {
+				if v, err := tx.Get("test.lookup", "other"); err != nil || string(v) != "first" {
+					return fmt.Errorf("lookup of another entry found %q, %v, want %q", v, err, "first")
+				}
+				return get("three")
+			},
+			func() error { return tx.Delete("test.lookup", "k") },
+			func() error { return get("") },
 			// A write to the other table of a join.
 			func() error { return tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0) },
 			func() error {

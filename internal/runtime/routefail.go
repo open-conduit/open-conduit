@@ -181,13 +181,10 @@ func routeConfigError(event domain.ID, route domain.Route, code string, err erro
 	return &RouteError{EventID: event, Route: route.Name, Code: code, Err: err}
 }
 
-// backoff reports a not-yet-due retry of event as a RouteError.
-func (r *Router) backoff(ctx context.Context, event domain.ID) error {
+// backoffInTx reports a not-yet-due retry of event as a RouteError.
+func (r *Router) backoffInTx(tx storage.Tx, event domain.ID) error {
 	var f RouteFailure
-	err := r.transact(ctx, nil, func(tx storage.Tx) error {
-		f = RouteFailure{}
-		return getJSON(tx, routeFailureNamespace, routeFailureKey(event), &f)
-	})
+	err := getJSON(tx, routeFailureNamespace, routeFailureKey(event), &f)
 	if errors.Is(err, storage.ErrNotFound) {
 		return nil
 	}

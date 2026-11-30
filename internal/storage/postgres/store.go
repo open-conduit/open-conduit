@@ -1084,6 +1084,46 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	return r, t.fail(err)
 }
 
+// execKV runs query, a write of the one KV entry ns and key, which then
+// holds value (nil when the write deletes it). Where exec forgets every
+// lookup of the kv table, execKV keeps Get's lookups of other entries,
+// which the write can't have changed, and remembers what this entry now
+// holds, so the transaction's reads of entries it has read or written cost
+// no further round trip (#1033).
+func (t *transaction) execKV(query, ns, key string, value []byte, args ...any) error {
+	if err := t.usable(); err != nil {
+		return err
+	}
+	if !mayWrite(query) || !slices.Equal(tablesWritten(query), []string{"kv"}) {
+		// Not a write of one entry: forget as any write does.
+		_, err := t.exec(query, args...)
+		return err
+	}
+	t.wrote = true
+	others := kvGet + "\x00"
+	if !t.keepLookups {
+		for k, l := range t.looked {
+			if strings.HasPrefix(k, others) {
+				continue
+			}
+			if l.tables == nil || slices.Contains(l.tables, "kv") {
+				delete(t.looked, k)
+			}
+		}
+	}
+	if _, err := t.tx.ExecContext(t.ctx, query, args...); err != nil {
+		return t.fail(err)
+	}
+	if t.keepLookups {
+		return nil
+	}
+	if t.looked == nil {
+		t.looked = map[string]looked{}
+	}
+	t.looked[lookupKey(kvGet, []any{ns, []byte(key)})] = looked{value: bytes.Clone(value), found: value != nil, tables: tablesRead(kvGet)}
+	return nil
+}
+
 type row struct {
 	t   *transaction
 	row *sql.Row

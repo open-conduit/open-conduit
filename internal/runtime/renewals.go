@@ -1,0 +1,107 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"sync"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// renewals writes the lease renewals that arrive while one is being
+// written in one transaction between them, rather than one transaction
+// each (#1033). Every held attempt renews its lease a few times a lease
+// duration, so a host holding many renews many times a second, and on a
+// backend whose writes queue for one writer each renewal's transaction
+// held the loop's transactions back. Each renewal is still authorized on
+// its own: Renew checks its lease, and refusing one leaves the others in
+// the transaction to commit.
+type renewals struct {
+	mu      sync.Mutex
+	queue   []*renewal
+	writing bool
+}
+
+type renewal struct {
+	ref  domain.LeaseRef
+	done chan error
+}
+
+// Renew extends ref's lease by the lease duration. It waits for the
+// transaction that writes it, which also writes whichever other renewals
+// arrived meanwhile; a renewal refused (its lease lost) fails only its own
+// caller.
+func (s *Scheduler) Renew(ctx context.Context, ref domain.LeaseRef) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r := &renewal{ref: ref, done: make(chan error, 1)}
+	s.renewals.mu.Lock()
+	s.renewals.queue = append(s.renewals.queue, r)
+	start := !s.renewals.writing
+	s.renewals.writing = true
+	s.renewals.mu.Unlock()
+	if start {
+		// The writer outlives a caller that gives up waiting, so the
+		// renewals queued behind it are still written; it stops once the
+		// queue is empty.
+		go s.writeRenewals(context.WithoutCancel(ctx))
+	}
+	select {
+	case err := <-r.done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// writeRenewals writes the queue in batches until it is empty.
+func (s *Scheduler) writeRenewals(ctx context.Context) {
+	for {
+		s.renewals.mu.Lock()
+		batch := s.renewals.queue
+		s.renewals.queue = nil
+		if len(batch) == 0 {
+			s.renewals.writing = false
+			s.renewals.mu.Unlock()
+			return
+		}
+		s.renewals.mu.Unlock()
+		errs := make([]error, len(batch))
+		err := s.store.Transact(ctx, storage.Guard{Now: s.now()}, func(tx storage.Tx) error {
+			clear(errs)
+			for i, r := range batch {
+				// A refusal is this lease's answer and writes nothing, so
+				// the rest of the batch goes on; anything else is the
+				// transaction's, and fails the batch.
+				if errs[i] = tx.Renew(r.ref, s.options.LeaseDuration); errs[i] != nil && !renewalRefused(errs[i]) {
+					return errs[i]
+				}
+			}
+			return nil
+		})
+		if err != nil && len(batch) > 1 {
+			// The batch failed as a whole, which says nothing about most of
+			// its leases: each is renewed again on its own, as it would
+			// have been alone, so only a lease's own failure reaches it.
+			for i, r := range batch {
+				errs[i] = s.store.Transact(ctx, storage.Guard{Now: s.now(), Lease: &r.ref}, func(tx storage.Tx) error { return tx.Renew(r.ref, s.options.LeaseDuration) })
+			}
+			err = nil
+		}
+		for i, r := range batch {
+			if err != nil {
+				r.done <- err
+			} else {
+				r.done <- errs[i]
+			}
+		}
+	}
+}
+
+// renewalRefused reports whether err is Renew refusing its lease (lost,
+// unknown or invalid), as opposed to the transaction failing.
+func renewalRefused(err error) bool {
+	return errors.Is(err, storage.ErrLeaseLost) || errors.Is(err, storage.ErrNotFound) || errors.Is(err, storage.ErrInvalid) || errors.Is(err, storage.ErrConflict)
+}

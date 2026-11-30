@@ -168,6 +168,34 @@ func (b brokenStepBackTx) Renew(ref domain.LeaseRef, ttl time.Duration) error {
 	return b.Tx.Renew(ref, ttl)
 }
 
+// poisonedRenewal refuses a lapsed lease's renewal as a statement a server
+// rejects would, failing the whole transaction, so renewals can't share one.
+type poisonedRenewal struct{ storage.Store }
+type poisonedRenewalTx struct {
+	storage.Tx
+	failed *bool
+}
+
+func (b poisonedRenewal) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	failed := false
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error {
+		if err := fn(poisonedRenewalTx{tx, &failed}); err != nil {
+			return err
+		}
+		if failed {
+			return storage.ErrLeaseLost
+		}
+		return nil
+	})
+}
+func (b poisonedRenewalTx) Renew(ref domain.LeaseRef, ttl time.Duration) error {
+	err := b.Tx.Renew(ref, ttl)
+	if err != nil {
+		*b.failed = true
+	}
+	return err
+}
+
 // clockStamped stamps each Work it writes with the transaction's clock,
 // as storage did before #707, so a Work written after the clock steps back
 // carries a time before changes a reader has already seen.
@@ -829,6 +857,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"atomic_route_work_kv_timer", "event leaked", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"timer_fire_rearm_rollback", "rollback was not atomic", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"lease_renew_survives_clock_step_back", "renewal after clock step back", func() storage.Store { return brokenStepBack{reference.New()} }},
+		{"lease_renewals_share_a_transaction", "after another's was refused", func() storage.Store { return poisonedRenewal{reference.New()} }},
 		{"work_changes_stamped_in_order_across_clock_step_back", "not listed as changed", func() storage.Store { return &clockStamped{Store: reference.New(), stamps: map[domain.ID]time.Time{}} }},
 		{"work_events_follow_naming_and_routing", "work events", func() storage.Store { return brokenWorkEvents{reference.New()} }},
 		{"event_scope_recorded_once_and_indexed", "scope events", func() storage.Store { return brokenScopeEvents{reference.New()} }},
