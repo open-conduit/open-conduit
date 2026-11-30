@@ -683,7 +683,11 @@ func (v *validator) check(i int, scopeID string, e *effective) {
 			for k := range rb.Grants {
 				rb.Grants[k].Operations = ResolveOperations(rb.Grants[k].Operations, v.reg, nil)
 			}
-			if err := check(extension.RouteBinding{Executor: rb.Executor, Operations: rb.Operations, Config: rb.Config, Grants: rb.domainGrants()}); err != nil {
+			var caps domain.Capabilities
+			if exec, ok := v.reg.Executors[rb.Executor]; ok {
+				caps = exec.Capabilities()
+			}
+			if err := check(extension.RouteBinding{Executor: rb.Executor, Capabilities: caps, Operations: rb.Operations, Config: rb.Config, Grants: rb.domainGrants()}); err != nil {
 				v.fail(p+"/binding", "binding_refused", fmt.Sprintf("route handler %s refuses this binding: %s. Change the binding (its executor, operations, grants or config) to meet that, or route to a handler that accepts it", r.Handler, err))
 			}
 		}

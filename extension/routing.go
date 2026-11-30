@@ -102,9 +102,15 @@ const DispositionAttach = "attach"
 // check sees it (inproc.ConfigType.Binding): its executor, the toolbelt
 // operations it grants and its executor config.
 type RouteBinding struct {
-	Executor   string
-	Operations []string
-	Config     json.RawMessage
+	Executor string
+	// Capabilities are what the binding's executor declares
+	// (Executor.Capabilities), so a handler can judge the binding by what
+	// it runs (NoProcess: no process the agent controls) rather than by
+	// the executor's name. An executor the host has not registered
+	// declares nothing, so they are all false.
+	Capabilities domain.Capabilities
+	Operations   []string
+	Config       json.RawMessage
 	// Grants are what the binding offers a Work beyond Operations and
 	// Config (domain.Binding.Grants).
 	Grants []domain.BindingGrant

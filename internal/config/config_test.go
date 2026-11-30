@@ -407,12 +407,36 @@ func TestHandlerBinding(t *testing.T) {
 	if len(got) != 1 || got[0].Code != "binding_refused" || !strings.HasSuffix(got[0].Path, "/binding") || !strings.Contains(got[0].Message, "route handler manual refuses this binding: bind the agent executor") {
 		t.Fatalf("diagnostics %v", got)
 	}
-	if len(seen) != 1 || seen[0].Executor != "shell" || len(seen[0].Config) == 0 {
+	if len(seen) != 1 || seen[0].Executor != "shell" || len(seen[0].Config) == 0 || seen[0].Capabilities != (domain.Capabilities{Toolbelt: "cli"}) {
 		t.Fatalf("seen %+v", seen)
 	}
 	reg.HandlerBinding["manual"] = func(extension.RouteBinding) error { return nil }
 	if _, err = Validate(example(t, "shell-job"), reg); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestHandlerBindingCapabilities: a handler that takes only an executor
+// running no process accepts one that declares it, whatever its name, and
+// refuses the same binding when its executor runs processes.
+func TestHandlerBindingCapabilities(t *testing.T) {
+	noProcess := func(b extension.RouteBinding) error {
+		if !b.Capabilities.NoProcess {
+			return errors.New("bind an executor that runs no process")
+		}
+		return nil
+	}
+	reg := registry()
+	reg.HandlerBinding = map[string]func(extension.RouteBinding) error{"manual": noProcess}
+	reg.Executors["shell"] = fakeExecutor{domain.Capabilities{Toolbelt: "cli", NoProcess: true}}
+	if _, err := Validate(example(t, "shell-job"), reg); err != nil {
+		t.Fatal(err)
+	}
+	// Negative control: the same binding on an executor that runs processes.
+	reg.Executors["shell"] = fakeExecutor{domain.Capabilities{Toolbelt: "cli"}}
+	_, err := Validate(example(t, "shell-job"), reg)
+	if got := diagnostics(t, err); len(got) != 1 || got[0].Code != "binding_refused" || !strings.Contains(got[0].Message, "runs no process") {
+		t.Fatalf("diagnostics %v", got)
 	}
 }
 

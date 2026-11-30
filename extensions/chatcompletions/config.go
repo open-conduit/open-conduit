@@ -26,6 +26,11 @@ type Config struct {
 	BaseURL string `json:"base_url"`
 	// Model is the request's model.
 	Model string `json:"model"`
+	// Models are models a Work may choose for its turns through a "model"
+	// field in its context (one an operator picked when starting it, as a
+	// setup session's start does). A Work that names none, or one not
+	// listed, uses Model. The choice stays on the Work, never in config.
+	Models []string `json:"models,omitempty"`
 	// APIKeySecret names a secret the binding selects, sent as the bearer
 	// token. Unset sends no Authorization header (a local Ollama).
 	APIKeySecret string `json:"api_key_secret,omitempty"`
@@ -104,7 +109,7 @@ func ParseConfig(data []byte) (Config, error) {
 	if _, err := d.Token(); err != io.EOF {
 		return Config{}, configError("trailing data after config object")
 	}
-	for _, s := range append([]string{c.BaseURL, c.Model, c.APIKeySecret, c.Playbook, c.PluginDir, c.Args}, c.Operations...) {
+	for _, s := range append(append([]string{c.BaseURL, c.Model, c.APIKeySecret, c.Playbook, c.PluginDir, c.Args}, c.Operations...), c.Models...) {
 		if strings.ContainsRune(s, 0) {
 			return Config{}, configError("strings must not contain NUL")
 		}
@@ -116,6 +121,11 @@ func ParseConfig(data []byte) (Config, error) {
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	if strings.TrimSpace(c.Model) == "" {
 		return Config{}, configError("model is required")
+	}
+	for _, m := range c.Models {
+		if strings.TrimSpace(m) == "" {
+			return Config{}, configError("models must be model names")
+		}
 	}
 	for name, value := range c.Headers {
 		canonical := textproto.CanonicalMIMEHeaderKey(name)
@@ -210,6 +220,7 @@ func BindingFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "base_url", Help: "the endpoint's API root; requests go to <base_url>/chat/completions", Required: true},
 		{Name: "model", Help: "the request's model", Required: true},
+		{Name: "models", Help: "models a Work may pick with model in its context; any other Work uses model"},
 		{Name: "api_key_secret", Help: "a selected secret sent as the bearer token"},
 		{Name: "headers", Help: "added to every request; may not carry credentials"},
 		{Name: "playbook", Help: "the playbook a turn starts on; none (or -) starts it on the rendered Work alone"},
@@ -236,4 +247,19 @@ func expand(template string, w domain.Work) string {
 		number = key
 	}
 	return strings.NewReplacer("{key}", key, "{number}", number, "{work}", string(w.ID)).Replace(template)
+}
+
+// model is the model for w's turns: the one its context names when the
+// binding lists it in models, else the binding's model.
+func (c Config) model(w domain.Work) string {
+	if len(c.Models) == 0 || len(w.Context.Data) == 0 {
+		return c.Model
+	}
+	var ctx struct {
+		Model string `json:"model"`
+	}
+	if json.Unmarshal(w.Context.Data, &ctx) == nil && slices.Contains(c.Models, ctx.Model) {
+		return ctx.Model
+	}
+	return c.Model
 }
