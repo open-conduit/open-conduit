@@ -26,6 +26,7 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -119,7 +120,7 @@ func Build(o Options) *sdk.Extension {
 		{Name: "region", Help: "the AWS region STS is called in, which every profile the run gets uses too, such as eu-west-2", Required: true},
 		{Name: "endpoint", Help: "an endpoint the host calls instead of STS's regional one (an STS VPC endpoint, an emulator); the run never calls it"},
 		{Name: "run_endpoint", Help: "an endpoint the run's profiles send every AWS call to (endpoint_url), for an emulator such as LocalStack that serves every service at one address; leave it unset for real AWS"},
-		{Name: "profile", Help: "the AWS CLI profile that gives the daemon's own identity when the connection has no key pair (default: the AWS CLI's default chain)"},
+		{Name: "profile", Help: "the AWS CLI profile that gives the daemon's own identity when the connection has no key pair (default: the AWS SDKs' default chain, read without the CLI: environment, web identity, shared config, container endpoint, instance metadata)"},
 		{Name: SecretAccessKeyID, Help: "the base identity's access key ID (with secret_access_key); without both, the daemon's own AWS identity", Secret: true},
 		{Name: SecretSecretAccessKey, Help: "the base identity's secret access key", Secret: true},
 	}}}
@@ -355,8 +356,12 @@ func (st *state) checkRoles(ctx context.Context, _ *sdk.Host, deep bool) (string
 func describe(err error) string {
 	var se *STSError
 	switch {
-	case err == ErrNoBaseIdentity:
-		return "no base identity (set the connection's access_key_id and secret_access_key, or give the daemon an AWS identity)"
+	case errors.Is(err, ErrNoBaseIdentity):
+		detail := ""
+		if d, ok := strings.CutPrefix(err.Error(), ErrNoBaseIdentity.Error()+": "); ok {
+			detail = ": " + d
+		}
+		return "no base identity" + detail + " (set the connection's access_key_id and secret_access_key, or give the daemon an AWS identity)"
 	case asSTS(err, &se) && se.Code != "":
 		return "STS refused with " + se.Code
 	case asSTS(err, &se):

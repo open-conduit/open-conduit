@@ -79,6 +79,9 @@ func (s *STS) endpoint() string {
 	if s.Endpoint != "" {
 		return strings.TrimSuffix(s.Endpoint, "/") + "/"
 	}
+	if strings.HasPrefix(s.Region, "cn-") {
+		return "https://sts." + s.Region + ".amazonaws.com.cn/"
+	}
 	return "https://sts." + s.Region + ".amazonaws.com/"
 }
 
@@ -123,6 +126,36 @@ func (s *STS) AssumeRole(ctx context.Context, r AssumeRequest) (Credentials, err
 	return Credentials{Keys: Keys{c.AccessKeyID, c.SecretAccessKey, c.SessionToken}, Expiration: exp.UTC(), AssumedRoleARN: out.Result.User.ARN}, nil
 }
 
+// AssumeRoleWithWebIdentity exchanges an OIDC token (an EKS service
+// account's, say) for credentials for a role. The call is not signed: the
+// token is the identity.
+func (s *STS) AssumeRoleWithWebIdentity(ctx context.Context, roleARN, sessionName, token string) (Credentials, error) {
+	form := url.Values{"Action": {"AssumeRoleWithWebIdentity"}, "Version": {"2011-06-15"}, "RoleArn": {roleARN},
+		"RoleSessionName": {sessionName}, "WebIdentityToken": {token}}
+	var out struct {
+		Result struct {
+			Credentials struct {
+				AccessKeyID     string `xml:"AccessKeyId"`
+				SecretAccessKey string `xml:"SecretAccessKey"`
+				SessionToken    string `xml:"SessionToken"`
+				Expiration      string `xml:"Expiration"`
+			} `xml:"Credentials"`
+			User struct {
+				ARN string `xml:"Arn"`
+			} `xml:"AssumedRoleUser"`
+		} `xml:"AssumeRoleWithWebIdentityResult"`
+	}
+	if err := s.send(ctx, form, nil, &out); err != nil {
+		return Credentials{}, err
+	}
+	c := out.Result.Credentials
+	exp, err := time.Parse(time.RFC3339, c.Expiration)
+	if err != nil || c.AccessKeyID == "" || c.SecretAccessKey == "" || c.SessionToken == "" {
+		return Credentials{}, errors.New("sts: malformed AssumeRoleWithWebIdentity answer")
+	}
+	return Credentials{Keys: Keys{c.AccessKeyID, c.SecretAccessKey, c.SessionToken}, Expiration: exp.UTC(), AssumedRoleARN: out.Result.User.ARN}, nil
+}
+
 // CallerIdentity reads who the base identity is.
 func (s *STS) CallerIdentity(ctx context.Context) (Identity, error) {
 	var out struct {
@@ -146,6 +179,11 @@ func (s *STS) call(ctx context.Context, form url.Values, out any) error {
 	if keys.AccessKeyID == "" || keys.SecretAccessKey == "" {
 		return ErrNoBaseIdentity
 	}
+	return s.send(ctx, form, &keys, out)
+}
+
+// send posts form to STS, signed with keys unless they are nil.
+func (s *STS) send(ctx context.Context, form url.Values, keys *Keys, out any) error {
 	body := form.Encode()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint(), strings.NewReader(body))
 	if err != nil {
@@ -156,7 +194,9 @@ func (s *STS) call(ctx context.Context, form url.Values, out any) error {
 	if s.Now != nil {
 		now = s.Now
 	}
-	sigv4.Sign(req, []byte(body), sigv4.Key{ID: keys.AccessKeyID, Secret: keys.SecretAccessKey, Token: keys.SessionToken}, s.Region, "sts", now())
+	if keys != nil {
+		sigv4.Sign(req, []byte(body), sigv4.Key{ID: keys.AccessKeyID, Secret: keys.SecretAccessKey, Token: keys.SessionToken}, s.Region, "sts", now())
+	}
 	hc := s.HTTP
 	if hc == nil {
 		hc = &http.Client{Timeout: 30 * time.Second}

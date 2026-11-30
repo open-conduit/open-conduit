@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/extensions/aws"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -57,6 +58,13 @@ func TestMain(m *testing.M) {
 			os.Exit(1)
 		}
 		os.Exit(0)
+	case "aws":
+		// `open-conduit extension-run aws ...`, as storage.json's
+		// password command runs it.
+		if len(os.Args) < 3 || os.Args[1] != "extension-run" || os.Args[2] != "aws" {
+			os.Exit(4)
+		}
+		os.Exit(aws.Main(os.Args[3:]))
 	case "lying":
 		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, lyingBackend{}); err != nil {
 			os.Exit(1)

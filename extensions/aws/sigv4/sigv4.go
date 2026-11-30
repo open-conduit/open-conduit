@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -63,6 +64,43 @@ func Sign(req *http.Request, body []byte, k Key, region, service string, t time.
 	key = hmacSHA256(key, "aws4_request")
 	sig := hex.EncodeToString(hmacSHA256(key, toSign))
 	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+k.ID+"/"+scope+", SignedHeaders="+signed+", Signature="+sig)
+}
+
+// Presign signs a URL in its query (Signature Version 4 query
+// authentication), as an S3 presigned URL or an RDS IAM authentication
+// token is signed: only the host header is signed, the request lasts
+// expires from t, and payloadHash is the hex SHA-256 of the body the
+// request will carry. It returns the URL with the signature added.
+func Presign(method string, u *url.URL, k Key, region, service string, t time.Time, expires time.Duration, payloadHash string) *url.URL {
+	t = t.UTC()
+	amzDate := t.Format("20060102T150405Z")
+	day := t.Format("20060102")
+	scope := day + "/" + region + "/" + service + "/aws4_request"
+	q := u.Query()
+	q.Set("X-Amz-Algorithm", "AWS4-HMAC-SHA256")
+	q.Set("X-Amz-Credential", k.ID+"/"+scope)
+	q.Set("X-Amz-Date", amzDate)
+	q.Set("X-Amz-Expires", strconv.Itoa(int(expires/time.Second)))
+	q.Set("X-Amz-SignedHeaders", "host")
+	if k.Token != "" {
+		q.Set("X-Amz-Security-Token", k.Token)
+	}
+	q.Del("X-Amz-Signature")
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	query := canonicalQuery(q)
+	canonical := strings.Join([]string{method, path, query, "host:" + u.Host + "\n", "host", payloadHash}, "\n")
+	cs := sha256.Sum256([]byte(canonical))
+	toSign := "AWS4-HMAC-SHA256\n" + amzDate + "\n" + scope + "\n" + hex.EncodeToString(cs[:])
+	key := hmacSHA256([]byte("AWS4"+k.Secret), day)
+	key = hmacSHA256(key, region)
+	key = hmacSHA256(key, service)
+	key = hmacSHA256(key, "aws4_request")
+	out := *u
+	out.RawQuery = query + "&X-Amz-Signature=" + hex.EncodeToString(hmacSHA256(key, toSign))
+	return &out
 }
 
 func canonicalQuery(q url.Values) string {
