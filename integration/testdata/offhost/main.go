@@ -9,6 +9,14 @@
 //
 // The remote is named by machine.json in the directory the host gives the
 // type ({"root": …, "ssh": …}), written by the drill into each daemon's.
+//
+// It places launches on its remote too (extension.ContainerPlacer), so a
+// workspace can be made there. The provider puts its own paths (a run's
+// files, a command's directory) under the remote's root, but a site
+// command's arguments are the resource provider's, and a launch's argv the
+// executor's: each names paths as they are on a real machine, so a path in
+// the host's state directory is moved under the root, as the machine
+// would hold it.
 package main
 
 import (
@@ -40,6 +48,8 @@ type provider struct {
 	once sync.Once
 	p    *ssh.Provider
 	err  error
+	// root is the remote's root and state the host's state directory.
+	root, state string
 
 	mu      sync.Mutex
 	remotes []ssh.Settings
@@ -67,6 +77,7 @@ func (x *provider) get(ctx context.Context) (*ssh.Provider, error) {
 			x.err = err
 			return
 		}
+		x.root, x.state = m.Root, filepath.Dir(filepath.Dir(dir))
 		x.p = ssh.New(ssh.Options{SSH: m.SSH, Root: m.Root, Helper: append(self, "run"), Host: h.ContainerHost(), FormerHosts: h.ContainerFormerHosts(), Dir: dir, Remotes: x.configured})
 	})
 	return x.p, x.err
@@ -78,12 +89,45 @@ func (x *provider) configured() []ssh.Settings {
 	return slices.Clone(x.remotes)
 }
 
+// rooted is argv with each path in the host's state directory moved under
+// the remote's root, where the remote holds it.
+func (x *provider) rooted(argv []string) []string {
+	out := slices.Clone(argv)
+	state := extension.CanonicalPath(x.state)
+	for i, a := range out {
+		// Compared as the kernel sees them: the host names its state
+		// through links (macOS's /tmp) in some paths and not in others.
+		if filepath.IsAbs(a) && extension.Within(extension.CanonicalPath(a), []string{state}) {
+			out[i] = x.root + a
+		}
+	}
+	return out
+}
+
 func (x *provider) Plan(ctx context.Context, owner extension.ResourceOwner, policy extension.ContainerPolicy, needs extension.SandboxNeeds, l extension.SandboxLaunch) (extension.ContainerPlan, error) {
 	p, err := x.get(ctx)
 	if err != nil {
 		return extension.ContainerPlan{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 	}
+	l.Argv = x.rooted(l.Argv)
 	return p.Plan(ctx, owner, policy, needs, l)
+}
+
+func (x *provider) Place(ctx context.Context, owner extension.ResourceOwner, policy extension.ContainerPolicy, prefer string) (extension.Placement, error) {
+	p, err := x.get(ctx)
+	if err != nil {
+		return extension.Placement{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
+	}
+	return p.Place(ctx, owner, policy, prefer)
+}
+
+func (x *provider) SiteRun(ctx context.Context, placement string, cmd extension.SiteCommand) (extension.SiteResult, error) {
+	p, err := x.get(ctx)
+	if err != nil {
+		return extension.SiteResult{}, fmt.Errorf("%w: %v", extension.ErrSiteUnavailable, err)
+	}
+	cmd.Argv = x.rooted(cmd.Argv)
+	return p.SiteRun(ctx, placement, cmd)
 }
 
 func (x *provider) Create(ctx context.Context, plan extension.ContainerPlan, labels map[string]string) (extension.ContainerCreated, error) {
@@ -157,7 +201,7 @@ func main() {
 	x := &provider{}
 	ext := &sdk.Extension{
 		Manifest: protocol.Manifest{Protocol: []int{protocol.Version}, Name: "offhost", Version: "0.1.0", Command: []string{"offhost-extension"},
-			Provides: protocol.Provides{Containers: []protocol.ContainerDecl{{Type: Type, Collect: true, Reattach: true}}}},
+			Provides: protocol.Provides{Containers: []protocol.ContainerDecl{{Type: Type, Place: true, Collect: true, Reattach: true}}}},
 		Configure: func(_ context.Context, _ *sdk.Host, p protocol.ConfigureParams) (protocol.ConfigureResult, error) {
 			var remotes []ssh.Settings
 			for _, u := range p.Containers {
