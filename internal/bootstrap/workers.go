@@ -79,6 +79,12 @@ func (d *daemon) reconcileIngress(ctx context.Context) {
 		if !take(&w.mu, &w.ingress, name, ingressWorkers) {
 			continue
 		}
+		// A daemon stopping while quiescent starts no read. The source is
+		// marked busy first, so the stop either counts it or this sees it.
+		if d.health.stopped.Load() {
+			release(&w.mu, w.ingress, name)
+			continue
+		}
 		d.goSafe("ingress", func() {
 			defer release(&w.mu, w.ingress, name)
 			result, err := d.ingress.ReconcileSource(ctx, name)

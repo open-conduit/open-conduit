@@ -81,6 +81,9 @@ func (t TunnelOptions) set() bool {
 }
 
 type webhookState struct {
+	// inflight counts the deliveries being served, which a stop while
+	// quiescent waits out.
+	inflight  atomic.Int64
 	mu        sync.Mutex
 	listening string // bound address, "" when reconcile-only
 	public    string // current public URL, "" while down or none
@@ -584,6 +587,16 @@ func (d *daemon) webhookHandler() http.Handler {
 		if d.health.superseded.Load() {
 			w.Header().Set("Retry-After", "5")
 			http.Error(w, "this instance no longer holds the state", http.StatusServiceUnavailable)
+			return
+		}
+		// A daemon stopping while quiescent takes nothing more: the
+		// sender's retry reaches it after its next start. The count comes
+		// first, so the stop either sees this delivery or it sees the stop.
+		d.hooks.inflight.Add(1)
+		defer d.hooks.inflight.Add(-1)
+		if d.health.stopped.Load() {
+			w.Header().Set("Retry-After", "5")
+			http.Error(w, "this instance is stopping", http.StatusServiceUnavailable)
 			return
 		}
 		name := strings.TrimPrefix(r.URL.Path, "/")

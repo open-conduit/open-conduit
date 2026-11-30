@@ -69,7 +69,7 @@ Going back a release that changed the stored format needs a bundle from before i
 
 ## Draining a daemon
 
-`open-conduit drain` stops the daemon starting attempts, so its state can be moved or backed up with nothing running. Attempts already running finish or park. Events, timers, Waits and input keep being recorded, and wait for whichever daemon next runs on the state.
+`open-conduit drain` stops the daemon starting attempts, so its state can be moved or backed up with nothing running. Attempts already running finish or park. Events, timers, Waits and input keep being recorded, and wait for whichever daemon next runs on the state. To stop a daemon that has nothing in flight and learn when it next has to be started, ask it to [stop while quiescent](../timers-waits/#stopping-only-while-quiescent) instead.
 
 ```sh
 open-conduit drain --reason "moving to a new host"   # begin; exits 1 until it is safe to move

@@ -263,6 +263,34 @@ type Quiescence struct {
 		ListeningMS int64     `json:"listening_ms"`
 		FirstPassMS int64     `json:"first_pass_ms"`
 	} `json:"startup,omitempty"`
+	LastStop *QuiescenceStopRecord `json:"last_stop,omitempty"`
+}
+
+// QuiescenceStopRecord is what a daemon that stopped while quiescent
+// recorded: when, which instance, and when it next has to be started (Until;
+// absent when nothing is due) and why.
+type QuiescenceStopRecord struct {
+	StoppedAt   time.Time  `json:"stopped_at"`
+	Instance    string     `json:"instance"`
+	Until       *time.Time `json:"until,omitempty"`
+	Next        string     `json:"next,omitempty"`
+	Obligations []struct {
+		Duty   string    `json:"duty"`
+		Due    time.Time `json:"due"`
+		Latest time.Time `json:"latest"`
+	} `json:"obligations"`
+	PackageTasks []struct {
+		Task         string `json:"task"`
+		EverySeconds int64  `json:"every_seconds"`
+	} `json:"package_tasks"`
+}
+
+// QuiescenceStop is POST /v1/quiescence/stop's answer: Stopped with the
+// Record stored, or the daemon stays up and Quiescence's reasons say why.
+type QuiescenceStop struct {
+	Stopped    bool                  `json:"stopped"`
+	Quiescence Quiescence            `json:"quiescence"`
+	Record     *QuiescenceStopRecord `json:"record,omitempty"`
 }
 
 type Page[T any] struct {
@@ -641,6 +669,13 @@ func (c *Client) Capacity(ctx context.Context) (out Capacity, err error) {
 }
 func (c *Client) Quiescence(ctx context.Context) (out Quiescence, err error) {
 	err = c.Do(ctx, "GET", "quiescence", nil, nil, "", &out)
+	return
+}
+
+// StopIfQuiescent is POST /v1/quiescence/stop: the daemon stops only if it
+// is quiescent, and records when it next has to be started.
+func (c *Client) StopIfQuiescent(ctx context.Context) (out QuiescenceStop, err error) {
+	err = c.Do(ctx, "POST", "quiescence/stop", nil, struct{}{}, "", &out)
 	return
 }
 

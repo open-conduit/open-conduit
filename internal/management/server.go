@@ -62,6 +62,10 @@ type Options struct {
 	// RequestServed is told of each request served, other than the reads a
 	// waker polls (health and quiescence).
 	Quiescence func(context.Context) (Quiescence, error)
+	// StopIfQuiescent answers POST /quiescence/stop: it stops the daemon
+	// only if it is quiescent, running inTx in the transaction that records
+	// the stop (optional: without it the route is unavailable).
+	StopIfQuiescent func(ctx context.Context, inTx func(storage.Tx) error) (QuiescenceStop, error)
 	// Drain reads, begins and ends the daemon's drain (optional: without it
 	// the routes are unavailable).
 	Drain DrainControl
@@ -568,6 +572,7 @@ var routes = []route{
 	{"GET", []string{"health"}, targetAny, false, false, (*Server).health},
 	{"GET", []string{"capacity"}, targetDaemon, false, false, (*Server).capacity},
 	{"GET", []string{"quiescence"}, targetDaemon, false, false, (*Server).quiescence},
+	{"POST", []string{"quiescence", "stop"}, targetDaemon, true, false, (*Server).stopIfQuiescent},
 	{"GET", []string{"drain"}, targetDaemon, false, false, (*Server).drainStatus},
 	{"GET", []string{"portability"}, targetDaemon, false, false, (*Server).portability},
 	{"POST", []string{"drain"}, targetDaemon, true, false, (*Server).drainBegin},

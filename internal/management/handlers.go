@@ -112,6 +112,32 @@ type Quiescence struct {
 	ProcessBound []QuiescenceDuty           `json:"process_bound"`
 	PackageTasks []QuiescenceTask           `json:"package_tasks"`
 	Startup      *QuiescenceStartup         `json:"startup,omitempty"`
+	// LastStop is the record of the latest stop while quiescent, if any.
+	LastStop *QuiescenceStopRecord `json:"last_stop,omitempty"`
+}
+
+// QuiescenceStopRecord is what a daemon that stopped while quiescent
+// recorded as it stopped: when, which instance, and when it next has to be
+// started (Until, absent when nothing is due) and why. It is in the store,
+// so a waker can read it with the daemon stopped.
+type QuiescenceStopRecord struct {
+	StoppedAt   time.Time              `json:"stopped_at"`
+	Instance    string                 `json:"instance"`
+	Until       *time.Time             `json:"until,omitempty"`
+	Next        string                 `json:"next,omitempty"`
+	Obligations []QuiescenceObligation `json:"obligations"`
+	// PackageTasks are the tasks on a bare interval: they owe nothing
+	// while stopped and run on the first pass after a start.
+	PackageTasks []QuiescenceTask `json:"package_tasks"`
+}
+
+// QuiescenceStop is POST /quiescence/stop's answer. Stopped says the daemon
+// was quiescent and is exiting, with Record what it stored; otherwise it
+// stays up, and Quiescence's reasons say why.
+type QuiescenceStop struct {
+	Stopped    bool                  `json:"stopped"`
+	Quiescence Quiescence            `json:"quiescence"`
+	Record     *QuiescenceStopRecord `json:"record,omitempty"`
 }
 
 // QuiescenceObligation is something the daemon has to do: an awake daemon
@@ -157,6 +183,31 @@ func (s *Server) quiescence(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	return 200, q, nil
+}
+
+// stopIfQuiescent is POST /quiescence/stop: the daemon stops only if it is
+// quiescent, with the stop and its audit record committed together.
+func (s *Server) stopIfQuiescent(c *call) (int, any, error) {
+	if err := noQuery(c); err != nil {
+		return 0, nil, err
+	}
+	if len(c.body) > 0 {
+		var in struct{}
+		if err := c.decode(&in); err != nil {
+			return 0, nil, err
+		}
+	}
+	if s.o.StopIfQuiescent == nil {
+		return 0, nil, fail(503, "unavailable", "this server doesn't stop on request")
+	}
+	out, err := s.o.StopIfQuiescent(c.ctx, func(tx storage.Tx) error { return s.auditInTx(tx, c) })
+	if err != nil {
+		return 0, nil, err
+	}
+	if !out.Stopped {
+		c.note("outcome", "not_quiescent")
+	}
+	return 200, out, nil
 }
 
 // Portability is GET /portability: everything tied to this machine, for an

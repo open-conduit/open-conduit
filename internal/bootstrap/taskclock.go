@@ -358,7 +358,9 @@ func (d *daemon) runTask(ctx context.Context, x *installed, key string, t task) 
 		//duty:package_task
 		due = c.woken[key] || !d.now().Before(r.NextDue)
 	}
-	due = due && !d.external.running[key]
+	// A daemon stopping while quiescent starts no run; the stop reads the
+	// runs under way under the same lock.
+	due = due && !d.external.running[key] && !d.health.stopped.Load()
 	watching := c.watching[key]
 	wakes := c.wakes[key]
 	if due {
