@@ -17,6 +17,15 @@ import {
   pageDecl,
 } from "./actions.ts";
 import { type ProbeHandler, type ProbeSpec, probeHandler } from "./probe.ts";
+import type {
+  DependencyFilterFn,
+  OperationGateFn,
+  RecurrenceFn,
+  RenderFn,
+  SegmentEndFn,
+  StartGateFn,
+  TargetFn,
+} from "./hooks.ts";
 import {
   type ResourceHandler,
   type ResourceProviderSpec,
@@ -164,6 +173,13 @@ import {
   WorkKindTriggerParams,
   WorkRequestsParams,
   ProbeRunParams,
+  DependencyFilterParams,
+  EventRenderParams,
+  OperationGateParams,
+  RecurrenceNextParams,
+  SegmentEndedParams,
+  TargetResolveParams,
+  WorkAdmitParams,
 } from "./wire.ts";
 
 /**
@@ -873,6 +889,13 @@ export class Extension {
   #runEnvironment: RunEnvironmentFn | undefined;
   #configCandidate: ConfigCandidateFn | undefined;
   #setup: SetupSpec | undefined;
+  readonly #recurrences = new Map<string, RecurrenceFn>();
+  readonly #targets = new Map<string, TargetFn>();
+  #filter: DependencyFilterFn | undefined;
+  #gate: OperationGateFn | undefined;
+  #startGate: StartGateFn | undefined;
+  #segmentEnd: SegmentEndFn | undefined;
+  #render: RenderFn | undefined;
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1581,6 +1604,113 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers a calendar recurrence kind and declares it (manifest
+   * recurrences): host.armTimer arms a timer of the kind, and each time it
+   * fires the host asks fn for the occurrence and the next timer
+   * (recurrence.next), inside the transaction that fires it. fn is
+   * synchronous and gets no host (see RecurrenceFn).
+   */
+  recurrence(kind: string, fn: RecurrenceFn): this {
+    if (this.#recurrences.has(kind))
+      throw new Error(`sdk: recurrence ${kind} is registered twice`);
+    this.#recurrences.set(kind, fn);
+    (this.manifest.provides.recurrences ??= []).push(kind);
+    return this;
+  }
+
+  /**
+   * Registers the filter of the extension's wait operations' dependencies
+   * and declares it (manifest dependency_filter; it needs a wait
+   * operation): the host asks fn whether an Event on a dependency matches
+   * the filter the wait put on it (dependency.filter), inside its
+   * transaction. fn is synchronous and gets no host.
+   */
+  dependencyFilter(fn: DependencyFilterFn): this {
+    if (this.#filter !== undefined)
+      throw new Error("sdk: a dependency filter is registered twice");
+    this.#filter = fn;
+    this.manifest.provides.dependency_filter = true;
+    return this;
+  }
+
+  /**
+   * Registers the extension's gate on other extensions' operations and
+   * declares it (manifest operation_gate), asking for the operation.gate
+   * permission, which the operator consents to at install and without
+   * which the host never asks: the host asks fn about every toolbelt call
+   * to another extension's operation in the extension's scopes
+   * (operation.gate), and it may let the call through, park the caller or
+   * refuse it.
+   */
+  operationGate(fn: OperationGateFn): this {
+    if (this.#gate !== undefined)
+      throw new Error("sdk: an operation gate is registered twice");
+    this.#gate = fn;
+    this.manifest.provides.operation_gate = true;
+    this.#permit("operation.gate");
+    return this;
+  }
+
+  /**
+   * Registers the extension's start gate and declares it (manifest
+   * start_gate), asking for the work.start_gate permission, which the
+   * operator consents to at install and without which the host never
+   * asks: the host asks fn before the first attempt of any Work in the
+   * extension's scopes starts (work.admit), and it may hold the Work until
+   * host.settleHold admits or cancels it.
+   */
+  startGate(fn: StartGateFn): this {
+    if (this.#startGate !== undefined)
+      throw new Error("sdk: a start gate is registered twice");
+    this.#startGate = fn;
+    this.manifest.provides.start_gate = true;
+    this.#permit("work.start_gate");
+    return this;
+  }
+
+  /**
+   * Registers the resolver of a wait target kind ("job" for a
+   * `job:<name>` condition another extension's wait operation names) and
+   * declares it (manifest targets): the host asks fn through
+   * target.resolve. The Event types it answers must be the extension's own
+   * families.
+   */
+  target(kind: string, fn: TargetFn): this {
+    if (this.#targets.has(kind))
+      throw new Error(`sdk: target kind ${kind} is registered twice`);
+    this.#targets.set(kind, fn);
+    (this.manifest.provides.targets ??= []).push(kind);
+    return this;
+  }
+
+  /**
+   * Registers what the extension does when an execution's container
+   * segment ends, revoking what it issued for it, and declares it
+   * (manifest segment_end; segment.ended).
+   */
+  onSegmentEnd(fn: SegmentEndFn): this {
+    if (this.#segmentEnd !== undefined)
+      throw new Error("sdk: a segment end is registered twice");
+    this.#segmentEnd = fn;
+    this.manifest.provides.segment_end = true;
+    return this;
+  }
+
+  /**
+   * Registers how the extension renders Events of its own families for an
+   * agent's prompt and declares it (manifest render; event.render). The
+   * host bounds each call and falls back to its generic rendering when fn
+   * answers undefined, throws or is slow.
+   */
+  render(fn: RenderFn): this {
+    if (this.#render !== undefined)
+      throw new Error("sdk: render is registered twice");
+    this.#render = fn;
+    this.manifest.provides.render = true;
+    return this;
+  }
+
   #permit(permission: string): void {
     const permissions = (this.manifest.permissions ??= []);
     if (!permissions.includes(permission)) permissions.push(permission);
@@ -1733,6 +1863,13 @@ export class Extension {
     runEnvironment: RunEnvironmentFn | undefined;
     configCandidate: ConfigCandidateFn | undefined;
     setup: SetupSpec | undefined;
+    recurrences: Map<string, RecurrenceFn>;
+    targets: Map<string, TargetFn>;
+    filter: DependencyFilterFn | undefined;
+    gate: OperationGateFn | undefined;
+    startGate: StartGateFn | undefined;
+    segmentEnd: SegmentEndFn | undefined;
+    render: RenderFn | undefined;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1759,6 +1896,13 @@ export class Extension {
       runEnvironment: this.#runEnvironment,
       configCandidate: this.#configCandidate,
       setup: this.#setup,
+      recurrences: this.#recurrences,
+      targets: this.#targets,
+      filter: this.#filter,
+      gate: this.#gate,
+      startGate: this.#startGate,
+      segmentEnd: this.#segmentEnd,
+      render: this.#render,
       migrate: this.#migrate,
     };
   }
@@ -2031,6 +2175,7 @@ export class Server {
   #ready = false;
   #draining = false;
   #stateDir = "";
+  #configDir = "";
   #containerDirs: Record<string, string> = {};
   #executorDirs: Record<string, string> = {};
   #resourceDirs: Record<string, string> = {};
@@ -2059,8 +2204,9 @@ export class Server {
           process.stderr.write(`open-conduit sdk: ${reason}\n`),
       },
     );
-    this.host = new Host((method, p, signal) =>
-      this.#conn.call(method, p, signal),
+    this.host = new Host(
+      (method, p, signal) => this.#conn.call(method, p, signal),
+      () => ({ stateDir: this.#stateDir, configDir: this.#configDir }),
     );
     this.#uploads = new BackupUploads(
       (type) => ext._served().backups.get(type),
@@ -2077,6 +2223,11 @@ export class Server {
   /** The private state directory the host gave at initialize. */
   get stateDir(): string {
     return this.#stateDir;
+  }
+
+  /** The operator's config file's directory the host named at initialize ("" for none), against which a relative path in a config resolves. */
+  get configDir(): string {
+    return this.#configDir;
   }
 
   /** Ends the connection. */
@@ -2235,6 +2386,84 @@ export class Server {
         const trigger = served.triggers.get(p.kind);
         if (trigger === undefined) throw notFound(method);
         return { index: trigger(p.inputs ?? []) };
+      }
+      case "recurrence.next": {
+        const p = params(RecurrenceNextParams, raw);
+        const fn = served.recurrences.get(p.kind);
+        if (fn === undefined) throw notFound(method);
+        const next = fn({ spec: p.spec ?? null, fired: p.fired, now: p.now });
+        return {
+          ...(next?.occurrence ? { occurrence: next.occurrence } : {}),
+          ...(next?.next ? { next: next.next } : {}),
+        };
+      }
+      case "dependency.filter": {
+        const p = params(DependencyFilterParams, raw);
+        if (served.filter === undefined) throw notFound(method);
+        return { match: served.filter(p.filter, p.event) === true };
+      }
+      case "operation.gate": {
+        const p = params(OperationGateParams, raw);
+        if (served.gate === undefined) throw notFound(method);
+        const plan = await served.gate(
+          {
+            operation: p.operation,
+            owner: p.owner,
+            authority: p.authority,
+            input: p.input,
+            capability: p.capability ?? "",
+            wants: p.wants ?? "",
+          },
+          { host: this.host, signal },
+        );
+        if (plan === undefined) return {};
+        return {
+          wait: {
+            wait: plan.wait,
+            ...(plan.dependencies?.length
+              ? { dependencies: plan.dependencies }
+              : {}),
+            output: plan.output,
+          },
+        };
+      }
+      case "work.admit": {
+        const p = params(WorkAdmitParams, raw);
+        if (served.startGate === undefined) throw notFound(method);
+        const hold = await served.startGate(
+          { work: p.work, binding: p.binding, event: p.event },
+          { host: this.host, signal },
+        );
+        if (hold === undefined) return {};
+        return { hold: hold.reason ? { reason: hold.reason } : {} };
+      }
+      case "target.resolve": {
+        const p = params(TargetResolveParams, raw);
+        const fn = served.targets.get(p.kind);
+        if (fn === undefined) throw notFound(method);
+        const found = await fn(
+          { scopeId: p.scope_id, name: p.name },
+          { host: this.host, signal },
+        );
+        if (found === undefined)
+          return { key: { source: "", external_id: "" }, ok: false };
+        return {
+          key: found.key,
+          ...(found.types.length > 0 ? { types: [...found.types] } : {}),
+          ok: true,
+        };
+      }
+      case "segment.ended": {
+        const p = params(SegmentEndedParams, raw);
+        if (served.segmentEnd === undefined) throw notFound(method);
+        await served.segmentEnd(p.execution_id, { host: this.host, signal });
+        return {};
+      }
+      case "event.render": {
+        const p = params(EventRenderParams, raw);
+        if (served.render === undefined) throw notFound(method);
+        const text = await served.render(p.event, { host: this.host, signal });
+        return text === undefined ? { ok: false } : { text, ok: true };
       }
       case "task.run": {
         const fn = served.tasks.get(params(TaskRunParams, raw).task);
@@ -2546,6 +2775,7 @@ export class Server {
       );
     this.#ready = true;
     this.#stateDir = p.state_dir;
+    this.#configDir = p.config_dir ?? "";
     this.#containerDirs = { ...(p.container_dirs ?? {}) };
     this.#executorDirs = { ...(p.executor_dirs ?? {}) };
     this.#resourceDirs = { ...(p.resource_dirs ?? {}) };

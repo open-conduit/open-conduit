@@ -14,16 +14,35 @@ import {
   ConfigEditResult,
   ConfigTraceResult,
   ConfigValidateResult,
+  EntrySandboxResult,
   type Event,
   EventAcceptResult,
+  EventRenderResult,
+  Execution,
   IngressDeliverResult,
   type KVCheck,
   type KVDelete,
   KVGetResult,
   KVListResult,
   PendingInput,
+  ProbeListResult,
+  ProbeRunResult,
+  type ProbeInfo,
+  RequestListResult,
+  ActionListResult,
+  ActionSubmitResult,
+  type ActionOffer,
+  type RequestOffer,
+  type SandboxLaunch,
+  type SandboxNeeds,
+  type SandboxPlan,
+  ScopeAuthorizeResult,
   SecretResolveResult,
+  TargetResolveResult,
+  type Timer,
   Work,
+  WorkCancelResult,
+  WorkSettleHoldResult,
   type WorkCursor,
 } from "./wire.ts";
 
@@ -99,9 +118,28 @@ const Empty = t.any();
 
 export class Host {
   readonly #call: Caller;
+  readonly #dirs: () => { stateDir: string; configDir: string };
 
-  constructor(call: Caller) {
+  /** dirs answers what the host named at initialize; without it both are "". */
+  constructor(
+    call: Caller,
+    dirs: () => { stateDir: string; configDir: string } = () => ({
+      stateDir: "",
+      configDir: "",
+    }),
+  ) {
     this.#call = call;
+    this.#dirs = dirs;
+  }
+
+  /** The extension's private state directory the host named at initialize. */
+  get stateDir(): string {
+    return this.#dirs().stateDir;
+  }
+
+  /** The operator's config file's directory the host named at initialize ("" for none), against which a relative path in a config resolves. */
+  get configDir(): string {
+    return this.#dirs().configDir;
   }
 
   /** Makes any extension-to-host call, decoding its result through result. */
@@ -407,6 +445,27 @@ export class Host {
     return out.values ?? {};
   }
 
+  /**
+   * Resolves secret names a binding in the scope selects, when the
+   * binding's executor is one of the extension's own: the values each of
+   * its runs is given, for a doctor check that the binding's credential
+   * works. The host refuses any other binding or name.
+   */
+  async bindingSecrets(
+    scopeId: string,
+    binding: string,
+    names: string[],
+    signal?: AbortSignal,
+  ): Promise<Record<string, string>> {
+    const out = await this.call(
+      "secret.resolve",
+      { scope_id: scopeId, binding, names },
+      SecretResolveResult,
+      signal,
+    );
+    return out.values ?? {};
+  }
+
   /** Writes an immutable artifact in chunks, each acknowledged before the next. */
   async artifact(
     mediaType: string,
@@ -553,6 +612,303 @@ export class Host {
       "config.trace",
       { handle, scope, ...(sample ? { sample } : {}) },
       ConfigTraceResult,
+      signal,
+    );
+  }
+
+  // Timers, cancellation and start holds.
+
+  /**
+   * Arms (or re-arms) a recurring timer of one of the extension's
+   * recurrence kinds in scopeId (timer.arm): the host fires it at
+   * timer.fire_at, asks the kind's recurrence for the occurrence and the
+   * next timer, and commits both with the firing. Its Event must be of the
+   * extension's own families, sourced in its namespace. expected guards a
+   * re-arm: 0 for a new timer, else the revision it replaces. spec is any
+   * JSON value, handed back to the recurrence on every firing.
+   */
+  async armTimer(
+    scopeId: string,
+    timer: Timer,
+    o: { kind: string; spec?: unknown; expected?: number },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call(
+      "timer.arm",
+      {
+        scope_id: scopeId,
+        timer,
+        expected: o.expected ?? 0,
+        kind: o.kind,
+        spec: o.spec ?? null,
+      },
+      Empty,
+      signal,
+    );
+  }
+
+  /** Cancels one of the extension's timers, guarded by expected (timer.cancel); an absent one is a no-op. */
+  async cancelTimer(
+    id: string,
+    expected = 0,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call("timer.cancel", { id, expected }, Empty, signal);
+  }
+
+  /**
+   * Cancels Work of one of the extension's own kinds (work.cancel),
+   * guarded by expected (its revision, 0 for any) and idempotent per key.
+   * It answers the ID of the cancellation's Event.
+   */
+  async cancelWork(
+    workId: string,
+    o: { reason: string; key: string; expected?: number },
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const out = await this.call(
+      "work.cancel",
+      {
+        work_id: workId,
+        expected: o.expected ?? 0,
+        reason: o.reason,
+        key: o.key,
+      },
+      WorkCancelResult,
+      signal,
+    );
+    return out.event_id;
+  }
+
+  /**
+   * Settles the hold the extension's start gate placed on a Work
+   * (work.settle_hold; it needs the work.start_gate permission): admit lets
+   * its next start through once, otherwise the Work is cancelled. reason
+   * goes in its history and key makes it idempotent. It answers the ID of
+   * the Event that records the settlement.
+   */
+  async settleHold(
+    workId: string,
+    o: { admit: boolean; reason?: string; key: string },
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const out = await this.call(
+      "work.settle_hold",
+      {
+        work_id: workId,
+        admit: o.admit,
+        ...(o.reason ? { reason: o.reason } : {}),
+        key: o.key,
+      },
+      WorkSettleHoldResult,
+      signal,
+    );
+    return out.event_id;
+  }
+
+  // Reading across extensions.
+
+  /** One attempt of a Work in the extension's scopes or of its own kinds (state.execution). */
+  async execution(id: string, signal?: AbortSignal): Promise<Execution> {
+    return this.call("state.execution", { id }, Execution, signal);
+  }
+
+  /** The Event with a delivery identity, from the host's index (state.delivery); one outside the extension's scopes is not found. */
+  async eventByDelivery(
+    source: string,
+    deliveryId: string,
+    signal?: AbortSignal,
+  ): Promise<AcceptedEvent> {
+    return this.call(
+      "state.delivery",
+      { source, delivery_id: deliveryId },
+      AcceptedEvent,
+      signal,
+    );
+  }
+
+  /**
+   * Renders an input Event for an agent's prompt through the extension
+   * that owns its family (event.render_owned), as an executor building a
+   * prompt does; undefined leaves it to the caller's own rendering.
+   */
+  async renderOwned(
+    event: Event,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const out = await this.call(
+      "event.render_owned",
+      { event },
+      EventRenderResult,
+      signal,
+    );
+    return out.ok ? (out.text ?? "") : undefined;
+  }
+
+  /**
+   * Resolves a named wait target of kind in one of the extension's scopes
+   * ("job" for a `job:<name>` condition) through the extensions that
+   * resolve that kind (wait.target): the correlation key and Event types
+   * that end it, or undefined when none has it.
+   */
+  async waitTarget(
+    scopeId: string,
+    kind: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<
+    | { key: Infer<typeof TargetResolveResult>["key"]; types: string[] }
+    | undefined
+  > {
+    const out = await this.call(
+      "wait.target",
+      { scope_id: scopeId, kind, name },
+      TargetResolveResult,
+      signal,
+    );
+    return out.ok ? { key: out.key, types: out.types ?? [] } : undefined;
+  }
+
+  /**
+   * Answers whether scope from, one of the extension's, may read ("read",
+   * authorization.read_scopes) or file in ("file",
+   * authorization.file_scopes) scope to under the operator's configuration
+   * (scope.authorize): undefined when it may, else the reason it may not
+   * and how the operator would allow it.
+   */
+  async authorize(
+    kind: "read" | "file",
+    from: string,
+    to: string,
+    signal?: AbortSignal,
+  ): Promise<string | undefined> {
+    const out = await this.call(
+      "scope.authorize",
+      { kind, from, to },
+      ScopeAuthorizeResult,
+      signal,
+    );
+    return out.allowed ? undefined : (out.reason ?? "not allowed");
+  }
+
+  // Actions for a person on the extension's own surface (it needs the
+  // action.submit permission).
+
+  /**
+   * Invokes an action for a person the extension identified on its own
+   * surface (action.submit), such as answering an approval request from a
+   * button they pressed. The provider sees the caller as {kind: the
+   * extension's name, id: caller}; an empty provider is the one offering
+   * the action on the target, and key makes it idempotent. A refusal is
+   * the provider's OperationError.
+   */
+  async act(
+    r: {
+      scopeId: string;
+      workId?: string;
+      provider?: string;
+      action: string;
+      input?: string;
+      caller: string;
+      key: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<Infer<typeof ActionSubmitResult>> {
+    return this.call(
+      "action.submit",
+      {
+        scope_id: r.scopeId,
+        ...(r.workId ? { work_id: r.workId } : {}),
+        ...(r.provider ? { provider: r.provider } : {}),
+        action: r.action,
+        ...(r.input ? { input: r.input } : {}),
+        caller: r.caller,
+        key: r.key,
+      },
+      ActionSubmitResult,
+      signal,
+    );
+  }
+
+  /** What every provider offers now on a scope, or on Work in it (action.list), for act to take. */
+  async actions(
+    scopeId: string,
+    workId = "",
+    signal?: AbortSignal,
+  ): Promise<ActionOffer[]> {
+    const out = await this.call(
+      "action.list",
+      { scope_id: scopeId, ...(workId ? { work_id: workId } : {}) },
+      ActionListResult,
+      signal,
+    );
+    return out.actions ?? [];
+  }
+
+  /** The requests every provider reports on Work in a scope, open and settled, with who may answer each (request.list). */
+  async requests(
+    scopeId: string,
+    workId: string,
+    signal?: AbortSignal,
+  ): Promise<RequestOffer[]> {
+    const out = await this.call(
+      "request.list",
+      { scope_id: scopeId, work_id: workId },
+      RequestListResult,
+      signal,
+    );
+    return out.requests ?? [];
+  }
+
+  // Setup probes (they need the probes permission).
+
+  /** The setup probes the host, its extensions and its executors offer, by full name (probe.list). */
+  async probes(signal?: AbortSignal): Promise<ProbeInfo[]> {
+    const out = await this.call("probe.list", {}, ProbeListResult, signal);
+    return out.probes ?? [];
+  }
+
+  /**
+   * Runs one setup probe (probe.run), for a session in scopeId when given,
+   * which a probe that reads through a connection needs. A probe that ran
+   * and failed answers its reason in error.
+   */
+  async probe(
+    name: string,
+    args: Record<string, string> = {},
+    scopeId = "",
+    signal?: AbortSignal,
+  ): Promise<Infer<typeof ProbeRunResult>> {
+    return this.call(
+      "probe.run",
+      {
+        name,
+        ...(Object.keys(args).length > 0 ? { args } : {}),
+        ...(scopeId ? { scope_id: scopeId } : {}),
+      },
+      ProbeRunResult,
+      signal,
+    );
+  }
+
+  /**
+   * Plans a launch of one of the extension's own processes for its entry
+   * in scope, in the sandbox that entry names (an entry type declared with
+   * a sandbox; sandbox.entry_plan): the host plans it with the entry's
+   * provider and policy and makes the directory it runs in. Run plan.argv
+   * with plan.env in dir and nothing else; any error means nothing may run.
+   */
+  async entrySandbox(
+    scope: string,
+    entry: string,
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    signal?: AbortSignal,
+  ): Promise<{ plan: SandboxPlan; dir: string }> {
+    return this.call(
+      "sandbox.entry_plan",
+      { scope, entry, needs, launch },
+      EntrySandboxResult,
       signal,
     );
   }
