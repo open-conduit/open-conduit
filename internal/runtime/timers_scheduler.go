@@ -459,7 +459,10 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 	phases := []string{"events", "waits", "executions"}
 	for _, phase := range phases {
 		var ids []domain.ID
-		err = s.transact(ctx, nil, func(tx storage.Tx) error {
+		// Choosing the phase's items only reads, and each item's own
+		// transaction checks it again, so the choice reads a View, off
+		// the writer lock (#1033).
+		err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 			ids = nil
 			var cursor string
 			e := getJSON(tx, timerNamespace, "poll_"+phase, &cursor)
@@ -500,12 +503,24 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 		if err != nil {
 			return result, err
 		}
+		// The cursor moves past each item as it is handled, and is written
+		// once the phase stops, however it stops, rather than in a
+		// transaction of its own after every item. A crash before then
+		// only starts the phase's round again from where it last began:
+		// its items are each checked again, so none is handled twice.
+		var last domain.ID
+		saveCursor := func() error {
+			if last == "" {
+				return nil
+			}
+			return s.transact(ctx, nil, func(tx storage.Tx) error { return putJSON(tx, timerNamespace, "poll_"+phase, string(last)) })
+		}
 		for _, id := range ids {
 			var itemErr error
 			switch phase {
 			case "events":
 				var a domain.AcceptedEvent
-				itemErr = s.transact(ctx, nil, func(tx storage.Tx) error { var e error; a, e = tx.Event(id); return e })
+				itemErr = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var e error; a, e = tx.Event(id); return e })
 				if itemErr == nil {
 					switch a.Event.Type {
 					case "core.retry.due":
@@ -532,13 +547,17 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 			if itemErr != nil {
 				code := pollDiagnostic(itemErr)
 				if code == "" {
+					if e := saveCursor(); e != nil {
+						return result, errors.Join(itemErr, e)
+					}
 					return result, itemErr
 				}
 				result.Diagnostics = append(result.Diagnostics, PollDiagnostic{ID: id, Code: code})
 			}
-			if err = s.transact(ctx, nil, func(tx storage.Tx) error { return putJSON(tx, timerNamespace, "poll_"+phase, string(id)) }); err != nil {
-				return result, err
-			}
+			last = id
+		}
+		if err = saveCursor(); err != nil {
+			return result, err
 		}
 	}
 	result.Stops, err = s.dueStops(ctx, limit)

@@ -155,6 +155,13 @@ func (r *Router) transact(ctx context.Context, lease *domain.LeaseRef, fn func(s
 	return r.store.Transact(ctx, storage.Guard{Now: r.now(), Lease: lease}, fn)
 }
 
+// view reads committed state through a View, off the writer lock. Route's
+// reads take it: what they decide is checked again by the transaction
+// that writes (#1033).
+func (r *Router) view(ctx context.Context, fn func(storage.Tx) error) error {
+	return storage.View(ctx, r.store, r.now(), fn)
+}
+
 func routeOwner(tx storage.Tx, e domain.Event) (domain.Work, error) {
 	var result domain.Work
 	check := func(w domain.Work) error {
@@ -278,12 +285,28 @@ func latestSuccessor(tx storage.Tx, w domain.Work) (domain.Work, error) {
 }
 
 func scopeForEvent(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
+	scope, err := acceptedScope(tx, a)
+	if err != nil {
+		return "", err
+	}
+	return resolveScope(tx, a.Event, scope)
+}
+
+// acceptedScope is the Scope a was accepted into, "" when none was
+// recorded. The Event's record carries it: AcceptInTx sets it once, to what
+// it records under acceptanceNamespace, and BackfillEventScopes gives an
+// older Event the scope it resolves to. So only an Event whose record has
+// none costs a read of its own (#1033).
+func acceptedScope(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
+	if a.ScopeID != "" {
+		return a.ScopeID, nil
+	}
 	var scope domain.ID
 	err := getJSON(tx, acceptanceNamespace, identity(string(a.Event.ID)), &scope)
 	if err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return "", err
 	}
-	return resolveScope(tx, a.Event, scope)
+	return scope, nil
 }
 
 type routeSnapshot struct {
@@ -714,12 +737,10 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // holds this one, which is routed in the same call.
 func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	for {
-		if err := r.backoff(ctx, id); err != nil {
-			return err
-		}
 		err := r.route(ctx, id)
 		var re *RouteError
-		if !errors.As(err, &re) || ctx.Err() != nil {
+		// A retry not yet due was counted when it failed.
+		if !errors.As(err, &re) || re.Backoff || ctx.Err() != nil {
 			return err
 		}
 		if e := r.fail(ctx, re); e != nil {
@@ -737,8 +758,18 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		// A retry not yet due is refused before anything else is read; the
+		// check shares the snapshot's View rather than taking one of its
+		// own (#1033).
 		var s routeSnapshot
-		if err := r.transact(ctx, nil, func(tx storage.Tx) error { var e error; s, e = snapshot(tx, id); return e }); err != nil {
+		if err := r.view(ctx, func(tx storage.Tx) error {
+			if e := r.backoffInTx(tx, id); e != nil {
+				return e
+			}
+			var e error
+			s, e = snapshot(tx, id)
+			return e
+		}); err != nil {
 			return err
 		}
 		if s.event.Routed {
@@ -795,7 +826,7 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 		}
 		if s.work != nil {
 			var prior domain.ID
-			err := r.transact(ctx, nil, func(tx storage.Tx) error {
+			err := r.view(ctx, func(tx storage.Tx) error {
 				prior = ""
 				earlier, e := unroutedInputTo(tx, *s.work, 0, s.event.Sequence)
 				if e != nil {
@@ -918,7 +949,7 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 			// keys bring in later in the log joins in acceptance order.
 			var earlier []domain.AcceptedEvent
 			read := func() error {
-				return r.transact(ctx, nil, func(tx storage.Tx) error {
+				return r.view(ctx, func(tx storage.Tx) error {
 					var e error
 					earlier, e = unroutedInputTo(tx, *projected, 0, s.event.Sequence)
 					return e
@@ -937,7 +968,7 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 					// Scope metadata is immutable; a key attachment cannot grant
 					// authority over input accepted into another Scope.
 					var addressed string
-					e := r.transact(ctx, nil, func(tx storage.Tx) error {
+					e := r.view(ctx, func(tx storage.Tx) error {
 						scope, e := scopeForEvent(tx, a)
 						if e != nil {
 							return e
@@ -1299,15 +1330,40 @@ func pendingInputs(tx storage.Tx, work domain.ID) (out []QueuedInput, err error)
 	if e != nil {
 		return nil, e
 	}
+	// List carries each entry's value: reading it again by key would be a
+	// round trip per input on a backend across the network (#1033).
 	for _, entry := range entries {
 		var input QueuedInput
-		if e = getJSON(tx, queueNamespace, entry.Key, &input); e != nil {
+		if e = json.Unmarshal(entry.Value, &input); e != nil {
 			return nil, e
 		}
 		out = append(out, input)
 	}
 	return out, nil
 }
+
+// QueuedWork is the set of Work with input queued, keyed by the identity
+// queueKey files each Work's input under. HasQueued answers for one Work.
+type QueuedWork map[string]bool
+
+// QueuedWorkInTx reads which Work has input queued in one List of the
+// queue, however many Work there are, where PendingInputsInTx for each
+// would be a read per Work (#1033). It never consumes input.
+func QueuedWorkInTx(tx storage.Tx) (QueuedWork, error) {
+	entries, err := tx.List(queueNamespace, "")
+	if err != nil {
+		return nil, err
+	}
+	out := QueuedWork{}
+	for _, entry := range entries {
+		if i := strings.IndexByte(entry.Key, '/'); i > 0 {
+			out[entry.Key[:i]] = true
+		}
+	}
+	return out, nil
+}
+
+func (q QueuedWork) HasQueued(work domain.ID) bool { return q[identity(string(work))] }
 func (r *Router) PendingInputs(ctx context.Context, work domain.ID) (out []QueuedInput, err error) {
 	err = r.transact(ctx, nil, func(tx storage.Tx) error { var e error; out, e = pendingInputs(tx, work); return e })
 	return
@@ -1321,7 +1377,7 @@ func (r *Router) Intents(ctx context.Context, work domain.ID) (out []ControlInte
 		}
 		for _, entry := range entries {
 			var intent ControlIntent
-			if e = getJSON(tx, intentNamespace, entry.Key, &intent); e != nil {
+			if e = json.Unmarshal(entry.Value, &intent); e != nil {
 				return e
 			}
 			if work == "" || intent.WorkID == work {

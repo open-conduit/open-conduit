@@ -187,9 +187,8 @@ func (i *Ingress) Pending(ctx context.Context, after uint64, limit int) (page Pe
 			if accepted.Routed {
 				continue
 			}
-			var scope domain.ID
-			e = getJSON(tx, acceptanceNamespace, identity(string(accepted.Event.ID)), &scope)
-			if e != nil && !errors.Is(e, storage.ErrNotFound) {
+			scope, e := acceptedScope(tx, accepted)
+			if e != nil {
 				return e
 			}
 			storedScope := scope

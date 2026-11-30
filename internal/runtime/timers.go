@@ -523,7 +523,9 @@ func (t *Timers) Due(ctx context.Context, limit int) (results []TimerFire, err e
 		return nil, storage.ErrInvalid
 	}
 	var due []domain.Timer
-	err = t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
+	// Choosing the due timers only reads, and Fire checks each against its
+	// revision, so the choice reads a View, off the writer lock (#1033).
+	err = storage.View(ctx, t.store, t.now(), func(tx storage.Tx) error {
 		due = nil
 		all, e := tx.ListTimers()
 		if e != nil {
@@ -555,11 +557,22 @@ func (t *Timers) Due(ctx context.Context, limit int) (results []TimerFire, err e
 	if err != nil {
 		return nil, err
 	}
+	// The cursor moves past each timer as it is tried, and is written once
+	// the round stops, however it stops, rather than in a transaction of
+	// its own after every timer. A crash before then only starts the round
+	// again from where it last began: a timer that fired is no longer due.
+	var last domain.ID
+	defer func() {
+		if last == "" {
+			return
+		}
+		if cursorErr := t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error { return putJSON(tx, timerNamespace, "due_cursor", string(last)) }); cursorErr != nil && err == nil {
+			err = cursorErr
+		}
+	}()
 	for _, timer := range due {
 		result, e := t.Fire(ctx, timer.ID, timer.Revision, nil)
-		if cursorErr := t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error { return putJSON(tx, timerNamespace, "due_cursor", string(timer.ID)) }); cursorErr != nil {
-			return results, cursorErr
-		}
+		last = timer.ID
 		if e != nil {
 			if errors.Is(e, storage.ErrNotFound) || errors.Is(e, storage.ErrConflict) {
 				continue

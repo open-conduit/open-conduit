@@ -795,7 +795,7 @@ func (s *Scheduler) executorFor(state AttemptState) (extension.Executor, error) 
 	return e, nil
 }
 func (s *Scheduler) InspectAttempt(ctx context.Context, id domain.ID) (state AttemptState, err error) {
-	err = s.transact(ctx, nil, func(tx storage.Tx) error { var e error; state, e = attemptState(tx, id); return e })
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var e error; state, e = attemptState(tx, id); return e })
 	return
 }
 
@@ -1231,8 +1231,10 @@ func (s *Scheduler) Claim(ctx context.Context, id domain.ID) (attempt Attempt, e
 	// lets it through without asking them.
 	var gated, gatePassed, gateHeld bool
 	var gateInput domain.Event
-	// Resolve/validate plugin metadata outside the claim transaction.
-	err = s.transact(ctx, nil, func(tx storage.Tx) error {
+	// Resolve/validate plugin metadata outside the claim transaction. It
+	// only reads, and the claim checks what it read again, so it reads a
+	// View, off the writer lock (#1033).
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		pinned, granted, scopeRevisions, input, parked, wake = domain.Binding{}, nil, nil, QueuedInput{}, "", wakeReady{}
 		gated, gatePassed, gateInput = false, false, domain.Event{}
 		var e error
