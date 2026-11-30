@@ -69,7 +69,10 @@ type KVRecord struct {
 	Value          []byte
 }
 
-// RecordKind names what a Record holds, in dump order.
+// RecordKind names what a Record holds. The kinds are declared in dump
+// order, which is dependency order: a record comes after every record of
+// another kind it can name (a Work its Scope, a Wait its Work and Execution,
+// a Timer its version), so an importer can write each one as it comes.
 type RecordKind int
 
 const (
@@ -80,13 +83,13 @@ const (
 	RecordExecution
 	RecordEvent
 	RecordWait
-	RecordTimer
 	RecordTimerVersion
+	RecordTimer
 	RecordKV
 	RecordAudit
 )
 
-var recordKinds = [...]string{"none", "counters", "scope", "work", "execution", "event", "wait", "timer", "timer version", "kv", "audit"}
+var recordKinds = [...]string{"none", "counters", "scope", "work", "execution", "event", "wait", "timer version", "timer", "kv", "audit"}
 
 func (k RecordKind) String() string {
 	if k < 0 || int(k) >= len(recordKinds) {
@@ -170,13 +173,32 @@ func (r Record) texts() []string {
 // backend may have accepted such text before the rule existed.
 func (r Record) HoldsValidText() bool { return validTexts(r.texts()) }
 
-// recordOrder is where r falls within its kind in dump order.
+// parentOf is the parent a Scope or Work record names, "" for none.
+func (r Record) parentOf() domain.ID {
+	switch r.Kind() {
+	case RecordScope:
+		return r.Scope.ParentID
+	case RecordWork:
+		return r.Work.ParentID
+	}
+	return ""
+}
+
+// idOf is the ID a Scope or Work record is keyed by.
+func (r Record) idOf() domain.ID {
+	switch r.Kind() {
+	case RecordScope:
+		return r.Scope.ID
+	case RecordWork:
+		return r.Work.ID
+	}
+	return ""
+}
+
+// recordOrder is where b falls after a, both of one kind, in dump order.
+// Scopes and Works are ordered by depth, then ID, in DumpChecker.Check.
 func recordOrder(a, b Record) int {
 	switch a.Kind() {
-	case RecordScope:
-		return cmp.Compare(a.Scope.ID, b.Scope.ID)
-	case RecordWork:
-		return cmp.Compare(a.Work.ID, b.Work.ID)
 	case RecordExecution:
 		return cmp.Compare(a.Execution.ID, b.Execution.ID)
 	case RecordEvent:
@@ -195,22 +217,45 @@ func recordOrder(a, b Record) int {
 	return 0
 }
 
-// Dump is a stream of records in dump order: one Counters; then Scopes,
-// Works, Executions, Events (live and tombstones), Waits, Timers, timer
-// versions, KV entries and audit records. Within a kind, records keyed by an
-// ID come in byte order of it, Events and audit records in sequence order and
-// KV entries by namespace and then key, each once. A Dump calls emit with
+// Dump is a stream of records in dump order, which is dependency order: one
+// Counters; then Scopes, Works, Executions, Events (live and tombstones),
+// Waits, timer versions, Timers, KV entries and audit records. A record
+// never names one that comes after it, so an importer can write each record
+// as it comes under the foreign keys a schema holds.
+//
+// Within a kind each record comes once. Scopes, and then Works, come parent
+// first: by depth (a record with no parent is at depth 0, and one with a
+// parent one deeper than it), then in byte order of ID. Other records keyed
+// by an ID come in byte order of it, Events and audit records in sequence
+// order, and KV entries by namespace and then key. A Dump calls emit with
 // each record in turn and stops at emit's first error, returning it. It may
 // be called more than once, and yields the same records each time.
 type Dump func(emit func(Record) error) error
 
 // DumpChecker checks a stream is in dump order as it goes: each record holds
-// one kind, Counters comes first and once, and no record repeats or comes
-// before one it should follow.
+// one kind, Counters comes first and once, no record repeats or comes before
+// one it should follow, and every Scope or Work parent came before its
+// children. It keeps the IDs of the Scopes and Works it has passed.
 type DumpChecker struct {
-	last    Record
-	seen    int
-	counter uint64
+	last      Record
+	lastDepth int
+	seen      int
+	counter   uint64
+	depths    map[RecordKind]map[domain.ID]int
+}
+
+// depth is the depth of r, a Scope or Work, from its parent's, which must
+// have come before it.
+func (c *DumpChecker) depth(r Record) (int, error) {
+	parent := r.parentOf()
+	if parent == "" {
+		return 0, nil
+	}
+	d, ok := c.depths[r.Kind()][parent]
+	if !ok {
+		return 0, fmt.Errorf("%w: dump holds %s before its parent %q", ErrInvalid, r, parent)
+	}
+	return d + 1, nil
 }
 
 // Check checks r follows the records before it. An error is ErrInvalid and
@@ -224,14 +269,37 @@ func (c *DumpChecker) Check(r Record) error {
 		return fmt.Errorf("%w: dump begins with %s, not its counters", ErrInvalid, r)
 	case c.seen > 0 && kind == RecordCounters:
 		return fmt.Errorf("%w: dump holds its counters twice", ErrInvalid)
-	case c.seen > 0 && (kind < c.last.Kind() || kind == c.last.Kind() && recordOrder(c.last, r) >= 0):
+	case c.seen > 0 && kind < c.last.Kind():
 		return fmt.Errorf("%w: dump holds %s after %s", ErrInvalid, r, c.last)
 	case kind == RecordCounters:
 		c.counter = r.Counters.Sequence
 	case kind == RecordEvent && r.Event.Sequence > c.counter:
 		return fmt.Errorf("%w: dump holds %s above its last sequence %d", ErrInvalid, r, c.counter)
 	}
-	c.last, c.seen = r, c.seen+1
+	depth := 0
+	if kind == RecordScope || kind == RecordWork {
+		d, err := c.depth(r)
+		if err != nil {
+			return err
+		}
+		depth = d
+		if _, again := c.depths[kind][r.idOf()]; again {
+			return fmt.Errorf("%w: dump holds %s twice", ErrInvalid, r)
+		}
+		if kind == c.last.Kind() && cmp.Or(cmp.Compare(c.lastDepth, depth), cmp.Compare(c.last.idOf(), r.idOf())) >= 0 {
+			return fmt.Errorf("%w: dump holds %s after %s", ErrInvalid, r, c.last)
+		}
+		if c.depths == nil {
+			c.depths = map[RecordKind]map[domain.ID]int{}
+		}
+		if c.depths[kind] == nil {
+			c.depths[kind] = map[domain.ID]int{}
+		}
+		c.depths[kind][r.idOf()] = depth
+	} else if c.seen > 0 && kind == c.last.Kind() && recordOrder(c.last, r) >= 0 {
+		return fmt.Errorf("%w: dump holds %s after %s", ErrInvalid, r, c.last)
+	}
+	c.last, c.lastDepth, c.seen = r, depth, c.seen+1
 	return nil
 }
 

@@ -28,7 +28,15 @@ func TestDumpCheckerHoldsDumpOrder(t *testing.T) {
 	work := func(id domain.ID) Record { return Record{Work: &domain.Work{ID: id}} }
 	ev := func(seq uint64) Record { return Record{Event: &domain.AcceptedEvent{Sequence: seq}} }
 	kv := func(ns, key string) Record { return Record{KV: &KVRecord{Namespace: ns, Key: key}} }
-	good := []Record{counters, {Scope: &domain.Scope{ID: "s"}}, work("a"), work("b"), ev(1), ev(3), kv("a", "z"), kv("b", "a"), {Audit: &domain.AuditRecord{Sequence: 1}}}
+	child := func(id, parent domain.ID) Record { return Record{Work: &domain.Work{ID: id, ParentID: parent}} }
+	scope := func(id, parent domain.ID) Record { return Record{Scope: &domain.Scope{ID: id, ParentID: parent}} }
+	good := []Record{
+		counters, scope("s", ""), scope("z", ""), scope("a", "z"),
+		work("b"), work("z"), child("a", "z"), child("c", "z"), child("b-1", "a"),
+		ev(1), ev(3),
+		{TimerVersion: &TimerVersion{ID: "t"}}, {Timer: &domain.Timer{ID: "t"}},
+		kv("a", "z"), kv("b", "a"), {Audit: &domain.AuditRecord{Sequence: 1}},
+	}
 	var c DumpChecker
 	for _, r := range good {
 		if err := c.Check(r); err != nil {

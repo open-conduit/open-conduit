@@ -228,12 +228,12 @@ func (b *Backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit f
 	if err := emit(storage.Record{Counters: &storage.Counters{Sequence: s.Sequence, InstanceEpoch: s.InstanceEpoch}}); err != nil {
 		return err
 	}
-	for _, v := range sortedValues(s.Scopes) {
+	for _, v := range parentFirst(sortedValues(s.Scopes), func(v domain.Scope) (domain.ID, domain.ID) { return v.ID, v.ParentID }) {
 		if err := emit(storage.Record{Scope: &v}); err != nil {
 			return err
 		}
 	}
-	for _, v := range sortedValues(s.Works) {
+	for _, v := range parentFirst(sortedValues(s.Works), func(v domain.Work) (domain.ID, domain.ID) { return v.ID, v.ParentID }) {
 		if err := emit(storage.Record{Work: &v}); err != nil {
 			return err
 		}
@@ -255,11 +255,6 @@ func (b *Backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit f
 			return err
 		}
 	}
-	for _, v := range sortedValues(s.Timers) {
-		if err := emit(storage.Record{Timer: &v}); err != nil {
-			return err
-		}
-	}
 	ids := make([]domain.ID, 0, len(s.TimerVersions))
 	for id := range s.TimerVersions {
 		ids = append(ids, id)
@@ -267,6 +262,11 @@ func (b *Backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit f
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	for _, id := range ids {
 		if err := emit(storage.Record{TimerVersion: &storage.TimerVersion{ID: id, Revision: s.TimerVersions[id]}}); err != nil {
+			return err
+		}
+	}
+	for _, v := range sortedValues(s.Timers) {
+		if err := emit(storage.Record{Timer: &v}); err != nil {
 			return err
 		}
 	}
@@ -293,6 +293,29 @@ func (b *Backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit f
 		}
 	}
 	return ctx.Err()
+}
+
+// parentFirst orders records already in ID order by depth, then ID: each
+// one after its parent, as dump order has them.
+func parentFirst[V any](vs []V, key func(V) (id, parent domain.ID)) []V {
+	parents := make(map[domain.ID]domain.ID, len(vs))
+	for _, v := range vs {
+		id, parent := key(v)
+		parents[id] = parent
+	}
+	depth := func(id domain.ID) int {
+		d := 0
+		for p := parents[id]; p != "" && d <= len(vs); p = parents[p] {
+			d++
+		}
+		return d
+	}
+	sort.SliceStable(vs, func(i, j int) bool {
+		a, _ := key(vs[i])
+		b, _ := key(vs[j])
+		return depth(a) < depth(b)
+	})
+	return vs
 }
 
 // Import implements storage.Importer. The double holds only valid text, as

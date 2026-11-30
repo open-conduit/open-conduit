@@ -432,6 +432,20 @@ func allocate(db storage.Database) (allocated, error) {
 		return a, err
 	}
 	err := transact(db, c, func(tx storage.Tx) error {
+		// Each child's ID sorts before its parent's, so only a dump that
+		// puts parents first can be written a record at a time.
+		if err := tx.PutScope(domain.Scope{ID: "z-parent", Name: "parent"}, 0); err != nil {
+			return err
+		}
+		if err := tx.PutScope(domain.Scope{ID: "a-child", Name: "child", ParentID: "z-parent"}, 0); err != nil {
+			return err
+		}
+		if err := tx.PutWork(domain.Work{ID: "z-parent", Kind: "test.objective", ScopeID: "a-child", State: domain.WorkReady}, 0); err != nil {
+			return err
+		}
+		if err := tx.PutWork(domain.Work{ID: "a-child", Kind: "test.objective", ScopeID: "a-child", ParentID: "z-parent", State: domain.WorkReady}, 0); err != nil {
+			return err
+		}
 		for _, id := range []domain.ID{"e1", "e2", "e3", "e4"} {
 			if _, _, err := tx.AcceptEvent(event(id, c.Now())); err != nil {
 				return err
@@ -777,11 +791,34 @@ func importRefusesDisorder(t *testing.T, h ConversionHarness) error {
 	for i, j := 1, len(reversed)-1; i < j; i, j = i+1, j-1 {
 		reversed[i], reversed[j] = reversed[j], reversed[i]
 	}
+	// swapped is records with the first record matching a moved to just
+	// after the first matching b, so it comes after a record it must
+	// precede.
+	swapped := func(a, b func(storage.Record) bool) []storage.Record {
+		var moved *storage.Record
+		var out []storage.Record
+		for _, r := range records {
+			switch {
+			case moved == nil && a(r):
+				moved = &r
+				continue
+			case moved != nil && b(r):
+				out = append(out, r, *moved)
+				moved = nil
+				continue
+			}
+			out = append(out, r)
+		}
+		return out
+	}
 	low := *records[0].Counters
 	low.Sequence = 1
 	bad := map[string][]storage.Record{
 		"a record twice":                  append(append([]storage.Record{}, records...), records[len(records)-1]),
 		"records reversed":                reversed,
+		"a child scope before its parent": swapped(func(r storage.Record) bool { return r.Scope != nil && r.Scope.ID == "z-parent" }, func(r storage.Record) bool { return r.Scope != nil && r.Scope.ID == "a-child" }),
+		"a child work before its parent":  swapped(func(r storage.Record) bool { return r.Work != nil && r.Work.ID == "z-parent" }, func(r storage.Record) bool { return r.Work != nil && r.Work.ID == "a-child" }),
+		"a timer before its version":      swapped(func(r storage.Record) bool { return r.TimerVersion != nil && r.TimerVersion.ID == "kept" }, func(r storage.Record) bool { return r.Timer != nil && r.Timer.ID == "kept" }),
 		"no counters":                     records[1:],
 		"an event above its counters":     append([]storage.Record{{Counters: &low}}, records[1:]...),
 		"a record holding two kinds":      append(append([]storage.Record{}, records...), storage.Record{KV: &storage.KVRecord{Namespace: "zz", Key: "k"}, Audit: &domain.AuditRecord{}}),
