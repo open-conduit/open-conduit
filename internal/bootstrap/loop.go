@@ -683,6 +683,15 @@ func (d *daemon) startReady(ctx context.Context) {
 	for _, id := range idle {
 		d.clear("start", id)
 	}
+	// The pass reads capacity once, so Work waiting for a slot is held
+	// back without a transaction of its own (#1033). Without the plan each
+	// Claim reads capacity itself.
+	var plan *runtime.CapacityPlan
+	if len(ready) > 0 {
+		if p, err := d.current.Load().scheduler.PlanCapacity(ctx); err == nil {
+			plan = p
+		}
+	}
 	for _, id := range ready {
 		if ctx.Err() != nil {
 			return
@@ -690,7 +699,7 @@ func (d *daemon) startReady(ctx context.Context) {
 		// Load the generation immediately before each claim, so an attempt
 		// claimed after a reload returned pins the new generation.
 		c := d.current.Load()
-		a, err := c.scheduler.Claim(ctx, id)
+		a, err := c.scheduler.ClaimWithin(ctx, id, plan)
 		if err != nil {
 			d.report("start", id, errorCode(err), heldBy(err))
 			continue

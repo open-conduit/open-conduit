@@ -1046,16 +1046,29 @@ func heldCandidates(tx storage.Tx) ([]domain.Execution, error) {
 }
 
 func (s *Scheduler) checkCapacity(tx storage.Tx, work domain.Work, executor string, recovering domain.ID) error {
-	pool := s.pool(executor)
-	total := 0
-	counts := map[domain.ID]int{}
-	err := held(tx, func(x domain.Execution, other string) error {
-		if x.ID == recovering {
-			return nil
-		}
-		if x.WorkID == work.ID {
-			return &ResourceHeldError{ExecutionID: x.ID}
-		}
+	slots, err := heldSlotsInTx(tx)
+	if err != nil {
+		return err
+	}
+	chain, err := scopeChain(tx, work.ScopeID)
+	if err != nil {
+		return err
+	}
+	return s.capacityFor(slots, work.ID, chain, executor, recovering)
+}
+
+// heldSlot is an attempt holding capacity: its Work, its executor and its
+// Work's scope chain, which capacityFor counts against.
+type heldSlot struct {
+	work     domain.ID
+	executor string
+	chain    []domain.ID
+}
+
+// heldSlotsInTx reads every attempt holding capacity, by execution.
+func heldSlotsInTx(tx storage.Tx) (map[domain.ID]heldSlot, error) {
+	slots := map[domain.ID]heldSlot{}
+	err := held(tx, func(x domain.Execution, executor string) error {
 		w, e := tx.Work(x.WorkID)
 		if e != nil {
 			return e
@@ -1064,23 +1077,41 @@ func (s *Scheduler) checkCapacity(tx storage.Tx, work domain.Work, executor stri
 		if e != nil {
 			return e
 		}
-		if s.pool(other) == pool {
-			total++
-		}
-		for _, scope := range chain {
-			counts[scope]++
-		}
+		slots[x.ID] = heldSlot{work: x.WorkID, executor: executor, chain: chain}
 		return nil
 	})
-	if err != nil {
-		return err
+	return slots, err
+}
+
+// capacityFor refuses a start of work, with executor, in the scopes of
+// chain, that the held attempts slots leave no room for. recovering is an
+// attempt the start would take over, which holds nothing against it.
+func (s *Scheduler) capacityFor(slots map[domain.ID]heldSlot, work domain.ID, chain []domain.ID, executor string, recovering domain.ID) error {
+	ids := make([]domain.ID, 0, len(slots))
+	for id := range slots {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	pool := s.pool(executor)
+	total := 0
+	counts := map[domain.ID]int{}
+	for _, id := range ids {
+		slot := slots[id]
+		if id == recovering {
+			continue
+		}
+		if slot.work == work {
+			return &ResourceHeldError{ExecutionID: id}
+		}
+		if s.pool(slot.executor) == pool {
+			total++
+		}
+		for _, scope := range slot.chain {
+			counts[scope]++
+		}
 	}
 	if limit := s.poolLimit(pool); limit > 0 && total >= limit {
 		return &CapacityError{Pool: pool, Running: total, Max: limit}
-	}
-	chain, err := scopeChain(tx, work.ScopeID)
-	if err != nil {
-		return err
 	}
 	for _, scope := range chain {
 		if limit := s.options.ScopeLimits[scope]; limit > 0 && counts[scope] >= limit {
@@ -1088,6 +1119,30 @@ func (s *Scheduler) checkCapacity(tx storage.Tx, work domain.Work, executor stri
 		}
 	}
 	return nil
+}
+
+// CapacityPlan is the capacity a pass of starts reads once, in a View,
+// rather than once in each start's transaction (#1033). ClaimWithin refuses
+// a start the plan leaves no room for before it takes the writer, and adds
+// each start it makes. A start the plan allows still checks capacity in the
+// transaction that claims, so a plan that has gone stale only lets through
+// a start that is then refused, or holds one back until the next pass.
+type CapacityPlan struct {
+	slots map[domain.ID]heldSlot
+}
+
+// PlanCapacity reads the attempts holding capacity now.
+func (s *Scheduler) PlanCapacity(ctx context.Context) (*CapacityPlan, error) {
+	plan := &CapacityPlan{}
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		var e error
+		plan.slots, e = heldSlotsInTx(tx)
+		return e
+	})
+	if err != nil {
+		return nil, err
+	}
+	return plan, nil
 }
 
 // PoolUsage is one capacity pool's running attempts against its limit
@@ -1217,7 +1272,19 @@ func (s *Scheduler) Launch(ctx context.Context, attempt Attempt) (Attempt, error
 // its lease and records the launch intent, but launches nothing. The
 // returned attempt is launched with Launch.
 func (s *Scheduler) Claim(ctx context.Context, id domain.ID) (attempt Attempt, err error) {
+	return s.claim(ctx, id, nil)
+}
+
+// ClaimWithin is Claim for a pass of starts sharing plan: a start plan
+// leaves no room for is refused as Claim would refuse it, without taking
+// the writer, and a start made is added to plan. A nil plan is Claim.
+func (s *Scheduler) ClaimWithin(ctx context.Context, id domain.ID, plan *CapacityPlan) (Attempt, error) {
+	return s.claim(ctx, id, plan)
+}
+
+func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan) (attempt Attempt, err error) {
 	var pinned domain.Binding
+	var chain []domain.ID
 	var granted []string
 	var scopeRevisions []domain.Scope
 	var ready domain.Work
@@ -1292,7 +1359,7 @@ func (s *Scheduler) Claim(ctx context.Context, id domain.ID) (attempt Attempt, e
 		// The Work's grants change the config it runs on; the toolbelt
 		// grant reads the names from the attempt state.
 		pinned, granted = pinned.Granted(ready.Grants)
-		chain, e := scopeChain(tx, ready.ScopeID)
+		chain, e = scopeChain(tx, ready.ScopeID)
 		if e != nil {
 			return e
 		}
@@ -1333,6 +1400,14 @@ func (s *Scheduler) Claim(ctx context.Context, id domain.ID) (attempt Attempt, e
 				return e
 			}
 			gated, gateInput = true, a.Event
+		}
+		if plan != nil && !gated {
+			// What the claim's transaction refuses first, refused here
+			// from the plan instead.
+			if e = retryEligibleInTx(tx, id); e != nil {
+				return e
+			}
+			return s.capacityFor(plan.slots, id, chain, pinned.Executor, parked)
 		}
 		return nil
 	})
@@ -1517,6 +1592,9 @@ func (s *Scheduler) Claim(ctx context.Context, id domain.ID) (attempt Attempt, e
 	}
 	if budgetHeld {
 		return Attempt{}, ErrBudgetHeld
+	}
+	if plan != nil {
+		plan.slots[attempt.Lease.ExecutionID] = heldSlot{work: id, executor: state.Executor, chain: chain}
 	}
 	attempt.pending = &pendingLaunch{state: state, executor: executor, resume: parked != ""}
 	return attempt, nil

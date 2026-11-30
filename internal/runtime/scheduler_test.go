@@ -1164,3 +1164,44 @@ func TestProductionSchedulerEndedAttemptIsStopped(t *testing.T) {
 		t.Fatal("an attempt that timed out was left running")
 	}
 }
+
+// TestProductionSchedulerClaimWithinACapacityPlan: a pass of starts reads
+// capacity once (#1033). A start the plan leaves no room for is refused from
+// the plan, even once storage has room again, and a start the plan allows is
+// still refused by the claim's own check when storage is full.
+func TestProductionSchedulerClaimWithinACapacityPlan(t *testing.T) {
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	o := schedulerDefaultOptions(f, executor)
+	o.GlobalLimit = 1
+	s := newTestScheduler(t, f, o)
+	ctx := context.Background()
+	a, b, c := seedSchedulerWork(t, f, "a"), seedSchedulerWork(t, f, "b"), seedSchedulerWork(t, f, "c")
+	plan, err := s.PlanCapacity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := s.PlanCapacity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ClaimWithin(ctx, a, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capacity *runtime.CapacityError
+	if _, err = s.ClaimWithin(ctx, b, stale); !errors.As(err, &capacity) {
+		t.Fatalf("a start a stale plan allowed, with storage full: %v, want the claim's own capacity refusal", err)
+	}
+	if err = s.Cancel(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ConfirmStopped(ctx, first.Lease.ExecutionID, first.Lease.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ClaimWithin(ctx, b, plan); !errors.As(err, &capacity) {
+		t.Fatalf("a start the plan has no room for: %v, want a capacity refusal from the plan", err)
+	}
+	if _, err = s.Claim(ctx, c); err != nil {
+		t.Fatalf("control: storage has room once the first attempt stopped: %v", err)
+	}
+}
