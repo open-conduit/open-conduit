@@ -518,3 +518,7 @@ func TestProductionSchedulerHoldSurvivesTransientAborts(t *testing.T) {
 		}
 	}
 }
+
+func (slowContainers) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

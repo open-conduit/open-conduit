@@ -2085,7 +2085,8 @@ type RunSegment struct {
 // executor's own launch), and the steps the executor's launch runs inside
 // it: "workspace", "sandbox plan", "sandbox pin", "container plan",
 // "container create" (which pulls the image when it isn't there) and
-// "container pin". A phase still
+// "container pin", or, for a recovered segment whose container outlived
+// its wrapper, "container reattach". A phase still
 // running has no EndedAt and a DurationMS of 0; Outcome is "ok", "failed"
 // or "cancelled" once it ends.
 type LaunchPhase struct {

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -601,5 +602,168 @@ func TestApplyStaysInTheGrant(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(ws, "fifo")); !os.IsNotExist(err) {
 		t.Error("a FIFO came back")
+	}
+}
+
+// #953: a run whose helper went with its host carries on under a helper
+// another host starts for it, on a state directory of its own: the run
+// gets that host's token, its toolbelt path is forwarded to that host's
+// socket, and what it writes comes back to that host's paths. A helper
+// still alive on the old host no longer acts for it.
+func TestReattachOnAnotherHost(t *testing.T) {
+	f := newFakeRemote(t)
+	ctx := context.Background()
+	work := filepath.Join(f.run, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := filepath.Join(filepath.Dir(f.tb), "token")
+	release := filepath.Join(f.root, "release")
+	started := filepath.Join(f.root, "started")
+	b := extension.BindContainer(extension.ContainerBinding{Provider: f.p, Name: Type, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+		Config: f.config, Host: "host-a", Segment: 1, Protected: []string{f.state}, Shared: []string{filepath.Dir(f.tb)}, RunRoot: f.runRoot,
+		Toolbelt: f.tb, TokenFile: token, Records: f.records,
+		Pin: func(p extension.ContainerPin) error { f.pins = append(f.pins, p); return nil }})
+	script := `: > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; cat "$TOKEN_AT" > token-seen.txt; echo done > result.txt; exit 7`
+	l := extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", script}, Dir: work, RunDir: f.run,
+		Env: []string{"PATH=/usr/bin:/bin", "STARTED=" + started, "RELEASE=" + release, "TOKEN_AT=" + f.root + token}}
+	if _, err := b.Launch(ctx, extension.SandboxNeeds{Write: []string{work}, Sockets: []string{f.tb}}, l); err != nil {
+		t.Fatal(err)
+	}
+	pin := f.pins[0]
+	if pin.Record == nil || pin.Record.Schema != RecordSchema {
+		t.Fatalf("no record pinned: %+v", pin)
+	}
+	_, id, _ := f.p.splitRef(pin.ID)
+	var first Run
+	if err := json.Unmarshal([]byte(read(t, RunFile(f.records, id))), &first); err != nil {
+		t.Fatal(err)
+	}
+	// The first host's helper starts the run, then dies with its host.
+	argv := append(append([]string{}, first.SSH...), "-T", first.Host, command(first.Root, scriptRun, id, strconv.FormatInt(time.Now().UnixNano(), 10)))
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = f.p.cliEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the run starting", func() bool {
+		st, err := f.p.Inspect(ctx, extension.ContainerRef{ID: pin.ID})
+		_, serr := os.Stat(started)
+		return err == nil && st.Running && serr == nil
+	})
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	_ = cmd.Wait()
+
+	// Another host, with a state directory of its own.
+	other := filepath.Join(filepath.Dir(f.state), "state-b")
+	runB := filepath.Join(other, "executors", "shell", "runs", "k", "n")
+	tbB := filepath.Join(other, "runs", "x", "toolbelt.sock")
+	recordsB := filepath.Join(other, "runs", "x", "container")
+	tokenB := filepath.Join(filepath.Dir(tbB), "token")
+	for _, d := range []string{runB, filepath.Dir(tbB)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, tokenB, "epoch-2-token", 0o600)
+	successor := extension.BindContainer(extension.ContainerBinding{Provider: f.p, Name: Type, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+		Config: f.config, Host: "host-a", Segment: 2, Protected: []string{other}, RunRoot: filepath.Join(other, "executors", "shell", "runs"),
+		Toolbelt: tbB, TokenFile: tokenB, Records: recordsB, Pinned: &pin})
+	// The old helper's forward left its socket at the run's toolbelt path,
+	// which sshd won't bind a new forward over by default.
+	if err := os.MkdirAll(filepath.Dir(f.root+f.tb), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	short, err := os.MkdirTemp("/tmp", "oc-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(short)
+	stale, err := net.Listen("unix", filepath.Join(short, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	// Renamed into the path, which is longer than a socket address holds.
+	if err := os.Rename(filepath.Join(short, "s"), f.root+f.tb); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := successor.Reattach(ctx, runB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.root + f.tb); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old forward's socket is still at the run's toolbelt path: %v", err)
+	}
+	if got := read(t, f.root+token); got != "epoch-2-token" {
+		t.Errorf("the run's token file holds %q, want the successor's token", got)
+	}
+	// The first host's helper, had it lived, no longer acts for the run:
+	// it neither starts, stops nor collects it.
+	if code, out := f.helper(append([]string{"open-conduit", "remote", "run"}, "--records", f.records, pin.ID), nil); code != 125 || !strings.Contains(out, "another helper attached") {
+		t.Errorf("the old helper: %d %s", code, out)
+	}
+	if st, err := f.p.Inspect(ctx, extension.ContainerRef{ID: pin.ID}); err != nil || !st.Running {
+		t.Fatalf("the old helper stopped the run: %+v %v", st, err)
+	}
+	type result struct {
+		code int
+		out  string
+	}
+	done := make(chan result, 1)
+	go func() { c, o := f.helper(plan.Argv, nil); done <- result{c, o} }()
+	write(t, release, "", 0o600)
+	res := <-done
+	if res.code != 7 {
+		t.Fatalf("the reattached helper exited %d: %s", res.code, res.out)
+	}
+	if got := read(t, filepath.Join(runB, "work", "result.txt")); got != "done\n" {
+		t.Errorf("result.txt on the successor is %q", got)
+	}
+	if got := read(t, filepath.Join(runB, "work", "token-seen.txt")); got != "epoch-2-token" {
+		t.Errorf("the run used token %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(work, "result.txt")); err == nil {
+		t.Error("the run's work came back to the old host's paths")
+	}
+	if log := read(t, f.log); !strings.Contains(log, "-R "+f.root+f.tb+":"+tbB) {
+		t.Errorf("the toolbelt wasn't forwarded to the successor's socket:\n%s", log)
+	}
+	// Collected by its helper, so a later collect changes nothing.
+	if err := f.p.Collect(ctx, extension.ContainerRef{ID: pin.ID}); err != nil {
+		t.Errorf("collect: %v", err)
+	}
+	// The control: a pin whose record names a grant the successor has no
+	// path for is refused, and the run left alone.
+	stray := pin
+	var rec RunRecord
+	_ = json.Unmarshal(pin.Record.Data, &rec)
+	rec.Write = append(rec.Write, filepath.Join(f.state, "elsewhere"))
+	raw, _ := json.Marshal(rec)
+	stray.Record = &domain.Payload{Schema: RecordSchema, Data: raw}
+	refused := extension.BindContainer(extension.ContainerBinding{Provider: f.p, Name: Type, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+		Config: f.config, Host: "host-a", Segment: 3, RunRoot: filepath.Join(other, "executors", "shell", "runs"), Toolbelt: tbB, TokenFile: tokenB, Records: recordsB, Pinned: &stray})
+	if _, err := refused.Reattach(ctx, runB); !errors.Is(err, extension.ErrNotAdoptable) || !strings.Contains(err.Error(), "no path for it") {
+		t.Errorf("reattach with a stray grant: %v", err)
+	}
+	// A run behind a gateway is refused: the old helper's session still
+	// holds the remote port its proxy is forwarded to.
+	_ = json.Unmarshal(pin.Record.Data, &rec)
+	rec.Gateway = true
+	raw, _ = json.Marshal(rec)
+	stray.Record = &domain.Payload{Schema: RecordSchema, Data: raw}
+	if _, err := refused.Reattach(ctx, runB); !errors.Is(err, extension.ErrNotAdoptable) || !strings.Contains(err.Error(), "egress gateway") {
+		t.Errorf("reattach behind a gateway: %v", err)
+	}
+}
+
+func waitUntil(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); !ok(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

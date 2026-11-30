@@ -465,7 +465,7 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		return struct{}{}, r.persist(p.State.Domain())
 	case "resource.acquire", "resource.lookup":
 		return s.resource(ctx, method, raw)
-	case "sandbox.plan", "sandbox.adopt", "container.launch", "container.adopt":
+	case "sandbox.plan", "sandbox.adopt", "container.launch", "container.adopt", "container.reattach":
 		return s.confine(ctx, method, raw)
 	case "sandbox.entry_plan":
 		var p protocol.EntrySandboxParams
@@ -1453,6 +1453,19 @@ func (s *Service) confine(ctx context.Context, method string, raw json.RawMessag
 			return nil, protocol.Errorf(protocol.CodeUnsupported, "the binding declares no sandbox")
 		}
 		return struct{}{}, r.sandbox.Adopt(ctx, ap.Parent)
+	case "container.reattach":
+		var ap protocol.ContainerReattachParams
+		if err := jsonrpc.Params(raw, &ap); err != nil {
+			return nil, err
+		}
+		if r.container == nil {
+			return nil, protocol.Errorf(protocol.CodeUnsupported, "the binding declares no container")
+		}
+		plan, err := r.container.Reattach(ctx, ap.Run)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FromSandboxPlan(plan), nil
 	default:
 		var ap protocol.ContainerAdoptParams
 		if err := jsonrpc.Params(raw, &ap); err != nil {

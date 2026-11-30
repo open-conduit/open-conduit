@@ -1403,6 +1403,15 @@ type ContainerAdoptParams struct {
 	RunID string `json:"run_id"`
 	Alive bool   `json:"alive"`
 }
+
+// ContainerReattachParams asks for a new wrapper for a recovered
+// segment's pinned container (extension.ContainerBroker.Reattach); Run is
+// the executor's run directory for the segment on this host. The answer is
+// a SandboxPlan.
+type ContainerReattachParams struct {
+	RunID string `json:"run_id"`
+	Run   string `json:"run"`
+}
 type ContainerExit struct {
 	Exited      bool `json:"exited,omitempty"`
 	ExitCode    int  `json:"exit_code,omitempty"`
@@ -1465,13 +1474,94 @@ type ContainerCreated struct {
 	Daemon string       `json:"daemon,omitempty"`
 	Argv   []string     `json:"argv"`
 	Env    []string     `json:"env,omitempty"`
+	// Record is extension.ContainerCreated.Record: the provider's own
+	// record of the container, which the host pins and hands back to
+	// container_provider.reattach.
+	Record *Payload `json:"record,omitempty"`
 }
 
 func FromContainerCreated(c extension.ContainerCreated) ContainerCreated {
-	return ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	out := ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	if c.Record != nil {
+		r := FromPayload(*c.Record)
+		out.Record = &r
+	}
+	return out
 }
 func (c ContainerCreated) Extension() extension.ContainerCreated {
-	return extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	out := extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	if c.Record != nil {
+		r := c.Record.Domain()
+		out.Record = &r
+	}
+	return out
+}
+
+// ContainerPin is a segment's pinned container (extension.ContainerPin).
+type ContainerPin struct {
+	Provider  string        `json:"provider,omitempty"`
+	Digest    string        `json:"digest"`
+	Summary   string        `json:"summary,omitempty"`
+	Image     string        `json:"image"`
+	Daemon    string        `json:"daemon"`
+	ID        string        `json:"id"`
+	Run       string        `json:"run"`
+	At        time.Time     `json:"at"`
+	Workspace string        `json:"workspace,omitempty"`
+	Site      string        `json:"site,omitempty"`
+	CPUs      float64       `json:"cpus,omitempty"`
+	Memory    string        `json:"memory,omitempty"`
+	Paths     *SandboxPaths `json:"paths,omitempty"`
+	TokenFile string        `json:"token_file,omitempty"`
+	Record    *Payload      `json:"record,omitempty"`
+	Instance  string        `json:"instance,omitempty"`
+}
+
+func FromContainerPin(p extension.ContainerPin) ContainerPin {
+	out := ContainerPin{Provider: p.Provider, Digest: p.Digest, Summary: p.Summary, Image: p.Image, Daemon: p.Daemon, ID: p.ID, Run: p.Run, At: p.At,
+		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, TokenFile: p.TokenFile, Instance: p.Instance}
+	if p.Paths != nil {
+		paths := FromSandboxPaths(*p.Paths)
+		out.Paths = &paths
+	}
+	if p.Record != nil {
+		r := FromPayload(*p.Record)
+		out.Record = &r
+	}
+	return out
+}
+func (p ContainerPin) Extension() extension.ContainerPin {
+	out := extension.ContainerPin{Provider: p.Provider, Digest: p.Digest, Summary: p.Summary, Image: p.Image, Daemon: p.Daemon, ID: p.ID, Run: p.Run, At: p.At,
+		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, TokenFile: p.TokenFile, Instance: p.Instance}
+	if p.Paths != nil {
+		paths := p.Paths.Extension()
+		out.Paths = &paths
+	}
+	if p.Record != nil {
+		r := p.Record.Domain()
+		out.Record = &r
+	}
+	return out
+}
+
+// ContainerProviderReattachParams asks a provider declared with reattach
+// for a new wrapper for a recovered segment's pinned container
+// (container_provider.reattach; extension.ContainerReattacher.Reattach):
+// the pin, with the paths the run was launched with and the provider's
+// record, this host's paths and token file, and whether this host is the
+// one that launched it (same_host, extension.ContainerReattach.SameHost).
+// The answer is a ContainerCreated.
+type ContainerProviderReattachParams struct {
+	Type      string       `json:"type"`
+	Ref       ContainerRef `json:"ref"`
+	Pin       ContainerPin `json:"pin"`
+	Paths     SandboxPaths `json:"paths"`
+	TokenFile string       `json:"token_file,omitempty"`
+	SameHost  bool         `json:"same_host,omitempty"`
+}
+
+func (p ContainerProviderReattachParams) Reattach() extension.ContainerReattach {
+	return extension.ContainerReattach{Pin: p.Pin.Extension(), Paths: p.Paths.Extension(), TokenFile: p.TokenFile, SameHost: p.SameHost}
 }
 
 // ContainerProviderPlanParams asks a container provider to plan one launch

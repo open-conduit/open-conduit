@@ -351,3 +351,46 @@ func ParseList(raw []byte) map[string]bool {
 	}
 	return out
 }
+
+// renamed is archive with each entry's path, as Apply reads it, put where
+// rename says: a reattached run's output, named by the paths it was
+// launched with, written to this host's paths for them. done stops it
+// reading archive and returns once it has.
+func renamed(archive io.Reader, rename func(string) string) (out io.Reader, done func()) {
+	pr, pw := io.Pipe()
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		tr := tar.NewReader(archive)
+		tw := tar.NewWriter(pw)
+		for {
+			h, err := tr.Next()
+			if errors.Is(err, io.EOF) {
+				pw.CloseWithError(tw.Close())
+				return
+			}
+			if err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			dir := strings.HasSuffix(h.Name, "/")
+			name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "."), "/")
+			if !strings.HasPrefix(name, "/") {
+				name = "/" + name
+			}
+			h.Name = "." + rename(filepath.Clean(name))
+			if dir {
+				h.Name += "/"
+			}
+			if err := tw.WriteHeader(h); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+			if _, err := io.Copy(tw, tr); err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}
+	}()
+	return pr, func() { _ = pr.Close(); <-finished }
+}

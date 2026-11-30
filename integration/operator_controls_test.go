@@ -443,3 +443,7 @@ func TestManagementAttachInContainer(t *testing.T) {
 		t.Fatalf("a host command ran: %v", err)
 	}
 }
+
+func (pinningContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

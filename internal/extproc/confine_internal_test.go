@@ -115,3 +115,7 @@ func TestEntrySandboxThroughTheHost(t *testing.T) {
 		t.Fatal("a package with no entry sandbox planned one")
 	}
 }
+
+func (fakeContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

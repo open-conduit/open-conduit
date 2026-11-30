@@ -47,6 +47,9 @@ const (
 	Type = "ssh"
 	// PlanSchema identifies the plan's Data, the effective policy.
 	PlanSchema = "open-conduit.container.ssh.plan.v1"
+	// RecordSchema identifies the provider's record of a run, which the
+	// host pins with its segment (extension.ContainerCreated.Record).
+	RecordSchema = "open-conduit.container.ssh.run.v1"
 	// SecretsFile is a launch's credentials file in its run records on the
 	// remote, which the entry stub reads and removes.
 	SecretsFile = "secrets"
@@ -406,6 +409,31 @@ type Run struct {
 	Allow    []string         `json:"allow,omitempty"`
 	TTY      bool             `json:"tty,omitempty"`
 	Manifest map[string]Entry `json:"manifest"`
+	// A reattached run's helper (Provider.Reattach) is not the one that
+	// started it. Attach is its nonce: it waits for the run rather than
+	// starting it, and acts for the run only while the remote names it.
+	// Map is where each path the run was launched with is on this host,
+	// as [launched, here] prefixes, for what comes back. LocalToolbelt is
+	// this host's socket the run's toolbelt path is forwarded to.
+	Attach        string      `json:"attach,omitempty"`
+	Map           [][2]string `json:"map,omitempty"`
+	LocalToolbelt string      `json:"local_toolbelt,omitempty"`
+}
+
+// RunRecord is the provider's record of a run that the host pins
+// (extension.ContainerCreated.Record), so any host that recovers the run's
+// segment can reattach to it: what Run holds but how this host reaches
+// the remote and what it copied there, which a reattach brings back in
+// full.
+type RunRecord struct {
+	ID       string   `json:"id"`
+	Ref      string   `json:"ref"`
+	HostKey  string   `json:"host_key"`
+	Write    []string `json:"write"`
+	Keep     []string `json:"keep,omitempty"`
+	Toolbelt string   `json:"toolbelt,omitempty"`
+	Gateway  bool     `json:"gateway,omitempty"`
+	Allow    []string `json:"allow,omitempty"`
 }
 
 // RunFile is a run's record in the execution's records.
@@ -512,10 +540,110 @@ func (p *Provider) Create(ctx context.Context, plan extension.ContainerPlan, lab
 		}
 	}
 	created = true
+	pinned, _ := json.Marshal(RunRecord{ID: id, Ref: ref, HostKey: d.Remote.HostKey, Write: run.Write, Keep: run.Keep, Toolbelt: run.Toolbelt, Gateway: run.Gateway, Allow: run.Allow})
 	return extension.ContainerCreated{
 		Ref:    extension.ContainerRef{ID: ref, Labels: labels},
 		Daemon: d.Daemon,
 		Argv:   append(slices.Clone(p.o.Helper), "--records", d.Records, ref),
+		Env:    p.cliEnv(),
+		Record: &domain.Payload{Schema: RecordSchema, Data: pinned},
+	}, nil
+}
+
+// Reattach gives a run whose helper is gone a new one
+// (extension.ContainerReattacher): the daemon that started it restarted,
+// or another host took its state over. The run goes on on the remote
+// untouched. Reattach claims it for the new helper, so a helper still
+// alive on a host cut off from the state neither signals, stops nor
+// collects it, and replaces its token file with the execution's current
+// token. The new helper forwards the run's toolbelt path to this host's
+// socket, waits for the run and copies everything it has in its write
+// grants back to this host's paths for them (ContainerReattach.Map), in
+// full, since this host has no manifest of what it copied there. A run
+// behind an egress gateway is refused: its proxy's remote port is still
+// held by the old helper's session.
+//
+// The record pinned with the segment is the host's, so its write grants
+// are trusted as the helper's own record is; the remote's never is. A
+// grant this host has no path for (one the old host made outside the
+// paths it names) refuses the reattach, and the segment is retried.
+func (p *Provider) Reattach(ctx context.Context, ref extension.ContainerRef, at extension.ContainerReattach) (extension.ContainerCreated, error) {
+	s, id, err := p.splitRef(ref.ID)
+	if err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	var rec RunRecord
+	if at.Pin.Record == nil || at.Pin.Record.Schema != RecordSchema || json.Unmarshal(at.Pin.Record.Data, &rec) != nil || rec.ID != id || rec.Ref != ref.ID {
+		return extension.ContainerCreated{}, fmt.Errorf("the pin carries no ssh record of run %s", ref.ID)
+	}
+	if strings.TrimSpace(rec.HostKey) != strings.TrimSpace(s.HostKey) {
+		return extension.ContainerCreated{}, fmt.Errorf("%w: %s is pinned to another host key than the run was started under", extension.ErrContainerUnconfirmed, s.Endpoint())
+	}
+	if !filepath.IsAbs(at.Paths.Records) || !filepath.IsAbs(at.Paths.Run) {
+		return extension.ContainerCreated{}, errors.New("incomplete reattach")
+	}
+	// A run behind a gateway reaches it on the remote port its first
+	// helper forwarded, which that helper's sshd session holds until the
+	// remote notices the connection is gone (hours, with TCP's defaults):
+	// a new helper can't take the port over, so the run is retried.
+	if rec.Gateway {
+		return extension.ContainerCreated{}, fmt.Errorf("run %s is behind an egress gateway whose port the old helper's session still holds on %s", ref.ID, s.Endpoint())
+	}
+	var pairs [][2]string
+	for _, w := range rec.Write {
+		here, ok := at.Map(w)
+		if !ok && !at.SameHost {
+			return extension.ContainerCreated{}, fmt.Errorf("the write grant %s was the launching host's, and this host has no path for it", w)
+		}
+		pairs = append(pairs, [2]string{w, here})
+	}
+	var token io.Reader
+	tokenPath := ""
+	if at.Pin.TokenFile != "" && at.TokenFile != "" {
+		raw, err := os.ReadFile(at.TokenFile)
+		if err != nil {
+			return extension.ContainerCreated{}, fmt.Errorf("the execution's token: %v", err)
+		}
+		token, tokenPath = bytes.NewReader(raw), at.Pin.TokenFile
+	}
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	nonce := hex.EncodeToString(b)
+	// The old helper's forward left its socket at the run's toolbelt
+	// path, and sshd binds a remote forward over an existing socket only
+	// when its own StreamLocalBindUnlink says so (by default it doesn't),
+	// so the remote removes it before the new helper connects.
+	args := []string{id, nonce, rec.Toolbelt}
+	if tokenPath != "" {
+		args = append(args, tokenPath)
+	}
+	if _, err := p.ssh(ctx, s, token, scriptReattach, args...); err != nil {
+		return extension.ContainerCreated{}, fmt.Errorf("could not reattach to run %s: %v", ref.ID, err)
+	}
+	run := Run{ID: id, Ref: ref.ID, SSH: p.sshArgv(s), Host: s.Host, Root: p.o.Root, Write: rec.Write, Keep: rec.Keep, Toolbelt: rec.Toolbelt,
+		Attach: nonce, Map: pairs, LocalToolbelt: at.Paths.Toolbelt}
+	raw, _ := json.Marshal(run)
+	if err := os.MkdirAll(at.Paths.Records, 0o700); err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	if err := writeFresh(RunFile(at.Paths.Records, id), raw); err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	_ = os.Remove(collectedFile(at.Paths.Records, id))
+	if p.o.Dir != "" {
+		if err := os.MkdirAll(filepath.Dir(p.runsPointer(id)), 0o700); err != nil {
+			return extension.ContainerCreated{}, err
+		}
+		if err := writeFresh(p.runsPointer(id), []byte(at.Paths.Records)); err != nil {
+			return extension.ContainerCreated{}, err
+		}
+	}
+	return extension.ContainerCreated{
+		Ref:    extension.ContainerRef{ID: ref.ID, Labels: ref.Labels},
+		Daemon: s.Daemon(),
+		Argv:   append(slices.Clone(p.o.Helper), "--records", at.Paths.Records, ref.ID),
 		Env:    p.cliEnv(),
 	}, nil
 }

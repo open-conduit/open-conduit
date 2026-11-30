@@ -46,6 +46,12 @@ type ContainerBinding struct {
 	MaxScan                    int
 	// Home expands ~ in the grant.
 	Home string
+	// Instance is this host's identity: random, kept in its own state
+	// directory rather than the shared store, so no other machine has it
+	// even with its state at the same path. It is pinned with each
+	// container, and a reattach is on the launching host only when it
+	// matches (ContainerReattach.SameHost).
+	Instance string
 	// WorkHome is the Work's own home (ExecutionContext.ContainerHome):
 	// granted read-write and an exception to the protected set for this
 	// Work's containers only. Empty gives the container none.
@@ -483,6 +489,13 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	for k, v := range created.Ref.Labels {
 		carried = append(carried, k, v)
 	}
+	if created.Record != nil {
+		carried = append(carried, created.Record.Schema, string(created.Record.Data))
+		if len(created.Record.Data) > MaxContainerRecord {
+			_ = b.Provider.Remove(ctx, created.Ref)
+			return SandboxPlan{}, fmt.Errorf("%w: the provider's record of the container is over %d bytes", ErrSandboxUnavailable, MaxContainerRecord)
+		}
+	}
 	if err := c.withheld("container", carried...); err != nil {
 		_ = b.Provider.Remove(ctx, created.Ref)
 		return SandboxPlan{}, err
@@ -493,7 +506,14 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		_ = b.Provider.Remove(ctx, created.Ref)
 		return SandboxPlan{}, fmt.Errorf("%w: the container was created on %s, not at its placement %s", ErrSandboxUnavailable, created.Daemon, placement.Daemon)
 	}
-	pin := ContainerPin{Digest: plan.Digest, Summary: plan.Summary, Image: plan.Image, Daemon: created.Daemon, ID: created.Ref.ID, Run: g.Run, At: b.Now(), CPUs: cfg.Limits.CPUs, Memory: cfg.Limits.Memory}
+	// The pin names what the run sees, which a successor on another host
+	// can't resolve through this one's links.
+	launched, tokenFile := paths, b.TokenFile
+	if tokenFile != "" {
+		tokenFile = CanonicalPath(tokenFile)
+	}
+	pin := ContainerPin{Digest: plan.Digest, Summary: plan.Summary, Image: plan.Image, Daemon: created.Daemon, ID: created.Ref.ID, Run: g.Run, At: b.Now(), CPUs: cfg.Limits.CPUs, Memory: cfg.Limits.Memory,
+		Paths: &launched, TokenFile: tokenFile, Record: created.Record, Instance: b.Instance}
 	if atSite {
 		pin.Workspace, pin.Site = g.Workspace, res.Site
 	}
@@ -733,6 +753,82 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 		return ContainerExit{}, errors.Join(ErrNotAdoptable, err)
 	}
 	return ContainerExit{Exited: true, ExitCode: st.ExitCode, Interrupted: c.interrupted(*pin)}, nil
+}
+
+// Reattach gives a recovered segment whose wrapper is gone a new wrapper
+// for its pinned container (ContainerBroker.Reattach): the container is
+// proved the pinned one first, and the provider is told where each path
+// the run was launched with is on this host. A workspace the run had on
+// the host that launched it (not at its site, nor in its run directory)
+// is only on that host, so a run reattached from another one would write
+// its work to nowhere: it is refused unless this host is that one (the
+// pin's Instance is this host's).
+func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan, error) {
+	b := c.b
+	pin := b.Pinned
+	switch {
+	case pin == nil:
+		return SandboxPlan{}, fmt.Errorf("%w: the segment was launched without a container", ErrNotAdoptable)
+	case b.Provider == nil:
+		return SandboxPlan{}, fmt.Errorf("%w: the container provider is not available to prove the container", ErrNotAdoptable)
+	case !Reattaches(b.Provider):
+		return SandboxPlan{}, fmt.Errorf("%w: the container provider can't reattach to a container whose wrapper is gone", ErrNotAdoptable)
+	case pin.Paths == nil:
+		return SandboxPlan{}, fmt.Errorf("%w: the container was pinned without the paths it was launched with", ErrNotAdoptable)
+	case !filepath.IsAbs(run) || b.RunRoot == "" || !Within(CanonicalPath(run), []string{CanonicalPath(b.RunRoot)}) || b.Records == "":
+		return SandboxPlan{}, fmt.Errorf("%w: the run directory %s is not one of this host's", ErrNotAdoptable, run)
+	}
+	from := *pin.Paths
+	sameHost := pin.Instance != "" && pin.Instance == b.Instance
+	if !sameHost && from.Site == "" && from.Workspace != "" && !Within(from.Workspace, []string{from.Run}) {
+		return SandboxPlan{}, fmt.Errorf("%w: the run's workspace %s was on the host that launched it", ErrNotAdoptable, from.Workspace)
+	}
+	st, err := b.Provider.Inspect(ctx, ContainerRef{ID: pin.ID})
+	if err != nil {
+		return SandboxPlan{}, errors.Join(ErrNotAdoptable, ErrContainerUnconfirmed, err)
+	}
+	if err := c.provePinned(st); err != nil {
+		return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
+	}
+	if st.StartedAt.IsZero() {
+		return SandboxPlan{}, fmt.Errorf("%w: the container never started", ErrNotAdoptable)
+	}
+	if err := os.MkdirAll(b.Records, 0o700); err != nil {
+		return SandboxPlan{}, fmt.Errorf("%w: %v", ErrNotAdoptable, err)
+	}
+	here := SandboxPaths{Run: CanonicalPath(run), Toolbelt: b.Toolbelt, Records: b.Records, Home: b.WorkHome}
+	if from.Site != "" {
+		here.Workspace, here.Site = from.Workspace, from.Site
+	} else if Within(from.Workspace, []string{from.Run}) {
+		here.Workspace = filepath.Join(here.Run, strings.TrimPrefix(from.Workspace, from.Run))
+	} else if sameHost {
+		here.Workspace = from.Workspace
+	}
+	end := phase(b.Phase, "container reattach")
+	created, err := b.Provider.(ContainerReattacher).Reattach(ctx, ContainerRef{ID: pin.ID, Labels: st.Ref.Labels}, ContainerReattach{Pin: *pin, Paths: here, TokenFile: b.TokenFile, SameHost: sameHost})
+	if err == nil && len(created.Argv) == 0 {
+		err = errors.New("the provider returned no wrapper")
+	}
+	if err == nil {
+		err = c.withheld("container", append(append([]string{}, created.Argv...), created.Env...)...)
+	}
+	end(err)
+	if err != nil {
+		return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
+	}
+	// What the host checks of the segment's run (its TERM marker) is in
+	// this host's run directory from now on.
+	attached := *pin
+	attached.Run = here.Run
+	c.mu.Lock()
+	c.launched = &attached
+	c.mu.Unlock()
+	_ = os.Remove(filepath.Join(here.Run, ContainerTermMarker))
+	out := SandboxPlan{Argv: created.Argv, Env: created.Env, Digest: pin.Digest, Signals: SandboxTerm, Summary: pin.Summary}
+	if from.Site != "" {
+		out.Dir = here.Run
+	}
+	return out, nil
 }
 
 // provePinned proves st is the pinned container: on the pinned daemon, the

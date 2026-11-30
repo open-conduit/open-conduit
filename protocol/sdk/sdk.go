@@ -132,8 +132,9 @@ type Extension struct {
 	// Containers are container providers by declared type (manifest
 	// containers). One declared with forward implements
 	// extension.ContainerForwarder, one declared with place
-	// extension.ContainerPlacer, and one declared with collect
-	// extension.ContainerCollector.
+	// extension.ContainerPlacer, one declared with collect
+	// extension.ContainerCollector, and one declared with reattach
+	// extension.ContainerReattacher.
 	Containers map[string]extension.ContainerProvider
 	// Tunnels are tunnel providers by declared type (manifest tunnels),
 	// served through tunnel.run.
@@ -314,7 +315,7 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 			_ = s.ext.Exporter.Shutdown(ctx)
 		}
 		return struct{}{}, nil
-	case "validate", "probe.serve", "webhook.handle", "provider.acquire", "provider.lookup", "provider.reconcile", "provider.sweep", "provider.unsaved", "sandbox_provider.plan", "sandbox_provider.adopt", "container_provider.plan", "container_provider.create", "container_provider.signal", "container_provider.stop", "container_provider.inspect", "container_provider.list", "container_provider.remove", "container_provider.forward", "container_provider.place", "container_provider.site_run", "container_provider.collect", "tunnel.run", "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "credential.verify", "secret.serve", "secret.store", "secret.delete", "telemetry.export", "telemetry.metrics", "run.environment", "work.annotate", "work.actions", "work.requests", "work.act", "view.render", "config.candidate", "setup.run":
+	case "validate", "probe.serve", "webhook.handle", "provider.acquire", "provider.lookup", "provider.reconcile", "provider.sweep", "provider.unsaved", "sandbox_provider.plan", "sandbox_provider.adopt", "container_provider.plan", "container_provider.create", "container_provider.signal", "container_provider.stop", "container_provider.inspect", "container_provider.list", "container_provider.remove", "container_provider.forward", "container_provider.place", "container_provider.site_run", "container_provider.collect", "container_provider.reattach", "tunnel.run", "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "credential.verify", "secret.serve", "secret.store", "secret.delete", "telemetry.export", "telemetry.metrics", "run.environment", "work.annotate", "work.actions", "work.requests", "work.act", "view.render", "config.candidate", "setup.run":
 		return s.surface(ctx, method, raw)
 	case "ingress.push", "ingress.reconcile":
 		return s.ingress(ctx, method, raw)
@@ -1093,7 +1094,7 @@ func (b *sandboxBroker) Adopt(ctx context.Context, parent int) error {
 }
 
 // containerBroker is the run's extension.ContainerBroker over
-// container.launch and container.adopt.
+// container.launch, container.adopt and container.reattach.
 type containerBroker struct {
 	conn *jsonrpc.Conn
 	run  string
@@ -1108,6 +1109,11 @@ func (b *containerBroker) Adopt(ctx context.Context, alive bool) (extension.Cont
 	var out protocol.ContainerExit
 	err := b.conn.Call(ctx, "container.adopt", protocol.ContainerAdoptParams{RunID: b.run, Alive: alive}, &out)
 	return extension.ContainerExit{Exited: out.Exited, ExitCode: out.ExitCode, Interrupted: out.Interrupted}, err
+}
+func (b *containerBroker) Reattach(ctx context.Context, run string) (extension.SandboxPlan, error) {
+	var out protocol.SandboxPlan
+	err := b.conn.Call(ctx, "container.reattach", protocol.ContainerReattachParams{RunID: b.run, Run: run}, &out)
+	return out.Extension(), err
 }
 
 // PackageCommand answers the packaging subcommands every packaged binary

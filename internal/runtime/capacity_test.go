@@ -466,3 +466,7 @@ func TestRefusedResumeNamesWhatRefusedIt(t *testing.T) {
 		})
 	}
 }
+
+func (*fullPool) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}
