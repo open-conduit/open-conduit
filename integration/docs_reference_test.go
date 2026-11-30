@@ -21,6 +21,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -40,8 +41,17 @@ func TestDocsReferenceCurrent(t *testing.T) {
 		"operations.md": operationsReference(t),
 		"http-api.md":   httpAPIReference(t),
 	}
+	paths := map[string]string{}
 	for name, want := range pages {
-		path := filepath.Join(referenceDir, name)
+		paths[filepath.Join(referenceDir, name)] = want
+	}
+	// The management API's published description, served by the docs site.
+	openapi, err := management.OpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths[filepath.Join("../site/public", management.OpenAPIPath)] = string(openapi)
+	for path, want := range paths {
 		if *updateReference {
 			if err := os.WriteFile(path, []byte(want), 0o644); err != nil {
 				t.Fatal(err)

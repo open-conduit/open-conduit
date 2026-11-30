@@ -86,6 +86,10 @@ release:
   github:
     owner: open-conduit
     name: open-conduit
+  # The management API's OpenAPI description, as the docs site serves it.
+  extra_files:
+    - glob: ./site/public/openapi/management-v1.json
+      name_template: open-conduit-management-v1.openapi.json
 
 # `brew install open-conduit/tap/open-conduit`. Needs the repo
 # open-conduit/homebrew-tap and a HOMEBREW_TAP_TOKEN secret that can push to
