@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -243,10 +244,32 @@ func (e *Endpoints) ServeTCP(id domain.ID, host string) (string, error) {
 		return "", err
 	}
 	// A failed handshake (a scan, a client in cleartext) is refused, not
-	// logged.
-	ep.tcp = &http.Server{Addr: l.Addr().String(), Handler: e.handler(id), ReadHeaderTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	// logged; everything else the server logs (a handler's panic, an
+	// accept error) goes where the socket's does.
+	ep.tcp = &http.Server{Addr: l.Addr().String(), Handler: e.handler(id), ReadHeaderTimeout: 5 * time.Second, ErrorLog: quietHandshakes(log.Default())}
 	go func(srv *http.Server) { _ = srv.Serve(creds.Listen(l)) }(ep.tcp)
 	return ep.tcp.Addr, nil
+}
+
+// handshakeError is how net/http logs a connection whose TLS handshake
+// failed.
+const handshakeError = "http: TLS handshake error"
+
+// quietHandshakes logs to base's writer, with its prefix and flags, all
+// but failed TLS handshakes.
+func quietHandshakes(base *log.Logger) *log.Logger {
+	return log.New(handshakeFilter{base.Writer()}, base.Prefix(), base.Flags())
+}
+
+// handshakeFilter drops each log line about a failed TLS handshake; the
+// logger writes one whole line per Write.
+type handshakeFilter struct{ w io.Writer }
+
+func (f handshakeFilter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(handshakeError)) {
+		return len(p), nil
+	}
+	return f.w.Write(p)
 }
 
 // claim makes the owner-only run directory and its token directory, and

@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"crypto/tls"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -232,5 +233,18 @@ func TestEndpointsRunFiles(t *testing.T) {
 	}
 	if b, _ = os.ReadFile(file); string(b) != "first\n" {
 		t.Fatalf("token after writing files: %q", b)
+	}
+}
+
+// quietHandshakes drops only net/http's failed-handshake lines: a
+// handler's panic and other errors still reach the log.
+func TestQuietHandshakes(t *testing.T) {
+	var out strings.Builder
+	l := quietHandshakes(log.New(&out, "pfx ", 0))
+	l.Printf("http: TLS handshake error from 10.0.0.9:5555: EOF")
+	l.Printf("http: panic serving 10.0.0.9:5556: boom")
+	l.Printf("http: Accept error: too many open files")
+	if got := out.String(); strings.Contains(got, "handshake") || !strings.Contains(got, "pfx http: panic serving") || !strings.Contains(got, "Accept error") {
+		t.Fatalf("logged %q", got)
 	}
 }
