@@ -334,5 +334,10 @@ func (f *fake) CreateWork(ctx context.Context, r client.WorkRequest, key string)
 	if _, ok := f.created[key]; !ok {
 		f.created[key] = createdWork{Request: r, As: as}
 	}
+	if f.lostAnswer {
+		// The create was made, but its answer never arrived.
+		f.lostAnswer = false
+		return client.WorkCreated{}, context.DeadlineExceeded
+	}
 	return client.WorkCreated{Work: client.Work{ID: "manual/" + key, ScopeID: r.ScopeID, Kind: r.Kind}, EventID: "evt_created"}, nil
 }

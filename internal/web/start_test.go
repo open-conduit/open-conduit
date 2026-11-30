@@ -139,3 +139,51 @@ func TestStartWorkActsForThePerson(t *testing.T) {
 
 // attr is s as html/template writes it in an attribute.
 func attr(s string) string { return strings.ReplaceAll(s, "&", "&amp;") }
+
+// TestStartWorkRetryAfterNoAnswer checks that when the daemon gives no
+// answer to a create, which it may have made, the redrawn form keeps the
+// key it was submitted with, so submitting it again replays that create
+// rather than starting a second Work; a definite refusal gets a fresh key.
+func TestStartWorkRetryAfterNoAnswer(t *testing.T) {
+	f := newFake()
+	n := 0
+	s, err := New(f, Options{Addr: addr, NewKey: func() string { n++; return "web-key-" + itoa(n) }, Now: func() time.Time { return time.Date(2026, 10, 28, 3, 0, 0, 0, time.UTC) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler(addr)
+	f.operable = []client.Scope{{ID: "scope_a", Enabled: true, Bindings: []client.Binding{{Name: "claude", Executor: "claude-code"}}}}
+	keyOf := func(body string) string {
+		t.Helper()
+		m := formKey.FindStringSubmatch(body)
+		if m == nil {
+			t.Fatalf("no key in %s", body)
+		}
+		return m[1]
+	}
+	key := keyOf(do(h, "GET", "/work/start", nil, s).Body.String())
+	form := func(key string) url.Values {
+		return url.Values{"csrf": {s.csrf}, "key": {key}, "target": {startTarget("scope_a", "claude")}, "kind": {"manual.task"}, "title": {"Try it"}}
+	}
+
+	f.lostAnswer = true
+	w := do(h, "POST", "/work/start", form(key), s)
+	if w.Code == http.StatusSeeOther || len(f.created) != 1 {
+		t.Fatalf("lost answer: %d, %d made", w.Code, len(f.created))
+	}
+	again := keyOf(w.Body.String())
+	if again != key {
+		t.Fatalf("the form drawn after no answer has key %q, not the one it was submitted with (%q)", again, key)
+	}
+	if w = do(h, "POST", "/work/start", form(again), s); w.Code != http.StatusSeeOther || len(f.created) != 1 {
+		t.Fatalf("resubmitting after no answer: %d, %d made", w.Code, len(f.created))
+	}
+
+	// A definite refusal made nothing, so the next try is a new request.
+	f.createErr = &client.Error{Status: 422, Code: "invalid_request", Message: "request is semantically invalid"}
+	key = keyOf(do(h, "GET", "/work/start", nil, s).Body.String())
+	w = do(h, "POST", "/work/start", form(key), s)
+	if next := keyOf(w.Body.String()); next == key {
+		t.Fatal("a refused create kept its key")
+	}
+}

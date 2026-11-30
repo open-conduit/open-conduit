@@ -121,8 +121,9 @@ func (s *Server) startPage(w http.ResponseWriter, r *http.Request) {
 	s.renderStart(w, r, v, nil)
 }
 
-// renderStart draws the form with a fresh key, and err when the daemon
-// refused the last submission.
+// renderStart draws the form, and err when the last submission failed. It
+// keeps v.Key when one is set (a create the daemon gave no answer to, which
+// may have been made) and otherwise makes a fresh one.
 func (s *Server) renderStart(w http.ResponseWriter, r *http.Request, v startView, err error) {
 	ctx, cancel := call(r)
 	defer cancel()
@@ -140,7 +141,9 @@ func (s *Server) renderStart(w http.ResponseWriter, r *http.Request, v startView
 	if err != nil {
 		p.Err, p.Status = errText(err), statusOf(err)
 	}
-	v.Key = s.opts.NewKey()
+	if v.Key == "" {
+		v.Key = s.opts.NewKey()
+	}
 	s.render(w, r, "start", p, v)
 }
 
@@ -188,6 +191,14 @@ func (s *Server) startWork(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out, err := s.src.CreateWork(ctx, client.WorkRequest{ScopeID: scope, Kind: v.Kind, Binding: binding, Context: &client.Payload{Schema: startSchema, Data: data}}, key)
 	if err != nil {
+		var refused *client.Error
+		if !errors.As(err, &refused) {
+			// No answer (a timeout, a dropped connection): the daemon may
+			// have made the Work. Submitting again with the same key
+			// replays that create rather than making a second, or is
+			// refused idempotency_conflict if the request changed.
+			v.Key = key
+		}
 		s.renderStart(w, r, v, err)
 		return
 	}

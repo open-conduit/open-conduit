@@ -74,6 +74,8 @@ type fake struct {
 	noMay     bool
 	created   map[string]createdWork
 	createErr error
+	// lostAnswer makes the next create and then fails it as a timeout.
+	lostAnswer bool
 	// The admin pages: adminRefused is the daemon refusing the caller's role.
 	adminRefused bool
 	invokeErr    error
