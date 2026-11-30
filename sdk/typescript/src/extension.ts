@@ -29,6 +29,13 @@ import {
   sandboxHandler,
 } from "./sandbox.ts";
 import {
+  type ConfigCandidateFn,
+  type SetupSpec,
+  candidateResult,
+  setupHost,
+  setupResult,
+} from "./setup.ts";
+import {
   type ExporterSpec,
   type MetricsFn,
   type RunEnvironmentFn,
@@ -124,6 +131,8 @@ import {
   type RouteSample,
   RouteSamplesParams,
   RunEnvironmentParams,
+  SetupRunParams,
+  ConfigCandidateParams,
   type RunEnvironmentResult,
   SecretDeleteParams,
   type SecretDeleteResult,
@@ -862,6 +871,8 @@ export class Extension {
   #metrics: MetricsFn | undefined;
   #sink: SinkFn | undefined;
   #runEnvironment: RunEnvironmentFn | undefined;
+  #configCandidate: ConfigCandidateFn | undefined;
+  #setup: SetupSpec | undefined;
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1533,6 +1544,43 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers what the extension's Work proposes for the operator to
+   * review and apply, and declares it (manifest config_candidate): the
+   * host asks fn about a Work of a kind the extension owns through
+   * config.candidate. It asks for the config.read permission, without
+   * which the extension has no handles to propose and the host never asks,
+   * and which serves the host's config service (host.configBase,
+   * configEdit, configValidate and configTrace).
+   */
+  configCandidate(fn: ConfigCandidateFn): this {
+    if (this.#configCandidate !== undefined)
+      throw new Error("sdk: a config candidate is registered twice");
+    this.#configCandidate = fn;
+    this.manifest.provides.config_candidate = true;
+    this.#permit("config.read");
+    return this;
+  }
+
+  /**
+   * Registers the extension's `open-conduit init <type>` flow and declares
+   * it (manifest setup): the host runs it through setup.run, and answers
+   * the setup.* callbacks its SetupHost makes while it lasts. A package
+   * declares at most one.
+   */
+  setup(spec: SetupSpec): this {
+    if (this.#setup !== undefined)
+      throw new Error("sdk: a setup flow is registered twice");
+    this.#setup = spec;
+    this.manifest.provides.setup = {
+      type: spec.type,
+      summary: spec.summary,
+      ...(spec.usage ? { usage: spec.usage } : {}),
+      ...(spec.firstRun ? { first_run: true } : {}),
+    };
+    return this;
+  }
+
   #permit(permission: string): void {
     const permissions = (this.manifest.permissions ??= []);
     if (!permissions.includes(permission)) permissions.push(permission);
@@ -1683,6 +1731,8 @@ export class Extension {
     metrics: MetricsFn | undefined;
     sink: SinkFn | undefined;
     runEnvironment: RunEnvironmentFn | undefined;
+    configCandidate: ConfigCandidateFn | undefined;
+    setup: SetupSpec | undefined;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1707,6 +1757,8 @@ export class Extension {
       metrics: this.#metrics,
       sink: this.#sink,
       runEnvironment: this.#runEnvironment,
+      configCandidate: this.#configCandidate,
+      setup: this.#setup,
       migrate: this.#migrate,
     };
   }
@@ -2430,6 +2482,26 @@ export class Server {
               annotations: lines.map((a) => ({ name: a.name, value: a.value })),
             }
           : {};
+      }
+      case "config.candidate": {
+        const p = params(ConfigCandidateParams, raw);
+        const fn = served.configCandidate;
+        if (fn === undefined) throw notFound(method);
+        return candidateResult(await fn(p.work, { host: this.host, signal }));
+      }
+      case "setup.run": {
+        const p = params(SetupRunParams, raw);
+        const setup = served.setup;
+        if (setup === undefined || setup.type !== p.type)
+          throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return setupResult(
+          await setup.run(
+            [...(p.args ?? [])],
+            setupHost(this.host, p, signal),
+            ctx,
+          ),
+        );
       }
       case "probe.serve": {
         const p = params(ProbeRunParams, raw);
