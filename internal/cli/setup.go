@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/x/term"
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
 )
 
@@ -486,9 +487,9 @@ var keyringStore = func(name, value string) error {
 }
 
 // secret stores one secret value read from stdin (a terminal line, or all
-// of piped input) and prints the reference to put in secret_refs. The keyring is
-// preferred; the owner-only secrets.json beside the config is the reported
-// fallback (B05). The value is never echoed, logged or taken as an argument.
+// of piped input) in the store --store names, else settings.secret_store's,
+// and prints the reference to put in secret_refs (storeSecret). The value
+// is never echoed, logged or taken as an argument.
 func (o *operator) secret(args []string) int {
 	if len(args) == 0 {
 		return usageError(o.errOut, "expected secret set NAME | secret path")
@@ -510,8 +511,8 @@ func (o *operator) secret(args []string) int {
 		return usageError(o.errOut, "secret set takes one NAME matching [a-z][a-z0-9_-]*")
 	}
 	name, store := pos[0], f.get("store")
-	if store != "" && store != "keyring" && store != "file" {
-		return usageError(o.errOut, "--store is keyring or file")
+	if store != "" && !scopeIDPattern.MatchString(store) {
+		return usageError(o.errOut, "--store is keyring, file or a writable provider scheme such as aws-sm")
 	}
 	stdin := o.env.Stdin
 	if stdin == nil {
@@ -764,10 +765,84 @@ func (o *operator) submittedInclude(args []string, usage string) int {
 	return o.emit(c.ApplyFragmentText(cx, pos[0], data, hash, f.key()))
 }
 
-// storeSecret stores a value in the platform keyring (preferred) or the
-// owner-only secrets.json beside the config, and returns its reference. The
+// storeSecret stores a value where the installation stores secrets and
+// returns its reference. store names the store, else the config file's
+// settings.secret_store does, else it is the keyring with the owner-only
+// secrets.json beside the config as fallback. A provider store is written
+// by its package, which only the running daemon runs, so that write goes to
+// the daemon (PUT /v1/secrets) and fails when it isn't running. The keyring
+// and the file are written here, under the daemon policy
+// OPEN_CONDUIT_POLICY names when the entrypoint supplies StoreSecret. The
 // value is never echoed or logged.
 func (o *operator) storeSecret(name, value, store, configFlag string) (string, error) {
+	if store == "" {
+		store = o.fileSecretStore(configFlag)
+	}
+	if store != "" && store != "keyring" && store != "file" {
+		return o.storeInDaemon(name, value, store)
+	}
+	if o.env.StoreSecret != nil {
+		cx, cancel := ctx()
+		defer cancel()
+		ref, fellBack, err := o.env.StoreSecret(cx, o.configPath(configFlag), name, value, store)
+		if err != nil {
+			return "", err
+		}
+		if fellBack {
+			fmt.Fprintln(o.errOut, "open-conduit: no usable keyring; falling back to the owner-only secrets file")
+		}
+		if strings.HasPrefix(ref, "file:") {
+			fmt.Fprintf(o.errOut, "Stored in %s (0600)\n", o.secretsPath(configFlag))
+		}
+		return ref, nil
+	}
+	return o.storeLocally(name, value, store, configFlag)
+}
+
+// fileSecretStore is the config file's settings.secret_store scheme, "" when
+// it sets none or there is no readable config yet.
+func (o *operator) fileSecretStore(configFlag string) string {
+	data, err := os.ReadFile(o.configPath(configFlag))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Settings struct {
+			SecretStore struct {
+				Scheme string `json:"scheme"`
+			} `json:"secret_store"`
+		} `json:"settings"`
+	}
+	if json.Unmarshal(data, &doc) != nil {
+		return ""
+	}
+	return doc.Settings.SecretStore.Scheme
+}
+
+// storeInDaemon writes value to the provider store scheme through the
+// running daemon, which holds the policy, the store's config and the record
+// stored: references read.
+func (o *operator) storeInDaemon(name, value, scheme string) (string, error) {
+	var out client.StoredSecret
+	c, _, err := o.client()
+	if err == nil {
+		cx, cancel := ctx()
+		defer cancel()
+		out, err = c.SetSecret(cx, name, value, scheme)
+	}
+	if _, down := daemonDown(err); down {
+		return "", fmt.Errorf("%s is a provider's secret store, which only the running daemon writes to; start it (open-conduit serve) and store the value again, on the Secrets page or with open-conduit secret set", scheme)
+	}
+	if err != nil {
+		return "", err
+	}
+	fmt.Fprintf(o.errOut, "Stored in %s through the daemon\n", scheme)
+	return out.Reference, nil
+}
+
+// storeLocally is storeSecret's keyring and file write for a binary whose
+// entrypoint supplies no StoreSecret.
+func (o *operator) storeLocally(name, value, store, configFlag string) (string, error) {
 	path := o.secretsPath(configFlag)
 	values := map[string]string{}
 	if data, err := os.ReadFile(path); err == nil {

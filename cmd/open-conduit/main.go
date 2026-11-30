@@ -106,6 +106,7 @@ func main() {
 		return bootstrap.ConfigWarnings(path, data, check.ModeWarnings(path, data), true)
 	}
 	env.OfflineChecks = offlineChecks
+	env.StoreSecret = bootstrap.StoreSecret
 	env.FilesystemCheck = func(stateDir string) client.Check {
 		c := bootstrap.FilesystemCheck(stateDir, "")
 		return client.Check{Name: c.Name, Status: c.Status, Code: c.Code, Detail: c.Detail, Items: c.Items}

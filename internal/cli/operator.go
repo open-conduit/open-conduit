@@ -53,6 +53,12 @@ type Env struct {
 	// path is the config file's. Only the open-conduit entrypoint supplies
 	// it. Warnings never fail a check.
 	ConfigWarnings func(path string, data []byte) []string
+	// StoreSecret writes value to the keyring or the secrets file beside
+	// configPath as the daemon's secret store does (store is keyring, file
+	// or "" for the keyring with the file as fallback), under the daemon
+	// policy OPEN_CONDUIT_POLICY names, and returns the reference that
+	// reads it. Only the open-conduit entrypoint supplies it.
+	StoreSecret func(ctx context.Context, configPath, name, value, store string) (ref string, fellBack bool, err error)
 	// OfflineChecks are the doctor checks that need no daemon (the config,
 	// its bindings, the agent CLIs); doctor runs them when no daemon is
 	// reachable. Only the open-conduit entrypoint supplies it.
