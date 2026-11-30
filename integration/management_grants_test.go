@@ -201,6 +201,44 @@ func TestManagementScopedGrants(t *testing.T) {
 	_, err = carol.HoldWork(ctx, work["team-a"].ID, "", "", "hold-a")
 	refused("carol holding team-a's Work", err, 403, "forbidden_scope")
 
+	// may narrows the scope list to where the caller holds a role, so a
+	// client offers only what the daemon would allow: carol sees every
+	// scope but operates in team-b alone, bob may operate nowhere, and
+	// alice operates in her grant's subtree.
+	mayScopes := func(c *client.Client, role string) string {
+		t.Helper()
+		page, err := c.Scopes(ctx, url.Values{"may": {role}})
+		if err != nil {
+			t.Fatalf("scopes she may %s: %v", role, err)
+		}
+		var out []string
+		for _, sc := range page.Items {
+			out = append(out, sc.ID)
+		}
+		slices.Sort(out)
+		return strings.Join(out, " ")
+	}
+	if got := mayScopes(carol, "view"); got != "team-a team-a-web team-b" {
+		t.Fatalf("carol may view %q", got)
+	}
+	if got := mayScopes(carol, "operate"); got != "team-b" {
+		t.Fatalf("carol may operate %q", got)
+	}
+	if got := mayScopes(bob, "operate"); got != "" {
+		t.Fatalf("bob may operate %q", got)
+	}
+	if got := mayScopes(alice, "operate"); got != "team-a team-a-web" {
+		t.Fatalf("alice may operate %q", got)
+	}
+	if got := mayScopes(alice, "admin"); got != "" {
+		t.Fatalf("alice may administer %q", got)
+	}
+	if got := mayScopes(owner, "admin"); got != "team-a team-a-web team-b" {
+		t.Fatalf("the owner may administer %q", got)
+	}
+	_, err = carol.Scopes(ctx, url.Values{"may": {"root"}})
+	refused("a scope list asking for a role that doesn't exist", err, 400, "invalid_filter")
+
 	var operators []client.Operator
 	h.mustCLI(&operators, "auth", "operators")
 	for _, o := range operators {

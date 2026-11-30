@@ -655,7 +655,7 @@ var routes = []route{
 // listFilters are each list endpoint's query filters, by path; every list
 // also takes limit and cursor. APIRoutes reports them.
 var listFilters = map[string][]string{
-	"scopes":      {"parent_id", "enabled"},
+	"scopes":      {"parent_id", "enabled", "may"},
 	"work":        {"scope_id", "state", "kind", "parent_id", "source", "executor", "updated_after", "q", "sort", "with"},
 	"work/facets": {"scope_id", "state", "kind"},
 	"events":      {"scope_id", "work_id", "type", "after_sequence", "with"},
