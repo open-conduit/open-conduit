@@ -152,7 +152,7 @@ With nginx, add `proxy_set_header Host $host;` and the same `Strict-Transport-Se
 
 The view marks its cookies `Secure` when a request arrives by its bare name, as it does through the proxy, so a signed-in browser never sends its session over plain HTTP. The HSTS header makes the browser use HTTPS for the name from the start, so a typed `http://` address never leaves the machine either.
 
-Once signed in to the proxy, a person opens the view's own sign-in URL once to start a session. `open-conduit web url --host conduit.example.com` prints its token; use it as `https://conduit.example.com/login?token=…`.
+Once signed in to the proxy, a person opens the view's own sign-in URL once to start a session (unless the proxy passes each person's credential, [below](#or-let-each-person-act-as-themselves), when it needs nothing more). `open-conduit web url --host conduit.example.com` prints its token; use it as `https://conduit.example.com/login?token=…`.
 
 **By default, everyone who uses the web view acts as you.** The view holds the owner's token, so whatever anyone does there is recorded as `operator:local`, with the `admin` role. The proxy decides who gets in, but not what they may do once inside. Give such a view only to people you would trust with the server.
 
@@ -167,9 +167,11 @@ open-conduit service install --web --web-host conduit.example.com \
   --web-token-file ~/.config/open-conduit/web-console.token
 ```
 
-With oauth2-proxy, `--pass-access-token` sends the token in `X-Forwarded-Access-Token`; if your provider's access token isn't a JWT the `oidc` package can check, use `--pass-authorization-header` and `--web-subject-header Authorization` to send the ID token instead. Once the header is set, the view refuses any request that comes without it, rather than acting as itself, and the daemon refuses a token it can't verify. It reads nothing it caches for one person on behalf of another, and each browser's form token and list of recent changes are its own. The view's role (`admin` above) is the most anyone can do through it: someone in `platform-admins` through a view issued `--role operate` can't apply config.
+With oauth2-proxy, `--pass-access-token` sends the token in `X-Forwarded-Access-Token`; if your provider's access token isn't a JWT the `oidc` package can check, use `--pass-authorization-header` and `--web-subject-header Authorization` to send the ID token instead. Once the header is set, the view refuses any request that comes without it, rather than acting as itself, and the daemon refuses a token it can't verify. It reads nothing it caches for one person on behalf of another, and each browser's form token and list of recent changes are its own.
 
-People still open the view's sign-in URL once, as above. A named operator can be acted for too: a frontend of your own, with a credential issued `--act-for operator`, sends `Open-Conduit-Subject: operator:alice` and acts with alice's role and grants. A frontend can also act for people of its own kind, who have no role: issued `--act-for acme-ui`, it sends `Open-Conduit-Subject: acme-ui:alice`, and alice may answer and approve (actions) but nothing else, so a `human` entry's `responders` can name `acme-ui:alice`. The [HTTP API reference](../../reference/http-api/#acting-for-someone) has the detail.
+The proxy is then the sign-in, and needs nothing but the header: there is no sign-in URL to open or token to hand out, and signing out is the proxy's. A change still needs the form token of a page that browser loaded, which the view binds to a random value it keeps in a cookie of its own (`__Host-oc_browser` through HTTPS), so another site can't make one in a signed-in person's name. The view's role (`admin` above) is the most anyone can do through it: someone in `platform-admins` through a view issued `--role operate` can't apply config.
+
+A named operator can be acted for too: a frontend of your own, with a credential issued `--act-for operator`, sends `Open-Conduit-Subject: operator:alice` and acts with alice's role and grants. A frontend can also act for people of its own kind, who have no role: issued `--act-for acme-ui`, it sends `Open-Conduit-Subject: acme-ui:alice`, and alice may answer and approve (actions) but nothing else, so a `human` entry's `responders` can name `acme-ui:alice`. The [HTTP API reference](../../reference/http-api/#acting-for-someone) has the detail.
 
 ## 5. Runs on other machines
 

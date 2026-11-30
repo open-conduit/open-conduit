@@ -19,9 +19,12 @@ const LogTail = 64 << 10
 // page is what every page template gets: the shell's status line and
 // counts as well as the page's own title and errors.
 type page struct {
-	Title    string
-	Nav      string
-	CSRF     string
+	Title string
+	Nav   string
+	CSRF  string
+	// SignOut offers signing out every browser, which only the view's own
+	// sign-in has: behind a sign-in proxy, the proxy signs people out.
+	SignOut  bool
 	Back     string
 	Flash    *flashNote
 	FlashErr bool
@@ -111,6 +114,7 @@ func (s *Server) template(name string, r *http.Request) *template.Template {
 // unreachable page with status 502.
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, p *page, data any) {
 	p.CSRF, p.Back = s.formToken(r), r.URL.RequestURI()
+	p.SignOut = s.opts.SubjectHeader == ""
 	p.Flash, p.FlashErr = takeFlash(w, r)
 	s.shell(r.Context(), p)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

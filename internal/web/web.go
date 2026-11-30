@@ -16,7 +16,9 @@
 // across restarts when Options.SignIn is set), and requires a CSRF token
 // bound to the browser's session on every change. Behind a sign-in proxy
 // it trusts to pass each person's own credential (Options.SubjectHeader),
-// it acts for that person on every call, never as itself.
+// the proxy is the sign-in: the view has no sign-in URL, acts for that
+// person on every call, never as itself, and binds each change's CSRF
+// token to a nonce it keeps in the browser's own cookie.
 package web
 
 import (
@@ -138,7 +140,9 @@ type Options struct {
 	// (client.WithSubjectToken), so the daemon records and authorises it
 	// as them, through the view's credential, which needs --act-for
 	// operator; a request without the header is refused, never served as
-	// the view. Empty acts as the view's own credential, for everyone.
+	// the view. The proxy is then the sign-in: the view needs no session
+	// of its own and serves no sign-in URL. Empty acts as the view's own
+	// credential, for everyone.
 	SubjectHeader string
 }
 
@@ -273,8 +277,12 @@ func (s *Server) Serve(ctx context.Context, l net.Listener, out io.Writer) error
 		l.Close()
 		return err
 	}
-	urls := s.LoginURLs(addr)
-	fmt.Fprintf(out, "Open Conduit web view on http://%s\nOpen this to sign in:\n  %s\nor, if your browser does not resolve %s (%s):\n  %s\n", net.JoinHostPort(s.opts.Host, portOf(addr)), urls[0], s.opts.Host, AddressWarning, urls[1])
+	if h := s.opts.SubjectHeader; h != "" {
+		fmt.Fprintf(out, "Open Conduit web view on http://%s\nIt acts for the person your sign-in proxy passes the credential of in %s, and refuses a request without it.\n", net.JoinHostPort(s.opts.Host, portOf(addr)), h)
+	} else {
+		urls := s.LoginURLs(addr)
+		fmt.Fprintf(out, "Open Conduit web view on http://%s\nOpen this to sign in:\n  %s\nor, if your browser does not resolve %s (%s):\n  %s\n", net.JoinHostPort(s.opts.Host, portOf(addr)), urls[0], s.opts.Host, AddressWarning, urls[1])
+	}
 	srv := &http.Server{Handler: s.Handler(addr), ReadHeaderTimeout: 10 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
@@ -314,8 +322,14 @@ func (s *Server) Handler(addr string) http.Handler {
 		allowed["localhost"] = true
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /login", s.loginPage)
-	mux.HandleFunc("POST /signout", s.authed(s.changed(s.signOutEverywhere)))
+	if s.opts.SubjectHeader == "" {
+		mux.HandleFunc("GET /login", s.loginPage)
+		mux.HandleFunc("POST /signout", s.authed(s.changed(s.signOutEverywhere)))
+	} else {
+		// The proxy signs people in and out; an old sign-in link just
+		// opens the view.
+		mux.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/", http.StatusSeeOther) })
+	}
 	mux.Handle("GET /static/", s.static)
 	mux.HandleFunc("GET /{$}", s.authed(s.runsPage))
 	// Work and run IDs contain slashes, so IDs travel in the query and form.
@@ -368,6 +382,7 @@ func (s *Server) Handler(addr string) http.Handler {
 			// The bare name off port 80 came through an HTTPS proxy, so
 			// the browser must never send these cookies over plain HTTP.
 			w = &secureCookies{ResponseWriter: w}
+			r = r.WithContext(context.WithValue(r.Context(), secureKey{}, true))
 		}
 		mux.ServeHTTP(w, r)
 	})
@@ -431,6 +446,9 @@ func (s *Server) setSession(w http.ResponseWriter, value string) {
 }
 
 func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
+	if s.opts.SubjectHeader != "" {
+		return s.proxied(next)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := s.opts.Now()
 		s.smu.Lock()
@@ -447,20 +465,6 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		ctx := context.WithValue(r.Context(), sessionKey{}, v.nonce)
-		if h := s.opts.SubjectHeader; h != "" {
-			// Behind a sign-in proxy, every call acts for the person it
-			// signed in. Without their credential there is no one to act
-			// for, and the view never falls back to its own.
-			token := strings.TrimSpace(r.Header.Get(h))
-			if strings.EqualFold(http.CanonicalHeaderKey(h), "Authorization") {
-				token = strings.TrimSpace(strings.TrimPrefix(token, "Bearer "))
-			}
-			if token == "" {
-				http.Error(w, "the sign-in proxy sent no credential for you in "+h+": this view acts only for the person signed in", http.StatusUnauthorized)
-				return
-			}
-			ctx = client.WithSubjectToken(ctx, token)
-		}
 		if now.Sub(v.seen) >= sessionRefresh {
 			// Seen again: the idle expiry starts over, the absolute one
 			// does not.
@@ -471,19 +475,83 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// proxied lets a request in behind a sign-in proxy: the proxy is the
+// sign-in, so the view needs no session of its own, and every call acts
+// for the person whose credential the proxy passes. Without it there is
+// no one to act for, and the view never falls back to its own. Each
+// browser still gets a nonce of its own, in a cookie the view sets, that
+// its form token is bound to (formToken), so a change still needs a page
+// this browser loaded.
+func (s *Server) proxied(next http.HandlerFunc) http.HandlerFunc {
+	h := s.opts.SubjectHeader
+	bearer := strings.EqualFold(http.CanonicalHeaderKey(h), "Authorization")
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := strings.TrimSpace(r.Header.Get(h))
+		if bearer {
+			token = strings.TrimSpace(strings.TrimPrefix(token, "Bearer "))
+		}
+		if token == "" {
+			http.Error(w, "the sign-in proxy sent no credential for you in "+h+": this view acts only for the person signed in", http.StatusUnauthorized)
+			return
+		}
+		name := browserCookieName(r)
+		nonce := ""
+		if c, err := r.Cookie(name); err == nil && validNonce(c.Value) {
+			nonce = c.Value
+		} else {
+			nonce = secret()
+			// Lax, not Strict: a person arrives from their identity
+			// provider's redirect, a cross-site navigation, and a Strict
+			// cookie left behind then would be replaced, voiding the form
+			// tokens of the browser's other tabs. It authorises nothing,
+			// so a cross-site GET carrying it gains nothing.
+			http.SetCookie(w, &http.Cookie{Name: name, Value: nonce, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
+		}
+		ctx := context.WithValue(r.Context(), sessionKey{}, nonce)
+		ctx = client.WithSubjectToken(ctx, token)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// browserCookie is the cookie holding a browser's nonce behind a sign-in
+// proxy. Over HTTPS it takes the __Host- prefix, so that a sibling name
+// under the same domain can't plant one of its own choosing.
+const browserCookie = "oc_browser"
+
+// secureKey marks a request that came through an HTTPS proxy, whose
+// cookies Handler marks Secure.
+type secureKey struct{}
+
+func browserCookieName(r *http.Request) string {
+	if secure, _ := r.Context().Value(secureKey{}).(bool); secure {
+		return "__Host-" + browserCookie
+	}
+	return browserCookie
+}
+
+// validNonce reports whether v has the shape secret makes.
+func validNonce(v string) bool {
+	if len(v) != 48 {
+		return false
+	}
+	_, err := hex.DecodeString(v)
+	return err == nil
+}
+
 // sessionKey carries the signed-in session's nonce on a request's context.
 type sessionKey struct{}
 
-// sessionNonce is the nonce of the session r was signed in with, "" outside
-// authed.
+// sessionNonce is the nonce of the session r was signed in with, or of its
+// browser behind a sign-in proxy; "" outside authed.
 func sessionNonce(ctx context.Context) string {
 	n, _ := ctx.Value(sessionKey{}).(string)
 	return n
 }
 
-// formToken is the CSRF token of the session r was signed in with: the
-// process's secret bound to the session, so a token one person's page
-// shows never works for another's browser.
+// formToken is the CSRF token of the session r was signed in with (or,
+// behind a sign-in proxy, of its browser's nonce): the process's secret
+// bound to it, so a token one browser's page shows never works for
+// another's.
 func (s *Server) formToken(r *http.Request) string {
 	return sessionMAC(s.csrf, "form."+sessionNonce(r.Context()))
 }

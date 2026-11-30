@@ -104,7 +104,7 @@ var helpGroups = []helpGroup{
   route --samples --scope S  the sample Events the scope's routes offer for --trace`},
 		{"actions", `  actions list (--scope S | --work W)   the actions extensions offer there now`},
 		{"tui", `  tui                        the run history in the terminal`},
-		{"web", `  web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator); --no-updates leaves out the update page (installing a release from it needs the admin role)
+		{"web", `  web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator), and the proxy is the only sign-in; --no-updates leaves out the update page (installing a release from it needs the admin role)
   web url [--addr ADDR] [--host NAME]   print the web view's sign-in URL (it lasts across restarts)`},
 	}},
 	{"Control", []helpEntry{

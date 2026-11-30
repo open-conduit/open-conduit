@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -125,15 +124,9 @@ func TestUpdateActsForTheSignedInPerson(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := testSession(s)
-	form := url.Values{"csrf": {s.sessionToken(session)}, "version": {"1.0.0"}}
-	req := httptest.NewRequest("POST", "/update", strings.NewReader(form.Encode()))
-	req.Host = "open-conduit.localhost:7420"
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("X-Forwarded-Access-Token", "tok-alice")
-	req.AddCookie(&http.Cookie{Name: sessionCookie, Value: session})
-	w := httptest.NewRecorder()
-	s.Handler(addr).ServeHTTP(w, req)
+	h := s.Handler(addr)
+	cookie, csrf := proxyBrowser(t, s, h, "tok-alice")
+	w := proxyPost(h, "/update", "X-Forwarded-Access-Token", "tok-alice", cookie, url.Values{"csrf": {csrf}, "version": {"1.0.0"}})
 	if w.Code != http.StatusSeeOther || !slices.Equal(f.installed, []string{"1.0.0 as tok-alice"}) {
 		t.Fatalf("update as alice: %d %v", w.Code, f.installed)
 	}
