@@ -16,7 +16,7 @@ func httpAPIReference(t *testing.T) string {
 	b.WriteString(frontmatter("Management HTTP API", "The daemon's local management API: its socket and credential, envelopes, idempotency, IDs in paths, lists and every endpoint."))
 	fmt.Fprintf(&b, generatedNote, "the management server's route table (`management.APIRoutes`)")
 	b.WriteString(`
-The CLI, the terminal UI and the web view are clients of one local HTTP API that the daemon serves. A tool of your own can call it the same way. The [CLI reference](../cli/) covers the same operations as commands; the [architecture pages](../../architecture/config-management/) describe what each does. The API is also published as an [OpenAPI 3.1 document](../../openapi/management-v1.json) generated from the same route table.
+The CLI, the terminal UI and the web view are clients of one local HTTP API that the daemon serves. A tool of your own can call it the same way. The [CLI reference](../cli/) covers the same operations as commands; the [architecture pages](../../architecture/config-management/) describe what each does. The API is also published as an [OpenAPI 3.1 document](../../openapi/management-v1.json) generated from the same route table, with a typed [TypeScript client](https://github.com/open-conduit/open-conduit/tree/main/sdk/management) built from it.
 
 ## Reaching it
 
