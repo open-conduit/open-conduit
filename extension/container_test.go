@@ -633,6 +633,28 @@ func TestGuardLaunchIsShared(t *testing.T) {
 	}
 }
 
+// TestGuardLaunchAtSiteUnderALink: a workspace at the launch's site has
+// no host directory, so its path is compared as written. A need inside it
+// passes even when the host's state directory is reached through a link
+// (macOS's /tmp), and one beside it in the state is still refused.
+func TestGuardLaunchAtSiteUnderALink(t *testing.T) {
+	h := newSandboxHost(t)
+	link := filepath.Join(t.TempDir(), "state-link")
+	if err := os.Symlink(h.state, link); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(link, "resources", "git", "workspaces", "clone-1")
+	guard := extension.LaunchGuard{Protected: []string{h.state}, Shared: []string{filepath.Dir(h.toolbelt)}, RunRoot: h.runRoot, Toolbelt: h.toolbelt,
+		Records: h.records, Dir: ws, RunDir: h.run, AtSite: true, Needs: extension.SandboxNeeds{Write: []string{ws, filepath.Join(ws, "src")}}}
+	if _, err := extension.GuardLaunch(guard); err != nil {
+		t.Fatalf("a need in the site's workspace: %v", err)
+	}
+	guard.Needs.Write = append(guard.Needs.Write, filepath.Join(link, "private"))
+	if _, err := extension.GuardLaunch(guard); !errors.Is(err, extension.ErrSandboxDenied) {
+		t.Fatalf("a need beside the site's workspace in the state: %v, want ErrSandboxDenied", err)
+	}
+}
+
 func TestHostAllowed(t *testing.T) {
 	allow := []string{"api.anthropic.com", "*.github.com", "proxy.local:8080"}
 	for host, want := range map[string]bool{
