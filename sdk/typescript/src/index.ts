@@ -61,6 +61,34 @@ export type {
   WebhookResponse,
   WorkKindSpec,
 } from "./extension.ts";
+export {
+  BackupManifest,
+  validBackupBundle,
+  validBackupPath,
+} from "./backup.ts";
+export type {
+  BackupChunk,
+  BackupDestinationSpec,
+  BackupFile,
+  BackupTarget,
+} from "./backup.ts";
+export {
+  ArtifactCode,
+  ArtifactError,
+  ArtifactStoreChunk,
+  ArtifactStoreVersion,
+  serveArtifactProvider,
+  serveArtifactStore,
+} from "./artifactstore.ts";
+export type {
+  ArtifactBackend,
+  ArtifactProvider,
+  StoredArtifactRef,
+  ArtifactStore,
+  ArtifactWriter,
+  Ownership,
+  StoredArtifact,
+} from "./artifactstore.ts";
 export { Host, MaxWorksPage, text } from "./host.ts";
 export type {
   Accept,

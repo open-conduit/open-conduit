@@ -86,6 +86,17 @@ var typescriptWire = map[string]any{
 	"ContainerUse":                    protocol.ContainerUse{},
 	"ContainerDecl":                   protocol.ContainerDecl{},
 	"ContainerCase":                   protocol.ContainerCase{},
+	"BackupTargetParams":              protocol.BackupTargetParams{},
+	"BackupWriteParams":               protocol.BackupWriteParams{},
+	"BackupAbortParams":               protocol.BackupAbortParams{},
+	"BackupListParams":                protocol.BackupListParams{},
+	"BackupListResult":                protocol.BackupListResult{},
+	"BackupFilesParams":               protocol.BackupFilesParams{},
+	"BackupFileEntry":                 protocol.BackupFileEntry{},
+	"BackupFilesResult":               protocol.BackupFilesResult{},
+	"BackupReadParams":                protocol.BackupReadParams{},
+	"BackupReadResult":                protocol.BackupReadResult{},
+	"BackupDestinationDecl":           protocol.BackupDestinationDecl{},
 	"CredentialVerifyParams":          protocol.CredentialVerifyParams{},
 	"CredentialVerifyResult":          protocol.CredentialVerifyResult{},
 	"SecretServeParams":               protocol.SecretServeParams{},
@@ -164,7 +175,8 @@ var typescriptInbound = map[string]bool{
 	"RouteMatchParams": true, "RouteSamplesParams": true, "WorkKindTriggerParams": true, "Emitted": true,
 	"EmitCommitParams": true, "SecretServeParams": true, "SecretStoreParams": true, "SecretDeleteParams": true,
 	"CredentialVerifyParams": true,
-	"ResourceOwner":          true, "SandboxNeeds": true, "SandboxLaunch": true, "SandboxPaths": true, "ContainerRef": true, "ContainerPlan": true, "ContainerPin": true, "ContainerProviderPlanParams": true, "ContainerProviderCreateParams": true, "ContainerProviderRefParams": true, "ContainerProviderListParams": true, "ContainerProviderForwardParams": true, "ContainerProviderPlaceParams": true, "SiteCommand": true, "ContainerProviderSiteRunParams": true, "ContainerProviderReattachParams": true, "ContainerUse": true,
+	"BackupTargetParams":     true, "BackupWriteParams": true, "BackupAbortParams": true, "BackupListParams": true, "BackupFilesParams": true, "BackupReadParams": true,
+	"ResourceOwner": true, "SandboxNeeds": true, "SandboxLaunch": true, "SandboxPaths": true, "ContainerRef": true, "ContainerPlan": true, "ContainerPin": true, "ContainerProviderPlanParams": true, "ContainerProviderCreateParams": true, "ContainerProviderRefParams": true, "ContainerProviderListParams": true, "ContainerProviderForwardParams": true, "ContainerProviderPlaceParams": true, "SiteCommand": true, "ContainerProviderSiteRunParams": true, "ContainerProviderReattachParams": true, "ContainerUse": true,
 }
 
 var (
@@ -181,6 +193,11 @@ func TestTypeScriptWireMatchesGo(t *testing.T) {
 	seen := map[string]bool{}
 	for _, m := range tsMessage.FindAllStringSubmatch(string(src), -1) {
 		name, body := m[1], m[2]
+		if strings.HasPrefix(name, "ArtifactStore") {
+			// The artifact provider protocol's messages, which
+			// protocol/artifactstore checks against its own types.
+			continue
+		}
 		seen[name] = true
 		goValue, ok := typescriptWire[name]
 		if !ok {

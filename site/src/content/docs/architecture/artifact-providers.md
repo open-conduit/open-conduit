@@ -5,7 +5,7 @@ description: "The wire protocol between Open Conduit and a separately installed 
 
 An artifact provider is an executable that serves Open Conduit's artifact store, so content can live in S3, GCS or anywhere else without changing or rebuilding the host. [`storage.json`](../domain-storage/#backend-lifecycle) names it. **The protocol is provisional**: it may still change, and the version below changes with it.
 
-In Go, a provider passes its `storage.ArtifactBackend` to [`artifactstore.Serve`](https://github.com/open-conduit/open-conduit/blob/main/protocol/artifactstore/artifactstore.go), which implements everything here and exports the method names and wire types. In any other language, implement this page.
+In Go, a provider passes its `storage.ArtifactBackend` to [`artifactstore.Serve`](https://github.com/open-conduit/open-conduit/blob/main/protocol/artifactstore/artifactstore.go), which implements everything here and exports the method names and wire types. In TypeScript, it passes an `ArtifactBackend` to `serveArtifactStore` from the [TypeScript SDK](../extension-packaging/#writing-an-extension-in-typescript), which does the same. In any other language, implement this page.
 
 ## Process and framing
 
