@@ -88,6 +88,35 @@ export type {
   ProbeOutput,
   ProbeSpec,
 } from "./probe.ts";
+export { ResourceMode, ResourceSetupError } from "./resources.ts";
+export type {
+  LeaseAttention,
+  ReconcileReport,
+  ResourceAcquisition,
+  ResourceContext,
+  ResourceModeName,
+  ResourceOut,
+  ResourceOwnerStatus,
+  ResourceProviderSpec,
+  ResourceStatusFn,
+  Site,
+  SiteCommandInput,
+  SiteRunResult,
+} from "./resources.ts";
+export { SandboxSignals } from "./sandbox.ts";
+export type {
+  SandboxAdoptRequest,
+  SandboxContext,
+  SandboxPlanOut,
+  SandboxPlanRequest,
+  SandboxProviderSpec,
+} from "./sandbox.ts";
+export { TunnelConfigError, checkPublicURL } from "./tunnel.ts";
+export type {
+  PublishFn,
+  TunnelProviderSpec,
+  TunnelRunRequest,
+} from "./tunnel.ts";
 export {
   BackupManifest,
   validBackupBundle,

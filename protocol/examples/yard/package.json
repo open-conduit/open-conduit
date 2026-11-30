@@ -1,0 +1,27 @@
+{
+  "name": "open-conduit-example-yard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example Open Conduit extension in TypeScript: scratch workspaces as a resource provider, yard, with a sandbox, yard-fence, that runs a launch with only the environment and directories its policy allows, and a tunnel, yard-gate, that relays the webhook listener.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --conditions=development --test 'src/**/*.test.ts'",
+    "package": "node scripts/package.mjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "dependencies": {
+    "@open-conduit/sdk": "file:../../../sdk/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.9.10",
+    "typescript": "^7.0.2"
+  }
+}
