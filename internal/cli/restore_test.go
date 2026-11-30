@@ -177,3 +177,68 @@ func TestRestoreGetsThePolicyHoweverItWasSupplied(t *testing.T) {
 		})
 	}
 }
+
+// TestRestorePasswordSources: backup restore and serve --restore name where
+// the restore takes the database's and the archive's passwords from (a
+// command with its args in order, or a file made absolute), and refuse them
+// on a command that restores no named location.
+func TestRestorePasswordSources(t *testing.T) {
+	root := t.TempDir()
+	var got RestoreOptions
+	var restored int
+	run := func(args ...string) (string, int) {
+		var out, errOut bytes.Buffer
+		record := func(_ context.Context, _, _ string, o RestoreOptions) (BackupInfo, error) {
+			got, restored = o, restored+1
+			return BackupInfo{InPlace: &InPlaceReport{Check: &StateReport{OK: true}}}, nil
+		}
+		e := Env{Getenv: func(k string) string {
+			if k == "OPEN_CONDUIT_DATA_DIR" {
+				return filepath.Join(root, "state")
+			}
+			return ""
+		}, Cwd: root, Serve: func(ServeRequest) int { return 0 },
+			State: &StateOps{RestoreInPlace: record, Restore: record}}
+		code := RunOperator("test", "abc", args, e, &out, &errOut)
+		return errOut.String(), code
+	}
+	for _, args := range [][]string{
+		{"backup", "restore", "b", "--to", "d", "--database-location", "host=db dbname=c search_path=oc", "--database-password-command", "/usr/bin/aws", "--database-password-arg", "rds", "--database-password-arg", "generate-db-auth-token", "--archive", "postgres", "--archive-location", "host=db dbname=c search_path=oc_archive", "--archive-password-file", "pw"},
+		{"backup", "restore", "b", "--in-place", "--database-location", "host=db dbname=c search_path=oc", "--database-password-command", "/usr/bin/aws", "--database-password-arg", "rds", "--database-password-arg", "generate-db-auth-token", "--archive", "postgres", "--archive-location", "host=db dbname=c search_path=oc_archive", "--archive-password-file", "pw"},
+		{"serve", "--restore", "b", "--restore-database-location", "host=db dbname=c search_path=oc", "--restore-database-password-command", "/usr/bin/aws", "--restore-database-password-arg", "rds", "--restore-database-password-arg", "generate-db-auth-token", "--restore-archive", "postgres", "--restore-archive-location", "host=db dbname=c search_path=oc_archive", "--restore-archive-password-file", "pw"},
+	} {
+		got = RestoreOptions{}
+		msg, code := run(args...)
+		if code != 0 {
+			t.Fatalf("%v: %d %q", args[:2], code, msg)
+		}
+		if p := got.DatabasePassword; p == nil || p.Command != "/usr/bin/aws" || strings.Join(p.Args, " ") != "rds generate-db-auth-token" || p.File != "" {
+			t.Fatalf("%v: database password %+v", args[:2], p)
+		}
+		if p := got.ArchivePassword; p == nil || p.File != filepath.Join(root, "pw") || p.Command != "" || len(p.Args) != 0 {
+			t.Fatalf("%v: archive password %+v", args[:2], p)
+		}
+	}
+	// The negative control: without the flags a restore names no source.
+	got = RestoreOptions{}
+	if msg, code := run("backup", "restore", "b", "--to", "d", "--database-location", "host=db dbname=c search_path=oc"); code != 0 || got.DatabasePassword != nil || got.ArchivePassword != nil {
+		t.Fatalf("no password flags: %d %q %+v", code, msg, got)
+	}
+	restored = 0
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"serve", "--restore-database-password-file", "pw"}, "go with --restore BUNDLE"},
+		{[]string{"serve", "--restore-replica", "r", "--restore-archive-password-command", "/bin/pw"}, "go with --restore BUNDLE"},
+		{[]string{"backup", "restore-replica", "r", "--to", "d", "--database-password-file", "pw"}, "go with backup restore BUNDLE"},
+		{[]string{"backup", "verify", "b", "--archive-password-file", "pw"}, "go with backup restore BUNDLE"},
+	} {
+		if msg, code := run(c.args...); code == 0 || !strings.Contains(msg, c.want) {
+			t.Errorf("%v: %d %q, want it refused with %q", c.args, code, msg, c.want)
+		}
+	}
+	if restored != 0 {
+		t.Fatalf("a refused command restored %d times", restored)
+	}
+}

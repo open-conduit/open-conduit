@@ -54,7 +54,17 @@ There is no conversion from SQLite state: a SQLite bundle restores only to SQLit
 - `{"command": PATH, "args": [...]}` runs an executable (an absolute path) with the daemon's environment and uses what it prints, less a trailing newline. It has 10 seconds. `gcloud sql generate-login-token`, `az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv` and `vault read -field=password database/static-creds/oc` all fit. The user is still the location's, so a source must rotate the password of a fixed user: Vault's dynamic credentials, which mint a new user each time, don't fit.
 - `{"file": PATH}` reads a file (an absolute path) on every connection, for a Vault Agent template, a CSI secrets driver or a mounted Kubernetes Secret that rotates it in place.
 
-The password itself is never written to `storage.json` or shown in messages, and a failing source is reported by what went wrong, not by what it printed. The offline commands (`backup create`, `state check`, `auth recover`) use the same source. `backup restore --database-location` doesn't record one yet: it connects with the environment's credentials, so add `password` to the restored directory's `storage.json` before starting the daemon on it.
+The password itself is never written to `storage.json` or shown in messages, and a failing source is reported by what went wrong, not by what it printed. The offline commands (`backup create`, `state check`, `auth recover`) use the same source. A restore into a new location takes the source for it on the command line, connects with it and records it in the restored `storage.json`, so the daemon starts on it with nothing to add:
+
+```sh
+open-conduit backup restore BUNDLE --to DIR \
+  --database-location 'postgres://oc@db.example:5432/conduit?search_path=oc2&sslmode=verify-full' \
+  --database-password-command /usr/local/bin/aws \
+  --database-password-arg rds --database-password-arg generate-db-auth-token \
+  --database-password-arg --hostname --database-password-arg db.example ...
+```
+
+`--database-password-file PATH` names a file instead, and `--archive-password-command`, `--archive-password-arg` and `--archive-password-file` do the same for `--archive-location`. `serve --restore` takes them as `--restore-database-password-command` and so on. The source isn't carried over from the `storage.json` the restore replaces, since the new location may be on another server: name it each time.
 
 ## Start the daemons
 

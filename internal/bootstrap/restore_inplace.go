@@ -79,6 +79,11 @@ type databaseIntent struct {
 	Location       string `json:"location"`
 	DatabaseSHA256 string `json:"database_sha256"`
 	Bundle         string `json:"bundle"`
+	// Password is the source the restore connected to Location with, so a
+	// later restore can ask after what it left there with the credential
+	// named for it. It names a source, never a password, as storage.json
+	// does.
+	Password *passwordChoice `json:"password,omitempty"`
 }
 
 func readIntent(stateDir string) (databaseIntent, bool, error) {
@@ -117,9 +122,11 @@ func settleIntent(stateDir string) error {
 // refuses and says so; any other state there is refused with no record. It
 // isn't carried on from: the leftover may hold part of the steps after the
 // write, and a restore doesn't delete a database. A leftover at another
-// location is reported.
-func claimDatabase(ctx context.Context, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
-	backend, err := restoreBackends(backendName)
+// location is reported. password is this restore's source, used for
+// location alone and recorded with it; a leftover elsewhere is asked after
+// with the source its own restore recorded.
+func claimDatabase(ctx context.Context, password *passwordChoice, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
+	backend, err := restoreBackendWith(backendName, password)
 	if err != nil {
 		return err
 	}
@@ -140,7 +147,14 @@ func claimDatabase(ctx context.Context, stateDir, location, digest, bundle, back
 		return fmt.Errorf("%s already holds state: restore into an empty location: %w", location, os.ErrExist)
 	}
 	if ok && prior.Location != location {
-		left, err := backend.Present(ctx, prior.Location)
+		// Another location, perhaps on another server, so it is asked with
+		// the source the earlier restore named for it (or the environment's
+		// credentials, when it named none), never this restore's.
+		earlier, err := restoreBackendWith(backendName, prior.Password)
+		if err != nil {
+			return err
+		}
+		left, err := earlier.Present(ctx, prior.Location)
 		if err != nil {
 			return err
 		}
@@ -148,7 +162,7 @@ func claimDatabase(ctx context.Context, stateDir, location, digest, bundle, back
 			report.LaterTimeline = append(report.LaterTimeline, cli.LaterEntry{Path: prior.Location, Note: "the database an earlier restore wrote before it stopped: nothing uses it, so unless you have put state there since, it is safe to clear"})
 		}
 	}
-	data, err := json.Marshal(databaseIntent{Location: location, DatabaseSHA256: digest, Bundle: bundle})
+	data, err := json.Marshal(databaseIntent{Location: location, DatabaseSHA256: digest, Bundle: bundle, Password: password})
 	if err != nil {
 		return err
 	}
@@ -253,18 +267,18 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	}
 
 	if o.DatabaseLocation != "" {
-		if err := claimDatabase(ctx, stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
+		if err := claimDatabase(ctx, passwordOf(o.DatabasePassword), stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
 			return info, err
 		}
 	}
 	now := time.Now().UTC()
 	stamp := now.Format("20060102T150405Z")
 	stage := filepath.Join(stateDir, ".restore-"+stamp)
-	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice, restoredArchiveChoice(o)), o, policy)); err != nil {
+	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackendsFor(o), target, withStartConfig(ctx, restoreRecord(o, choice), o, policy)); err != nil {
 		// Refused before the write: the record must not outlive it, or
 		// whatever is put at the location later would pass for a leftover.
 		if o.DatabaseLocation != "" {
-			if backend, lookup := restoreBackends(info.Backend); lookup == nil {
+			if backend, lookup := restoreBackendsFor(o)(info.Backend); lookup == nil {
 				if present, perr := backend.Present(ctx, o.DatabaseLocation); perr == nil && !present {
 					_ = os.Remove(filepath.Join(stateDir, restoreIntent))
 				}

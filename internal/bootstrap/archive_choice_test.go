@@ -208,7 +208,7 @@ func TestRestoreTargetNamesTheArchive(t *testing.T) {
 		t.Fatalf("named: %+v, %v", target, err)
 	}
 	dir := t.TempDir()
-	if err := recordChoiceWith("", nil, restoredArchiveChoice(o))(dir, sqlite.Name); err != nil {
+	if err := recordChoiceWith("", nil, nil, restoredArchiveChoice(o))(dir, sqlite.Name); err != nil {
 		t.Fatal(err)
 	}
 	e, err := archiveOf(dir)

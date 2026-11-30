@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -129,5 +131,78 @@ func TestStorageChoicePasswordNeedsABackendThatTakesOne(t *testing.T) {
 	}
 	if _, err := archiveOf(dir); !errors.Is(err, storage.ErrInvalid) {
 		t.Fatalf("the sqlite archive with a password: %v", err)
+	}
+}
+
+// A restore's password sources are checked before anything is restored,
+// bound to the backends the restore connects with, and recorded in the
+// restored storage.json, which then opens with them. None is recorded
+// without one being named.
+func TestRestoreBindsAndRecordsItsPasswordSources(t *testing.T) {
+	const db, arc = "host=db dbname=c search_path=oc", "host=db dbname=c search_path=oc_archive"
+	file := &cli.PasswordSource{File: "/run/secrets/pg"}
+	command := &cli.PasswordSource{Command: "/usr/local/bin/aws", Args: []string{"rds", "generate-db-auth-token"}}
+	for _, c := range []struct {
+		o    cli.RestoreOptions
+		want string
+	}{
+		{cli.RestoreOptions{DatabasePassword: file}, "--database-location"},
+		{cli.RestoreOptions{ArchivePassword: file}, "--archive-location"},
+		{cli.RestoreOptions{DatabaseLocation: db, DatabasePassword: &cli.PasswordSource{File: "pg"}}, "not an absolute path"},
+		{cli.RestoreOptions{DatabaseLocation: db, DatabasePassword: &cli.PasswordSource{File: "/a", Command: "/b"}}, "database password"},
+		{cli.RestoreOptions{ArchiveBackend: "postgres", ArchiveLocation: arc, ArchivePassword: &cli.PasswordSource{Args: []string{"x"}}}, "event archive password"},
+		{cli.RestoreOptions{ArchiveBackend: sqlite.Name, ArchiveLocation: "/var/archive", ArchivePassword: file}, "takes no password"},
+	} {
+		if _, _, err := restoreTarget(c.o); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%+v: %v, want it refused with %q", c.o, err, c.want)
+		}
+	}
+
+	o := cli.RestoreOptions{DatabaseLocation: db, DatabasePassword: command, ArchiveBackend: "postgres", ArchiveLocation: arc, ArchivePassword: file}
+	target, choice, err := restoreTarget(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target.EventArchive == nil || target.EventArchiveLocation != arc {
+		t.Fatalf("the archive target: %+v", target)
+	}
+	// The bundle's backend is bound, so one that takes no password refuses.
+	if b, err := restoreBackendsFor(o)("postgres"); err != nil || b == nil {
+		t.Fatalf("the bound postgres backend: %v", err)
+	}
+	if _, err := restoreBackendsFor(o)(sqlite.Name); !errors.Is(err, storage.ErrInvalid) || !strings.Contains(err.Error(), "takes no password") {
+		t.Fatalf("a sqlite bundle restored with a password source: %v", err)
+	}
+	if _, err := restoreBackendsFor(cli.RestoreOptions{})(sqlite.Name); err != nil {
+		t.Fatalf("a restore that names no source: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := restoreRecord(o, choice)(dir, "postgres"); err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := readChoice(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := recorded.Password; p == nil || p.Command != command.Command || strings.Join(p.Args, " ") != "rds generate-db-auth-token" || p.File != "" {
+		t.Fatalf("the recorded database password: %+v", p)
+	}
+	if a := recorded.Archive; a == nil || a.Password == nil || a.Password.File != file.File || a.Password.Command != "" {
+		t.Fatalf("the recorded archive: %+v", a)
+	}
+	if _, err := coordinationOf(dir); err != nil {
+		t.Fatalf("the restored directory's database: %v", err)
+	}
+	if _, err := archiveOf(dir); err != nil {
+		t.Fatalf("the restored directory's archive: %v", err)
+	}
+	// The negative control: a restore that names no source records none.
+	plain := t.TempDir()
+	if err := restoreRecord(cli.RestoreOptions{DatabaseLocation: db, ArchiveBackend: "postgres", ArchiveLocation: arc}, nil)(plain, "postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if recorded, err := readChoice(plain); err != nil || recorded.Password != nil || recorded.Archive == nil || recorded.Archive.Password != nil {
+		t.Fatalf("a restore with no source recorded %+v, %v", recorded, err)
 	}
 }

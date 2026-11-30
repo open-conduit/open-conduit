@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -316,5 +317,161 @@ func TestDaemonFollowsARotatedPostgresPassword(t *testing.T) {
 	}
 	if shown := fmt.Sprintf("%+v %v", report, err); strings.Contains(shown, "stale-password") {
 		t.Fatalf("state check shows the password: %s", shown)
+	}
+}
+
+// A restore into a role reachable only through a password source, though
+// the environment's PGPASSWORD is wrong, connects with the sources it is
+// given (a command for the database, a file for the archive), records them
+// in the restored storage.json without their values, and a daemon then
+// starts on the restored directory with nothing added by hand. The negative
+// control: the same restore without the sources is refused.
+func TestRestoreIntoAPostgresRoleThroughAPasswordSource(t *testing.T) {
+	dsn := os.Getenv("OPEN_CONDUIT_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to run the daemon against PostgreSQL (make test-postgres starts one)")
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	role := "oc_restore_" + hex.EncodeToString(b)
+	var database string
+	if err := admin.QueryRow("SELECT current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"CREATE ROLE " + role + " LOGIN PASSWORD 'restore-password'", "GRANT CREATE ON DATABASE " + database + " TO " + role} {
+		if _, err := admin.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Registered before the schemas' drops, so it runs after them.
+	t.Cleanup(func() {
+		defer admin.Close()
+		_, _ = admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role)
+		_, _ = admin.Exec("REVOKE CREATE ON DATABASE " + database + " FROM " + role)
+		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+	asRole := func() string {
+		u, err := url.Parse(postgresLocation(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		u.User = url.User(role)
+		return u.String()
+	}
+	root, err := os.MkdirTemp("", "oc-pg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+
+	// A bundle of a daemon's PostgreSQL state, taken as the environment's
+	// user.
+	d := serveBackend(t, root, "a", postgres.Name, postgresLocation(t), nil)
+	await(t, d, d.ready, "the first daemon serving")
+	d.cancel()
+	if err := <-d.done; err != nil {
+		t.Fatalf("the first daemon's clean stop: %v\n%s", err, d.log.text())
+	}
+	ctx := context.Background()
+	bundle := filepath.Join(root, "bundle")
+	if _, err := BackupState(ctx, d.state, bundle, "test", cli.BackupOptions{Unsigned: true}); err != nil {
+		t.Fatalf("backup create: %v", err)
+	}
+
+	// Named before PGPASSWORD is set wrong, so their drops run after it is
+	// put back.
+	databaseAt, archiveAt := asRole(), asRole()
+	leftAt, newAt, newArchiveAt := asRole(), asRole(), asRole()
+	t.Setenv("PGPASSWORD", "not-the-password")
+	secret := filepath.Join(root, "password")
+	if err := os.WriteFile(secret, []byte("restore-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := cli.RestoreOptions{DatabaseLocation: databaseAt, ArchiveBackend: postgres.Name, ArchiveLocation: archiveAt, AcceptUnsigned: true}
+	if _, err := RestoreState(ctx, bundle, filepath.Join(root, "refused"), o); err == nil {
+		t.Fatal("a restore into the role with the environment's wrong password succeeded, so it doesn't show the source is what connects")
+	}
+	o.DatabasePassword = &cli.PasswordSource{Command: cat, Args: []string{secret}}
+	o.ArchivePassword = &cli.PasswordSource{File: secret}
+	restored := filepath.Join(root, "restored")
+	if _, err := RestoreState(ctx, bundle, restored, o); err != nil {
+		t.Fatalf("backup restore through the password sources: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(restored, storageFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "restore-password") {
+		t.Fatalf("the restored storage.json holds the password: %s", data)
+	}
+	choice, err := readChoice(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := choice.Password; p == nil || p.Command != cat || len(p.Args) != 1 || p.Args[0] != secret {
+		t.Fatalf("the recorded database password: %s", data)
+	}
+	if a := choice.Archive; a == nil || a.Password == nil || a.Password.File != secret {
+		t.Fatalf("the recorded archive password: %s", data)
+	}
+	if report, err := CheckState(ctx, restored); err != nil || !report.OK {
+		t.Fatalf("state check of the restored directory: %+v, %v", report, err)
+	}
+	served := serveChoice(t, root, "restored", string(data), nil)
+	await(t, served, served.ready, "the daemon serving on the restored directory")
+	served.cancel()
+	if err := <-served.done; err != nil {
+		t.Fatalf("the restored daemon's clean stop: %v\n%s", err, served.log.text())
+	}
+
+	// An in-place restore that an earlier attempt left an intent for, at a
+	// location reachable only through that attempt's source, asks after the
+	// leftover with the source the intent records, and goes on into a new
+	// location behind its own.
+	if _, err := RestoreState(ctx, bundle, filepath.Join(root, "left"), cli.RestoreOptions{DatabaseLocation: leftAt, DatabasePassword: o.DatabasePassword, AcceptUnsigned: true}); err != nil {
+		t.Fatalf("putting state at the earlier attempt's location: %v", err)
+	}
+	intent := func(password string) {
+		t.Helper()
+		body := `{"location":"` + leftAt + `","database_sha256":"x","bundle":"earlier"` + password + `}`
+		if err := os.WriteFile(filepath.Join(restored, restoreIntent), []byte(body+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inPlace := cli.RestoreOptions{DatabaseLocation: newAt, DatabasePassword: o.DatabasePassword, ArchiveBackend: postgres.Name, ArchiveLocation: newArchiveAt, ArchivePassword: o.ArchivePassword, AcceptUnsigned: true}
+	// The negative control: an intent that records no source is asked after
+	// with the environment's wrong password, and refused.
+	intent("")
+	if _, err := RestoreInPlace(ctx, bundle, restored, inPlace); err == nil {
+		t.Fatal("an in-place restore reached the earlier location with the environment's wrong password")
+	}
+	intent(`,"password":{"file":"` + secret + `"}`)
+	info, err := RestoreInPlace(ctx, bundle, restored, inPlace)
+	if err != nil {
+		t.Fatalf("an in-place restore past an earlier attempt's intent: %v", err)
+	}
+	var reported bool
+	for _, e := range info.InPlace.LaterTimeline {
+		reported = reported || e.Path == leftAt
+	}
+	if !reported {
+		t.Fatalf("the earlier attempt's leftover isn't reported: %+v", info.InPlace.LaterTimeline)
+	}
+	recorded, err := readChoice(restored)
+	if err != nil || recorded.Location != newAt || recorded.Password == nil || recorded.Archive == nil || recorded.Archive.Password == nil {
+		t.Fatalf("the directory restored in place names %+v, %v", recorded, err)
+	}
+	if report, err := CheckState(ctx, restored); err != nil || !report.OK {
+		t.Fatalf("state check of the directory restored in place: %+v, %v", report, err)
 	}
 }
