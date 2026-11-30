@@ -7,8 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +21,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -270,11 +276,7 @@ func TestWritersNeverAbortEachOther(t *testing.T) {
 	}
 }
 
-// TestFailedStatementFailsTheTransaction: PostgreSQL aborts a transaction
-// on a statement's error, so a callback that ignores one cannot commit
-// what it did before it; the failure is returned instead.
-// The pool is bounded, so concurrent writers queue in this process rather
-// than holding server connections while they wait for the writer lock.
+// The pool is bounded, so a server other hosts share keeps its connections.
 func TestPoolIsBounded(t *testing.T) {
 	s := open(t)
 	if got := postgres.MaxOpenConns(s); got != postgres.MaxConns {
@@ -282,6 +284,124 @@ func TestPoolIsBounded(t *testing.T) {
 	}
 }
 
+// TestQueuedWritersLeaveThePoolToReaders: writers queued behind one that
+// holds the writer lock wait in this process, not on connections of the
+// pool, so however many there are a View still gets a connection (#1033).
+// The control lets every writer queue on a connection of its own, on the
+// server's lock: twice the pool's bound of them leave the View none until
+// the holder lets go.
+func TestQueuedWritersLeaveThePoolToReaders(t *testing.T) {
+	if err := viewBesideQueuedWriters(open(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := viewBesideQueuedWriters(postgres.WithoutWriterQueue(open(t))); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("control, writers queued on connections: %v, want the View starved (%v)", err, context.DeadlineExceeded)
+	}
+}
+
+// viewBesideQueuedWriters queues twice the pool's bound of writers behind
+// one that holds the writer lock and reads beside them, for at most two
+// seconds.
+func viewBesideQueuedWriters(s *postgres.Store) error {
+	ctx := context.Background()
+	guard := storage.Guard{Now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	entered, release := make(chan struct{}), make(chan struct{})
+	n := 2 * postgres.MaxConns
+	done := make(chan error, n+1)
+	go func() {
+		done <- s.Transact(ctx, guard, func(storage.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	for i := range n {
+		go func() {
+			done <- s.Transact(ctx, guard, func(tx storage.Tx) error {
+				return tx.Put("test.queue", strconv.Itoa(i), []byte("v"))
+			})
+		}()
+	}
+	// They are all queued once every one waits in the process, or, when
+	// they queue on connections, once the pool has none left to give.
+	if !within(5*time.Second, func() bool {
+		pool := postgres.PoolStats(s)
+		return postgres.QueuedWriters(s) == n || pool.InUse == postgres.MaxConns && pool.WaitCount > 0
+	}) {
+		close(release)
+		return fmt.Errorf("%d writers queued, want %d", postgres.QueuedWriters(s), n)
+	}
+	read, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err := s.View(read, func(tx storage.Tx) error {
+		_, err := tx.Get("test.queue", "0")
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	cancel()
+	close(release)
+	for range n + 1 {
+		if e := <-done; e != nil && err == nil {
+			err = fmt.Errorf("a writer: %w", e)
+		}
+	}
+	return err
+}
+
+// TestQueueCountsAgainstTheLockTimeout: a writer's wait in the process and
+// on the server's lock share one bound, so with the lock held outside the
+// store, the writer queued behind the one waiting on the server fails as
+// soon as it, within the lock timeout of asking, not a lock timeout later.
+func TestQueueCountsAgainstTheLockTimeout(t *testing.T) {
+	defer postgres.SetLockTimeout(500 * time.Millisecond)()
+	s := open(t)
+	ctx := context.Background()
+	admin, err := sql.Open("pgx", testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	holder, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback()
+	if _, err = holder.ExecContext(ctx, "LOCK TABLE "+s.Schema()+".writer IN EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	guard := storage.Guard{Now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	type outcome struct {
+		err  error
+		took time.Duration
+	}
+	first, second := make(chan outcome, 1), make(chan outcome, 1)
+	write := func(to chan outcome) {
+		asked := time.Now()
+		err := s.Transact(ctx, guard, func(tx storage.Tx) error { return tx.Put("test.timeout", "k", []byte("v")) })
+		to <- outcome{err, time.Since(asked)}
+	}
+	go write(first)
+	if !within(5*time.Second, func() bool { return postgres.QueuedWriters(s) == 0 }) {
+		t.Fatal("the first writer never went to the server's lock")
+	}
+	time.Sleep(50 * time.Millisecond)
+	go write(second)
+	for name, ch := range map[string]chan outcome{"first": first, "second": second} {
+		o := <-ch
+		if !errors.Is(o.err, storage.ErrTransient) {
+			t.Errorf("the %s writer: %v, want %v", name, o.err, storage.ErrTransient)
+		}
+		if o.took > 750*time.Millisecond {
+			t.Errorf("the %s writer gave up after %s, past the 500ms lock timeout", name, o.took)
+		}
+	}
+}
+
+// TestFailedStatementFailsTheTransaction: PostgreSQL aborts a transaction
+// on a statement's error, so a callback that ignores one cannot commit
+// what it did before it; the failure is returned instead.
 func TestFailedStatementFailsTheTransaction(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -407,4 +527,207 @@ func TestIdleReaderIsEndedByTheServer(t *testing.T) {
 	if err == nil || errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("a read after the reader sat idle past the timeout: %v, want the session ended", err)
 	}
+}
+
+// TestLookupsFollowTheTransactionsOwnWrites: a transaction keeps what its
+// lookups found until it writes a table they read (#1033), so a lookup
+// after a write, a delete, a write to the other table of a join or a
+// savepoint rolled back finds what the transaction has made of the record.
+// The control keeps every lookup through the writes, and reads a stale
+// one.
+func TestLookupsFollowTheTransactionsOwnWrites(t *testing.T) {
+	if err := lookupsAfterWrites(open(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := lookupsAfterWrites(postgres.KeepingLookups(open(t))); err == nil || !strings.Contains(err.Error(), "lookup found") {
+		t.Fatalf("control, lookups kept through writes: %v, want a stale lookup", err)
+	}
+}
+
+func lookupsAfterWrites(s *postgres.Store) error {
+	ctx := context.Background()
+	guard := storage.Guard{Now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	key := domain.CorrelationKey{Source: "test", ExternalID: "second"}
+	return postgres.TransactWithSavepoint(ctx, s, guard, func(tx storage.Tx, savepoint func(func() error) error) error {
+		get := func(want string) error {
+			v, err := tx.Get("test.lookup", "k")
+			if want == "" {
+				if !errors.Is(err, storage.ErrNotFound) {
+					return fmt.Errorf("lookup found %q, %v, want none", v, err)
+				}
+				return nil
+			}
+			if err != nil || string(v) != want {
+				return fmt.Errorf("lookup found %q, %v, want %q", v, err, want)
+			}
+			return nil
+		}
+		correlated := func(want bool) error {
+			_, err := tx.WorkByCorrelation(key)
+			if found := err == nil; found != want || err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return fmt.Errorf("lookup found the Work by its key: %v (%v), want %v", found, err, want)
+			}
+			return nil
+		}
+		steps := []func() error{
+			func() error { return get("") },
+			func() error { return get("") },
+			func() error { return tx.Put("test.lookup", "k", []byte("one")) },
+			func() error { return get("one") },
+			func() error { return tx.Put("test.lookup", "k", []byte("two")) },
+			func() error { return get("two") },
+			func() error { return tx.Delete("test.lookup", "k") },
+			func() error { return get("") },
+			// A write to the other table of a join.
+			func() error { return tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0) },
+			func() error {
+				return tx.PutWork(domain.Work{ID: "work", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0)
+			},
+			func() error { return correlated(false) },
+			func() error {
+				w, err := tx.Work("work")
+				if err != nil {
+					return err
+				}
+				w.CorrelationKeys = append(w.CorrelationKeys, key)
+				return tx.PutWork(w, w.Revision)
+			},
+			func() error { return correlated(true) },
+			// A savepoint rolled back undoes what was looked up inside it.
+			func() error { return tx.Put("test.lookup", "k", []byte("kept")) },
+			func() error { return get("kept") },
+			func() error {
+				err := savepoint(func() error {
+					if err := tx.Put("test.lookup", "k", []byte("undone")); err != nil {
+						return err
+					}
+					if err := get("undone"); err != nil {
+						return err
+					}
+					return errors.New("roll back")
+				})
+				if err == nil || err.Error() != "roll back" {
+					return fmt.Errorf("the savepoint: %v, want it rolled back", err)
+				}
+				return nil
+			},
+			func() error { return get("kept") },
+		}
+		for i, step := range steps {
+			if err := step(); err != nil {
+				return fmt.Errorf("step %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+}
+
+// TestEveryWriteNamesItsTables: the lookups' cache forgets what a write may
+// have changed by the tables it reads from the statement's text, so every
+// write statement in the package must give the tables it writes, and only
+// tables of the schema. A statement whose tables it can't tell (nil) only
+// forgets every lookup, which is safe; one it read wrongly would keep a
+// stale one. Names it can't take for tables fall back to forgetting all.
+func TestEveryWriteNamesItsTables(t *testing.T) {
+	schema := postgres.SchemaTables()
+	for _, table := range []string{"works", "correlations", "executions", "execution_artifacts", "kv", "events", "timers"} {
+		if !schema[table] {
+			t.Fatalf("the schema's tables %v lack %s", schema, table)
+		}
+	}
+	statements := writeStatements(t)
+	if len(statements) < 20 {
+		t.Fatalf("found %d write statements in the package, want them all", len(statements))
+	}
+	for _, q := range statements {
+		got := postgres.TablesWritten(q)
+		if len(got) == 0 {
+			t.Errorf("%q: no tables, so every write would forget every lookup", q)
+		}
+		for _, table := range got {
+			if !schema[table] {
+				t.Errorf("%q: %q is not a table of the schema", q, table)
+			}
+		}
+	}
+	upsert := "INSERT INTO kv(namespace,key,value) VALUES($1,$2,$3) ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value"
+	if got := postgres.TablesWritten(upsert); !slices.Equal(got, []string{"kv"}) {
+		t.Errorf("an upsert writes %v, want [kv]", got)
+	}
+	cte := "WITH x AS (UPDATE executions SET record=$2 WHERE id=$1), y AS (DELETE FROM execution_artifacts WHERE execution_id=$1) INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT $3, $1"
+	if got := postgres.TablesWritten(cte); !slices.Equal(got, []string{"executions", "execution_artifacts"}) {
+		t.Errorf("a statement with writes in its CTEs writes %v, want [executions execution_artifacts]", got)
+	}
+	for _, q := range []string{
+		"DELETE FROM ONLY works WHERE id=$1",
+		"UPDATE other.works SET record=$2 WHERE id=$1",
+		`UPDATE "works" SET record=$2 WHERE id=$1`,
+		"UPDATE works2 SET record=$2 WHERE id=$1",
+		"SELECT set_config('x','y',true)",
+		"CALL refresh()",
+	} {
+		got := postgres.TablesWritten(q)
+		if q == "DELETE FROM ONLY works WHERE id=$1" {
+			if !slices.Equal(got, []string{"works"}) {
+				t.Errorf("%q writes %v, want [works]", q, got)
+			}
+			continue
+		}
+		if got != nil {
+			t.Errorf("%q writes %v, want nil, so every lookup is forgotten", q, got)
+		}
+	}
+	for q, want := range map[string][]string{
+		"SELECT record FROM executions WHERE id=$1":                                            {"executions"},
+		"SELECT w.record FROM works w JOIN correlations c ON c.work_id=w.id WHERE c.source=$1": {"works", "correlations"},
+		"SELECT record FROM events WHERE sequence IN (SELECT sequence FROM (SELECT 1) s)":      nil,
+		"SELECT record FROM other.events WHERE id=$1":                                          nil,
+	} {
+		if got := postgres.TablesRead(q); !slices.Equal(got, want) {
+			t.Errorf("%q reads %v, want %v", q, got, want)
+		}
+	}
+}
+
+// writeStatements is every SQL string literal in the package's own files
+// that begins a statement that writes, outside the event archive.
+func writeStatements(t *testing.T) []string {
+	t.Helper()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	fset := token.NewFileSet()
+	for _, name := range files {
+		// The event archive writes its own tables on its own pool, never
+		// in a store's transaction.
+		if strings.HasSuffix(name, "_test.go") || name == "archive.go" {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			v, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			f := strings.Fields(v)
+			if len(f) < 2 {
+				return true
+			}
+			word := strings.ToUpper(f[0])
+			if word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "WITH" {
+				out = append(out, v)
+			}
+			return true
+		})
+	}
+	return out
 }

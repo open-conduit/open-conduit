@@ -126,8 +126,8 @@ func (t *transaction) Get(ns, key string) ([]byte, error) {
 	if !kvOK(ns, key) || !t.live {
 		return nil, storage.ErrInvalid
 	}
-	var b []byte
-	if err := t.queryRow("SELECT value FROM kv WHERE namespace=$1 AND key=$2", ns, []byte(key)).Scan(&b); err != nil {
+	b, err := t.lookup("SELECT value FROM kv WHERE namespace=$1 AND key=$2", ns, []byte(key))
+	if err != nil {
 		return nil, err
 	}
 	if b == nil {

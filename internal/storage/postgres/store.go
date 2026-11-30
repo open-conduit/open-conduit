@@ -9,6 +9,7 @@
 package postgres
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -16,13 +17,17 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -55,8 +60,10 @@ const minServerVersion = 130000
 
 // lockTimeout bounds how long a write transaction waits for the writer lock
 // another holds: SQLite's busy timeout. Past it the transaction aborts with
-// storage.ErrTransient, having committed nothing.
-const lockTimeout = 5 * time.Second
+// storage.ErrTransient, having committed nothing. A write transaction's
+// wait counts from when it asks, its queue in the process included (run).
+// A variable so the tests can shorten it.
+var lockTimeout = 5 * time.Second
 
 // idleTimeout bounds how long any session may sit idle in a transaction on
 // the server. A host cut off from the server mid-transaction by a network
@@ -86,6 +93,12 @@ type Store struct {
 	loc location
 	// timing receives each write transaction's timings, when set.
 	timing atomic.Pointer[func(storage.TransactionTiming)]
+	// writers queues this process's write transactions for the writer
+	// lock (run).
+	writers writerQueue
+	// keepLookups keeps every lookup through writes, for the tests'
+	// controls (noteWrite).
+	keepLookups bool
 	// commits counts the transactions that changed the state. A holder's
 	// instance lease fences every other writer, so while this process holds
 	// the state they are every change; a standby, which can't write, never
@@ -171,6 +184,14 @@ func (s *Store) Stored(ctx context.Context) (storage.StoredVersion, error) {
 // queryRower is a database, a connection or a transaction.
 type queryRower interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// querier runs a transaction's statements: a *sql.Tx, or the *sql.Conn a
+// write transaction runs on (run).
+type querier interface {
+	queryRower
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 // storedVersions reads the versions recorded in the metadata table. State
@@ -614,6 +635,22 @@ func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.T
 
 // run is Transact, with the instance check made only when fenced: the lease's
 // own transactions manage the lease themselves.
+//
+// Each statement is a round trip to the server, and the writer lock is held
+// across every one from the LOCK to the COMMIT, so a write transaction's
+// cost on PostgreSQL is its round trips, where SQLite's are calls in the
+// process (#1033). Two things keep that cost to what the transaction's own
+// statements need:
+//
+//   - This process's writers queue for the writer lock here (writers)
+//     before they take a connection, so only one at a time holds a
+//     connection while it waits on the server's lock. The rest of the pool
+//     stays free for Views and for the instance lease's renewal, which a
+//     queue of writers on the server would otherwise hold off until the
+//     lease ran out. The server's lock still orders this process's writer
+//     against another host's.
+//   - BEGIN, the lock timeout, the LOCK and the instance check go to the
+//     server as one query (opening), one round trip in place of four.
 func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*transaction) error) error {
 	if g.Now.IsZero() {
 		return storage.ErrInvalid
@@ -640,32 +677,36 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
 		}()
 	}
+	release, left, err := s.writers.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
 	work := context.WithoutCancel(ctx)
-	tx, err := s.db.BeginTx(work, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	conn, err := s.db.Conn(work)
 	if err != nil {
 		return mapError(err)
 	}
 	defer func() {
 		if !committed {
-			_ = tx.Rollback()
+			_ = rollback(work, conn)
 		}
 		if !began.IsZero() {
 			held = time.Since(began)
 		}
+		_ = conn.Close()
 	}()
-	if err = bounded(ctx, tx); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
+	r, found, err := begin(ctx, conn, left)
+	if err != nil {
 		return mapError(err)
 	}
 	if !asked.IsZero() {
 		began = time.Now()
 	}
-	t := &transaction{tx: tx, ctx: ctx, now: g.Now, live: true}
+	t := &transaction{tx: conn, ctx: ctx, now: g.Now, live: true, keepLookups: s.keepLookups}
 	defer func() { t.live = false }()
 	if fenced {
-		if err = t.authorizeInstance(g.Instance); err != nil {
+		if err = authorizeInstance(r, found, g.Instance); err != nil {
 			return err
 		}
 	}
@@ -685,7 +726,7 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 		// aborted the transaction, so nothing can commit.
 		return t.failed
 	}
-	if err = tx.Commit(); err != nil {
+	if err = commit(work, conn); err != nil {
 		return mapError(err)
 	}
 	committed = true
@@ -695,6 +736,134 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	}
 	return nil
 }
+
+// writerQueue admits this process's writers one at a time, in the order
+// they ask, ahead of the server's writer lock. Its zero value is ready.
+type writerQueue struct {
+	once    sync.Once
+	slot    chan struct{}
+	waiting atomic.Int64
+	// off lets every writer straight through to the server's lock, for
+	// the tests' controls.
+	off bool
+}
+
+// acquire waits for the writer's turn and returns how much of lockTimeout,
+// counted from asking, is left for the server's lock: the queue and the
+// lock share one bound, so a writer has the lock or storage.ErrTransient
+// within lockTimeout of asking, as it would waiting on the server alone.
+//
+// The queue only spares connections; the server's lock is what keeps
+// writers apart. So a writer that has waited here as long as the server
+// lets a session sit idle in its transaction (idleTimeout), when that comes
+// first, goes on to the server's lock without its turn: a writer ahead of
+// it still running its callback that long, stalled on something outside
+// the store, has lost its session, and the server has let its lock go.
+// release ends the turn, if it was had.
+func (q *writerQueue) acquire(ctx context.Context) (release func(), left time.Duration, err error) {
+	asked := time.Now()
+	if q.off {
+		return func() {}, lockTimeout, nil
+	}
+	q.once.Do(func() { q.slot = make(chan struct{}, 1) })
+	turn := func() { <-q.slot }
+	select {
+	case q.slot <- struct{}{}:
+		return turn, lockTimeout, nil
+	default:
+	}
+	q.waiting.Add(1)
+	defer q.waiting.Add(-1)
+	deadline := time.NewTimer(lockTimeout)
+	defer deadline.Stop()
+	bypass := time.NewTimer(idleTimeout)
+	defer bypass.Stop()
+	select {
+	case q.slot <- struct{}{}:
+		if left = lockTimeout - time.Since(asked); left <= 0 {
+			turn()
+			return nil, 0, queueTimedOut()
+		}
+		return turn, left, nil
+	case <-ctx.Done():
+		return nil, 0, ctx.Err()
+	case <-deadline.C:
+		return nil, 0, queueTimedOut()
+	case <-bypass.C:
+		if left = lockTimeout - time.Since(asked); left <= 0 {
+			return nil, 0, queueTimedOut()
+		}
+		return func() {}, left, nil
+	}
+}
+
+func queueTimedOut() error {
+	return fmt.Errorf("%w: the writer lock not had within %s", storage.ErrTransient, lockTimeout)
+}
+
+// opening begins a write transaction, bounds its wait for the writer lock
+// to what is left of lockTimeout, takes the lock and reads the instance
+// lease, in one query: PostgreSQL runs a simple query's statements in order
+// and stops at the first that fails. The lock is taken before the
+// transaction's first read, which is when its snapshot is taken
+// (Transact).
+func opening(left time.Duration) string {
+	// Zero would be no limit at all.
+	ms := max(left.Milliseconds(), 1)
+	return fmt.Sprintf(`BEGIN ISOLATION LEVEL SERIALIZABLE; SET LOCAL lock_timeout = %d; LOCK TABLE writer IN EXCLUSIVE MODE; %s`, ms, instanceQuery)
+}
+
+// begin runs opening on conn and returns the instance lease's row, which is
+// absent before an instance first takes the lease.
+func begin(ctx context.Context, conn *sql.Conn, left time.Duration) (r instanceRow, found bool, err error) {
+	err = conn.Raw(func(dc any) error {
+		results, err := pgConn(dc).Exec(ctx, opening(left)).ReadAll()
+		if err != nil {
+			return err
+		}
+		rows := results[len(results)-1].Rows
+		if len(rows) == 0 {
+			return nil
+		}
+		found = true
+		r, err = instanceText(rows[0])
+		return err
+	})
+	return r, found, err
+}
+
+// commit ends the transaction on conn. A COMMIT the server answers with
+// ROLLBACK, because the transaction had failed, committed nothing.
+func commit(ctx context.Context, conn *sql.Conn) error {
+	return conn.Raw(func(dc any) error {
+		results, err := pgConn(dc).Exec(ctx, "COMMIT").ReadAll()
+		if err != nil {
+			return err
+		}
+		if len(results) == 1 && results[0].CommandTag.String() == "ROLLBACK" {
+			return pgx.ErrTxCommitRollback
+		}
+		return nil
+	})
+}
+
+// rollback ends the transaction on conn, if one is open. A connection left
+// in a transaction, because the rollback failed, is discarded rather than
+// returned to the pool.
+func rollback(ctx context.Context, conn *sql.Conn) error {
+	return conn.Raw(func(dc any) error {
+		c := pgConn(dc)
+		if c.TxStatus() != 'I' && !c.IsClosed() {
+			_, _ = c.Exec(ctx, "ROLLBACK").ReadAll()
+		}
+		if c.IsClosed() || c.TxStatus() != 'I' {
+			return driver.ErrBadConn
+		}
+		return nil
+	})
+}
+
+func pgConn(dc any) *pgconn.PgConn { return dc.(*stdlib.Conn).Conn().PgConn() }
 
 // View runs fn in a REPEATABLE READ, READ ONLY transaction: one snapshot of
 // committed state, taken at its first query. It takes no lock a writer
@@ -718,7 +887,7 @@ func (s *Store) View(ctx context.Context, fn func(storage.Tx) error) error {
 }
 
 type transaction struct {
-	tx   *sql.Tx
+	tx   querier
 	ctx  context.Context
 	now  time.Time
 	live bool
@@ -731,6 +900,11 @@ type transaction struct {
 	workStamp time.Time
 	// wrote is whether a statement that may write has run.
 	wrote bool
+	// looked holds the transaction's lookups, each until a statement
+	// writes a table it read (lookup).
+	looked map[string]looked
+	// keepLookups is the store's (Store.keepLookups).
+	keepLookups bool
 }
 
 // mayWrite reports whether a statement can change the state. Anything it
@@ -750,6 +924,109 @@ func mayWrite(query string) bool {
 		return false
 	}
 	return true
+}
+
+// noteWrite records that query may write, and forgets the lookups (lookup)
+// it may have changed: those reading a table it writes, and those whose
+// tables, or the statement's, aren't plain from their text.
+func (t *transaction) noteWrite(query string) {
+	if !mayWrite(query) {
+		return
+	}
+	t.wrote = true
+	if len(t.looked) == 0 || t.keepLookups {
+		return
+	}
+	written := tablesWritten(query)
+	if written == nil {
+		t.looked = nil
+		return
+	}
+	for key, l := range t.looked {
+		if l.tables == nil || slices.ContainsFunc(l.tables, func(table string) bool { return slices.Contains(written, table) }) {
+			delete(t.looked, key)
+		}
+	}
+}
+
+var (
+	// writes finds the tables a statement inserts into, updates or deletes
+	// from, its common table expressions' included. No table has a trigger
+	// or a cascading foreign key, so those are the only tables it changes.
+	writes = regexp.MustCompile(`(?i)\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:ONLY\s+)?([a-z0-9_."]+)`)
+	// upsert is an INSERT's ON CONFLICT ... DO UPDATE, which writes the
+	// table the INSERT names and no other.
+	upsert = regexp.MustCompile(`(?i)\bDO\s+UPDATE\b`)
+	// reads finds the tables a lookup reads.
+	reads = regexp.MustCompile(`(?i)\b(?:FROM|JOIN)\s+(?:ONLY\s+)?([a-z0-9_."(]+)`)
+	// created finds the tables the schema creates.
+	created = regexp.MustCompile(`(?i)\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-z0-9_]+)`)
+	// tables is every table in the schema.
+	tables = func() map[string]bool {
+		all := map[string]bool{}
+		statements := slices.Clone(schemaStatements)
+		for _, d := range derived {
+			statements = append(statements, d.statements...)
+		}
+		for _, q := range statements {
+			for _, m := range created.FindAllStringSubmatch(q, -1) {
+				all[strings.ToLower(m[1])] = true
+			}
+		}
+		return all
+	}()
+	// parsed holds each statement's tables, found once.
+	parsed sync.Map
+)
+
+// known is names, lower-cased, when every one is a table of the schema, and
+// otherwise nil, which forgets or keeps nothing by its tables (noteWrite).
+// A name a pattern took wrongly, such as one qualified by a schema or
+// quoted, is never a table here, so it can only make the cache forget more.
+func known(names [][]string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	var out []string
+	for _, m := range names {
+		name := strings.ToLower(m[1])
+		if !tables[name] {
+			return nil
+		}
+		if !slices.Contains(out, name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+// tablesWritten is the tables query writes, or nil when that isn't plain
+// from its text.
+func tablesWritten(query string) []string {
+	if v, ok := parsed.Load("w" + query); ok {
+		return v.([]string)
+	}
+	var written []string
+	word := ""
+	if f := strings.Fields(query); len(f) > 0 {
+		word = strings.ToUpper(f[0])
+	}
+	if word == "INSERT" || word == "UPDATE" || word == "DELETE" || word == "WITH" {
+		written = known(writes.FindAllStringSubmatch(upsert.ReplaceAllString(query, ""), -1))
+	}
+	parsed.Store("w"+query, written)
+	return written
+}
+
+// tablesRead is the tables a lookup's query reads, or nil when that isn't
+// plain from its text.
+func tablesRead(query string) []string {
+	if v, ok := parsed.Load("r" + query); ok {
+		return v.([]string)
+	}
+	read := known(reads.FindAllStringSubmatch(query, -1))
+	parsed.Store("r"+query, read)
+	return read
 }
 
 // usable reports why no more statements may run in the transaction, if any.
@@ -786,6 +1063,8 @@ func (t *transaction) savepoint(name string, fn func() error) error {
 	}
 	if err := fn(); err != nil {
 		if t.live && t.ctx.Err() == nil {
+			// What it wrote is undone, and lookups since may have seen it.
+			t.looked = nil
 			if _, rollbackErr := t.tx.ExecContext(t.ctx, "ROLLBACK TO SAVEPOINT "+name); rollbackErr == nil {
 				t.failed = nil
 			}
@@ -800,7 +1079,7 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	if err := t.usable(); err != nil {
 		return nil, err
 	}
-	t.wrote = t.wrote || mayWrite(query)
+	t.noteWrite(query)
 	r, err := t.tx.ExecContext(t.ctx, query, args...)
 	return r, t.fail(err)
 }
@@ -823,7 +1102,7 @@ func (t *transaction) queryRow(query string, args ...any) row {
 	if err := t.usable(); err != nil {
 		return row{err: err}
 	}
-	t.wrote = t.wrote || mayWrite(query)
+	t.noteWrite(query)
 	return row{t: t, row: t.tx.QueryRowContext(t.ctx, query, args...)}
 }
 
@@ -832,7 +1111,7 @@ func (t *transaction) each(query string, args []any, fn func(*sql.Rows) error) e
 	if err := t.usable(); err != nil {
 		return err
 	}
-	t.wrote = t.wrote || mayWrite(query)
+	t.noteWrite(query)
 	rows, err := t.tx.QueryContext(t.ctx, query, args...)
 	if err != nil {
 		return t.fail(err)
@@ -848,11 +1127,75 @@ func (t *transaction) each(query string, args []any, fn func(*sql.Rows) error) e
 
 func read[T any](t *transaction, query string, args ...any) (T, error) {
 	var v T
-	var b []byte
-	if err := t.queryRow(query, args...).Scan(&b); err != nil {
+	b, err := t.lookup(query, args...)
+	if err != nil {
 		return v, err
 	}
 	return decode[T](b)
+}
+
+// lookup is the one column of the row query finds by key, or
+// storage.ErrNotFound. The transaction reads one snapshot under the writer
+// lock (or a View's), so until it writes, the same lookup finds the same
+// answer: it is read from the server once and kept (t.looked). Each is a
+// round trip to the server, held under the writer lock, where SQLite's is a
+// call in the process, and the runtime reads the same records again and
+// again in a transaction: an attempt's lease is authorized from its
+// Execution and Work before the renewal reads them itself (#1033). A
+// statement that may write forgets those it may have changed (noteWrite).
+// The bytes returned are the caller's own.
+func (t *transaction) lookup(query string, args ...any) ([]byte, error) {
+	if err := t.usable(); err != nil {
+		return nil, err
+	}
+	key := lookupKey(query, args)
+	if r, ok := t.looked[key]; ok {
+		if r.found {
+			return bytes.Clone(r.value), nil
+		}
+		return nil, storage.ErrNotFound
+	}
+	var b []byte
+	err := t.queryRow(query, args...).Scan(&b)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return nil, err
+	}
+	if t.looked == nil {
+		t.looked = map[string]looked{}
+	}
+	t.looked[key] = looked{value: b, found: err == nil, tables: tablesRead(query)}
+	if err != nil {
+		return nil, err
+	}
+	return bytes.Clone(b), nil
+}
+
+// looked is a lookup's answer, the value or that there was no row, and the
+// tables it read.
+type looked struct {
+	value  []byte
+	found  bool
+	tables []string
+}
+
+// lookupKey is the query and its arguments, each a string or bytes.
+func lookupKey(query string, args []any) string {
+	var k strings.Builder
+	k.WriteString(query)
+	for _, a := range args {
+		k.WriteByte(0)
+		switch v := a.(type) {
+		case string:
+			k.WriteByte('s')
+			k.WriteString(strconv.Quote(v))
+		case []byte:
+			k.WriteByte('b')
+			k.WriteString(strconv.Quote(string(v)))
+		default:
+			k.WriteString(fmt.Sprintf("%T:%v", v, v))
+		}
+	}
+	return k.String()
 }
 
 func list[T any](t *transaction, query string, args ...any) ([]T, error) {

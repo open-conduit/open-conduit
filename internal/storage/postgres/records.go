@@ -738,29 +738,26 @@ func (t *transaction) writeExecution(x domain.Execution, exists bool) error {
 		return err
 	}
 	active := !x.State.Terminal()
-	if exists {
-		_, err = t.exec("UPDATE executions SET active=$2, record=$3 WHERE id=$1", string(x.ID), active, b)
-	} else {
-		_, err = t.exec("INSERT INTO executions(id,work_id,attempt,active,record) VALUES($1,$2,$3,$4,$5)", string(x.ID), string(x.WorkID), int64(x.Attempt), active, b)
-	}
-	if err != nil {
-		return err
-	}
 	refs := []string{}
 	for _, r := range x.AllArtifacts() {
 		if r.ID != "" && !slices.Contains(refs, r.ID) {
 			refs = append(refs, r.ID)
 		}
 	}
+	// The record and the refs it holds are written in one statement, one
+	// round trip: a lease renewal rewrites the record every few seconds
+	// for every running attempt. Its parts see the same snapshot, so the
+	// refs dropped and those added never meet.
 	if exists {
-		if _, err = t.exec("DELETE FROM execution_artifacts WHERE execution_id=$1 AND NOT artifact_id=ANY($2)", string(x.ID), refs); err != nil {
-			return err
-		}
+		_, err = t.exec(`WITH execution AS (UPDATE executions SET active=$2, record=$3 WHERE id=$1),
+			dropped AS (DELETE FROM execution_artifacts WHERE execution_id=$1 AND NOT artifact_id=ANY($4))
+			INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT unnest($4::text[]), $1 ON CONFLICT DO NOTHING`,
+			string(x.ID), active, b, refs)
+		return err
 	}
-	if len(refs) == 0 {
-		return nil
-	}
-	_, err = t.exec("INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT unnest($2::text[]), $1 ON CONFLICT DO NOTHING", string(x.ID), refs)
+	_, err = t.exec(`WITH execution AS (INSERT INTO executions(id,work_id,attempt,active,record) VALUES($1,$2,$3,$4,$5))
+		INSERT INTO execution_artifacts(artifact_id,execution_id) SELECT unnest($6::text[]), $1 ON CONFLICT DO NOTHING`,
+		string(x.ID), string(x.WorkID), int64(x.Attempt), active, b, refs)
 	return err
 }
 

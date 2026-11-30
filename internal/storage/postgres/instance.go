@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/open-conduit/open-conduit/storage"
@@ -25,11 +27,16 @@ type instanceRow struct {
 	live  bool // the expiry is still ahead by the server's clock
 }
 
+// instanceQuery reads the lease row. Every write transaction runs it as part
+// of its opening query (run), whose result comes back as text
+// (instanceText).
+const instanceQuery = `SELECT owner, epoch, expires_at IS NOT NULL, coalesce(expires_at > clock_timestamp(), false) FROM instance_lease WHERE id=1`
+
 // instance reads the lease row; ok is false when no instance has ever held
 // the state.
 func (t *transaction) instance() (r instanceRow, ok bool, err error) {
 	var epoch int64
-	err = t.queryRow(`SELECT owner, epoch, expires_at IS NOT NULL, coalesce(expires_at > clock_timestamp(), false) FROM instance_lease WHERE id=1`).Scan(&r.owner, &epoch, &r.held, &r.live)
+	err = t.queryRow(instanceQuery).Scan(&r.owner, &epoch, &r.held, &r.live)
 	if errors.Is(err, storage.ErrNotFound) {
 		return instanceRow{}, false, nil
 	}
@@ -40,6 +47,19 @@ func (t *transaction) instance() (r instanceRow, ok bool, err error) {
 	return r, true, nil
 }
 
+// instanceText is instanceQuery's row in the text a simple query returns.
+func instanceText(row [][]byte) (r instanceRow, err error) {
+	if len(row) != 4 || row[0] == nil || row[1] == nil {
+		return r, fmt.Errorf("postgres: unreadable instance lease row")
+	}
+	r.owner = string(row[0])
+	if r.epoch, err = strconv.ParseUint(string(row[1]), 10, 64); err != nil {
+		return r, fmt.Errorf("postgres: unreadable instance lease epoch: %w", err)
+	}
+	r.held, r.live = string(row[2]) == "t", string(row[3]) == "t"
+	return r, nil
+}
+
 // authorizeInstance is the check every write transaction makes under the
 // writer lock: the epoch decides, and no clock is read.
 func (t *transaction) authorizeInstance(ref *storage.InstanceRef) error {
@@ -47,6 +67,11 @@ func (t *transaction) authorizeInstance(ref *storage.InstanceRef) error {
 	if err != nil {
 		return err
 	}
+	return authorizeInstance(r, ok, ref)
+}
+
+// authorizeInstance compares ref with the lease row r (found when ok).
+func authorizeInstance(r instanceRow, ok bool, ref *storage.InstanceRef) error {
 	held := ok && r.held
 	if ref == nil {
 		if held {
