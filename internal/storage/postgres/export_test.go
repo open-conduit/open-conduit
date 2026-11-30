@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"io"
+	"maps"
 	"time"
 
 	"github.com/open-conduit/open-conduit/storage"
@@ -181,3 +182,39 @@ func QueuedWriters(s *Store) int { return int(s.writers.waiting.Load()) }
 
 // PoolStats is s's pool's statistics.
 func PoolStats(s *Store) sql.DBStats { return s.db.Stats() }
+
+// WithoutWriterQueue lets s's writers straight through to the server's
+// lock, each on a connection of its own, for the controls.
+func WithoutWriterQueue(s *Store) *Store { s.writers.off = true; return s }
+
+// KeepingLookups keeps s's transactions' lookups through their writes, for
+// the controls.
+func KeepingLookups(s *Store) *Store { s.keepLookups = true; return s }
+
+// SetLockTimeout shortens lockTimeout for a test, returning what restores
+// it.
+func SetLockTimeout(d time.Duration) (restore func()) {
+	was := lockTimeout
+	lockTimeout = d
+	return func() { lockTimeout = was }
+}
+
+// TablesWritten is the tables a statement writes, as the lookups' cache
+// reads them, or nil when it can't tell.
+var TablesWritten = tablesWritten
+
+// TablesRead is the tables a lookup reads, or nil when the cache can't
+// tell.
+var TablesRead = tablesRead
+
+// SchemaTables is every table the schema creates.
+func SchemaTables() map[string]bool { return maps.Clone(tables) }
+
+// TransactWithSavepoint runs fn in a write transaction, as Transact does,
+// with a way to run part of it in a savepoint that is rolled back when it
+// fails.
+func TransactWithSavepoint(ctx context.Context, s *Store, g storage.Guard, fn func(tx storage.Tx, savepoint func(func() error) error) error) error {
+	return s.run(ctx, g, true, func(t *transaction) error {
+		return fn(t, func(f func() error) error { return t.savepoint("test", f) })
+	})
+}
