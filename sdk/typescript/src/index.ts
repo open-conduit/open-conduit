@@ -89,6 +89,37 @@ export type {
   Ownership,
   StoredArtifact,
 } from "./artifactstore.ts";
+export {
+  MaxKnownBatch,
+  fromWireResult,
+  invalidResult,
+  wireResult,
+} from "./executor.ts";
+export type {
+  AcquiredResource,
+  AttemptRequest,
+  ExecutorCapabilities,
+  ExecutorContext,
+  ExecutorResult,
+  ExecutorSpec,
+  KnownFn,
+  LiveOut,
+  OutcomeKind,
+  ResourceBroker,
+  ResourceRequest,
+  RunHandle,
+  SweepReport,
+  ToolbeltTransport,
+  UsageRecord,
+} from "./executor.ts";
+export { Toolbelt, ToolbeltError, TurnEnded, toolbelt } from "./toolbelt.ts";
+export type {
+  CallOptions,
+  ToolResult,
+  ToolWait,
+  ToolbeltOptions,
+  TurnEnd,
+} from "./toolbelt.ts";
 export { Host, MaxWorksPage, text } from "./host.ts";
 export type {
   Accept,

@@ -24,6 +24,12 @@ import {
   SecretRefusal,
 } from "./errors.ts";
 import { type DeliveryInput, Host, type Put, base64, toBytes } from "./host.ts";
+import {
+  type ExecutorHandler,
+  ExecutorRuns,
+  type ExecutorSpec,
+  executorHandler,
+} from "./executor.ts";
 import { Conn, laneOf } from "./jsonrpc.ts";
 import {
   type Infer,
@@ -803,6 +809,7 @@ export class Extension {
   readonly #verifiers = new Map<string, VerifierHandler>();
   readonly #containers = new Map<string, ContainerHandler>();
   readonly #backups = new Map<string, BackupHandler>();
+  readonly #executors = new Map<string, ExecutorHandler>();
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1289,6 +1296,28 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers an executor and declares it (manifest executors), with the
+   * capabilities spec.capabilities names and the controls (stop, forget,
+   * sweep, live, attach) its handlers give: a binding may then name it,
+   * its config checked through validate (kind executor) against
+   * spec.config and spec.validate, and the host runs, recovers, resumes,
+   * observes and drives its attempts through executor.*. A capability
+   * whose handler is missing is refused here, as the host would refuse
+   * the binding.
+   */
+  executor<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    name: string,
+    spec: ExecutorSpec<S>,
+  ): this {
+    if (this.#executors.has(name))
+      throw new Error(`sdk: executor ${name} is registered twice`);
+    const h = executorHandler(name, spec, validateConfig);
+    this.#executors.set(name, h);
+    (this.manifest.provides.executors ??= []).push(h.decl);
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -1393,6 +1422,7 @@ export class Extension {
     verifiers: Map<string, VerifierHandler>;
     containers: Map<string, ContainerHandler>;
     backups: Map<string, BackupHandler>;
+    executors: Map<string, ExecutorHandler>;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1406,6 +1436,7 @@ export class Extension {
       verifiers: this.#verifiers,
       containers: this.#containers,
       backups: this.#backups,
+      executors: this.#executors,
       migrate: this.#migrate,
     };
   }
@@ -1452,6 +1483,7 @@ async function secretCall<R>(
 }
 
 const typed = t.object({ type: t.string() }, { open: true });
+const named = t.object({ executor: t.optional(t.string()) }, { open: true });
 
 /** The container config's provider settings, decoded, or undefined when they don't match the schema. */
 function containerConfig(
@@ -1678,6 +1710,9 @@ export class Server {
   #draining = false;
   #stateDir = "";
   #containerDirs: Record<string, string> = {};
+  #executorDirs: Record<string, string> = {};
+  /** The handles of the attempts this connection started. */
+  readonly #runs = new ExecutorRuns(() => randomBytes(8).toString("hex"));
   #containerHost = "";
   #formerHosts: string[] = [];
   /** The container bindings the last configure named. */
@@ -1758,6 +1793,8 @@ export class Server {
           await served.containers.get(p.type)?.validate(p.config);
         if (p.kind === "backup_destination")
           await served.backups.get(p.type)?.validate(p.config);
+        if (p.kind === "executor")
+          await served.executors.get(p.type)?.validate(p.config);
         return {};
       }
       case "operation.call":
@@ -1949,6 +1986,31 @@ export class Server {
           uses: this.#containerUses.filter((u) => u.provider === type),
         });
       }
+      case "executor.run":
+      case "executor.recover":
+      case "executor.resume":
+      case "executor.wait":
+      case "executor.sweep":
+      case "executor.interrupt":
+      case "executor.inject":
+      case "executor.stop":
+      case "executor.forget":
+      case "executor.attach":
+      case "executor.live": {
+        const name = params(named, raw).executor ?? "";
+        const x = served.executors.get(name);
+        if (x === undefined) throw notFound(method);
+        return x.serve(
+          method,
+          raw,
+          {
+            host: this.host,
+            signal,
+            stateDir: this.#executorDirs[name] || this.#stateDir,
+          },
+          this.#runs,
+        );
+      }
       case "check.run": {
         const p = params(CheckRunParams, raw);
         const fn = served.checks.get(p.check);
@@ -1987,6 +2049,7 @@ export class Server {
     this.#ready = true;
     this.#stateDir = p.state_dir;
     this.#containerDirs = { ...(p.container_dirs ?? {}) };
+    this.#executorDirs = { ...(p.executor_dirs ?? {}) };
     this.#containerHost = p.container_host ?? "";
     this.#formerHosts = [...(p.container_former_hosts ?? [])];
     return {
