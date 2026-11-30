@@ -160,6 +160,21 @@ export function validSecretCode(code: string): boolean {
   return /^[a-z][a-z0-9_]{0,63}$/.test(code);
 }
 
+/**
+ * A credential verifier's refusal of a credential (extension.ErrUnauthorized):
+ * throw one from a verifier's verify for a credential its issuer didn't
+ * sign or that isn't valid now. It crosses as unauthorized with a fixed
+ * message, so neither the credential nor the reason reaches the host's
+ * log; the host answers the request 401 whatever the reason. Anything
+ * else thrown crosses as internal, which the host refuses the same way.
+ */
+export class CredentialRefusal extends Error {
+  constructor(reason = "credential refused") {
+    super(reason);
+    this.name = "CredentialRefusal";
+  }
+}
+
 /** The error a request answered after its caller cancelled it. */
 export class CancelledError extends Error {
   constructor() {

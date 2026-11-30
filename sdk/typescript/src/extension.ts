@@ -12,6 +12,7 @@ import { type Readable, Writable } from "node:stream";
 import {
   Code,
   ConfigError,
+  CredentialRefusal,
   OperationError,
   ProtocolError,
   SecretRefusal,
@@ -36,11 +37,14 @@ import {
   ConfigureParams,
   type ConfigureResult,
   type ConnectionEntry,
+  CredentialVerifyParams,
+  type CredentialVerifyResult,
   type Dependency,
   EmitCommitParams,
   type Emitted,
   type Event,
   type Family,
+  type FieldDecl,
   IngressPushParams,
   IngressReconcileParams,
   InitializeParams,
@@ -395,6 +399,71 @@ export interface SecretSchemeSpec {
   delete?: (d: SecretDeleteRequest, ctx: Context) => void | Promise<void>;
 }
 
+/** One bearer credential the host asks a verifier about (extension.CredentialCheck). */
+export interface CredentialCheck<C = unknown> {
+  /** The declared verifier type. */
+  type: string;
+  /**
+   * The host's ID for the trusted issuer. The host records the operator
+   * as operator:<issuer>:<subject>, so the verifier never names the actor.
+   */
+  issuer: string;
+  /** The issuer's config, as the admin gave it and validate accepted it. */
+  config: C;
+  /** The bearer credential exactly as the request carried it. */
+  token: string;
+}
+
+/** Who a credential the verifier accepted names, as its issuer signed it (extension.VerifiedCredential). */
+export interface VerifiedCredential {
+  /** The issuer's stable ID for the person: 1 to 256 printable characters, no spaces. */
+  subject: string;
+  /** The groups the issuer says the person is in; the issuer's group table, which only an admin sets, maps them to a role. */
+  groups?: string[];
+  /** When the credential stops being valid. Required: the host stops accepting it then, even if never asked again. */
+  expiresAt: Date;
+}
+
+/**
+ * A credential verifier type (extension.CredentialVerifier), which an admin
+ * names when trusting an issuer (PUT /v1/auth/issuers/{id}).
+ *
+ * The package owns the protocol: signatures, keys and their rotation, the
+ * issuer's own claims. The host owns what follows: the actor, the role the
+ * groups map to, enforcing expiresAt and refusing the request on any
+ * error. verify returns who an accepted credential names, or throws
+ * CredentialRefusal for one its issuer didn't sign or that isn't valid
+ * now; anything else thrown crosses as internal, which the host refuses
+ * too. The host may offer one credential to several issuers in turn, so a
+ * credential that is merely not this issuer's is an ordinary refusal.
+ * verify must not call the network on every request: cache what the
+ * issuer publishes (its signing keys) and fetch again when it rotates.
+ */
+export interface VerifierSpec<S extends Type<unknown>> {
+  /** The issuer config's schema: validate (kind verifier) refuses a config it doesn't match, before the host stores it. */
+  config?: S;
+  /** The issuer config's fields, for adapters and the config editor (manifest verifiers[].fields). */
+  fields?: FieldDecl[];
+  /**
+   * Checks the schema can't express; throw to refuse the config. A
+   * ConfigError says which field is wrong and why; anything else thrown is
+   * reported only as invalid.
+   */
+  validate?: (config: Infer<S>) => void | Promise<void>;
+  verify: (
+    c: CredentialCheck<Infer<S>>,
+    ctx: Context,
+  ) => VerifiedCredential | Promise<VerifiedCredential>;
+}
+
+interface VerifierHandler {
+  validate: (config: unknown) => Promise<void>;
+  verify: (
+    p: CredentialVerifyParams,
+    ctx: Context,
+  ) => Promise<CredentialVerifyResult>;
+}
+
 export type MigrateFn = (
   from: number,
   to: number,
@@ -495,6 +564,7 @@ export class Extension {
   readonly #routes = new Map<string, RouteHandler>();
   readonly #triggers = new Map<string, (inputs: Event[]) => number>();
   readonly #secrets = new Map<string, SecretSchemeSpec>();
+  readonly #verifiers = new Map<string, VerifierHandler>();
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -853,6 +923,79 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers a credential verifier type and declares it (manifest
+   * verifiers): an admin may then trust an issuer of the type, whose
+   * config validate (kind verifier) checks against spec.config and
+   * spec.validate, and the host asks verify, through credential.verify,
+   * about each bearer credential it didn't issue itself.
+   */
+  verifier<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: VerifierSpec<S>,
+  ): this {
+    if (this.#verifiers.has(type))
+      throw new Error(`sdk: verifier type ${type} is registered twice`);
+    const schema = spec.config;
+    this.#verifiers.set(type, {
+      validate: async (c) => {
+        if (schema === undefined) {
+          try {
+            await spec.validate?.((c ?? {}) as Infer<S>);
+          } catch (err) {
+            if (err instanceof ConfigError) throw err;
+            throw new ProtocolError(Code.Invalid, "invalid extension config");
+          }
+          return;
+        }
+        await validateConfig(schema, c, spec.validate as never);
+      },
+      verify: async (p, ctx) => {
+        const config = p.config.data ?? {};
+        // A stored issuer config passed validate; one that no longer
+        // matches (a package upgrade changed the schema) verifies nothing.
+        if (schema !== undefined && !matches(schema, config))
+          throw new CredentialRefusal();
+        let got: VerifiedCredential;
+        try {
+          got = await spec.verify(
+            {
+              type: p.type,
+              issuer: p.issuer,
+              config: config as Infer<S>,
+              token: p.token,
+            },
+            ctx,
+          );
+        } catch (err) {
+          // Neither the credential nor the verifier's reason crosses: the
+          // host answers 401 whatever it was.
+          if (err instanceof CredentialRefusal)
+            throw new ProtocolError(Code.Unauthorized, "credential refused");
+          throw new ProtocolError(Code.Internal, "credential verifier failed");
+        }
+        const at = got?.expiresAt;
+        if (!(at instanceof Date) || Number.isNaN(at.getTime()))
+          throw new ProtocolError(
+            Code.Internal,
+            "credential verifier answered without a valid expiresAt",
+          );
+        return {
+          subject: got.subject,
+          ...(got.groups && got.groups.length > 0
+            ? { groups: [...got.groups] }
+            : {}),
+          expires_at: at.toISOString(),
+        };
+      },
+    });
+    (this.manifest.provides.verifiers ??= []).push({
+      type,
+      ...(spec.fields && spec.fields.length > 0 ? { fields: spec.fields } : {}),
+    });
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -954,6 +1097,7 @@ export class Extension {
     routes: Map<string, RouteHandler>;
     triggers: Map<string, (inputs: Event[]) => number>;
     secrets: Map<string, SecretSchemeSpec>;
+    verifiers: Map<string, VerifierHandler>;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -964,6 +1108,7 @@ export class Extension {
       routes: this.#routes,
       triggers: this.#triggers,
       secrets: this.#secrets,
+      verifiers: this.#verifiers,
       migrate: this.#migrate,
     };
   }
@@ -1088,6 +1233,8 @@ export class Server {
           await served.entryTypes.get(p.type)?.validate(p.config);
         if (p.kind === "route")
           await served.routes.get(p.type)?.validate(p.config);
+        if (p.kind === "verifier")
+          await served.verifiers.get(p.type)?.validate(p.config);
         return {};
       }
       case "operation.call":
@@ -1229,6 +1376,12 @@ export class Server {
           );
           return {};
         });
+      }
+      case "credential.verify": {
+        const p = params(CredentialVerifyParams, raw);
+        const v = served.verifiers.get(p.type);
+        if (v === undefined) throw notFound(method);
+        return v.verify(p, { host: this.host, signal });
       }
       case "check.run": {
         const p = params(CheckRunParams, raw);
