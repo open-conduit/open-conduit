@@ -89,18 +89,14 @@ func (b *loadBackend) open(t *testing.T, d *drill) (s storage.Store, done func()
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A killed holder's lease holds until it expires.
 	var ref storage.InstanceRef
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	if !eventually(2*time.Minute, func() bool {
 		ref, err = store.AcquireInstance(ctx, "load-seed", 10*time.Minute)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, storage.ErrInstanceHeld) || time.Now().After(deadline) {
-			store.Close()
-			t.Fatalf("taking the instance lease to seed: %v", err)
-		}
-		time.Sleep(time.Second)
+		return err == nil || !errors.Is(err, storage.ErrInstanceHeld)
+	}) || err != nil {
+		store.Close()
+		t.Fatalf("taking the instance lease to seed: %v", err)
 	}
 	return storage.Holding(store, ref), func() {
 		if err := store.ReleaseInstance(ctx, ref); err != nil {
