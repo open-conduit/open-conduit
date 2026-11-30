@@ -24,8 +24,17 @@ async function idp(tc: TC) {
   const keys = new Map<string, KeyObject>();
   const published = new Set<string>();
   let fetches = 0;
+  let requests = 0;
   let down = false;
+  let hanging = false;
+  const hung: (() => void)[] = [];
   const srv = createServer((req, res) => {
+    requests++;
+    if (hanging) {
+      // Never answers until the test ends.
+      hung.push(() => res.destroy());
+      return;
+    }
     if (req.url !== "/keys" || down) {
       res.writeHead(down ? 503 : 404).end();
       return;
@@ -40,7 +49,10 @@ async function idp(tc: TC) {
     res.end(JSON.stringify({ keys: jwks }));
   });
   await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
-  tc.after(() => srv.close());
+  tc.after(() => {
+    for (const end of hung) end();
+    srv.close();
+  });
   const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
   const privates = new Map<string, KeyObject>();
   const addKey = (kid: string, publish = true) => {
@@ -55,7 +67,10 @@ async function idp(tc: TC) {
     addKey,
     unpublish: (kid: string) => published.delete(kid),
     setDown: (v: boolean) => (down = v),
+    setHanging: (v: boolean) => (hanging = v),
     fetches: () => fetches,
+    /** Every request for the keys, answered or not. */
+    requests: () => requests,
     publicJwk: (kid: string) => ({
       ...keys.get(kid)!.export({ format: "jwk" }),
       kid,
@@ -75,7 +90,11 @@ async function setup(tc: TC) {
   const p = await idp(tc);
   p.addKey("k1");
   let now = start;
-  const host = await testHost(build({}, { now: () => now }));
+  // The refreshes the verifier started behind a request, to await.
+  let refreshes: Promise<void>[] = [];
+  const host = await testHost(
+    build({}, { now: () => now, onRefresh: (d) => refreshes.push(d) }),
+  );
   tc.after(() => host.close());
   const config = {
     issuer: p.issuer,
@@ -97,6 +116,15 @@ async function setup(tc: TC) {
     claims,
     v: host.credentialVerifier("jwks", { issuer: "corp", config }),
     advance: (ms: number) => (now += ms),
+    /** Waits for every refresh started so far; reports how many there were. */
+    settle: async () => {
+      const n = refreshes.length;
+      await Promise.all(refreshes);
+      refreshes = [];
+      return n;
+    },
+    /** How many refreshes have started, without waiting for them. */
+    started: () => refreshes.length,
   };
 }
 
@@ -174,15 +202,48 @@ test("keys are fetched once, again when a new key ID appears, and not for every 
   assert.equal(p.fetches(), 2);
 });
 
-test("an issuer that is down refuses until its keys are fetched, then keeps the keys it had", async (tc) => {
-  const { p, v, claims, advance } = await setup(tc);
+test("an issuer that is down refuses until its keys are fetched", async (tc) => {
+  const { p, v, claims } = await setup(tc);
   p.setDown(true);
   await assert.rejects(v.verify(p.token("k1", claims())), refused);
   p.setDown(false);
   await v.verify(p.token("k1", claims()));
+});
+
+test("stale keys keep verifying while the issuer is down, with at most one fetch per window", async (tc) => {
+  const { p, v, claims, advance, settle } = await setup(tc);
+  await v.verify(p.token("k1", claims()));
   p.setDown(true);
   advance(11 * 60_000);
-  await v.verify(p.token("k1", claims({ exp: start / 1000 + 7200 })));
+  const exp = start / 1000 + 7200;
+  for (let i = 0; i < 5; i++) await v.verify(p.token("k1", claims({ exp })));
+  await settle();
+  assert.equal(p.requests(), 2, "one fetch, then one refresh in the window");
+  advance(31_000);
+  for (let i = 0; i < 5; i++) await v.verify(p.token("k1", claims({ exp })));
+  await settle();
+  assert.equal(p.requests(), 3);
+  // Once the issuer is back, the next window's refresh takes.
+  p.setDown(false);
+  advance(31_000);
+  await v.verify(p.token("k1", claims({ exp })));
+  await settle();
+  assert.equal(p.fetches(), 2);
+});
+
+test("a hanging issuer never holds up a credential the cached keys verify", async (tc) => {
+  const { p, v, claims, advance, started } = await setup(tc);
+  await v.verify(p.token("k1", claims()));
+  p.setHanging(true);
+  advance(11 * 60_000);
+  const exp = start / 1000 + 7200;
+  const began = performance.now();
+  for (let i = 0; i < 3; i++) await v.verify(p.token("k1", claims({ exp })));
+  assert.ok(
+    performance.now() - began < 1000,
+    "verification waited on the issuer",
+  );
+  assert.equal(started(), 1, "one refresh behind the requests, not one each");
 });
 
 test("inline keys verify without a fetch", async (tc) => {

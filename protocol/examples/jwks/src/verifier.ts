@@ -33,6 +33,8 @@ type Config = Infer<typeof Config>;
 export const leewayMs = 30_000;
 /** How long fetched keys are used before they are fetched again. */
 const keysFreshMs = 10 * 60_000;
+/** How long one fetch of the issuer's keys may take. */
+const fetchTimeoutMs = 3_000;
 /** How soon after a fetch a token with an unknown key ID may fetch again. */
 const refetchAfterMs = 30_000;
 
@@ -50,6 +52,8 @@ export interface Defects {
 export interface Options {
   /** The clock (Date.now when unset). */
   now?: () => number;
+  /** Given each refresh of the keys started behind a request, so a test can await it rather than a timer. */
+  onRefresh?: (done: Promise<void>) => void;
 }
 
 interface Jwk {
@@ -133,9 +137,11 @@ export function build(defects: Defects = {}, o: Options = {}) {
     { keys: Jwk[]; fetchedAt: number; triedAt: number }
   >();
 
-  const fetchKeys = async (url: string, signal: AbortSignal) => {
+  const fetchKeys = async (url: string, signal?: AbortSignal) => {
+    // Well inside the host's 5 second budget for a credential.verify.
+    const timeout = AbortSignal.timeout(fetchTimeoutMs);
     const res = await fetch(url, {
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       redirect: "error",
     });
     if (!res.ok) throw new Error(`jwks: ${res.status}`);
@@ -156,23 +162,39 @@ export function build(defects: Defects = {}, o: Options = {}) {
     const url = c.jwks_url!;
     const at = now();
     const held = cache.get(url);
-    const stale = held === undefined || at - held.fetchedAt >= keysFreshMs;
-    // A key ID the cached set doesn't have may be a rotation: fetch again,
-    // but not more often than refetchAfterMs, so forged key IDs can't make
-    // the package hammer the issuer.
-    const unknown =
-      held !== undefined &&
-      match(held.keys).length === 0 &&
-      at - held.triedAt >= refetchAfterMs;
-    if (stale || unknown) {
+    const refresh = async (signal?: AbortSignal) => {
+      const keys = await fetchKeys(url, signal);
+      cache.set(url, { keys, fetchedAt: at, triedAt: at });
+    };
+    if (held === undefined) {
+      // Nothing cached: fail closed until a fetch succeeds.
       try {
-        const keys = await fetchKeys(url, signal);
-        cache.set(url, { keys, fetchedAt: at, triedAt: at });
+        await refresh(signal);
       } catch {
-        // Fail closed with nothing cached; keep using the keys it has.
-        if (held === undefined)
-          throw new CredentialRefusal("the issuer's keys are unavailable");
-        held.triedAt = at;
+        throw new CredentialRefusal("the issuer's keys are unavailable");
+      }
+      return match(cache.get(url)!.keys);
+    }
+    // Every fetch, for stale keys or a key ID the cached set doesn't have
+    // (a rotation), waits refetchAfterMs after the last try, as
+    // extensions/oidc does: an outage, or forged key IDs, can't make the
+    // package call the issuer on every request.
+    const stale = at - held.fetchedAt >= keysFreshMs;
+    const usable = match(held.keys);
+    const due = at - held.triedAt >= refetchAfterMs;
+    if ((stale || usable.length === 0) && due) {
+      held.triedAt = at;
+      if (usable.length > 0) {
+        // The cached keys still verify this token: refresh behind it, so a
+        // slow or hanging issuer never holds up a credential it can check.
+        const done = refresh().catch(() => {});
+        o.onRefresh?.(done);
+        return usable;
+      }
+      try {
+        await refresh(signal);
+      } catch {
+        // Keep the keys it has; this token's key ID isn't among them.
       }
     }
     return match(cache.get(url)!.keys);
