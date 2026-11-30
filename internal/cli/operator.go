@@ -442,7 +442,10 @@ func (o *operator) health(args []string) int {
 // only if it is quiescent, exiting 0 once it is stopping; with last-stop,
 // the stopped daemon's record says when it next has to be started.
 func (o *operator) quiescence(args []string) int {
-	const usage = "expected quiescence | quiescence stop | quiescence last-stop"
+	const usage = "expected quiescence | quiescence stop | quiescence last-stop|release [--database-location LOC [--database-backend NAME] [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]]"
+	if len(args) > 0 && (args[0] == "last-stop" || args[0] == "release") {
+		return o.lastStop(args[0] == "release", args[1:], usage)
+	}
 	if len(args) > 1 {
 		return usageError(o.errOut, usage)
 	}
@@ -452,8 +455,6 @@ func (o *operator) quiescence(args []string) int {
 	}
 	switch action {
 	case "", "stop":
-	case "last-stop":
-		return o.lastStop()
 	default:
 		return usageError(o.errOut, usage)
 	}
@@ -477,15 +478,44 @@ func (o *operator) quiescence(args []string) int {
 	return 1
 }
 
-// lastStop reads, offline, the record of the latest stop while quiescent.
-// It exits 0 only when there is one and nothing has started since.
-func (o *operator) lastStop() int {
-	if o.env.State == nil || o.env.State.LastStop == nil {
+// lastStop reads, offline, the record of the latest stop while quiescent:
+// through the state directory, or with --database-location from the store
+// alone. It exits 0 only when there is one and nothing has started since.
+// With release it releases that stop first, so the next start under
+// --after-stop park runs, and exits 0 once it is released.
+func (o *operator) lastStop(release bool, args []string, usage string) int {
+	if o.env.State == nil || o.env.State.LastStop == nil || o.env.State.LastStopIn == nil || o.env.State.ReleaseStop == nil || o.env.State.ReleaseStopIn == nil {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
+	}
+	f := newFlags("quiescence last-stop", "database-backend", "database-location", "database-password-command", "database-password-file")
+	passwordArgs := f.repeated("database-password-arg")
+	if pos, err := f.parse(args); err != nil || len(pos) != 0 {
+		return usageError(o.errOut, usage)
+	}
+	at := StoreLocation{Backend: f.get("database-backend"), Location: f.get("database-location"), Password: passwordSource(f.get("database-password-command"), o.abs(f.get("database-password-file")), *passwordArgs)}
+	if at.Location == "" && (at.Backend != "" || at.Password != nil) {
+		return usageError(o.errOut, "--database-backend and the password flags go with --database-location")
 	}
 	cx, cancel := offlineCtx()
 	defer cancel()
-	r, err := o.env.State.LastStop(cx, o.stateDir())
+	var r LastStop
+	var err error
+	switch {
+	case release && at.Location != "":
+		r, err = o.env.State.ReleaseStopIn(cx, at)
+	case release:
+		r, err = o.env.State.ReleaseStop(cx, o.stateDir())
+	case at.Location != "":
+		r, err = o.env.State.LastStopIn(cx, at)
+	default:
+		r, err = o.env.State.LastStop(cx, o.stateDir())
+	}
+	if release {
+		if code := o.emit(r, err); code != 0 || r.Stop != nil && (r.ReleasedAt != nil || r.StartedAfter != nil) {
+			return code
+		}
+		return 1
+	}
 	if code := o.emit(r, err); code != 0 || r.Stop != nil && r.StartedAfter == nil {
 		return code
 	}

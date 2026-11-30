@@ -47,12 +47,15 @@ func (s *Server) phase() string {
 
 // The daemon's phases (Options.Phase): standby while another instance holds
 // the state, starting until its host loop has completed a pass, running, and
-// stopping once its shutdown has begun.
+// stopping once its shutdown has begun, and parked once it has stopped
+// while quiescent and holds nothing (the management API is down by then;
+// only the probe listener answers).
 const (
 	PhaseStandby  = "standby"
 	PhaseStarting = "starting"
 	PhaseRunning  = "running"
 	PhaseStopping = "stopping"
+	PhaseParked   = "parked"
 )
 
 // HealthState is GET /health's state: the phase while the daemon is a

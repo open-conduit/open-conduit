@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -185,9 +186,11 @@ func (d *daemon) ready(ctx context.Context) (bool, string) {
 	return true, "ready"
 }
 
-// probeHandler serves /livez and /readyz and nothing else: no credential,
-// and no body beyond a one-word state, so it can face an orchestrator's
-// network. It never mounts the management API.
+// probeHandler serves /livez and /readyz and, once the daemon is parked,
+// /stopped, and nothing else: no credential, and no body beyond a one-word
+// state or the record of the stop, which holds only times and duty names,
+// so it can face an orchestrator's network. It never mounts the management
+// API.
 func (d *daemon) probeHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var check func() (bool, string)
@@ -196,6 +199,9 @@ func (d *daemon) probeHandler() http.Handler {
 			check = d.alive
 		case "/readyz":
 			check = func() (bool, string) { return d.ready(r.Context()) }
+		case "/stopped":
+			d.serveStopped(w, r)
+			return
 		default:
 			http.NotFound(w, r)
 			return
@@ -217,6 +223,31 @@ func (d *daemon) probeHandler() http.Handler {
 			_, _ = w.Write([]byte(state + "\n"))
 		}
 	})
+}
+
+// serveStopped is a parked daemon's /stopped: the record of its stop as
+// LastStopSchema's document. Until it parks there is none to serve.
+func (d *daemon) serveStopped(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	stop := d.lastStop.Load()
+	if stop == nil || d.phase() != management.PhaseParked {
+		http.NotFound(w, r)
+		return
+	}
+	body, err := json.Marshal(lastStopDocument{Schema: LastStopSchema, Stop: stop})
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(append(body, '\n'))
+	}
 }
 
 // startProbes binds the probe listener on Options.ProbeAddr (off when

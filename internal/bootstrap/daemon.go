@@ -119,6 +119,15 @@ type Options struct {
 	// orchestrator's liveness and readiness probes (health.go). Empty
 	// leaves it off.
 	ProbeAddr string
+	// AfterStop is what the process does once it has stopped while
+	// quiescent: AfterStopExit (the default) exits 0; AfterStopPark lets go
+	// of everything and parks until it is ended, for a service manager that
+	// restarts a process whatever its exit status (quiescestop.go).
+	AfterStop string
+	// Ended, when set, is called once the daemon has stopped serving,
+	// before it parks or returns: whatever the caller runs beside it (the
+	// web view) ends with it.
+	Ended func()
 	// StallAfter is how long the host loop may go without completing a
 	// pass before its host_loop component is stalled and /livez fails
 	// (default DefaultStallAfter).
@@ -261,6 +270,11 @@ type daemon struct {
 	fence       *stopFence
 	requestStop func()
 	beforeFence func()
+	// lastStop is the record of this process's stop while quiescent, once
+	// it has stopped, and stopProbes ends the probe listener, which a
+	// parked process keeps (quiescestop.go).
+	lastStop   atomic.Pointer[management.QuiescenceStopRecord]
+	stopProbes func()
 }
 
 // toolbeltBeside finds the directory holding the `os` toolbelt next to the
@@ -365,6 +379,13 @@ func (o *Options) defaults() error {
 			o.ToolbeltDir = toolbeltBeside(self)
 		}
 	}
+	switch o.AfterStop {
+	case "":
+		o.AfterStop = AfterStopExit
+	case AfterStopExit, AfterStopPark:
+	default:
+		return fmt.Errorf("after a stop while quiescent the daemon can %s or %s, not %q", AfterStopExit, AfterStopPark, o.AfterStop)
+	}
 	if o.LifecycleLog == "" {
 		o.LifecycleLog = filepath.Join(o.StateDir, "logs", "lifecycle.jsonl")
 	}
@@ -448,6 +469,22 @@ func Serve(ctx context.Context, o Options) (err error) {
 	d.owner = fmt.Sprintf("open-conduit/%s/%d/%s", host, os.Getpid(), hex.EncodeToString(suffix))
 	d.health.phase.Store(management.PhaseStarting)
 	d.startup.began = d.now()
+	// A daemon that stopped while quiescent parks here, last, once it has
+	// let go of everything, if it was told to; it keeps only the probe
+	// listener, which it ends either way.
+	parent := ctx
+	defer func() {
+		if d.o.Ended != nil {
+			d.o.Ended()
+		}
+		if d.stopProbes == nil {
+			return
+		}
+		if err == nil && d.o.AfterStop == AfterStopPark && d.lastStop.Load() != nil {
+			d.park(parent)
+		}
+		d.stopProbes()
+	}()
 	// A listener that would serve plaintext to the network, or is
 	// half-configured, stops the start before anything is touched.
 	if err = o.Management.Check(); err != nil {
@@ -488,11 +525,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// The probe listener answers from here on, so an orchestrator sees a
 	// standby as alive and not ready rather than restarting it. It is the only
 	// listener a standby opens, and it reads no state until the daemon runs.
-	stopProbes, err := d.startProbes()
-	if err != nil {
+	if d.stopProbes, err = d.startProbes(); err != nil {
 		return err
 	}
-	defer stopProbes()
 	// The state directory's storage choice selects the backend.
 	// On state other hosts can reach, a live holder makes this daemon a
 	// standby, here, until it releases the lease or lets it expire.
@@ -507,6 +542,24 @@ func Serve(ctx context.Context, o Options) (err error) {
 	}
 	defer store.Close()
 	d.health.phase.CompareAndSwap(management.PhaseStandby, management.PhaseStarting)
+	// Under AfterStopPark the stop outlives the process that made it: a
+	// start that finds it neither started nor released since writes
+	// nothing, and goes back through the ordinary shutdown into the park.
+	if o.AfterStop == AfterStopPark {
+		var held *management.QuiescenceStopRecord
+		if err = storage.View(ctx, store, d.now(), func(tx storage.Tx) error {
+			var e error
+			held, e = stopStillHeld(tx)
+			return e
+		}); err != nil {
+			return fmt.Errorf("reading the last stop while quiescent: %w", err)
+		}
+		if held != nil {
+			d.lastStop.Store(held)
+			d.log.Info("the last stop while quiescent has not been released; parking", "stopped_at", held.StoppedAt.Format(time.RFC3339))
+			return nil
+		}
+	}
 	if held, ok := store.(*heldDatabase); ok {
 		d.sharedState = true
 		// Superseded, this daemon has no authority left: it stops, and
