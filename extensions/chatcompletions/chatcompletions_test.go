@@ -171,6 +171,9 @@ func (b *fakeToolbelt) ToolbeltCall(ctx context.Context, c client.ToolCall) (cli
 		return client.ToolResult{}, err
 	}
 	switch c.Operation {
+	case "setup.ask":
+		// A package's wait operation: its result parks the run.
+		return client.ToolResult{Output: &client.Payload{Schema: "setup.v1", Data: json.RawMessage(`{"asked":true}`)}, Wait: &client.Wait{ID: "wait/2", Description: "an answer to: which repo?"}}, nil
 	case extension.Wait:
 		return client.ToolResult{Wait: &client.Wait{ID: "wait/1"}}, nil
 	case extension.DeclareOutcome:
@@ -516,6 +519,52 @@ func TestWaitAndResume(t *testing.T) {
 	last := second[len(second)-1]["content"].(string)
 	if len(second) != len(first)+3 || !strings.HasPrefix(last, "ARGUMENTS: 42 events\n\n## Since your last turn") || !strings.Contains(last, "here it is") {
 		t.Fatalf("resume replayed %d messages after %d: %q", len(second), len(first), last)
+	}
+}
+
+// TestPackageWaitEndsTurn parks the turn on a package operation whose
+// result carries a Wait, as on the core wait: the calls after it aren't
+// run, no further request is made, and the wake resumes the conversation
+// with the answer.
+func TestPackageWaitEndsTurn(t *testing.T) {
+	h := newHarness(t,
+		calls([3]string{"c1", "setup_ask", `{"question":"which repo?"}`}, [3]string{"c2", "notes_lookup", `{"id":"a"}`}),
+		calls([3]string{"c3", "declare_outcome", `{"kind":"completed","summary":"set up"}`}))
+	h.belt.guide.Granted = append(h.belt.guide.Granted, "setup.ask")
+	res := h.run(h.request(nil))
+	if res.Outcome.Kind != domain.OutcomeHandoff || res.Outcome.Summary != "an answer to: which repo?" || resultData(t, res)["reason"] != "wait" {
+		t.Fatalf("parked: %+v %v", res.Outcome, resultData(t, res))
+	}
+	if n := len(h.ep.requests()); n != 1 {
+		t.Fatalf("requests after the wait: %d, want 1", n)
+	}
+	if belt := h.belt.recorded(); len(belt) != 1 || belt[0].Operation != "setup.ask" {
+		t.Fatalf("toolbelt calls: %+v, want only setup.ask", belt)
+	}
+	handle, err := h.e.Resume(context.Background(), h.request(nil, event("answer", "setup.answer", `{"text":"open-conduit"}`)), domain.Payload{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err = handle.Wait(context.Background()); err != nil || res.Outcome.Kind != domain.OutcomeCompleted || res.Outcome.Summary != "set up" {
+		t.Fatalf("resume: %+v %v", res, err)
+	}
+	got := h.ep.requests()
+	if len(got) != 2 {
+		t.Fatalf("requests: %d, want 2", len(got))
+	}
+	msgs := got[1].Messages
+	var asked, skipped bool
+	for _, m := range msgs {
+		switch m["tool_call_id"] {
+		case "c1":
+			c := m["content"].(string)
+			asked = strings.Contains(c, `"asked":true`) && strings.Contains(c, "an answer to: which repo?")
+		case "c2":
+			skipped = strings.HasPrefix(m["content"].(string), "not run: your turn ended with wait")
+		}
+	}
+	if last := msgs[len(msgs)-1]["content"].(string); !asked || !skipped || !strings.Contains(last, "open-conduit") {
+		t.Fatalf("resumed conversation: asked=%v skipped=%v last=%q", asked, skipped, last)
 	}
 }
 

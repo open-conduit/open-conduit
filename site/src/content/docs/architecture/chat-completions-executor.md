@@ -11,7 +11,7 @@ It advertises `interrupt`, `inject`, `resume`, `toolbelt: sdk` (it calls the too
 
 | Capability | How the executor provides it |
 | --- | --- |
-| run | The tool loop, until the model declares an outcome or calls `wait`. |
+| run | The tool loop, until the model declares an outcome or calls `wait` (or any operation that parks the run). |
 | resume | The Work's conversation is private continuity. Every attempt, the wake of a parked one included, carries it on. |
 | inject | `Inject` queues the Event. Before its next request the loop folds what has arrived into the conversation. |
 | interrupt | Cancels the request in flight. |
@@ -46,12 +46,14 @@ The loop then sends the conversation and the tools, appends the reply and runs a
 | What happened | Outcome |
 | --- | --- |
 | The model called `declare_outcome` and the host accepted it | The declared kind and summary (the host applies the declaration). With a `status` or `result`, the data is `core.turn.v1`, so the host publishes the turn-ended Event and a child's result reaches its parent. |
-| The model called `wait` and the host accepted it | Waiting: the host converts the result and registers the wait. The wake carries the conversation on. |
+| The model called `wait`, or any operation whose result parks the run, and the host accepted it | Waiting: the host converts the result and registers the wait. The wake carries the conversation on. |
 | A reply with no tool calls, with no toolbelt (nothing to declare with) | Completed, with the reply as its summary |
 | A reply with no tool calls, with a toolbelt | The executor reminds the model once to end its turn. A second such reply fails the attempt (`no_outcome`). |
 | `max_rounds` requests without an end | Failed (`max_rounds`) |
 
-Calls in the same reply after a `wait` or `declare_outcome` aren't run. Each is answered `not run: your turn ended with …`, so every call in the conversation has its result. A refused `wait` or `declare_outcome` is an error the model reads and the turn goes on.
+A package operation can park the run as `wait` does: an [entry operation](../extension-protocol/#entry-operations) of kind `wait` (such as `setup.ask`) or a fixed operation with a `Wait` (such as `github.wait`). The host answers it with the wait and releases the run's authority. The executor doesn't know which operations wait: it reads the wait from the result, so any operation's result that carries one ends the turn exactly as `wait` does, with the wait's description as the turn's summary. The model reads the wait, with the operation's output when it has one, as that call's result.
+
+Calls in the same reply after a `wait`, a parking operation or `declare_outcome` aren't run. Each is answered `not run: your turn ended with …`, so every call in the conversation has its result. A refused `wait` or `declare_outcome` is an error the model reads and the turn goes on.
 
 ### Provider quirks
 
@@ -145,6 +147,7 @@ The config is strict and validated at load:
   - malformed arguments, missing IDs, object arguments and calls after a `wait`
   - a 429 with `Retry-After` and the retry carrying the open turn on, and every failure class
   - `wait` and the wake replaying the conversation
+  - a package operation whose result parks the run ending the turn with no further request, and the wake resuming it with the answer
   - the reminder and `no_outcome`, the size handoff, interrupt, stop, and a call cut off by an interrupt answered as maybe run, not made again
   - the model a Work's context chooses from `models`, and `model` otherwise
   - the config's validation
