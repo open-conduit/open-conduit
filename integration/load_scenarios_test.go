@@ -371,6 +371,10 @@ func TestLoadIngress(t *testing.T) {
 	report := newLoadReport(t, loadTitle(t, "Webhook ingress"))
 	count := loadEnv(t, "OC_LOAD_DELIVERIES", 400)[0]
 	var rows [][]string
+	// The rates that finished are reported even when a later one fails.
+	defer func() {
+		report.table([]string{"Offered/s", "Acked/s", "Refused", "Ack p50", "Ack p99", "Routes seen", "2xx→routed p50", "p95", "p99"}, rows)
+	}()
 	for _, rate := range loadEnv(t, "OC_LOAD_RATES", 10, 50, 200) {
 		w, _ := newLoadWebhooks(t, map[string]any{})
 		run := "rate" + strconv.Itoa(rate)
@@ -442,7 +446,6 @@ func TestLoadIngress(t *testing.T) {
 		rows = append(rows, []string{strconv.Itoa(rate), fmt.Sprintf("%.1f", perSecond), strconv.FormatInt(refused.Load(), 10), a[1], a[3], s[0], s[1], s[2], s[3]})
 		stopDaemon(w.d)
 	}
-	report.table([]string{"Offered/s", "Acked/s", "Refused", "Ack p50", "Ack p99", "Routes seen", "2xx→routed p50", "p95", "p99"}, rows)
 }
 
 // TestLoadContention is scenario 3's daemon half: the TUI's 2 s refresh, a
