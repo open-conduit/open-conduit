@@ -25,7 +25,6 @@ import (
 // fake claude run on the session the turn recorded, behind a line the run
 // wrote before the takeover.
 type offHost struct {
-	fakeContainer
 	claude, fake, home string
 	refuse             error
 	noReplay           bool

@@ -183,7 +183,11 @@ func CheckContainerReattacher(f ReattacherFixture) error {
 		if time.Now().After(deadline) {
 			return errors.New("the run was killed on its machine and its provider still reports it running: a successor would reattach to a dead run")
 		}
-		time.Sleep(10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
 	}
 	if plan, err := successor(owner, pin).Reattach(ctx, f.B.Run); err == nil {
 		w, err := within(wrap(plan), "the wrapper a reattach gave a killed run")
