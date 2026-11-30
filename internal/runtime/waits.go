@@ -18,6 +18,9 @@ import (
 
 const waitNamespace = "core.waits"
 const wakeReadyNamespace = "core.waits.ready"
+
+// waitTimeoutType is the type of a Wait's timeout timer's Event.
+const waitTimeoutType = "core.wait.timeout"
 const subscriptionNamespace = "core.waits.subscriptions"
 
 // ErrDependencyFilterUnavailable is what every DependencyFilterError is
@@ -281,7 +284,7 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 			if er != nil {
 				return er
 			}
-			if timer.Event.Type != "core.wait.timeout" || timer.Event.WorkID != work.ID || timer.Event.ExecutionID != "" && timer.Event.ExecutionID != x.ID || timer.Event.CausationID != trigger {
+			if timer.Event.Type != waitTimeoutType || timer.Event.WorkID != work.ID || timer.Event.ExecutionID != "" && timer.Event.ExecutionID != x.ID || timer.Event.CausationID != trigger {
 				return storage.ErrInvalid
 			}
 			if _, duplicate, er := deliveryDuplicate(tx, timer.Event); er != nil {

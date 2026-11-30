@@ -1456,3 +1456,116 @@ func TestProductionWakeScanResumesWhereTheLastLeftOff(t *testing.T) {
 		t.Fatalf("wake lost input the scan had passed: inputs%v trigger%s", ids, resumed.Request.Trigger.ID)
 	}
 }
+
+// waitListSpy records the Work each ListWaits names.
+type waitListSpy struct {
+	storage.Store
+	listed *[]domain.ID
+}
+type waitListSpyTx struct {
+	storage.Tx
+	listed *[]domain.ID
+}
+
+func (s waitListSpy) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return s.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(waitListSpyTx{tx, s.listed}) })
+}
+func (t waitListSpyTx) ListWaits(work domain.ID) ([]domain.Wait, error) {
+	*t.listed = append(*t.listed, work)
+	return t.Tx.ListWaits(work)
+}
+
+// TestProductionTimerFiringReadsOnlyItsOwnWorksWaits: firing a Wait's timeout
+// wakes that Wait having read only its own Work's Waits, and firing any other
+// timer reads none. It once read every Wait there had ever been, under the
+// writer lock, for each timer it fired (#1037).
+func TestProductionTimerFiringReadsOnlyItsOwnWorksWaits(t *testing.T) {
+	ctx := context.Background()
+	f := waitFixture(t, "persistent", waitOptions(false))
+	for _, name := range []string{"a", "b"} {
+		work, ref, key := waitForWork(t, f, name, false)
+		timeout := domain.Timer{ID: domain.ID("timeout-" + name), FireAt: f.Clock.Now().Add(time.Minute), Event: domain.Event{
+			ID: domain.ID("timeout-event-" + name), Type: "core.wait.timeout", Source: "core.timer", DeliveryID: "timeout-" + name,
+			OccurredAt: f.Clock.Now(), ReceivedAt: f.Clock.Now(), WorkID: work, CausationID: domain.ID("trigger/" + name),
+		}}
+		var latest uint64
+		if err := conformance.RuntimeRead(f, func(tx storage.Tx) (e error) {
+			if latest, e = tx.LatestSequence(); e != nil {
+				return e
+			}
+			return tx.PutTimer(timeout, 0)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w := domain.Wait{ID: domain.ID("wait-" + name), AfterSequence: latest, TimeoutTimerID: timeout.ID, Match: domain.EventMatch{Keys: []domain.CorrelationKey{key}, Types: []string{"fixture.changed"}}}
+		if err := f.Driver.Wait(ref, w, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var listed []domain.ID
+	timers, err := runtime.NewTimers(waitListSpy{f.Store, &listed}, f.Clock.Now, runtime.TimerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := domain.Timer{ID: "plain", FireAt: f.Clock.Now().Add(time.Minute), Event: domain.Event{ID: "plain-event", Type: "fixture.timer.fired", Source: "fixture/account", DeliveryID: "plain", OccurredAt: f.Clock.Now(), ReceivedAt: f.Clock.Now()}}
+	if err = timers.Arm(ctx, "routing-scope", plain, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.Clock.Advance(time.Minute)
+	revision := func(id domain.ID) (r domain.Revision) {
+		t.Helper()
+		if err := conformance.RuntimeRead(f, func(tx storage.Tx) error {
+			timer, e := tx.Timer(id)
+			r = timer.Revision
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	wait := func(id domain.ID) (w domain.Wait) {
+		t.Helper()
+		if err := conformance.RuntimeRead(f, func(tx storage.Tx) error {
+			var e error
+			w, e = tx.Wait(id)
+			return e
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+
+	listed = nil
+	fired, err := timers.Fire(ctx, "timeout-a", revision("timeout-a"), nil)
+	if err != nil || fired.WakeEventID != "timeout-event-a" || !fired.Fired {
+		t.Fatalf("the timeout's firing: %+v, %v, want it to wake its Wait", fired, err)
+	}
+	if w := wait("wait-a"); w.State != domain.WaitWoken || w.WakeEventID != "timeout-event-a" {
+		t.Fatalf("the Wait after its timeout fired: %+v, want it woken by the timeout", w)
+	}
+	if w := wait("wait-b"); w.State != domain.WaitActive {
+		t.Fatalf("another Work's Wait: %+v, want it still active", w)
+	}
+	for _, work := range listed {
+		if work != "work/a" {
+			t.Fatalf("firing the timeout listed the Waits of %q (all of them, if empty): %q, want only its own Work's", work, listed)
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal("firing the timeout listed no Waits, so the spy saw nothing")
+	}
+
+	listed = nil
+	if fired, err = timers.Fire(ctx, "plain", revision("plain"), nil); err != nil || !fired.Fired {
+		t.Fatalf("the plain timer's firing: %+v, %v", fired, err)
+	}
+	if len(listed) != 0 {
+		t.Fatalf("firing a timer that is no Wait's timeout listed Waits: %q", listed)
+	}
+
+	// A replacement is refused for a Wait's timeout, as before.
+	next := domain.Timer{ID: "timeout-b", FireAt: f.Clock.Now().Add(time.Hour), Event: domain.Event{ID: "other", Type: "core.wait.timeout", Source: "core.timer", DeliveryID: "other", OccurredAt: f.Clock.Now(), ReceivedAt: f.Clock.Now()}}
+	if _, err = timers.Fire(ctx, "timeout-b", revision("timeout-b"), &next); !errors.Is(err, storage.ErrInvalid) {
+		t.Fatalf("a replacement for a Wait's timeout: %v, want it refused", err)
+	}
+}
