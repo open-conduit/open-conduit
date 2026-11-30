@@ -18,6 +18,22 @@ import {
 } from "./actions.ts";
 import { type ProbeHandler, type ProbeSpec, probeHandler } from "./probe.ts";
 import {
+  type ResourceHandler,
+  type ResourceProviderSpec,
+  resourceHandler,
+  site,
+} from "./resources.ts";
+import {
+  type SandboxHandler,
+  type SandboxProviderSpec,
+  sandboxHandler,
+} from "./sandbox.ts";
+import {
+  type TunnelHandler,
+  type TunnelProviderSpec,
+  tunnelHandler,
+} from "./tunnel.ts";
+import {
   type BackupDestinationSpec,
   type BackupHandler,
   BackupUploads,
@@ -823,6 +839,9 @@ export class Extension {
   readonly #secrets = new Map<string, SecretSchemeSpec>();
   readonly #verifiers = new Map<string, VerifierHandler>();
   readonly #containers = new Map<string, ContainerHandler>();
+  readonly #resources = new Map<string, ResourceHandler>();
+  readonly #sandboxes = new Map<string, SandboxHandler>();
+  readonly #tunnels = new Map<string, TunnelHandler>();
   readonly #backups = new Map<string, BackupHandler>();
   readonly #executors = new Map<string, ExecutorHandler>();
   readonly #probes = new Map<string, ProbeHandler>();
@@ -1292,6 +1311,67 @@ export class Extension {
   }
 
   /**
+   * Registers a resource provider type and declares it (manifest
+   * resources), with mode_default, sandbox, sweep, unsaved and sites as
+   * the spec gives them: a binding's resource config may then name the
+   * type, the host checks it through validate (kind resource, and the
+   * resource_mode, resource_sandbox and resource_site checks) and binds it
+   * to each attempt through provider.*.
+   */
+  resourceProvider<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: ResourceProviderSpec<S>,
+  ): this {
+    if (this.#resources.has(type))
+      throw new Error(
+        `sdk: resource provider type ${type} is registered twice`,
+      );
+    const h = resourceHandler(type, spec, params);
+    this.#resources.set(type, h);
+    (this.manifest.provides.resources ??= []).push({ type, ...h.decl });
+    return this;
+  }
+
+  /**
+   * Registers a process sandbox provider type and declares it (manifest
+   * sandboxes): a binding's sandbox config may then name the type, the
+   * host checks it through validate (kind sandbox) against spec.config and
+   * spec.validate, and binds it to each attempt through
+   * sandbox_provider.plan and adopt.
+   */
+  sandboxProvider<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: SandboxProviderSpec<S>,
+  ): this {
+    if (this.#sandboxes.has(type))
+      throw new Error(`sdk: sandbox provider type ${type} is registered twice`);
+    this.#sandboxes.set(type, sandboxHandler(type, spec, params));
+    (this.manifest.provides.sandboxes ??= []).push({ type });
+    return this;
+  }
+
+  /**
+   * Registers a tunnel provider type and declares it (manifest tunnels):
+   * settings.webhooks.tunnel may then name the type, its config checked
+   * through validate (kind tunnel) against spec.config and spec.validate,
+   * and the host runs it through tunnel.run for as long as it wants the
+   * tunnel.
+   */
+  tunnelProvider<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: TunnelProviderSpec<S>,
+  ): this {
+    if (this.#tunnels.has(type))
+      throw new Error(`sdk: tunnel provider type ${type} is registered twice`);
+    this.#tunnels.set(type, tunnelHandler(type, spec, params));
+    (this.manifest.provides.tunnels ??= []).push({
+      type,
+      ...(spec.fields && spec.fields.length > 0 ? { fields: spec.fields } : {}),
+    });
+    return this;
+  }
+
+  /**
    * Registers a backup destination type and declares it (manifest
    * backup_destinations): settings.backup.destinations may then name the
    * type, whose config validate (kind backup_destination) checks against
@@ -1507,6 +1587,9 @@ export class Extension {
     secrets: Map<string, SecretSchemeSpec>;
     verifiers: Map<string, VerifierHandler>;
     containers: Map<string, ContainerHandler>;
+    resources: Map<string, ResourceHandler>;
+    sandboxes: Map<string, SandboxHandler>;
+    tunnels: Map<string, TunnelHandler>;
     backups: Map<string, BackupHandler>;
     executors: Map<string, ExecutorHandler>;
     probes: Map<string, ProbeHandler>;
@@ -1524,6 +1607,9 @@ export class Extension {
       secrets: this.#secrets,
       verifiers: this.#verifiers,
       containers: this.#containers,
+      resources: this.#resources,
+      sandboxes: this.#sandboxes,
+      tunnels: this.#tunnels,
       backups: this.#backups,
       executors: this.#executors,
       probes: this.#probes,
@@ -1803,6 +1889,7 @@ export class Server {
   #stateDir = "";
   #containerDirs: Record<string, string> = {};
   #executorDirs: Record<string, string> = {};
+  #resourceDirs: Record<string, string> = {};
   /** The handles of the attempts this connection started. */
   readonly #runs = new ExecutorRuns(() => randomBytes(8).toString("hex"));
   #containerHost = "";
@@ -1883,6 +1970,19 @@ export class Server {
           await served.verifiers.get(p.type)?.validate(p.config);
         if (p.kind === "container")
           await served.containers.get(p.type)?.validate(p.config);
+        if (
+          p.kind === "resource" ||
+          p.kind === "resource_mode" ||
+          p.kind === "resource_sandbox" ||
+          p.kind === "resource_site"
+        ) {
+          const r = served.resources.get(p.type);
+          return r === undefined ? {} : r.validate(p);
+        }
+        if (p.kind === "sandbox")
+          await served.sandboxes.get(p.type)?.validate(p.config);
+        if (p.kind === "tunnel")
+          await served.tunnels.get(p.type)?.validate(p.config);
         if (p.kind === "backup_destination")
           await served.backups.get(p.type)?.validate(p.config);
         if (p.kind === "executor")
@@ -2078,6 +2178,39 @@ export class Server {
           uses: this.#containerUses.filter((u) => u.provider === type),
         });
       }
+      case "provider.acquire":
+      case "provider.lookup":
+      case "provider.reconcile":
+      case "provider.sweep":
+      case "provider.unsaved": {
+        const type = params(typed, raw).type;
+        const r = served.resources.get(type);
+        if (r === undefined) throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return r.serve(method, raw, {
+          ...ctx,
+          dir: this.#resourceDirs[type] ?? "",
+          stateDir: this.#stateDir,
+          site: (id: string) => site(ctx, type, id),
+        });
+      }
+      case "sandbox_provider.plan":
+      case "sandbox_provider.adopt": {
+        const type = params(typed, raw).type;
+        const sb = served.sandboxes.get(type);
+        if (sb === undefined) throw notFound(method);
+        return sb.serve(method, raw, {
+          host: this.host,
+          signal,
+          stateDir: this.#stateDir,
+        });
+      }
+      case "tunnel.run": {
+        const type = params(typed, raw).type;
+        const tn = served.tunnels.get(type);
+        if (tn === undefined) throw notFound(method);
+        return tn.run(raw, { host: this.host, signal });
+      }
       case "executor.run":
       case "executor.recover":
       case "executor.resume":
@@ -2190,6 +2323,7 @@ export class Server {
     this.#stateDir = p.state_dir;
     this.#containerDirs = { ...(p.container_dirs ?? {}) };
     this.#executorDirs = { ...(p.executor_dirs ?? {}) };
+    this.#resourceDirs = { ...(p.resource_dirs ?? {}) };
     this.#containerHost = p.container_host ?? "";
     this.#formerHosts = [...(p.container_former_hosts ?? [])];
     return {

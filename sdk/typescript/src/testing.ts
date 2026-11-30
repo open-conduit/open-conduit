@@ -7,11 +7,16 @@
 // the extension (configure, operation, route, samples, reconcile, webhook,
 // trigger, task, check, validate, a secret scheme's serve, store and
 // delete, a credential verifier's verify, a container provider's
-// container_provider.* methods, and call for any other method)
+// container_provider.* methods, a resource provider's provider.* methods
+// with the provider.owner_status and site.run they call back, a sandbox
+// provider's plan and adopt, a tunnel provider's tunnel.run with the URLs
+// it publishes, and call for any other method)
 // and inspects what it wrote (kv, events, artifacts, progress). The
 // container provider checks (checkContainerProvider, checkContainerPlacer,
 // checkContainerForwarder) hold a provider to the contract the Go
-// conformance suite does, the forward's served under a CA of its own.
+// conformance suite does, the forward's served under a CA of its own, and
+// checkResourceProvider, checkSandboxProvider and checkTunnelProvider to
+// the contract the host's adapters rely on.
 //
 // It is not the host: causal depth and rate limits, timers, Work control and
 // config.* are not served (they answer unsupported). Nothing here reads a
@@ -28,6 +33,8 @@ import {
   SecretRefusal,
 } from "./errors.ts";
 import { ContainerLabel, type Extension } from "./extension.ts";
+import type { ResourceOwnerStatus } from "./resources.ts";
+import { checkPublicURL } from "./tunnel.ts";
 import {
   type Persist,
   type TestExecutor,
@@ -60,8 +67,19 @@ import {
   EventAcceptParams,
   ExecutorKnownParams,
   PersistRecoveryParams,
+  OwnerStatusParams,
+  type Payload,
+  ProviderUnsavedResult,
   type Resource,
   ResourceAcquireParams,
+  ResourceReport,
+  ResourceResult,
+  ResourceSweepReport,
+  type ResourceUnsaved,
+  SandboxPlan,
+  SiteRunParams,
+  TunnelURLParams,
+  ValidateResult,
   ResourceLookupParams,
   IngressDeliverParams,
   KVCommitParams,
@@ -167,11 +185,20 @@ export interface TestHostOptions {
   containerFormerHosts?: string[];
   /** The state directories of the extension's executors, by name, given at initialize (default <stateDir>/executors/<name>). */
   executorDirs?: Record<string, string>;
+  /** The state directories of the extension's resource provider types, by type, given at initialize (default <stateDir>/resources/<type>). */
+  resourceDirs?: Record<string, string>;
   /** Answers a run's resource.acquire and resource.lookup, as the binding's resource provider would. */
   resources?: {
     acquire?: (p: Infer<typeof ResourceAcquireParams>) => Resource;
     lookup?: (ref: string) => Resource;
   };
+  /**
+   * The sites a resource provider declared with sites may run commands at,
+   * by ID: an acquisition given one runs there under its call, and
+   * site.run naming one without a call reaches it as the host's resolver
+   * would.
+   */
+  sites?: Record<string, TestSite>;
 }
 
 /** What an operation returned: a handler's output, a wait's plan, an emission's Event and commit output. */
@@ -374,6 +401,15 @@ export class TestHost {
     string,
     (ids: string[]) => Iterable<string> | Promise<Iterable<string>>
   >();
+  /** The reconciles and sweeps in progress, by ID: what provider.owner_status quoting it answers. */
+  readonly #reconciles = new Map<string, TestStatusFn>();
+  /** The acquisitions in progress at a site, by call ID: where site.run quoting it runs. */
+  readonly #siteCalls = new Map<string, { type: string; site: string }>();
+  /** The tunnel runs the host holds open, by run ID: where tunnel.url quoting it goes. */
+  readonly #tunnelRuns = new Map<
+    string,
+    (url: string, refused: boolean) => void
+  >();
 
   constructor(ext: Extension, o: TestHostOptions) {
     this.#ext = ext;
@@ -406,6 +442,7 @@ export class TestHost {
       state_dir: this.stateDir,
       ...this.#containerInit(),
       ...this.#executorInit(),
+      ...this.#resourceInit(),
     });
   }
 
@@ -419,6 +456,21 @@ export class TestHost {
         names.map((n) => [
           n,
           this.#o.executorDirs?.[n] ?? `${this.stateDir}/executors/${n}`,
+        ]),
+      ),
+    };
+  }
+
+  #resourceInit(): Record<string, unknown> {
+    const types = (this.#ext.manifest.provides.resources ?? []).map(
+      (r) => r.type,
+    );
+    if (types.length === 0) return {};
+    return {
+      resource_dirs: Object.fromEntries(
+        types.map((typ) => [
+          typ,
+          this.#o.resourceDirs?.[typ] ?? `${this.stateDir}/resources/${typ}`,
         ]),
       ),
     };
@@ -1123,6 +1175,209 @@ export class TestHost {
   }
 
   /**
+   * The extension's resource provider of type as the host reaches it over
+   * the wire (extproc's remoteProvider): each call one provider.* or
+   * validate request. reconcile and sweep answer the provider's
+   * provider.owner_status from status while they run, and an acquisition
+   * given a site runs its site.run there, as the host does.
+   */
+  resourceProvider(type: string): TestResourceProvider {
+    const decl = this.#ext.manifest.provides.resources?.find(
+      (r) => r.type === type,
+    );
+    const call = async <S extends Type<unknown>>(
+      schema: S,
+      method: string,
+      p: Record<string, unknown>,
+    ): Promise<Infer<S>> =>
+      result(schema, method, await this.#conn.call(method, { type, ...p }));
+    const passes = async <T>(
+      status: TestStatusFn,
+      fn: (id: string) => Promise<T>,
+    ): Promise<T> => {
+      const id = randomBytes(8).toString("hex");
+      this.#reconciles.set(id, status);
+      try {
+        return await fn(id);
+      } finally {
+        this.#reconciles.delete(id);
+      }
+    };
+    const validate = (kind: string, config: unknown, mode?: string) =>
+      call(ValidateResult, "validate", {
+        kind,
+        config: config ?? {},
+        ...(mode ? { mode } : {}),
+      });
+    return {
+      acquire: async (owner, config, r = {}) => {
+        let siteCall: string | undefined;
+        if (r.site !== undefined && decl?.sites) {
+          siteCall = randomBytes(8).toString("hex");
+          this.#siteCalls.set(siteCall, { type, site: r.site });
+        }
+        try {
+          const out = await call(ResourceResult, "provider.acquire", {
+            owner,
+            config: { schema: "core.config.resource.v1", data: config ?? {} },
+            ...(r.mode ? { mode: r.mode } : {}),
+            params: r.params ?? {},
+            ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
+              ? { host_env: r.hostEnv }
+              : {}),
+            ...(r.files?.length ? { files: r.files } : {}),
+            ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
+          });
+          return {
+            resource: out.resource,
+            log: out.log ?? "",
+            setupFailed: out.setup_failed === true,
+          };
+        } finally {
+          if (siteCall) this.#siteCalls.delete(siteCall);
+        }
+      },
+      lookup: async (owner, ref) =>
+        (await call(ResourceResult, "provider.lookup", { owner, ref }))
+          .resource,
+      reconcile: (status) =>
+        passes(status, (id) =>
+          call(ResourceReport, "provider.reconcile", { reconcile: id }),
+        ),
+      sweep: (status) =>
+        passes(status, (id) =>
+          call(ResourceSweepReport, "provider.sweep", { reconcile: id }),
+        ),
+      unsaved: async () =>
+        (await call(ProviderUnsavedResult, "provider.unsaved", {})).resources ??
+        [],
+      modeDefault: async (config) =>
+        (await validate("resource_mode", config)).mode ?? "",
+      sandboxWorkspace: async (config, mode) => {
+        await validate("resource_sandbox", config, mode);
+      },
+      needsSite: async (config) =>
+        (await validate("resource_site", config)).site === true,
+    };
+  }
+
+  /**
+   * The extension's sandbox provider of type as the host reaches it over
+   * the wire (extproc's remoteSandbox): plan answers the plan with the
+   * digest the host pins (sandboxDigest), and adopt is one call.
+   */
+  sandboxProvider(type: string): TestSandboxProvider {
+    return {
+      plan: async (owner, policy, needs, launch) => {
+        const plan = result(
+          SandboxPlan,
+          "sandbox_provider.plan",
+          await this.#conn.call("sandbox_provider.plan", {
+            type,
+            owner,
+            config: {
+              schema: "core.config.sandbox.v1",
+              data: policy.config ?? {},
+            },
+            paths: policy.paths ?? {},
+            needs,
+            launch,
+          }),
+        );
+        return { ...plan, digest: sandboxDigest(plan.argv ?? [], plan.data) };
+      },
+      adopt: async (plan, parent, root) => {
+        await this.#conn.call("sandbox_provider.adopt", {
+          type,
+          plan,
+          parent,
+          root,
+        });
+      },
+    };
+  }
+
+  /**
+   * The extension's tunnel provider of type as the host runs it (extproc's
+   * remoteTunnel): start holds one tunnel.run open, taking the URLs the
+   * run publishes as the host does (refusing one checkPublicURL refuses),
+   * until stop cancels it.
+   */
+  tunnelProvider(type: string): TestTunnelProvider {
+    return {
+      start: (addr, config) => {
+        const run = randomBytes(8).toString("hex");
+        const urls: string[] = [];
+        const refused: string[] = [];
+        // next hands out each URL the run publishes once, in order,
+        // refused ones included.
+        const published: { url: string; refused: boolean }[] = [];
+        let read = 0;
+        const waiting: (() => void)[] = [];
+        this.#tunnelRuns.set(run, (url, refuse) => {
+          (refuse ? refused : urls).push(url);
+          published.push({ url, refused: refuse });
+          for (const w of waiting.splice(0)) w();
+        });
+        const abort = new AbortController();
+        const ended = this.#conn
+          .call(
+            "tunnel.run",
+            {
+              type,
+              run,
+              addr,
+              config: { schema: "core.config.tunnel.v2", data: config ?? {} },
+            },
+            abort.signal,
+          )
+          .then(
+            (): { stopped: boolean; error?: unknown } => ({
+              stopped: abort.signal.aborted,
+            }),
+            (err: unknown) => ({
+              stopped: abort.signal.aborted,
+              ...(abort.signal.aborted ? {} : { error: err }),
+            }),
+          )
+          .finally(() => this.#tunnelRuns.delete(run));
+        const take = (): string => {
+          const got = published[read++]!;
+          if (got.refused)
+            throw new Error(
+              `the host refused the URL ${JSON.stringify(got.url)}: a public URL is an http(s) URL with a host and no credentials`,
+            );
+          return got.url;
+        };
+        return {
+          urls,
+          refused,
+          next: async () => {
+            if (read < published.length) return take();
+            const more = await Promise.race([
+              new Promise<true>((resolve) => waiting.push(() => resolve(true))),
+              ended,
+            ]);
+            if (more === true && read < published.length) return take();
+            throw more === true
+              ? new Error("the tunnel run published nothing")
+              : (more.error ??
+                  new Error("the tunnel run ended before publishing a URL"));
+          },
+          ended,
+          stop: async () => {
+            abort.abort();
+            await ended;
+          },
+        };
+      },
+      validate: async (config) => {
+        await this.#conn.call("validate", { kind: "tunnel", type, config });
+      },
+    };
+  }
+
+  /**
    * The extension's executor of name as the host reaches it over the wire
    * (extproc's remoteExecutor): run, recover and resume each one call,
    * their persist_recovery answered by the persist the call was given
@@ -1506,6 +1761,91 @@ export class TestHost {
           );
         return { resource: got };
       }
+      case "provider.owner_status": {
+        const p = params(OwnerStatusParams, raw);
+        const status = this.#reconciles.get(p.reconcile);
+        if (status === undefined)
+          throw new ProtocolError(
+            Code.Conflict,
+            "no provider.reconcile in progress under that ID",
+          );
+        const st = await status(p.owner);
+        return {
+          known: st.known ?? false,
+          execution_done: st.executionDone ?? false,
+          execution_succeeded: st.executionSucceeded ?? false,
+          work_done: st.workDone ?? false,
+          work_succeeded: st.workSucceeded ?? false,
+          ...(st.mounts?.length ? { mounts: st.mounts } : {}),
+        };
+      }
+      case "site.run": {
+        const p = params(SiteRunParams, raw);
+        const declared = this.#ext.manifest.provides.resources?.some(
+          (r) => r.type === p.type && r.sites,
+        );
+        if (!declared)
+          throw new ProtocolError(
+            Code.Unauthorized,
+            "the extension declares no resource type with sites by that name",
+          );
+        let id = p.site ?? "";
+        if (p.call) {
+          const at = this.#siteCalls.get(p.call);
+          if (at === undefined || at.type !== p.type)
+            throw new ProtocolError(
+              Code.Conflict,
+              "no provider.acquire in progress under that call",
+            );
+          if (id !== "" && id !== at.site)
+            throw new ProtocolError(
+              Code.Unauthorized,
+              "the call's acquisition is at another site",
+            );
+          id = at.site;
+        } else if (id === "")
+          throw new ProtocolError(
+            Code.Invalid,
+            "site.run names no call and no site",
+          );
+        const site = this.#o.sites?.[id];
+        if (site === undefined)
+          throw new ProtocolError(Code.SiteUnavailable, "no such site");
+        const c = p.command;
+        const out = await site({
+          argv: [...(c.argv ?? [])],
+          dir: c.dir ?? "",
+          env: [...(c.env ?? [])],
+          stdin: bytes(c.stdin),
+          timeoutMs: c.timeout_millis ?? 0,
+        });
+        const stdout = toBytes(out.stdout ?? "");
+        const stderr = toBytes(out.stderr ?? "");
+        return {
+          exit_code: out.exitCode,
+          ...(stdout.length ? { stdout: base64(stdout) } : {}),
+          ...(stderr.length ? { stderr: base64(stderr) } : {}),
+        };
+      }
+      case "tunnel.url": {
+        const p = params(TunnelURLParams, raw);
+        const publish = this.#tunnelRuns.get(p.run);
+        if (publish === undefined)
+          throw new ProtocolError(
+            Code.Conflict,
+            "no tunnel.run in progress under that ID",
+          );
+        // Webhooks are pointed at it: only what a public_url could be.
+        if (p.url !== "" && !checkPublicURL(p.url)) {
+          publish(p.url, true);
+          throw new ProtocolError(
+            Code.Invalid,
+            "a public URL is an http(s) URL with a host and no credentials",
+          );
+        }
+        publish(p.url, false);
+        return {};
+      }
       case "wait.progress": {
         const p = params(
           t.object(
@@ -1859,6 +2199,109 @@ function inNamespace(name: string, ns: string, sep: string): boolean {
   );
 }
 
+// Resource, sandbox and tunnel providers.
+
+/** A site of the test host: runs one command, as a placement's machine would. */
+export type TestSite = (cmd: {
+  argv: string[];
+  dir: string;
+  env: string[];
+  stdin: Uint8Array;
+  timeoutMs: number;
+}) =>
+  | { exitCode: number; stdout?: Value; stderr?: Value }
+  | Promise<{ exitCode: number; stdout?: Value; stderr?: Value }>;
+
+/** An owner's durable status as a test reports it; unset fields are false. */
+export type TestStatusFn = (
+  owner: ResourceOwner,
+) => Partial<ResourceOwnerStatus> | Promise<Partial<ResourceOwnerStatus>>;
+
+/** What an acquisition answered: the resource, the provider's log, and whether its setup failed. */
+export interface TestAcquired {
+  resource: Resource;
+  log: string;
+  setupFailed: boolean;
+}
+
+/**
+ * A resource provider type reached over the wire, as the host's adapter
+ * reaches a package's: each call one request, a refusal thrown as the
+ * ProtocolError it crossed as.
+ */
+export interface TestResourceProvider {
+  acquire(
+    owner: ResourceOwner,
+    config: unknown,
+    request?: {
+      mode?: string;
+      params?: Payload;
+      files?: string[];
+      hostEnv?: Record<string, string>;
+      /** The site the launch is placed at (TestHostOptions.sites), given only to a type declared with sites. */
+      site?: string;
+    },
+  ): Promise<TestAcquired>;
+  lookup(owner: ResourceOwner, ref: string): Promise<Resource>;
+  reconcile(status: TestStatusFn): Promise<ResourceReport>;
+  sweep(status: TestStatusFn): Promise<ResourceSweepReport>;
+  unsaved(): Promise<ResourceUnsaved[]>;
+  /** validate resource_mode: the mode the config names, "" for none. */
+  modeDefault(config: unknown): Promise<string>;
+  /** validate resource_sandbox: throws the refusal, whose detail is the operator's reason. */
+  sandboxWorkspace(config: unknown, mode?: string): Promise<void>;
+  /** validate resource_site. */
+  needsSite(config: unknown): Promise<boolean>;
+}
+
+/** The policy of one sandboxed launch a test plans (extension.SandboxPolicy). */
+export interface TestSandboxPolicy {
+  /** The binding's sandbox config. */
+  config: unknown;
+  paths?: SandboxPaths;
+}
+
+/** A sandbox provider type reached over the wire. */
+export interface TestSandboxProvider {
+  /** The plan, with the digest the host pins. */
+  plan(
+    owner: ResourceOwner,
+    policy: TestSandboxPolicy,
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  ): Promise<SandboxPlan>;
+  adopt(plan: SandboxPlan, parent: number, root: number): Promise<void>;
+}
+
+/** One tunnel run the test host holds open. */
+export interface TestTunnelRun {
+  /** Every URL the run published and the host took, in order ("" while it was down). */
+  readonly urls: string[];
+  /** The URLs the host refused. */
+  readonly refused: string[];
+  /** The next published URL not yet read; rejects with a URL the host refused, or if the run ends first. */
+  next(): Promise<string>;
+  /** Settles when the run's call does: stopped by stop, or ended on its own (error is its refusal). */
+  readonly ended: Promise<{ stopped: boolean; error?: unknown }>;
+  /** Cancels the run, as the host does when it no longer wants the tunnel. */
+  stop(): Promise<void>;
+}
+
+/** A tunnel provider type the test host runs. */
+export interface TestTunnelProvider {
+  start(addr: string, config: unknown): TestTunnelRun;
+  /** validate (kind tunnel): throws the refusal. */
+  validate(config: unknown): Promise<void>;
+}
+
+/** A sandbox plan's digest as the host pins it (extension.SandboxDigest). */
+export function sandboxDigest(argv: string[], data: unknown): string {
+  return (
+    "sha256:" +
+    createHash("sha256").update(JSON.stringify({ argv, data })).digest("hex")
+  );
+}
+
 // Container providers.
 
 /** The policy of one launch a test plans (extension.ContainerPolicy). */
@@ -1948,6 +2391,14 @@ function hostLabelled(owner: ResourceOwner, s: ContainerState): boolean {
   );
 }
 
+export {
+  type ResourceFixture,
+  type SandboxFixture,
+  type TunnelFixture,
+  checkResourceProvider,
+  checkSandboxProvider,
+  checkTunnelProvider,
+} from "./providertest.ts";
 export {
   checkContainerForwarder,
   checkContainerPlacer,

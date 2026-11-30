@@ -191,6 +191,9 @@ export const InitializeParams = t.object(
     // The state directories of the executors the extension declares, by
     // name: an executor keeps its runs under its own.
     executor_dirs: t.optional(t.record(t.string())),
+    // The state directories of the resource provider types the extension
+    // declares, by type: a provider keeps its leases and workspaces there.
+    resource_dirs: t.optional(t.record(t.string())),
   },
   open,
 );
@@ -274,6 +277,8 @@ export const ValidateParams = t.object(
     type: t.string(),
     config: t.optional(t.any()),
     secret_names: t.optional(t.array(t.string())),
+    // The resource mode the binding's executor requests, for kind resource_sandbox only ("" for the config's default).
+    mode: t.optional(t.string()),
   },
   open,
 );
@@ -1801,6 +1806,245 @@ export const ResourceResult = t.object(
 );
 export type ResourceResult = Infer<typeof ResourceResult>;
 
+// Resource, sandbox and tunnel providers: provider.*, sandbox_provider.*
+// and tunnel.run (protocol/surfaces.go). The host binds a resource provider
+// to an attempt (extension.BindResources) and drives its reconcile and
+// sweep from durable owner state, which the package reads back through
+// provider.owner_status; a sandbox provider wraps one launch, the host
+// pinning the plan's digest; a tunnel provider holds tunnel.run open while
+// the host wants the tunnel, reporting each public URL through tunnel.url.
+
+/** The site of one acquisition: its ID, and the call ID site.run quotes to run a command there. */
+export const AcquireSite = t.object(
+  {
+    id: t.string(),
+    call: t.string(),
+  },
+  open,
+);
+export type AcquireSite = Infer<typeof AcquireSite>;
+
+export const ProviderAcquireParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    config: Payload,
+    mode: t.optional(t.string()),
+    params: Payload,
+    // The host's values of the variables the binding's resource names in its pass_env.
+    host_env: t.optional(t.record(t.string())),
+    files: t.optional(t.array(t.string())),
+    // Given only to a provider declared with sites.
+    site: t.optional(AcquireSite),
+  },
+  open,
+);
+export type ProviderAcquireParams = Infer<typeof ProviderAcquireParams>;
+
+export const ProviderLookupParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    ref: t.string(),
+  },
+  open,
+);
+export type ProviderLookupParams = Infer<typeof ProviderLookupParams>;
+
+/** A command a resource provider runs at a site (site.run): at its acquisition's site under call, or at a site it names. */
+export const SiteRunParams = t.object(
+  {
+    type: t.string(),
+    call: t.optional(t.string()),
+    site: t.optional(t.string()),
+    command: SiteCommand,
+  },
+  open,
+);
+export type SiteRunParams = Infer<typeof SiteRunParams>;
+
+/** Asks the host for a lease owner's durable status while a reconcile or sweep runs. */
+export const OwnerStatusParams = t.object(
+  {
+    reconcile: t.string(),
+    owner: ResourceOwner,
+  },
+  open,
+);
+export type OwnerStatusParams = Infer<typeof OwnerStatusParams>;
+
+export const OwnerStatus = t.object(
+  {
+    known: t.boolean(),
+    execution_done: t.boolean(),
+    execution_succeeded: t.boolean(),
+    work_done: t.boolean(),
+    work_succeeded: t.boolean(),
+    // Host paths live containers hold.
+    mounts: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type OwnerStatus = Infer<typeof OwnerStatus>;
+
+/** The reconcile (or sweep) ID provider.owner_status quotes while the pass runs. */
+export const ProviderReconcileParams = t.object(
+  {
+    type: t.string(),
+    reconcile: t.string(),
+  },
+  open,
+);
+export type ProviderReconcileParams = Infer<typeof ProviderReconcileParams>;
+
+export const ResourceLeaseReport = t.object(
+  {
+    ref: t.string(),
+    mode: t.string(),
+    state: t.string(),
+    code: t.optional(t.string()),
+    // RFC 3339; Go's zero time when there is none.
+    retain_until: t.string(),
+  },
+  open,
+);
+export type ResourceLeaseReport = Infer<typeof ResourceLeaseReport>;
+
+export const ResourceReport = t.object(
+  {
+    active: t.integer(),
+    released: t.integer(),
+    removed: t.integer(),
+    retained: t.integer(),
+    attention: t.optional(t.array(ResourceLeaseReport)),
+  },
+  open,
+);
+export type ResourceReport = Infer<typeof ResourceReport>;
+
+export const ResourceSpare = t.object(
+  {
+    ref: t.string(),
+    mode: t.optional(t.string()),
+    spare: t.string(),
+    kept: t.optional(t.string()),
+  },
+  open,
+);
+export type ResourceSpare = Infer<typeof ResourceSpare>;
+
+export const ResourceSweepReport = t.object(
+  {
+    removed: t.optional(t.array(ResourceSpare)),
+    kept: t.optional(t.array(ResourceSpare)),
+  },
+  open,
+);
+export type ResourceSweepReport = Infer<typeof ResourceSweepReport>;
+
+export const ResourceUnsaved = t.object(
+  {
+    ref: t.string(),
+    mode: t.optional(t.string()),
+    path: t.optional(t.string()),
+    site: t.optional(t.string()),
+    kept: t.string(),
+  },
+  open,
+);
+export type ResourceUnsaved = Infer<typeof ResourceUnsaved>;
+
+export const ProviderUnsavedParams = t.object(
+  {
+    type: t.string(),
+  },
+  open,
+);
+export type ProviderUnsavedParams = Infer<typeof ProviderUnsavedParams>;
+
+export const ProviderUnsavedResult = t.object(
+  {
+    resources: t.optional(t.array(ResourceUnsaved)),
+  },
+  open,
+);
+export type ProviderUnsavedResult = Infer<typeof ProviderUnsavedResult>;
+
+/** A wrapped launch (extension.SandboxPlan); the host computes the digest itself from argv and data. */
+export const SandboxPlan = t.object(
+  {
+    argv: t.nullable(t.array(t.string())),
+    env: t.optional(t.array(t.string())),
+    digest: t.optional(t.string()),
+    // What an interrupt can promise: term or kill.
+    signals: t.optional(t.string()),
+    summary: t.optional(t.string()),
+    data: t.optional(Payload),
+    // Where the wrapper runs the plan's argv, when not the launch's directory.
+    dir: t.optional(t.string()),
+  },
+  open,
+);
+export type SandboxPlan = Infer<typeof SandboxPlan>;
+
+export const SandboxProviderPlanParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    config: Payload,
+    paths: SandboxPaths,
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  },
+  open,
+);
+export type SandboxProviderPlanParams = Infer<typeof SandboxProviderPlanParams>;
+
+export const SandboxProviderAdoptParams = t.object(
+  {
+    type: t.string(),
+    plan: SandboxPlan,
+    parent: t.integer(),
+    root: t.integer(),
+  },
+  open,
+);
+export type SandboxProviderAdoptParams = Infer<
+  typeof SandboxProviderAdoptParams
+>;
+
+/** One run of a tunnel, held open until the host cancels it; tunnel.url quotes run. */
+export const TunnelRunParams = t.object(
+  {
+    type: t.string(),
+    run: t.string(),
+    addr: t.string(),
+    config: Payload,
+  },
+  open,
+);
+export type TunnelRunParams = Infer<typeof TunnelRunParams>;
+
+/** A running tunnel's public URL, "" while it is down. */
+export const TunnelURLParams = t.object(
+  {
+    run: t.string(),
+    url: t.string(),
+  },
+  open,
+);
+export type TunnelURLParams = Infer<typeof TunnelURLParams>;
+
+/** The answer to validate for the kinds that answer more than a refusal: the mode (resource_mode) and whether a config can only be made at a site (resource_site). */
+export const ValidateResult = t.object(
+  {
+    mode: t.optional(t.string()),
+    site: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ValidateResult = Infer<typeof ValidateResult>;
+
 // Wait and emit operations.
 
 /**
@@ -2060,6 +2304,56 @@ export const BackupDestinationDecl = t.object(
   open,
 );
 export type BackupDestinationDecl = Infer<typeof BackupDestinationDecl>;
+
+/** A resource config field safe to show the operator, with its type and default (protocol.SettingDecl). */
+export const SettingDecl = t.object(
+  {
+    field: t.string(),
+    type: t.string(),
+    default: t.optional(t.any()),
+  },
+  open,
+);
+export type SettingDecl = Infer<typeof SettingDecl>;
+
+export const ResourceDecl = t.object(
+  {
+    type: t.string(),
+    modes: t.array(t.string()),
+    // It names the mode a resource config sets as its default (validate resource_mode).
+    mode_default: t.optional(t.boolean()),
+    // It refuses a resource config a sandboxed executor can't use (validate resource_sandbox).
+    sandbox: t.optional(t.boolean()),
+    // It removes spare resources no lease release covers (provider.sweep).
+    sweep: t.optional(t.boolean()),
+    // It reports the resources holding work that exists only there (provider.unsaved).
+    unsaved: t.optional(t.boolean()),
+    // It makes resources at the site a launch is placed at (site.run, validate resource_site).
+    sites: t.optional(t.boolean()),
+    settings: t.optional(t.array(SettingDecl)),
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type ResourceDecl = Infer<typeof ResourceDecl>;
+
+export const SandboxDecl = t.object(
+  {
+    type: t.string(),
+  },
+  open,
+);
+export type SandboxDecl = Infer<typeof SandboxDecl>;
+
+export const TunnelDecl = t.object(
+  {
+    type: t.string(),
+    // The tunnel config's fields (settings.webhooks.tunnel.config).
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type TunnelDecl = Infer<typeof TunnelDecl>;
 
 export const ContainerDecl = t.object(
   {
@@ -2457,7 +2751,10 @@ export const Provides = t.object(
     checks: t.optional(t.array(CheckDecl)),
     verifiers: t.optional(t.array(VerifierDecl)),
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),
+    resources: t.optional(t.array(ResourceDecl)),
+    sandboxes: t.optional(t.array(SandboxDecl)),
     containers: t.optional(t.array(ContainerDecl)),
+    tunnels: t.optional(t.array(TunnelDecl)),
     backup_destinations: t.optional(t.array(BackupDestinationDecl)),
     executors: t.optional(t.array(ExecutorDecl)),
     annotate: t.optional(t.boolean()),
@@ -2532,6 +2829,46 @@ export const ContainerCase = t.object(
 );
 export type ContainerCase = Infer<typeof ContainerCase>;
 
+/**
+ * A resource config and the answers config check must get for it
+ * (resources.workspace): mode_default, the mode validate resource_mode
+ * names, and sandbox_refused, whether validate resource_sandbox refuses it
+ * for a binding whose executor requests mode.
+ */
+export const ResourceCase = t.object(
+  {
+    type: t.string(),
+    config: t.optional(t.any()),
+    mode_default: t.optional(t.string()),
+    mode: t.optional(t.string()),
+    sandbox_refused: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ResourceCase = Infer<typeof ResourceCase>;
+
+/** A sandbox config of a declared sandbox type and whether validate (kind sandbox) must refuse it (sandboxes.policy). */
+export const SandboxCase = t.object(
+  {
+    type: t.string(),
+    config: t.optional(t.any()),
+    refused: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SandboxCase = Infer<typeof SandboxCase>;
+
+/** A tunnel config of a declared tunnel type and whether validate (kind tunnel) must refuse it (tunnels.policy). */
+export const TunnelCase = t.object(
+  {
+    type: t.string(),
+    config: t.optional(t.any()),
+    refused: t.optional(t.boolean()),
+  },
+  open,
+);
+export type TunnelCase = Infer<typeof TunnelCase>;
+
 /** The binding config an attempt of executor.conformance runs with; it must finish on its own. */
 export const ExecutorCase = t.object(
   {
@@ -2566,8 +2903,11 @@ export const Fixture = t.object(
     operations: t.optional(t.array(OperationCase)),
     executor: t.optional(ExecutorCase),
     inject: t.optional(InjectCase),
-    verifiers: t.optional(t.array(VerifierCase)),
+    resources: t.optional(t.array(ResourceCase)),
+    sandboxes: t.optional(t.array(SandboxCase)),
     containers: t.optional(t.array(ContainerCase)),
+    tunnels: t.optional(t.array(TunnelCase)),
+    verifiers: t.optional(t.array(VerifierCase)),
   },
   open,
 );

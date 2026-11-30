@@ -220,6 +220,33 @@ var typescriptWire = map[string]any{
 	"ProbeRunParams":                  protocol.ProbeRunParams{},
 	"ProbeRunResult":                  protocol.ProbeRunResult{},
 	"PageDecl":                        protocol.PageDecl{},
+	"AcquireSite":                     protocol.AcquireSite{},
+	"ProviderAcquireParams":           protocol.ProviderAcquireParams{},
+	"ProviderLookupParams":            protocol.ProviderLookupParams{},
+	"SiteRunParams":                   protocol.SiteRunParams{},
+	"OwnerStatusParams":               protocol.OwnerStatusParams{},
+	"OwnerStatus":                     protocol.OwnerStatus{},
+	"ProviderReconcileParams":         protocol.ProviderReconcileParams{},
+	"ResourceLeaseReport":             protocol.ResourceLeaseReport{},
+	"ResourceReport":                  protocol.ResourceReport{},
+	"ResourceSpare":                   protocol.ResourceSpare{},
+	"ResourceSweepReport":             protocol.ResourceSweepReport{},
+	"ResourceUnsaved":                 protocol.ResourceUnsaved{},
+	"ProviderUnsavedParams":           protocol.ProviderUnsavedParams{},
+	"ProviderUnsavedResult":           protocol.ProviderUnsavedResult{},
+	"SandboxPlan":                     protocol.SandboxPlan{},
+	"SandboxProviderPlanParams":       protocol.SandboxProviderPlanParams{},
+	"SandboxProviderAdoptParams":      protocol.SandboxProviderAdoptParams{},
+	"TunnelRunParams":                 protocol.TunnelRunParams{},
+	"TunnelURLParams":                 protocol.TunnelURLParams{},
+	"ValidateResult":                  protocol.ValidateResult{},
+	"SettingDecl":                     protocol.SettingDecl{},
+	"ResourceDecl":                    protocol.ResourceDecl{},
+	"SandboxDecl":                     protocol.SandboxDecl{},
+	"TunnelDecl":                      protocol.TunnelDecl{},
+	"ResourceCase":                    protocol.ResourceCase{},
+	"SandboxCase":                     protocol.SandboxCase{},
+	"TunnelCase":                      protocol.TunnelCase{},
 }
 
 // Messages the SDK decodes (the host sends them); the rest it only sends.
@@ -238,6 +265,7 @@ var typescriptInbound = map[string]bool{
 	"ResourceOwner": true, "SandboxNeeds": true, "SandboxLaunch": true, "SandboxPaths": true, "ContainerRef": true, "ContainerPlan": true, "ContainerPin": true, "ContainerProviderPlanParams": true, "ContainerProviderCreateParams": true, "ContainerProviderRefParams": true, "ContainerProviderListParams": true, "ContainerProviderForwardParams": true, "ContainerProviderPlaceParams": true, "SiteCommand": true, "ContainerProviderSiteRunParams": true, "ContainerProviderReattachParams": true, "ContainerUse": true,
 	"ActionTarget": true, "Caller": true, "WorkActionsParams": true, "WorkActParams": true, "WorkRequestsParams": true, "ViewRenderParams": true, "WorkAnnotateParams": true, "ProbeRunParams": true,
 	"Lease": true, "Outcome": true, "Execution": true, "ExecutionContext": true, "RunRequest": true, "ExecutorRunParams": true, "ExecutorWaitParams": true, "ExecutorTargetParams": true, "ExecutorSweepParams": true, "ExecutorKnown": true, "Resource": true, "ResourceResult": true,
+	"AcquireSite": true, "ProviderAcquireParams": true, "ProviderLookupParams": true, "OwnerStatus": true, "ProviderReconcileParams": true, "ProviderUnsavedParams": true, "SandboxPlan": true, "SandboxProviderPlanParams": true, "SandboxProviderAdoptParams": true, "TunnelRunParams": true,
 }
 
 var (
