@@ -18,6 +18,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -83,14 +84,30 @@ func bounded(ctx context.Context, tx *sql.Tx) error {
 type Store struct {
 	db  *sql.DB
 	loc location
+	// timing receives each write transaction's timings, when set.
+	timing atomic.Pointer[func(storage.TransactionTiming)]
 }
 
 var (
-	_ storage.Store          = (*Store)(nil)
-	_ storage.Viewer         = (*Store)(nil)
-	_ storage.Database       = (*Store)(nil)
-	_ storage.InstanceLeaser = (*Store)(nil)
+	_ storage.Store            = (*Store)(nil)
+	_ storage.Viewer           = (*Store)(nil)
+	_ storage.Database         = (*Store)(nil)
+	_ storage.InstanceLeaser   = (*Store)(nil)
+	_ storage.TransactionTimer = (*Store)(nil)
 )
+
+// TimeTransactions implements storage.TransactionTimer. A write transaction
+// waits from asking for a connection until it holds the writer lock, and
+// holds it from then until it commits or rolls back, so the wait covers the
+// pool's queue, the round trips to the server and the other writers ahead
+// of it, on this host or another sharing the state.
+func (s *Store) TimeTransactions(fn func(storage.TransactionTiming)) {
+	if fn == nil {
+		s.timing.Store(nil)
+		return
+	}
+	s.timing.Store(&fn)
+}
 
 // Open connects to the state a location names (see location), creates its
 // schema and tables when they are absent, and checks the versions of state
@@ -591,15 +608,36 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// The report is deferred first so it runs last, once the transaction
+	// has ended and its connection is back in the pool: a slow observer
+	// never lengthens the hold it reports.
+	var (
+		asked, began time.Time
+		held         time.Duration
+		committed    bool
+	)
+	if timing := s.timing.Load(); timing != nil {
+		asked = time.Now()
+		defer func() {
+			if began.IsZero() {
+				// It never got the writer: the longest waits end here.
+				(*timing)(storage.TransactionTiming{Wait: time.Since(asked)})
+				return
+			}
+			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
+		}()
+	}
 	work := context.WithoutCancel(ctx)
 	tx, err := s.db.BeginTx(work, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return mapError(err)
 	}
-	committed := false
 	defer func() {
 		if !committed {
 			_ = tx.Rollback()
+		}
+		if !began.IsZero() {
+			held = time.Since(began)
 		}
 	}()
 	if err = bounded(ctx, tx); err != nil {
@@ -607,6 +645,9 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	}
 	if _, err = tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
 		return mapError(err)
+	}
+	if !asked.IsZero() {
+		began = time.Now()
 	}
 	t := &transaction{tx: tx, ctx: ctx, now: g.Now, live: true}
 	defer func() { t.live = false }()
