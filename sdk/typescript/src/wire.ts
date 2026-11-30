@@ -194,6 +194,9 @@ export const InitializeParams = t.object(
     // The state directories of the resource provider types the extension
     // declares, by type: a provider keeps its leases and workspaces there.
     resource_dirs: t.optional(t.record(t.string())),
+    // The directory of the operator's config file, against which a
+    // relative path in a config object resolves ("" without a file).
+    config_dir: t.optional(t.string()),
   },
   open,
 );
@@ -505,6 +508,8 @@ export const SecretResolveParams = t.object(
   {
     scope_id: t.string(),
     connection: t.optional(t.string()),
+    // A binding in the scope whose executor is one of the extension's own.
+    binding: t.optional(t.string()),
     // The grant probe.serve carried, for the secrets of the connection that probe runs through.
     probe_grant: t.optional(t.string()),
     names: t.array(t.string()),
@@ -3317,6 +3322,20 @@ export const Provides = t.object(
     setup: t.optional(SetupDecl),
     // Its Work proposes configuration for the operator to review (config.candidate); it needs config.read.
     config_candidate: t.optional(t.boolean()),
+    // Calendar recurrence kinds for timer.arm (recurrence.next).
+    recurrences: t.optional(t.array(t.string())),
+    // Its wait operations' dependencies carry a filter it decides (dependency.filter); it needs a wait operation.
+    dependency_filter: t.optional(t.boolean()),
+    // Asked about other extensions' operation calls (operation.gate); it needs the operation.gate permission.
+    operation_gate: t.optional(t.boolean()),
+    // Asked before any Work's first attempt starts (work.admit); it needs the work.start_gate permission.
+    start_gate: t.optional(t.boolean()),
+    // Renders its own families for agent prompts (event.render).
+    render: t.optional(t.boolean()),
+    // Wait target kinds it resolves (target.resolve).
+    targets: t.optional(t.array(t.string())),
+    // Told when an execution's container segment ends (segment.ended).
+    segment_end: t.optional(t.boolean()),
   },
   open,
 );
@@ -3471,3 +3490,359 @@ export const CertificationFile = t.object(
   open,
 );
 export type CertificationFile = Infer<typeof CertificationFile>;
+
+// In-transaction and routing hooks (recurrence.next, dependency.filter,
+// operation.gate, work.admit, target.resolve, segment.ended, event.render)
+// and the host calls that go with them.
+
+/** A one-shot or recurring timer (domain.Timer). */
+export const Timer = t.object(
+  {
+    id: t.string(),
+    fire_at: t.string(),
+    event: Event,
+    revision: t.optional(t.integer()),
+    created_at: t.optional(t.string()),
+    updated_at: t.optional(t.string()),
+  },
+  open,
+);
+export type Timer = Infer<typeof Timer>;
+
+export const RecurrenceNextParams = t.object(
+  {
+    kind: t.string(),
+    // The recurrence's spec as timer.arm gave it: any JSON value.
+    spec: t.optional(t.any()),
+    fired: Timer,
+    now: t.string(),
+  },
+  open,
+);
+export type RecurrenceNextParams = Infer<typeof RecurrenceNextParams>;
+
+export const RecurrenceNextResult = t.object(
+  {
+    occurrence: t.optional(Event),
+    next: t.optional(Timer),
+  },
+  open,
+);
+export type RecurrenceNextResult = Infer<typeof RecurrenceNextResult>;
+
+export const DependencyFilterParams = t.object(
+  {
+    filter: Payload,
+    event: Event,
+  },
+  open,
+);
+export type DependencyFilterParams = Infer<typeof DependencyFilterParams>;
+
+export const DependencyFilterResult = t.object(
+  {
+    match: t.boolean(),
+  },
+  open,
+);
+export type DependencyFilterResult = Infer<typeof DependencyFilterResult>;
+
+export const OperationGateParams = t.object(
+  {
+    operation: t.string(),
+    owner: t.string(),
+    authority: Authority,
+    input: Payload,
+    // The capability a client made the call for, absent for the agent's own call.
+    capability: t.optional(t.string()),
+    // The called operation's sentence for a person, absent when it declares none.
+    wants: t.optional(t.string()),
+  },
+  open,
+);
+export type OperationGateParams = Infer<typeof OperationGateParams>;
+
+export const OperationGateResult = t.object(
+  {
+    wait: t.optional(WaitPlan),
+  },
+  open,
+);
+export type OperationGateResult = Infer<typeof OperationGateResult>;
+
+export const WorkAdmitParams = t.object(
+  {
+    work: Work,
+    binding: t.string(),
+    event: Event,
+  },
+  open,
+);
+export type WorkAdmitParams = Infer<typeof WorkAdmitParams>;
+
+export const StartHold = t.object(
+  {
+    reason: t.optional(t.string()),
+  },
+  open,
+);
+export type StartHold = Infer<typeof StartHold>;
+
+export const WorkAdmitResult = t.object(
+  {
+    hold: t.optional(StartHold),
+  },
+  open,
+);
+export type WorkAdmitResult = Infer<typeof WorkAdmitResult>;
+
+export const WorkSettleHoldParams = t.object(
+  {
+    work_id: t.string(),
+    admit: t.boolean(),
+    reason: t.optional(t.string()),
+    key: t.string(),
+  },
+  open,
+);
+export type WorkSettleHoldParams = Infer<typeof WorkSettleHoldParams>;
+
+export const WorkSettleHoldResult = t.object(
+  {
+    event_id: t.string(),
+  },
+  open,
+);
+export type WorkSettleHoldResult = Infer<typeof WorkSettleHoldResult>;
+
+export const TargetResolveParams = t.object(
+  {
+    scope_id: t.string(),
+    kind: t.string(),
+    name: t.string(),
+  },
+  open,
+);
+export type TargetResolveParams = Infer<typeof TargetResolveParams>;
+
+export const TargetResolveResult = t.object(
+  {
+    key: Key,
+    types: t.optional(t.array(t.string())),
+    ok: t.boolean(),
+  },
+  open,
+);
+export type TargetResolveResult = Infer<typeof TargetResolveResult>;
+
+export const SegmentEndedParams = t.object(
+  {
+    execution_id: t.string(),
+  },
+  open,
+);
+export type SegmentEndedParams = Infer<typeof SegmentEndedParams>;
+
+export const EventRenderParams = t.object(
+  {
+    event: Event,
+  },
+  open,
+);
+export type EventRenderParams = Infer<typeof EventRenderParams>;
+
+export const EventRenderResult = t.object(
+  {
+    text: t.optional(t.string()),
+    ok: t.boolean(),
+  },
+  open,
+);
+export type EventRenderResult = Infer<typeof EventRenderResult>;
+
+export const EventRenderOwnedParams = t.object(
+  {
+    event: Event,
+  },
+  open,
+);
+export type EventRenderOwnedParams = Infer<typeof EventRenderOwnedParams>;
+
+export const ScopeAuthorizeParams = t.object(
+  {
+    kind: t.string(),
+    from: t.string(),
+    to: t.string(),
+  },
+  open,
+);
+export type ScopeAuthorizeParams = Infer<typeof ScopeAuthorizeParams>;
+
+export const ScopeAuthorizeResult = t.object(
+  {
+    allowed: t.boolean(),
+    reason: t.optional(t.string()),
+  },
+  open,
+);
+export type ScopeAuthorizeResult = Infer<typeof ScopeAuthorizeResult>;
+
+export const TimerArmParams = t.object(
+  {
+    scope_id: t.string(),
+    timer: Timer,
+    expected: t.integer(),
+    kind: t.string(),
+    spec: t.any(),
+  },
+  open,
+);
+export type TimerArmParams = Infer<typeof TimerArmParams>;
+
+export const TimerCancelParams = t.object(
+  {
+    id: t.string(),
+    expected: t.integer(),
+  },
+  open,
+);
+export type TimerCancelParams = Infer<typeof TimerCancelParams>;
+
+export const WorkCancelParams = t.object(
+  {
+    work_id: t.string(),
+    expected: t.integer(),
+    reason: t.string(),
+    key: t.string(),
+  },
+  open,
+);
+export type WorkCancelParams = Infer<typeof WorkCancelParams>;
+
+export const WorkCancelResult = t.object(
+  {
+    event_id: t.string(),
+  },
+  open,
+);
+export type WorkCancelResult = Infer<typeof WorkCancelResult>;
+
+// Actions an extension takes for a person on its own surface (action.*,
+// request.list; permission action.submit).
+
+export const ActionSubmitParams = t.object(
+  {
+    scope_id: t.string(),
+    work_id: t.optional(t.string()),
+    provider: t.optional(t.string()),
+    action: t.string(),
+    input: t.optional(t.string()),
+    caller: t.string(),
+    key: t.string(),
+  },
+  open,
+);
+export type ActionSubmitParams = Infer<typeof ActionSubmitParams>;
+
+export const ActionSubmitResult = t.object(
+  {
+    event: AcceptedEvent,
+    added: t.boolean(),
+    message: t.optional(t.string()),
+  },
+  open,
+);
+export type ActionSubmitResult = Infer<typeof ActionSubmitResult>;
+
+export const ActionListParams = t.object(
+  {
+    scope_id: t.string(),
+    work_id: t.optional(t.string()),
+  },
+  open,
+);
+export type ActionListParams = Infer<typeof ActionListParams>;
+
+export const ActionOffer = t.object(
+  {
+    provider: t.string(),
+    id: t.string(),
+    label: t.string(),
+    prompt: t.optional(t.string()),
+    choices: t.optional(t.array(t.string())),
+    detail: t.optional(t.string()),
+    awaited: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ActionOffer = Infer<typeof ActionOffer>;
+
+export const ActionListResult = t.object(
+  {
+    actions: t.nullable(t.array(ActionOffer)),
+  },
+  open,
+);
+export type ActionListResult = Infer<typeof ActionListResult>;
+
+export const RequestListParams = t.object(
+  {
+    scope_id: t.string(),
+    work_id: t.string(),
+  },
+  open,
+);
+export type RequestListParams = Infer<typeof RequestListParams>;
+
+export const RequestOffer = t.object(
+  {
+    provider: t.string(),
+    id: t.string(),
+    label: t.string(),
+    detail: t.optional(t.string()),
+    action: t.optional(t.string()),
+    responders: t.optional(t.array(t.string())),
+    state: t.string(),
+    by: t.optional(t.string()),
+    settled_at: t.optional(t.string()),
+    wording: t.optional(Wording),
+  },
+  open,
+);
+export type RequestOffer = Infer<typeof RequestOffer>;
+
+export const RequestListResult = t.object(
+  {
+    requests: t.nullable(t.array(RequestOffer)),
+  },
+  open,
+);
+export type RequestListResult = Infer<typeof RequestListResult>;
+
+export const ProbeListResult = t.object(
+  {
+    probes: t.nullable(t.array(ProbeInfo)),
+  },
+  open,
+);
+export type ProbeListResult = Infer<typeof ProbeListResult>;
+
+export const EntrySandboxParams = t.object(
+  {
+    scope: t.string(),
+    entry: t.string(),
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  },
+  open,
+);
+export type EntrySandboxParams = Infer<typeof EntrySandboxParams>;
+
+export const EntrySandboxResult = t.object(
+  {
+    plan: SandboxPlan,
+    dir: t.string(),
+  },
+  open,
+);
+export type EntrySandboxResult = Infer<typeof EntrySandboxResult>;

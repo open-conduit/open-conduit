@@ -31,6 +31,7 @@ import { PassThrough } from "node:stream";
 import {
   Code,
   CredentialRefusal,
+  OperationError,
   ProtocolError,
   SecretRefusal,
 } from "./errors.ts";
@@ -141,6 +142,26 @@ import {
   WorkActionsResult,
   WorkAnnotateResult,
   WorkRequestsResult,
+  type ActionOffer,
+  ActionListParams,
+  ActionSubmitParams,
+  DependencyFilterResult,
+  EventRenderOwnedParams,
+  EventRenderResult,
+  type Key,
+  OperationGateResult,
+  RecurrenceNextResult,
+  type RequestOffer,
+  RequestListParams,
+  ScopeAuthorizeParams,
+  TargetResolveParams,
+  TargetResolveResult,
+  type Timer,
+  TimerArmParams,
+  TimerCancelParams,
+  WorkAdmitResult,
+  WorkCancelParams,
+  WorkSettleHoldParams,
 } from "./wire.ts";
 import type { ActionCaller, Panel, RequestInfo } from "./actions.ts";
 import type { TestActionProvider } from "./actiontest.ts";
@@ -190,10 +211,18 @@ export interface TestHostOptions {
     connection: string;
     values: Record<string, string>;
   }[];
+  /** Secret values a binding in a scope selects, for a binding of one of the extension's executors. */
+  bindingSecrets?: {
+    scopeId: string;
+    binding: string;
+    values: Record<string, string>;
+  }[];
   /** Seeded KV values. */
   kv?: { namespace: string; key: string; value: Value }[];
   /** The KV layout the host has recorded (default 0). */
   kvVersion?: number;
+  /** The operator's config file's directory given at initialize (default none). */
+  configDir?: string;
   /** The private state directory given at initialize (default "/sdktest/state"). */
   stateDir?: string;
   /** The authority operation calls carry; unset fields are defaulted. */
@@ -234,6 +263,67 @@ export interface TestHostOptions {
    * refused, as a host with no configuration yet refuses it.
    */
   config?: TestConfig;
+  /**
+   * Answers wait.target as the extensions that resolve a kind would:
+   * the key and types that end the target, or undefined for none. Without
+   * it wait.target is refused as unsupported.
+   */
+  waitTargets?: (
+    scopeId: string,
+    kind: string,
+    name: string,
+  ) => { key: Key; types: string[] } | undefined;
+  /**
+   * Answers scope.authorize as the operator's authorization would:
+   * undefined allows, a string is the reason it doesn't. Without it
+   * scope.authorize is refused as unsupported.
+   */
+  authorize?: (kind: string, from: string, to: string) => string | undefined;
+  /** Answers event.render_owned as the extension owning the Event's family would; undefined leaves it unrendered. */
+  renderOwned?: (event: Event) => string | undefined;
+  /**
+   * The action providers action.list, request.list and action.submit
+   * reach, for an extension with the action.submit permission. submit
+   * answers the Event the action records (accepted in the call's scope,
+   * with delivery ID "<extension>/<key>" unless it sets one, so a retry
+   * with the same key adds nothing) and the provider's message, or throws
+   * OperationError to refuse.
+   */
+  actions?: TestActions;
+}
+
+/** The action providers a test host's action.* calls reach (TestHostOptions.actions). */
+export interface TestActions {
+  offers?: (scopeId: string, workId: string) => ActionOffer[];
+  requests?: (scopeId: string, workId: string) => RequestOffer[];
+  submit?: (call: TestActionSubmit) => { event: Event; message?: string };
+}
+
+/** An action.submit as the provider sees it: the caller is {kind: the extension's name, id}. */
+export interface TestActionSubmit {
+  scopeId: string;
+  workId: string;
+  provider: string;
+  action: string;
+  input: string;
+  caller: { kind: string; id: string };
+  key: string;
+}
+
+/** A timer the extension armed (host.armTimer), as the test host holds it. */
+export interface TestTimer {
+  scopeId: string;
+  timer: Timer;
+  kind: string;
+  spec: unknown;
+}
+
+/** What one firing of a recurring timer did (TestHost.fireTimer). */
+export interface TestFiring {
+  /** The occurrence accepted, if the recurrence answered one. */
+  occurrence?: AcceptedEvent;
+  /** The timer re-armed, if the recurrence answered a next one; else the timer is gone. */
+  next?: Timer;
 }
 
 /** What an operation returned: a handler's output, a wait's plan, an emission's Event and commit output. */
@@ -421,6 +511,13 @@ export class TestHost {
   readonly #captured: TelemetryEvent[] = [];
   readonly #config: TestConfigService;
   readonly #setups = new Map<string, TestSetupSession>();
+  readonly #timers = new Map<string, TestTimer>();
+  /** The Work the extension's start gate holds, by ID: the hold's reason. */
+  readonly #holds = new Map<string, string>();
+  readonly #settled = new Map<string, string>();
+  /** The settlements by key, as the runtime dedupes them. */
+  readonly #settleKeys = new Map<string, { work: string; event: string }>();
+  readonly #cancelled = new Map<string, string>();
   /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
   readonly #probeGrants = new Map<
     string,
@@ -483,6 +580,7 @@ export class TestHost {
       protocol_versions: [1],
       host: { name: "sdktest", version: "0" },
       state_dir: this.stateDir,
+      ...(this.#o.configDir ? { config_dir: this.#o.configDir } : {}),
       ...this.#containerInit(),
       ...this.#executorInit(),
       ...this.#resourceInit(),
@@ -1775,6 +1873,297 @@ export class TestHost {
     }
   }
 
+  // In-transaction and routing hooks, asked as the host asks them.
+
+  /** The timers the extension has armed, by ID. */
+  timers(): TestTimer[] {
+    return [...this.#timers.values()].map((x) => ({
+      ...x,
+      timer: { ...x.timer },
+    }));
+  }
+
+  /**
+   * Fires one of the extension's armed timers, as the host does at its
+   * fire_at (the clock is not moved): it asks the timer's recurrence for
+   * the occurrence and the next timer (recurrence.next), checks both as
+   * the runtime does, accepts the occurrence in the timer's scope and
+   * re-arms the next, or drops the timer when there is none. A refused
+   * answer (ProtocolError invalid, unauthorized or schema) changes
+   * nothing, and the timer stays due, as an aborted firing leaves it.
+   */
+  async fireTimer(id: string): Promise<TestFiring> {
+    const armed = this.#timers.get(id);
+    if (armed === undefined)
+      throw new ProtocolError(Code.NotFound, `no timer ${id} is armed`);
+    const fired = armed.timer;
+    const now = this.now();
+    const out = result(
+      RecurrenceNextResult,
+      "recurrence.next",
+      await this.#conn.call("recurrence.next", {
+        kind: armed.kind,
+        spec: armed.spec,
+        fired,
+        now,
+      }),
+    );
+    const occ = out.occurrence;
+    if (occ !== undefined) {
+      // As extproc's adapter, then the runtime's recurrence step.
+      if (
+        !this.#ownFamily(occ.type) ||
+        !inNamespace(this.#ext.manifest.name, occ.source ?? "", "/")
+      )
+        throw unauthorized("occurrence is not the extension's");
+      this.#checkWrite(occ.data);
+      if (
+        !occ.id ||
+        !occ.delivery_id ||
+        occ.source !== fired.event.source ||
+        (occ.causation_id && occ.causation_id !== fired.event.causation_id)
+      )
+        throw invalid(
+          "an occurrence needs an ID and delivery ID, and keeps the timer's source and causal parent",
+        );
+    }
+    const next = out.next;
+    if (next !== undefined) {
+      if (
+        next.id !== fired.id ||
+        !(Date.parse(next.fire_at) > Date.parse(fired.fire_at)) ||
+        !(Date.parse(next.fire_at) > Date.parse(now)) ||
+        next.event.id === fired.event.id ||
+        (next.event.source === fired.event.source &&
+          next.event.delivery_id === fired.event.delivery_id)
+      )
+        throw invalid(
+          "the next timer keeps the timer's ID, fires later and carries a new event identity",
+        );
+      this.#checkTimerEvent(next.event);
+    }
+    const firing: TestFiring = {};
+    if (occ !== undefined)
+      firing.occurrence = this.#accept(armed.scopeId, occ, "").accepted;
+    if (next === undefined) this.#timers.delete(id);
+    else {
+      const rearmed = { ...next, revision: (fired.revision ?? 0) + 1 };
+      this.#timers.set(id, { ...armed, timer: rearmed });
+      firing.next = rearmed;
+    }
+    return firing;
+  }
+
+  /**
+   * Asks the extension's dependency filter whether event matches filter
+   * (dependency.filter), as core does for an Event on a wait's
+   * dependency. An extension that doesn't declare dependency_filter
+   * matches everything, as core matches without a filter; one that
+   * refuses the call (unreadable or undeclared) does not match.
+   */
+  async dependencyFilter(filter: Payload, event: Event): Promise<boolean> {
+    if (!this.#ext.manifest.provides.dependency_filter) return true;
+    try {
+      return result(
+        DependencyFilterResult,
+        "dependency.filter",
+        await this.#conn.call("dependency.filter", { filter, event }),
+      ).match;
+    } catch (err) {
+      if (
+        err instanceof ProtocolError &&
+        (err.code === Code.Schema ||
+          err.code === Code.Undeclared ||
+          err.code === Code.NotFound)
+      )
+        return false;
+      throw err;
+    }
+  }
+
+  /**
+   * Asks the extension's operation gate about a call to another
+   * extension's operation (operation.gate), as the toolbelt does:
+   * undefined lets it through, a plan parks the caller. An extension
+   * without the declaration or the operation.gate permission is never
+   * asked, nor about a call outside its scopes. The host fails closed: an
+   * OperationError reaches the caller as it is, and anything else (a
+   * protocol error, an unreadable plan) refuses the call as gate_failed.
+   */
+  async gate(call: {
+    operation: string;
+    owner: string;
+    input?: Payload;
+    authority?: Partial<Authority>;
+    capability?: string;
+    wants?: string;
+  }): Promise<WaitPlan | undefined> {
+    if (
+      !this.#ext.manifest.provides.operation_gate ||
+      !this.#allows("operation.gate")
+    )
+      return undefined;
+    const a = this.#authority(call.authority ?? {});
+    if (!this.#scopes.has(a.scope_id)) return undefined;
+    try {
+      const out = result(
+        OperationGateResult,
+        "operation.gate",
+        await this.#conn.call("operation.gate", {
+          operation: call.operation,
+          owner: call.owner,
+          authority: a,
+          input: call.input ?? { data: {} },
+          ...(call.capability ? { capability: call.capability } : {}),
+          ...(call.wants ? { wants: call.wants } : {}),
+        }),
+      );
+      if (out.wait !== undefined) this.#checkWrite(out.wait.output);
+      return out.wait;
+    } catch (err) {
+      if (err instanceof OperationError) throw err;
+      throw new OperationError(
+        "gate_failed",
+        `${this.#ext.manifest.name} could not decide whether this call may proceed, so it was refused`,
+      );
+    }
+  }
+
+  /**
+   * Asks the extension's start gate about a Work's first attempt
+   * (work.admit), as the runtime does: undefined lets the start through,
+   * a hold holds the Work until host.settleHold settles it (holds()). An
+   * extension without the declaration or the work.start_gate permission
+   * is never asked, nor about Work outside its scopes; what it throws
+   * refuses the start for now.
+   */
+  async admit(call: {
+    work: Work;
+    binding?: string;
+    event: Event;
+  }): Promise<{ reason: string } | undefined> {
+    if (
+      !this.#ext.manifest.provides.start_gate ||
+      !this.#allows("work.start_gate") ||
+      !this.#scopes.has(call.work.scope_id)
+    )
+      return undefined;
+    const out = result(
+      WorkAdmitResult,
+      "work.admit",
+      await this.#conn.call("work.admit", {
+        work: call.work,
+        binding: call.binding ?? "sdktest",
+        event: call.event,
+      }),
+    );
+    if (out.hold === undefined) return undefined;
+    const reason = out.hold.reason ?? "";
+    this.#holds.set(call.work.id, reason);
+    if (!this.#works.some((w) => w.id === call.work.id))
+      this.#works.push(call.work);
+    return { reason };
+  }
+
+  /** The Work the extension's start gate holds now, by ID, with each hold's reason. */
+  holds(): Record<string, string> {
+    return Object.fromEntries(this.#holds);
+  }
+
+  /** How each hold the extension settled ended, by Work ID: "admitted" or "cancelled". */
+  settled(): Record<string, string> {
+    return Object.fromEntries(this.#settled);
+  }
+
+  /** The Work the extension cancelled (work.cancel), by ID, with each reason. */
+  cancelled(): Record<string, string> {
+    return Object.fromEntries(this.#cancelled);
+  }
+
+  /**
+   * Resolves a wait target of kind in a scope through the extension
+   * (target.resolve), as the host does: only a kind it declares, only in
+   * its scopes, and nothing when it answers a type that isn't one of its
+   * families or the call fails.
+   */
+  async resolveTarget(
+    scopeId: string,
+    kind: string,
+    name: string,
+  ): Promise<{ key: Key; types: string[] } | undefined> {
+    if (
+      !(this.#ext.manifest.provides.targets ?? []).includes(kind) ||
+      !this.#scopes.has(scopeId)
+    )
+      return undefined;
+    let out: Infer<typeof TargetResolveResult>;
+    try {
+      out = result(
+        TargetResolveResult,
+        "target.resolve",
+        await this.#conn.call("target.resolve", {
+          scope_id: scopeId,
+          kind,
+          name,
+        }),
+      );
+    } catch {
+      return undefined;
+    }
+    const types = out.types ?? [];
+    if (!out.ok || !types.every((x) => this.#ownFamily(x))) return undefined;
+    return { key: out.key, types };
+  }
+
+  /**
+   * Tells the extension an execution's container segment ended
+   * (segment.ended), and waits for it, though the host doesn't: what it
+   * throws is returned rather than thrown, as the host ignores it. An
+   * extension without segment_end is never told.
+   */
+  async segmentEnded(executionId: string): Promise<unknown> {
+    if (!this.#ext.manifest.provides.segment_end) return undefined;
+    try {
+      await this.#conn.call("segment.ended", { execution_id: executionId });
+      return undefined;
+    } catch (err) {
+      return err;
+    }
+  }
+
+  /**
+   * Renders an Event for an agent's prompt through the extension
+   * (event.render), as the host does: undefined, the host's generic
+   * rendering, for an extension without render, an Event of a family it
+   * doesn't own or a payload it can't read, a failed call, or no answer.
+   */
+  async render(event: Event): Promise<string | undefined> {
+    if (!this.#ext.manifest.provides.render || !this.#ownFamily(event.type))
+      return undefined;
+    try {
+      this.#checkWrite(event.data);
+      const out = result(
+        EventRenderResult,
+        "event.render",
+        await this.#conn.call("event.render", { event }),
+      );
+      return out.ok ? (out.text ?? "") : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  #checkTimerEvent(e: Event): void {
+    if (
+      !this.#ownFamily(e.type) ||
+      !inNamespace(this.#ext.manifest.name, e.source ?? "", "/")
+    )
+      throw unauthorized("timer event is not the extension's");
+    this.#checkWrite(e.data);
+    if (!e.id || !e.delivery_id)
+      throw invalid("a timer's Event needs an ID and a delivery ID");
+  }
+
   #allows(permission: string): boolean {
     return this.#ext.manifest.permissions?.includes(permission) ?? false;
   }
@@ -1961,6 +2350,14 @@ export class TestHost {
           if (values === undefined)
             throw unauthorized(
               "connection is not bound to the extension in the scope",
+            );
+        } else if (p.binding) {
+          values = this.#o.bindingSecrets?.find(
+            (b) => b.scopeId === p.scope_id && b.binding === p.binding,
+          )?.values;
+          if (values === undefined)
+            throw unauthorized(
+              "binding's executor is not one of the extension's in the scope",
             );
         } else values = this.#o.secrets?.[p.scope_id] ?? {};
         return {
@@ -2207,6 +2604,127 @@ export class TestHost {
         });
         return {};
       }
+      case "timer.arm": {
+        const p = params(TimerArmParams, raw);
+        if (!this.#scopes.has(p.scope_id))
+          throw unauthorized("scope is not configured for this extension");
+        if (!(this.#ext.manifest.provides.recurrences ?? []).includes(p.kind))
+          throw new ProtocolError(Code.Undeclared, "recurrence not declared");
+        this.#checkTimerEvent(p.timer.event);
+        if (p.timer.event.causation_id)
+          throw invalid("a recurring timer's Event has no causal parent");
+        if (p.spec === undefined || p.spec === null)
+          throw invalid("a recurrence spec is a JSON value");
+        if (Buffer.byteLength(JSON.stringify(p.spec), "utf8") > 64 << 10)
+          throw invalid("a recurrence spec of at most 64 KiB");
+        const old = this.#timers.get(p.timer.id);
+        if (
+          (old?.timer.revision ?? 0) !== p.expected ||
+          (old === undefined && p.expected !== 0)
+        )
+          throw new ProtocolError(Code.Conflict, "timer revision changed");
+        this.#timers.set(p.timer.id, {
+          scopeId: p.scope_id,
+          timer: { ...p.timer, revision: p.expected + 1 },
+          kind: p.kind,
+          spec: p.spec,
+        });
+        return {};
+      }
+      case "timer.cancel": {
+        const p = params(TimerCancelParams, raw);
+        const old = this.#timers.get(p.id);
+        if (old === undefined) return {};
+        if (!this.#ownFamily(old.timer.event.type))
+          throw unauthorized("timer is not the extension's");
+        if ((old.timer.revision ?? 0) !== p.expected)
+          throw new ProtocolError(Code.Conflict, "timer revision changed");
+        this.#timers.delete(p.id);
+        return {};
+      }
+      case "work.cancel": {
+        const p = params(WorkCancelParams, raw);
+        const w = this.#works.find((x) => x.id === p.work_id);
+        if (w === undefined)
+          throw new ProtocolError(Code.NotFound, "no such Work");
+        if (
+          !(this.#ext.manifest.provides.work_kinds ?? []).some(
+            (k) => k.kind === w.kind,
+          )
+        )
+          throw unauthorized("work is not of the extension's kinds");
+        if (p.expected !== 0 && p.expected !== w.revision)
+          throw new ProtocolError(Code.Conflict, "work revision changed");
+        if (!this.#cancelled.has(w.id)) this.#cancelled.set(w.id, p.reason);
+        return { event_id: `sdktest-cancel/${w.id}` };
+      }
+      case "work.settle_hold": {
+        if (!this.#allows("work.start_gate"))
+          throw new ProtocolError(
+            Code.Undeclared,
+            "work.settle_hold needs the work.start_gate permission",
+          );
+        const p = params(WorkSettleHoldParams, raw);
+        // As Control.SettleGateHold: idempotent per key, a key reused
+        // for another Work a conflict, and a Work the gate doesn't hold
+        // (never held, or settled under another key) not_found, as the
+        // host answers it.
+        const prior = this.#settleKeys.get(p.key);
+        if (prior !== undefined) {
+          if (prior.work !== p.work_id)
+            throw new ProtocolError(
+              Code.Conflict,
+              "the key settled another Work",
+            );
+          return { event_id: prior.event };
+        }
+        if (!this.#holds.has(p.work_id))
+          throw new ProtocolError(
+            Code.NotFound,
+            "the Work is not held by this extension's start gate",
+          );
+        const id = `sdktest-settle/${p.key}`;
+        this.#settleKeys.set(p.key, { work: p.work_id, event: id });
+        this.#holds.delete(p.work_id);
+        this.#settled.set(p.work_id, p.admit ? "admitted" : "cancelled");
+        if (!p.admit) this.#cancelled.set(p.work_id, p.reason ?? "");
+        return { event_id: id };
+      }
+      case "event.render_owned": {
+        const p = params(EventRenderOwnedParams, raw);
+        const text = this.#o.renderOwned?.(p.event);
+        return text === undefined ? { ok: false } : { text, ok: true };
+      }
+      case "wait.target": {
+        const p = params(TargetResolveParams, raw);
+        if (!this.#scopes.has(p.scope_id))
+          throw unauthorized("scope is not configured for this extension");
+        const fn = this.#o.waitTargets;
+        if (fn === undefined)
+          throw new ProtocolError(Code.Unsupported, "wait.target");
+        const found = fn(p.scope_id, p.kind, p.name);
+        return found === undefined
+          ? { key: { source: "", external_id: "" }, ok: false }
+          : { key: found.key, types: found.types, ok: true };
+      }
+      case "scope.authorize": {
+        const p = params(ScopeAuthorizeParams, raw);
+        if (!this.#scopes.has(p.from))
+          throw unauthorized("scope is not configured for this extension");
+        if (p.kind !== "read" && p.kind !== "file")
+          throw invalid("kind is read or file");
+        const fn = this.#o.authorize;
+        if (fn === undefined)
+          throw new ProtocolError(Code.Unsupported, "scope.authorize");
+        const reason = fn(p.kind, p.from, p.to);
+        return reason === undefined
+          ? { allowed: true }
+          : { allowed: false, reason };
+      }
+      case "action.list":
+      case "request.list":
+      case "action.submit":
+        return this.#act(method, raw);
       case "wait.progress": {
         const p = params(
           t.object(
@@ -2262,6 +2780,61 @@ export class TestHost {
       Code.Unsupported,
       `${method} is not served by the test host`,
     );
+  }
+
+  #act(method: string, raw: unknown): unknown {
+    // As the host's permission catalogue checks it.
+    if (!this.#allows("action.submit"))
+      throw new ProtocolError(
+        Code.Undeclared,
+        `${method} needs the action.submit permission`,
+      );
+    const a = this.#o.actions;
+    if (method === "action.list") {
+      const p = params(ActionListParams, raw);
+      if (!this.#scopes.has(p.scope_id))
+        throw unauthorized("scope is not configured for this extension");
+      if (a?.offers === undefined)
+        throw new ProtocolError(Code.Unsupported, "action.list");
+      return { actions: a.offers(p.scope_id, p.work_id ?? "") };
+    }
+    if (method === "request.list") {
+      const p = params(RequestListParams, raw);
+      if (!this.#scopes.has(p.scope_id))
+        throw unauthorized("scope is not configured for this extension");
+      if (a?.requests === undefined)
+        throw new ProtocolError(Code.Unsupported, "request.list");
+      return { requests: a.requests(p.scope_id, p.work_id) };
+    }
+    const p = params(ActionSubmitParams, raw);
+    if (!this.#scopes.has(p.scope_id))
+      throw unauthorized("scope is not configured for this extension");
+    if (a?.submit === undefined)
+      throw new ProtocolError(Code.Unsupported, "action.submit");
+    const name = this.#ext.manifest.name;
+    const r = a.submit({
+      scopeId: p.scope_id,
+      workId: p.work_id ?? "",
+      provider: p.provider ?? "",
+      action: p.action,
+      input: p.input ?? "",
+      caller: { kind: name, id: p.caller },
+      key: p.key,
+    });
+    const { accepted, added } = this.#accept(
+      p.scope_id,
+      {
+        source: "sdktest.actions",
+        delivery_id: `${name}/${p.key}`,
+        ...r.event,
+      },
+      "",
+    );
+    return {
+      event: accepted,
+      added,
+      ...(r.message ? { message: r.message } : {}),
+    };
   }
 
   /** state.works as the host answers it (StateParams.Query, storage.SelectWorks). */

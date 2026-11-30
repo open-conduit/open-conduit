@@ -121,6 +121,21 @@ export type {
   SetupResult,
   SetupSpec,
 } from "./setup.ts";
+export type {
+  DependencyFilterFn,
+  GateCall,
+  GateWait,
+  OperationGateFn,
+  RecurrenceCall,
+  RecurrenceFn,
+  RecurrenceNext,
+  RenderFn,
+  ResolvedTarget,
+  SegmentEndFn,
+  StartCall,
+  StartGateFn,
+  TargetFn,
+} from "./hooks.ts";
 export {
   MaxRunFileBytes,
   MaxRunFiles,
