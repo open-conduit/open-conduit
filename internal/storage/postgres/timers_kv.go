@@ -122,11 +122,14 @@ func (t *transaction) FireTimer(id domain.ID, expected domain.Revision, next *do
 
 func kvOK(ns, key string) bool { return ns != "" && key != "" }
 
+// kvGet is Get's lookup, which execKV keeps for the entries a write leaves.
+const kvGet = "SELECT value FROM kv WHERE namespace=$1 AND key=$2"
+
 func (t *transaction) Get(ns, key string) ([]byte, error) {
 	if !kvOK(ns, key) || !t.live {
 		return nil, storage.ErrInvalid
 	}
-	b, err := t.lookup("SELECT value FROM kv WHERE namespace=$1 AND key=$2", ns, []byte(key))
+	b, err := t.lookup(kvGet, ns, []byte(key))
 	if err != nil {
 		return nil, err
 	}
@@ -143,16 +146,14 @@ func (t *transaction) Put(ns, key string, value []byte) error {
 	if value == nil {
 		value = []byte{}
 	}
-	_, err := t.exec("INSERT INTO kv(namespace,key,value) VALUES($1,$2,$3) ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value", ns, []byte(key), value)
-	return err
+	return t.execKV("INSERT INTO kv(namespace,key,value) VALUES($1,$2,$3) ON CONFLICT(namespace,key) DO UPDATE SET value=excluded.value", ns, key, value, ns, []byte(key), value)
 }
 
 func (t *transaction) Delete(ns, key string) error {
 	if !kvOK(ns, key) {
 		return storage.ErrInvalid
 	}
-	_, err := t.exec("DELETE FROM kv WHERE namespace=$1 AND key=$2", ns, []byte(key))
-	return err
+	return t.execKV("DELETE FROM kv WHERE namespace=$1 AND key=$2", ns, key, nil, ns, []byte(key))
 }
 
 // List reads the keys from prefix up to the first key past every key that
