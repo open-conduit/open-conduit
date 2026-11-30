@@ -1672,6 +1672,7 @@ export class TestHost {
       ...(p.summary ? { summary: p.summary } : {}),
       ...(p.data ? { data: p.data } : {}),
       ...(p.dir ? { dir: p.dir } : {}),
+      ...(p.replays ? { replays: true } : {}),
     });
     switch (method) {
       case "sandbox.plan": {
@@ -3207,6 +3208,7 @@ export interface TestLaunchPlan {
   summary?: string;
   data?: Payload;
   dir?: string;
+  replays?: boolean;
 }
 
 /** The host's sandbox broker as a test gives it (TestHostOptions.sandbox); throwing a ProtocolError refuses with its code. */

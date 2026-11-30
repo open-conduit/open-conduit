@@ -374,7 +374,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 	if err != nil {
 		return SandboxPlan{}, err
 	}
-	if err := containerGrant(cfg, g, b, needs); err != nil {
+	if err := containerGrant(cfg, g, b, needs, atSite); err != nil {
 		return SandboxPlan{}, err
 	}
 	// No second container: the execution's containers are listed first,
@@ -659,8 +659,16 @@ func canonicalLaunch(l SandboxLaunch, roots []string) SandboxLaunch {
 // containerGrant checks the grant and the executor's needs against each
 // other: the grant never reaches into the protected set except at the
 // launch's own directories and what the host shares, and every need falls
-// inside the grant. Nothing is visible in a container unless granted.
-func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, needs SandboxNeeds) error {
+// inside the grant. Nothing is visible in a container unless granted. A
+// path in a workspace at the site (atSite) is the site's, compared as
+// written rather than through the host's links.
+func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, needs SandboxNeeds, atSite bool) error {
+	canon := func(p string) string {
+		if atSite && Within(filepath.Clean(p), []string{g.Workspace}) {
+			return filepath.Clean(p)
+		}
+		return CanonicalPath(p)
+	}
 	expand := func(list []string) []string {
 		var out []string
 		for _, s := range list {
@@ -669,7 +677,7 @@ func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, ne
 				s = b.Home + s[1:]
 			}
 			if filepath.IsAbs(s) {
-				out = append(out, CanonicalPath(s))
+				out = append(out, canon(s))
 			}
 		}
 		return out
@@ -694,12 +702,12 @@ func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, ne
 	}
 	var denied []string
 	for _, w := range needs.Write {
-		if !Within(CanonicalPath(w), write) {
+		if !Within(canon(w), write) {
 			denied = append(denied, "write "+w)
 		}
 	}
 	for _, r := range append(append([]string{}, needs.Read...), needs.ReadOnly...) {
-		if !Within(CanonicalPath(r), read) {
+		if !Within(canon(r), read) {
 			denied = append(denied, "read "+r)
 		}
 	}
@@ -857,7 +865,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	c.launched = &attached
 	c.mu.Unlock()
 	_ = os.Remove(filepath.Join(here.Run, ContainerTermMarker))
-	out := SandboxPlan{Argv: created.Argv, Env: created.Env, Digest: pin.Digest, Signals: SandboxTerm, Summary: pin.Summary}
+	out := SandboxPlan{Argv: created.Argv, Env: created.Env, Digest: pin.Digest, Signals: SandboxTerm, Summary: pin.Summary, Replays: created.Replays}
 	if from.Site != "" {
 		out.Dir = here.Run
 	}

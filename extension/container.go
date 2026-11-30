@@ -166,12 +166,19 @@ type ContainerPlan struct {
 // host refuses a size that is incomplete (a reported size gives both CPUs
 // and MemoryBytes). Reattach's is ignored: the container keeps the size it
 // was pinned with.
+//
+// Replays, on Reattach's answer only, says the new wrapper writes the
+// run's whole output from its start (ContainerReattacher), so an executor
+// starts its copy of it afresh. Without it the new wrapper relays only
+// what the run writes from the reattach on, and an executor keeps what it
+// has and adds to it.
 type ContainerCreated struct {
 	Ref       ContainerRef
 	Daemon    string
 	Argv, Env []string
 	Record    *domain.Payload
 	Size      *ContainerSize
+	Replays   bool
 }
 
 // ContainerSize is a machine's size: CPUs, which may be fractional, and
@@ -344,6 +351,21 @@ func RemoveContainer(ctx context.Context, p ContainerProvider, ref ContainerRef)
 // already is collected the same way, and the wrapper exits with its
 // status at once.
 //
+// The new wrapper writes on its own standard output and error what the
+// run writes to each from the reattach on, until it exits. A provider
+// that keeps the run's output where the run is, never only on the
+// wrapper's connection, writes everything the run has written since its
+// start first, and says so (ContainerCreated.Replays): an executor whose
+// result is the run's output (a transcript on stdout) then has all of it
+// from the new wrapper alone, even on a host that never had the first
+// wrapper's, and starts its own copy afresh. Without Replays, the
+// executor keeps the copy it has and adds to it.
+//
+// What comes back to this host's paths is what the run changed, and what
+// this host lacks of what the run has. A path this host has that the run
+// didn't change is this host's own (an executor's file in its run
+// directory, made again here), and is left as it is.
+//
 // Only one wrapper may act for a run: once a new one attaches, an earlier
 // wrapper still alive (its host cut off rather than gone) neither signals,
 // stops nor collects the run. Reattach changes nothing on a refusal, and
@@ -449,9 +471,14 @@ type ContainerBroker interface {
 	// (ContainerReattacher): the plan's argv and environment are what the
 	// executor's new wrapper runs, with Signals SandboxTerm, and the run's
 	// output comes back to run, the executor's run directory for the
-	// segment on this host. The container must be the one pinned, and
-	// running or exited but not removed. Anything else is ErrNotAdoptable,
-	// and the segment is stopped and retried as before.
+	// segment on this host. When the plan's Replays is set, the new
+	// wrapper writes the run's whole output, from its start, on its own
+	// standard output and error, so the executor starts its copy afresh;
+	// otherwise it writes only what the run writes from now on, and the
+	// executor adds that to the copy it has (ContainerReattacher). The
+	// container must be the one pinned, and running or exited but not
+	// removed. Anything else is ErrNotAdoptable, and the segment is
+	// stopped and retried as before.
 	Reattach(ctx context.Context, run string) (SandboxPlan, error)
 }
 

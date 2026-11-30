@@ -107,6 +107,12 @@ func GuardLaunch(g LaunchGuard) (GuardedLaunch, error) {
 	var denied []string
 	check := func(kind string, paths []string, extra []string) {
 		for _, p := range paths {
+			// A path in a workspace at the site is the site's, compared as
+			// written: the host's links (macOS's /tmp, /var) don't lead
+			// there.
+			if g.AtSite && Within(filepath.Clean(p), []string{workspace}) {
+				continue
+			}
 			c := CanonicalPath(p)
 			if inside(c) && !Within(c, append(append([]string{}, own...), extra...)) {
 				denied = append(denied, kind+" "+p)

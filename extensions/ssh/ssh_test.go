@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -409,7 +410,7 @@ func TestCollectConformance(t *testing.T) {
 			}
 			// What the helper starts, in a group of its own, which then
 			// dies with the run still going.
-			argv := append(append([]string{}, run.SSH...), "-T", run.Host, command(run.Root, scriptRun, id, strconv.FormatInt(time.Now().UnixNano(), 10)))
+			argv := append(append([]string{}, run.SSH...), "-T", run.Host, command(run.Root, scriptRun, id, strconv.FormatInt(time.Now().UnixNano(), 10), "1"))
 			cmd := exec.Command(argv[0], argv[1:]...)
 			cmd.Env = f.p.cliEnv()
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -451,6 +452,128 @@ func TestCollectConformance(t *testing.T) {
 				}
 				time.Sleep(5 * time.Millisecond)
 			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReattachConformance (#1016): a run whose helper went with its host
+// carries on under a helper a host on another state directory starts, as
+// conformance.CheckContainerReattacher requires.
+func TestReattachConformance(t *testing.T) {
+	f := newFakeRemote(t)
+	ctx := context.Background()
+	work := filepath.Join(f.run, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(filepath.Dir(f.state), "state-b")
+	b := conformance.ReattachHost{State: other, RunRoot: filepath.Join(other, "executors", "shell", "runs"), Run: filepath.Join(other, "executors", "shell", "runs", "k", "n"),
+		Toolbelt: filepath.Join(other, "runs", "x", "toolbelt.sock"), Records: filepath.Join(other, "runs", "x", "container"), Instance: "host-b-instance"}
+	b.TokenFile = filepath.Join(filepath.Dir(b.Toolbelt), "token")
+	for _, d := range []string{b.Run, filepath.Dir(b.Toolbelt)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(t, b.TokenFile, "epoch-2-token", 0o600)
+	a := conformance.ReattachHost{State: f.state, RunRoot: f.runRoot, Run: f.run, Toolbelt: f.tb, TokenFile: filepath.Join(filepath.Dir(f.tb), "token"), Records: f.records, Instance: "host-a-instance"}
+	started, release := filepath.Join(f.root, "started"), filepath.Join(f.root, "release")
+	// runOf is the host's record of the run a helper's argv names.
+	runOf := func(records string, argv []string) (Run, error) {
+		_, id, err := f.p.splitRef(argv[len(argv)-1])
+		if err != nil {
+			return Run{}, err
+		}
+		var run Run
+		raw, err := os.ReadFile(RunFile(records, id))
+		if err == nil {
+			err = json.Unmarshal(raw, &run)
+		}
+		return run, err
+	}
+	err := conformance.CheckContainerReattacher(conformance.ReattacherFixture{
+		Provider: f.p,
+		Host:     "host-a",
+		Name:     Type,
+		Config:   f.config,
+		Needs:    extension.SandboxNeeds{Write: []string{work}, Sockets: []string{f.tb}},
+		Launch: extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", `echo before the takeover; echo an early warning >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; echo after it; printf %s "the run's work" > carried.txt; exit 7`},
+			Dir: work, RunDir: f.run, Env: []string{"PATH=/usr/bin:/bin", "STARTED=" + started, "RELEASE=" + release}},
+		A: a, B: b,
+		Out: "before the takeover\n", Err: "an early warning\n", Later: "after it\n",
+		File: "work/carried.txt", Content: "the run's work", Code: 7,
+		Release: func() error { return os.WriteFile(release, nil, 0o600) },
+		Hold: func() error {
+			_ = os.Remove(started)
+			if err := os.Remove(release); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			return nil
+		},
+		// The helper the host starts, in a group of its own, dies with its
+		// host once the run has written its first lines.
+		Orphan: func(plan extension.SandboxPlan) error {
+			run, err := runOf(a.Records, plan.Argv)
+			if err != nil {
+				return err
+			}
+			argv := append(append([]string{}, run.SSH...), "-T", run.Host, command(run.Root, scriptRun, run.ID, strconv.FormatInt(time.Now().UnixNano(), 10), "1"))
+			cmd := exec.Command(argv[0], argv[1:]...)
+			cmd.Env = f.p.cliEnv()
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+			if err := cmd.Start(); err != nil {
+				return err
+			}
+			for deadline := time.Now().Add(30 * time.Second); ; {
+				st, err := f.p.Inspect(ctx, extension.ContainerRef{ID: run.Ref})
+				if err != nil {
+					return err
+				}
+				if _, err := os.Stat(started); err == nil && st.Running {
+					break
+				}
+				if time.Now().After(deadline) {
+					return errors.New("the run never started")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			return nil
+		},
+		Wrap: func(plan extension.SandboxPlan) (int, string) { return f.helper(plan.Argv, nil) },
+		// The old host's helper, cut off rather than gone, relays a TERM and
+		// then ends as a helper whose connection went does.
+		Old: func(plan extension.SandboxPlan) error {
+			run, err := runOf(a.Records, plan.Argv)
+			if err != nil {
+				return err
+			}
+			h := &helper{run: run, records: a.Records, o: HelperOptions{SignalRetry: time.Second, Interval: 10 * time.Millisecond}}
+			h.relay("TERM")
+			if code, out := f.helper(plan.Argv, nil); code != 125 {
+				return fmt.Errorf("the old helper exited %d: %s", code, out)
+			}
+			return nil
+		},
+		// The run's stub dies on the remote, with its group.
+		Kill: func(ref extension.ContainerRef) error {
+			_, id, err := f.p.splitRef(ref.ID)
+			if err != nil {
+				return err
+			}
+			raw, err := os.ReadFile(filepath.Join(f.home, runsDir, id, "pid"))
+			if err != nil {
+				return err
+			}
+			pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+			if err != nil {
+				return err
+			}
+			return syscall.Kill(-pid, syscall.SIGKILL)
 		},
 	})
 	if err != nil {
@@ -624,7 +747,11 @@ func TestReattachOnAnotherHost(t *testing.T) {
 		Config: f.config, Host: "host-a", Segment: 1, Protected: []string{f.state}, Shared: []string{filepath.Dir(f.tb)}, RunRoot: f.runRoot,
 		Toolbelt: f.tb, TokenFile: token, Records: f.records,
 		Pin: func(p extension.ContainerPin) error { f.pins = append(f.pins, p); return nil }})
-	script := `: > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; cat "$TOKEN_AT" > token-seen.txt; echo done > result.txt; exit 7`
+	script := `echo before; echo early >&2; : > "$STARTED"; while [ ! -e "$RELEASE" ]; do sleep 0.01; done; echo after; cat "$TOKEN_AT" > token-seen.txt; echo done > result.txt; exit 7`
+	// The first host's own files in the run directory: one the successor
+	// makes again, one it doesn't.
+	write(t, filepath.Join(f.run, "own.txt"), "the first host's", 0o600)
+	write(t, filepath.Join(f.run, "only-first.txt"), "copied there", 0o600)
 	l := extension.SandboxLaunch{Argv: []string{"/bin/sh", "-c", script}, Dir: work, RunDir: f.run,
 		Env: []string{"PATH=/usr/bin:/bin", "STARTED=" + started, "RELEASE=" + release, "TOKEN_AT=" + f.root + token}}
 	if _, err := b.Launch(ctx, extension.SandboxNeeds{Write: []string{work}, Sockets: []string{f.tb}}, l); err != nil {
@@ -640,7 +767,7 @@ func TestReattachOnAnotherHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The first host's helper starts the run, then dies with its host.
-	argv := append(append([]string{}, first.SSH...), "-T", first.Host, command(first.Root, scriptRun, id, strconv.FormatInt(time.Now().UnixNano(), 10)))
+	argv := append(append([]string{}, first.SSH...), "-T", first.Host, command(first.Root, scriptRun, id, strconv.FormatInt(time.Now().UnixNano(), 10), "1"))
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Env = f.p.cliEnv()
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -707,16 +834,31 @@ func TestReattachOnAnotherHost(t *testing.T) {
 	if st, err := f.p.Inspect(ctx, extension.ContainerRef{ID: pin.ID}); err != nil || !st.Running {
 		t.Fatalf("the old helper stopped the run: %+v %v", st, err)
 	}
+	write(t, filepath.Join(runB, "own.txt"), "the successor's", 0o600)
 	type result struct {
 		code int
 		out  string
 	}
 	done := make(chan result, 1)
+	write(t, filepath.Join(runB, "own.txt"), "the successor's", 0o600)
 	go func() { c, o := f.helper(plan.Argv, nil); done <- result{c, o} }()
 	write(t, release, "", 0o600)
 	res := <-done
 	if res.code != 7 {
 		t.Fatalf("the reattached helper exited %d: %s", res.code, res.out)
+	}
+	// The run's output outlived the first helper's connection, and the new
+	// helper relays all of it, from the run's start.
+	for _, want := range []string{"before\n", "early\n", "after\n"} {
+		if !strings.Contains(res.out, want) {
+			t.Errorf("the reattached helper's output lacks %q:\n%s", want, res.out)
+		}
+	}
+	if got := read(t, filepath.Join(runB, "own.txt")); got != "the successor's" {
+		t.Errorf("the successor's own file in the run directory is %q: the remote's copy of the first host's replaced it", got)
+	}
+	if got := read(t, filepath.Join(runB, "only-first.txt")); got != "copied there" {
+		t.Errorf("a file the successor lacks is %q, want it brought back", got)
 	}
 	if got := read(t, filepath.Join(runB, "work", "result.txt")); got != "done\n" {
 		t.Errorf("result.txt on the successor is %q", got)

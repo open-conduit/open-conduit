@@ -17,7 +17,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -75,11 +77,44 @@ func (x *executor) get() (*codex.Executor, error) {
 			x.err = err
 			return
 		}
+		// The executor's state is in the directory the host names for it,
+		// <state>/executors/codex, as in process: its runs are then under
+		// the root the host's sandbox and container guards know.
+		state := filepath.Join(dir, "codex")
+		if named := x.host.Load().ExecutorDir(Name); named != "" {
+			if err := moveState(state, named); err != nil {
+				x.err = err
+				return
+			}
+			state = named
+		}
 		// Segments run this extension again, under the host's multicall
 		// or from its own binary alike.
-		x.e, x.err = codex.New(codex.Options{StateDir: filepath.Join(dir, "codex"), Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
+		x.e, x.err = codex.New(codex.Options{StateDir: state, Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
 	})
 	return x.e, x.err
+}
+
+// moveState moves the state an earlier version kept in the package's own
+// directory (old) to the executor's (dir), once, the first time dir
+// doesn't exist: the Works' threads and the runs' directories go with it.
+// A link is left at old, so a segment still running under its old path
+// writes on into the same directory.
+func moveState(old, dir string) error {
+	info, err := os.Lstat(old)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return err
+	}
+	if err := os.Rename(old, dir); err != nil {
+		return fmt.Errorf("codex extension: move its state to %s: %v", dir, err)
+	}
+	return os.Symlink(dir, old)
 }
 
 // hostArtifacts is sdk.Artifacts over the connection's host.

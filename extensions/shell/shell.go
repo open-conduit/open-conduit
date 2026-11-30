@@ -599,7 +599,8 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 // interrupted, stopped and finalized as a launched one is. A fresh run
 // directory has none of the first host's files: the segment's own
 // timeout runs from the reattach (the attempt's deadline, the host's, still
-// holds), its log holds only what the new wrapper writes, and an Event
+// holds), its log is the run's whole output when the provider replays it
+// and otherwise what the new wrapper relays, and an Event
 // injected into it can't reach the run, whose inbox is on the remote.
 func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, fresh bool) (extension.RunHandle, error) {
 	if r.PersistRecovery == nil {
@@ -651,6 +652,13 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	plan, err := r.Context.Container.Reattach(ctx, dir)
 	if err != nil {
 		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	// A new wrapper that replays the run's whole output from its start
+	// (extension.SandboxPlan.Replays) starts the log afresh, even in a run
+	// directory the lost wrapper wrote to; otherwise what it writes is
+	// added to what the log has.
+	if plan.Replays {
+		_ = log.Truncate(0)
 	}
 	_ = os.Remove(filepath.Join(dir, "pid"))
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)

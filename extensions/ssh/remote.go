@@ -16,8 +16,11 @@ import (
 // host's time the helper started it, so a recovered run is proved against
 // the host's clock), pid (the stub's, the leader of its own session and
 // group), stamp (when its upload finished: anything newer comes
-// back), exit (the stub's status) and attached (the nonce of the helper a
-// reattach gave the run, once one has: no other helper acts for it).
+// back), exit (the stub's status), attached (the nonce of the helper a
+// reattach gave the run, once one has: no other helper acts for it), and
+// stdout and stderr: what the run writes to each, kept on the remote
+// rather than on the helper's connection, so a run outlives the helper
+// with its output whole and a reattached helper relays all of it.
 
 // runsDir is where a remote keeps its runs' records, under its home.
 const runsDir = ".open-conduit/runs"
@@ -52,6 +55,15 @@ show() {
   if [ -s "$d/attached" ]; then echo "attached $1 $(cat "$d/attached")"; fi
   if [ -n "$a" ]; then echo "running $1"; fi
 }
+o=0; e=0
+pump() {
+  for f in stdout stderr; do
+    n=$(wc -c < "$d/$f" 2>/dev/null | tr -d ' '); case $n in ''|*[!0-9]*) n=0;; esac
+    if [ "$f" = stdout ]; then k=$o; o=$n; else k=$e; e=$n; fi
+    [ "$n" -gt "$k" ] || continue
+    if [ "$f" = stdout ]; then tail -c +$((k+1)) "$d/$f" | head -c $((n-k)); else tail -c +$((k+1)) "$d/$f" | head -c $((n-k)) >&2; fi
+  done
+}
 guard() {
   case "$R$1" in /|'') echo "refusing to replace /" >&2; exit 3;; esac
   case "$HOME/" in "$R$1"/*) echo "refusing to replace $R$1, which holds the remote's home" >&2; exit 3;; esac
@@ -76,18 +88,29 @@ mkdir -p "$d" && tar -xf - -C "$d"`
 for r in "$@"; do guard "$r"; done
 for r in "$@"; do rm -rf -- "$R$r" || exit 3; done
 mkdir -p "$R/" && tar -xf - -C "$R/" && : > "$d/stamp"`
-	// scriptRun <id> <started> [<proxy port>]: starts the run's stub in a
-	// session of its own, with the port its gateway's proxy is forwarded
-	// to on the remote's loopback, records its PID and waits for it. A run
-	// starts once.
+	// scriptRun <id> <started> <kept> [<proxy port>]: starts the run's stub
+	// in a session of its own, with the port its gateway's proxy is
+	// forwarded to on the remote's loopback, records its PID and waits for
+	// it. A run starts once. With kept 1 the run's output goes to its
+	// stdout and stderr records, which this relays until the run ends;
+	// with 0 (an operator's terminal) it goes to the connection itself.
 	scriptRun = `d="$D/$1"; cd "$d" || exit 125
 [ ! -e started ] || { echo "run $1 has already started" >&2; exit 125; }
 echo "$2" > started
 exec 3<&0
-setsid env -i /bin/sh "$d/start" "` + marker + `$1" "${3-}" <&3 3<&- &
+if [ "$3" = 1 ]; then
+  : >> stdout; : >> stderr
+  setsid env -i /bin/sh "$d/start" "` + marker + `$1" "${4-}" <&3 3<&- >> "$d/stdout" 2>> "$d/stderr" &
+else
+  setsid env -i /bin/sh "$d/start" "` + marker + `$1" "${4-}" <&3 3<&- &
+fi
 c=$!
 exec 3<&-
 echo "$c" > pid.tmp && mv pid.tmp pid
+if [ "$3" = 1 ]; then
+  while :; do t=$(ps -o stat= -p "$c" 2>/dev/null); case $t in ''|Z*) break;; esac; pump; sleep 0.2; done
+  wait "$c"; s=$?; pump; exit "$s"
+fi
 wait "$c"`
 	// scriptReattach <id> <nonce> <toolbelt path> [<token path>]: gives a
 	// started run to the helper with the nonce, from now on the only one
@@ -103,13 +126,16 @@ if [ -n "${4-}" ]; then
   guard "$4"; mkdir -p "$R${4%/*}" && cat > "$R$4.tmp" && chmod 600 "$R$4.tmp" && mv -f "$R$4.tmp" "$R$4" || exit 3
 fi`
 	// scriptAttach <id> <nonce>: waits for a started run's stub while the
-	// helper with the nonce is the one attached, and exits with the run's
-	// status; 125 when the run never started or another helper took it.
+	// helper with the nonce is the one attached, relaying everything the
+	// run has written to its stdout and stderr from its start, and exits
+	// with the run's status; 125 when the run never started or another
+	// helper took it.
 	scriptAttach = `d="$D/$1"
 [ -e "$d/started" ] || { echo "run $1 has not started" >&2; exit 125; }
 mine() { [ "$(cat "$d/attached" 2>/dev/null)" = "$2" ]; }
 mine "$@" || { echo "another helper attached to run $1" >&2; exit 125; }
-while alive "$d" "$1"; do mine "$@" || exit 125; sleep 0.2; done
+while alive "$d" "$1"; do mine "$@" || exit 125; pump; sleep 0.2; done
+pump
 if [ -f "$d/exit" ]; then exit "$(cat "$d/exit")"; fi
 exit 137`
 	// scriptSignal <id> <signal>: the signal to the run's stub, which
@@ -169,7 +195,7 @@ for a in "$@"; do
 done
 wait; exit 0`
 	// scriptHealth: what a run needs of the remote, one line each.
-	scriptHealth = `for c in sh setsid ps tar find env; do command -v "$c" >/dev/null 2>&1 || echo "missing $c"; done
+	scriptHealth = `for c in sh setsid ps tar find env tail head wc; do command -v "$c" >/dev/null 2>&1 || echo "missing $c"; done
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; command -v os >/dev/null 2>&1 || echo "no-os"
 mkdir -p "$D" 2>/dev/null && [ -w "$D" ] || echo "unwritable $D"
 for r in "$@"; do mkdir -p "$R$r" 2>/dev/null && [ -w "$R$r" ] || echo "unwritable $R$r"; done

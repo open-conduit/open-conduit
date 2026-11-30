@@ -1139,13 +1139,17 @@ type SandboxPlan struct {
 	// Dir is extension.SandboxPlan.Dir: where the wrapper runs, when not
 	// the launch's directory.
 	Dir string `json:"dir,omitempty"`
+	// Replays is extension.SandboxPlan.Replays: on container.reattach's
+	// answer, the new wrapper writes the run's whole output from its
+	// start, so the executor starts its copy afresh.
+	Replays bool `json:"replays,omitempty"`
 }
 
 func FromSandboxPlan(p extension.SandboxPlan) SandboxPlan {
-	return SandboxPlan{Argv: p.Argv, Env: p.Env, Digest: p.Digest, Signals: p.Signals, Summary: p.Summary, Data: FromPayload(p.Data), Dir: p.Dir}
+	return SandboxPlan{Argv: p.Argv, Env: p.Env, Digest: p.Digest, Signals: p.Signals, Summary: p.Summary, Data: FromPayload(p.Data), Dir: p.Dir, Replays: p.Replays}
 }
 func (p SandboxPlan) Extension() extension.SandboxPlan {
-	return extension.SandboxPlan{Argv: p.Argv, Env: p.Env, Digest: p.Digest, Signals: p.Signals, Summary: p.Summary, Data: p.Data.Domain(), Dir: p.Dir}
+	return extension.SandboxPlan{Argv: p.Argv, Env: p.Env, Digest: p.Digest, Signals: p.Signals, Summary: p.Summary, Data: p.Data.Domain(), Dir: p.Dir, Replays: p.Replays}
 }
 
 // SandboxPaths are one attempt's host-set paths (extension.SandboxPaths).
@@ -1481,6 +1485,10 @@ type ContainerCreated struct {
 	// Size is extension.ContainerCreated.Size: the machine the provider
 	// actually provisioned, absent when it can't tell.
 	Size *ContainerSize `json:"size,omitempty"`
+	// Replays is extension.ContainerCreated.Replays: on
+	// container_provider.reattach's answer, the new wrapper writes the
+	// run's whole output from its start.
+	Replays bool `json:"replays,omitempty"`
 }
 
 // ContainerSize is a machine's size (extension.ContainerSize): CPUs, which
@@ -1505,7 +1513,7 @@ func (s *ContainerSize) extension() *extension.ContainerSize {
 }
 
 func FromContainerCreated(c extension.ContainerCreated) ContainerCreated {
-	out := ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: fromContainerSize(c.Size)}
+	out := ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: fromContainerSize(c.Size), Replays: c.Replays}
 	if c.Record != nil {
 		r := FromPayload(*c.Record)
 		out.Record = &r
@@ -1513,7 +1521,7 @@ func FromContainerCreated(c extension.ContainerCreated) ContainerCreated {
 	return out
 }
 func (c ContainerCreated) Extension() extension.ContainerCreated {
-	out := extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: c.Size.extension()}
+	out := extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: c.Size.extension(), Replays: c.Replays}
 	if c.Record != nil {
 		r := c.Record.Domain()
 		out.Record = &r

@@ -645,6 +645,9 @@ func (p *Provider) Reattach(ctx context.Context, ref extension.ContainerRef, at 
 		Daemon: s.Daemon(),
 		Argv:   append(slices.Clone(p.o.Helper), "--records", at.Paths.Records, ref.ID),
 		Env:    p.cliEnv(),
+		// The run's output is kept in its records on the remote, and
+		// every helper relays it from the start.
+		Replays: true,
 	}, nil
 }
 

@@ -678,6 +678,11 @@ export const ContainerCreated = t.object(
     // instance type, its default), absent when it can't tell. The host
     // pins it and the usage record carries it in place of the limits.
     size: t.optional(ContainerSize),
+    // On container_provider.reattach's answer only: the new wrapper writes
+    // the run's whole output from its start, so an executor starts its copy
+    // afresh. Absent, it relays only what the run writes from the reattach
+    // on, and an executor adds that to the copy it has.
+    replays: t.optional(t.boolean()),
   },
   open,
 );
@@ -2425,6 +2430,9 @@ export const SandboxPlan = t.object(
     data: t.optional(Payload),
     // Where the wrapper runs the plan's argv, when not the launch's directory.
     dir: t.optional(t.string()),
+    // On container.reattach's answer only: the new wrapper writes the run's
+    // whole output from its start (ContainerCreated.replays).
+    replays: t.optional(t.boolean()),
   },
   open,
 );

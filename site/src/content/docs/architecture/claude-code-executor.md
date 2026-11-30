@@ -19,7 +19,7 @@ claude -p --model M --permission-mode P --input-format stream-json --output-form
 
 The segment runs detached, like the shell executor's:
 
-- **Recovery intent first.** It persists `open-conduit.claudecode.recovery.v1` (naming the segment directory) through `PersistRecovery` before it touches anything else.
+- **Recovery intent first.** It persists `open-conduit.claudecode.recovery.v1` (naming the segment directory) through `PersistRecovery` before it touches anything else. A container launch persists it again once the turn is decided, before the container is created, with the turn and workspace records the segment settles from, so a successor that reattaches to the run from another host has them from the shared store.
 - **Process group.** A `/bin/sh` wrapper runs as a new session and process-group leader. Its `$0` carries an unguessable nonce, so identity is checked beyond the PID. The wrapper records its PID and exit status, and it signals the remaining group members (including the MCP server) when claude exits.
 - **Files.** stdout goes to `out.jsonl` and stderr to `err.log`.
 - **Prompt on stdin.** The first user message is the prompt. stdin stays open while this daemon instance holds the process. The follower closes it when the `result` line arrives, so claude exits; a binding whose `reply` is `text` first asks a turn that ended without its reply for it, once.
@@ -30,6 +30,7 @@ The segment runs detached, like the shell executor's:
 - It returns a recorded result identically.
 - It refuses lower epochs, tampered metadata, and a dead process with no recorded exit or stop (`ErrNotAdoptable`).
 - It never launches.
+- It reattaches a container run that outlives its wrapper ([reattach](../sandboxes/#reattach)), as the shell executor does: a segment whose wrapper died with its container still running, and a segment whose run directory was another host's (a [takeover](../recovery/#taking-over-on-another-host)). That one's run directory is made here from the recovery metadata's turn and workspace records; metadata without the turn is `ErrNotAdoptable`. When the provider replays the run's output (`SandboxPlan.Replays`), the new wrapper writes its whole stream-json output from its start, so `out.jsonl` and `err.log` start afresh and the turn settles from them as a launched one does, its continuity applied once in the shared store. Under a provider that doesn't, what the new wrapper writes is added to what this host has of them. Its stdin went with the wrapper that started it, so it takes no injected input and is never asked for a missing reply.
 
 An adopted segment keeps running and finishes its turn. Its stdin went with the daemon that started it, so it takes no injected input. `Stop`, `Interrupt` (SIGTERM, then SIGKILL after the grace period), `Forget` and `SweepState` behave as they do in the shell executor; a segment's `turn.json` names the execution of a run directory made before `runs/<key>/execution` existed. `SweepState` leaves a Work's container attach directory alone, which an `attach` file marks.
 
@@ -245,6 +246,7 @@ The config is strict and validated at load. A refusal names each field that is w
   - usage-limit delay and the executor-wide hold
   - failures, interrupt and missing binary
   - detached adoption with credential replacement and lower-epoch and superseded refusals
+  - reattach (`reattach_test.go`): a turn whose run directory was another host's carries on under a wrapper the successor starts, from the turn its metadata kept, and settles from the whole transcript the new wrapper relays, taking no injected input; its controls (no container, a broker that can't reattach, metadata without the turn, a lost lease) are refused with nothing left behind. On its own host, a turn whose wrapper died carries on with its transcript the new wrapper's replay, not appended to the lost one's, under a provider that replays, and appended to it under one that doesn't (the control)
   - work-workspace acquisition and resume by lookup
   - config validation, and the playbook a binding that names none starts on
   - no code-host or issue terms in the executor's sources

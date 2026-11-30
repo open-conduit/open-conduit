@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,10 +17,12 @@ type proc struct {
 	args      string
 }
 
-// procsUnder lists the processes whose arguments name a path under root.
+// procsUnder lists the processes whose arguments name a path under root,
+// but those that name one under any of but (a fake remote's processes,
+// whose paths are the host's under the remote's root).
 // Every shell or claude-code run wrapper is given its run directory, so a
 // drill's runs all name its root.
-func procsUnder(root string) ([]proc, error) {
+func procsUnder(root string, but ...string) ([]proc, error) {
 	cmd := exec.Command("ps", "-A", "-o", "pid=", "-o", "pgid=", "-o", "stat=", "-o", "args=")
 	cmd.Env = []string{"LC_ALL=C", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
 	out, err := cmd.Output()
@@ -38,6 +41,9 @@ func procsUnder(root string) ([]proc, error) {
 		if err1 != nil || err2 != nil || pid == os.Getpid() || !strings.Contains(args, root+"/") {
 			continue
 		}
+		if slices.ContainsFunc(but, func(b string) bool { return strings.Contains(args, b+"/") }) {
+			continue
+		}
 		list = append(list, proc{pid: pid, pgid: pgid, args: args})
 	}
 	return list, nil
@@ -47,11 +53,11 @@ func procsUnder(root string) ([]proc, error) {
 // that leads one (a detached run wrapper and whatever it started), until
 // none is left. A run's lifetime is bounded by a daemon's sweep, and a test's
 // daemon never comes back for it, so the test must (#654).
-func reapUnder(root string) error {
+func reapUnder(root string, but ...string) error {
 	var left []proc
 	var err error
 	if eventually(10*time.Second, func() bool {
-		if left, err = procsUnder(root); err != nil || len(left) == 0 {
+		if left, err = procsUnder(root, but...); err != nil || len(left) == 0 {
 			return true
 		}
 		for _, p := range left {

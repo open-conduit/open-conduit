@@ -99,7 +99,11 @@ type offhostDrill struct {
 	shared          string
 }
 
-func newOffhostDrill(t *testing.T) *offhostDrill {
+// offhostBinding is the drill's binding for the remote it names: the
+// shell executor running offhostScript when nil.
+type offhostBinding func(o *offhostDrill, container map[string]any) map[string]any
+
+func newOffhostDrill(t *testing.T, binding offhostBinding) *offhostDrill {
 	t.Helper()
 	bins := offhostBinaries(t)
 	d := newDrill(t)
@@ -129,16 +133,20 @@ exec perl -e 'use POSIX qw(setsid); setsid() or die "setsid: $!"; exec @ARGV or 
 	if err != nil {
 		t.Fatal(err)
 	}
+	container := map[string]any{"provider": "offhost", "config": map[string]any{"image": s.Host + "@sha256:" + digest, "provider": s}}
+	b := map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": []string{"read_context", "declare_outcome", "wait"}, "secret_names": []any{},
+		"config": map[string]any{"command": offhostScript, "env": map[string]string{"DRILL_ROOT": o.root}}, "container": container}
+	if binding != nil {
+		b = binding(o, container)
+	}
 	cfg, _ := json.Marshal(map[string]any{
 		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{1, 1}}, "connections": []any{},
 		"scopes": []any{map[string]any{
 			"id": "drill", "name": "Drill",
 			"authorization": map[string]any{"connections": []any{}, "operations": []string{"read_context", "declare_outcome", "wait"}, "read_scopes": []any{}},
-			"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"toolbelt": "cli"}, "operations": []string{"read_context", "declare_outcome", "wait"}, "secret_names": []any{},
-				"config":    map[string]any{"command": offhostScript, "env": map[string]string{"DRILL_ROOT": o.root}},
-				"container": map[string]any{"provider": "offhost", "config": map[string]any{"image": s.Host + "@sha256:" + digest, "provider": s}}}},
-			"routes":      []any{map[string]any{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
-			"secret_refs": map[string]any{},
+			"bindings":      []any{b},
+			"routes":        []any{map[string]any{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
+			"secret_refs":   map[string]any{},
 		}},
 	})
 	if err := os.WriteFile(d.config, cfg, 0o600); err != nil {
@@ -190,7 +198,9 @@ func (o *offhostDrill) loseHolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-o.holder.exited
-	if err := reapUnder(o.holder.state); err != nil {
+	// The remote's processes name the holder's paths under its root: they
+	// aren't the holder's.
+	if err := reapUnder(o.holder.state, o.machine); err != nil {
 		t.Fatal(err)
 	}
 	pids, _ := os.ReadDir(filepath.Join(o.machine, "pids"))
@@ -225,7 +235,7 @@ func TestDaemonTakeoverAdoptsARunOffTheHost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process kill drills")
 	}
-	o := newOffhostDrill(t)
+	o := newOffhostDrill(t, nil)
 	o.loseHolder(t)
 	waitFor(t, "the standby serving", o.standby.serving)
 	ctx := context.Background()
@@ -313,7 +323,7 @@ func TestDaemonTakeoverRetriesAnOffHostRunItCantProve(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process kill drills")
 	}
-	o := newOffhostDrill(t)
+	o := newOffhostDrill(t, nil)
 	o.loseHolder(t)
 	// The remote loses the run too: its stub killed and its records gone.
 	if err := reapUnder(filepath.Join(o.machine, "home")); err != nil {

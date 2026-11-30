@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -213,8 +214,15 @@ func hashKey(id string) string {
 	return hex.EncodeToString(sum[:16])
 }
 
+// recovery is the segment's recovery metadata: its run directory's key,
+// and, for a container launch, the turn and workspace records the segment
+// settles from. Those are kept in the run directory too, but a successor
+// that reattaches to the run from another host (Recover) has none of the
+// first host's files: the shared store's copy is what it settles from.
 type recovery struct {
-	Run string `json:"run"`
+	Run       string           `json:"run"`
+	Turn      *turnRecord      `json:"turn,omitempty"`
+	Workspace *workspaceRecord `json:"workspace,omitempty"`
 }
 
 // Run starts a new attempt segment.
@@ -245,10 +253,17 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 	if !ok {
 		return nil, extension.ErrNotAdoptable
 	}
-	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
-		return nil, extension.ErrNotAdoptable
-	}
 	epoch := r.Execution.Lease.Epoch
+	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
+		// The segment ran from another host's state directory: only a
+		// container that outlives its wrapper (one off the host) can carry
+		// on here, under a wrapper this host starts for it.
+		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) {
+			return nil, extension.ErrNotAdoptable
+		}
+		rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: epoch}
+		return e.reattach(ctx, r, state, rn, true)
+	}
 	if current, err := readLease(dir); err != nil || current > epoch {
 		return nil, extension.ErrNotAdoptable
 	}
@@ -299,6 +314,15 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 				return nil, extension.ErrNotAdoptable
 			}
 			exit, err := r.Context.Container.Adopt(ctx, false)
+			if err != nil && !exit.Exited {
+				// A container still running without its wrapper carries on
+				// under a new one when its provider can reattach.
+				h, rerr := e.reattach(ctx, r, state, rn, false)
+				if rerr == nil {
+					return h, nil
+				}
+				return nil, errors.Join(extension.ErrNotAdoptable, err, rerr)
+			}
 			if err != nil || !exit.Exited {
 				return nil, errors.Join(extension.ErrNotAdoptable, err)
 			}
@@ -338,6 +362,108 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	return adopt()
+}
+
+// reattach starts a new wrapper for a recovered segment whose container
+// runs on without one (extension.ContainerBroker.Reattach), in the
+// segment's run directory: made here from the recovery metadata's turn and
+// workspace records when the segment ran from another host's state
+// directory (fresh). A provider that replays the run's output
+// (extension.SandboxPlan.Replays) has the new wrapper write the whole
+// stream-json output from its start, so the transcript and stderr start
+// afresh and the turn settles from them as a launched one does; under
+// one that doesn't, the new wrapper's output is added to what this host
+// has of them, which in a fresh directory is nothing. Its input went with
+// the wrapper that started it, so it takes none (ErrNotAccepting), and it
+// is never asked for a missing reply.
+func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, fresh bool) (extension.RunHandle, error) {
+	if r.PersistRecovery == nil {
+		return nil, extension.ErrInvalid
+	}
+	var meta recovery
+	if json.Unmarshal(state.Data, &meta) != nil {
+		return nil, extension.ErrNotAdoptable
+	}
+	dir := rn.dir
+	if fresh && meta.Turn == nil {
+		// Launched before the turn was kept with the metadata: nothing
+		// here could settle it.
+		return nil, extension.ErrNotAdoptable
+	}
+	// Everything that can fail here does before the provider claims the
+	// run for a new wrapper: the re-acknowledgement (which a host that has
+	// lost the lease fails) and the run directory's files. After the claim
+	// only the wrapper's start can fail, and a fresh directory goes with
+	// it.
+	if err := r.PersistRecovery(state); err != nil {
+		return nil, err
+	}
+	failed := func(err error) (extension.RunHandle, error) {
+		if fresh {
+			os.RemoveAll(dir)
+		}
+		return nil, err
+	}
+	if fresh {
+		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return failed(err)
+		}
+		if err := writeLease(dir, rn.epoch); err != nil {
+			return failed(err)
+		}
+		if err := writeJSON(filepath.Join(dir, "turn.json"), meta.Turn); err != nil {
+			return failed(err)
+		}
+		if meta.Workspace != nil {
+			if err := writeJSON(filepath.Join(dir, "workspace.json"), meta.Workspace); err != nil {
+				return failed(err)
+			}
+		}
+	}
+	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return failed(err)
+	}
+	defer out.Close()
+	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return failed(err)
+	}
+	defer errLog.Close()
+	plan, err := r.Context.Container.Reattach(ctx, dir)
+	if err != nil {
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	if plan.Replays {
+		_ = out.Truncate(0)
+		_ = errLog.Truncate(0)
+	}
+	_ = os.Remove(filepath.Join(dir, "pid"))
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, out, errLog
+	if plan.Dir != "" {
+		cmd.Dir = plan.Dir
+	}
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	rn.mu.Lock()
+	rn.pid, rn.done, rn.offset, rn.partial = cmd.Process.Pid, make(chan struct{}), 0, ""
+	rn.mu.Unlock()
+	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	go func() {
+		state, _ := cmd.Process.Wait()
+		rn.mu.Lock()
+		rn.state = state
+		rn.mu.Unlock()
+		close(rn.done)
+	}()
+	e.register(rn)
+	return &handle{e: e, r: rn}, nil
 }
 
 // segmentDir resolves recovery metadata to this execution's segment.
