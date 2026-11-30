@@ -128,6 +128,28 @@ func assertNoCanary(t *testing.T, header http.Header, body string) {
 	}
 }
 
+// With a provider as the daemon's default store, the form says so and
+// leaves the store unnamed, and a name stored there can be removed while a
+// reference the config makes to a value it never stored can't.
+func TestSecretsPageShowsAProviderDefault(t *testing.T) {
+	f, s, h := setup(t)
+	f.defaultStore = "aws-sm"
+	f.secrets = []client.Secret{
+		{Name: "model-key", Store: "aws-sm", Reference: "aws-sm:open-conduit/model-key", Resolves: true, Removable: true},
+		{Name: "prod/github", Store: "aws-sm", Reference: "aws-sm:prod/github", Resolves: true},
+	}
+	body := do(h, "GET", "/secrets", nil, s).Body.String()
+	if !strings.Contains(body, `<option value="">Default: aws-sm</option>`) || strings.Contains(body, "Keyring, else file") {
+		t.Fatalf("store choice: %s", body)
+	}
+	if n := strings.Count(body, `action="/secrets/remove"`); n != 1 || !strings.Contains(body, `name="name" value="model-key"`) {
+		t.Fatalf("%d remove forms: %s", n, body)
+	}
+	if w := do(h, "POST", "/secrets", url.Values{"csrf": {s.csrf}, "name": {"model-key"}, "value": {"v"}}, s); w.Code != http.StatusSeeOther || len(f.stored) != 1 {
+		t.Fatalf("store: %d %v", w.Code, f.stored)
+	}
+}
+
 // The daemon's role check is the gate: its refusal is the page's state.
 func TestAdminPagesShowTheDaemonsRefusal(t *testing.T) {
 	f, s, h := setup(t)

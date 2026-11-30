@@ -336,6 +336,70 @@ func (h *Host) ServeSecret(ctx context.Context, scheme, reference string) (proto
 	return out, err
 }
 
+// StoreSecret asks the extension's secret provider of scheme to store value
+// under name, as the host does when the daemon's secret store writes to
+// the scheme (secret.store).
+func (h *Host) StoreSecret(ctx context.Context, p protocol.SecretStoreParams) (protocol.SecretStoreResult, error) {
+	var out protocol.SecretStoreResult
+	err := h.conn.Call(ctx, "secret.store", p, &out)
+	return out, err
+}
+
+// DeleteSecret asks the extension's secret provider of scheme to remove
+// what reference names (secret.delete).
+func (h *Host) DeleteSecret(ctx context.Context, p protocol.SecretDeleteParams) (protocol.SecretDeleteResult, error) {
+	var out protocol.SecretDeleteResult
+	err := h.conn.Call(ctx, "secret.delete", p, &out)
+	return out, err
+}
+
+// SecretProvider is the extension's secret provider of scheme as the host
+// reaches it over the wire: Serve, Store and Delete are secret.serve,
+// secret.store and secret.delete, a code in the answer a
+// SecretRefusal. Run conformance.RunSecretWriter against it.
+func (h *Host) SecretProvider(scheme string) *WireSecrets {
+	return &WireSecrets{h: h, scheme: scheme}
+}
+
+// WireSecrets is a secret provider reached over the wire (SecretProvider).
+type WireSecrets struct {
+	h      *Host
+	scheme string
+}
+
+func (w *WireSecrets) Serve(ctx context.Context, r extension.SecretRequest) (string, error) {
+	out, err := w.h.ServeSecret(ctx, r.Scheme, r.Reference)
+	switch {
+	case err != nil:
+		return "", err
+	case out.Code != "":
+		return "", &extension.SecretRefusal{Code: out.Code}
+	}
+	return out.Value, nil
+}
+
+func (w *WireSecrets) Store(ctx context.Context, s extension.SecretWrite) (string, error) {
+	out, err := w.h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: s.Scheme, Name: s.Name, Value: s.Value, Config: s.Config, Owner: s.Owner})
+	switch {
+	case err != nil:
+		return "", err
+	case out.Code != "":
+		return "", &extension.SecretRefusal{Code: out.Code}
+	}
+	return out.Reference, nil
+}
+
+func (w *WireSecrets) Delete(ctx context.Context, d extension.SecretDelete) error {
+	out, err := w.h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: d.Scheme, Reference: d.Reference, Owner: d.Owner})
+	switch {
+	case err != nil:
+		return err
+	case out.Code != "":
+		return &extension.SecretRefusal{Code: out.Code}
+	}
+	return nil
+}
+
 // Configure applies a configuration generation. With p.KV unset it sends
 // the recorded KV version and the manifest's, so a WithKVVersion below the
 // manifest's runs Migrate first. Each entry's scope becomes configured, and

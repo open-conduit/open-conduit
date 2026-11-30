@@ -895,9 +895,13 @@ type VerifierDecl struct {
 // SecretSchemeDecl declares a secret reference scheme the package
 // resolves through secret.serve. Summary says in a line what a reference
 // of the scheme names ("a Vault KV path and field"), for the operator.
+// Writable says the package also stores values of the scheme
+// (extension.SecretWriter), through secret.store and secret.delete, so
+// the daemon's secret store can write to it (settings.secret_store).
 type SecretSchemeDecl struct {
-	Scheme  string `json:"scheme"`
-	Summary string `json:"summary,omitempty"`
+	Scheme   string `json:"scheme"`
+	Summary  string `json:"summary,omitempty"`
+	Writable bool   `json:"writable,omitempty"`
 }
 
 // BuiltinSecretSchemes are the reference forms the host resolves itself. A
@@ -1469,6 +1473,9 @@ func (m Manifest) Enabled() []string {
 	set("backup_destinations", len(p.BackupDestinations) > 0)
 	set("verifiers", len(p.Verifiers) > 0)
 	set("secret_schemes", len(p.SecretSchemes) > 0)
+	for _, x := range p.SecretSchemes {
+		set("secret_schemes.store", x.Writable)
+	}
 	set("tasks", len(p.Tasks) > 0)
 	set("exporters", p.Exporters)
 	set("checks", len(p.Checks) > 0)

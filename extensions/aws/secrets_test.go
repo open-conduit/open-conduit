@@ -2,18 +2,22 @@ package aws_test
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/extensions/aws"
 	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk/sdktest"
 )
 
 // secretsHarness serves the package's secret scheme against the fake,
 // with the daemon's own identity the fixture's key pair (or none) and the
 // environment env.
-func secretsHarness(t *testing.T, identity bool, env map[string]string) (*sdktest.Host, *awstest.Server) {
+func secretsHarness(t testing.TB, identity bool, env map[string]string) (*sdktest.Host, *awstest.Server) {
 	t.Helper()
 	fake := awstest.New(aws.FixtureRegion)
 	fake.Now = now
@@ -100,5 +104,103 @@ func TestManifestDeclaresTheSecretScheme(t *testing.T) {
 	}
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The package's write side passes the shared secret writer cases over the
+// wire, against the fake Secrets Manager.
+func TestSecretsManagerStoreConforms(t *testing.T) {
+	conformance.RunSecretWriter(t, func(t testing.TB) (conformance.WritableSecretProvider, string) {
+		h, _ := secretsHarness(t, true, nil)
+		return h.SecretProvider(aws.SecretScheme), aws.SecretScheme
+	})
+}
+
+func TestSecretsManagerStore(t *testing.T) {
+	ctx := context.Background()
+	h, fake := secretsHarness(t, true, nil)
+	// The default prefix.
+	store := func(name, value string, config json.RawMessage) (protocol.SecretStoreResult, error) {
+		return h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: name, Value: value, Config: config, Owner: "store-a"})
+	}
+	got, err := store("github-token", "ghp_one", nil)
+	if err != nil || got.Reference != "open-conduit/github-token" || got.Code != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if v, ok, _ := fake.Secret("open-conduit/github-token"); !ok || v != "ghp_one" {
+		t.Fatalf("stored %q, %v", v, ok)
+	}
+	// The operator's prefix and KMS key.
+	if tags := fake.SecretTags("open-conduit/github-token"); tags[aws.OwnerTag] != "store-a" {
+		t.Fatalf("created with tags %v", tags)
+	}
+	got, err = store("slack-bot", "xoxb", json.RawMessage(`{"prefix": "prod/oc/", "kms_key_id": "alias/oc"}`))
+	if err != nil || got.Reference != "prod/oc/slack-bot" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if k := fake.SecretKMSKey("prod/oc/slack-bot"); k != "alias/oc" {
+		t.Fatalf("created with KMS key %q", k)
+	}
+	// A secret scheduled for deletion is restored and replaced.
+	if res, err := h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: aws.SecretScheme, Reference: "open-conduit/github-token", Owner: "store-a"}); err != nil || res.Code != "" {
+		t.Fatalf("%+v, %v", res, err)
+	}
+	if _, _, deleting := fake.Secret("open-conduit/github-token"); !deleting {
+		t.Fatal("delete did not schedule the secret for deletion")
+	}
+	if got, err = store("github-token", "ghp_two", nil); err != nil || got.Code != "" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+	if v, _, deleting := fake.Secret("open-conduit/github-token"); v != "ghp_two" || deleting {
+		t.Fatalf("restored %q, deleting %v", v, deleting)
+	}
+	// A secret another store, or something outside Open Conduit, made is
+	// neither replaced nor deleted.
+	fake.AddSecret("open-conduit/terraform-made", "theirs", false)
+	if got, err := store("terraform-made", "mine", nil); err != nil || got.Code != "exists_unowned" {
+		t.Fatalf("untagged: %+v, %v", got, err)
+	}
+	other := protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: "github-token", Value: "clobber", Owner: "store-b"}
+	if got, err := h.StoreSecret(ctx, other); err != nil || got.Code != "exists_unowned" {
+		t.Fatalf("another store's: %+v, %v", got, err)
+	}
+	for _, ref := range []string{"open-conduit/github-token", "open-conduit/terraform-made"} {
+		if res, err := h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: aws.SecretScheme, Reference: ref, Owner: "store-b"}); err != nil || res.Code != "exists_unowned" {
+			t.Fatalf("delete %s: %+v, %v", ref, res, err)
+		}
+	}
+	if v, _, deleting := fake.Secret("open-conduit/github-token"); v != "ghp_two" || deleting {
+		t.Fatalf("another store changed it: %q, %v", v, deleting)
+	}
+	if v, _, _ := fake.Secret("open-conduit/terraform-made"); v != "theirs" {
+		t.Fatalf("replaced an unowned secret: %q", v)
+	}
+	// Refusals carry safe codes, never the value.
+	fake.AddSecret("open-conduit/locked", "x", true)
+	for name, c := range map[string]struct {
+		name, config, code string
+	}{
+		"denied":         {"locked", "", "denied"},
+		"unknown config": {"a", `{"region": "us-east-1"}`, "invalid_config"},
+		"bad prefix":     {"a", `{"prefix": "has space/"}`, "invalid_name"},
+	} {
+		var config json.RawMessage
+		if c.config != "" {
+			config = json.RawMessage(c.config)
+		}
+		got, err := store(c.name, "s3cr3t", config)
+		if err != nil || got.Code != c.code || got.Reference != "" || strings.Contains(got.Code, "s3cr3t") {
+			t.Errorf("%s: %+v, %v; want %s", name, got, err, c.code)
+		}
+	}
+	h, _ = secretsHarness(t, false, nil)
+	if got, err := h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: "a", Value: "b", Owner: "store-a"}); err != nil || got.Code != "no_identity" {
+		t.Fatalf("%+v, %v", got, err)
+	}
+}
+
+func TestManifestDeclaresTheSchemeWritable(t *testing.T) {
+	if m := aws.Manifest(); !m.Provides.SecretSchemes[0].Writable || !slices.Contains(m.Enabled(), "secret.store") {
+		t.Fatalf("%+v", m.Provides.SecretSchemes)
 	}
 }

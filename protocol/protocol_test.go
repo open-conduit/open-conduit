@@ -100,6 +100,8 @@ var useCases = map[string][]string{
 	"tunnel.url":                  {"ngrok", "cloudflared"},
 	"credential.verify":           {"oidc"},
 	"secret.serve":                {"aws"},
+	"secret.store":                {"aws"},
+	"secret.delete":               {"aws"},
 	"kv.get":                      {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "claude-code"},
 	"kv.list":                     {"github", "slack", "linear", "jira", "introspection", "claude-code"},
 	"kv.commit":                   {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "claude-code"},
@@ -365,7 +367,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Containers = []protocol.ContainerDecl{{Type: "chat-pod", Forward: true, Place: true, Collect: true}}
 	m.Provides.Tunnels = []protocol.TunnelDecl{{Type: "chat-tunnel"}}
 	m.Provides.Verifiers = []protocol.VerifierDecl{{Type: "chat-idp"}}
-	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault"}}
+	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault", Writable: true}}
 	m.Provides.BackupDestinations = []protocol.BackupDestinationDecl{{Type: "chat-bucket"}}
 	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Sites = true, true, true
 	m.Provides.Probes = []protocol.ProbeInfo{{Name: "accounts", Summary: "the signed-in accounts"}}

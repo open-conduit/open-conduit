@@ -96,6 +96,7 @@ type Source interface {
 	ApplyConfigText(ctx context.Context, text []byte, hash, generation, key string) (client.ConfigApplied, error)
 	InstallRelease(ctx context.Context, version, key string) (client.ReleaseInstalled, error)
 	Secrets(ctx context.Context) ([]client.Secret, error)
+	SecretListing(ctx context.Context) (client.SecretListing, error)
 	SetSecret(ctx context.Context, name, value, store string) (client.StoredSecret, error)
 	DeleteSecret(ctx context.Context, name string) error
 	Operators(ctx context.Context) ([]client.Operator, error)

@@ -33,14 +33,17 @@ const doctorTimeout = 45 * time.Second
 
 // adminView is one admin page.
 type adminView struct {
-	Tab       string
-	Refused   string
-	Secrets   []client.Secret
-	Operators []client.Operator
-	Issued    *client.IssuedOperator
-	IssuedTo  string
-	Doctor    *client.Doctor
-	Checked   bool
+	Tab     string
+	Refused string
+	Secrets []client.Secret
+	// DefaultStore is where a write naming no store goes ("" for the
+	// keyring, else the file).
+	DefaultStore string
+	Operators    []client.Operator
+	Issued       *client.IssuedOperator
+	IssuedTo     string
+	Doctor       *client.Doctor
+	Checked      bool
 }
 
 // adminRender draws tab, turning the daemon's role refusal into the page's
@@ -61,8 +64,8 @@ func (s *Server) adminRender(w http.ResponseWriter, r *http.Request, title strin
 func (s *Server) secretsPage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := call(r)
 	defer cancel()
-	list, err := s.src.Secrets(ctx)
-	s.adminRender(w, r, "Secrets", adminView{Tab: "secrets", Secrets: list}, err)
+	list, err := s.src.SecretListing(ctx)
+	s.adminRender(w, r, "Secrets", adminView{Tab: "secrets", Secrets: list.Secrets, DefaultStore: list.DefaultStore}, err)
 }
 
 // maxSecretForm bounds a form carrying a secret: the largest value the store

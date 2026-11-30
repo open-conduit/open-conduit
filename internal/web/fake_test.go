@@ -282,6 +282,9 @@ func (f *fake) refusal() error {
 func (f *fake) Secrets(context.Context) ([]client.Secret, error) {
 	return f.secrets, f.refusal()
 }
+func (f *fake) SecretListing(context.Context) (client.SecretListing, error) {
+	return client.SecretListing{Secrets: f.secrets, DefaultStore: f.defaultStore}, f.refusal()
+}
 func (f *fake) SetSecret(_ context.Context, name, value, store string) (client.StoredSecret, error) {
 	if err := f.refusal(); err != nil {
 		return client.StoredSecret{}, err

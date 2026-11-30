@@ -46,3 +46,55 @@ var secretCode = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
 // ValidSecretCode reports whether code is a safe refusal code.
 func ValidSecretCode(code string) bool { return secretCode.MatchString(code) }
+
+// SecretWrite is one value the host asks a provider to store: Name is the
+// name the operator gave it in the daemon's secret store (a safe secret
+// name, [a-z][a-z0-9_-]*), Value the value, Config the operator's opaque
+// config for the scheme's store (settings.secret_store.config), or nil
+// when there is none, and Owner the stable identity of the secret store
+// writing (every host sharing one installation's state has the same).
+type SecretWrite struct {
+	Scheme string
+	Name   string
+	Value  string
+	Config []byte
+	Owner  string
+}
+
+// SecretDelete asks a provider to remove what a reference it stored names:
+// Reference is the text after "<scheme>:", and Owner the identity of the
+// secret store asking, as in SecretWrite.
+type SecretDelete struct {
+	Scheme    string
+	Reference string
+	Owner     string
+}
+
+// SecretUnowned is the refusal code of a write or delete that would touch
+// a value Owner didn't store: another installation's, or one the
+// operator's own tooling manages.
+const SecretUnowned = "exists_unowned"
+
+// SecretWriter is the optional write side of a SecretProvider, for a scheme
+// whose manifest declaration is writable: the host stores a value the
+// operator gave it (PUT /v1/secrets/{name}, setup, the Secrets page)
+// through the package instead of its own keyring or secrets file.
+//
+// Store saves w.Value under a place the package chooses for w.Name (for a
+// cloud secrets manager, a secret named under a prefix the operator
+// configures), creating it or replacing its value, and returns the
+// reference text that reads it back through Serve: what follows
+// "<scheme>:" in a secret slot. Delete removes what a reference Store
+// returned names; removing what is already gone succeeds. Both act only on
+// what the same Owner stored: a value that exists but that Owner didn't
+// store (another installation's, or one made outside Open Conduit) is
+// refused with SecretUnowned and left as it was. Either refuses
+// with a SecretRefusal and a safe code; any other error is reported as
+// provider_failed with its text discarded. The host decides who may write
+// (the admin role), checks the daemon policy's schemes, bounds each call,
+// never logs, records or replays the value, and drops what it holds for
+// the reference once a write ends.
+type SecretWriter interface {
+	Store(ctx context.Context, w SecretWrite) (reference string, err error)
+	Delete(ctx context.Context, d SecretDelete) error
+}

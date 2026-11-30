@@ -320,6 +320,9 @@ func (v *validator) policy() {
 		refs(ptr("connections", i)+"/secret_refs", c.SecretRefs)
 	}
 	single("settings/backup/signing_key", v.doc.Settings.Backup.SigningKey)
+	if st := v.doc.Settings.SecretStore.Scheme; st != "" && !p.AllowsScheme(st) {
+		deny("settings/secret_store/scheme", "does not allow the secret scheme "+st+", so the secret store can't write to it; use one of: "+listed(p.SecretSchemes))
+	}
 	if f := v.doc.Settings.Webhooks.Forwarder; f != nil {
 		single("settings/webhooks/forwarder/secret", f.Secret)
 	}

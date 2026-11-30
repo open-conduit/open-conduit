@@ -115,6 +115,16 @@ The package reads with the daemon's own AWS identity, never a connection's, so t
 
 The region is the ARN's, else `AWS_REGION` or `AWS_DEFAULT_REGION`. `AWS_ENDPOINT_URL_SECRETS_MANAGER` or `AWS_ENDPOINT_URL` replaces the regional endpoint (a VPC endpoint, LocalStack), as for an AWS SDK. A reference the package can't serve fails closed with a safe code, never AWS's message: `not_found`, `denied`, `decryption_failed`, `unavailable` (a secret marked for deletion), `invalid_reference`, `identity_refused`, `no_identity`, `no_region`, `binary_secret`, `not_json` or `key_missing`. `doctor --check-secrets` and `GET /v1/secrets` show each `aws-sm:` reference and whether it resolves now.
 
+### Storing secrets in Secrets Manager
+
+The scheme is writable, so the daemon's secret store can keep the values it is given there rather than in the keyring or `secrets.json` ([secrets](../config-management/#secrets-and-process-environment)), which matters on a host whose disk doesn't survive a restart. Make it the store with `settings.secret_store`:
+
+```json
+"settings": {"secret_store": {"scheme": "aws-sm", "config": {"prefix": "prod/open-conduit/", "kms_key_id": "alias/open-conduit"}}}
+```
+
+`PUT /v1/secrets/{name}`, the Secrets page and setup then write the value to the secret `<prefix><name>` (`prefix` defaults to `open-conduit/`; `kms_key_id`, when set, is the KMS key a new secret is encrypted with) in the region the package reads from, and answer `aws-sm:<prefix><name>`. The package creates the secret with `CreateSecret`, tagged `open-conduit:store` with the identity of the daemon's secret store (one per installation, which every host sharing its state has). When a secret of that name exists, it reads its tags with `DescribeSecret` and replaces the value with `PutSecretValue` only if the tag is this store's, first restoring it with `RestoreSecret` if it is scheduled for deletion. A secret another installation stored, or one made outside Open Conduit (by Terraform, say), is refused as `exists_unowned` and left as it was, so two daemons in one account with the same prefix can't replace or delete each other's credentials. `DELETE /v1/secrets/{name}` checks the tag the same way, then schedules the secret for deletion with `DeleteSecret` and the shortest recovery window, seven days, so a removal can still be undone in Secrets Manager. The daemon's identity needs `secretsmanager:CreateSecret`, `TagResource`, `DescribeSecret`, `PutSecretValue`, `RestoreSecret` and `DeleteSecret` on the prefix's secrets, and `kms:GenerateDataKey` and `kms:Decrypt` on the key, as well as what it reads with. A write the package can't make fails with a safe code and stores nothing elsewhere: those of a read, plus `exists_unowned`, `no_owner`, `limit_exceeded`, `encryption_failed`, `invalid_name` (a prefix Secrets Manager doesn't allow in a name) and `invalid_config` (a config field it doesn't know). Each write is in CloudTrail under its call's name.
+
 ## What the extension does not do
 
 - **The credentials are in the run.** The model can read them. This differs from git's transport, where the host signs ([git transport](../toolbelt-management/#git-transport)). A signing proxy for all of AWS isn't practical, because every service has its own endpoint and Signature Version 4 covers the body. The limits are the role's IAM policy, the short life and the audit trail. An agent that runs the profile's command by hand gets the credentials in its own output, and so does the model. The host doesn't keep them: `aws.credentials` declares `SecretAccessKey` and `SessionToken` as its secret output, so the host scrubs them from everything the run publishes, including the transcript, activity, outcome and live output ([secret outputs](../extensions/#secret-outputs)). The access key ID isn't secret and stays, so it still finds the issue's record.
@@ -135,7 +145,7 @@ The toolbelt's own records show the call in the Work's run history: as called, a
 - `aws`: each entry's base identity is valid (`sts:GetCallerIdentity`), naming the identity's ARN.
 - `aws-roles` (deep, `doctor --deep`): the base identity can assume each role, for the shortest session STS issues.
 
-`extensions/aws/awstest` is a fake STS and Secrets Manager that checks each request's signature against the key pairs it knows and answers `GetCallerIdentity` and `AssumeRole` in STS's XML and `GetSecretValue` in Secrets Manager's JSON, so the tests and the certification fixture (`open-conduit extension-run aws certify-fixture`) need no AWS account. The signer is checked against AWS's published Signature Version 4 example.
+`extensions/aws/awstest` is a fake STS and Secrets Manager that checks each request's signature against the key pairs it knows and answers `GetCallerIdentity` and `AssumeRole` in STS's XML and `GetSecretValue`, `DescribeSecret`, `CreateSecret` (with its tags), `PutSecretValue`, `RestoreSecret` and `DeleteSecret` in Secrets Manager's JSON, so the tests and the certification fixture (`open-conduit extension-run aws certify-fixture`) need no AWS account. The signer is checked against AWS's published Signature Version 4 example.
 
 ## Backup destination
 

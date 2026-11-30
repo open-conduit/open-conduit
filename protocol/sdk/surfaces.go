@@ -393,6 +393,44 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return protocol.SecretServeResult{Code: "empty"}, nil
 		}
 		return protocol.SecretServeResult{Value: value}, nil
+	case "secret.store":
+		var p protocol.SecretStoreParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		w, ok := s.ext.Secrets[p.Scheme].(extension.SecretWriter)
+		if !ok {
+			return nil, notFound(method)
+		}
+		ref, err := w.Store(ctx, extension.SecretWrite{Scheme: p.Scheme, Name: p.Name, Value: p.Value, Config: p.Config, Owner: p.Owner})
+		var refused *extension.SecretRefusal
+		switch {
+		case errors.As(err, &refused):
+			return protocol.SecretStoreResult{Code: refused.Code}, nil
+		case err != nil:
+			return nil, err
+		case ref == "":
+			return protocol.SecretStoreResult{Code: "no_reference"}, nil
+		}
+		return protocol.SecretStoreResult{Reference: ref}, nil
+	case "secret.delete":
+		var p protocol.SecretDeleteParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		w, ok := s.ext.Secrets[p.Scheme].(extension.SecretWriter)
+		if !ok {
+			return nil, notFound(method)
+		}
+		err := w.Delete(ctx, extension.SecretDelete{Scheme: p.Scheme, Reference: p.Reference, Owner: p.Owner})
+		var refused *extension.SecretRefusal
+		switch {
+		case errors.As(err, &refused):
+			return protocol.SecretDeleteResult{Code: refused.Code}, nil
+		case err != nil:
+			return nil, err
+		}
+		return protocol.SecretDeleteResult{}, nil
 	case "telemetry.export":
 		var p protocol.TelemetryExportParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

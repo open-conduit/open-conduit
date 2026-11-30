@@ -654,10 +654,15 @@ func (v *remoteVerifier) Verify(ctx context.Context, c extension.CredentialCheck
 // Each Serve is one secret.serve call: a refusal is an
 // extension.SecretRefusal with the provider's code, and any other failure
 // (the package being down, a malformed answer) is an error the host
-// reports as provider_failed, failing closed.
+// reports as provider_failed, failing closed. A scheme declared writable
+// gets an adapter that is also an extension.SecretWriter, each Store and
+// Delete one secret.store or secret.delete call.
 func (r *Remote) SecretProvider(scheme string) (extension.SecretProvider, bool) {
 	for _, d := range r.m.Provides.SecretSchemes {
 		if d.Scheme == scheme {
+			if d.Writable {
+				return &remoteSecretWriter{remoteSecrets{r: r}}, true
+			}
 			return &remoteSecrets{r: r}, true
 		}
 	}
@@ -665,6 +670,33 @@ func (r *Remote) SecretProvider(scheme string) (extension.SecretProvider, bool) 
 }
 
 type remoteSecrets struct{ r *Remote }
+
+type remoteSecretWriter struct{ remoteSecrets }
+
+func (v *remoteSecretWriter) Store(ctx context.Context, w extension.SecretWrite) (string, error) {
+	var out protocol.SecretStoreResult
+	if err := v.r.p.Call(ctx, "secret.store", protocol.SecretStoreParams{Scheme: w.Scheme, Name: w.Name, Value: w.Value, Config: w.Config, Owner: w.Owner}, &out); err != nil {
+		return "", err
+	}
+	switch {
+	case out.Code != "" && out.Reference != "":
+		return "", fmt.Errorf("secret provider %s answered with both a reference and a code", w.Scheme)
+	case out.Code != "":
+		return "", &extension.SecretRefusal{Code: out.Code}
+	}
+	return out.Reference, nil
+}
+
+func (v *remoteSecretWriter) Delete(ctx context.Context, req extension.SecretDelete) error {
+	var out protocol.SecretDeleteResult
+	if err := v.r.p.Call(ctx, "secret.delete", protocol.SecretDeleteParams{Scheme: req.Scheme, Reference: req.Reference, Owner: req.Owner}, &out); err != nil {
+		return err
+	}
+	if out.Code != "" {
+		return &extension.SecretRefusal{Code: out.Code}
+	}
+	return nil
+}
 
 func (v *remoteSecrets) Serve(ctx context.Context, req extension.SecretRequest) (string, error) {
 	var out protocol.SecretServeResult

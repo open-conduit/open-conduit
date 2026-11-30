@@ -83,6 +83,10 @@ type Registry struct {
 	// resolves it. A reference of any other scheme but the built-in forms
 	// is refused.
 	SecretSchemes map[string]string
+	// WritableSecretSchemes are the provider schemes whose package also
+	// stores values (manifest secret_schemes[].writable), which
+	// settings.secret_store may name.
+	WritableSecretSchemes map[string]bool
 	// ConnectionOwners are the registration names of the packages that own
 	// connection types, by type, so validation can see which package
 	// resolves a connection's secrets (a provider's own credentials).
@@ -416,6 +420,7 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 	v.tunnel(doc.Settings.Webhooks.Tunnel)
 	v.backupDestinations(doc.Settings.Backup.Destinations)
 	v.secretSchemes()
+	v.secretStore(doc.Settings.SecretStore)
 	for _, name := range slices.Sorted(maps.Keys(doc.Settings.Extensions)) {
 		v.checkPassEnv(ptr("settings/extensions", name)+"/pass_env", doc.Settings.Extensions[name].PassEnv)
 	}
@@ -948,6 +953,19 @@ func (v *validator) backupDestinations(list []BackupDestination) {
 	}
 }
 
+// secretStore checks settings.secret_store names a store the daemon can
+// write to: the keyring, the file, or a writable scheme a package provides.
+func (v *validator) secretStore(st SecretStoreSettings) {
+	switch {
+	case st.Scheme == "", st.Scheme == StoreKeyring, st.Scheme == StoreFile:
+	case v.reg.WritableSecretSchemes[st.Scheme]:
+	case v.reg.SecretSchemes[st.Scheme] != "":
+		v.fail("settings/secret_store/scheme", "invalid_value", "the package that provides this scheme only reads it; name keyring, file or a scheme a package stores")
+	default:
+		v.fail("settings/secret_store/scheme", "unknown_registration", "name keyring, file or a scheme an installed or bundled package stores"+registeredNames(v.reg.WritableSecretSchemes, st.Scheme))
+	}
+}
+
 func (v *validator) sandboxed(p string, b Binding) {
 	if b.Sandbox != nil {
 		check, ok := v.reg.Sandboxes[b.Sandbox.Provider]
@@ -1332,6 +1350,7 @@ func (v *validator) snapshot() *Snapshot {
 	s.Settings.Budgets = slices.Clone(s.Settings.Budgets)
 	s.Settings.Backup.TrustKeys = slices.Clone(s.Settings.Backup.TrustKeys)
 	s.Settings.Backup.Destinations = slices.Clone(s.Settings.Backup.Destinations)
+	s.Settings.SecretStore.Config = slices.Clone(s.Settings.SecretStore.Config)
 	s.Settings.Extensions = maps.Clone(s.Settings.Extensions)
 	for _, c := range v.doc.Connections {
 		refs := make(map[string]string, len(c.SecretRefs))
