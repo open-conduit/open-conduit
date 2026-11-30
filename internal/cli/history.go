@@ -184,6 +184,10 @@ type WebRequest struct {
 	// credential in, which the view then acts for
 	// (web.Options.SubjectHeader).
 	SubjectHeader string
+	// Name names the deployment in the header, and PortalURL, labelled
+	// PortalLabel, links back to the portal in front of the view
+	// (web.Options.Name, PortalURL and PortalLabel).
+	Name, PortalURL, PortalLabel string
 	// NoUpdates leaves the update page out (--no-updates), for a binary
 	// managed some other way.
 	NoUpdates bool
@@ -198,12 +202,12 @@ func WebSignInPath(stateDir string) string {
 // web serves the browser view until interrupted; web url prints its
 // sign-in URLs.
 func (o *operator) web(args []string) int {
-	f := newFlags("web", "addr", "host", "subject-header")
+	f := newFlags("web", "addr", "host", "subject-header", "name", "portal-url", "portal-label")
 	noUpdates := f.fs.Bool("no-updates", false, "")
 	rest, err := f.parse(args)
 	urlOnly := len(rest) == 1 && rest[0] == "url"
 	if err != nil || (len(rest) != 0 && !urlOnly) {
-		return usageError(o.errOut, "web takes only url, --addr HOST:PORT, --host NAME, --subject-header HEADER and --no-updates")
+		return usageError(o.errOut, "web takes only url, --addr HOST:PORT, --host NAME, --subject-header HEADER, --name NAME, --portal-url URL, --portal-label LABEL and --no-updates")
 	}
 	addr, host := f.get("addr"), f.get("host")
 	if addr == "" {
@@ -216,7 +220,10 @@ func (o *operator) web(args []string) int {
 		fmt.Fprintln(o.errOut, "open-conduit: web is not available in this binary")
 		return 1
 	}
-	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), NoUpdates: *noUpdates}
+	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), Name: f.get("name"), PortalURL: f.get("portal-url"), PortalLabel: f.get("portal-label"), NoUpdates: *noUpdates}
+	if r.PortalLabel != "" && r.PortalURL == "" {
+		return usageError(o.errOut, "--portal-label names the link --portal-url makes: give the URL too")
+	}
 	if !urlOnly {
 		c, _, err := o.client()
 		if err != nil {

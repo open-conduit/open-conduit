@@ -2926,7 +2926,8 @@ a.token {
   .jump {
     min-width: 0;
   }
-  .wordmark span {
+  .wordmark span,
+  .deployment {
     display: none;
   }
   .nav-item {

@@ -41,6 +41,9 @@ type page struct {
 	Update *upgrade.Release
 	// Pages are the pages extensions contribute, for the navigation.
 	Pages []navPage
+	// Name names the deployment and PortalURL, labelled PortalLabel,
+	// links back to the portal in front of the view (Options.Name).
+	Name, PortalURL, PortalLabel string
 }
 
 // pageNames are the page templates; each is parsed with the shared ones.
@@ -115,6 +118,7 @@ func (s *Server) template(name string, r *http.Request) *template.Template {
 func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, p *page, data any) {
 	p.CSRF, p.Back = s.formToken(r), r.URL.RequestURI()
 	p.SignOut = s.opts.SubjectHeader == ""
+	p.Name, p.PortalURL, p.PortalLabel = s.opts.Name, s.opts.PortalURL, s.opts.PortalLabel
 	p.Flash, p.FlashErr = takeFlash(w, r)
 	s.shell(r.Context(), p)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

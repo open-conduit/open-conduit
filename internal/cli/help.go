@@ -76,6 +76,9 @@ var helpGroups = []helpGroup{
         [--web-subject-header HEADER --web-token-file FILE]
                              behind a sign-in proxy that passes each person's own credential in HEADER, act for
                              that person, with FILE's credential (auth add … --act-for operator) in place of yours
+        [--web-name NAME] [--web-portal-url URL [--web-portal-label LABEL]]
+                             name the deployment beside the wordmark, and link back to the portal in front of the
+                             view (URL is https:// or a path starting with /; LABEL defaults to Portal)
         [--management-addr HOST:PORT --management-tls-cert FILE --management-tls-key FILE [--management-client-ca FILE]]
         [--management-addr 127.0.0.1:PORT --management-trusted-proxy]
                              also serve the management API over the network: TLS (mutual TLS with a client CA),
@@ -107,7 +110,7 @@ var helpGroups = []helpGroup{
   route --samples --scope S  the sample Events the scope's routes offer for --trace`},
 		{"actions", `  actions list (--scope S | --work W)   the actions extensions offer there now`},
 		{"tui", `  tui                        the run history in the terminal`},
-		{"web", `  web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator), and the proxy is the only sign-in; --no-updates leaves out the update page (installing a release from it needs the admin role)
+		{"web", `  web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--name NAME] [--portal-url URL [--portal-label LABEL]] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator), and the proxy is the only sign-in; --name names the deployment beside the wordmark and --portal-url links back to the portal in front of the view (an https:// URL or a path starting with /, labelled LABEL or Portal); --no-updates leaves out the update page (installing a release from it needs the admin role)
   web url [--addr ADDR] [--host NAME]   print the web view's sign-in URL (it lasts across restarts)`},
 	}},
 	{"Control", []helpEntry{
