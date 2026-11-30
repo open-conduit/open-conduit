@@ -377,3 +377,63 @@ func auditLedger(s storage.Store) error {
 		return nil
 	})
 }
+
+// commitsCounted: a store that says when its state changed
+// (storage.CommitNotifier) counts each committed change once and wakes a
+// reader waiting for it, and counts no read, rollback or View, so a host's
+// idle loop that waits on it misses no change and isn't woken by its own
+// reads. A store that doesn't say is left out: its host reads every pass.
+func commitsCounted(s storage.Store) error {
+	n, ok := s.(storage.CommitNotifier)
+	if !ok {
+		return nil
+	}
+	c := NewClock()
+	ctx := context.Background()
+	before, next := n.Commits()
+	read := func(tx storage.Tx) error {
+		if _, err := tx.LiveWorks(); err != nil {
+			return err
+		}
+		if _, err := tx.Get("test.commits", "missing"); !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("commits: reading a missing key: %v", err)
+		}
+		return nil
+	}
+	if err := transact(s, c, read); err != nil {
+		return err
+	}
+	if v, ok := s.(storage.Viewer); ok {
+		if err := v.View(ctx, read); err != nil {
+			return err
+		}
+	}
+	if err := wantError(transact(s, c, func(tx storage.Tx) error {
+		if err := tx.Put("test.commits", "rolled-back", []byte("1")); err != nil {
+			return err
+		}
+		return errRollback
+	}), errRollback); err != nil {
+		return fmt.Errorf("commits: rollback: %w", err)
+	}
+	if got, _ := n.Commits(); got != before {
+		return fmt.Errorf("commits: a read, a View or a rollback was counted as a change (%d, then %d)", before, got)
+	}
+	select {
+	case <-next:
+		return fmt.Errorf("commits: a reader waiting for a change was woken by a read, a View or a rollback")
+	default:
+	}
+	if err := transact(s, c, func(tx storage.Tx) error { return tx.Put("test.commits", "key", []byte("1")) }); err != nil {
+		return err
+	}
+	if got, _ := n.Commits(); got != before+1 {
+		return fmt.Errorf("commits: a committed write was counted %d times", got-before)
+	}
+	select {
+	case <-next:
+	default:
+		return fmt.Errorf("commits: a reader waiting for a change was not woken by a committed write")
+	}
+	return nil
+}

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -64,7 +65,13 @@ type Store struct {
 	path    string
 	// timing receives each write transaction's timings, when set.
 	timing atomic.Pointer[func(storage.TransactionTiming)]
+	// commits counts the transactions that changed the state. The file is
+	// owned by one process at a time, so they are every change.
+	commits storage.CommitSignal
 }
+
+// Commits implements storage.CommitNotifier.
+func (s *Store) Commits() (uint64, <-chan struct{}) { return s.commits.Commits() }
 
 // TimeTransactions implements storage.TransactionTimer.
 func (s *Store) TimeTransactions(fn func(storage.TransactionTiming)) {
@@ -79,8 +86,9 @@ func (s *Store) TimeTransactions(fn func(storage.TransactionTiming)) {
 const readerConns = 4
 
 var (
-	_ storage.Store  = (*Store)(nil)
-	_ storage.Viewer = (*Store)(nil)
+	_ storage.Store          = (*Store)(nil)
+	_ storage.Viewer         = (*Store)(nil)
+	_ storage.CommitNotifier = (*Store)(nil)
 )
 
 // Open initializes an empty database, or validates the version of an existing one.
@@ -810,6 +818,10 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 		return mapError(err)
 	}
 	committed = true
+	// The lease's own transactions change who may write, not the state.
+	if fenced && t.wrote {
+		s.commits.Committed()
+	}
 	return nil
 }
 
@@ -871,6 +883,8 @@ type transaction struct {
 	// workStamp is the UpdatedAt this transaction gives the Work it writes
 	// (workStampInTx), once the first write has found it.
 	workStamp time.Time
+	// wrote is whether a statement that may write has run.
+	wrote bool
 }
 
 // usable reports why no more statements may run in the transaction, if any.
@@ -881,10 +895,31 @@ func (t *transaction) usable() error {
 	return t.caller.Err()
 }
 
+// mayWrite reports whether a statement can change the database. Anything
+// it can't rule out counts, since a write missed would leave a reader of
+// storage.CommitNotifier waiting through a change.
+func mayWrite(query string) bool {
+	q := strings.TrimLeft(query, " \t\r\n(")
+	word := q
+	if i := strings.IndexAny(q, " \t\r\n("); i >= 0 {
+		word = q[:i]
+	}
+	switch strings.ToUpper(word) {
+	case "SELECT":
+		return false
+	case "PRAGMA":
+		return strings.Contains(q, "=")
+	case "SAVEPOINT", "RELEASE", "BEGIN", "COMMIT", "END":
+		return false
+	}
+	return true
+}
+
 func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	if err := t.usable(); err != nil {
 		return nil, err
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	r, err := t.conn.ExecContext(t.ctx, query, args...)
 	return r, mapError(err)
 }
@@ -895,6 +930,7 @@ func (t *transaction) queryRow(query string, args ...any) interface{ Scan(...any
 	if err := t.usable(); err != nil {
 		return failedRow{err}
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	return t.conn.QueryRowContext(t.ctx, query, args...)
 }
 
@@ -906,6 +942,7 @@ func (t *transaction) query(query string, args ...any) (*sql.Rows, error) {
 	if err := t.usable(); err != nil {
 		return nil, err
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	return t.conn.QueryContext(t.ctx, query, args...)
 }
 func read[T any](t *transaction, query string, args ...any) (T, error) {

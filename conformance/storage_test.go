@@ -779,6 +779,36 @@ func (b poisonedByRefusalTx) Put(namespace, key string, value []byte) error {
 	return b.Tx.Put(namespace, key, value)
 }
 
+// uncountedCommits says it counts commits and never does.
+type uncountedCommits struct{ storage.Store }
+
+func (uncountedCommits) Commits() (uint64, <-chan struct{}) { return 0, make(chan struct{}) }
+
+// unwokenCommits counts commits but hands each reader a channel no commit
+// closes.
+type unwokenCommits struct{ *reference.Memory }
+
+func (u *unwokenCommits) Commits() (uint64, <-chan struct{}) {
+	n, _ := u.Memory.Commits()
+	return n, make(chan struct{})
+}
+
+// everyTransactCounted counts every transaction that commits, reads too.
+type everyTransactCounted struct {
+	*reference.Memory
+	signal storage.CommitSignal
+}
+
+func (e *everyTransactCounted) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	err := e.Memory.Transact(ctx, g, fn)
+	if err == nil {
+		e.signal.Committed()
+	}
+	return err
+}
+
+func (e *everyTransactCounted) Commits() (uint64, <-chan struct{}) { return e.signal.Commits() }
+
 func TestWeakenedBackendsAreRejected(t *testing.T) {
 	cases := []struct {
 		name, diagnostic string
@@ -825,6 +855,9 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"audit_ledger_numbers_chains_and_pages", "changed in storage", func() storage.Store { return viaLostAudit{reference.New()} }},
 		{"identifiers_are_utf8_without_nul", "a KV namespace with a NUL byte", func() storage.Store { return escapedNamespace{reference.New()} }},
 		{"identifiers_are_utf8_without_nul", "the transaction after refusing a NUL byte", func() storage.Store { return &poisonedByRefusal{Store: reference.New()} }},
+		{"committed_changes_counted_once_and_reads_never", "committed write was counted 0 times", func() storage.Store { return uncountedCommits{reference.New()} }},
+		{"committed_changes_counted_once_and_reads_never", "was not woken", func() storage.Store { return &unwokenCommits{Memory: reference.New()} }},
+		{"committed_changes_counted_once_and_reads_never", "counted as a change", func() storage.Store { return &everyTransactCounted{Memory: reference.New()} }},
 		{"transient_aborts_commit_nothing_and_retry", "reported as a conflict", func() storage.Store {
 			return &abortOnce{Store: reference.New(), abort: storage.ErrConflict, seen: map[string]bool{}}
 		}},
