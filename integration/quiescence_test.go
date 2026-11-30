@@ -101,4 +101,13 @@ func TestDaemonStopsWhileQuiescent(t *testing.T) {
 	if q.LastStop == nil || !q.LastStop.StoppedAt.Equal(out.Record.StoppedAt) {
 		t.Fatalf("restarted answer's last stop %+v, want %+v", q.LastStop, out.Record)
 	}
+	// Killed now, the start still outdates the record.
+	d.kill()
+	if raw, err = exec.Command(daemonBinary(t), "--data-dir", d.state, "quiescence", "last-stop").Output(); err == nil {
+		t.Fatalf("last-stop after a later start exited 0: %s", raw)
+	}
+	offline.Stop, offline.StartedAfter = nil, nil
+	if err = json.Unmarshal(raw, &offline); err != nil || offline.StartedAfter == nil {
+		t.Fatalf("last-stop after a later start: %s, %v", raw, err)
+	}
 }

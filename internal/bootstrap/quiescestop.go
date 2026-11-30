@@ -24,10 +24,56 @@ import (
 
 // stopNamespace holds the record of the latest stop while quiescent, under
 // stopKey.
+// startKey holds a startMarker, written as each start opens the store.
 const (
 	stopNamespace = "core.host.stop"
 	stopKey       = "latest"
+	startKey      = "started"
 )
+
+// startMarker is the latest start: written before the start can change
+// anything, so a stop record from another instance is known to be out of
+// date even if this start never finished a pass.
+type startMarker struct {
+	At       time.Time `json:"at"`
+	Instance string    `json:"instance"`
+}
+
+// markStart records this start, before anything else writes. A start that
+// can't record it doesn't go on: a waker would otherwise read the last
+// stop's time as current.
+func (d *daemon) markStart(ctx context.Context) error {
+	raw, err := json.Marshal(startMarker{At: d.now().UTC(), Instance: d.owner})
+	if err != nil {
+		return err
+	}
+	return d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		return tx.Put(stopNamespace, startKey, raw)
+	})
+}
+
+// startedSince is the start after stop, if one came: the latest start is
+// another instance than the one that stopped.
+func startedSince(tx storage.Tx, stop *management.QuiescenceStopRecord) (*time.Time, error) {
+	if stop == nil {
+		return nil, nil
+	}
+	raw, err := tx.Get(stopNamespace, startKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var m startMarker
+	if err = json.Unmarshal(raw, &m); err != nil {
+		return nil, err
+	}
+	if m.Instance == stop.Instance {
+		return nil, nil
+	}
+	return &m.At, nil
+}
 
 // errStopped refuses a write once the daemon has decided to stop: its
 // tenure is over, as a superseded holder's is.

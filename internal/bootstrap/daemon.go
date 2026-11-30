@@ -626,6 +626,12 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if d.coord, err = runtime.Instrument(coord, runtime.TelemetryOptions{Observer: d.pipeline, Diagnostic: func(code string) { d.report("telemetry", "", code) }}); err != nil {
 		return err
 	}
+	// This start is on record before anything else writes, so the last
+	// stop's record no longer reads as current even if the start dies
+	// before its first pass.
+	if err = d.markStart(ctx); err != nil {
+		return fmt.Errorf("recording the start: %w", err)
+	}
 	// List cursors are signed with a key that outlives this process, so a
 	// client's cursor survives a restart. On shared state it is in the store,
 	// so one survives a takeover too.

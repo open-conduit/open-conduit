@@ -74,7 +74,7 @@ A read can be out of date by the time the process stops: a package task's reconc
 
 So a stop never records a stale T: an Event accepted before the fence closes is in the answer and the daemon stays up, and one after it is refused. A read followed by a separate stop has no such guarantee, which is the test's negative control.
 
-The record is in the store (`core.host.stop`), so a waker reads it with the daemon stopped: `open-conduit quiescence last-stop` reads it offline under the daemon lock, and says `started_after` when a start has come since, after which only a new stop's record says when the daemon is next due. A started daemon's `GET /v1/quiescence` carries it as `last_stop`.
+The record is in the store (`core.host.stop`), so a waker reads it with the daemon stopped: `open-conduit quiescence last-stop` reads it offline under the daemon lock, and says `started_after` (and exits 1) when a start has come since, after which only a new stop's record says when the daemon is next due. Each start records itself in the store before anything else writes, so a start that dies before its first pass still makes the old record out of date. A started daemon's `GET /v1/quiescence` carries it as `last_stop`.
 
 ## Evidence
 

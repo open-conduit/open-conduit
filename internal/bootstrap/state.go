@@ -510,29 +510,28 @@ func LastStop(ctx context.Context, stateDir string) (cli.LastStop, error) {
 		return out, err
 	}
 	defer store.Close()
-	var stop, start []byte
+	var stop *management.QuiescenceStopRecord
+	var since *time.Time
 	err = store.View(ctx, func(tx storage.Tx) error {
-		stop, start = nil, nil
 		var e error
-		if stop, e = tx.Get(stopNamespace, stopKey); e != nil && !errors.Is(e, storage.ErrNotFound) {
+		if stop, e = lastStopInTx(tx); e != nil {
 			return e
 		}
-		if start, e = tx.Get(startupNamespace, startupKey); e != nil && !errors.Is(e, storage.ErrNotFound) {
-			return e
-		}
-		return nil
+		since, e = startedSince(tx, stop)
+		return e
 	})
 	if err != nil || stop == nil {
 		return out, err
 	}
-	out.Stop = &client.QuiescenceStopRecord{}
-	if err = json.Unmarshal(stop, out.Stop); err != nil {
+	raw, err := json.Marshal(stop)
+	if err != nil {
 		return out, err
 	}
-	var started management.QuiescenceStartup
-	if start != nil && json.Unmarshal(start, &started) == nil && started.At.After(out.Stop.StoppedAt) {
-		out.StartedAfter = &started.At
+	out.Stop = &client.QuiescenceStopRecord{}
+	if err = json.Unmarshal(raw, out.Stop); err != nil {
+		return out, err
 	}
+	out.StartedAfter = since
 	return out, nil
 }
 

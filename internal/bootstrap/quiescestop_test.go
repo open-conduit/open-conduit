@@ -254,3 +254,44 @@ func TestStoppedDaemonRestartsAtTheRecordedTime(t *testing.T) {
 		t.Fatalf("the timeout fired %d times after the restart, want once", fired)
 	}
 }
+
+// A start that dies before its first pass still leaves the last stop's
+// record out of date: the start is on record before anything else writes.
+// The stopping daemon's own start doesn't count against its record.
+func TestAStartOutdatesTheLastStop(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	var stops int
+	d := stoppingDaemon(f, &stops)
+	if err := d.markStart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	quietUntilTimeout(t, f, d)
+	if out, err := d.stopIfQuiescent(ctx, nil); err != nil || !out.Stopped {
+		t.Fatalf("stop: %+v, %v", out, err)
+	}
+	since := func() *time.Time {
+		var at *time.Time
+		runtimetest.Read(t, f, func(tx storage.Tx) error {
+			stop, err := lastStopInTx(tx)
+			if err != nil {
+				return err
+			}
+			at, err = startedSince(tx, stop)
+			return err
+		})
+		return at
+	}
+	if at := since(); at != nil {
+		t.Fatalf("the stopping daemon's own start outdated its record: %v", at)
+	}
+	next := stoppingDaemon(f, &stops)
+	next.owner = "open-conduit/next"
+	if err := next.markStart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// It writes nothing more: no pass, no startup cost.
+	if at := since(); at == nil {
+		t.Fatal("a start that wrote nothing after opening left the last stop current")
+	}
+}
