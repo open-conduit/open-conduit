@@ -188,10 +188,10 @@ Anyone with the `admin` role can change any part of the config, including its se
 ```jsonc
 {"version": 1,
  "executors": ["claude-code", "shell"],
- "secret_schemes": ["env", "file", "stored"],
+ "secret_schemes": ["env", "file"],
  "limits": {"concurrency": 8},
  "budgets": [{"unit": "usd", "per": "all", "period": "day", "max": 200}],
  "isolation": "required"}
 ```
 
-A config that breaks a rule is refused with `policy_denied` when it is checked or applied, and a ceiling the config doesn't set runs at the ceiling. An absent list leaves that thing unrestricted; an empty one allows none of it. `doctor`'s `policy` check shows the file's path and digest and anything clamped. Keep the file out of the daemon account's reach, since code running as that account could rewrite a file it owns. [Daemon policy](/open-conduit/architecture/config-management/#daemon-policy) lists every field.
+A config that breaks a rule is refused with `policy_denied` when it is checked or applied, and a ceiling the config doesn't set runs at the ceiling. An absent list leaves that thing unrestricted; an empty one allows none of it. A `stored:` reference needs no entry of its own: it is allowed when the store it reads is (here the file, since the keyring isn't listed). Listing `stored` grants it the keyring and the file both. `doctor`'s `policy` check shows the file's path and digest and anything clamped. Keep the file out of the daemon account's reach, since code running as that account could rewrite a file it owns. [Daemon policy](/open-conduit/architecture/config-management/#daemon-policy) lists every field.

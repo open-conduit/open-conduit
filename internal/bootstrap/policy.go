@@ -26,6 +26,22 @@ func offlinePolicy() (*config.Policy, error) {
 	return config.LoadPolicy(os.Getenv("OPEN_CONDUIT_POLICY"))
 }
 
+// StoreSecret is the CLI's write to the keyring or the secrets file beside
+// configPath (cli.Env.StoreSecret): the daemon's own SecretStore, with its
+// shadowing rules, under the policy OPEN_CONDUIT_POLICY names, so a policy
+// that leaves a store out refuses a write to it here as the daemon does.
+func StoreSecret(ctx context.Context, configPath, name, value, store string) (string, bool, error) {
+	policy, err := offlinePolicy()
+	if err != nil {
+		return "", false, fmt.Errorf("the daemon's policy can't be read: %w", err)
+	}
+	ref, fellBack, err := (&config.SecretStore{File: config.SecretsPath(configPath), Policy: policy}).Set(ctx, name, value, store)
+	if errors.Is(err, config.ErrStorePolicy) {
+		return "", false, fmt.Errorf("%w (OPEN_CONDUIT_POLICY); store it where settings.secret_store says, or in a store the policy allows", err)
+	}
+	return ref, fellBack, err
+}
+
 // restorePolicy is the policy a restore is checked against, however it was
 // supplied. It is loaded before the restore changes anything.
 func restorePolicy(o cli.RestoreOptions) (*config.Policy, error) {

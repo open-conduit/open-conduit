@@ -60,7 +60,7 @@ config export [FILE]       write the running generation as a config file, secret
 ### `open-conduit secret`
 
 ```text
-secret set NAME [--store keyring|file] | secret path   (value read from stdin, never an argument)
+secret set NAME [--store keyring|file|SCHEME] | secret path   (value read from stdin, never an argument)
 ```
 
 ### `open-conduit adapters`

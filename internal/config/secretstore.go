@@ -107,8 +107,9 @@ func ValidSecretName(name string) bool { return idPattern.MatchString(name) }
 
 // Set stores value under name and returns the reference that reads it.
 // store is StoreKeyring, StoreFile or "" for the keyring, falling back to
-// the file when no keyring is usable (fellBack reports that it did). A name
-// the secrets file already holds stays there: "" replaces it in the file and
+// the file when no keyring is usable (fellBack reports that it did), each
+// only as the policy allows. A name the secrets file already holds stays
+// there: "" replaces it in the file and
 // StoreKeyring is refused (ErrSecretInFile). That keeps the file's copy
 // current whenever both stores hold a name, which stored: references rely on.
 func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref string, fellBack bool, err error) {
@@ -126,9 +127,15 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	values, err := s.readFile()
-	if err != nil {
-		return "", false, err
+	// A secrets file the policy leaves out is never read, so it neither
+	// holds a name nor shadows a write.
+	file := s.Policy.AllowsStoredFrom(StoreFile)
+	values := map[string]string{}
+	if file {
+		var err error
+		if values, err = s.readFile(); err != nil {
+			return "", false, err
+		}
 	}
 	_, held := values[name]
 	if held && store == StoreKeyring {
@@ -138,9 +145,9 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	// back to the file, or only the one it allows. A name the file holds
 	// stays there.
 	if store == "" {
-		keyring, file := s.Policy.AllowsScheme(StoreKeyring), s.Policy.AllowsScheme(StoreFile)
+		keyring := s.Policy.AllowsStoredFrom(StoreKeyring)
 		switch {
-		case held && !file, !keyring && !file:
+		case !keyring && !file:
 			return "", false, ErrStorePolicy
 		case held:
 		case !keyring:

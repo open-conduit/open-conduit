@@ -221,9 +221,37 @@ func ParsePolicy(data []byte) (*Policy, error) {
 
 func allowedBy(list []string, v string) bool { return list == nil || slices.Contains(list, v) }
 
-// AllowsScheme reports whether a secret reference may use scheme.
+// AllowsScheme reports whether a secret reference may use scheme. A
+// stored: reference is judged by the store it reads (AllowsStored).
 func (p *Policy) AllowsScheme(scheme string) bool {
 	return p == nil || allowedBy(p.SecretSchemes, scheme)
+}
+
+// AllowsStored reports whether a stored: reference may be used where the
+// daemon's secret store writes to defaultStore (settings.secret_store's
+// scheme, "" for the keyring with the file as fallback): whether the
+// policy allows the store such a reference resolves to. A stored:
+// reference means wherever this installation stores secrets, so it is
+// allowed when that store is (AllowsStoredFrom), and resolution reads no
+// store the policy leaves out (Resolver.stored).
+func (p *Policy) AllowsStored(defaultStore string) bool {
+	if defaultStore == "" {
+		return p.AllowsStoredFrom(StoreKeyring) || p.AllowsStoredFrom(StoreFile)
+	}
+	return p.AllowsStoredFrom(defaultStore)
+}
+
+// AllowsStoredFrom reports whether the daemon's secret store may use store
+// for what stored: references read and for a write that names no store:
+// when the policy allows its scheme, or, for the keyring and the file, when
+// it lists stored, the explicit grant of both for stored: references. A
+// write that names the keyring or the file (and so a keyring: or file:
+// reference) still needs that scheme itself.
+func (p *Policy) AllowsStoredFrom(store string) bool {
+	if p.AllowsScheme(store) {
+		return true
+	}
+	return (store == StoreKeyring || store == StoreFile) && slices.Contains(p.SecretSchemes, StoredScheme)
 }
 
 // AllowsPassEnv reports whether pass_env may name the daemon variable.
@@ -301,19 +329,26 @@ func (v *validator) policy() {
 		return
 	}
 	deny := func(path, msg string) { v.fail(path, PolicyDenied, "the daemon's policy "+msg) }
-	refs := func(path string, set map[string]string) {
-		for name, ref := range set {
-			if ref == "" {
-				continue
+	defaultStore := v.doc.Settings.SecretStore.Scheme
+	single := func(path, ref string) {
+		scheme, _, ok := strings.Cut(ref, ":")
+		switch {
+		case !ok:
+		case scheme == StoredScheme:
+			if !p.AllowsStored(defaultStore) {
+				store := defaultStore
+				if store == "" {
+					store = StoreKeyring + " or " + StoreFile
+				}
+				deny(path, "does not allow "+store+", the secret store stored: references read; set settings.secret_store to one of: "+listed(p.SecretSchemes))
 			}
-			if scheme, _, _ := strings.Cut(ref, ":"); !p.AllowsScheme(scheme) {
-				deny(ptr(path, name), "does not allow the secret scheme "+scheme+"; use one of: "+listed(p.SecretSchemes))
-			}
+		case !p.AllowsScheme(scheme):
+			deny(path, "does not allow the secret scheme "+scheme+"; use one of: "+listed(p.SecretSchemes))
 		}
 	}
-	single := func(path, ref string) {
-		if scheme, _, ok := strings.Cut(ref, ":"); ok && !p.AllowsScheme(scheme) {
-			deny(path, "does not allow the secret scheme "+scheme+"; use one of: "+listed(p.SecretSchemes))
+	refs := func(path string, set map[string]string) {
+		for name, ref := range set {
+			single(ptr(path, name), ref)
 		}
 	}
 	for i, c := range v.doc.Connections {

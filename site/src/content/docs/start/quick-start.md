@@ -48,7 +48,7 @@ It opens a Claude Code session with Open Conduit's setup guide, and the two of y
 - Claude looks around first: your checkouts and their GitHub remotes, the `claude` and `gh` CLIs, and any config or daemon you already have. An existing config is built on, never replaced.
 - It asks a few concrete questions: which repositories to watch, how issues map to scopes, the model and permission mode for the agent, whether to hold scheduled issues, webhooks, and how many runs to allow at once.
 - It writes the config with `open-conduit config`, validates every edit, and checks the result with `open-conduit doctor`.
-- Secrets never pass through the chat. Credentials go in the config as references, such as `cmd:gh auth token` or a `keyring:` entry you store yourself with `open-conduit secret set`.
+- Secrets never pass through the chat. Credentials go in the config as references, such as `cmd:gh auth token` or a `stored:` reference to a value you store yourself on the Secrets page or with `open-conduit secret set`, which keep it wherever this installation stores secrets (`settings.secret_store`).
 - It ends with the commands to start the daemon, which you run yourself: `serve --dry-run` to watch safely first, then `service install` to run it in the background.
 
 Using another coding agent, or one you already have open? Give it [Point your agent here](/open-conduit/start/agents/), which installs Open Conduit and follows the same guide.
