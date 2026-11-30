@@ -28,6 +28,11 @@ import {
   SecretRefusal,
 } from "./errors.ts";
 import { ContainerLabel, type Extension } from "./extension.ts";
+import {
+  type Persist,
+  type TestExecutor,
+  testExecutor,
+} from "./executortest.ts";
 import { base64, toBytes, type Value } from "./host.ts";
 import { Conn, MaxChunkBytes } from "./jsonrpc.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
@@ -53,6 +58,11 @@ import {
   EmitPlan,
   type Event,
   EventAcceptParams,
+  ExecutorKnownParams,
+  PersistRecoveryParams,
+  type Resource,
+  ResourceAcquireParams,
+  ResourceLookupParams,
   IngressDeliverParams,
   KVCommitParams,
   KVGetParams,
@@ -144,6 +154,13 @@ export interface TestHostOptions {
   containerHost?: string;
   /** The host's former container labels given at initialize. */
   containerFormerHosts?: string[];
+  /** The state directories of the extension's executors, by name, given at initialize (default <stateDir>/executors/<name>). */
+  executorDirs?: Record<string, string>;
+  /** Answers a run's resource.acquire and resource.lookup, as the binding's resource provider would. */
+  resources?: {
+    acquire?: (p: Infer<typeof ResourceAcquireParams>) => Resource;
+    lookup?: (ref: string) => Resource;
+  };
 }
 
 /** What an operation returned: a handler's output, a wait's plan, an emission's Event and commit output. */
@@ -332,6 +349,15 @@ export class TestHost {
   #paths: string[] = [];
   #kvVersion: number;
   #calls = 0;
+  /** The runs executor.* calls started, by run ID: where their persist_recovery goes. */
+  readonly #runs = new Map<
+    string,
+    { persist: Persist | undefined; err: unknown }
+  >();
+  readonly #sweeps = new Map<
+    string,
+    (ids: string[]) => Iterable<string> | Promise<Iterable<string>>
+  >();
 
   constructor(ext: Extension, o: TestHostOptions) {
     this.#ext = ext;
@@ -363,7 +389,23 @@ export class TestHost {
       host: { name: "sdktest", version: "0" },
       state_dir: this.stateDir,
       ...this.#containerInit(),
+      ...this.#executorInit(),
     });
+  }
+
+  #executorInit(): Record<string, unknown> {
+    const names = (this.#ext.manifest.provides.executors ?? []).map(
+      (x) => x.name,
+    );
+    if (names.length === 0) return {};
+    return {
+      executor_dirs: Object.fromEntries(
+        names.map((n) => [
+          n,
+          this.#o.executorDirs?.[n] ?? `${this.stateDir}/executors/${n}`,
+        ]),
+      ),
+    };
   }
 
   #containerInit(): Record<string, unknown> {
@@ -893,6 +935,31 @@ export class TestHost {
   }
 
   /**
+   * The extension's executor of name as the host reaches it over the wire
+   * (extproc's remoteExecutor): run, recover and resume each one call,
+   * their persist_recovery answered by the persist the call was given
+   * (refused without one), the handle's wait one executor.wait, and each
+   * control one call, refused without one when the manifest doesn't
+   * declare it.
+   */
+  executor(name: string): TestExecutor {
+    const decl = this.#ext.manifest.provides.executors?.find(
+      (x) => x.name === name,
+    );
+    return testExecutor(name, {
+      call: (method, p, signal) => this.#conn.call(method, p, signal),
+      open: (run, persist) => {
+        const r = { persist, err: undefined as unknown };
+        this.#runs.set(run, r);
+        return { persistErr: () => r.err };
+      },
+      close: (run) => this.#runs.delete(run),
+      sweeps: this.#sweeps,
+      decl,
+    });
+  }
+
+  /**
    * The extension's backup destination of type under one configured
    * target, as the host reaches it over the wire (extproc's
    * remoteBackupDestination). Unless given, the target's name is
@@ -1190,6 +1257,51 @@ export class TestHost {
         if (w === undefined)
           throw new ProtocolError(Code.NotFound, "not found");
         return this.#o.pending?.[w.id] ?? [];
+      }
+      case "execution.persist_recovery": {
+        const p = params(PersistRecoveryParams, raw);
+        const run = this.#runs.get(p.run_id);
+        if (run === undefined)
+          throw new ProtocolError(Code.NotFound, "unknown run");
+        if (run.persist === undefined)
+          throw new ProtocolError(Code.Unsupported, "no persistence");
+        try {
+          await run.persist(p.state);
+        } catch (err) {
+          run.err = err;
+          throw new ProtocolError(Code.Conflict, "persistence refused");
+        }
+        return {};
+      }
+      case "executor.known": {
+        const p = params(ExecutorKnownParams, raw);
+        const known = this.#sweeps.get(p.sweep);
+        if (known === undefined)
+          throw new ProtocolError(Code.NotFound, "unknown sweep");
+        if (p.executions.length > 256)
+          throw invalid("more than MaxKnownBatch executions");
+        const got = new Set(await known(p.executions));
+        return { known: p.executions.filter((id) => got.has(id)) };
+      }
+      case "resource.acquire":
+      case "resource.lookup": {
+        const run = params(
+          t.object({ run_id: t.string() }, { open: true }),
+          raw,
+        );
+        if (!this.#runs.has(run.run_id))
+          throw new ProtocolError(Code.NotFound, "unknown run");
+        const r = this.#o.resources;
+        const got =
+          method === "resource.acquire"
+            ? r?.acquire?.(params(ResourceAcquireParams, raw))
+            : r?.lookup?.(params(ResourceLookupParams, raw).ref);
+        if (got === undefined)
+          throw new ProtocolError(
+            Code.ResourceNotFound,
+            "the binding declares no resource provider",
+          );
+        return { resource: got };
       }
       case "wait.progress": {
         const p = params(
@@ -1642,6 +1754,22 @@ export {
   type PlacerFixture,
 } from "./containertest.ts";
 export { ForwardAuthority } from "./forwardca.ts";
+export {
+  type InjectFixture,
+  type Persist,
+  type StateSweepFixture,
+  type TestExecutor,
+  type TestRunHandle,
+  type TestRunRequestOptions,
+  type TestToolCall,
+  type TurnFixture,
+  TestToolbelt,
+  checkExecutor,
+  checkInjectExecutor,
+  checkStateSweeper,
+  checkTurnEnds,
+  testRunRequest,
+} from "./executortest.ts";
 export {
   type ArtifactCase,
   type ArtifactFixture,

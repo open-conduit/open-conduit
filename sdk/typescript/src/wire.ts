@@ -188,6 +188,9 @@ export const InitializeParams = t.object(
     // Labels the host made containers under before: listed as the host's
     // too, never put on a new container.
     container_former_hosts: t.optional(t.array(t.string())),
+    // The state directories of the executors the extension declares, by
+    // name: an executor keeps its runs under its own.
+    executor_dirs: t.optional(t.record(t.string())),
   },
   open,
 );
@@ -1476,6 +1479,326 @@ export const WorkKindTriggerResult = t.object(
 );
 export type WorkKindTriggerResult = Infer<typeof WorkKindTriggerResult>;
 
+// Executors (protocol/wire.go, protocol/messages.go, protocol/surfaces.go):
+// the host starts an attempt with executor.run (or adopts one with
+// executor.recover, or carries one on with executor.resume), observes it
+// through executor.wait on the handle the start returned, and drives it
+// with the controls the executor declares. The attempt persists its
+// continuity state through execution.persist_recovery, addressed by the run
+// ID of the call that started it.
+
+export const Lease = t.object(
+  {
+    owner: t.string(),
+    epoch: t.integer(),
+    expires_at: t.string(),
+  },
+  open,
+);
+export type Lease = Infer<typeof Lease>;
+
+/** How an attempt ended: completed, failed, waiting or handoff. */
+export const Outcome = t.object(
+  {
+    kind: t.string(),
+    summary: t.optional(t.string()),
+    data: Payload,
+  },
+  open,
+);
+export type Outcome = Infer<typeof Outcome>;
+
+/** One attempt of a Work (domain.Execution). */
+export const Execution = t.object(
+  {
+    id: t.string(),
+    work_id: t.string(),
+    executor_binding: t.string(),
+    executor: t.optional(t.string()),
+    attempt: t.integer(),
+    state: t.string(),
+    trigger_id: t.string(),
+    lease: Lease,
+    outcome: t.optional(Outcome),
+    artifacts: t.optional(t.array(ArtifactRef)),
+    // The artifacts the attempt's earlier turns published.
+    earlier_artifacts: t.optional(t.array(ArtifactRef)),
+    trace_id: t.optional(t.string()),
+    started_at: t.optional(t.string()),
+    finished_at: t.optional(t.string()),
+    revision: t.integer(),
+    created_at: t.string(),
+    updated_at: t.string(),
+  },
+  open,
+);
+export type Execution = Infer<typeof Execution>;
+
+/** What an attempt runs with: its binding's config and secrets, and the host's brokers and toolbelt (extension.ExecutionContext). */
+export const ExecutionContext = t.object(
+  {
+    config: Payload,
+    secrets: t.optional(t.record(t.string())),
+    // The binding declares a resource provider: resource.acquire and
+    // resource.lookup under the run's ID reach it.
+    resources: t.optional(t.boolean()),
+    sandbox: t.optional(t.boolean()),
+    container: t.optional(t.boolean()),
+    container_home: t.optional(t.string()),
+    toolbelt_endpoint: t.optional(t.string()),
+    toolbelt_token: t.optional(t.string()),
+    // The host-kept file holding the current toolbelt token, which the host
+    // rotates on recovery: read it at each call rather than keeping a copy.
+    toolbelt_token_file: t.optional(t.string()),
+    toolbelt_dir: t.optional(t.string()),
+    playbook_dir: t.optional(t.string()),
+    env: t.optional(t.record(t.string())),
+    host_env: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type ExecutionContext = Infer<typeof ExecutionContext>;
+
+export const RunRequest = t.object(
+  {
+    work: Work,
+    execution: Execution,
+    trigger: Event,
+    // The acceptance-ordered batch, context preceding a wake included.
+    inputs: t.optional(t.array(Event)),
+    context: ExecutionContext,
+  },
+  open,
+);
+export type RunRequest = Infer<typeof RunRequest>;
+
+export const ExecutorRunParams = t.object(
+  {
+    executor: t.string(),
+    run_id: t.string(),
+    request: RunRequest,
+    // The persisted continuity state, for executor.recover and executor.resume.
+    state: t.optional(Payload),
+  },
+  open,
+);
+export type ExecutorRunParams = Infer<typeof ExecutorRunParams>;
+
+export const ExecutorRunResult = t.object(
+  {
+    handle: t.string(),
+  },
+  open,
+);
+export type ExecutorRunResult = Infer<typeof ExecutorRunResult>;
+
+export const ExecutorWaitParams = t.object(
+  {
+    executor: t.string(),
+    handle: t.string(),
+  },
+  open,
+);
+export type ExecutorWaitParams = Infer<typeof ExecutorWaitParams>;
+
+/** The target of executor.interrupt, inject, stop, forget, attach and live. */
+export const ExecutorTargetParams = t.object(
+  {
+    executor: t.string(),
+    execution_id: t.optional(t.string()),
+    work_id: t.optional(t.string()),
+    epoch: t.optional(t.integer()),
+    event: t.optional(Event),
+    // executor.live's limit: at most the last tail bytes of each output.
+    tail: t.optional(t.integer()),
+  },
+  open,
+);
+export type ExecutorTargetParams = Infer<typeof ExecutorTargetParams>;
+
+export const PersistRecoveryParams = t.object(
+  {
+    run_id: t.string(),
+    state: Payload,
+  },
+  open,
+);
+export type PersistRecoveryParams = Infer<typeof PersistRecoveryParams>;
+
+/** What one segment of an attempt consumed, as its executor counts it (extension.Usage). */
+export const Usage = t.object(
+  {
+    input_tokens: t.optional(t.integer()),
+    output_tokens: t.optional(t.integer()),
+    cached_tokens: t.optional(t.integer()),
+    cost: t.optional(t.number()),
+    currency: t.optional(t.string()),
+    // Amounts in named units ("usd", "minutes", ...) that budgets are charged in.
+    units: t.optional(t.record(t.number())),
+    // The executor's opaque description of what did the work.
+    attribution: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type Usage = Infer<typeof Usage>;
+
+/** The resource an attempt ran in, for history (extension.WorkspaceRecord). */
+export const WorkspaceRecord = t.object(
+  {
+    kind: t.string(),
+    ref: t.string(),
+    dir: t.optional(t.string()),
+    summary: t.optional(t.string()),
+    data: Payload,
+  },
+  open,
+);
+export type WorkspaceRecord = Infer<typeof WorkspaceRecord>;
+
+/** An attempt's result, executor.wait's answer (extension.Result). */
+export const Result = t.object(
+  {
+    outcome: Outcome,
+    usage: Usage,
+    artifacts: t.optional(t.array(ArtifactRef)),
+    retry_after: t.optional(t.boolean()),
+    retry_reset_at: t.optional(t.string()),
+    permanent: t.optional(t.boolean()),
+    // The injected Events the attempt has evidence it took in.
+    consumed_inputs: t.optional(t.array(t.string())),
+    workspace: t.optional(WorkspaceRecord),
+  },
+  open,
+);
+export type Result = Infer<typeof Result>;
+
+export const ExecutorSweepParams = t.object(
+  {
+    executor: t.string(),
+    // Quoted in executor.known while the sweep runs.
+    sweep: t.string(),
+  },
+  open,
+);
+export type ExecutorSweepParams = Infer<typeof ExecutorSweepParams>;
+
+/** Asks which of executions the host holds, at most MaxKnownBatch of them. */
+export const ExecutorKnownParams = t.object(
+  {
+    sweep: t.string(),
+    executions: t.array(t.string()),
+  },
+  open,
+);
+export type ExecutorKnownParams = Infer<typeof ExecutorKnownParams>;
+
+export const ExecutorKnown = t.object(
+  {
+    known: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type ExecutorKnown = Infer<typeof ExecutorKnown>;
+
+/** State a sweep kept: its execution when known, the executor's own reference to it, and why (in_use, unmapped, remove_failed). */
+export const StateKept = t.object(
+  {
+    execution_id: t.optional(t.string()),
+    ref: t.optional(t.string()),
+    kept: t.string(),
+  },
+  open,
+);
+export type StateKept = Infer<typeof StateKept>;
+
+export const StateSweepReport = t.object(
+  {
+    removed: t.optional(t.array(t.string())),
+    kept: t.optional(t.array(StateKept)),
+  },
+  open,
+);
+export type StateSweepReport = Infer<typeof StateSweepReport>;
+
+/** One output of a running execution, executor.live's answer; content is base64. */
+export const LiveOutput = t.object(
+  {
+    name: t.string(),
+    media_type: t.string(),
+    size: t.integer(),
+    content: t.optional(t.string()),
+  },
+  open,
+);
+export type LiveOutput = Infer<typeof LiveOutput>;
+
+export const LiveResult = t.object(
+  {
+    outputs: t.array(LiveOutput),
+  },
+  open,
+);
+export type LiveResult = Infer<typeof LiveResult>;
+
+/** The command an operator's takeover runs (executor.attach). */
+export const AttachSpec = t.object(
+  {
+    argv: t.array(t.string()),
+    dir: t.optional(t.string()),
+  },
+  open,
+);
+export type AttachSpec = Infer<typeof AttachSpec>;
+
+/** A resource a run acquired through its binding's provider (extension.Resource). */
+export const Resource = t.object(
+  {
+    kind: t.string(),
+    ref: t.string(),
+    dir: t.optional(t.string()),
+    env: t.optional(t.record(t.string())),
+    data: Payload,
+    summary: t.optional(t.string()),
+    sandbox: t.optional(SandboxNeeds),
+    site: t.optional(t.string()),
+    files: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type Resource = Infer<typeof Resource>;
+
+export const ResourceAcquireParams = t.object(
+  {
+    run_id: t.string(),
+    mode: t.optional(t.string()),
+    params: Payload,
+    files: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type ResourceAcquireParams = Infer<typeof ResourceAcquireParams>;
+
+export const ResourceLookupParams = t.object(
+  {
+    run_id: t.string(),
+    ref: t.string(),
+  },
+  open,
+);
+export type ResourceLookupParams = Infer<typeof ResourceLookupParams>;
+
+export const ResourceResult = t.object(
+  {
+    resource: Resource,
+    // The provider's progress for this acquisition.
+    log: t.optional(t.string()),
+    // The resource exists, returned for inspection, but its setup failed.
+    setup_failed: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ResourceResult = Infer<typeof ResourceResult>;
+
 // Wait and emit operations.
 
 /**
@@ -1754,6 +2077,54 @@ export const ContainerDecl = t.object(
 );
 export type ContainerDecl = Infer<typeof ContainerDecl>;
 
+/** The mechanical labels a binding's requires is checked against (protocol.Capabilities). */
+export const Capabilities = t.object(
+  {
+    interrupt: t.optional(t.boolean()),
+    inject: t.optional(t.boolean()),
+    resume: t.optional(t.boolean()),
+    workspace: t.optional(t.boolean()),
+    // How the attempt reaches the toolbelt: none, cli, mcp or sdk.
+    toolbelt: t.string(),
+    sandbox: t.optional(t.boolean()),
+    container: t.optional(t.boolean()),
+    // It runs no process the agent controls, so a scope that requires
+    // isolation accepts its bindings without a sandbox or container.
+    no_process: t.optional(t.boolean()),
+  },
+  open,
+);
+export type Capabilities = Infer<typeof Capabilities>;
+
+/** The optional host-driven executor methods it serves (protocol.Controls). */
+export const Controls = t.object(
+  {
+    stop: t.optional(t.boolean()),
+    forget: t.optional(t.boolean()),
+    sweep: t.optional(t.boolean()),
+    attach: t.optional(t.boolean()),
+    container_attach: t.optional(t.boolean()),
+    live: t.optional(t.boolean()),
+    interactive_launch: t.optional(t.boolean()),
+  },
+  open,
+);
+export type Controls = Infer<typeof Controls>;
+
+export const ExecutorDecl = t.object(
+  {
+    name: t.string(),
+    capabilities: Capabilities,
+    controls: t.optional(Controls),
+    // Its runs count against settings.job_concurrency ("jobs") rather than settings.concurrency.
+    pool: t.optional(t.string()),
+    // The binding config's fields.
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type ExecutorDecl = Infer<typeof ExecutorDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -1771,6 +2142,7 @@ export const Provides = t.object(
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),
     containers: t.optional(t.array(ContainerDecl)),
     backup_destinations: t.optional(t.array(BackupDestinationDecl)),
+    executors: t.optional(t.array(ExecutorDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
   },
@@ -1834,12 +2206,40 @@ export const ContainerCase = t.object(
 );
 export type ContainerCase = Infer<typeof ContainerCase>;
 
+/** The binding config an attempt of executor.conformance runs with; it must finish on its own. */
+export const ExecutorCase = t.object(
+  {
+    executor: t.string(),
+    config: Payload,
+  },
+  open,
+);
+export type ExecutorCase = Infer<typeof ExecutorCase>;
+
+/**
+ * The binding config executor.inject runs an attempt with: it runs until
+ * the runner creates finish_file, and takes input once ready_file exists
+ * ({state} is the extension's state directory).
+ */
+export const InjectCase = t.object(
+  {
+    executor: t.string(),
+    config: Payload,
+    ready_file: t.optional(t.string()),
+    finish_file: t.string(),
+  },
+  open,
+);
+export type InjectCase = Infer<typeof InjectCase>;
+
 export const Fixture = t.object(
   {
     entries: t.optional(t.array(ConfigEntry)),
     secrets: t.optional(t.record(t.string())),
     scopes: t.optional(t.array(t.string())),
     operations: t.optional(t.array(OperationCase)),
+    executor: t.optional(ExecutorCase),
+    inject: t.optional(InjectCase),
     verifiers: t.optional(t.array(VerifierCase)),
     containers: t.optional(t.array(ContainerCase)),
   },

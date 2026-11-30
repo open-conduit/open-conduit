@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-packages require-node
+.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -327,13 +327,13 @@ packages: build
 	rm -rf $(PACKAGES_DIR)/setup && mv $(PACKAGES_DIR)/.bundled/*/extensions/setup $(PACKAGES_DIR)/setup && rm -rf $(PACKAGES_DIR)/.bundled
 
 # The TypeScript SDK (sdk/typescript) and its example packages
-# (protocol/examples/weather, memvault, jwks, farm and shelf). Installing their npm dependencies uses the
+# (protocol/examples/weather, memvault, jwks, farm, shelf and steps). Installing their npm dependencies uses the
 # network, so it is explicit, as config-deps is; ts-check checks both are
 # formatted with Prettier's defaults (npm run format fixes it), typechecks
 # and unit-tests them, and ts-packages bundles the examples into the package
 # layout certify runs (installing its dependencies first if ts-deps hasn't).
 # These three and certify need Node 22.18 or later (require-node).
-TS_DIRS = sdk/typescript sdk/management protocol/examples/weather protocol/examples/memvault protocol/examples/jwks protocol/examples/farm protocol/examples/shelf
+TS_DIRS = sdk/typescript sdk/management protocol/examples/weather protocol/examples/memvault protocol/examples/jwks protocol/examples/farm protocol/examples/shelf protocol/examples/steps
 NODE_MIN = 22.18
 
 require-node:
@@ -361,7 +361,7 @@ ts-client-check: require-node
 	OPEN_CONDUIT_TS_CLIENT_TESTS=1 go test ./integration -run '^TestManagementClientTS$$' -count=1
 
 ts-packages: require-node
-	@set -eu; for name in weather memvault jwks farm shelf; do \
+	@set -eu; for name in weather memvault jwks farm shelf steps; do \
 		(cd protocol/examples/$$name && { [ -d node_modules ] || npm ci --no-audit --no-fund; } && node scripts/package.mjs $(abspath $(PACKAGES_DIR))/$$name); \
 	done
 
@@ -396,12 +396,20 @@ ts-containers-check: require-node ts-packages
 ts-storage-check: require-node ts-packages
 	OPEN_CONDUIT_TS_SHELF=$(abspath $(PACKAGES_DIR))/shelf go test ./integration -run '^TestTSShelf' -count=1
 
+# The shared executor suites (conformance.RunExecutor, RunInjectExecutor
+# and RunStateSweeper) against the packaged TypeScript executor, steps, in
+# its own process under the host, an attempt outliving the process that
+# started it, and its hoarding mode failing the state sweep. certify runs
+# it, as the CI job with both Go and Node.
+ts-executor-check: require-node ts-packages
+	OPEN_CONDUIT_TS_STEPS=$(abspath $(PACKAGES_DIR))/steps go test ./integration -run '^TestTSSteps' -count=1
+
 # 07-03 certification: the public runner over the two first-party workloads
 # and the examples, the TypeScript one included (reports beside the
 # packages), then the negative controls, which must each fail their
 # criterion.
-certify: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check
-	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook notes runner setup weather memvault jwks farm shelf; do \
+certify: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check
+	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook notes runner setup weather memvault jwks farm shelf steps; do \
 		bin/open-conduit extension certify $(PACKAGES_DIR)/$$name --report $(PACKAGES_DIR)/$$name.certification.json; \
 	done
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
