@@ -9,6 +9,15 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  type ActionsHandler,
+  type ActionsSpec,
+  type AnnotateFn,
+  type PageSpec,
+  actionsHandler,
+  pageDecl,
+} from "./actions.ts";
+import { type ProbeHandler, type ProbeSpec, probeHandler } from "./probe.ts";
+import {
   type BackupDestinationSpec,
   type BackupHandler,
   BackupUploads,
@@ -109,10 +118,16 @@ import {
   TaskRunParams,
   type TaskRunResult,
   ValidateParams,
+  ViewRenderParams,
   type WaitRequest,
   WebhookHandleParams,
   type WebhookHandleResult,
+  WorkActParams,
+  WorkActionsParams,
+  WorkAnnotateParams,
   WorkKindTriggerParams,
+  WorkRequestsParams,
+  ProbeRunParams,
 } from "./wire.ts";
 
 /**
@@ -810,6 +825,9 @@ export class Extension {
   readonly #containers = new Map<string, ContainerHandler>();
   readonly #backups = new Map<string, BackupHandler>();
   readonly #executors = new Map<string, ExecutorHandler>();
+  readonly #probes = new Map<string, ProbeHandler>();
+  #actions: ActionsHandler | undefined;
+  #annotate: AnnotateFn | undefined;
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1318,6 +1336,74 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers the extension's actions, requests and panels on scopes and
+   * Work and declares them (manifest actions, panels, secret_actions,
+   * entry_named): list offers actions on a target, act authorises one
+   * invocation as the Event the host accepts under core.action, requests
+   * reports what a person is asked to decide, and panels shows documents
+   * whose buttons name the listed actions. list and act come together;
+   * panels may stand alone, without buttons.
+   */
+  actions(spec: ActionsSpec): this {
+    if (this.#actions !== undefined)
+      throw new Error("sdk: actions are registered twice");
+    if ((spec.list === undefined) !== (spec.act === undefined))
+      throw new Error("sdk: actions need both list and act");
+    if (spec.list === undefined && spec.panels === undefined)
+      throw new Error("sdk: actions need list and act, or panels");
+    if (spec.requests !== undefined && spec.list === undefined)
+      throw new Error("sdk: requests need the actions that answer them");
+    if (spec.secretActions && spec.list === undefined)
+      throw new Error("sdk: secretActions needs actions");
+    this.#actions = actionsHandler(spec);
+    const provides = this.manifest.provides;
+    if (spec.list !== undefined) provides.actions = true;
+    if (spec.secretActions) provides.secret_actions = true;
+    if (spec.panels !== undefined) provides.panels = true;
+    if (spec.entryNamed) provides.entry_named = true;
+    return this;
+  }
+
+  /** Registers the extension's Work annotations, name/value lines on each Work's view, and declares them (manifest annotate). */
+  annotate(fn: AnnotateFn): this {
+    if (this.#annotate !== undefined)
+      throw new Error("sdk: annotate is registered twice");
+    this.#annotate = fn;
+    this.manifest.provides.annotate = true;
+    return this;
+  }
+
+  /**
+   * Declares a page of the extension's own in the operator's web view
+   * (manifest pages): a session of one of its Work kinds, started from a
+   * scope with one of its entries, drawn by core from the entry's actions
+   * and the session's panels. It needs actions, and the entry type, work
+   * kind and route it names declared too, which the host checks.
+   */
+  page(id: string, spec: PageSpec): this {
+    const pages = (this.manifest.provides.pages ??= []);
+    if (pages.some((p) => p.id === id))
+      throw new Error(`sdk: page ${id} is declared twice`);
+    if (pages.length >= 4) throw new Error("sdk: more than 4 pages");
+    pages.push(pageDecl(id, spec));
+    return this;
+  }
+
+  /**
+   * Registers a read-only setup probe and declares it (manifest probes):
+   * the host lists it as "<extension>.<name>" to setup sessions and runs
+   * it through probe.serve, with its declared arguments only.
+   */
+  probe(name: string, spec: ProbeSpec): this {
+    if (this.#probes.has(name))
+      throw new Error(`sdk: probe ${name} is registered twice`);
+    const h = probeHandler(name, spec);
+    this.#probes.set(name, h);
+    (this.manifest.provides.probes ??= []).push(h.info);
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -1423,6 +1509,9 @@ export class Extension {
     containers: Map<string, ContainerHandler>;
     backups: Map<string, BackupHandler>;
     executors: Map<string, ExecutorHandler>;
+    probes: Map<string, ProbeHandler>;
+    actions: ActionsHandler | undefined;
+    annotate: AnnotateFn | undefined;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1437,6 +1526,9 @@ export class Extension {
       containers: this.#containers,
       backups: this.#backups,
       executors: this.#executors,
+      probes: this.#probes,
+      actions: this.#actions,
+      annotate: this.#annotate,
       migrate: this.#migrate,
     };
   }
@@ -2010,6 +2102,54 @@ export class Server {
           },
           this.#runs,
         );
+      }
+      case "work.actions": {
+        const list = served.actions?.list;
+        if (list === undefined) throw notFound(method);
+        return list(params(WorkActionsParams, raw).target, {
+          host: this.host,
+          signal,
+        });
+      }
+      case "work.act": {
+        const act = served.actions?.act;
+        if (act === undefined) throw notFound(method);
+        return act(params(WorkActParams, raw), { host: this.host, signal });
+      }
+      case "work.requests": {
+        const requests = served.actions?.requests;
+        if (requests === undefined) throw notFound(method);
+        return requests(params(WorkRequestsParams, raw).target, {
+          host: this.host,
+          signal,
+        });
+      }
+      case "view.render": {
+        const panels = served.actions?.panels;
+        if (panels === undefined) throw notFound(method);
+        return panels(params(ViewRenderParams, raw).target, {
+          host: this.host,
+          signal,
+        });
+      }
+      case "work.annotate": {
+        const annotate = served.annotate;
+        if (annotate === undefined) throw notFound(method);
+        const lines = await annotate(params(WorkAnnotateParams, raw).work, {
+          host: this.host,
+          signal,
+        });
+        return lines.length > 0
+          ? {
+              annotations: lines.map((a) => ({ name: a.name, value: a.value })),
+            }
+          : {};
+      }
+      case "probe.serve": {
+        const p = params(ProbeRunParams, raw);
+        const probe = served.probes.get(p.name);
+        if (probe === undefined) throw notFound(method);
+        return probe.serve(p, { host: this.host, signal });
       }
       case "check.run": {
         const p = params(CheckRunParams, raw);
