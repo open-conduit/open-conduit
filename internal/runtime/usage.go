@@ -86,7 +86,7 @@ func recordUsageInTx(tx storage.Tx, state *AttemptState, stored AttemptState, fo
 			record.EndedAt = &ended
 		}
 		if c := g.Container; c != nil {
-			record.Container = &domain.UsageContainer{Provider: c.Provider, Image: c.Image, Digest: c.Digest, ID: c.ID}
+			record.Container = &domain.UsageContainer{Provider: c.Provider, Image: c.Image, Digest: c.Digest, ID: c.ID, CPUs: c.CPUs, Memory: c.Memory}
 		}
 		if at.IsZero() {
 			at = g.StartedAt
