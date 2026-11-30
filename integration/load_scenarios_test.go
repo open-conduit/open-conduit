@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,7 +27,6 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 	"github.com/open-conduit/open-conduit/internal/runtime"
-	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -53,10 +51,12 @@ func loadShellConfig(script string, settings map[string]any) []byte {
 
 const loadDone = `os outcome completed --summary done --request-id done >/dev/null`
 
-// newLoadDrill is a drill on config, with the daemon's goroutines published.
-func newLoadDrill(t *testing.T, config []byte) (*drill, string) {
+// newLoadDrill is a drill on config, with the daemon's goroutines
+// published, on the backend OC_LOAD_BACKEND chooses.
+func newLoadDrill(t *testing.T, config []byte) (*drill, string, *loadBackend) {
 	t.Helper()
 	d := newDrill(t)
+	b := useLoadBackend(t, d)
 	if err := os.WriteFile(d.config, config, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func newLoadDrill(t *testing.T, config []byte) (*drill, string) {
 	// included, so a stuck one can be read from its log.
 	d.environ = append(d.environ, "GOTRACEBACK=all")
 	keepEvidence(t, d)
-	return d, stats
+	return d, stats, b
 }
 
 // stopDaemon ends the daemon gracefully, releasing the state's lock, after
@@ -85,14 +85,11 @@ func stopDaemon(d *drill) {
 // seedRetained writes n routed Events of about 1 KiB and their finished
 // Work into the stopped daemon's store, in threads of 25, as
 // history_bench_test does.
-func seedRetained(t *testing.T, d *drill, n int) {
+func seedRetained(t *testing.T, d *drill, b *loadBackend, n int) {
 	t.Helper()
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(d.state, "conduit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, done := b.open(t, d)
+	defer done()
 	now := time.Now().UTC()
 	guard := storage.Guard{Now: now}
 	data := domain.Payload{Schema: "load.v1", Data: []byte(`{"body":"` + strings.Repeat("x", 1000) + `"}`)}
@@ -174,15 +171,15 @@ func doctorDetail(d *drill, name string) (string, error) {
 // TestLoadScheduler is scenario 2: Events through the management API at
 // fixed rates over retained history, with each lifecycle step's latency.
 func TestLoadScheduler(t *testing.T) {
-	report := newLoadReport(t, "Scheduler latency")
+	report := newLoadReport(t, loadTitle(t, "Scheduler latency"))
 	rates := loadEnv(t, "OC_LOAD_RATES", 5, 20)
 	count := loadEnv(t, "OC_LOAD_EVENTS", 200)[0]
 	var rows, passes [][]string
 	for _, retained := range loadEnv(t, "OC_LOAD_HISTORY", 1_000, 50_000) {
-		d, _ := newLoadDrill(t, loadShellConfig(loadDone, map[string]any{}))
+		d, _, b := newLoadDrill(t, loadShellConfig(loadDone, map[string]any{}))
 		d.start("")
 		stopDaemon(d)
-		seedRetained(t, d, retained)
+		seedRetained(t, d, b, retained)
 		d.start("")
 		for _, rate := range rates {
 			ctx := context.Background()
@@ -310,7 +307,7 @@ func newLoadWebhooks(t *testing.T, settings map[string]any, extra ...any) (*load
 	}
 	cfg["settings"] = merged
 	data, _ := json.Marshal(cfg)
-	d, stats := newLoadDrill(t, data)
+	d, stats, _ := newLoadDrill(t, data)
 	d.extra = []string{"--webhook-addr", "127.0.0.1:0"}
 	d.start("")
 	w := &loadWebhooks{d: d, github: gh, slack: sk}
@@ -371,7 +368,7 @@ func (w *loadWebhooks) delivery(run string, i int) (string, func() (int, error))
 // TestLoadIngress is scenario 1: signed GitHub and Slack deliveries at fixed
 // rates, with acknowledged deliveries per second and 2xx to route.decided.
 func TestLoadIngress(t *testing.T) {
-	report := newLoadReport(t, "Webhook ingress")
+	report := newLoadReport(t, loadTitle(t, "Webhook ingress"))
 	count := loadEnv(t, "OC_LOAD_DELIVERIES", 400)[0]
 	var rows [][]string
 	for _, rate := range loadEnv(t, "OC_LOAD_RATES", 10, 50, 200) {
@@ -452,6 +449,7 @@ func TestLoadIngress(t *testing.T) {
 // management list loop and webhook pushes together, with how long reads took
 // and how long write transactions waited for and held the writer.
 func TestLoadContention(t *testing.T) {
+	sqliteOnly(t)
 	report := newLoadReport(t, "SQLite contention under mixed load")
 	w, _ := newLoadWebhooks(t, map[string]any{})
 	d := w.d
@@ -521,13 +519,13 @@ func TestLoadContention(t *testing.T) {
 // fault injector with 100 attempts running, then an outage's backlog of
 // 10,000 unrouted Events over 1,000 Work and 1,000 due timers.
 func TestLoadRecovery(t *testing.T) {
-	report := newLoadReport(t, "Large-backlog recovery")
+	report := newLoadReport(t, loadTitle(t, "Large-backlog recovery"))
 	events := loadEnv(t, "OC_RECOVERY_EVENTS", 10_000)[0]
 	threads := loadEnv(t, "OC_RECOVERY_WORK", 1_000)[0]
 	timers := loadEnv(t, "OC_RECOVERY_TIMERS", 1_000)[0]
 	running := loadEnv(t, "OC_RECOVERY_RUNNING", 100)[0]
 	// A held attempt blocks on a FIFO, costing no CPU, until it is released.
-	d, stats := newLoadDrill(t, nil)
+	d, stats, b := newLoadDrill(t, nil)
 	gate := filepath.Join(d.root, "gate")
 	if err := syscall.Mkfifo(gate, 0o600); err != nil {
 		t.Fatal(err)
@@ -559,7 +557,7 @@ func TestLoadRecovery(t *testing.T) {
 	// d.killed is what shows the fault fired.
 	_, _ = d.c.SubmitEvent(ctx, client.EventRequest{ScopeID: loadScope, Type: "load.crash", DeliveryID: "crash", CorrelationKey: &client.Key{Source: "load", ExternalID: "crash"}}, "crash")
 	d.killed()
-	seedOutage(t, d, events, threads, timers)
+	seedOutage(t, d, b, events, threads, timers)
 	leaseEnd := time.Now().Add(drillLease)
 	d.until("the dead daemon's leases expired", time.Minute, func() bool { return time.Now().After(leaseEnd) })
 	logBefore := len(lifecycleLog(t, d.state))
@@ -571,10 +569,7 @@ func TestLoadRecovery(t *testing.T) {
 		s := sampleDaemon(d, stats)
 		peakRSS, peakTree = max(peakRSS, s.rssKB), max(peakTree, s.treeRSSKB)
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.Join(d.state, "conduit.db")+"?mode=ro&_pragma=busy_timeout(5000)")
-	if err != nil {
-		t.Fatal(err)
-	}
+	db := b.reader(t, d)
 	defer db.Close()
 	var firstStart, drained, fired time.Duration
 	d.until("the backlog drained and every timer fired", 30*time.Minute, func() bool {
@@ -587,7 +582,7 @@ func TestLoadRecovery(t *testing.T) {
 				}
 			}
 		}
-		unrouted, left, e := backlogLeft(db)
+		unrouted, left, e := b.backlogLeft(db)
 		if e != nil {
 			return false
 		}
@@ -614,27 +609,13 @@ func TestLoadRecovery(t *testing.T) {
 	_ = os.Remove(gate)
 }
 
-// backlogLeft counts, on a read-only connection beside the daemon's, the
-// Events still unrouted and the outage's timers not yet fired. A fired
-// one-shot timer leaves the table.
-func backlogLeft(db *sql.DB) (unrouted, timers int, err error) {
-	if err = db.QueryRow(`SELECT count(*) FROM events WHERE json_extract(CAST(record AS TEXT),'$.Routed')=0`).Scan(&unrouted); err != nil {
-		return 0, 0, err
-	}
-	err = db.QueryRow(`SELECT count(*) FROM timers WHERE id LIKE 'outage-timer-%'`).Scan(&timers)
-	return unrouted, timers, err
-}
-
 // seedOutage writes what an outage leaves into the dead daemon's store:
 // Events accepted and never routed, and timers come due.
-func seedOutage(t *testing.T, d *drill, events, threads, timers int) {
+func seedOutage(t *testing.T, d *drill, b *loadBackend, events, threads, timers int) {
 	t.Helper()
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, filepath.Join(d.state, "conduit.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
+	store, done := b.open(t, d)
+	defer done()
 	now := time.Now().UTC()
 	guard := storage.Guard{Now: now}
 	data := domain.Payload{Schema: "load.v1", Data: []byte(`{"body":"` + strings.Repeat("x", 1000) + `"}`)}
@@ -845,6 +826,7 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 // TestLoadSoak is scenario 5: full default capacity with new Work topped up
 // for OC_SOAK_DURATION, sampling every OC_SOAK_INTERVAL.
 func TestLoadSoak(t *testing.T) {
+	sqliteOnly(t)
 	report := newLoadReport(t, "Soak")
 	duration := loadDuration(t, "OC_SOAK_DURATION", 10*time.Minute)
 	interval := loadDuration(t, "OC_SOAK_INTERVAL", 10*time.Second)
@@ -1042,14 +1024,15 @@ func soakRows(samples []procSample) [][]string {
 // database with retained history, CPU while idle, each process's memory and
 // the state directory's disk by part.
 func TestLoadIdle(t *testing.T) {
+	sqliteOnly(t)
 	report := newLoadReport(t, "Idle daemon")
 	window := loadDuration(t, "OC_LOAD_DURATION", time.Minute)
 	var rows [][]string
 	for _, retained := range loadEnv(t, "OC_LOAD_HISTORY", 1_000, 50_000) {
-		d, stats := newLoadDrill(t, loadShellConfig(loadDone, map[string]any{}))
+		d, stats, b := newLoadDrill(t, loadShellConfig(loadDone, map[string]any{}))
 		d.start("")
 		stopDaemon(d)
-		seedRetained(t, d, retained)
+		seedRetained(t, d, b, retained)
 		start := time.Now()
 		d.start("")
 		ready := time.Since(start)
