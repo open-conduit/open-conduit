@@ -166,12 +166,16 @@ func convert(t *testing.T, h ConversionHarness, db storage.Database) (converted,
 	if err := target.Import(ctx, importedAt, conversionNow, dumpOf(source, snapshot)); err != nil {
 		return c, fmt.Errorf("import: %w", err)
 	}
-	if c.restored, err = h.Source.Backend.Open(ctx, restoredAt); err != nil {
+	restored, err := h.Source.Backend.Open(ctx, restoredAt)
+	if err != nil {
 		return c, fmt.Errorf("open the source's restore: %w", err)
 	}
-	if c.imported, err = h.Target.Backend.Open(ctx, importedAt); err != nil {
+	c.restored = restored
+	imported, err := h.Target.Backend.Open(ctx, importedAt)
+	if err != nil {
 		return c, errors.Join(fmt.Errorf("open the import: %w", err), c.Close())
 	}
+	c.imported = imported
 	for _, side := range []struct {
 		db     storage.Database
 		dumper storage.Dumper

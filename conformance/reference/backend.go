@@ -225,7 +225,7 @@ func (b *Backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit f
 	if err != nil {
 		return err
 	}
-	if err := emit(storage.Record{Counters: &storage.Counters{Sequence: s.Sequence, InstanceEpoch: s.InstanceEpoch}}); err != nil {
+	if err := emit(storage.Record{Counters: &storage.Counters{Sequence: s.Sequence, InstanceEpoch: s.InstanceEpoch, InstanceOwner: s.InstanceOwner}}); err != nil {
 		return err
 	}
 	for _, v := range parentFirst(sortedValues(s.Scopes), func(v domain.Scope) (domain.ID, domain.ID) { return v.ID, v.ParentID }) {
@@ -387,7 +387,7 @@ func (b *Backend) Import(ctx context.Context, destination string, now time.Time,
 func apply(s *state, r storage.Record) error {
 	switch r.Kind() {
 	case storage.RecordCounters:
-		s.Sequence, s.InstanceEpoch = r.Counters.Sequence, r.Counters.InstanceEpoch
+		s.Sequence, s.InstanceEpoch, s.InstanceOwner = r.Counters.Sequence, r.Counters.InstanceEpoch, r.Counters.InstanceOwner
 	case storage.RecordScope:
 		s.Scopes[r.Scope.ID] = copyOf(*r.Scope)
 	case storage.RecordWork:

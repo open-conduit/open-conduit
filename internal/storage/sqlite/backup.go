@@ -208,20 +208,7 @@ func Restore(ctx context.Context, snapshotPath, destination string, now time.Tim
 		return err
 	}
 	defer func() { os.Remove(temporary); os.Remove(temporary + "-wal"); os.Remove(temporary + "-shm") }()
-	sourceDB, err := readonlyDB(snapshot)
-	if err != nil {
-		return err
-	}
-	source := &Store{db: sourceDB, path: snapshot}
-	err = source.Backup(ctx, temporary)
-	closeErr := sourceDB.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	restored, err := Open(ctx, temporary)
+	restored, err := openCopy(ctx, snapshot, temporary)
 	if err != nil {
 		return err
 	}
@@ -229,7 +216,7 @@ func Restore(ctx context.Context, snapshotPath, destination string, now time.Tim
 	if err == nil {
 		_, err = restored.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)")
 	}
-	closeErr = restored.Close()
+	closeErr := restored.Close()
 	if err != nil {
 		return err
 	}
@@ -237,4 +224,25 @@ func Restore(ctx context.Context, snapshotPath, destination string, now time.Tim
 		return closeErr
 	}
 	return publishFile(temporary, destination)
+}
+
+// openCopy copies a verified snapshot to the absent path temporary through
+// the online backup API, so the snapshot is never written, and opens the
+// copy, raised to this binary's versions and not fenced. The caller removes
+// temporary and its -wal and -shm.
+func openCopy(ctx context.Context, snapshot, temporary string) (*Store, error) {
+	sourceDB, err := readonlyDB(snapshot)
+	if err != nil {
+		return nil, err
+	}
+	source := &Store{db: sourceDB, path: snapshot}
+	err = source.Backup(ctx, temporary)
+	closeErr := sourceDB.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	return Open(ctx, temporary)
 }

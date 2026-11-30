@@ -39,6 +39,12 @@ type snapshotIndex struct {
 	waits           map[domain.ID]waitEntry
 	kv              map[string]map[string]rowRef
 	audit           []auditEntry // by sequence
+	// versions and instance are what a dump reads besides what a Tx does.
+	versions map[domain.ID]int64
+	instance struct {
+		owner string
+		epoch uint64
+	}
 }
 
 // rowRef is where a verified row is in the snapshot, and the digest of its
@@ -125,6 +131,7 @@ func indexSnapshot(f *os.File, now time.Time) (*snapshotIndex, error) {
 		return nil, err
 	}
 	versions := map[domain.ID]int64{}
+	s.versions = versions
 	delivery := map[[2]string]bool{}
 	if _, err := scanDump(f, func(t *tableSpec, r dumpRow, record any, line rowLine) error {
 		ref := refOf(line)
@@ -191,6 +198,8 @@ func indexSnapshot(f *os.File, now time.Time) (*snapshotIndex, error) {
 			s.kv[ns][string(r[1].([]byte))] = ref
 		case "audit":
 			s.audit = append(s.audit, auditEntry{seq: uint64(r[0].(int64)), rowRef: ref})
+		case "instance_lease":
+			s.instance.owner, s.instance.epoch = str(r[1]), uint64(r[2].(int64))
 		}
 		return nil
 	}); err != nil {
