@@ -90,6 +90,7 @@ export async function job(dir: string, o: JobOptions = {}): Promise<void> {
       commands++;
       const code = await run(
         step.run,
+        spec.dir ?? dir,
         dir,
         {
           ...spec.env,
@@ -160,9 +161,10 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-/** Runs argv in dir with only env, its output appended to output.log, and resolves its exit code. */
+/** Runs argv in cwd with only env, its output appended to dir's output.log, and resolves its exit code. */
 function run(
   argv: string[],
+  cwd: string,
   dir: string,
   env: Record<string, string>,
   started: (c: ChildProcess) => void,
@@ -170,7 +172,7 @@ function run(
   return new Promise((resolve) => {
     const log = join(dir, "output.log");
     const c = spawn(argv[0]!, argv.slice(1), {
-      cwd: dir,
+      cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],
     });

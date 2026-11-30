@@ -279,6 +279,9 @@ export const ValidateParams = t.object(
     secret_names: t.optional(t.array(t.string())),
     // The resource mode the binding's executor requests, for kind resource_sandbox only ("" for the config's default).
     mode: t.optional(t.string()),
+    // For kind executor_folder only: the included folder a binding comes from, and whether it has a resource.
+    folder: t.optional(t.string()),
+    resource: t.optional(t.boolean()),
   },
   open,
 );
@@ -2035,15 +2038,135 @@ export const TunnelURLParams = t.object(
 );
 export type TunnelURLParams = Infer<typeof TunnelURLParams>;
 
-/** The answer to validate for the kinds that answer more than a refusal: the mode (resource_mode) and whether a config can only be made at a site (resource_site). */
+/** An executor's version probe: the argv to run and the variables it runs with in a container (protocol.Probe). */
+export const VersionProbe = t.object(
+  {
+    argv: t.nullable(t.array(t.string())),
+    env: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type VersionProbe = Infer<typeof VersionProbe>;
+
+/**
+ * The answer to validate for the kinds that answer more than a refusal:
+ * the mode (resource_mode, executor_mode), whether a config can only be
+ * made at a site (resource_site), the playbook (executor_playbook), the
+ * version probe (executor_probe) and the adapted config (executor_folder).
+ */
 export const ValidateResult = t.object(
   {
     mode: t.optional(t.string()),
     site: t.optional(t.boolean()),
+    playbook: t.optional(t.string()),
+    probe: t.optional(VersionProbe),
+    config: t.optional(t.any()),
   },
   open,
 );
 export type ValidateResult = Infer<typeof ValidateResult>;
+
+/** Plans one launch (sandbox.plan) or creates its container (container.launch). */
+export const LaunchParams = t.object(
+  {
+    run_id: t.string(),
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  },
+  open,
+);
+export type LaunchParams = Infer<typeof LaunchParams>;
+
+/** Proves a recovered segment's wrapper, pid parent, still runs in its sandbox (sandbox.adopt). */
+export const SandboxAdoptParams = t.object(
+  {
+    run_id: t.string(),
+    parent: t.integer(),
+  },
+  open,
+);
+export type SandboxAdoptParams = Infer<typeof SandboxAdoptParams>;
+
+/** Proves a recovered segment's container is the one pinned; alive says its wrapper still runs (container.adopt). */
+export const ContainerAdoptParams = t.object(
+  {
+    run_id: t.string(),
+    alive: t.boolean(),
+  },
+  open,
+);
+export type ContainerAdoptParams = Infer<typeof ContainerAdoptParams>;
+
+/** Asks for a new wrapper for a recovered segment's pinned container; run is the executor's run directory (container.reattach). */
+export const ContainerReattachParams = t.object(
+  {
+    run_id: t.string(),
+    run: t.string(),
+  },
+  open,
+);
+export type ContainerReattachParams = Infer<typeof ContainerReattachParams>;
+
+/** How an adopted container's segment ended (extension.ContainerExit). */
+export const ContainerExit = t.object(
+  {
+    exited: t.optional(t.boolean()),
+    exit_code: t.optional(t.integer()),
+    interrupted: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ContainerExit = Infer<typeof ContainerExit>;
+
+/** executor.container_attach's params: the Work, its binding's config and secrets, and the Work's container home. */
+export const ContainerAttachParams = t.object(
+  {
+    executor: t.string(),
+    work: Work,
+    config: Payload,
+    secrets: t.optional(t.record(t.string())),
+    home: t.string(),
+  },
+  open,
+);
+export type ContainerAttachParams = Infer<typeof ContainerAttachParams>;
+
+/** The interactive launch executor.container_attach answers, for the host's container broker to plan. */
+export const ContainerAttachSpec = t.object(
+  {
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  },
+  open,
+);
+export type ContainerAttachSpec = Infer<typeof ContainerAttachSpec>;
+
+/** executor.interactive_launch's params: what the session starts on (extension.InteractiveLaunchRequest). */
+export const InteractiveLaunchParams = t.object(
+  {
+    executor: t.string(),
+    playbook: t.string(),
+    name: t.string(),
+    summary: t.optional(t.string()),
+    allow: t.optional(t.array(t.string())),
+    dir: t.optional(t.string()),
+    files_dir: t.string(),
+    program: t.optional(t.string()),
+  },
+  open,
+);
+export type InteractiveLaunchParams = Infer<typeof InteractiveLaunchParams>;
+
+/** The command executor.interactive_launch answers for the host to exec. */
+export const InteractiveLaunchSpec = t.object(
+  {
+    argv: t.nullable(t.array(t.string())),
+    dir: t.optional(t.string()),
+    set_env: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type InteractiveLaunchSpec = Infer<typeof InteractiveLaunchSpec>;
 
 // Wait and emit operations.
 
@@ -2412,8 +2535,19 @@ export const ExecutorDecl = t.object(
     name: t.string(),
     capabilities: Capabilities,
     controls: t.optional(Controls),
+    // It names, through validate, the resource mode a binding config
+    // requests (executor_mode), the playbook it starts its turns on
+    // (executor_playbook), the command that shows it is installed
+    // (executor_probe), and a binding config adapted to the included
+    // folder it comes from (executor_folder).
+    resource_mode: t.optional(t.boolean()),
+    playbook: t.optional(t.boolean()),
+    version_probe: t.optional(t.boolean()),
+    folder_config: t.optional(t.boolean()),
     // Its runs count against settings.job_concurrency ("jobs") rather than settings.concurrency.
     pool: t.optional(t.string()),
+    // Other names an operator may launch it by interactively (interactive_launch).
+    launch_names: t.optional(t.array(t.string())),
     // The binding config's fields.
     fields: t.optional(t.array(FieldDecl)),
   },

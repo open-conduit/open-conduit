@@ -5,7 +5,14 @@
 // negative controls failing their checks.
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -193,6 +200,101 @@ test("stop ends a held job and is fenced by a newer epoch", async () => {
   await assert.rejects(x.inject("held", { id: "late", type: "x" }), {
     code: "not_accepting",
   });
+});
+
+test("names its resource mode, playbook and version probe, and adapts a folder's binding", async () => {
+  const { h } = await steps();
+  const x = h.executor("steps");
+  assert.equal(
+    await x.resourceMode({ ...echo, workspace_mode: "fresh" }),
+    "fresh",
+  );
+  assert.equal(await x.resourceMode(echo), "");
+  assert.equal(await x.playbook({ ...echo, playbook: "deploy" }), "deploy");
+  assert.deepEqual(await x.versionProbe(echo), {
+    argv: ["sh", "-c", 'command -v -- "$0"', "sh"],
+    env: [],
+  });
+  assert.equal(
+    await x.versionProbe({ steps: [{ call: "notes.lookup" }] }),
+    undefined,
+  );
+  assert.deepEqual(
+    await x.folderConfig({ ...echo, dir: "web" }, "/repo", true),
+    {
+      ...echo,
+      dir: "/repo/web",
+    },
+  );
+  assert.deepEqual(await x.folderConfig(echo, "/repo", false), {
+    ...echo,
+    dir: "/repo",
+  });
+  // With a resource, the workspace is where the commands run.
+  assert.deepEqual(await x.folderConfig(echo, "/repo", true), echo);
+  // Negative controls: a relative dir outside a folder, and an unknown mode.
+  await assert.rejects(
+    h.validate("executor", "steps", { ...echo, dir: "web" }),
+    {
+      code: "invalid",
+    },
+  );
+  await assert.rejects(
+    h.validate("executor", "steps", { ...echo, workspace_mode: "loose" }),
+    { code: "invalid" },
+  );
+});
+
+test("runs its commands in the binding's workspace or dir, with its playbook", async () => {
+  const work = await realpath(await mkdtemp(join(tmpdir(), "steps-ws-")));
+  cleanup.push(() => rm(work, { recursive: true, force: true }));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "steps-state-")));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const modes: (string | undefined)[] = [];
+  const h = await testHost(build({ job: [...self, "job"] }), {
+    executorDirs: { steps: dir },
+    resources: {
+      acquire: (p) => {
+        modes.push(p.mode);
+        return { kind: "dir", ref: "w1", dir: join(work, "ws"), data: {} };
+      },
+    },
+  });
+  cleanup.push(() => h.close());
+  await mkdir(join(work, "ws"));
+  await mkdir(join(work, "plain"));
+  const x = h.executor("steps");
+  const pwd = {
+    steps: [
+      { run: ["sh", "-c", 'pwd > here; echo "$STEPS_PLAYBOOK" >> here'] },
+    ],
+    playbook: "deploy",
+  };
+  const r = await x.run(
+    request(
+      "in-ws",
+      { ...pwd, workspace_mode: "work" },
+      {
+        context: { resources: true, playbook_dir: "/playbooks" },
+      },
+    ),
+    () => {},
+  );
+  assert.equal((await r.wait()).outcome.kind, "completed");
+  assert.deepEqual(modes, ["work"]);
+  assert.equal(
+    await readFile(join(work, "ws", "here"), "utf8"),
+    `${join(work, "ws")}\n/playbooks/skills/deploy/SKILL.md\n`,
+  );
+  const plain = await x.run(
+    request("in-dir", { ...pwd, dir: join(work, "plain") }),
+    () => {},
+  );
+  assert.equal((await plain.wait()).outcome.kind, "completed");
+  assert.equal(
+    await readFile(join(work, "plain", "here"), "utf8"),
+    `${join(work, "plain")}\n\n`,
+  );
 });
 
 /** Resolves once path exists; the job writes it within moments of starting. */

@@ -1397,12 +1397,13 @@ export class Extension {
   /**
    * Registers an executor and declares it (manifest executors), with the
    * capabilities spec.capabilities names and the controls (stop, forget,
-   * sweep, live, attach) its handlers give: a binding may then name it,
-   * its config checked through validate (kind executor) against
-   * spec.config and spec.validate, and the host runs, recovers, resumes,
-   * observes and drives its attempts through executor.*. A capability
-   * whose handler is missing is refused here, as the host would refuse
-   * the binding.
+   * sweep, live, attach, container_attach, interactive_launch) and
+   * answers (resource_mode, playbook, version_probe, folder_config) its
+   * handlers give: a binding may then name it, its config checked through
+   * validate (kind executor) against spec.config and spec.validate, and
+   * the host runs, recovers, resumes, observes and drives its attempts
+   * through executor.*. A capability whose handler is missing is refused
+   * here, as the host would refuse the binding.
    */
   executor<S extends Type<unknown> = Type<Record<string, unknown>>>(
     name: string,
@@ -1411,6 +1412,16 @@ export class Extension {
     if (this.#executors.has(name))
       throw new Error(`sdk: executor ${name} is registered twice`);
     const h = executorHandler(name, spec, validateConfig);
+    const names = (x: ExecutorHandler) => [
+      x.decl.name,
+      ...(x.decl.launch_names ?? []),
+    ];
+    for (const other of this.#executors.values())
+      for (const n of names(h))
+        if (names(other).includes(n))
+          throw new Error(
+            `sdk: executor ${name}: ${n} repeats an executor name or launch name`,
+          );
     this.#executors.set(name, h);
     (this.manifest.provides.executors ??= []).push(h.decl);
     return this;
@@ -1987,6 +1998,18 @@ export class Server {
           await served.backups.get(p.type)?.validate(p.config);
         if (p.kind === "executor")
           await served.executors.get(p.type)?.validate(p.config);
+        if (
+          p.kind === "executor_mode" ||
+          p.kind === "executor_playbook" ||
+          p.kind === "executor_probe" ||
+          p.kind === "executor_folder"
+        ) {
+          const x = served.executors.get(p.type);
+          if (x !== undefined) return x.answer(p);
+          // As a type without the hook answers: no mode, playbook or
+          // probe, and the folder's config unchanged.
+          return p.kind === "executor_folder" ? { config: p.config ?? {} } : {};
+        }
         return {};
       }
       case "operation.call":
@@ -2221,7 +2244,9 @@ export class Server {
       case "executor.stop":
       case "executor.forget":
       case "executor.attach":
-      case "executor.live": {
+      case "executor.live":
+      case "executor.container_attach":
+      case "executor.interactive_launch": {
         const name = params(named, raw).executor ?? "";
         const x = served.executors.get(name);
         if (x === undefined) throw notFound(method);

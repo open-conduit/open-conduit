@@ -30,8 +30,14 @@ import {
   Result,
   LiveResult,
   AttachSpec,
+  ContainerAttachSpec,
+  InteractiveLaunchSpec,
   type RunRequest,
+  type SandboxLaunch,
+  type SandboxNeeds,
   StateSweepReport,
+  ValidateResult,
+  type Work,
 } from "./wire.ts";
 
 /** What a test attempt is: the IDs, config and context the host would send, the rest defaulted (testRunRequest). */
@@ -125,6 +131,36 @@ export interface TestExecutor {
   ): Promise<Infer<typeof StateSweepReport>>;
   live(execution: string, tail?: number): Promise<Infer<typeof LiveResult>>;
   attach(work: string): Promise<Infer<typeof AttachSpec>>;
+  /** One executor.container_attach for a Work, with the binding's config data. */
+  containerAttach(
+    work: Work,
+    config: unknown,
+    o?: { secrets?: Record<string, string>; home?: string },
+  ): Promise<{ needs: SandboxNeeds; launch: SandboxLaunch }>;
+  /** One executor.interactive_launch; filesDir defaults to "/sdktest/files". */
+  interactiveLaunch(r: {
+    playbook: string;
+    name: string;
+    summary?: string;
+    allow?: string[];
+    dir?: string;
+    filesDir?: string;
+    program?: string;
+  }): Promise<Infer<typeof InteractiveLaunchSpec>>;
+  /** The resource mode a binding config requests (validate executor_mode), "" when undeclared or the call fails, as the host reads it. */
+  resourceMode(config: unknown): Promise<string>;
+  /** The playbook a binding config starts its turns on (validate executor_playbook), "" when undeclared or the call fails. */
+  playbook(config: unknown): Promise<string>;
+  /** The version probe for a binding config (validate executor_probe), undefined when undeclared, none or the call fails. */
+  versionProbe(
+    config: unknown,
+  ): Promise<{ argv: string[]; env: string[] } | undefined>;
+  /** A binding config adapted to its included folder (validate executor_folder), unchanged when undeclared; a refusal throws, as the host refuses the binding. */
+  folderConfig(
+    config: unknown,
+    folder: string,
+    resource: boolean,
+  ): Promise<unknown>;
 }
 
 /** @internal What the test host keeps for the runs and sweeps it started. */
@@ -133,13 +169,23 @@ export interface ExecutorWiring {
   open(
     run: string,
     persist: Persist | undefined,
+    confine: { sandbox: boolean; container: boolean },
   ): { persistErr: () => unknown };
   close(run: string): void;
   sweeps: Map<
     string,
     (ids: string[]) => Iterable<string> | Promise<Iterable<string>>
   >;
-  decl: { capabilities: Capabilities; controls?: Controls } | undefined;
+  decl:
+    | {
+        capabilities: Capabilities;
+        controls?: Controls;
+        resource_mode?: boolean;
+        playbook?: boolean;
+        version_probe?: boolean;
+        folder_config?: boolean;
+      }
+    | undefined;
 }
 
 function decoded<S extends Type<unknown>>(
@@ -169,7 +215,10 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
     persist: Persist | undefined,
   ): Promise<TestRunHandle> => {
     const run = `sdktest-run-${++runs}`;
-    const tracked = w.open(run, persist);
+    const tracked = w.open(run, persist, {
+      sandbox: r.context.sandbox === true,
+      container: r.context.container === true,
+    });
     let handle: string;
     try {
       const out = decoded(
@@ -218,6 +267,23 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
   };
   const c = decl.capabilities;
   const x = decl.controls ?? {};
+  const validate = async (
+    kind: string,
+    p: Record<string, unknown>,
+  ): Promise<Infer<typeof ValidateResult>> =>
+    decoded(
+      ValidateResult,
+      "validate",
+      await w.call("validate", { kind, type: name, ...p }),
+    );
+  // As the host reads an answer: a failed call is the default.
+  const quietly = async <T>(fn: () => Promise<T>, otherwise: T) => {
+    try {
+      return await fn();
+    } catch {
+      return otherwise;
+    }
+  };
   return {
     name,
     capabilities: c,
@@ -275,6 +341,77 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
         "executor.attach",
         await target("executor.attach", x.attach, { work_id: work }),
       ),
+    containerAttach: async (work, config, o = {}) =>
+      decoded(
+        ContainerAttachSpec,
+        "executor.container_attach",
+        await target("executor.container_attach", x.container_attach, {
+          work,
+          config: { data: config ?? {} },
+          ...(o.secrets ? { secrets: o.secrets } : {}),
+          home: o.home ?? "/sdktest/home",
+        }),
+      ),
+    interactiveLaunch: async (r) =>
+      decoded(
+        InteractiveLaunchSpec,
+        "executor.interactive_launch",
+        await target("executor.interactive_launch", x.interactive_launch, {
+          playbook: r.playbook,
+          name: r.name,
+          ...(r.summary ? { summary: r.summary } : {}),
+          ...(r.allow?.length ? { allow: r.allow } : {}),
+          ...(r.dir ? { dir: r.dir } : {}),
+          files_dir: r.filesDir ?? "/sdktest/files",
+          ...(r.program ? { program: r.program } : {}),
+        }),
+      ),
+    resourceMode: async (config) =>
+      !decl.resource_mode
+        ? ""
+        : quietly(
+            async () =>
+              (await validate("executor_mode", { config: config ?? {} }))
+                .mode ?? "",
+            "",
+          ),
+    playbook: async (config) =>
+      !decl.playbook
+        ? ""
+        : quietly(
+            async () =>
+              (
+                (await validate("executor_playbook", { config: config ?? {} }))
+                  .playbook ?? ""
+              )
+                .split(/\s+/)
+                .filter(Boolean)
+                .join(" "),
+            "",
+          ),
+    versionProbe: async (config) => {
+      if (!decl.version_probe) return undefined;
+      const probe = await quietly(
+        async () =>
+          (await validate("executor_probe", { config: config ?? {} })).probe,
+        undefined,
+      );
+      if (!probe?.argv?.length) return undefined;
+      return { argv: probe.argv, env: probe.env ?? [] };
+    },
+    folderConfig: async (config, folder, resource) => {
+      if (!decl.folder_config) return config;
+      const out = await validate("executor_folder", {
+        config: config ?? {},
+        folder,
+        ...(resource ? { resource } : {}),
+      });
+      if (out.config === undefined)
+        throw new Error(
+          "the extension answered no adapted binding config for its folder",
+        );
+      return out.config;
+    },
   };
 }
 

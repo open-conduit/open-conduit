@@ -12,8 +12,9 @@ import { build } from "./steps.ts";
 
 /**
  * The certification fixture: an attempt that runs one command and
- * finishes (executor.conformance), and one held until the runner creates
- * its finish file, taking input once it is ready (executor.inject).
+ * finishes (executor.conformance), one held until the runner creates its
+ * finish file, taking input once it is ready (executor.inject), and the
+ * resource mode binding configs request (executor.resource_mode).
  */
 const certification = {
   fixture: {
@@ -27,6 +28,16 @@ const certification = {
       ready_file: "{state}/runs/certify-inject/1/ready",
       finish_file: "{state}/runs/certify-inject/1/finish",
     },
+    // The resource mode a binding config requests (executor.resource_mode):
+    // the one it names, and the resource config's default without one.
+    executor_modes: [
+      {
+        executor: "steps",
+        config: { steps: [], workspace_mode: "fresh" },
+        mode: "fresh",
+      },
+      { executor: "steps", config: { steps: [] } },
+    ],
   },
 };
 
