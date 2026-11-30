@@ -131,6 +131,7 @@ Work a GitHub issue: read it, comment, open and edit its PRs, answer their revie
 | `github.pr.resolve` | 3 |
 | `github.pr.edit` | 4 |
 | `github.checks.log` | 5 |
+| `github.issue.release` | 6 |
 
 ### `@github.holds`
 
@@ -375,7 +376,7 @@ Open a new issue, optionally held until conditions are met or a time comes, or p
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `backlog` | boolean |  | put the issue on the backlog, so it isn't worked until a person takes it off; not with wait or until |
+| `backlog` | boolean |  | put the issue on the backlog, so it isn't worked until it is taken off (github.issue.release); not with wait or until |
 | `body` | string | yes | the issue's description, in Markdown; must not be empty |
 | `project` | string |  | another project (its ID or name) to open the issue in; this project must be allowed to file there, and the issue can't then be held |
 | `title` | string | yes | the issue's title; must not be empty |
@@ -389,6 +390,15 @@ List the open issues of this project's repository, or of another project's.
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `project` | string |  | another project (its ID or name) whose open issues to list; this Work's project if omitted |
+
+#### `github.issue.release`
+
+Take an issue off the backlog, so it is worked unless something else still keeps it back.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `number` | integer | yes | the issue to take off the backlog |
+| `project` | string |  | another project (its ID or name) whose issue to release; this project must be allowed to file there |
 
 #### `github.issue.view`
 

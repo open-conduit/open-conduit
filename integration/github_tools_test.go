@@ -1428,6 +1428,42 @@ func TestGitHubIssueOperationsWithoutAnIssue(t *testing.T) {
 	}
 	_, err = e.call(a, gh.OpIssueCreate, "", map[string]any{"title": "x", "body": "y", "backlog": true, "until": "2030-01-01T00:00Z"})
 	refused(t, err, "backlog_held")
+	// Released: the backlog label comes off and the route claims the issue
+	// on its next observation; a second release leaves it as it is.
+	parked := int(backlog["number"].(float64))
+	if _, ok := e.workFor(gh.IssueKey(parked, "")); ok {
+		t.Fatal("a backlogged issue was claimed")
+	}
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": parked}); r["state"] != "released" || r["kept_back"] != nil || len(e.fake.Labels(parked)) != 0 {
+		t.Fatalf("release: %v %v", r, e.fake.Labels(parked))
+	}
+	e.sync()
+	if _, ok := e.workFor(gh.IssueKey(parked, "")); !ok {
+		t.Fatal("a released issue was not claimed")
+	}
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": parked}); r["state"] != "not_on_backlog" {
+		t.Fatalf("second release: %v", r)
+	}
+	// Another skip label a person put there stays, and the result says it
+	// still keeps the issue back.
+	human := e.fake.OpenIssue("Pick a palette", "Needs a designer.", ghAlice, "Backlog", "human")
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": human}); r["state"] != "released" || !strings.Contains(fmt.Sprint(r["kept_back"]), "human") || !equal(e.fake.Labels(human), "human") {
+		t.Fatalf("release kept back: %v %v", r, e.fake.Labels(human))
+	}
+	_, err = e.call(a, gh.OpIssueRelease, "", map[string]any{})
+	refused(t, err, "number_required")
+	// Refused by GitHub, the agent hears what releasing needs, and the
+	// label stays.
+	refusedLabel := e.fake.OpenIssue("Tidy the footer", "Later.", ghAlice, "backlog")
+	e.fake.RefuseLabelEdits()
+	_, err = e.call(a, gh.OpIssueRelease, "", map[string]any{"number": refusedLabel})
+	refusedSaying(t, err, "github_forbidden", "Resource not accessible by integration", "Issues write")
+	if !equal(e.fake.Labels(refusedLabel), "backlog") {
+		t.Fatalf("a refused release removed the label: %v", e.fake.Labels(refusedLabel))
+	}
+	e.fake.CloseIssue(human, "completed")
+	_, err = e.call(a, gh.OpIssueRelease, "", map[string]any{"number": human})
+	refused(t, err, "issue_closed")
 
 	// Another project: refused until file_scopes grants it, then filed there.
 	_, err = e.call(a, gh.OpIssueCreate, "", map[string]any{"project": "ops", "title": "Cache the image build", "body": "From triage."})
@@ -2450,4 +2486,24 @@ func TestGitHubPRConditionNamesAProjectWithoutATracker(t *testing.T) {
 		t.Fatalf("the only repository of a project without a tracker: %v", err)
 	}
 	refusedSaying(t, wait("pr:pair/"+itoa(opsPR)+":done"), "no_project", "has no GitHub repository registered")
+}
+
+// In a dry run, github.issue.release says what it would remove and leaves
+// the issue on the backlog, so a later real run doesn't claim it.
+func TestGitHubIssueReleaseDryRun(t *testing.T) {
+	e := newToolsEnv(t)
+	e.mu.Lock()
+	e.settings.Projection.DryRun = true
+	e.mu.Unlock()
+	n := e.fake.OpenIssue("Wobble on rotate", "Someday.", ghAlice, "backlog")
+	e.sync()
+	a := e.start(e.request("triage-dry").ID)
+	before := len(e.fake.Writes())
+	out := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": n})
+	if out["state"] != "dry_run" || !strings.Contains(fmt.Sprint(out["note"]), "would remove backlog from #"+itoa(n)) {
+		t.Fatalf("dry-run release: %v", out)
+	}
+	if !equal(e.fake.Labels(n), "backlog") || len(e.fake.Writes()) != before {
+		t.Fatalf("a dry run wrote: %v %v", e.fake.Labels(n), e.fake.Writes()[before:])
+	}
 }

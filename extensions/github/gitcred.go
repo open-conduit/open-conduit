@@ -31,6 +31,7 @@ const OpGitCredential = "github.git.credential"
 var gitOpPermissions = map[string]Permission{
 	OpIssueComment: {"issues", "write"},
 	OpIssueCreate:  {"issues", "write"},
+	OpIssueRelease: {"issues", "write"},
 	OpPRCreate:     {"pull_requests", "write"},
 	OpPREdit:       {"pull_requests", "write"},
 	OpPRComment:    {"pull_requests", "write"},

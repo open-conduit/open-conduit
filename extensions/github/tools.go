@@ -70,6 +70,7 @@ const (
 	OpIssueComment = "github.issue.comment"
 	OpIssueList    = "github.issue.list"
 	OpIssueCreate  = "github.issue.create"
+	OpIssueRelease = "github.issue.release"
 	OpPRList       = "github.pr.list"
 	OpPRView       = "github.pr.view"
 	OpPRCreate     = "github.pr.create"
@@ -103,6 +104,8 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[issueListInput]()},
 		{Name: OpIssueCreate, Summary: "Open a new issue, optionally held until conditions are met or a time comes, or put on the backlog.",
 			Input: extension.InputSchema[issueCreateInput]()},
+		{Name: OpIssueRelease, Summary: "Take an issue off the backlog, so it is worked unless something else still keeps it back.",
+			Input: extension.InputSchema[issueReleaseInput]()},
 		{Name: OpPRList, Summary: "List the PRs of this Work's issue, or the PRs this Work opened when it has no issue, open or not; with open, every open PR in the repository.",
 			Input: extension.InputSchema[prListInput]()},
 		{Name: OpPRSearch, Summary: "Search the repository's PRs, whoever opened them, by state, author, head and base branch, newest first, without their bodies; github.issue.list lists its open issues.",
@@ -267,6 +270,7 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpIssueComment, Handler: pr(t.issueComment)},
 			{Name: OpIssueList, Handler: pr(t.issueList)},
 			{Name: OpIssueCreate, Handler: pr(t.issueCreate)},
+			{Name: OpIssueRelease, Handler: pr(t.issueRelease)},
 			// List binds any Work: with open, a PR's own Work or a job
 			// lists every open PR; otherwise it needs code work of its own.
 			{Name: OpPRList, Handler: pr(t.prList)},
@@ -922,7 +926,7 @@ type issueCreateInput struct {
 	Wait    []string `json:"wait,omitempty" doc:"conditions to hold the issue for before it is worked, any one of which starts it: pr:<n>[:merged|closed|commented|pushed|checks|<state>], issue:<n>[:closed|<state>] or job:<name>, with <project>/<n> or <project>/<name> for another project's"`
 	Until   string   `json:"until,omitempty" doc:"a future ISO time (e.g. 2026-10-25T09:00Z) to hold the issue until; with wait, whichever comes first"`
 	Project string   `json:"project,omitempty" doc:"another project (its ID or name) to open the issue in; this project must be allowed to file there, and the issue can't then be held"`
-	Backlog bool     `json:"backlog,omitempty" doc:"put the issue on the backlog, so it isn't worked until a person takes it off; not with wait or until"`
+	Backlog bool     `json:"backlog,omitempty" doc:"put the issue on the backlog, so it isn't worked until it is taken off (github.issue.release); not with wait or until"`
 }
 
 func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -936,7 +940,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	body, labels := in.Body, []string(nil)
 	held := len(in.Wait) > 0 || in.Until != ""
 	if held && in.Backlog {
-		return nil, refuse("backlog_held", "a backlogged issue waits for a person to take it off the backlog, so it can't also be held: give backlog, or wait/until, not both")
+		return nil, refuse("backlog_held", "a backlogged issue waits to be taken off the backlog, so it can't also be held: give backlog, or wait/until, not both")
 	}
 	src, other, err := t.issueProject(ctx, b, in.Project, true)
 	if err != nil {
@@ -977,7 +981,81 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		out["held"] = h.Waiting()
 	}
 	if in.Backlog {
-		out["backlog"] = "it is on the backlog and isn't worked until a person takes it off"
+		out["backlog"] = "it is on the backlog and isn't worked until it is taken off with " + OpIssueRelease
+	}
+	return out, nil
+}
+
+type issueReleaseInput struct {
+	Number  int    `json:"number" doc:"the issue to take off the backlog"`
+	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose issue to release; this project must be allowed to file there"`
+}
+
+// issueRelease takes an issue off the backlog: it removes the project's
+// backlog skip label (Labels.Backlog), the one github.issue.create's backlog
+// adds, and nothing else. The issue's next observation then carries no such
+// label, so the route claims it unless something else keeps it back (another
+// skip label a person put there, a required label it lacks, Work it already
+// has), which the result names. An issue not on the backlog is left as it is.
+func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
+	var in issueReleaseInput
+	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	if b.ack {
+		return nil, refuse("acknowledgement", "this Work acknowledges issue #%d; it may read the issue and comment on it, and nothing more", b.number)
+	}
+	if in.Number <= 0 {
+		return nil, refuse("number_required", "name the issue to take off the backlog with number")
+	}
+	src, _, err := t.issueProject(ctx, b, in.Project, true)
+	if err != nil {
+		return nil, err
+	}
+	backlog := src.Settings.Labels.Backlog()
+	if backlog == "" {
+		return nil, refuse("backlog_unsupported", "this project keeps no backlog (no skip labels are configured), so no issue is on it")
+	}
+	repo := src.Settings.Repo
+	i, err := src.Client.Issue(ctx, repo, in.Number)
+	if err != nil {
+		return nil, err
+	}
+	if i.PullRequest != nil {
+		return nil, refuse("not_an_issue", "#%d is a PR, not an issue", in.Number)
+	}
+	if i.State != "open" {
+		return nil, refuse("issue_closed", "issue #%d is closed", in.Number)
+	}
+	var on string
+	var rest []string
+	for _, l := range i.Labels {
+		if on == "" && strings.EqualFold(l.Name, backlog) {
+			on = l.Name
+			continue
+		}
+		rest = append(rest, l.Name)
+	}
+	out := map[string]any{"number": in.Number, "url": i.HTMLURL, "state": "released"}
+	if on == "" {
+		out["state"] = "not_on_backlog"
+	} else {
+		if src.Settings.Projection.DryRun {
+			return map[string]any{"number": in.Number, "url": i.HTMLURL, "state": "dry_run", "note": fmt.Sprintf("dry run: would remove %s from #%d", on, in.Number)}, nil
+		}
+		_, client, err := t.bindingClient(b, src)
+		if err != nil {
+			return nil, err
+		}
+		if err := client.EditLabels(ctx, repo, in.Number, nil, []string{on}); err != nil {
+			return nil, forbidden(ctx, client, repo, OpIssueRelease, "edit issue labels", err)
+		}
+	}
+	if reason := src.Settings.Labels.refusal(IssuePayload{State: i.State, Labels: rest}); reason != "" {
+		out["kept_back"] = reason
+		out["note"] = "it isn't on the backlog, but isn't started: " + reason
+	} else {
+		out["note"] = "it is off the backlog, and is worked once Open Conduit next sees it if its routes admit it"
 	}
 	return out, nil
 }
