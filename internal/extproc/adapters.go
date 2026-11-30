@@ -688,8 +688,21 @@ func (e *remoteExecutor) SweepState(ctx context.Context, known extension.Executi
 		return extension.StateSweepReport{}, extension.ErrUnsupported
 	}
 	id := newID()
+	// The host's own failure, kept: the package's sweep fails with its
+	// echo, and the caller is told the host's error, as a refused
+	// persist_recovery is reported.
+	var mu sync.Mutex
+	var knownErr error
 	e.r.s.mu.Lock()
-	e.r.s.sweeps[id] = known
+	e.r.s.sweeps[id] = func(ctx context.Context, ids []domain.ID) (map[domain.ID]bool, error) {
+		got, err := known(ctx, ids)
+		if err != nil {
+			mu.Lock()
+			knownErr = err
+			mu.Unlock()
+		}
+		return got, err
+	}
 	e.r.s.mu.Unlock()
 	defer func() {
 		e.r.s.mu.Lock()
@@ -698,6 +711,11 @@ func (e *remoteExecutor) SweepState(ctx context.Context, known extension.Executi
 	}()
 	var out protocol.StateSweepReport
 	if err := e.r.p.Call(ctx, "executor.sweep", protocol.ExecutorSweepParams{Executor: e.decl.Name, Sweep: id}, &out); err != nil {
+		mu.Lock()
+		defer mu.Unlock()
+		if knownErr != nil {
+			return extension.StateSweepReport{}, knownErr
+		}
 		return extension.StateSweepReport{}, err
 	}
 	return out.Extension(), nil
