@@ -1478,10 +1478,34 @@ type ContainerCreated struct {
 	// record of the container, which the host pins and hands back to
 	// container_provider.reattach.
 	Record *Payload `json:"record,omitempty"`
+	// Size is extension.ContainerCreated.Size: the machine the provider
+	// actually provisioned, absent when it can't tell.
+	Size *ContainerSize `json:"size,omitempty"`
+}
+
+// ContainerSize is a machine's size (extension.ContainerSize): CPUs, which
+// may be fractional, and memory in bytes.
+type ContainerSize struct {
+	CPUs        float64 `json:"cpus,omitempty"`
+	MemoryBytes int64   `json:"memory_bytes,omitempty"`
+}
+
+func fromContainerSize(s *extension.ContainerSize) *ContainerSize {
+	if s == nil {
+		return nil
+	}
+	return &ContainerSize{CPUs: s.CPUs, MemoryBytes: s.MemoryBytes}
+}
+
+func (s *ContainerSize) extension() *extension.ContainerSize {
+	if s == nil {
+		return nil
+	}
+	return &extension.ContainerSize{CPUs: s.CPUs, MemoryBytes: s.MemoryBytes}
 }
 
 func FromContainerCreated(c extension.ContainerCreated) ContainerCreated {
-	out := ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	out := ContainerCreated{Ref: FromContainerRef(c.Ref), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: fromContainerSize(c.Size)}
 	if c.Record != nil {
 		r := FromPayload(*c.Record)
 		out.Record = &r
@@ -1489,7 +1513,7 @@ func FromContainerCreated(c extension.ContainerCreated) ContainerCreated {
 	return out
 }
 func (c ContainerCreated) Extension() extension.ContainerCreated {
-	out := extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env}
+	out := extension.ContainerCreated{Ref: c.Ref.Extension(), Daemon: c.Daemon, Argv: c.Argv, Env: c.Env, Size: c.Size.extension()}
 	if c.Record != nil {
 		r := c.Record.Domain()
 		out.Record = &r
@@ -1499,27 +1523,29 @@ func (c ContainerCreated) Extension() extension.ContainerCreated {
 
 // ContainerPin is a segment's pinned container (extension.ContainerPin).
 type ContainerPin struct {
-	Provider  string        `json:"provider,omitempty"`
-	Digest    string        `json:"digest"`
-	Summary   string        `json:"summary,omitempty"`
-	Image     string        `json:"image"`
-	Daemon    string        `json:"daemon"`
-	ID        string        `json:"id"`
-	Run       string        `json:"run"`
-	At        time.Time     `json:"at"`
-	Workspace string        `json:"workspace,omitempty"`
-	Site      string        `json:"site,omitempty"`
-	CPUs      float64       `json:"cpus,omitempty"`
-	Memory    string        `json:"memory,omitempty"`
-	Paths     *SandboxPaths `json:"paths,omitempty"`
-	TokenFile string        `json:"token_file,omitempty"`
-	Record    *Payload      `json:"record,omitempty"`
-	Instance  string        `json:"instance,omitempty"`
+	Provider  string    `json:"provider,omitempty"`
+	Digest    string    `json:"digest"`
+	Summary   string    `json:"summary,omitempty"`
+	Image     string    `json:"image"`
+	Daemon    string    `json:"daemon"`
+	ID        string    `json:"id"`
+	Run       string    `json:"run"`
+	At        time.Time `json:"at"`
+	Workspace string    `json:"workspace,omitempty"`
+	Site      string    `json:"site,omitempty"`
+	CPUs      float64   `json:"cpus,omitempty"`
+	Memory    string    `json:"memory,omitempty"`
+	// Size is extension.ContainerPin.Size: the size the provider reported.
+	Size      *ContainerSize `json:"size,omitempty"`
+	Paths     *SandboxPaths  `json:"paths,omitempty"`
+	TokenFile string         `json:"token_file,omitempty"`
+	Record    *Payload       `json:"record,omitempty"`
+	Instance  string         `json:"instance,omitempty"`
 }
 
 func FromContainerPin(p extension.ContainerPin) ContainerPin {
 	out := ContainerPin{Provider: p.Provider, Digest: p.Digest, Summary: p.Summary, Image: p.Image, Daemon: p.Daemon, ID: p.ID, Run: p.Run, At: p.At,
-		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, TokenFile: p.TokenFile, Instance: p.Instance}
+		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, Size: fromContainerSize(p.Size), TokenFile: p.TokenFile, Instance: p.Instance}
 	if p.Paths != nil {
 		paths := FromSandboxPaths(*p.Paths)
 		out.Paths = &paths
@@ -1532,7 +1558,7 @@ func FromContainerPin(p extension.ContainerPin) ContainerPin {
 }
 func (p ContainerPin) Extension() extension.ContainerPin {
 	out := extension.ContainerPin{Provider: p.Provider, Digest: p.Digest, Summary: p.Summary, Image: p.Image, Daemon: p.Daemon, ID: p.ID, Run: p.Run, At: p.At,
-		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, TokenFile: p.TokenFile, Instance: p.Instance}
+		Workspace: p.Workspace, Site: p.Site, CPUs: p.CPUs, Memory: p.Memory, Size: p.Size.extension(), TokenFile: p.TokenFile, Instance: p.Instance}
 	if p.Paths != nil {
 		paths := p.Paths.Extension()
 		out.Paths = &paths

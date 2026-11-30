@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,11 +157,29 @@ type ContainerPlan struct {
 // so a provider trusts it as it trusts its own; it carries no credential
 // (the host refuses one it resolved, as for Argv and Env) and is at most
 // MaxContainerRecord bytes.
+//
+// Size, when set, is the machine the provider actually provisioned for the
+// container: what a platform rounded the binding's limits up to, the
+// instance type a VM provider picked, or its own default when the binding
+// set no limits. The host pins it with the segment and the usage record
+// carries it in place of the binding's limits. A provider that can't tell
+// leaves it nil, and the record falls back to the limits and says so. The
+// host refuses a size that is incomplete (a reported size gives both CPUs
+// and MemoryBytes). Reattach's is ignored: the container keeps the size it
+// was pinned with.
 type ContainerCreated struct {
 	Ref       ContainerRef
 	Daemon    string
 	Argv, Env []string
 	Record    *domain.Payload
+	Size      *ContainerSize
+}
+
+// ContainerSize is a machine's size: CPUs, which may be fractional, and
+// memory in bytes.
+type ContainerSize struct {
+	CPUs        float64 `json:",omitempty"`
+	MemoryBytes int64   `json:",omitempty"`
 }
 
 // MaxContainerRecord is the largest ContainerCreated.Record the host pins.
@@ -406,6 +426,8 @@ type ContainerBroker interface {
 // and the site, so an attach to the Work's session goes back to it. CPUs
 // and Memory are the limits the binding planned for the container, in its
 // config's terms; zero says it set none and the provider's default applied.
+// Size is the size the provider reported it provisioned
+// (ContainerCreated.Size), nil when it reported none.
 //
 // Paths are the host paths the container was launched with (its workspace,
 // run directory, toolbelt socket, records and the Work's home) and
@@ -421,6 +443,7 @@ type ContainerPin struct {
 	Workspace, Site                                   string          `json:",omitempty"`
 	CPUs                                              float64         `json:",omitempty"`
 	Memory                                            string          `json:",omitempty"`
+	Size                                              *ContainerSize  `json:",omitempty"`
 	Paths                                             *SandboxPaths   `json:",omitempty"`
 	TokenFile                                         string          `json:",omitempty"`
 	Record                                            *domain.Payload `json:",omitempty"`
@@ -519,7 +542,44 @@ func ParseContainerConfig(raw []byte) (ContainerConfig, error) {
 	if c.Limits.CPUs < 0 || c.Limits.PIDs < 0 {
 		return ContainerConfig{}, errors.New("container limits can't be negative")
 	}
+	if c.Limits.Memory != "" {
+		if _, err := ParseMemory(c.Limits.Memory); err != nil {
+			return ContainerConfig{}, fmt.Errorf("container limits: %v", err)
+		}
+	}
 	return c, nil
+}
+
+// memoryLimit is a memory limit as a binding writes it: a whole number of
+// bytes, or one with a binary unit.
+var memoryLimit = regexp.MustCompile(`^([0-9]+)([a-zA-Z]*)$`)
+
+// ParseMemory reads a memory limit as a binding writes it (ContainerLimits)
+// into bytes: a whole number with an optional unit, b, k, m, g or t, each
+// a power of 1024 as Docker reads them, case-insensitive and with an
+// optional trailing i, b or ib ("8g", "8192m", "8Gi", "8GiB" and "8gb" are
+// all 8 GiB).
+func ParseMemory(s string) (int64, error) {
+	m := memoryLimit.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0, fmt.Errorf("memory %q must be a whole number with an optional unit (b, k, m, g or t)", s)
+	}
+	unit := strings.ToLower(m[2])
+	for _, suffix := range []string{"ib", "i", "b"} {
+		if p, ok := strings.CutSuffix(unit, suffix); ok && len(p) == 1 {
+			unit = p
+			break
+		}
+	}
+	shift, ok := map[string]uint{"": 0, "b": 0, "k": 10, "m": 20, "g": 30, "t": 40}[unit]
+	if !ok {
+		return 0, fmt.Errorf("memory %q has an unknown unit %q (b, k, m, g or t)", s, m[2])
+	}
+	n, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil || n > math.MaxInt64>>shift {
+		return 0, fmt.Errorf("memory %q is too large", s)
+	}
+	return n << shift, nil
 }
 
 // ContainerReason is the structured failure reason for a Launch error:

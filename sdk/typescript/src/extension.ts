@@ -1989,6 +1989,7 @@ function containerCreated(c: ContainerCreated): ContainerCreated {
   if (c.daemon) out.daemon = c.daemon;
   if (c.env && c.env.length > 0) out.env = [...c.env];
   if (c.record !== undefined) out.record = c.record;
+  if (c.size !== undefined) out.size = { ...c.size };
   return out;
 }
 

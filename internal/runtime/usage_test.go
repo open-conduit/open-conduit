@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"testing"
 
@@ -178,52 +179,91 @@ func TestUsageRecordPastTheDepthLimitStartsNothing(t *testing.T) {
 	})
 }
 
-// sizedContainers pins a container with the limits its binding planned.
+// sizedContainers pins a container with the limits its binding planned,
+// and the size its provider reported when size is set.
 type sizedContainers struct {
-	pin func(extension.ContainerPin) error
+	pin  func(extension.ContainerPin) error
+	cpus float64
+	mem  string
+	size *extension.ContainerSize
 }
 
 func (b sizedContainers) Launch(_ context.Context, _ extension.SandboxNeeds, _ extension.SandboxLaunch) (extension.SandboxPlan, error) {
-	c := extension.ContainerPin{Provider: "docker", Digest: "sha256:plan", Image: "img@sha256:1", Daemon: "daemon-1", ID: "sized", CPUs: 2.5, Memory: "8g"}
+	c := extension.ContainerPin{Provider: "docker", Digest: "sha256:plan", Image: "img@sha256:1", Daemon: "daemon-1", ID: "sized", CPUs: b.cpus, Memory: b.mem, Size: b.size}
 	return extension.SandboxPlan{Argv: []string{"open-conduit", "container", "run", "sized"}, Digest: c.Digest, Signals: extension.SandboxTerm}, b.pin(c)
 }
 func (sizedContainers) Adopt(context.Context, bool) (extension.ContainerExit, error) {
 	return extension.ContainerExit{}, nil
 }
 
-// A containerised segment's record carries the container's pinned size, so
-// a collector can weigh active time by machine size from the feed alone.
+// sizeRecorded says whether a record's container carries want as its size.
+func sizeRecorded(c *domain.UsageContainer, want domain.UsageSize) error {
+	if c == nil || c.Size == nil || *c.Size != want {
+		return fmt.Errorf("container %+v, want size %+v", c, want)
+	}
+	return nil
+}
+
+// A containerised segment's record carries the machine's size, so a
+// collector can weigh active time by it from the feed alone: the size the
+// provider reported when it reported one, else the binding's limits in
+// bytes, else that it is unknown. The binding's limits stay as written.
 func TestUsageRecordCarriesTheContainerSize(t *testing.T) {
-	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
-	minutes := 3.0
-	executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
-		if _, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}}); err != nil {
-			return nil, err
-		}
-		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
-			return nil, err
-		}
-		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, Usage: extension.Usage{Units: map[string]float64{"minutes": minutes}}}}, nil
+	const gib = int64(1) << 30
+	cases := []struct {
+		name string
+		box  sizedContainers
+		want domain.UsageSize
+	}{
+		{"provider reported", sizedContainers{cpus: 2.5, mem: "8g", size: &extension.ContainerSize{CPUs: 4, MemoryBytes: 16 * gib}}, domain.UsageSize{Source: domain.SizeProvider, CPUs: 4, MemoryBytes: 16 * gib}},
+		{"requested", sizedContainers{cpus: 2.5, mem: "8192m"}, domain.UsageSize{Source: domain.SizeRequested, CPUs: 2.5, MemoryBytes: 8 * gib}},
+		{"unknown", sizedContainers{}, domain.UsageSize{Source: domain.SizeUnknown}},
 	}
-	o := schedulerDefaultOptions(f, executor)
-	o.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
-		return runtime.ContainerBinding{Broker: sizedContainers{pin}, Resources: resources}, nil
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+			minutes := 3.0
+			executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+				if _, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}}); err != nil {
+					return nil, err
+				}
+				if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+					return nil, err
+				}
+				return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, Usage: extension.Usage{Units: map[string]float64{"minutes": minutes}}}}, nil
+			}
+			o := schedulerDefaultOptions(f, executor)
+			o.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+				box := tc.box
+				box.pin = pin
+				return runtime.ContainerBinding{Broker: box, Resources: resources}, nil
+			}
+			s := newTestScheduler(t, f, o)
+			a, err := s.Start(context.Background(), seedSchedulerWork(t, f, "sized"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = s.Observe(context.Background(), a); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := usageFeed(t, func(fn func(storage.Tx) error) { routingRead(t, f, fn) }, 0)
+			if len(got) != 1 || got[0].Amounts["minutes"] != minutes {
+				t.Fatalf("records: %+v", got)
+			}
+			c := got[0].Container
+			if c == nil || c.Provider != "docker" || c.Image != "img@sha256:1" || c.Digest != "sha256:plan" || c.ID != "sized" || c.CPUs != tc.box.cpus || c.Memory != tc.box.mem {
+				t.Fatalf("container %+v, want the pin's container and the binding's limits as written", c)
+			}
+			if err := sizeRecorded(c, tc.want); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
-	s := newTestScheduler(t, f, o)
-	a, err := s.Start(context.Background(), seedSchedulerWork(t, f, "sized"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.Observe(context.Background(), a); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := usageFeed(t, func(fn func(storage.Tx) error) { routingRead(t, f, fn) }, 0)
-	if len(got) != 1 || got[0].Amounts["minutes"] != minutes {
-		t.Fatalf("records: %+v", got)
-	}
-	want := domain.UsageContainer{Provider: "docker", Image: "img@sha256:1", Digest: "sha256:plan", ID: "sized", CPUs: 2.5, Memory: "8g"}
-	if c := got[0].Container; c == nil || *c != want {
-		t.Fatalf("container %+v, want %+v", c, want)
+	// Negative control: a record that carries the requested size when the
+	// provider reported another is caught.
+	requested := &domain.UsageContainer{CPUs: 2.5, Memory: "8g", Size: &domain.UsageSize{Source: domain.SizeRequested, CPUs: 2.5, MemoryBytes: 8 * gib}}
+	if sizeRecorded(requested, cases[0].want) == nil {
+		t.Fatal("a record carrying the requested size passed as the provider's")
 	}
 }
 

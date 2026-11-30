@@ -40,6 +40,7 @@ import {
   type TestHost,
   testHost,
 } from "./testing.ts";
+import type { ContainerSize } from "./wire.ts";
 
 const type = "mem";
 const image = `registry.example/run@sha256:${"a".repeat(64)}`;
@@ -71,7 +72,7 @@ type Breaks = {
  * boxes. A box's run "exits" with the code its launch's env names when the
  * test starts it, as an executor's wrapper would run it.
  */
-function reference(breaks: Breaks = {}) {
+function reference(breaks: Breaks = {}, size?: ContainerSize) {
   const boxes = new Map<string, Box>();
   let n = 0;
   const machineOf = (id: string) => id.split("/")[0] ?? "";
@@ -124,6 +125,7 @@ function reference(breaks: Breaks = {}) {
         ref: { id, labels },
         daemon: `mem:${machine}`,
         argv: ["mem-wrapper", id],
+        ...(size ? { size } : {}),
       };
     },
     signal: () => {},
@@ -200,8 +202,8 @@ function reference(breaks: Breaks = {}) {
 const hosts: TestHost[] = [];
 after(() => hosts.forEach((h) => h.close()));
 
-async function served(breaks: Breaks = {}) {
-  const r = reference(breaks);
+async function served(breaks: Breaks = {}, size?: ContainerSize) {
+  const r = reference(breaks, size);
   const h = await testHost(r.ext, {
     containerDirs: { [type]: "/sdktest/state/containers/mem" },
     containerHost: "host-a",
@@ -577,4 +579,28 @@ test("collect and reattach are served for a type that declares them", async () =
   // Inspecting the started box reports its start as RFC 3339.
   const st = await p.inspect(c.ref);
   assert.ok(st.started_at && !Number.isNaN(Date.parse(st.started_at)));
+});
+
+test("the size a provider reports it provisioned reaches the host with the container", async () => {
+  const gib = 2 ** 30;
+  const owner = { scope_id: "s", work_id: "w", execution_id: "e" };
+  const create = async (size?: ContainerSize) => {
+    const { p } = await served({}, size);
+    const plan = await p.plan(
+      owner,
+      { config: { ...config(), limits: { cpus: 3, memory: "12g" } } },
+      {},
+      { argv: ["x"] },
+    );
+    plan.digest = containerDigest(plan.image, plan.data);
+    return p.create(plan, { [ContainerLabel.Execution]: "e" });
+  };
+  // The provider rounded the binding's 3 CPUs and 12g up to its 4 x 16 GiB
+  // machine, and says so.
+  const reported = await create({ cpus: 4, memory_bytes: 16 * gib });
+  assert.deepEqual(reported.size, { cpus: 4, memory_bytes: 16 * gib });
+  // One that can't tell reports none, and the host falls back to the
+  // binding's limits.
+  const silent = await create();
+  assert.equal(silent.size, undefined);
 });
