@@ -777,9 +777,7 @@ func objectOf(doc, schema map[string]any) objectSpec {
 	if p, ok := s["properties"].(map[string]any); ok {
 		o.props = p
 	}
-	for _, f := range asStrings(s["required"]) {
-		o.required = append(o.required, f)
-	}
+	o.required = append(o.required, asStrings(s["required"])...)
 	all, _ := s["allOf"].([]any)
 	for _, part := range all {
 		p := part.(map[string]any)
