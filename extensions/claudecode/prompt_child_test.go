@@ -22,7 +22,8 @@ func TestRenderChildReported(t *testing.T) {
 
 // Work's first turn reads what it was asked: an operator's context for Work
 // started through the management API, the asking agent's for a child. The
-// task is the context's task, else its body or text, else the context.
+// task is the context's task, else its body or text, under its title when it
+// has one, else the context.
 func TestRenderAsked(t *testing.T) {
 	created := func(source, data string) domain.Event {
 		return domain.Event{Type: "core.work.created", Source: source, Data: domain.Payload{Schema: "core.work.created.v1", Data: []byte(data)}}
@@ -40,6 +41,10 @@ func TestRenderAsked(t *testing.T) {
 			[]string{`The task:` + "\n\n" + `{"city":"Leeds"}`}},
 		{"operator no context", created("core.manual", `{"WorkID":"manual/1","ParentID":"","Kind":"agent.brief"}`),
 			[]string{"### An operator started this agent.brief Work\n\nIt gave no task."}},
+		{"operator task with a title", created("core.manual", `{"WorkID":"manual/3","Kind":"manual.task","Context":{"Schema":"operator.task.v1","Data":{"title":"Check the build","body":"Run make check on main."}}}`),
+			[]string{"### An operator started this manual.task Work. The task:\n\nTitle: Check the build\n\nRun make check on main."}},
+		{"operator title alone", created("core.manual", `{"WorkID":"manual/4","Kind":"manual.task","Context":{"Schema":"operator.task.v1","Data":{"title":"Check the build"}}}`),
+			[]string{"### An operator started this manual.task Work. The task:\n\nCheck the build"}},
 		{"operator child", created("core.manual", `{"WorkID":"manual/2","ParentID":"work/1","Kind":"agent.brief","Context":{"Schema":"brief.v1","Data":{"task":"Check it"}}}`),
 			[]string{"### An operator started this agent.brief Work. The task:\n\nCheck it"}},
 		{"agent child", created("execution/1", `{"WorkID":"child/1","ParentID":"work/1","Kind":"agent.task.engineer","Context":{"Schema":"task.v1","Data":{"task":"Fix the bug"}}}`),

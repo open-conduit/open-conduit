@@ -316,3 +316,28 @@ func (f *fake) Revoke(_ context.Context, id, _, _ string) (client.Revocation, er
 	f.revoked = append(f.revoked, id)
 	return client.Revocation{TokenID: id}, nil
 }
+
+type createdWork struct {
+	Request client.WorkRequest
+	As      string
+}
+
+// CreateWork creates Work once per Idempotency-Key, as the daemon does.
+func (f *fake) CreateWork(ctx context.Context, r client.WorkRequest, key string) (client.WorkCreated, error) {
+	if f.createErr != nil {
+		return client.WorkCreated{}, f.createErr
+	}
+	_, as := client.SubjectFrom(ctx)
+	if f.created == nil {
+		f.created = map[string]createdWork{}
+	}
+	if _, ok := f.created[key]; !ok {
+		f.created[key] = createdWork{Request: r, As: as}
+	}
+	if f.lostAnswer {
+		// The create was made, but its answer never arrived.
+		f.lostAnswer = false
+		return client.WorkCreated{}, context.DeadlineExceeded
+	}
+	return client.WorkCreated{Work: client.Work{ID: "manual/" + key, ScopeID: r.ScopeID, Kind: r.Kind}, EventID: "evt_created"}, nil
+}

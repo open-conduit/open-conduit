@@ -312,14 +312,23 @@ func renderAsked(e domain.Event) (string, bool) {
 }
 
 // askedTask is the task a creation's context carries: its task, else its
-// body or text, else the context as it is.
+// body or text, under its title when it has one; a title alone; else the
+// context as it is.
 func askedTask(data []byte) string {
 	var fields map[string]any
 	if json.Unmarshal(data, &fields) == nil {
+		title, _ := fields["title"].(string)
+		title = strings.TrimSpace(title)
 		for _, k := range []string{"task", "body", "text"} {
 			if v, ok := fields[k].(string); ok && strings.TrimSpace(v) != "" {
+				if title != "" {
+					return "Title: " + title + "\n\n" + strings.TrimSpace(v)
+				}
 				return strings.TrimSpace(v)
 			}
+		}
+		if title != "" {
+			return title
 		}
 	}
 	return strings.TrimSpace(string(data))

@@ -66,6 +66,16 @@ type fake struct {
 	applied      []string
 	doctor       *client.Doctor
 	doctorCalled int
+	// operable are the scopes the caller may operate (may=operate); noMay is
+	// a daemon from before that filter. created is each Work created, by
+	// Idempotency-Key, with the subject it was asked as; createErr is the
+	// daemon's refusal.
+	operable  []client.Scope
+	noMay     bool
+	created   map[string]createdWork
+	createErr error
+	// lostAnswer makes the next create and then fails it as a timeout.
+	lostAnswer bool
 	// The admin pages: adminRefused is the daemon refusing the caller's role.
 	adminRefused bool
 	invokeErr    error
@@ -151,9 +161,19 @@ func (f *fake) WorkRuntime(_ context.Context, id string) (client.Work, error) {
 func (f *fake) Waits(context.Context, url.Values) (client.Page[client.Wait], error) {
 	return client.Page[client.Wait]{Items: f.waits}, nil
 }
-func (f *fake) Scopes(ctx context.Context, _ url.Values) (client.Page[client.Scope], error) {
+func (f *fake) Scopes(ctx context.Context, q url.Values) (client.Page[client.Scope], error) {
 	if _, token := client.SubjectFrom(ctx); token != "" || f.recordScopes {
 		f.record("scopes as " + token)
+	}
+	if q.Get("may") != "" {
+		// Like the daemon: only the scopes the caller may use the role in.
+		if f.noMay {
+			return client.Page[client.Scope]{}, &client.Error{Status: 400, Code: "invalid_filter", Message: "unknown or repeated query parameter"}
+		}
+		if q.Get("may") != "operate" {
+			return client.Page[client.Scope]{}, nil
+		}
+		return client.Page[client.Scope]{Items: f.operable}, nil
 	}
 	return client.Page[client.Scope]{Items: f.scopes}, nil
 }

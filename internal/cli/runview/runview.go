@@ -4,6 +4,7 @@
 package runview
 
 import (
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -234,6 +235,16 @@ func WorkLabel(w client.Work) string {
 	for _, k := range w.CorrelationKeys {
 		if k.Source != domain.LineageSource {
 			return k.Source + " " + k.ExternalID
+		}
+	}
+	// Work started by hand or asked for by an agent has neither; the
+	// title its context gives, when it gives one, names it.
+	if w.Context != nil {
+		var c struct {
+			Title string `json:"title"`
+		}
+		if json.Unmarshal(w.Context.Data, &c) == nil && strings.TrimSpace(c.Title) != "" {
+			return strings.TrimSpace(c.Title)
 		}
 	}
 	return w.ID

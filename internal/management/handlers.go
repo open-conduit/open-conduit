@@ -308,12 +308,26 @@ func (s *Server) listScopes(c *call) (int, any, error) {
 	if e, ok := q.filters["enabled"]; ok && e != "true" && e != "false" {
 		return 0, nil, fail(400, "invalid_filter", "enabled must be true or false")
 	}
+	role, narrow := q.filters["may"]
+	if narrow && !ValidRole(role) {
+		return 0, nil, fail(400, "invalid_filter", "may must be a role: view, operate, configure or admin")
+	}
 	var items []keyed
 	err = s.read(c.ctx, func(tx storage.Tx) error {
 		items = nil
+		// may keeps only the scopes the caller holds role in, so a client
+		// can offer what the daemon would allow rather than what it would
+		// refuse. Nil keeps every scope the caller sees.
+		var may map[domain.ID]bool
+		if narrow {
+			var e error
+			if may, e = c.who.reachIn(tx, role); e != nil {
+				return e
+			}
+		}
 		scopes, e := tx.ListScopes()
 		for _, sc := range scopes {
-			if !c.sees(sc.ID) {
+			if !c.sees(sc.ID) || may != nil && !may[sc.ID] {
 				continue
 			}
 			enabled := s.o.Config.Enabled(sc.ID)

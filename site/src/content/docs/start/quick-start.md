@@ -72,6 +72,8 @@ Then run `open-conduit web`, open the Setup page and start a session, choosing t
 
 **Which agents can run it.** The assistant must have no shell, so the setup scope's agent runs on Claude Code with its built-in tools off (the scope `init setup` writes) or on an executor that runs no process, such as the [Chat Completions executor](/open-conduit/guides/chat-completions/) on an OpenAI-compatible endpoint. Any other binding, Codex's included, is refused when the config is validated. To run setup on an endpoint, write the scope with `open-conduit init setup --base-url URL --models M1,M2` (for example `--base-url https://openrouter.ai/api/v1 --models anthropic/claude-opus-5.5,anthropic/claude-sonnet-5.5`; the first model is the default, and you choose one per session). Store the endpoint's key as `model-api-key` on the Secrets page or with `open-conduit secret set` before the first session; `--api-key-secret NAME` names another secret, and `--no-api-key` is for an endpoint that takes none, such as a local LiteLLM.
 
+**Try it straight away.** Once you've applied the changes, you don't have to wait for a real issue or message (a GitHub issue waits for the next reconcile, every 15 minutes by default, unless webhooks are set up). Use **Start Work** on the Runs page: pick the scope and binding setup made, give it a title and a task, and watch its first turn. It needs the `operate` role in that scope, as `open-conduit work create` does.
+
 ## Set it up by hand
 
 Set up a GitHub repository and a Slack support channel, start the daemon, and check it:
