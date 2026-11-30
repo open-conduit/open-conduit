@@ -865,7 +865,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	c.launched = &attached
 	c.mu.Unlock()
 	_ = os.Remove(filepath.Join(here.Run, ContainerTermMarker))
-	out := SandboxPlan{Argv: created.Argv, Env: created.Env, Digest: pin.Digest, Signals: SandboxTerm, Summary: pin.Summary}
+	out := SandboxPlan{Argv: created.Argv, Env: created.Env, Digest: pin.Digest, Signals: SandboxTerm, Summary: pin.Summary, Replays: created.Replays}
 	if from.Site != "" {
 		out.Dir = here.Run
 	}

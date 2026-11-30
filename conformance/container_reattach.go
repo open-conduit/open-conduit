@@ -82,9 +82,10 @@ type ReattacherFixture struct {
 // CheckContainerReattacher checks that a run whose wrapper went with its
 // host carries on under a wrapper another host starts (#1016): the
 // provider proves it, and the new wrapper exits with the run's status,
-// relays everything the run wrote to its standard output and error from
-// its start, and brings what it wrote back to the new host's paths, not
-// the old one's. Once a new wrapper is attached, the old one neither
+// relays what the run writes to its standard output from the reattach on
+// (everything it wrote to each of its standard output and error from its
+// start, when the provider says it replays: ContainerCreated.Replays), and
+// brings what it wrote back to the new host's paths, not the old one's. Once a new wrapper is attached, the old one neither
 // signals, stops nor collects the run. A run killed on its machine is
 // never reported running, so a reattach to it ends at once without its
 // result, and one removed is refused (ErrNotAdoptable).
@@ -236,9 +237,14 @@ func CheckContainerReattacher(f ReattacherFixture) error {
 	if w.code != f.Code {
 		return fmt.Errorf("the reattached wrapper exited %d, not the run's %d: %s", w.code, f.Code, w.out)
 	}
-	for _, want := range []struct{ text, what string }{{f.Out, "stdout before the takeover"}, {f.Err, "stderr before the takeover"}, {f.Later, "stdout after it"}} {
-		if !strings.Contains(w.out, want.text) {
-			return fmt.Errorf("the reattached wrapper's output lacks what the run wrote to its %s (%q): a new wrapper relays the run's whole output from its start\n%s", want.what, want.text, w.out)
+	if !strings.Contains(w.out, f.Later) {
+		return fmt.Errorf("the reattached wrapper's output lacks what the run wrote to its stdout after the takeover (%q)\n%s", f.Later, w.out)
+	}
+	if planB.Replays {
+		for _, want := range []struct{ text, what string }{{f.Out, "stdout"}, {f.Err, "stderr"}} {
+			if !strings.Contains(w.out, want.text) {
+				return fmt.Errorf("the reattached wrapper's output lacks what the run wrote to its %s before the takeover (%q): a provider that says it replays relays the run's whole output from its start\n%s", want.what, want.text, w.out)
+			}
 		}
 	}
 	if raw, err := os.ReadFile(fileB); err != nil || string(raw) != f.Content {

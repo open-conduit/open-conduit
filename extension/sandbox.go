@@ -110,11 +110,16 @@ type SandboxPolicy struct {
 // Dir, when set, is the directory the executor's wrapper runs the plan's
 // argv in, in place of the launch's Dir: a container whose workspace is at
 // its site has none on the host.
+//
+// Replays, on a container reattach's plan only (ContainerBroker.Reattach),
+// says the new wrapper writes the run's whole output from its start
+// (ContainerCreated.Replays).
 type SandboxPlan struct {
 	Argv, Env                []string
 	Digest, Signals, Summary string
 	Data                     domain.Payload
 	Dir                      string
+	Replays                  bool
 }
 
 // SandboxProvider is an optional extension that wraps launches in a process

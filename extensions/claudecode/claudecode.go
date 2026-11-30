@@ -368,9 +368,12 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 // runs on without one (extension.ContainerBroker.Reattach), in the
 // segment's run directory: made here from the recovery metadata's turn and
 // workspace records when the segment ran from another host's state
-// directory (fresh). The new wrapper writes the run's whole stream-json
-// output from its start, so the transcript and stderr start afresh and
-// the turn settles from them as a launched one does. Its input went with
+// directory (fresh). A provider that replays the run's output
+// (extension.SandboxPlan.Replays) has the new wrapper write the whole
+// stream-json output from its start, so the transcript and stderr start
+// afresh and the turn settles from them as a launched one does; under
+// one that doesn't, the new wrapper's output is added to what this host
+// has of them, which in a fresh directory is nothing. Its input went with
 // the wrapper that started it, so it takes none (ErrNotAccepting), and it
 // is never asked for a missing reply.
 func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, fresh bool) (extension.RunHandle, error) {
@@ -420,12 +423,12 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 			}
 		}
 	}
-	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return failed(err)
 	}
 	defer out.Close()
-	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return failed(err)
 	}
@@ -433,6 +436,10 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	plan, err := r.Context.Container.Reattach(ctx, dir)
 	if err != nil {
 		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	if plan.Replays {
+		_ = out.Truncate(0)
+		_ = errLog.Truncate(0)
 	}
 	_ = os.Remove(filepath.Join(dir, "pid"))
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)

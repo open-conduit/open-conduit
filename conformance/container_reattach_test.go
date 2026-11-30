@@ -41,7 +41,7 @@ type machineReattacher struct {
 	release chan struct{}
 	f       *ReattacherFixture
 
-	deadAlive, oldSignals, launchedPaths, laterOnly bool
+	deadAlive, oldSignals, launchedPaths, laterOnly, noReplay bool
 }
 
 func (m *machineReattacher) Plan(_ context.Context, _ extension.ResourceOwner, pol extension.ContainerPolicy, _ extension.SandboxNeeds, _ extension.SandboxLaunch) (extension.ContainerPlan, error) {
@@ -119,7 +119,7 @@ func (m *machineReattacher) Reattach(_ context.Context, ref extension.ContainerR
 	if m.laterOnly {
 		r.fromOut, r.fromE = len(r.out), len(r.errs)
 	}
-	return extension.ContainerCreated{Ref: ref, Daemon: "machine", Argv: []string{"wrap", ref.ID, r.attached}}, nil
+	return extension.ContainerCreated{Ref: ref, Daemon: "machine", Argv: []string{"wrap", ref.ID, r.attached}, Replays: !m.noReplay}, nil
 }
 
 // wrap is a wrapper: it waits for the run, relays its output and brings
@@ -248,15 +248,20 @@ func TestCheckContainerReattacher(t *testing.T) {
 	if err := CheckContainerReattacher(reattacherFixture(t, m)); err != nil {
 		t.Fatalf("a provider that keeps the contract fails: %v", err)
 	}
+	// One that relays only what the run writes from the reattach on, and
+	// doesn't say it replays, keeps it too.
+	if err := CheckContainerReattacher(reattacherFixture(t, &machineReattacher{laterOnly: true, noReplay: true})); err != nil {
+		t.Fatalf("a provider that doesn't replay, and says so, fails: %v", err)
+	}
 	// Negative controls: each breaks one rule and must fail.
 	for name, c := range map[string]struct {
 		m    *machineReattacher
 		want string
 	}{
-		"a dead run reported alive":                {&machineReattacher{deadAlive: true}, "still reports it running"},
-		"the old wrapper still signals the run":    {&machineReattacher{oldSignals: true}, "the old one stopped or signalled"},
-		"output brought back to the launched path": {&machineReattacher{launchedPaths: true}, "host B's path"},
-		"output relayed only from the reattach":    {&machineReattacher{laterOnly: true}, "before the takeover"},
+		"a dead run reported alive":                               {&machineReattacher{deadAlive: true}, "still reports it running"},
+		"the old wrapper still signals the run":                   {&machineReattacher{oldSignals: true}, "the old one stopped or signalled"},
+		"output brought back to the launched path":                {&machineReattacher{launchedPaths: true}, "host B's path"},
+		"replays declared, output relayed only from the reattach": {&machineReattacher{laterOnly: true}, "before the takeover"},
 	} {
 		err := CheckContainerReattacher(reattacherFixture(t, c.m))
 		if err == nil || !strings.Contains(err.Error(), c.want) {

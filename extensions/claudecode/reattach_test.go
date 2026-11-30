@@ -21,13 +21,14 @@ import (
 // refuses, after the executor has persisted the turn, so nothing ran here.
 // Adopt reports the run still going without its wrapper. Reattach gives a
 // recovered segment a wrapper that replays the run's whole stream-json
-// output from its start, as the contract has it: here, the fake claude run
-// on the session the turn recorded, behind a line the run wrote before the
-// takeover.
+// output from its start, and says so (Replays), unless noReplay: here, the
+// fake claude run on the session the turn recorded, behind a line the run
+// wrote before the takeover.
 type offHost struct {
 	fakeContainer
 	claude, fake, home string
 	refuse             error
+	noReplay           bool
 	runs               []string
 }
 
@@ -48,7 +49,7 @@ func (b *offHost) Reattach(_ context.Context, run string) (extension.SandboxPlan
 s=$(sed -n 's/.*"session":"\([^"]*\)".*/\1/p' "$FAKE_DIR/session")
 printf '%s\n' '{"message":{"content":"carry on","role":"user"},"type":"user"}' | "$1" -p --session-id "$s"`
 	return extension.SandboxPlan{Argv: []string{"/bin/sh", "-c", script, "run", b.claude},
-		Env: []string{"PATH=" + os.Getenv("PATH"), "FAKE_DIR=" + b.fake, "CLAUDE_CONFIG_DIR=" + b.home}, Signals: extension.SandboxTerm}, nil
+		Env: []string{"PATH=" + os.Getenv("PATH"), "FAKE_DIR=" + b.fake, "CLAUDE_CONFIG_DIR=" + b.home}, Signals: extension.SandboxTerm, Replays: !b.noReplay}, nil
 }
 
 // TestRecoverReattachesOffTheHost (#1016): a turn launched in a container
@@ -158,10 +159,24 @@ func TestRecoverReattachesOffTheHost(t *testing.T) {
 
 // TestRecoverReattachesItsOwnRun (#1016): on the host that launched it, a
 // turn whose wrapper died with its container still running carries on
-// under a new wrapper rather than being stopped and retried, and its
-// transcript is the new wrapper's whole replay, not appended to what the
-// lost one wrote.
+// under a new wrapper rather than being stopped and retried. Under a
+// provider that replays the run's output its transcript is the new
+// wrapper's whole replay, not appended to what the lost one wrote; under
+// one that doesn't, what the new wrapper relays is added to it.
 func TestRecoverReattachesItsOwnRun(t *testing.T) {
+	if got := reattachOwnRun(t, true); strings.Contains(got, "stale") {
+		t.Fatalf("the transcript kept what the lost wrapper wrote under a provider that replays:\n%s", got)
+	}
+	// Control: a provider that doesn't replay keeps the transcript's start.
+	if got := reattachOwnRun(t, false); !strings.Contains(got, "stale") || !strings.Contains(got, "before-the-takeover") {
+		t.Fatalf("the transcript lost what the lost wrapper wrote, or the new one's, under a provider that doesn't replay:\n%s", got)
+	}
+}
+
+// reattachOwnRun reattaches a turn whose wrapper died after writing a
+// stale line to its transcript, and returns the transcript it settled with.
+func reattachOwnRun(t *testing.T, replays bool) string {
+	t.Helper()
 	h := newHarness(t)
 	home := filepath.Join(h.root, "homes", "w")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -202,7 +217,7 @@ func TestRecoverReattachesItsOwnRun(t *testing.T) {
 	h.mode("review")
 	writeSession(t, h)
 
-	b := &offHost{claude: h.binary, fake: h.fake, home: home}
+	b := &offHost{claude: h.binary, fake: h.fake, home: home, noReplay: !replays}
 	again := h.executor()
 	r, _ = h.request("work/own", "exec-own", 2, nil)
 	r.Context.Container, r.Context.ContainerHome = b, home
@@ -215,10 +230,12 @@ func TestRecoverReattachesItsOwnRun(t *testing.T) {
 		t.Fatalf("result %+v, reattached into %v", res.Outcome, b.runs)
 	}
 	for _, a := range res.Artifacts {
-		if a.MediaType == claudecode.TranscriptMediaType && strings.Contains(string(h.art.data[a.ID]), "stale") {
-			t.Fatalf("the transcript kept what the lost wrapper wrote:\n%s", h.art.data[a.ID])
+		if a.MediaType == claudecode.TranscriptMediaType {
+			return string(h.art.data[a.ID])
 		}
 	}
+	t.Fatal("no transcript")
+	return ""
 }
 
 // writeSession records the session the Work's pending turn holds where the

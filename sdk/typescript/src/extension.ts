@@ -774,6 +774,13 @@ export interface ContainerSpec<S extends Type<unknown>> {
   ) => SiteOutcome | Promise<SiteOutcome>;
   /** Brings back what an exited container wrote; collecting again changes nothing, and one with nothing to collect is no error. */
   collect?: (ref: ContainerRef, ctx: ContainerContext) => void | Promise<void>;
+  /**
+   * Gives a recovered run whose wrapper is gone a new one
+   * (extension.ContainerReattacher). The new wrapper relays what the run
+   * writes from the reattach on; one that writes everything the run has
+   * written since its start first answers replays: true, and executors
+   * then start their copy of the output afresh.
+   */
   reattach?: (
     ref: ContainerRef,
     at: ContainerReattach,
@@ -2025,6 +2032,7 @@ function containerCreated(c: ContainerCreated): ContainerCreated {
   if (c.env && c.env.length > 0) out.env = [...c.env];
   if (c.record !== undefined) out.record = c.record;
   if (c.size !== undefined) out.size = { ...c.size };
+  if (c.replays === true) out.replays = true;
   return out;
 }
 

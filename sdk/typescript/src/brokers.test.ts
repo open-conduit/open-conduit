@@ -195,8 +195,10 @@ describe("executor brokers", () => {
       recover: async (r, state) => {
         const exit = await r.container!.adopt(false);
         got.push(exit);
-        if (!exit.exited)
-          got.push((await r.container!.reattach("/run/1")).argv);
+        if (!exit.exited) {
+          const plan = await r.container!.reattach("/run/1");
+          got.push(plan.argv, plan.replays === true);
+        }
         await r.persistRecovery(state);
         return finished;
       },
@@ -216,7 +218,7 @@ describe("executor brokers", () => {
         adopt: (alive) => (exited ? { exited: !alive, exitCode: 3 } : {}),
         reattach: (dir) => {
           if (!reattach) throw new ProtocolError(Code.NotAdoptable);
-          return { argv: ["docker", "attach", "c1", dir] };
+          return { argv: ["docker", "attach", "c1", dir], replays: true };
         },
       },
     });
@@ -233,6 +235,7 @@ describe("executor brokers", () => {
       { exited: true, exitCode: 3, interrupted: false },
       { exited: false, exitCode: 0, interrupted: false },
       ["docker", "attach", "c1", "/run/1"],
+      true,
     ]);
     // Negative control: a container the provider can't reattach to isn't adopted.
     reattach = false;

@@ -198,6 +198,7 @@ function reference(breaks: Breaks = {}, size?: ContainerSize) {
       ref,
       daemon: at.pin.daemon,
       argv: ["mem-wrapper", ref.id, at.tokenFile],
+      replays: true,
     }),
   };
   const ext = extension("mem", { version: "0.1.0" }).containerProvider(
@@ -664,6 +665,7 @@ test("collect, reattach and deliverForward are served for a type that declares t
     sameHost: false,
   });
   assert.deepEqual(again.argv, ["mem-wrapper", c.ref.id, "/run/token"]);
+  assert.equal(again.replays, true);
   const material = {
     host: "10.0.0.5",
     port: "4711",

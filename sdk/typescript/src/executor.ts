@@ -159,7 +159,10 @@ export interface ResourceBroker {
 /**
  * A wrapped launch the host planned (extension.SandboxPlan): what the
  * executor runs in place of its own argv, with env, in dir when given.
- * signals says what an interrupt can promise (SandboxSignals).
+ * signals says what an interrupt can promise (SandboxSignals). replays,
+ * on a container reattach's plan only, says the new wrapper writes the
+ * run's whole output from its start, so the executor starts its copy
+ * afresh; otherwise it adds what the wrapper writes to the copy it has.
  */
 export interface LaunchPlan {
   argv: string[];
@@ -168,6 +171,7 @@ export interface LaunchPlan {
   summary: string;
   data?: Payload;
   dir: string;
+  replays?: boolean;
 }
 
 /**
@@ -211,7 +215,7 @@ export interface ContainerBroker {
    * container's exit.
    */
   adopt(alive: boolean, signal?: AbortSignal): Promise<ContainerExitStatus>;
-  /** A new wrapper for a recovered segment's pinned container, its output brought back to run. */
+  /** A new wrapper for a recovered segment's pinned container, its output brought back to run; replays says whether it writes the run's whole output from its start. */
   reattach(run: string, signal?: AbortSignal): Promise<LaunchPlan>;
 }
 
@@ -656,6 +660,7 @@ function launchPlan(p: Infer<typeof SandboxPlan>): LaunchPlan {
     summary: p.summary ?? "",
     ...(p.data ? { data: p.data } : {}),
     dir: p.dir ?? "",
+    ...(p.replays === true ? { replays: true } : {}),
   };
 }
 
