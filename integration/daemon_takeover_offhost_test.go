@@ -17,6 +17,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -79,6 +80,7 @@ func offhostBinaries(t *testing.T) map[string]string {
 const offhostScript = `set -e
 R=$DRILL_ROOT
 echo "$OS_EXECUTION_ID" >> "$R/starts"
+printf '%s' "${OS_ENDPOINT#unix://}" > "$R/endpoint"
 : > "$R/started"
 while [ ! -e "$R/release" ]; do sleep 0.05; done
 export OS_ENDPOINT="unix://$R${OS_ENDPOINT#unix://}" OS_TOKEN_FILE="$R$OS_TOKEN_FILE"
@@ -232,6 +234,22 @@ func TestDaemonTakeoverAdoptsARunOffTheHost(t *testing.T) {
 	waitFor(t, "the successor adopting the attempt", func() bool {
 		xs := o.executions(t)
 		return len(xs) == 1 && xs[0].ID == o.attempt.ID && xs[0].State == "running" && xs[0].Lease.Epoch != o.attempt.Lease.Epoch && xs[0].Lease.Owner != o.attempt.Lease.Owner
+	})
+	// The attempt is adopted before the successor's helper has made its
+	// forward, and until it has the run's toolbelt path on the remote
+	// reaches nothing (the old helper's forward went with its host): the
+	// run is released once it reaches the successor's.
+	endpoint, err := os.ReadFile(filepath.Join(o.root, "endpoint"))
+	if err != nil || len(endpoint) == 0 {
+		t.Fatalf("the run's toolbelt path: %q %v", endpoint, err)
+	}
+	waitFor(t, "the successor's forward serving the run's toolbelt path", func() bool {
+		c, err := net.Dial("unix", o.root+string(endpoint))
+		if err != nil {
+			return false
+		}
+		c.Close()
+		return true
 	})
 	writeFile(t, filepath.Join(o.root, "release"), "", 0o600)
 	var x client.Execution
