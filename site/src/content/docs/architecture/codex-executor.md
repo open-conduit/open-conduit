@@ -22,7 +22,7 @@ The issue asked for the agent CLI that supports run, resume and inject best. Cod
 
 A segment is a detached process group like the shell executor's:
 
-- **Recovery intent first.** It persists `open-conduit.codex.recovery.v1` (naming the segment directory) through `PersistRecovery` before it touches anything else.
+- **Recovery intent first.** It persists `open-conduit.codex.recovery.v1` (naming the segment directory) through `PersistRecovery` before it touches anything else. A container launch persists it again once the turn is decided, before the container is created, with the turn and workspace records the segment finishes from, so a successor that reattaches to the run from another host has them from the shared store.
 - **Process group.** A `/bin/sh` wrapper runs as a new session and process-group leader. Its `$0` carries an unguessable nonce, so identity is checked beyond the PID. The wrapper records its PID and exit status, and signals the remaining group members (including the MCP server) when the driver exits.
 - **The driver.** The wrapper runs the extension again as `open-conduit extension-run codex segment <run dir>` (`codex.RunSegment`; the command comes from `sdk.Self`, so a build of the package as its own binary runs `<binary> segment <run dir>`). The driver reads the turn's prompt and options from the run directory and runs one `codex exec` turn:
 
@@ -37,6 +37,8 @@ codex exec [resume] --skip-git-repo-check -c sandbox_mode="S" -c approval_policy
 The prompt goes on stdin. Events go to `events.jsonl` and stderr to `err.log`. When the turn ends with status 0 and the inbox holds Events not yet acknowledged, the driver runs a follow-up turn on the same thread whose message is `## Arrived during this turn` and those Events, then acknowledges them (`inbox/consumed/<digest>`). It repeats until nothing is pending (at most 20 follow-ups), and exits with the last turn's status.
 
 `Recover` follows the shell executor's rules. It adopts a verified live leader at a higher epoch, replacing the token file first. It returns a recorded result identically. It refuses lower epochs, tampered metadata and a dead process with no recorded exit or stop (`ErrNotAdoptable`), and it never launches. The inbox is on disk, so an adopted segment still takes injected input. `Stop`, `Interrupt` and `Forget` behave as they do for the shell executor.
+
+It also reattaches a container run that outlives its wrapper ([reattach](../sandboxes/#reattach)), as the shell executor does: a segment whose wrapper died with its container still running, and a segment whose run directory was another host's (a [takeover](../recovery/#taking-over-on-another-host)). That one's run directory is made here from the recovery metadata's turn and workspace records, with codex's home the Work's home on this host; metadata without the turn is `ErrNotAdoptable`. What the run writes in its run directory (codex's events, its last status, what its inbox consumed) comes back with it, so the segment finishes as a launched one does, and the Work's thread is this host's from then on. Its timeout runs from the reattach, and an Event injected into it can't reach the run, whose inbox is on the run's machine.
 
 ## Prompt, inputs and injection
 
@@ -173,6 +175,7 @@ The config is strict and validated at load. Every field is optional:
   - the MCP overrides, with no token in codex's arguments or environment
   - failures, a usage limit, a missing binary, a missing status and an unstructured turn
   - adoption by a second instance without a second launch, interrupt and lower-epoch refusal
+  - reattach (`reattach_test.go`): a turn whose run directory was another host's carries on under a wrapper the successor starts, from the turn its metadata kept, finishes from what the run wrote, and the Work's next turn on the successor resumes its thread; its controls (no container, a broker that can't reattach, metadata without the turn, a lost lease) are refused with nothing left behind
   - config validation and the resource mode
   - a `provider` (`provider_test.go`): its overrides in codex's arguments with the key only in its `env_key` and never under the secret's own name, no `env_key` for a keyless provider, and its refusals, a Chat Completions wire protocol in a raw override among them, with raw provider overrides on a binding without one as the accepted control
   - a container binding (`container_test.go`, with a broker that runs the plan on the host): the `/bin/sh` driver with the Work's home as `HOME` and `CODEX_HOME`, the API key and a `*_TOKEN` variable in the launch's secrets and not its environment, the container's `os` as the MCP server, the needs, a follow-up turn for an injected Event, the next segment resuming the thread, a refused launch, a missing home and a provider's host

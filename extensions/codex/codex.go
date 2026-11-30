@@ -166,8 +166,15 @@ func newNonce() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
+// recovery is the segment's recovery metadata: its run directory's key,
+// and, for a container launch, the turn and workspace records the segment
+// finishes from. Those are kept in the run directory too, but a successor
+// that reattaches to the run from another host (Recover) has none of the
+// first host's files until the run's own come back with it.
 type recovery struct {
-	Run string `json:"run"`
+	Run       string           `json:"run"`
+	Turn      *turnRecord      `json:"turn,omitempty"`
+	Workspace *workspaceRecord `json:"workspace,omitempty"`
 }
 
 // turnRecord is what finishing a segment needs to know about its turn.
@@ -382,7 +389,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			env = setEnv(env, "OS_TOKEN_FILE", tokenFile(r, dir))
 		}
 	}
-	if err = writeJSON(filepath.Join(dir, "turn.json"), turnRecord{Work: r.Work.ID, Kind: string(kind), HandoffReason: reason, CodexHome: codexHome(env), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}); err != nil {
+	turn := turnRecord{Work: r.Work.ID, Kind: string(kind), HandoffReason: reason, CodexHome: codexHome(env), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
 	argv := append(append([]string{}, e.o.Driver...), dir)
@@ -397,6 +405,18 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		}
 		if sock, ok := strings.CutPrefix(r.Context.ToolbeltEndpoint, "unix://"); ok && r.Context.ToolbeltToken != "" {
 			needs.Sockets = []string{sock}
+		}
+		// A run in a container may outlive this host: the turn and
+		// workspace it finishes from go with its recovery metadata, in the
+		// shared store, for a successor that reattaches to it (Recover).
+		meta := recovery{Run: key + "/" + nonce, Turn: &turn}
+		var ws workspaceRecord
+		if readJSON(filepath.Join(dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+			meta.Workspace = &ws
+		}
+		data, _ := json.Marshal(meta)
+		if err = r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
+			return e.preset(ctx, rn, "start_failed", "could not record the turn for recovery")
 		}
 		if plan, err = r.Context.Container.Launch(ctx, needs, extension.SandboxLaunch{Argv: shellArgv(dir, spec), Dir: workdir, Env: env, RunDir: dir, Secrets: secrets}); err != nil {
 			return e.preset(ctx, rn, extension.ContainerReason(err), err.Error())
@@ -723,10 +743,17 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, extension.ErrNotAdoptable
 	}
 	dir := filepath.Join(e.o.StateDir, "runs", key, nonce)
-	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
-		return nil, extension.ErrNotAdoptable
-	}
 	epoch := r.Execution.Lease.Epoch
+	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
+		// The segment ran from another host's state directory: only a
+		// container that outlives its wrapper (one off the host) can carry
+		// on here, under a wrapper this host starts for it.
+		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) || meta.Turn == nil {
+			return nil, extension.ErrNotAdoptable
+		}
+		rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: epoch}
+		return e.reattach(ctx, r, state, rn, meta, true)
+	}
 	if current, err := readLease(dir); err != nil || current > epoch {
 		return nil, extension.ErrNotAdoptable
 	}
@@ -777,6 +804,15 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 				return nil, extension.ErrNotAdoptable
 			}
 			exit, err := r.Context.Container.Adopt(ctx, false)
+			if err != nil && !exit.Exited {
+				// A container still running without its wrapper carries on
+				// under a new one when its provider can reattach.
+				h, rerr := e.reattach(ctx, r, state, rn, meta, false)
+				if rerr == nil {
+					return h, nil
+				}
+				return nil, errors.Join(extension.ErrNotAdoptable, err, rerr)
+			}
 			if err != nil || !exit.Exited {
 				return nil, errors.Join(extension.ErrNotAdoptable, err)
 			}
@@ -814,6 +850,103 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	return adopt()
+}
+
+// reattach starts a new wrapper for a recovered segment whose container
+// runs on without one (extension.ContainerBroker.Reattach), in the
+// segment's run directory: made here from the recovery metadata's turn and
+// workspace records when the segment ran from another host's state
+// directory (fresh). What the run writes in its run directory (codex's
+// events, its last status, what its inbox consumed) comes back here with
+// it, so the segment finishes as a launched one does. A fresh segment's
+// timeout runs from the reattach, and an Event injected into it can't
+// reach the run, whose inbox is on the run's machine.
+func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, meta recovery, fresh bool) (extension.RunHandle, error) {
+	if r.PersistRecovery == nil {
+		return nil, extension.ErrInvalid
+	}
+	dir := rn.dir
+	// Everything that can fail here does before the provider claims the
+	// run for a new wrapper: the re-acknowledgement (which a host that has
+	// lost the lease fails) and the run directory's files. After the claim
+	// only the wrapper's start can fail, and a fresh directory goes with
+	// it.
+	if err := r.PersistRecovery(state); err != nil {
+		return nil, err
+	}
+	failed := func(err error) (extension.RunHandle, error) {
+		if fresh {
+			os.RemoveAll(dir)
+		}
+		return nil, err
+	}
+	if fresh {
+		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
+			return nil, err
+		}
+		if err := os.MkdirAll(filepath.Join(dir, inboxDir, "consumed"), 0o700); err != nil {
+			return failed(err)
+		}
+		if err := writeLease(dir, rn.epoch); err != nil {
+			return failed(err)
+		}
+		turn := *meta.Turn
+		// codex keeps its sessions in the Work's home, which is this
+		// host's own here.
+		if r.Context.ContainerHome != "" {
+			turn.CodexHome = filepath.Join(r.Context.ContainerHome, ".codex")
+		}
+		if err := writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
+			return failed(err)
+		}
+		if meta.Workspace != nil {
+			if err := writeJSON(filepath.Join(dir, "workspace.json"), meta.Workspace); err != nil {
+				return failed(err)
+			}
+		}
+		cfg, _ := ParseConfig(r.Context.Config.Data)
+		in := intent{ExecutionID: string(r.Execution.ID), Nonce: rn.nonce, StartedAt: e.o.Now().UTC(), TimeoutSeconds: cfg.TimeoutSeconds}
+		rn.timeout = cfg.TimeoutSeconds
+		if cfg.TimeoutSeconds > 0 {
+			rn.deadline = e.o.Now().Add(time.Duration(cfg.TimeoutSeconds) * time.Second).UTC()
+			in.Deadline = &rn.deadline
+		}
+		if err := writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
+			return failed(err)
+		}
+	}
+	// The new wrapper writes the run's whole output from its start, so
+	// the log starts afresh.
+	log, err := os.OpenFile(filepath.Join(dir, errFile), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return failed(err)
+	}
+	defer log.Close()
+	plan, err := r.Context.Container.Reattach(ctx, dir)
+	if err != nil {
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	_ = os.Remove(filepath.Join(dir, "pid"))
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, log, log
+	if plan.Dir != "" {
+		cmd.Dir = plan.Dir
+	}
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
+	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
+	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	go func() {
+		state, _ := cmd.Process.Wait()
+		rn.mu.Lock()
+		rn.state = state
+		rn.mu.Unlock()
+		close(rn.done)
+	}()
+	e.register(rn)
+	return &handle{e: e, r: rn}, nil
 }
 
 // Interrupt requests termination of the segment this instance holds for the
