@@ -219,6 +219,9 @@ type Server struct {
 	// refusePullEdits makes editing a PR (PATCH and the draft mutations)
 	// forbidden, as for a connection without Pull requests write.
 	refusePullEdits bool
+	// refuseLabelEdits makes removing an issue's label forbidden, as for a
+	// connection without Issues write.
+	refuseLabelEdits bool
 }
 
 // Hook is a repository webhook.
@@ -1095,6 +1098,10 @@ func (s *Server) refusedHeader() {
 // RefusePullEdits makes editing a PR's title, body or draft state
 // forbidden, as for a connection without Pull requests write.
 func (s *Server) RefusePullEdits() { s.mu.Lock(); s.refusePullEdits = true; s.mu.Unlock() }
+
+// RefuseLabelEdits makes removing an issue's label forbidden, as for a
+// connection without Issues write.
+func (s *Server) RefuseLabelEdits() { s.mu.Lock(); s.refuseLabelEdits = true; s.mu.Unlock() }
 
 // Forbid makes the next request an ordinary 403 (no access).
 func (s *Server) Forbid() {
@@ -2060,6 +2067,10 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		return http.StatusOK, i.Labels
 	}
 	if x := reIssueLabel.FindStringSubmatch(rest); x != nil && r.Method == http.MethodDelete {
+		if s.refuseLabelEdits {
+			s.refusedHeader()
+			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"}
+		}
 		i := s.issues[atoi(x[1])]
 		for k, l := range i.Labels {
 			if strings.EqualFold(l, x[2]) {

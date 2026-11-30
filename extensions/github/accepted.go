@@ -99,13 +99,15 @@ var opPermissions = map[string][]Permission{
 	OpPRMerge:        {{"pull_requests", "write"}, {"contents", "write"}},
 	OpPRUpdateBranch: {{"pull_requests", "write"}, {"contents", "write"}},
 	OpWorkflowRun:    {{"actions", "write"}},
+	// Taking an issue off the backlog edits its labels.
+	OpIssueRelease: {{"issues", "write"}},
 }
 
 // bindingWriterOps are the operations opPermissions lists that go out as
 // the binding's own GitHub connection when it names one (bindingClient):
-// a reply, a review, a resolve. The rest (opening and editing a PR) always
+// a reply, a review, a resolve, a release. The rest (opening and editing a PR) always
 // go out as the entry's connection.
-var bindingWriterOps = map[string]bool{OpPRReply: true, OpPRReview: true, OpPRResolve: true}
+var bindingWriterOps = map[string]bool{OpPRReply: true, OpPRReview: true, OpPRResolve: true, OpIssueRelease: true}
 
 // lacking is what of need a connection holding have doesn't.
 func lacking(have map[string]string, need []Permission) []Permission {

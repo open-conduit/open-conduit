@@ -1040,12 +1040,15 @@ func (t *Tools) issueRelease(ctx context.Context, b *bound, data json.RawMessage
 	if on == "" {
 		out["state"] = "not_on_backlog"
 	} else {
+		if src.Settings.Projection.DryRun {
+			return map[string]any{"number": in.Number, "url": i.HTMLURL, "state": "dry_run", "note": fmt.Sprintf("dry run: would remove %s from #%d", on, in.Number)}, nil
+		}
 		_, client, err := t.bindingClient(b, src)
 		if err != nil {
 			return nil, err
 		}
 		if err := client.EditLabels(ctx, repo, in.Number, nil, []string{on}); err != nil {
-			return nil, err
+			return nil, forbidden(ctx, client, repo, OpIssueRelease, "edit issue labels", err)
 		}
 	}
 	if reason := src.Settings.Labels.refusal(IssuePayload{State: i.State, Labels: rest}); reason != "" {
