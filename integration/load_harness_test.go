@@ -125,10 +125,7 @@ func (r *loadReport) durations(name string, header, labels []string, ds []time.D
 // table can always be traced to its measurements, however many runs the
 // report holds.
 func (r *loadReport) writeRaw() {
-	dir := os.Getenv("OC_LOAD_RAW")
-	if report := os.Getenv("OC_LOAD_REPORT"); dir == "" && report != "" {
-		dir = strings.TrimSuffix(report, ".md") + "-raw"
-	}
+	dir := rawDir()
 	if dir == "" || len(r.order) == 0 {
 		return
 	}
@@ -154,6 +151,16 @@ func (r *loadReport) writeRaw() {
 			r.t.Error(err)
 		}
 	}
+}
+
+// rawDir is the directory OC_LOAD_RAW names, or its default beside
+// OC_LOAD_REPORT; "" when neither is set.
+func rawDir() string {
+	dir := os.Getenv("OC_LOAD_RAW")
+	if report := os.Getenv("OC_LOAD_REPORT"); dir == "" && report != "" {
+		dir = strings.TrimSuffix(report, ".md") + "-raw"
+	}
+	return dir
 }
 
 func (r *loadReport) flush() {
@@ -271,6 +278,9 @@ type procSample struct {
 	// openWork is the unfinished Work, and agents and jobs the running
 	// attempts in each pool, where the scenario samples them.
 	openWork, agents, jobs int
+	// passes is the host loop passes the daemon has completed, so a loop
+	// stuck in a phase shows as a count that stops.
+	passes int
 }
 
 // sampleDaemon reads the daemon's process, its descendants and its state's
@@ -315,6 +325,7 @@ func sampleDaemon(d *drill, stats string) procSample {
 	if b, err := os.ReadFile(stats); err == nil {
 		s.goroutines, _ = strconv.Atoi(strings.TrimSpace(string(b)))
 	}
+	s.passes = d.passes()
 	s.dbBytes, s.walBytes = fileSize(filepath.Join(d.state, "conduit.db")), fileSize(filepath.Join(d.state, "conduit.db-wal"))
 	s.artifactsB = treeBytes(filepath.Join(d.state, "artifacts"))
 	return s

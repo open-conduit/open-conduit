@@ -62,12 +62,18 @@ func newLoadDrill(t *testing.T, config []byte) (*drill, string) {
 	}
 	stats := filepath.Join(d.root, "stats")
 	t.Setenv("OPEN_CONDUIT_STATS_FILE", stats)
+	// A daemon stopped with SIGQUIT prints every goroutine, the runtime's
+	// included, so a stuck one can be read from its log.
+	d.environ = append(d.environ, "GOTRACEBACK=all")
+	keepEvidence(t, d)
 	return d, stats
 }
 
-// stopDaemon ends the daemon gracefully, releasing the state's lock.
+// stopDaemon ends the daemon gracefully, releasing the state's lock, after
+// keeping a doctor report of it.
 func stopDaemon(d *drill) {
 	d.t.Helper()
+	saveEvidence(d)
 	_ = d.cmd.Process.Signal(syscall.SIGTERM)
 	select {
 	case <-d.exited:
@@ -705,6 +711,73 @@ const soakDelivery = 2 * time.Second
 // soakOpenStates are the states of Work not yet finished.
 const soakOpenStates = "ready,running,waiting"
 
+// soakPools are the soak's capacity pools by the scopes whose Work runs in
+// each, all at the default limit of 4: agent turns, and the shell jobs the
+// closed loop and the webhook deliveries start.
+var soakPools = []struct {
+	name   string
+	scopes []string
+}{{"agent", []string{"agents"}}, {"job", []string{"jobs", "eng", "support"}}}
+
+const soakSlots = 4
+
+// soakStallAfter is how long a pool may have ready Work and a free slot
+// before the soak calls it stalled. A slot frees for a moment between one
+// attempt's end and the next one's start, a pass or two of 50 ms; this is
+// hundreds of passes, and longer than the slowest pass doctor has shown.
+const soakStallAfter = 30 * time.Second
+
+// readyIn counts the ready Work in the scopes.
+func readyIn(d *drill, scopes []string) (int, error) {
+	n := 0
+	for _, scope := range scopes {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {scope}, "state": {"ready"}, "limit": {"1"}})
+		if err != nil {
+			return 0, err
+		}
+		if page.Total != nil {
+			n += *page.Total
+		}
+	}
+	return n, nil
+}
+
+// watchStarts checks every second that no pool leaves ready Work waiting
+// with a slot free for longer than soakStallAfter. It returns what it saw
+// when one does, after calling stop, or "" once ctx ends.
+func watchStarts(ctx context.Context, d *drill, stop func()) string {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	since := make([]time.Time, len(soakPools))
+	passes := make([]int, len(soakPools))
+	for {
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-tick.C:
+		}
+		for i, pool := range soakPools {
+			ready, err := readyIn(d, pool.scopes)
+			running := 0
+			for _, scope := range pool.scopes {
+				running += runningIn(d, scope)
+			}
+			if err != nil || ready == 0 || running >= soakSlots {
+				since[i] = time.Time{}
+				continue
+			}
+			now := time.Now()
+			if since[i].IsZero() {
+				since[i], passes[i] = now, d.passes()
+			}
+			if waited := now.Sub(since[i]); waited > soakStallAfter {
+				stop()
+				return fmt.Sprintf("the %s pool left %d ready Work waiting with %d of %d slots running for %s, since %s, while the host loop completed %d passes", pool.name, ready, running, soakSlots, waited.Round(time.Second), since[i].UTC().Format(time.RFC3339), d.passes()-passes[i])
+			}
+		}
+	}
+}
+
 // TestLoadSoak is scenario 5: full default capacity with new Work topped up
 // for OC_SOAK_DURATION, sampling every OC_SOAK_INTERVAL.
 func TestLoadSoak(t *testing.T) {
@@ -718,11 +791,17 @@ func TestLoadSoak(t *testing.T) {
 	}
 	w, stats := newLoadWebhooks(t, map[string]any{}, soakScopes(fakes, binary)...)
 	d := w.d
+	start := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 	var wg sync.WaitGroup
 	var acked, refused atomic.Int64
-	wg.Add(2)
+	var stalled string
+	wg.Add(3)
+	go func() { // A pool that stops starting its ready Work ends the run.
+		defer wg.Done()
+		stalled = watchStarts(ctx, d, cancel)
+	}()
 	go func() { // Signed GitHub and Slack deliveries, alternating.
 		defer wg.Done()
 		tick := time.NewTicker(soakDelivery)
@@ -788,6 +867,24 @@ func TestLoadSoak(t *testing.T) {
 		}
 	}
 	wg.Wait()
+	elapsed := time.Since(start).Round(time.Second)
+	if stalled != "" {
+		// Report what the run saw up to the stall, keep a doctor report of
+		// the stalled daemon, and then its goroutines' stacks, which show
+		// where it is stuck. SIGQUIT makes a Go program print every
+		// goroutine to its output and exit; the drill keeps the output.
+		report.note("**Stalled after %s:** %s.", elapsed, stalled)
+		report.table([]string{"Series", "Start", "Peak", "End", "Slope per hour"}, soakRows(samples))
+		report.rows("samples", sampleHeader, sampleRows(samples)...)
+		report.note("Pass and phases (doctor): %s. Write transactions: %s.", doctorLines(t, d, "loop"), doctorLines(t, d, "transactions"))
+		saveEvidence(d)
+		_ = d.cmd.Process.Signal(syscall.SIGQUIT)
+		select {
+		case <-d.exited:
+		case <-time.After(30 * time.Second):
+		}
+		t.Fatalf("the soak stopped starting Work after %s: %s", elapsed, stalled)
+	}
 	if peakAgents < 4 || peakJobs < 4 {
 		t.Fatalf("the soak never reached full capacity: at most %d agent turns and %d jobs running", peakAgents, peakJobs)
 	}
@@ -795,7 +892,7 @@ func TestLoadSoak(t *testing.T) {
 		t.Fatalf("the soak carried no webhook traffic: %d deliveries refused", refused.Load())
 	}
 	n := float64(len(samples))
-	report.note("%s at the default capacity (peak %d agent turns and %d jobs running, a mean of %.1f and %.1f over the samples), with %d signed webhook deliveries acknowledged and %d refused, %d samples %s apart. CPU is the daemon's share of one core over the run.", duration, peakAgents, peakJobs, float64(sumAgents)/n, float64(sumJobs)/n, acked.Load(), refused.Load(), len(samples), interval)
+	report.note("%s at the default capacity (peak %d agent turns and %d jobs running, a mean of %.1f and %.1f over the samples), with %d signed webhook deliveries acknowledged and %d refused, %d samples %s apart. CPU is the daemon's share of one core over the run.", elapsed, peakAgents, peakJobs, float64(sumAgents)/n, float64(sumJobs)/n, acked.Load(), refused.Load(), len(samples), interval)
 	report.table([]string{"Series", "Start", "Peak", "End", "Slope per hour"}, soakRows(samples))
 	report.rows("samples", sampleHeader, sampleRows(samples)...)
 	report.note("Pass and phases (doctor): %s. Write transactions: %s.", doctorLines(t, d, "loop"), doctorLines(t, d, "transactions"))
@@ -822,13 +919,13 @@ func runningIn(d *drill, scope string) int {
 }
 
 // sampleHeader and sampleRows are every soak sample, for OC_LOAD_RAW.
-var sampleHeader = []string{"at", "daemon_rss_kb", "tree_rss_kb", "processes", "goroutines", "open_files", "daemon_cpu_ns", "db_bytes", "wal_bytes", "artifacts_bytes", "open_work", "agents_running", "jobs_running"}
+var sampleHeader = []string{"at", "daemon_rss_kb", "tree_rss_kb", "processes", "goroutines", "open_files", "daemon_cpu_ns", "db_bytes", "wal_bytes", "artifacts_bytes", "open_work", "agents_running", "jobs_running", "loop_passes"}
 
 func sampleRows(samples []procSample) [][]string {
 	rows := make([][]string, len(samples))
 	for i, s := range samples {
 		n := func(v int64) string { return strconv.FormatInt(v, 10) }
-		rows[i] = []string{s.at.UTC().Format(time.RFC3339Nano), n(s.rssKB), n(s.treeRSSKB), strconv.Itoa(s.procs), strconv.Itoa(s.goroutines), strconv.Itoa(s.fds), n(int64(s.cpu)), n(s.dbBytes), n(s.walBytes), n(s.artifactsB), strconv.Itoa(s.openWork), strconv.Itoa(s.agents), strconv.Itoa(s.jobs)}
+		rows[i] = []string{s.at.UTC().Format(time.RFC3339Nano), n(s.rssKB), n(s.treeRSSKB), strconv.Itoa(s.procs), strconv.Itoa(s.goroutines), strconv.Itoa(s.fds), n(int64(s.cpu)), n(s.dbBytes), n(s.walBytes), n(s.artifactsB), strconv.Itoa(s.openWork), strconv.Itoa(s.agents), strconv.Itoa(s.jobs), strconv.Itoa(s.passes)}
 	}
 	return rows
 }
