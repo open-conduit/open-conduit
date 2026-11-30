@@ -34,7 +34,7 @@ Types (from the registered extensions):
   linear   add a scope that works Linear teams' issues (package linear 0.1.0)
            [--bitbucket WORKSPACE/SLUG --bitbucket-username EMAIL --bitbucket-token REF] --teams ENG[,OPS] [--scope ID] [--token REF] [--connection ID] [--checkout DIR | --no-workspace] [--states unstarted,started] [--agent-account NAME]
   setup    a scope for setting Open Conduit up from the web view (package setup 0.1.0)
-           [--scope ID]
+           [--scope ID] [--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]]
   slack    add a workspace-free scope whose agent works Slack threads (package slack 0.1.0)
            [--scope ID] [--name APP] [--channel C…] [--start all|mention] [--receiver socket|http] [--public-url URL] [--bot-token REF (--app-token REF | --signing-secret REF) --team T…] [--via slack-cli] [--no-open] [--connection ID] [--dir FOLDER]
 ```
