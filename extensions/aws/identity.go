@@ -89,8 +89,10 @@ func (a *Ambient) resolve(ctx context.Context) (Keys, time.Time, error) {
 	if a.Profile != "" {
 		return a.exportProfile(ctx, a.Profile)
 	}
-	if file, role := a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"), a.getenv("AWS_ROLE_ARN"); file != "" || role != "" {
-		return a.webIdentity(ctx, file, role)
+	// Web identity is set up by its token file, as in the SDKs: a bare
+	// AWS_ROLE_ARN, which other tools read, doesn't stop the chain.
+	if file := a.getenv("AWS_WEB_IDENTITY_TOKEN_FILE"); file != "" {
+		return a.webIdentity(ctx, file, a.getenv("AWS_ROLE_ARN"))
 	}
 	if a.sharedConfig() {
 		keys, expires, err := a.exportProfile(ctx, "")

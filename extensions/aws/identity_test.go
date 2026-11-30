@@ -178,6 +178,12 @@ func TestAmbientWebIdentity(t *testing.T) {
 	if k, err := b.Keys(context.Background()); !errors.Is(err, aws.ErrNoBaseIdentity) || !strings.Contains(err.Error(), "InvalidIdentityToken") || k.AccessKeyID != "" || calls.Load() != 0 {
 		t.Fatalf("a forged token: %+v, %v", k, err)
 	}
+	// A token file with no role is set up wrong, and fails the chain.
+	delete(vars, "AWS_ROLE_ARN")
+	c := &aws.Ambient{Getenv: envOf(vars), Now: now}
+	if k, err := c.Keys(context.Background()); !errors.Is(err, aws.ErrNoBaseIdentity) || !strings.Contains(err.Error(), "needs both") || k.AccessKeyID != "" || calls.Load() != 0 {
+		t.Fatalf("a token file with no role: %+v, %v", k, err)
+	}
 }
 
 // fakeIMDS is a fake EC2 instance metadata service that serves only
@@ -255,6 +261,9 @@ func TestAmbientChainOrder(t *testing.T) {
 		t.Fatalf("environment: %+v, %v", k, err)
 	}
 	delete(all, "AWS_ACCESS_KEY_ID")
+	// A bare AWS_ROLE_ARN isn't web identity: the chain goes on to the
+	// container endpoint.
+	all["AWS_ROLE_ARN"] = "arn:aws:iam::" + aws.FixtureAccount + ":role/elsewhere"
 	if k, err := (&aws.Ambient{Getenv: envOf(all), Now: now}).Keys(context.Background()); err != nil || k.AccessKeyID != "ASIACONTAINER" || imdsReads.Load() != 0 {
 		t.Fatalf("container: %+v, %v", k, err)
 	}
