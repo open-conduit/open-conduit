@@ -52,7 +52,7 @@ export interface ResourceFixture {
   provider: TestResourceProvider;
   /** A resource config the provider acquires under. */
   config: unknown;
-  /** The mode to acquire in (default: the config's own). */
+  /** The mode to acquire in (default: the config's own). Name fresh to check a lease is its execution's alone. */
   mode?: string;
 }
 
@@ -60,8 +60,9 @@ export interface ResourceFixture {
  * Checks the lease contract the host relies on
  * (extension.ResourceProvider): acquiring again for the same owner and
  * mode returns the same lease; lookup returns it to its owner and refuses
- * another Work's lookup, and an unknown reference, with
- * resource_not_found, never creating one; reconcile keeps the lease of an
+ * another Work's lookup (and, for a fresh lease, which is its execution's
+ * alone, another execution's of the same Work), and an unknown reference,
+ * with resource_not_found, never creating one; reconcile keeps the lease of an
  * owner still running, and runs again, once the owner is done, without
  * failing.
  */
@@ -105,6 +106,12 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
     p.lookup(other, ref),
     Code.ResourceNotFound,
   );
+  if (f.mode === "fresh")
+    await refused(
+      "lookup of a fresh lease by another execution of its Work",
+      p.lookup({ ...owner, execution_id: "conformance-next-execution" }, ref),
+      Code.ResourceNotFound,
+    );
   const unknown = `conformance-unknown-${randomBytes(4).toString("hex")}`;
   await refused(
     "lookup of a reference no lease has",
@@ -223,6 +230,11 @@ export async function checkTunnelProvider(f: TunnelFixture): Promise<void> {
   await refused("validate of the refused config", p.validate(f.refused));
   const token = randomBytes(8).toString("hex");
   const listener = createServer((req: IncomingMessage, res: ServerResponse) => {
+    // Plain text: the echoed path is never read as markup.
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "X-Content-Type-Options": "nosniff",
+    });
     res.end(`${token} ${req.url ?? ""}`);
   });
   await new Promise<void>((resolve) =>

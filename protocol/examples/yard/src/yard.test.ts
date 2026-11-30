@@ -173,6 +173,34 @@ test("the fence keeps the sandbox contract, and adopts only a plan it made whose
     p.adopt({ ...plan, argv: ["sh"] }, process.pid, 0),
     /not a plan this fence made/,
   );
+  // The seal covers the policy too, and the fence keeps nothing per plan:
+  // its key is all it holds.
+  const data = plan.data!.data as Record<string, unknown>;
+  await assert.rejects(
+    p.adopt(
+      { ...plan, data: { ...plan.data, data: { ...data, network: true } } },
+      process.pid,
+      0,
+    ),
+    /not a plan this fence made/,
+  );
+  for (let i = 0; i < 3; i++)
+    await p.plan(owner, fence.policy, fence.needs, fence.launch);
+  assert.deepEqual(
+    (await readdir(h.stateDir)).filter((n) => n !== "resources"),
+    ["fence.key"],
+  );
+});
+
+test("a fresh workspace is its execution's alone", async () => {
+  const h = await host();
+  const p = h.resourceProvider("yard");
+  const { resource } = await p.acquire(owner, {});
+  await assert.rejects(
+    p.lookup({ ...owner, execution_id: "e2" }, resource.ref),
+    (err) => err instanceof ProtocolError && err.code === Code.ResourceNotFound,
+  );
+  assert.equal((await p.lookup(owner, resource.ref)).ref, resource.ref);
 });
 
 test("a fenced launch runs with only the environment its policy names", async () => {

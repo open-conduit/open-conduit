@@ -18,7 +18,7 @@
 //     operator's proxy in front of it answers on.
 
 import { spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
   mkdir,
   readFile,
@@ -226,9 +226,33 @@ export function build(o: Options) {
       sandbox: { write: [dir] },
     };
   };
-  // The fence's plans, by ID, which adopt proves a recovered run against.
-  const planFile = (stateDir: string, id: string) =>
-    join(stateDir, "fence", `${id}.json`);
+  // The fence's key, made once in the state directory. Each plan carries a
+  // seal under it over its argv and policy, so adopt proves a recovered
+  // run's plan is one the fence made without keeping a record per launch.
+  const keys = new Map<string, Promise<Buffer>>();
+  const fenceKey = (stateDir: string) => {
+    let k = keys.get(stateDir);
+    if (k === undefined) {
+      const file = join(stateDir, "fence.key");
+      k = readFile(file).catch(async (err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+        await mkdir(stateDir, { recursive: true });
+        // wx: a key another call wrote first wins, and is the one read.
+        await writeFile(file, randomBytes(32), {
+          mode: 0o600,
+          flag: "wx",
+        }).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "EEXIST") throw e;
+        });
+        return readFile(file);
+      });
+      keys.set(stateDir, k);
+      k.catch(() => keys.delete(stateDir));
+    }
+    return k;
+  };
+  const seal = (key: Buffer, argv: unknown, policy: unknown) =>
+    createHmac("sha256", key).update(JSON.stringify({ argv, policy })).digest();
 
   return extension("yard", {
     version: "0.1.0",
@@ -313,7 +337,15 @@ export function build(o: Options) {
         const y = yard(ctx);
         const l = await y.with((leases) =>
           Object.values(leases).find(
-            (l) => l.ref === ref && l.holders.some((h) => sameWork(h, owner)),
+            (l) =>
+              l.ref === ref &&
+              // A fresh lease is its execution's alone; work and shared
+              // leases are the Work's.
+              l.holders.some((h) =>
+                l.mode === "fresh"
+                  ? sameWork(h, owner) && h.execution_id === owner.execution_id
+                  : sameWork(h, owner),
+              ),
           ),
         );
         if (l === undefined)
@@ -480,41 +512,43 @@ export function build(o: Options) {
             "the launch has no command",
           );
         const keep = [...new Set(["PATH", ...(c.env ?? [])])].sort();
-        const id = randomBytes(8).toString("hex");
+        const planArgv = [...o.helper, "fence", keep.join(","), "--", ...argv];
+        const policy = {
+          write: allowed,
+          env: keep,
+          network: c.network === true,
+        };
         const plan = {
-          argv: [...o.helper, "fence", keep.join(","), "--", ...argv],
+          argv: planArgv,
           signals: SandboxSignals.Term,
           summary: `writes ${allowed.join(", ") || "nothing"}; keeps ${keep.join(", ")}${c.network ? "; network" : ""}`,
           data: {
             schema: "yard.fence.v1",
             data: {
-              plan: id,
-              write: allowed,
-              env: keep,
-              network: c.network === true,
+              ...policy,
+              seal: seal(
+                await fenceKey(ctx.stateDir),
+                planArgv,
+                policy,
+              ).toString("hex"),
             },
           },
         };
-        await mkdir(join(ctx.stateDir, "fence"), { recursive: true });
-        await writeFile(
-          planFile(ctx.stateDir, id),
-          JSON.stringify({ argv: plan.argv }),
-        );
         return plan;
       },
       adopt: async (r, ctx) => {
         if (o.loose) return;
-        const id = (r.plan.data?.data as { plan?: unknown } | undefined)?.plan;
-        let made: { argv: string[] } | undefined;
-        if (typeof id === "string" && /^[0-9a-f]{16}$/.test(id))
-          made = await readFile(planFile(ctx.stateDir, id), "utf8").then(
-            (s) => JSON.parse(s) as { argv: string[] },
-            () => undefined,
-          );
-        if (
-          made === undefined ||
-          JSON.stringify(made.argv) !== JSON.stringify(r.plan.argv)
-        )
+        const d = (r.plan.data?.data ?? {}) as Record<string, unknown>;
+        const got = Buffer.from(
+          typeof d.seal === "string" ? d.seal : "",
+          "hex",
+        );
+        const want = seal(await fenceKey(ctx.stateDir), r.plan.argv, {
+          write: d.write,
+          env: d.env,
+          network: d.network,
+        });
+        if (got.length !== want.length || !timingSafeEqual(got, want))
           throw new ProtocolError(
             Code.NotAdoptable,
             "not a plan this fence made",

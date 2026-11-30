@@ -56,6 +56,8 @@ type ResourceBreaks = {
   anyOwner?: boolean;
   /** Makes a lease for a reference it doesn't know. */
   lookupCreates?: boolean;
+  /** Answers a fresh lease to any execution of its Work. */
+  workWideFresh?: boolean;
   /** Releases every lease on reconcile, running owners' too. */
   releasesRunning?: boolean;
 };
@@ -134,7 +136,11 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
         if (
           l.ref === ref &&
           (breaks.anyOwner ||
-            (l.owner.scope_id === o.scope_id && l.owner.work_id === o.work_id))
+            (l.owner.scope_id === o.scope_id &&
+              l.owner.work_id === o.work_id &&
+              (l.mode !== "fresh" ||
+                breaks.workWideFresh ||
+                l.owner.execution_id === o.execution_id)))
         )
           return out(l);
       const held = [...leases.values()].some((l) => l.ref === ref);
@@ -257,18 +263,24 @@ test("the reference resource provider keeps the lease contract", async () => {
 });
 
 test("providers that break the lease contract fail the check", async () => {
-  const cases: [ResourceBreaks, RegExp][] = [
+  const cases: [ResourceBreaks, RegExp, string?][] = [
     [{ freshEveryTime: true }, /made another lease/],
+    [
+      { workWideFresh: true },
+      /lookup of a fresh lease by another execution of its Work: answered/,
+      "fresh",
+    ],
     [{ anyOwner: true }, /lookup of a lease by another Work: answered/],
     [{ lookupCreates: true }, /lookup of a reference no lease has: answered/],
     [{ releasesRunning: true }, /reconcile released a running owner's lease/],
   ];
-  for (const [breaks, want] of cases) {
+  for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));
     await assert.rejects(
       checkResourceProvider({
         provider: h.resourceProvider("mem"),
         config: {},
+        ...(mode ? { mode } : {}),
       }),
       want,
       JSON.stringify(breaks),
