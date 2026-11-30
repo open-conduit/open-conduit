@@ -339,12 +339,11 @@ export function build(o: Options) {
       if (parked === undefined)
         throw new ProtocolError(Code.NotAdoptable, "the run isn't parked");
       const next = s.segment + 1;
-      // The workspace the run started in, not a fresh one per segment.
-      const prior = await readJSON<JobSpec>(
-        join(segmentDir(ctx.stateDir, s.execution, s.segment), "job.json"),
-      );
+      // Acquiring again returns the run's own lease (the provider's
+      // contract), so the next segment runs where the host vouches for.
+      const dir = await workdir(r);
       await r.persistRecovery(recovery(r.execution.id, next));
-      return launch(r, ctx, next, parked.next, prior?.dir);
+      return launch(r, ctx, next, parked.next, dir);
     },
     inject: async (execution, event: Event, ctx) => {
       const l = await latest(ctx.stateDir, execution);

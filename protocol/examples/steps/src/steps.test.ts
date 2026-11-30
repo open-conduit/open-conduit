@@ -297,6 +297,51 @@ test("runs its commands in the binding's workspace or dir, with its playbook", a
   );
 });
 
+test("a resumed segment acquires its workspace again rather than trusting the last one's", async () => {
+  const belt = await TestToolbelt.start(["notes.ask"]);
+  cleanup.push(() => belt.close());
+  const work = await realpath(await mkdtemp(join(tmpdir(), "steps-ws-")));
+  cleanup.push(() => rm(work, { recursive: true, force: true }));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "steps-state-")));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(work, "first"));
+  await mkdir(join(work, "moved"));
+  // The provider's answer changes between segments, as it would if the
+  // lease were reconciled: the resumed segment must run where it says now.
+  let at = "first";
+  const acquired: string[] = [];
+  const h = await testHost(build({ job: [...self, "job"] }), {
+    executorDirs: { steps: dir },
+    resources: {
+      acquire: (p) => {
+        acquired.push(p.mode ?? "");
+        return { kind: "dir", ref: "w1", dir: join(work, at), data: {} };
+      },
+    },
+  });
+  cleanup.push(() => h.close());
+  const x = h.executor("steps");
+  const config = {
+    steps: [{ call: "notes.ask" }, { run: ["sh", "-c", "pwd > here"] }],
+    workspace_mode: "work",
+  };
+  const context = { ...belt.context, resources: true };
+  const first = await x.run(request("moving", config, { context }), () => {});
+  assert.equal((await first.wait()).outcome.kind, "waiting");
+  at = "moved";
+  const resumed = await x.resume(
+    request("moving", config, { context, epoch: 2 }),
+    { schema: "steps.run.v1", data: { execution: "moving", segment: 1 } },
+    () => {},
+  );
+  assert.equal((await resumed.wait()).outcome.kind, "completed");
+  assert.deepEqual(acquired, ["work", "work"]);
+  assert.equal(
+    await readFile(join(work, "moved", "here"), "utf8"),
+    `${join(work, "moved")}\n`,
+  );
+});
+
 /** Resolves once path exists; the job writes it within moments of starting. */
 async function until(path: string): Promise<void> {
   for (let i = 0; i < 2000; i++) {
