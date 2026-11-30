@@ -173,9 +173,11 @@ A backend registers itself under a name with `storage.RegisterBackend` from its 
 
 ```json
 {"backend": "postgres", "location": "postgres://oc@db.example:5432/conduit?search_path=oc&sslmode=verify-full",
- "password": {"command": "/usr/local/bin/aws",
-              "args": ["rds", "generate-db-auth-token", "--hostname", "db.example", "--port", "5432", "--username", "oc"]}}
+ "password": {"command": "/usr/local/bin/open-conduit",
+              "args": ["extension-run", "aws", "rds-token", "--host", "db.example", "--port", "5432", "--user", "oc"]}}
 ```
+
+That is an RDS IAM authentication token, signed by the bundled `aws` package with the process's own AWS identity (from the environment, web identity, the container endpoint or instance metadata, with no AWS CLI), and cached by nothing: each connection gets a fresh one ([RDS IAM authentication tokens](../aws-extension/#rds-iam-authentication-tokens)). `aws rds generate-db-auth-token` works the same way where the CLI is installed. Storage itself knows nothing of AWS: the token minter is the package's, run as any other command.
 
 - `command` is the absolute path of an executable, run with `args` and the process's own environment (as an artifact provider command is, so a cloud CLI finds its instance or workload identity). Its standard output, less one trailing newline, is the password. It must finish within 10 seconds and print at most 64 KiB, and its standard error is discarded.
 - `file` is the absolute path of a file read the same way, so a sidecar (Vault Agent, a CSI secrets driver) or a mounted Kubernetes Secret can rotate it in place.

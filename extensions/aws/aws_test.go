@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -313,9 +315,14 @@ func TestSessionName(t *testing.T) {
 }
 
 // The ambient identity is the daemon's environment's key pair, else what
-// the AWS CLI exports, kept until five minutes before it expires.
+// the AWS CLI exports for the shared config, kept until five minutes
+// before it expires.
 func TestAmbient(t *testing.T) {
-	env := map[string]string{"AWS_ACCESS_KEY_ID": "AKIAENV", "AWS_SECRET_ACCESS_KEY": "s"}
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, []byte("[default]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"AWS_ACCESS_KEY_ID": "AKIAENV", "AWS_SECRET_ACCESS_KEY": "s", "AWS_CONFIG_FILE": config}
 	exports := 0
 	clock := at
 	a := &aws.Ambient{Getenv: func(k string) string { return env[k] }, Now: func() time.Time { return clock },
@@ -326,7 +333,7 @@ func TestAmbient(t *testing.T) {
 	if k, err := a.Keys(context.Background()); err != nil || k.AccessKeyID != "AKIAENV" || exports != 0 {
 		t.Fatalf("environment: %+v %v", k, err)
 	}
-	env = nil
+	env = map[string]string{"AWS_CONFIG_FILE": config}
 	for i := 0; i < 2; i++ {
 		if k, err := a.Keys(context.Background()); err != nil || k.AccessKeyID != "ASIACLI" || k.SessionToken != "t" {
 			t.Fatalf("export: %+v %v", k, err)
@@ -339,7 +346,7 @@ func TestAmbient(t *testing.T) {
 	if _, err := a.Keys(context.Background()); err != nil || exports != 2 {
 		t.Fatalf("not exported again near expiry: %d %v", exports, err)
 	}
-	none := &aws.Ambient{Getenv: func(string) string { return "" }, Export: func(context.Context, string) ([]byte, error) { return nil, errors.New("no aws") }}
+	none := &aws.Ambient{Getenv: func(k string) string { return map[string]string{"AWS_EC2_METADATA_DISABLED": "true"}[k] }, Export: func(context.Context, string) ([]byte, error) { return nil, errors.New("no aws") }}
 	if _, err := none.Keys(context.Background()); !errors.Is(err, aws.ErrNoBaseIdentity) {
 		t.Fatalf("no identity: %v", err)
 	}

@@ -1,7 +1,8 @@
 // Package awstest is a fake AWS Security Token Service and Secrets Manager
 // for tests and certification, so neither needs an AWS account. It checks
 // each request's Signature Version 4 against the key pairs it knows,
-// answers sts:GetCallerIdentity and sts:AssumeRole in STS's XML and
+// answers sts:GetCallerIdentity, sts:AssumeRole and (unsigned)
+// sts:AssumeRoleWithWebIdentity in STS's XML and
 // Secrets Manager's GetSecretValue, DescribeSecret, CreateSecret,
 // PutSecretValue, DeleteSecret and RestoreSecret in its JSON, and records each AssumeRole
 // it served.
@@ -13,6 +14,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -46,7 +48,8 @@ type Server struct {
 	mu       sync.Mutex
 	keys     map[string]key // by access key ID
 	roles    map[string]bool
-	untagged map[string]bool // roles whose trust policy denies sts:TagSession
+	untagged map[string]bool   // roles whose trust policy denies sts:TagSession
+	web      map[string]string // the role each web identity token may assume
 	assumed  []Assumed
 	secrets  map[string]string            // SecretString by secret ID
 	denied   map[string]bool              // secret IDs the keys may not read or write
@@ -73,7 +76,7 @@ type key struct {
 
 // New starts a fake for region.
 func New(region string) *Server {
-	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, tags: map[string]map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
+	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, web: map[string]string{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, tags: map[string]map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -141,8 +144,64 @@ func (s *Server) fail(w http.ResponseWriter, status int, code string) {
 	fmt.Fprintf(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>%s</Code><Message>refused</Message></Error><RequestId>fake</RequestId></ErrorResponse>`, code)
 }
 
+// AddWebIdentity lets an OIDC token assume roleARN with
+// sts:AssumeRoleWithWebIdentity, the one STS call that is not signed.
+func (s *Server) AddWebIdentity(token, roleARN string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.web[token] = roleARN
+	s.roles[roleARN] = true
+}
+
+// CheckDBToken checks an RDS IAM authentication token as RDS would for a
+// connection as user to endpoint (host:port) at now: it must be a
+// presigned rds-db:connect for that endpoint and user, in the fake's
+// region, signed by a key the fake knows, and not expired.
+func (s *Server) CheckDBToken(token, endpoint, user string, now time.Time) error {
+	u, err := url.Parse("https://" + token)
+	if err != nil || u.Host != endpoint || u.Path != "/" {
+		return fmt.Errorf("not a token for %s", endpoint)
+	}
+	q := u.Query()
+	if q.Get("Action") != "connect" || q.Get("DBUser") != user || q.Get("X-Amz-SignedHeaders") != "host" || q.Get("X-Amz-Algorithm") != "AWS4-HMAC-SHA256" {
+		return fmt.Errorf("not a connect token for %s", user)
+	}
+	cred := strings.Split(q.Get("X-Amz-Credential"), "/")
+	at, err := time.Parse("20060102T150405Z", q.Get("X-Amz-Date"))
+	expires, _ := strconv.Atoi(q.Get("X-Amz-Expires"))
+	if len(cred) != 5 || err != nil || cred[1] != at.Format("20060102") || cred[2] != s.Region || cred[3] != "rds-db" || cred[4] != "aws4_request" {
+		return errors.New("a token scoped elsewhere")
+	}
+	if expires < 1 || expires > 900 || now.Before(at.Add(-5*time.Minute)) || !now.Before(at.Add(time.Duration(expires)*time.Second)) {
+		return errors.New("an expired token")
+	}
+	s.mu.Lock()
+	k, ok := s.keys[cred[0]]
+	s.mu.Unlock()
+	if !ok {
+		return errors.New("a token signed by a key the fake doesn't know")
+	}
+	sig := q.Get("X-Amz-Signature")
+	q.Del("X-Amz-Signature")
+	unsigned := *u
+	unsigned.RawQuery = url.Values{"Action": {"connect"}, "DBUser": {user}}.Encode()
+	again := sigv4.Presign("GET", &unsigned, sigv4.Key{ID: cred[0], Secret: k.secret, Token: q.Get("X-Amz-Security-Token")}, s.Region, "rds-db", at, time.Duration(expires)*time.Second, emptyHash)
+	if again.Query().Get("X-Amz-Signature") != sig {
+		return errors.New("a token whose signature doesn't match")
+	}
+	return nil
+}
+
+const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
+	if r.Method == http.MethodPost && r.Header.Get("Authorization") == "" {
+		if form, err := url.ParseQuery(string(body)); err == nil && form.Get("Action") == "AssumeRoleWithWebIdentity" {
+			s.webIdentity(w, form)
+			return
+		}
+	}
 	m := credentialRE.FindStringSubmatch(r.Header.Get("Authorization"))
 	target, secrets := strings.CutPrefix(r.Header.Get("X-Amz-Target"), "secretsmanager.")
 	fail := s.fail
@@ -364,6 +423,39 @@ func (s *Server) assume(w http.ResponseWriter, form url.Values) {
 	w.Header().Set("Content-Type", "text/xml")
 	fmt.Fprintf(w, `<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey><SessionToken>%s</SessionToken><Expiration>%s</Expiration></Credentials><AssumedRoleUser><Arn>%s</Arn><AssumedRoleId>AROAFAKE:%s</AssumedRoleId></AssumedRoleUser></AssumeRoleResult></AssumeRoleResponse>`,
 		esc(id), esc(secret), esc(token), esc(exp), esc(assumed), esc(name))
+}
+
+func (s *Server) webIdentity(w http.ResponseWriter, form url.Values) {
+	role, name := form.Get("RoleArn"), form.Get("RoleSessionName")
+	if !sessionNameRE.MatchString(name) || form.Get("Version") != "2011-06-15" {
+		s.fail(w, 400, "ValidationError")
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	allowed, ok := s.web[form.Get("WebIdentityToken")]
+	if !ok {
+		s.fail(w, 400, "InvalidIdentityToken")
+		return
+	}
+	if allowed != role {
+		s.fail(w, 403, "AccessDenied")
+		return
+	}
+	id := "ASIA" + strings.ToUpper(random(8))
+	secret, token := random(20), "FwoG"+random(40)
+	s.assumed = append(s.assumed, Assumed{RoleARN: role, SessionName: name, Duration: time.Hour, AccessKeyID: id})
+	parts := strings.SplitN(role, ":", 6)
+	account, roleName := "", role
+	if len(parts) == 6 {
+		account, roleName = parts[4], strings.TrimPrefix(parts[5], "role/")
+	}
+	assumed := "arn:aws:sts::" + account + ":assumed-role/" + roleName + "/" + name
+	s.keys[id] = key{secret, account, assumed}
+	exp := s.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	w.Header().Set("Content-Type", "text/xml")
+	fmt.Fprintf(w, `<AssumeRoleWithWebIdentityResponse><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>%s</AccessKeyId><SecretAccessKey>%s</SecretAccessKey><SessionToken>%s</SessionToken><Expiration>%s</Expiration></Credentials><AssumedRoleUser><Arn>%s</Arn></AssumedRoleUser></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`,
+		esc(id), esc(secret), esc(token), esc(exp), esc(assumed))
 }
 
 // esc is a value as XML text: STS escapes its answers, and so must the

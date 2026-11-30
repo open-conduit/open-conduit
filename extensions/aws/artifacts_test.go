@@ -24,6 +24,9 @@ const providerEnv = "OPEN_CONDUIT_TEST_AWS_ARTIFACT_PROVIDER"
 // `open-conduit extension-run aws artifact-provider` runs it: Main with the
 // subcommand, its identity from the environment.
 func TestMain(m *testing.M) {
+	// No test reaches the real instance metadata service, here or in
+	// the provider processes it starts.
+	os.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	if os.Getenv(providerEnv) != "" {
 		os.Exit(Main([]string{ArtifactProvider}))
 	}
