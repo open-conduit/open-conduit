@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"github.com/open-conduit/open-conduit/extension"
+
 	"bufio"
 	"bytes"
 	"context"
@@ -187,17 +189,25 @@ func toolbelt(t *testing.T, ln net.Listener) {
 
 func call(t *testing.T, socket string) string {
 	t.Helper()
+	got, err := tryCall(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func tryCall(socket string) (string, error) {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socket)
 	}}}
 	resp, err := client.Post("http://localhost/v1/toolbelt/call", "application/json", strings.NewReader("{}"))
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body)
-	return string(b)
+	b, err := io.ReadAll(resp.Body)
+	return string(b), err
 }
 
 // shortDir is a directory whose socket paths fit the platform limit.
@@ -212,7 +222,9 @@ func shortDir(t *testing.T) string {
 }
 
 // TestForward: the forward socket reaches the toolbelt's socket, and in
-// tcp mode the port its file names, read again for each connection.
+// tcp mode the port its file names over mutual TLS, with the files beside
+// it read again for each connection; a forward served in cleartext is
+// never called.
 func TestForward(t *testing.T) {
 	t.Run("unix", func(t *testing.T) {
 		dir := shortDir(t)
@@ -231,23 +243,45 @@ func TestForward(t *testing.T) {
 	})
 	t.Run("tcp", func(t *testing.T) {
 		dir := shortDir(t)
-		port := filepath.Join(dir, "toolbelt.port")
+		port := filepath.Join(dir, extension.ForwardPortFile)
 		g := start(t, Options{Socket: filepath.Join(dir, "fwd.sock"), Forward: "tcp:" + port, ForwardHost: "127.0.0.1"})
-		for i := range 2 {
-			// A restarted daemon serves a new port and rewrites the file.
+		serve := func(tls bool) {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tls {
+				// A restarted daemon has a new CA, port and files.
+				ca, err := extension.NewForwardAuthority()
+				if err != nil {
+					t.Fatal(err)
+				}
+				creds, err := ca.Credentials("execution/gw", net.ParseIP("127.0.0.1"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for name, content := range creds.Files() {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				ln = creds.Listen(ln)
 			}
 			toolbelt(t, ln)
 			_, p, _ := net.SplitHostPort(ln.Addr().String())
 			if err := os.WriteFile(port, []byte(p+"\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+		}
+		for i := range 2 {
+			serve(true)
 			if got := call(t, g.o.Socket); got != "toolbelt POST /v1/toolbelt/call" {
 				t.Errorf("pass %d through the forward: %q", i, got)
 			}
-			ln.Close()
+		}
+		serve(false)
+		if got, err := tryCall(g.o.Socket); err == nil && got == "toolbelt POST /v1/toolbelt/call" {
+			t.Error("the gateway called a forward served in cleartext")
 		}
 	})
 	if _, err := Start(Options{Listen: "127.0.0.1:0", Socket: "/tmp/x.sock", Forward: "http://x"}); err == nil {

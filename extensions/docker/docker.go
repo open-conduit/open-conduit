@@ -62,9 +62,10 @@ const (
 	ToolbeltDir    = "/run/open-conduit/toolbelt"
 	ToolbeltSocket = ToolbeltDir + "/toolbelt.sock"
 	BinDir         = "/run/open-conduit/bin"
-	// PortFile, beside the execution's toolbelt socket, holds the loopback
-	// port the host serves that toolbelt on for a tcp forward.
-	PortFile = "toolbelt.port"
+	// PortFile, beside the execution's toolbelt socket, holds the port
+	// the host serves that toolbelt on for a tcp forward, over mutual TLS
+	// with the CA and client certificate beside it.
+	PortFile = extension.ForwardPortFile
 	// ForwardUnix and ForwardTCP are how a gateway reaches the toolbelt:
 	// the host's socket, mounted (Linux), or a loopback port reached as
 	// host.docker.internal (macOS, where a socket can't cross the VM).

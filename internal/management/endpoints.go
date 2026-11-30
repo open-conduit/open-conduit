@@ -1,11 +1,14 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -16,6 +19,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // Endpoints gives each execution its own toolbelt endpoint in a host-owned
@@ -37,13 +41,19 @@ type Endpoints struct {
 
 	mu     sync.Mutex
 	served map[domain.ID]*endpoint
+	// forward is the CA the toolbelt forwards are served under, made on
+	// the first ServeTCP and kept only in memory.
+	forward *extension.ForwardAuthority
+	// listen listens for a forward (net.Listen; a test stands in for an
+	// address the machine doesn't have).
+	listen func(network, addr string) (net.Listener, error)
 }
 
 type endpoint struct {
 	dir, socket string
 	srv         *http.Server
-	// tcp serves the same handler on a loopback port, for a container's
-	// gateway that can't reach the socket (ServeTCP).
+	// tcp serves the same handler on a port over mutual TLS, for a
+	// container's gateway that can't reach the socket (ServeTCP).
 	tcp *http.Server
 }
 
@@ -53,7 +63,7 @@ const (
 	endpointToken  = "token"
 	endpointID     = "execution"
 	// endpointPort, beside the socket, names the port ServeTCP serves on.
-	endpointPort = "toolbelt.port"
+	endpointPort = extension.ForwardPortFile
 )
 
 // NewEndpoints prepares StateDir/runs. The caller must hold the daemon lock.
@@ -73,7 +83,7 @@ func NewEndpoints(_ *Lock, stateDir, short string, handler func(domain.ID) http.
 	if err := checkPrivateDir(root); err != nil {
 		return nil, err
 	}
-	return &Endpoints{root: root, short: short, handler: handler, served: map[domain.ID]*endpoint{}}, nil
+	return &Endpoints{root: root, short: short, handler: handler, served: map[domain.ID]*endpoint{}, listen: net.Listen}, nil
 }
 
 // endpointKey is short so the socket path fits the platform limit; the run
@@ -185,11 +195,14 @@ func WriteFiles(dir string, files map[string]string) error {
 }
 
 // ServeTCP also serves the execution's served socket's handler on a port
-// of its own at host (loopback on macOS), for a container whose gateway
-// can't reach a host socket, and writes the port in toolbelt.port beside
-// the socket, where the gateway reads it for each connection. A port
-// already served is kept. Calls are still authorised by the execution's
-// token alone; Close and Shutdown stop it with the socket.
+// of its own at host (a loopback or private IP the provider named), for a
+// container whose gateway can't reach a host socket. It is always mutual
+// TLS (extension.ForwardAuthority): beside the socket it writes the port
+// in toolbelt.port, the CA's certificate and the execution's client
+// certificate and key, where the gateway reads them for each connection,
+// and it accepts only a client that verifies and presents that
+// certificate. A port already served is kept. Calls are still authorised
+// by the execution's token; Close and Shutdown stop it with the socket.
 func (e *Endpoints) ServeTCP(id domain.ID, host string) (string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -197,22 +210,66 @@ func (e *Endpoints) ServeTCP(id domain.ID, host string) (string, error) {
 	if ep == nil {
 		return "", errors.New("the execution's toolbelt is not served")
 	}
-	file := filepath.Join(filepath.Dir(ep.socket), endpointPort)
 	if ep.tcp != nil {
 		return ep.tcp.Addr, nil
 	}
-	l, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return "", fmt.Errorf("toolbelt port: %q is not an IP address", host)
+	}
+	if e.forward == nil {
+		ca, err := extension.NewForwardAuthority()
+		if err != nil {
+			return "", fmt.Errorf("toolbelt forward CA: %w", err)
+		}
+		e.forward = ca
+	}
+	creds, err := e.forward.Credentials(string(id), ip)
+	if err != nil {
+		return "", fmt.Errorf("toolbelt forward certificate: %w", err)
+	}
+	dir := filepath.Dir(ep.socket)
+	for name, content := range creds.Files() {
+		if err := writePrivate(filepath.Join(dir, name), []byte(content)); err != nil {
+			return "", err
+		}
+	}
+	l, err := e.listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return "", fmt.Errorf("toolbelt port: %w", err)
 	}
 	_, port, _ := net.SplitHostPort(l.Addr().String())
-	if err := writePrivate(file, []byte(port+"\n")); err != nil {
+	if err := writePrivate(filepath.Join(dir, endpointPort), []byte(port+"\n")); err != nil {
 		l.Close()
 		return "", err
 	}
-	ep.tcp = &http.Server{Addr: l.Addr().String(), Handler: e.handler(id), ReadHeaderTimeout: 5 * time.Second}
-	go func(srv *http.Server) { _ = srv.Serve(l) }(ep.tcp)
+	// A failed handshake (a scan, a client in cleartext) is refused, not
+	// logged; everything else the server logs (a handler's panic, an
+	// accept error) goes where the socket's does.
+	ep.tcp = &http.Server{Addr: l.Addr().String(), Handler: e.handler(id), ReadHeaderTimeout: 5 * time.Second, ErrorLog: quietHandshakes(log.Default())}
+	go func(srv *http.Server) { _ = srv.Serve(creds.Listen(l)) }(ep.tcp)
 	return ep.tcp.Addr, nil
+}
+
+// handshakeError is how net/http logs a connection whose TLS handshake
+// failed.
+const handshakeError = "http: TLS handshake error"
+
+// quietHandshakes logs to base's writer, with its prefix and flags, all
+// but failed TLS handshakes.
+func quietHandshakes(base *log.Logger) *log.Logger {
+	return log.New(handshakeFilter{base.Writer()}, base.Prefix(), base.Flags())
+}
+
+// handshakeFilter drops each log line about a failed TLS handshake; the
+// logger writes one whole line per Write.
+type handshakeFilter struct{ w io.Writer }
+
+func (f handshakeFilter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(handshakeError)) {
+		return len(p), nil
+	}
+	return f.w.Write(p)
 }
 
 // claim makes the owner-only run directory and its token directory, and

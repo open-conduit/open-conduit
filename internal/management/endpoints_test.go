@@ -2,6 +2,9 @@ package management
 
 import (
 	"context"
+	"crypto/tls"
+	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 func openEndpoints(t *testing.T, state, short string) *Endpoints {
@@ -117,31 +121,52 @@ func TestEndpointsRotateAndClaim(t *testing.T) {
 	}
 }
 
-// ServeTCP serves the execution's handler on a loopback port named in
-// toolbelt.port beside its socket, keeps it on a second call, and stops
-// it with the socket on Close.
+// ServeTCP serves the execution's handler over mutual TLS on a port at
+// the private address the provider named, with the port, the CA and the
+// execution's client certificate beside its socket; keeps it on a second
+// call; refuses a client in cleartext or without the certificate; and
+// stops it with the socket on Close.
 func TestEndpointsServeTCP(t *testing.T) {
 	e := openEndpoints(t, shortTemp(t), "")
-	if _, err := e.ServeTCP("execution/tcp", "127.0.0.1"); err == nil {
+	// The machine has no 10.0.0.5: listen on loopback for it, so the
+	// certificate still names the address the provider gave.
+	var asked string
+	e.listen = func(network, addr string) (net.Listener, error) {
+		asked = addr
+		return net.Listen(network, "127.0.0.1:0")
+	}
+	if _, err := e.ServeTCP("execution/tcp", "10.0.0.5"); err == nil {
 		t.Fatal("served a port for an execution whose socket isn't served")
 	}
 	endpoint, _, err := e.Serve(context.Background(), "execution/tcp", "token")
 	if err != nil {
 		t.Fatal(err)
 	}
-	addr, err := e.ServeTCP("execution/tcp", "127.0.0.1")
+	addr, err := e.ServeTCP("execution/tcp", "10.0.0.5")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, err := e.ServeTCP("execution/tcp", "127.0.0.1"); err != nil || again != addr {
+	if asked != "10.0.0.5:0" {
+		t.Fatalf("listened at %q, not the provider's address", asked)
+	}
+	if again, err := e.ServeTCP("execution/tcp", "10.0.0.5"); err != nil || again != addr {
 		t.Fatalf("a second call served %s %v, want %s kept", again, err, addr)
 	}
-	file := filepath.Join(filepath.Dir(strings.TrimPrefix(endpoint, "unix://")), "toolbelt.port")
+	dir := filepath.Dir(strings.TrimPrefix(endpoint, "unix://"))
+	file := filepath.Join(dir, "toolbelt.port")
 	raw, err := os.ReadFile(file)
 	if err != nil || !strings.HasSuffix(addr, ":"+strings.TrimSpace(string(raw))) {
 		t.Fatalf("port file %q %v for %s", raw, err, addr)
 	}
-	resp, err := http.Get("http://" + addr + "/")
+	for _, name := range []string{"toolbelt.port", extension.ForwardCAFile, extension.ForwardCertFile} {
+		if fi, err := os.Stat(filepath.Join(dir, name)); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s: %v %v, want owner-only", name, fi, err)
+		}
+	}
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return extension.DialForward(ctx, file, "127.0.0.1")
+	}}}
+	resp, err := client.Get("http://toolbelt/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,10 +174,21 @@ func TestEndpointsServeTCP(t *testing.T) {
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("the port did not serve the execution's handler: %d", resp.StatusCode)
 	}
+	if resp, err := http.Get("http://" + addr + "/"); err == nil {
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			t.Fatal("a client in cleartext reached the handler")
+		}
+	}
+	skip := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}}
+	if resp, err := skip.Get("https://" + addr + "/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a client without the execution's certificate reached the handler")
+	}
 	if err := e.Close("execution/tcp"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := http.Get("http://" + addr + "/"); err == nil {
+	if _, err := client.Get("http://toolbelt/"); err == nil {
 		t.Fatal("the port still serves after Close")
 	}
 }
@@ -197,5 +233,18 @@ func TestEndpointsRunFiles(t *testing.T) {
 	}
 	if b, _ = os.ReadFile(file); string(b) != "first\n" {
 		t.Fatalf("token after writing files: %q", b)
+	}
+}
+
+// quietHandshakes drops only net/http's failed-handshake lines: a
+// handler's panic and other errors still reach the log.
+func TestQuietHandshakes(t *testing.T) {
+	var out strings.Builder
+	l := quietHandshakes(log.New(&out, "pfx ", 0))
+	l.Printf("http: TLS handshake error from 10.0.0.9:5555: EOF")
+	l.Printf("http: panic serving 10.0.0.9:5556: boom")
+	l.Printf("http: Accept error: too many open files")
+	if got := out.String(); strings.Contains(got, "handshake") || !strings.Contains(got, "pfx http: panic serving") || !strings.Contains(got, "Accept error") {
+		t.Fatalf("logged %q", got)
 	}
 }
