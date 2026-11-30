@@ -4235,3 +4235,22 @@ a.btn {
   padding: 12px 16px;
   margin: 16px 0;
 }
+
+/* Start Work: one column of fields, the task's text the widest. */
+.start-form {
+  max-width: 640px;
+  margin: 8px 0 24px;
+}
+.start-form .field textarea {
+  min-height: 160px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.start-form .endpoint {
+  margin: 14px 0;
+}

@@ -1,0 +1,31 @@
+{{define "scripts"}}{{end}}
+
+{{define "content"}}{{$d := .Data}}
+<div class="page start">
+  <header class="page-head"><div><h1>Start Work</h1>
+    <p class="page-sub">Give a binding a task by hand, to try it without waiting for a real event.</p>
+  </div></header>
+  {{- if $d.Unsupported}}
+  <div class="empty"><h2>This daemon can't start Work from here</h2><p>It can't say which scopes you may operate. Upgrade it, or use <code>open-conduit work create</code>.</p></div>
+  {{- else if not $d.Choices}}
+  {{- if not .Page.Err}}<div class="empty"><h2>Nothing you can start Work in</h2><p>Starting Work needs the operate role in an enabled scope with a binding. Ask an admin for a grant if you need one.</p></div>{{end}}
+  {{- else}}
+  <form method="post" action="/work/start" class="start-form" autocomplete="off">
+    <input type="hidden" name="csrf" value="{{.Page.CSRF}}">
+    <input type="hidden" name="key" value="{{$d.Key}}">
+    <label class="field"><span>Scope and binding</span><select name="target" required>
+      {{- range $d.Choices}}
+      <optgroup label="{{or .Scope.Name .Scope.ID}}">
+        {{- range .Options}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Binding.Name}} · {{.Binding.Executor}}</option>{{end}}
+      </optgroup>
+      {{- end}}
+    </select></label>
+    <label class="field"><span>Kind · a label with a namespace, such as manual.task or manual.triage</span><input name="kind" required value="{{$d.Kind}}" spellcheck="false"></label>
+    <label class="field"><span>Title</span><input name="title" value="{{$d.Title}}" placeholder="e.g. Check the build on main"></label>
+    <label class="field"><span>Task · what the agent or command is asked to do</span><textarea name="text" rows="8">{{$d.Text}}</textarea></label>
+    <p class="endpoint"><code>POST /v1/work</code><span>Idempotency-Key</span></p>
+    <button type="submit" class="btn btn-primary">Start Work</button>
+  </form>
+  {{- end}}
+</div>
+{{end}}

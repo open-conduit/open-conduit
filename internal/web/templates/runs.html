@@ -8,7 +8,7 @@
       <h1>Runs</h1>
       <p class="page-sub">
         {{- if eq $d.Total 0 -}}
-        No work yet. Watching {{plural $d.Watching "scope"}}; new issues, threads and schedule firings appear here.
+        No work yet. Watching {{plural $d.Watching "scope"}}; new issues, threads and schedule firings appear here.{{if $d.Start}} To try a binding now, start Work by hand.{{end}}
         {{- else -}}
         {{$d.Total}} {{if eq $d.Total 1}}piece{{else}}pieces{{end}} of work across {{plural $d.Scopes "scope"}}.
         {{- if $d.Attention}} <a href="/attention" class="sub-signal">{{$d.Attention}} need you</a>{{end}}
@@ -18,6 +18,9 @@
         {{- end}}
       </p>
     </div>
+    {{- if $d.Start}}
+    <a class="btn btn-primary btn-sm" href="/work/start">Start Work</a>
+    {{- end}}
   </header>
 
   <nav class="rail" aria-label="Filter by state">

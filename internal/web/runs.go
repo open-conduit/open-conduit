@@ -200,6 +200,9 @@ type runsData struct {
 	Empty, GroupLabel string
 	AllHref           string
 	Fresh             bool
+	// Start offers Start Work: the person may operate a scope with a
+	// binding.
+	Start bool
 	// MoreHref reads closedStep more closed rows, when more match than
 	// are shown; Shown is how many closed rows are.
 	MoreHref string
@@ -572,6 +575,9 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 			g, _ := strconv.Atoi(h.ConfigGeneration)
 			d.Fresh = g == 0
 		}
+	}
+	if !d.Fresh {
+		d.Start = s.mayStart(ctx)
 	}
 	s.render(w, r, "runs", p, d)
 }

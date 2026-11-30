@@ -169,6 +169,8 @@ A change set is the session's list of JSON-pointer edits to the config file, eac
 - **Key order.** `POST /config/apply` saves `config` in compact form (B05). To keep the operator's layout, apply takes `config_text`, the file text as a JSON string, in place of `config`. The daemon validates the parsed text and saves the text byte for byte. `open-conduit config apply FILE` sends it too.
 - **When the config moved.** If the generation changed after the page read the candidate, apply fails with `generation_conflict` and the page asks the operator to reload and review. There is no `rebase` action: the next time the agent proposes, reads, validates or traces, or the operator reads the candidate, the change set moves onto the configuration now. Each change's `before` is recomputed, approvals whose `before` is unchanged stand, and the rest return to `proposed`.
 
+- **Trying it.** Once a change set is applied, the operator can try a binding it added without waiting for a real Event: the web view's Start Work form sends `POST /v1/work` as the signed-in operator, with the scope, binding, a kind and a title and task as the Work's context, and opens the new Work's page. It is core's form, not the setup extension's, and offers only the scopes `GET /v1/scopes?may=operate` lists ([operating](/open-conduit/guides/operating/#the-web-view)).
+
 ### Only the operator applies
 
 The agent can propose, withdraw and validate. It cannot apply:
