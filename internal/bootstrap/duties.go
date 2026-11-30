@@ -239,6 +239,9 @@ func (d *daemon) quiescence(ctx context.Context) (management.Quiescence, error) 
 				sleeps[row.Key] = r
 			}
 		}
+		if q.LastStop, e = lastStopInTx(tx); e != nil {
+			return e
+		}
 		raw, e := tx.Get(startupNamespace, startupKey)
 		if errors.Is(e, storage.ErrNotFound) {
 			return nil
@@ -334,5 +337,34 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 	d.resources.mu.Lock()
 	add("workspace_sweep_in_progress", d.resources.sweeping)
 	d.resources.mu.Unlock()
+	// Work another process is doing for this one: what it finds commits
+	// after the answer, so it is in flight until it ends.
+	count := func(code string, n int) {
+		if n > 0 {
+			out = append(out, runtime.QuiescenceReason{Code: code, Count: n})
+		}
+	}
+	count("delivery_in_progress", int(d.hooks.inflight.Load()))
+	d.workers.mu.Lock()
+	count("ingress_reading", len(d.workers.ingress))
+	d.workers.mu.Unlock()
+	running, woken := 0, 0
+	d.external.mu.Lock()
+	for _, on := range d.external.running {
+		if on {
+			running++
+		}
+	}
+	c := &d.external.clock
+	c.mu.Lock()
+	for _, on := range c.woken {
+		if on {
+			woken++
+		}
+	}
+	c.mu.Unlock()
+	d.external.mu.Unlock()
+	count("package_task_running", running)
+	count("package_task_woken", woken)
 	return out
 }

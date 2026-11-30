@@ -60,7 +60,21 @@ Every periodic duty of the host is listed in `hostDuties` (`internal/bootstrap/d
 
 A package task that [hands its waiting back](../extension-protocol/#when-a-task-next-runs) has a durable due time in the `core.host.tasks` namespace, and that time is an obligation like any other. A task on a bare interval isn't part of T: the answer lists it with its pace, and it runs on the first pass after a start, so work it has pending when the daemon stops waits for the next start. A Slack Socket Mode connection receives nothing while the daemon is stopped, whatever its task says.
 
-The answer also carries the latest start's cost, from the process starting to the management socket listening and to its first completed pass.
+The answer also carries the latest start's cost, from the process starting to the management socket listening and to its first completed pass, and the record of the latest stop while quiescent (`last_stop`, below).
+
+### Stopping only while quiescent
+
+A read can be out of date by the time the process stops: a package task's reconcile, a timer or a delivery can give the daemon something to do in between, and a waker that scheduled its wake from the read leaves that Event waiting until T. So a waker asks the daemon itself to stop: `POST /v1/quiescence/stop` (`open-conduit quiescence stop`, which exits 0 only when the daemon is stopping). The daemon:
+
+1. Stops taking new work from inside the process: a webhook delivery gets `503` with `Retry-After`, as a superseded holder's does, and no package task run or ingress read starts.
+2. Closes the fence on its store. Every write the daemon makes, its packages' included, goes through one store; the stop waits for the transactions in flight and takes it exclusively (`internal/bootstrap/quiescestop.go`).
+3. Reads quiescence with nothing else able to commit. Work another process is doing for the daemon is in flight too, since what it finds commits after the answer: a task run (`package_task_running`), a sleeping task already woken (`package_task_woken`), an ingress read (`ingress_reading`) or a delivery being served (`delivery_in_progress`). `GET /v1/quiescence` lists the same reasons.
+4. Not quiescent, it opens the fence and starts taking work again, and the answer (`stopped: false`) carries the reasons.
+5. Quiescent, it records the stop in the same transaction as its audit record, under the instance lease: when it stopped, which instance, T (`until`), the obligation behind it (`next`), every obligation and the package tasks on a bare interval, which owe nothing while stopped. The fence stays closed, so a write that comes later is refused (`ErrInstanceFenced`) and stays where it came from (the provider, the forwarder, the Timer) for the next start. The answer (`stopped: true`) carries the record, the host loop ends, and the process exits 0, releasing the instance lease. The service units Open Conduit installs restart it only on a failure, so it stays stopped.
+
+So a stop never records a stale T: an Event accepted before the fence closes is in the answer and the daemon stays up, and one after it is refused. A read followed by a separate stop has no such guarantee, which is the test's negative control.
+
+The record is in the store (`core.host.stop`), so a waker reads it with the daemon stopped: `open-conduit quiescence last-stop` reads it offline under the daemon lock, and says `started_after` when a start has come since, after which only a new stop's record says when the daemon is next due. A started daemon's `GET /v1/quiescence` carries it as `last_stop`.
 
 ## Evidence
 

@@ -1,0 +1,171 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// A daemon asked to stop while quiescent (POST /quiescence/stop) has to
+// decide on an answer nothing can change before it exits. Every write the
+// daemon makes goes through one store, so the stop closes that store: it
+// takes the fence exclusively, once no transaction is in flight, reads
+// quiescence and records the stop with nothing else able to commit, and,
+// if it stops, leaves the fence closed. A package task, a timer or a delivery
+// that comes after is refused, as it would be by a superseded holder, and
+// stays where it came from (the provider, the forwarder, the Timer) for the
+// next start. Reads are left alone: they change nothing.
+
+// stopNamespace holds the record of the latest stop while quiescent, under
+// stopKey.
+const (
+	stopNamespace = "core.host.stop"
+	stopKey       = "latest"
+)
+
+// errStopped refuses a write once the daemon has decided to stop: its
+// tenure is over, as a superseded holder's is.
+var errStopped = fmt.Errorf("this daemon stopped while quiescent and takes no more writes: %w", storage.ErrInstanceFenced)
+
+// stopFence closes the daemon's store when it stops while quiescent.
+type stopFence struct {
+	mu     sync.RWMutex
+	closed bool
+	// stopping serialises stop requests.
+	stopping sync.Mutex
+}
+
+// fenceHolder marks the context of the stop holding the fence, whose own
+// reads and record pass it.
+type fenceHolder struct{}
+
+// wrap is s with every transaction behind the fence. It keeps s a Viewer
+// when it is one.
+func (f *stopFence) wrap(s storage.Store) storage.Store {
+	fs := fencedStore{inner: s, f: f}
+	if v, ok := s.(storage.Viewer); ok {
+		return fencedViewer{fs, v}
+	}
+	return fs
+}
+
+type fencedStore struct {
+	inner storage.Store
+	f     *stopFence
+}
+
+func (s fencedStore) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	if h, _ := ctx.Value(fenceHolder{}).(*stopFence); h == s.f {
+		return s.inner.Transact(ctx, g, fn)
+	}
+	s.f.mu.RLock()
+	defer s.f.mu.RUnlock()
+	if s.f.closed {
+		return errStopped
+	}
+	return s.inner.Transact(ctx, g, fn)
+}
+
+type fencedViewer struct {
+	fencedStore
+	v storage.Viewer
+}
+
+func (s fencedViewer) View(ctx context.Context, fn func(storage.Tx) error) error {
+	return s.v.View(ctx, fn)
+}
+
+// stopIfQuiescent is POST /quiescence/stop. It stops new deliveries, task
+// runs and ingress reads, closes the fence, and reads quiescence. Quiescent,
+// it records the stop, with inTx, and the daemon exits with the fence still
+// closed; otherwise it opens everything again and answers with the reasons.
+func (d *daemon) stopIfQuiescent(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
+	f := d.fence
+	if f == nil {
+		return management.QuiescenceStop{}, fmt.Errorf("this daemon can't stop on request: %w", storage.ErrInvalid)
+	}
+	if !f.stopping.TryLock() {
+		return management.QuiescenceStop{}, fmt.Errorf("a stop is already under way: %w", storage.ErrConflict)
+	}
+	defer f.stopping.Unlock()
+	if d.health.stopped.Load() {
+		return management.QuiescenceStop{}, fmt.Errorf("this daemon is already stopping: %w", storage.ErrConflict)
+	}
+	// Deliveries, task runs and ingress reads that start from here are
+	// turned away; those already started are counted below.
+	d.health.stopped.Store(true)
+	resume := func() { d.health.stopped.Store(false) }
+	if d.beforeFence != nil {
+		d.beforeFence()
+	}
+	// The transactions in flight finish first. A transaction's callback
+	// does nothing outside it (storage.Store), so none opens another and
+	// waits on this.
+	f.mu.Lock()
+	held := context.WithValue(ctx, fenceHolder{}, f)
+	q, err := d.quiescence(held)
+	if err != nil || !q.Quiescent {
+		f.mu.Unlock()
+		resume()
+		return management.QuiescenceStop{Quiescence: q}, err
+	}
+	record := management.QuiescenceStopRecord{StoppedAt: d.now().UTC(), Instance: d.owner, Until: q.Until, Next: q.Next, Obligations: q.Obligations, PackageTasks: []management.QuiescenceTask{}}
+	for _, t := range q.PackageTasks {
+		if !t.Sleeping {
+			record.PackageTasks = append(record.PackageTasks, t)
+		}
+	}
+	raw, err := json.Marshal(record)
+	if err == nil {
+		err = d.coord.Transact(held, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+			if e := tx.Put(stopNamespace, stopKey, raw); e != nil {
+				return e
+			}
+			if inTx != nil {
+				return inTx(tx)
+			}
+			return nil
+		})
+	}
+	if err != nil {
+		f.mu.Unlock()
+		resume()
+		return management.QuiescenceStop{Quiescence: q}, err
+	}
+	f.closed = true
+	f.mu.Unlock()
+	q.LastStop = &record
+	d.health.phase.Store(management.PhaseStopping)
+	until := "nothing due"
+	if record.Until != nil {
+		until = record.Until.Format(time.RFC3339)
+	}
+	d.log.Info("stopping: quiescent", "until", until, "next", record.Next, "obligations", len(record.Obligations))
+	if d.requestStop != nil {
+		d.requestStop()
+	}
+	return management.QuiescenceStop{Stopped: true, Quiescence: q, Record: &record}, nil
+}
+
+// lastStopInTx is the record of the latest stop while quiescent, nil when
+// there is none.
+func lastStopInTx(tx storage.Tx) (*management.QuiescenceStopRecord, error) {
+	raw, err := tx.Get(stopNamespace, stopKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r management.QuiescenceStopRecord
+	if err = json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	return &r, nil
+}

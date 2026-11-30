@@ -2,6 +2,8 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -46,5 +48,57 @@ func TestDaemonQuiescence(t *testing.T) {
 	d.until("quiescent after restart", 30*time.Second, func() bool { return quiet() && q.Startup.At.After(began) })
 	if got := retention(); !got.Equal(due) {
 		t.Fatalf("retention due %v after a restart, was %v", got, due)
+	}
+}
+
+// TestDaemonStopsWhileQuiescent runs the real daemon: asked to stop while
+// quiescent, it exits 0, and its record of when it is next due reads offline
+// and survives into the next start's answer.
+func TestDaemonStopsWhileQuiescent(t *testing.T) {
+	if testing.Short() {
+		t.Skip("process drills")
+	}
+	d := newDrill(t)
+	d.start("")
+	var out client.QuiescenceStop
+	d.until("stopped while quiescent", 30*time.Second, func() bool {
+		var err error
+		out, err = d.c.StopIfQuiescent(context.Background())
+		return err == nil && out.Stopped
+	})
+	if out.Record == nil || out.Record.Until == nil || out.Quiescence.Until == nil || !out.Record.Until.Equal(*out.Quiescence.Until) {
+		t.Fatalf("stop answer: %+v", out)
+	}
+	select {
+	case <-d.exited:
+	case <-time.After(30 * time.Second):
+		t.Fatal("daemon kept running after it stopped while quiescent")
+	}
+	if !d.cmd.ProcessState.Success() {
+		t.Fatalf("exit after the stop: %v", d.cmd.ProcessState)
+	}
+	cmd := exec.Command(daemonBinary(t), "--data-dir", d.state, "quiescence", "last-stop")
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("quiescence last-stop: %v: %s", err, raw)
+	}
+	var offline struct {
+		Stop         *client.QuiescenceStopRecord `json:"stop"`
+		StartedAfter *time.Time                   `json:"started_after"`
+	}
+	if err = json.Unmarshal(raw, &offline); err != nil {
+		t.Fatalf("last-stop output %s: %v", raw, err)
+	}
+	if r := offline.Stop; r == nil || r.Until == nil || !r.Until.Equal(*out.Record.Until) || offline.StartedAfter != nil {
+		t.Fatalf("offline record %s, want until %v", raw, out.Record.Until)
+	}
+	d.start("")
+	var q client.Quiescence
+	d.until("answer after restart", 30*time.Second, func() bool {
+		q, err = d.c.Quiescence(context.Background())
+		return err == nil
+	})
+	if q.LastStop == nil || !q.LastStop.StoppedAt.Equal(out.Record.StoppedAt) {
+		t.Fatalf("restarted answer's last stop %+v, want %+v", q.LastStop, out.Record)
 	}
 }

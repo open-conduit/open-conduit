@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // The offline recovery commands. internal/cli reaches the state directory
@@ -254,6 +256,18 @@ type StateOps struct {
 	FetchBundle     func(ctx context.Context, name, bundle, destination string, o RestoreOptions) (BackupInfo, error)
 	Check           func(ctx context.Context, stateDir string) (StateReport, error)
 	RecoverOperator func(ctx context.Context, stateDir, tokenPath string) error
+	// LastStop reads a stopped daemon's record of its latest stop while
+	// quiescent.
+	LastStop func(ctx context.Context, stateDir string) (LastStop, error)
+}
+
+// LastStop is `quiescence last-stop`: the latest stop while quiescent (nil
+// when there has been none), and the latest start when one came after it,
+// in which case the record no longer says when the daemon is next due.
+type LastStop struct {
+	StateDir     string                       `json:"state_dir"`
+	Stop         *client.QuiescenceStopRecord `json:"stop"`
+	StartedAfter *time.Time                   `json:"started_after,omitempty"`
 }
 
 func offlineCtx() (context.Context, context.CancelFunc) {

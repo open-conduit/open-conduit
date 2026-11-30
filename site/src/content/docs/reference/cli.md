@@ -140,7 +140,10 @@ health                     the daemon's state and components; exits 1 unless it 
 ### `open-conduit quiescence`
 
 ```text
-quiescence                 what is in flight, or when the daemon is next due; exits 1 unless it is quiescent
+quiescence | quiescence stop | quiescence last-stop
+                           what is in flight, or when the daemon is next due; exits 1 unless it is quiescent.
+                           stop: stop the daemon only if it is quiescent, recording when it is next due.
+                           last-stop: with the daemon stopped, read that record
 ```
 
 ### `open-conduit drain`

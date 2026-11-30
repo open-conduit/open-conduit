@@ -35,6 +35,10 @@ type healthState struct {
 	// superseded is set once another instance holds the state, after which
 	// this one accepts no more ingress.
 	superseded atomic.Bool
+	// stopped is set while a stop while quiescent decides, and stays set
+	// once it has: deliveries are refused, and no task run or ingress read
+	// starts (quiescestop.go).
+	stopped atomic.Bool
 }
 
 func (d *daemon) phase() string {

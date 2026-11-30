@@ -255,6 +255,12 @@ type daemon struct {
 	// metricExports is how the metrics exporter packages' last exports
 	// went (metricexport.go).
 	metricExports metricExports
+	// fence closes the store when the daemon stops while quiescent, and
+	// requestStop ends the host loop then (quiescestop.go). beforeFence is
+	// a test's hook into the moment between the stop request and the fence.
+	fence       *stopFence
+	requestStop func()
+	beforeFence func()
 }
 
 // toolbeltBeside finds the directory holding the `os` toolbelt next to the
@@ -613,7 +619,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 		_ = meter.Shutdown(shutdown)
 		_ = logger.Shutdown(shutdown)
 	}()
-	coord := storage.Retry(faultStore(store, d.log), d.retryPolicy())
+	// Every write goes through the fence, which a stop while quiescent
+	// closes (quiescestop.go).
+	d.fence = &stopFence{}
+	coord := storage.Retry(d.fence.wrap(faultStore(store, d.log)), d.retryPolicy())
 	if d.coord, err = runtime.Instrument(coord, runtime.TelemetryOptions{Observer: d.pipeline, Diagnostic: func(code string) { d.report("telemetry", "", code) }}); err != nil {
 		return err
 	}
@@ -767,6 +776,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
 	d.ctx = loopCtx
+	d.requestStop = stopLoop
 	listener, err := management.Listen(lock, o.Socket)
 	if err != nil {
 		return err
@@ -913,7 +923,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 	if c.server, err = management.NewServer(management.Options{Store: d.coord, History: storage.EventHistory{Archive: d.eventArchive()}, Artifacts: d.artifacts, Now: d.now, Control: control, AdmitTrace: d.admitTrace, ConfigCandidate: d.configCandidate, Pages: d.pages, Extensions: d.installedExtensions, ExtensionKind: d.packageNamed, Toolbelt: belt, Git: d.git, Config: d.configs, Version: d.o.Version, InstanceID: d.owner, CursorKey: d.cursorKey, Ingress: d.ingress, Scheduler: c.scheduler, Resolver: d.resolver, Secrets: &config.SecretStore{File: d.resolver.SecretsFile, Providers: d.secretProvider, Policy: d.resolver.Policy, Cache: d.resolver.Cache, Owner: func(ctx context.Context) (string, error) {
 		return management.SecretStoreOwner(ctx, d.coord, d.now)
 	}}, Verifiers: d.verifier, StartVerifier: d.startVerifier, Checks: d.checks(), Releases: d.o.Releases,
-		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Nudge: d.poke, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, Drain: daemonDrain{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }}); err != nil {
+		DeepChecks: d.packageChecks(true), Capacity: d.capacityPools, Annotate: d.annotate, Annotators: d.annotators, Actions: d.actions, Observer: d.pipeline, Attach: d.attach, ContainerAttach: d.containerAttach, ContainerDetach: d.containerDetach, StartTerminal: StartTerminal, Live: d.live, Nudge: d.poke, Components: d.healthComponents, Phase: d.phase, Quiescence: d.quiescence, StopIfQuiescent: d.stopIfQuiescent, Drain: daemonDrain{d}, Portability: d.portability, RequestServed: d.requestServed, Diagnostic: func(code string) { d.report("audit", "", code); d.clear("audit", "") }}); err != nil {
 		return nil, err
 	}
 	return c, nil

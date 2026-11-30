@@ -85,7 +85,10 @@ var helpGroups = []helpGroup{
 	}},
 	{"Observe", []helpEntry{
 		{"health", `  health                     the daemon's state and components; exits 1 unless it is ready`},
-		{"quiescence", `  quiescence                 what is in flight, or when the daemon is next due; exits 1 unless it is quiescent`},
+		{"quiescence", `  quiescence | quiescence stop | quiescence last-stop
+                             what is in flight, or when the daemon is next due; exits 1 unless it is quiescent.
+                             stop: stop the daemon only if it is quiescent, recording when it is next due.
+                             last-stop: with the daemon stopped, read that record`},
 		{"drain", `  drain [--reason TEXT] | drain status | drain end
                              stop starting attempts so the state can be moved; exits 1 until it is safe to move`},
 		{"portability", `  portability                what is tied to this machine, before a move; exits 1 unless nothing is and it is drained`},

@@ -427,10 +427,24 @@ func (o *operator) health(args []string) int {
 
 // quiescence prints what the daemon has in flight and when it next has
 // something to do; it exits 0 only when it is quiescent, for a script or a
-// service manager deciding whether to stop it.
+// service manager deciding whether to stop it. With stop, the daemon stops
+// only if it is quiescent, exiting 0 once it is stopping; with last-stop,
+// the stopped daemon's record says when it next has to be started.
 func (o *operator) quiescence(args []string) int {
-	if len(args) != 0 {
-		return usageError(o.errOut, "quiescence takes no arguments")
+	const usage = "expected quiescence | quiescence stop | quiescence last-stop"
+	if len(args) > 1 {
+		return usageError(o.errOut, usage)
+	}
+	action := ""
+	if len(args) == 1 {
+		action = args[0]
+	}
+	switch action {
+	case "", "stop":
+	case "last-stop":
+		return o.lastStop()
+	default:
+		return usageError(o.errOut, usage)
 	}
 	c, _, err := o.client()
 	if err != nil {
@@ -438,8 +452,30 @@ func (o *operator) quiescence(args []string) int {
 	}
 	cx, cancel := ctx()
 	defer cancel()
+	if action == "stop" {
+		out, err := c.StopIfQuiescent(cx)
+		if code := o.emit(out, err); code != 0 || out.Stopped {
+			return code
+		}
+		return 1
+	}
 	q, err := c.Quiescence(cx)
 	if code := o.emit(q, err); code != 0 || q.Quiescent {
+		return code
+	}
+	return 1
+}
+
+// lastStop reads, offline, the record of the latest stop while quiescent.
+// It exits 0 only when there is one and nothing has started since.
+func (o *operator) lastStop() int {
+	if o.env.State == nil || o.env.State.LastStop == nil {
+		return usageError(o.errOut, "offline state commands are not available in this binary")
+	}
+	cx, cancel := offlineCtx()
+	defer cancel()
+	r, err := o.env.State.LastStop(cx, o.stateDir())
+	if code := o.emit(r, err); code != 0 || r.Stop != nil && r.StartedAfter == nil {
 		return code
 	}
 	return 1

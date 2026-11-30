@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/backup"
@@ -30,7 +32,7 @@ import (
 
 // StateOps are the offline state operations for the operator CLI.
 func StateOps() *cli.StateOps {
-	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator}
+	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop}
 }
 
 // locked opens a stopped instance's state directory under its daemon lock.
@@ -488,6 +490,50 @@ func CheckState(ctx context.Context, stateDir string) (cli.StateReport, error) {
 	}
 	defer lock.Close()
 	return checkState(ctx, stateDir)
+}
+
+// LastStop reads a stopped daemon's record of its latest stop while
+// quiescent, and its latest start if one came after, changing nothing.
+func LastStop(ctx context.Context, stateDir string) (cli.LastStop, error) {
+	out := cli.LastStop{StateDir: stateDir}
+	lock, err := locked(stateDir)
+	if err != nil {
+		return out, err
+	}
+	defer lock.Close()
+	c, err := coordinationOf(stateDir)
+	if err != nil {
+		return out, err
+	}
+	store, err := c.backend.Inspect(ctx, c.location)
+	if err != nil {
+		return out, err
+	}
+	defer store.Close()
+	var stop, start []byte
+	err = store.View(ctx, func(tx storage.Tx) error {
+		stop, start = nil, nil
+		var e error
+		if stop, e = tx.Get(stopNamespace, stopKey); e != nil && !errors.Is(e, storage.ErrNotFound) {
+			return e
+		}
+		if start, e = tx.Get(startupNamespace, startupKey); e != nil && !errors.Is(e, storage.ErrNotFound) {
+			return e
+		}
+		return nil
+	})
+	if err != nil || stop == nil {
+		return out, err
+	}
+	out.Stop = &client.QuiescenceStopRecord{}
+	if err = json.Unmarshal(stop, out.Stop); err != nil {
+		return out, err
+	}
+	var started management.QuiescenceStartup
+	if start != nil && json.Unmarshal(start, &started) == nil && started.At.After(out.Stop.StoppedAt) {
+		out.StartedAfter = &started.At
+	}
+	return out, nil
 }
 
 // checkState is CheckState for a caller holding the lock.
