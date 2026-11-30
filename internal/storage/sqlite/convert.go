@@ -51,8 +51,8 @@ func parentFirst(table string) string {
 // Dump implements storage.Dumper. It copies the snapshot as Restore does,
 // opens the copy raised to this binary's versions and not fenced, and reads
 // every table in dump order in one transaction.
-func (backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit func(storage.Record) error) error {
-	if emit == nil {
+func (backend) Dump(ctx context.Context, snapshot string, now time.Time, emit func(storage.Record) error) error {
+	if emit == nil || now.IsZero() {
 		return storage.ErrInvalid
 	}
 	abs, err := filepath.Abs(snapshot)
@@ -71,10 +71,28 @@ func (backend) Dump(ctx context.Context, snapshot string, _ time.Time, emit func
 	if err != nil {
 		return err
 	}
-	// The read runs as a write transaction, the only one that hands over
-	// the raw connection, on a copy nothing else can reach.
-	err = s.lease(ctx, time.Now(), func(t *transaction) error { return dumpTx(t, emit) })
+	err = s.readCopy(ctx, now, func(t *transaction) error { return dumpTx(t, emit) })
 	return errors.Join(err, s.Close())
+}
+
+// readCopy calls fn once in one read transaction on a copy nothing else can
+// reach. Unlike View it is never rerun, even under the rerun tag, since fn
+// hands each record to a caller as it reads it; and fn gets the transaction
+// itself, whose raw queries a dump needs. Nothing it does is kept.
+func (s *Store) readCopy(ctx context.Context, now time.Time, fn func(*transaction) error) error {
+	conn, err := s.readers.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	work := context.WithoutCancel(ctx)
+	if _, err = conn.ExecContext(work, "BEGIN"); err != nil {
+		return mapError(err)
+	}
+	defer rollback(work, conn)
+	t := &transaction{conn: conn, caller: ctx, ctx: work, now: now.UTC(), live: true}
+	defer func() { t.live = false }()
+	return fn(t)
 }
 
 // dumpTx emits every record t reads, in dump order.
