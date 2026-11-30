@@ -54,6 +54,10 @@ func connect(ctx context.Context, loc string) (location, *sql.DB, error) {
 		return l, nil, err
 	}
 	db := l.open()
+	if err = checkSessions(ctx, db, l); err != nil {
+		db.Close()
+		return l, nil, err
+	}
 	if err = checkServer(ctx, db, l); err != nil {
 		db.Close()
 		return l, nil, err
@@ -333,6 +337,9 @@ func (backend) Restore(ctx context.Context, snapshot, destination string, now ti
 	defer f.Close()
 	db := l.open()
 	defer db.Close()
+	if err = checkSessions(ctx, db, l); err != nil {
+		return err
+	}
 	if err = checkServer(ctx, db, l); err != nil {
 		return err
 	}

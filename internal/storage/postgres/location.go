@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -46,7 +47,10 @@ import (
 //
 // pool_max_conns, pgxpool's own parameter, bounds the connections one Store
 // opens; it is MaxConns when absent, and at least 2, so a lease renewal or a
-// View always has a connection beside a writer.
+// View always has a connection beside a writer. That is the busy footprint:
+// a connection idle for connIdle is closed, so an idle holder keeps the one
+// its lease renewal uses, and a standby none between its attempts
+// (Store.AcquireInstance).
 type location struct {
 	config *pgx.ConnConfig
 	schema string
@@ -139,15 +143,31 @@ func parseLocation(loc string) (location, error) {
 	}, nil
 }
 
+// connIdle is how long a connection may sit unused in the pool before it is
+// closed. The pool hands out the connection used last, so the ones beyond
+// what the daemon uses at once go idle and close, while the one a lease
+// renewal takes every few seconds stays open: it is longer than the renewal
+// interval, so an idle holder neither keeps its busy connections nor
+// reconnects to renew. A variable so the tests can shorten it.
+var connIdle = 30 * time.Second
+
 // open connects a pool bounded at the location's limit, each session's
-// idle transactions bounded by idleTimeout.
+// idle transactions bounded by idleTimeout, and its unused connections
+// closed after connIdle.
 func (l location) open() *sql.DB {
 	config := l.config.Copy()
 	config.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleTimeout.Milliseconds(), 10)
 	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(l.conns)
 	db.SetMaxIdleConns(l.conns)
+	db.SetConnMaxIdleTime(connIdle)
 	return db
+}
+
+// releaseIdle closes db's unused connections now, keeping its limits.
+func (l location) releaseIdle(db *sql.DB) {
+	db.SetMaxIdleConns(0)
+	db.SetMaxIdleConns(l.conns)
 }
 
 // explicitSettings are the settings the connection string itself gives, by

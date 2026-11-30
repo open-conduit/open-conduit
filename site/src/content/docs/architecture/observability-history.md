@@ -128,7 +128,7 @@ Delivery is at most once, from memory: records still queued at a crash are lost 
   - `open_conduit.execution.tokens`, by binding and token type
   - `open_conduit.execution.cost`, by binding and currency
   - `open_conduit.host.pass.duration` in seconds, one per host loop pass, and `open_conduit.host.phase.duration` in seconds by phase (`open_conduit.phase`), recorded by the daemon itself rather than from records ([host loop](../daemon-core-gate/#host-loop))
-  - `open_conduit.storage.transaction.wait` and `open_conduit.storage.transaction.hold` in seconds, by how the transaction ended (`open_conduit.outcome`: `committed`, `rolled_back` or `not_begun`): the time from asking for the store's writer until the transaction began or gave up, and from beginning until it committed or rolled back. Every write transaction records a wait, and one that never got the writer records no hold. The daemon records them for a store that reports them (`storage.TransactionTimer`; SQLite does)
+  - `open_conduit.storage.transaction.wait` and `open_conduit.storage.transaction.hold` in seconds, by how the transaction ended (`open_conduit.outcome`: `committed`, `rolled_back` or `not_begun`): the time from asking for the store's writer until the transaction began or gave up, and from beginning until it committed or rolled back. Every write transaction records a wait, and one that never got the writer records no hold. The daemon records them for a store that reports them (`storage.TransactionTimer`; SQLite and PostgreSQL do)
 
   Identifiers never become metric attributes.
 

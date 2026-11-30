@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-packages require-node
+.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -205,14 +205,19 @@ drill-replication:
 # drills over PostgreSQL (a killed, a stopped and a partitioned holder, each
 # daemon on its own network path to the server), against a throwaway
 # server: a container on a free port docker picks, removed afterwards whether
-# the tests pass or not. Needs docker. Not part of check.
+# the tests pass or not. A PgBouncer in front of the same server, with a
+# database in each pool mode, shows which poolers the store refuses. Needs
+# docker. Not part of check.
 POSTGRES_IMAGE ?= postgres:17
+PGBOUNCER_IMAGE ?= edoburu/pgbouncer:v1.26.1-p0
 test-postgres:
 	@set -eu; \
 	name="open-conduit-test-postgres-$$$$"; \
-	trap 'docker rm -f "$$name" >/dev/null 2>&1 || true' EXIT; \
+	trap 'docker rm -f "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
-	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
+	docker network create "$$name" >/dev/null; \
+	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
+	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 '$(PGBOUNCER_IMAGE)' >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
 		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
@@ -220,7 +225,8 @@ test-postgres:
 	done; \
 	if [ "$$ready" != 1 ]; then echo "test-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
-	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable"; \
+	bouncer=$$(docker port "$$name-pgbouncer" 6432/tcp | head -n 1 | sed 's/.*://'); \
+	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OPEN_CONDUIT_TEST_PGBOUNCER="postgres://postgres@127.0.0.1:$$bouncer/?sslmode=disable"; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration
@@ -254,6 +260,24 @@ load-idle:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadIdle$$' ./integration
 load-soak:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadSoak$$' ./integration
+# #955 many daemons, each with a standby, in schemas of their own on one
+# PostgreSQL server: a throwaway container, as for test-postgres, whose CPU
+# the scenario reads. OC_LOAD_DAEMONS sizes the runs.
+load-postgres:
+	@set -eu; \
+	name="open-conduit-load-postgres-$$$$"; \
+	trap 'docker rm -f "$$name" >/dev/null 2>&1 || true' EXIT; \
+	trap 'exit 130' INT TERM; \
+	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' -c max_connections=500 >/dev/null; \
+	ready=0; \
+	for i in $$(seq 1 120); do \
+		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
+		sleep 0.5; \
+	done; \
+	if [ "$$ready" != 1 ]; then echo "load-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
+	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
+	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OC_LOAD_PG_CONTAINER="$$name"; \
+	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadPostgresDaemons$$' ./integration
 
 # The in-transaction extension calls' performance budget (#428), without
 # -race so the numbers are the protocol's: make check runs the same test

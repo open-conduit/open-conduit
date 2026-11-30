@@ -127,3 +127,14 @@ func SetIdleTimeout(d time.Duration) (restore func()) {
 	idleTimeout = d
 	return func() { idleTimeout = was }
 }
+
+// SetConnIdle changes connIdle for the stores a test opens, returning what
+// restores it. Zero keeps unused connections open however long they idle.
+func SetConnIdle(d time.Duration) (restore func()) {
+	was := connIdle
+	connIdle = d
+	return func() { connIdle = was }
+}
+
+// OpenConns is how many connections s's pool holds, in use or not.
+func OpenConns(s *Store) int { return s.db.Stats().OpenConnections }

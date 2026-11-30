@@ -82,6 +82,10 @@ func (archiveBackend) Open(ctx context.Context, loc string) (storage.EventArchiv
 		l.conns = archiveConns
 	}
 	a := &eventArchive{db: l.open(), loc: l}
+	if err = checkSessions(ctx, a.db, l); err != nil {
+		a.db.Close()
+		return nil, err
+	}
 	if err = a.migrate(ctx); err != nil {
 		a.db.Close()
 		return nil, err

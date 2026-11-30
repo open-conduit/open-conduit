@@ -11,11 +11,14 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -81,14 +84,30 @@ func bounded(ctx context.Context, tx *sql.Tx) error {
 type Store struct {
 	db  *sql.DB
 	loc location
+	// timing receives each write transaction's timings, when set.
+	timing atomic.Pointer[func(storage.TransactionTiming)]
 }
 
 var (
-	_ storage.Store          = (*Store)(nil)
-	_ storage.Viewer         = (*Store)(nil)
-	_ storage.Database       = (*Store)(nil)
-	_ storage.InstanceLeaser = (*Store)(nil)
+	_ storage.Store            = (*Store)(nil)
+	_ storage.Viewer           = (*Store)(nil)
+	_ storage.Database         = (*Store)(nil)
+	_ storage.InstanceLeaser   = (*Store)(nil)
+	_ storage.TransactionTimer = (*Store)(nil)
 )
+
+// TimeTransactions implements storage.TransactionTimer. A write transaction
+// waits from asking for a connection until it holds the writer lock, and
+// holds it from then until it commits or rolls back, so the wait covers the
+// pool's queue, the round trips to the server and the other writers ahead
+// of it, on this host or another sharing the state.
+func (s *Store) TimeTransactions(fn func(storage.TransactionTiming)) {
+	if fn == nil {
+		s.timing.Store(nil)
+		return
+	}
+	s.timing.Store(&fn)
+}
 
 // Open connects to the state a location names (see location), creates its
 // schema and tables when they are absent, and checks the versions of state
@@ -108,6 +127,10 @@ func Open(ctx context.Context, loc string) (*Store, error) {
 	// transaction would be refused. Callers beyond the bound queue in this
 	// process under their own context instead.
 	s := &Store{db: l.open(), loc: l}
+	if err = checkSessions(ctx, s.db, l); err != nil {
+		s.db.Close()
+		return nil, err
+	}
 	if err = s.migrate(ctx); err != nil {
 		s.db.Close()
 		return nil, err
@@ -210,18 +233,72 @@ func refuseForeign(l location) error {
 }
 
 // checkServer refuses a server too old for the store, or a session whose
-// schema isn't the location's (a service or options overriding it).
+// schema or idle limit isn't the one the store gave it as it connected: a
+// service or options overriding the schema, or a pooler that dropped the
+// startup parameters (PgBouncer's ignore_startup_parameters).
 func checkServer(ctx context.Context, q queryRower, l location) error {
 	var version int
-	var path string
-	if err := q.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int, current_setting('search_path')`).Scan(&version, &path); err != nil {
+	var path, idle string
+	if err := q.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int, current_setting('search_path'), (SELECT setting FROM pg_settings WHERE name='idle_in_transaction_session_timeout')`).Scan(&version, &path, &idle); err != nil {
 		return mapError(err)
 	}
 	if version < minServerVersion {
 		return fmt.Errorf("postgres: the server is version %d; the store needs PostgreSQL 13 or later: %w", version, storage.ErrInvalid)
 	}
 	if path != l.schema {
-		return fmt.Errorf("postgres: the session's search_path is %q, not the location's %q: %w", path, l.schema, storage.ErrInvalid)
+		return fmt.Errorf("postgres: the session's search_path is %q, not the location's %q (a pooler that drops startup parameters can't carry the store's sessions; connect to the server directly): %w", path, l.schema, storage.ErrInvalid)
+	}
+	if want := strconv.FormatInt(idleTimeout.Milliseconds(), 10); idle != want {
+		return fmt.Errorf("postgres: the session's idle_in_transaction_session_timeout is %sms, not the %sms the store connects with (a pooler that drops startup parameters can't carry the store's sessions; connect to the server directly): %w", idle, want, storage.ErrInvalid)
+	}
+	return nil
+}
+
+// checkSessions refuses a pooler that hands one server session to several
+// connections, or several sessions to one, as transaction and statement
+// pooling do (PgBouncer, RDS Proxy unpinned, Supavisor, PgCat). The store
+// keeps state in its sessions: the schema and idle limit it connects with,
+// and the session advisory lock that holds state an older binary left while
+// it is preserved (OpenPrior). Under such a pooler those would land on
+// whichever session served a statement, so the store could read and write
+// another schema's tables. It asks the server which session answers: two
+// connections open at once must be two sessions, and a connection asked
+// again must still be the same one. A transaction pooler gives a free
+// session to the next statement, so the second connection is handed the
+// session the first has just let go of.
+func checkSessions(ctx context.Context, db *sql.DB, l location) error {
+	first, err := db.Conn(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	defer first.Close()
+	second, err := db.Conn(ctx)
+	if err != nil {
+		return mapError(err)
+	}
+	// Discarded, not pooled: Open needs only the one connection, and the
+	// second would otherwise sit idle until connIdle.
+	defer func() {
+		_ = second.Raw(func(any) error { return driver.ErrBadConn })
+		_ = second.Close()
+	}()
+	pid := func(c *sql.Conn) (int64, error) {
+		var p int64
+		err := c.QueryRowContext(ctx, `SELECT pg_backend_pid()`).Scan(&p)
+		return p, mapError(err)
+	}
+	var a, b, again int64
+	if a, err = pid(first); err != nil {
+		return err
+	}
+	if b, err = pid(second); err != nil {
+		return err
+	}
+	if again, err = pid(first); err != nil {
+		return err
+	}
+	if a == b || a != again {
+		return fmt.Errorf("postgres: %s is reached through a pooler that shares server sessions between connections (transaction or statement pooling), which can't carry the store's sessions: connect to the server directly, or through session pooling: %w", l.described, storage.ErrInvalid)
 	}
 	return nil
 }
@@ -531,15 +608,36 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// The report is deferred first so it runs last, once the transaction
+	// has ended and its connection is back in the pool: a slow observer
+	// never lengthens the hold it reports.
+	var (
+		asked, began time.Time
+		held         time.Duration
+		committed    bool
+	)
+	if timing := s.timing.Load(); timing != nil {
+		asked = time.Now()
+		defer func() {
+			if began.IsZero() {
+				// It never got the writer: the longest waits end here.
+				(*timing)(storage.TransactionTiming{Wait: time.Since(asked)})
+				return
+			}
+			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
+		}()
+	}
 	work := context.WithoutCancel(ctx)
 	tx, err := s.db.BeginTx(work, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return mapError(err)
 	}
-	committed := false
 	defer func() {
 		if !committed {
 			_ = tx.Rollback()
+		}
+		if !began.IsZero() {
+			held = time.Since(began)
 		}
 	}()
 	if err = bounded(ctx, tx); err != nil {
@@ -547,6 +645,9 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	}
 	if _, err = tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
 		return mapError(err)
+	}
+	if !asked.IsZero() {
+		began = time.Now()
 	}
 	t := &transaction{tx: tx, ctx: ctx, now: g.Now, live: true}
 	defer func() { t.live = false }()
@@ -785,6 +886,9 @@ const (
 	deadlockDetected     = "40P01"
 	lockNotAvailable     = "55P03"
 	tooManyConnections   = "53300"
+	// protocolViolation is what PgBouncer answers a startup parameter it
+	// doesn't carry with.
+	protocolViolation = "08P01"
 	// idleInTransactionTimeout is the server ending a session left idle in a
 	// transaction past idleTimeout: it rolled the transaction back.
 	idleInTransactionTimeout = "25P03"
@@ -809,6 +913,10 @@ func mapError(err error) error {
 			// a failed COMMIT included: a transient abort, not a clash over
 			// records.
 			return fmt.Errorf("%w: %s (SQLSTATE %s)", storage.ErrTransient, e.Message, e.Code)
+		case e.Code == protocolViolation && strings.HasPrefix(e.Message, "unsupported startup parameter"):
+			// A pooler between the store and the server refused the
+			// settings every session is opened with.
+			return fmt.Errorf("%w: a pooler refused the session settings the store connects with (%s); poolers that can't carry them are not supported: connect to the server directly", storage.ErrInvalid, e.Message)
 		case len(e.Code) == 5 && e.Code[:2] == integrityClass:
 			return fmt.Errorf("%w: database constraint: %s", storage.ErrConflict, e.Message)
 		case len(e.Code) == 5 && e.Code[:2] == dataExceptionClass:
