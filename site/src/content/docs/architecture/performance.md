@@ -102,6 +102,7 @@ Two earlier runs at commits 49b320af and da318ee9 reported a p95 of 26 s at 10/s
 - The pass runs what only uses storage: routing, `Poll`, starting ready Work, subscription reconcile and retention, one after another in one goroutine ([`loop`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/loop.go)). They share the one writer connection, so running them side by side would gain nothing. The time from a webhook to a started attempt is therefore the rest of the current pass, plus routing, plus `Start`.
 - What waits on another process runs on workers of its own ([host loop](../daemon-core-gate/#host-loop)): provider reconcile pages (up to eight sources at once), control dispatch (one worker per running Work, up to sixteen, each executor call bounded by half the lease, 30 s by default), package tasks, container and resource reconcile, stop follow-ups and backups. A slow provider page (up to its page budget, 10 s for GitHub and Slack, 30 s by default) or a hung inject therefore holds up neither the pass nor another source or Work. Twenty slow sources take three pages' time between them rather than holding the pass for over three minutes.
 - The routing pass and `Poll`'s Event phase read only unrouted Events. `Poll`'s Wait and lease phases read only active Waits and unfinished attempts, its stop follow-up reads only the attempts whose resource exclusion is unconfirmed (and writes only for the finished ones), `startReady` and control dispatch read only unfinished Work, and the capacity check reads only unfinished attempts plus those whose resource exclusion is unconfirmed (a KV index the scheduler keeps, `core.scheduler.unexcluded`). So an idle pass follows the live set, not the Work and attempts ever made ([history growth](#history-growth)).
+- An idle pass reads nothing. The phases that read storage run only while something is in flight, after a commit, when an obligation (a Timer, an ingress source's next read) comes due, or when the daemon nudges its loop; otherwise a pass would find what the last account of quiescence found ([host loop](../daemon-core-gate/#host-loop)). Work that arrives is still read on the next pass, so the time from a webhook to a started attempt is unchanged.
 - Launches run off the pass: each claimed attempt is launched and observed by its own attendance (`attend` in [`loop.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/loop.go)), outside any transaction ([execution scheduling](../execution-scheduling/)), so a slow `claude -p` launch delays neither the pass nor any other Work, and holds no storage lock ([recovery](../recovery/)).
 
 ### Measurements
@@ -243,7 +244,7 @@ The management API answers at once, but the first attempt starts only after the 
 | 50,000 | 318 ms | 1.9% | 231 | 74 MiB | 2 | 124 MiB | 118 MiB |
 | 1,000,000 | 4.98 s | 2.0% | 223 | 77 MiB | 2 | 129 MiB | 2,379 MiB, WAL 8 MiB |
 
-Idle CPU, wake-ups and memory don't follow retained history: an idle daemon reads only the live set. Start-up does, at about 5 ms per thousand Events, so a daemon on a million-Event store takes 5 s to answer. Switches are context switches a second from `/proc` over the idle window; they follow wake-ups but can overstate them. So an idle daemon costs about 2% of one core and 230 switches a second whatever its history.
+These figures are from before an idle daemon's passes stopped reading storage ([host loop](../daemon-core-gate/#host-loop)): each pass then read the live set. Idle CPU, wake-ups and memory don't follow retained history: an idle daemon reads only the live set. Start-up does, at about 5 ms per thousand Events, so a daemon on a million-Event store takes 5 s to answer. Switches are context switches a second from `/proc` over the idle window; they follow wake-ups but can overstate them. So an idle daemon costs about 2% of one core and 230 switches a second whatever its history.
 
 #### Soak
 
@@ -447,7 +448,7 @@ The trigger costs most because it carries the whole pending batch each way. Its 
 ### What the design implies
 
 - An idle holder keeps one session and a standby none between its attempts, so N installations with a standby each hold about N sessions while idle, not the 16N their pool bounds would allow.
-- Connections are therefore not what an idle daemon costs most: its loop's passes are, as transactions a second on the server.
+- An idle holder's loop reads storage only after a commit, when an obligation comes due, or while something is in flight ([host loop](../daemon-core-gate/#host-loop)), so between its obligations it runs no transaction but its lease renewal: one every 10 s, and a standby's attempt every 5 s.
 
 ### Measurements
 
@@ -462,6 +463,17 @@ The trigger costs most because it carries the whole pending batch each way. Its 
 - Lease writes are one renewal per holder every 10 s, as designed.
 - Transactions are about 15.6 a second for each holder and its standby, nearly all the holder's idle loop (a standby's attempt is 0.2 a second). That, not connections, is what grows the server's CPU with the number of daemons: about 0.35% of one CPU per pair here.
 
+The same scenario on the change that stopped an idle loop reading storage between its obligations ([host loop](../daemon-core-gate/#host-loop)), on the same host (load average about 9), over commit 34bbc58c:
+
+| Holders | Standbys | Holders' sessions | Per holder (most) | Standbys' sessions (most) | Lease writes/s | Transactions/s | Server CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 10 | 10–10 | 1.00 | 0 | 1.0 | 8.3 | 1.5% |
+| 25 | 25 | 25–25 | 1.00 | 2 | 2.5 | 17.2 | 4.4% |
+
+- Transactions are 0.83 and 0.69 a second for each holder and its standby, from 15.6: about twenty times fewer. What remains is the holders' renewals (0.1 a second each), the standbys' attempts and the harness's own sampling; the holders' loops read nothing while idle.
+- The server's CPU fell from 5.0% to 1.5% for 10 pairs and from 9.3% to 4.4% for 25, so most of what an idle pair now costs it is the server's own background work and the standby's attempts.
+- Sessions are unchanged: an idle holder keeps the one its renewals use. A standby was seen with two once, mid-attempt.
+
 ### To measure
 
 - The same scenario with work arriving, for the busy footprint and the transaction timings (`open_conduit.storage.transaction.wait` and `.hold`, which PostgreSQL now reports) under contention between daemons on one server.
@@ -470,7 +482,7 @@ The trigger costs most because it carries the whole pending batch each way. Its 
 ## Gaps
 
 - The [load harness](#what-is-measured) has one published run, on one Linux host. The soak stopped starting Work after 3 h 37 m of its 4 h ([#994](https://github.com/open-conduit/open-conduit/issues/994)), so behaviour over several hours is unproven, and there is no run on macOS or Arm to set beside it.
-- An idle daemon on PostgreSQL runs about 15 transactions a second, its loop's passes, so a shared server's load grows with the daemons it holds even when none has work ([figures](#daemons-sharing-one-postgresql-server)).
+- An idle daemon reads storage only when something is in flight, has committed or comes due, so an idle holder and its standby cost a shared PostgreSQL server under one transaction a second ([figures](#daemons-sharing-one-postgresql-server)). A daemon that stays short of quiescent with nothing to do still reads storage on every pass, as before: one whose attempt's stop stays unconfirmed, one with an obligation overdue that it can't meet, or a dry run holding scheduled jobs' input. No run measures how many installations are like that.
 - The harness runs by hand and no CI job runs it, so nothing catches a regression in these figures automatically.
 - The admission pass reads every open Work in one transaction on each pass, as the start pass does, so its cost follows the open set.
 - The SQLite file has no compaction or Event retention: Events and their acceptance and route records are kept for ever, and they are most of the file.

@@ -215,11 +215,13 @@ func TestLoopCheckSummarisesPasses(t *testing.T) {
 		pass := p.begin()
 		pass.phase("route", func() { at = at.Add(time.Duration(i) * time.Millisecond) })
 		pass.phase("ingress", func() { at = at.Add(time.Microsecond) })
-		pass.done(context.Background())
+		pass.done(context.Background(), true)
 	}
+	// A pass the idle gate kept off storage runs no storage phase.
+	p.begin().done(context.Background(), false)
 	d := &daemon{passTimes: p}
 	check := d.loopCheck(context.Background())
-	if check.Status != runtime.CheckOK || check.Detail != "latest 3 of 3 passes: median 2ms, p95 3ms, longest 3ms" {
+	if check.Status != runtime.CheckOK || check.Detail != "latest 4 of 4 passes: median 1ms, p95 3ms, longest 3ms; 3 of the 4 read storage" {
 		t.Fatalf("check %+v", check)
 	}
 	want := []string{"route: median 2ms, p95 3ms, longest 3ms", "ingress: median 1µs, p95 1µs, longest 1µs"}

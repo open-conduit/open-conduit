@@ -38,12 +38,19 @@ type Memory struct {
 	mu   sync.Mutex
 	cmu  sync.RWMutex
 	data state
+	// commits counts the transactions that changed data.
+	commits storage.CommitSignal
 }
 
 var (
-	_ storage.Store  = (*Memory)(nil)
-	_ storage.Viewer = (*Memory)(nil)
+	_ storage.Store          = (*Memory)(nil)
+	_ storage.Viewer         = (*Memory)(nil)
+	_ storage.CommitNotifier = (*Memory)(nil)
 )
+
+// Commits implements storage.CommitNotifier: the double is its state's only
+// writer.
+func (m *Memory) Commits() (uint64, <-chan struct{}) { return m.commits.Commits() }
 
 func New() *Memory {
 	return &Memory{data: state{
@@ -102,8 +109,12 @@ func (m *Memory) transact(ctx context.Context, g storage.Guard, fn func(storage.
 	}
 	committed := copyOf(t.data)
 	m.cmu.Lock()
+	changed := !reflect.DeepEqual(m.data, committed)
 	m.data = committed
 	m.cmu.Unlock()
+	if changed {
+		m.commits.Committed()
+	}
 	return nil
 }
 

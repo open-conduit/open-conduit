@@ -52,6 +52,8 @@ func (d *daemon) loop(ctx context.Context) error {
 	} else if n > 0 {
 		d.log.Info("work displays backfilled from history", "work", n)
 	}
+	// The first pass reads storage whatever the gate says.
+	nudged := true
 	for {
 		c := d.current.Load()
 		// The pass keeps the phases that only read and write storage. Those
@@ -59,17 +61,23 @@ func (d *daemon) loop(ctx context.Context) error {
 		// inject or interrupt, a package's task, a container runtime) only
 		// hand their work to workers of their own here (workers.go).
 		pass := d.passTimes.begin()
-		pass.phase("route", func() { d.routePending(ctx, c) })
-		pass.phase("poll", func() { d.pollPass(ctx, c) })
-		pass.phase("admission", func() { d.admit(ctx, c) })
-		pass.phase("start", func() { d.startReady(ctx) })
-		pass.phase("controls", func() { d.dispatchControls(ctx, c) })
-		pass.phase("subscriptions", func() {
-			if err := c.scheduler.ReconcileSubscriptions(ctx, passLimit); ctx.Err() == nil {
-				d.reportSubscriptions(err)
-			}
-		})
-		pass.phase("ingress", func() { d.reconcileIngress(ctx) })
+		// The phases that read storage run only when it may hold something
+		// for them (idle.go).
+		reads := d.idle.open(d.now(), nudged)
+		nudged = false
+		if reads {
+			pass.phase("route", func() { d.routePending(ctx, c) })
+			pass.phase("poll", func() { d.pollPass(ctx, c) })
+			pass.phase("admission", func() { d.admit(ctx, c) })
+			pass.phase("start", func() { d.startReady(ctx) })
+			pass.phase("controls", func() { d.dispatchControls(ctx, c) })
+			pass.phase("subscriptions", func() {
+				if err := c.scheduler.ReconcileSubscriptions(ctx, passLimit); ctx.Err() == nil {
+					d.reportSubscriptions(err)
+				}
+			})
+			pass.phase("ingress", func() { d.reconcileIngress(ctx) })
+		}
 		pass.phase("packages", func() {
 			d.reconfigureOnURLChange(ctx)
 			d.runPackageTasks(ctx)
@@ -85,14 +93,18 @@ func (d *daemon) loop(ctx context.Context) error {
 		})
 		pass.phase("retention", func() { d.retentionPass(ctx, c) })
 		pass.phase("backup", func() { d.scheduleBackup(ctx) })
-		pass.done(ctx)
+		pass.done(ctx, reads)
 		d.passDone()
 		d.recordStartup(ctx)
+		if reads {
+			d.idle.settle(ctx, d.idleAccount)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
 		case <-d.nudge:
+			nudged = true
 		}
 		if p := removed(d.from); p != "" {
 			d.log.Warn("stopping: the install this daemon runs from is gone", "path", p)

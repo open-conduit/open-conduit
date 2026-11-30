@@ -86,7 +86,15 @@ type Store struct {
 	loc location
 	// timing receives each write transaction's timings, when set.
 	timing atomic.Pointer[func(storage.TransactionTiming)]
+	// commits counts the transactions that changed the state. A holder's
+	// instance lease fences every other writer, so while this process holds
+	// the state they are every change; a standby, which can't write, never
+	// reads them.
+	commits storage.CommitSignal
 }
+
+// Commits implements storage.CommitNotifier.
+func (s *Store) Commits() (uint64, <-chan struct{}) { return s.commits.Commits() }
 
 var (
 	_ storage.Store            = (*Store)(nil)
@@ -94,6 +102,7 @@ var (
 	_ storage.Database         = (*Store)(nil)
 	_ storage.InstanceLeaser   = (*Store)(nil)
 	_ storage.TransactionTimer = (*Store)(nil)
+	_ storage.CommitNotifier   = (*Store)(nil)
 )
 
 // TimeTransactions implements storage.TransactionTimer. A write transaction
@@ -680,6 +689,10 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 		return mapError(err)
 	}
 	committed = true
+	// The lease's own transactions change who may write, not the state.
+	if fenced && t.wrote {
+		s.commits.Committed()
+	}
 	return nil
 }
 
@@ -716,6 +729,27 @@ type transaction struct {
 	// workStamp is the UpdatedAt this transaction gives the Work it writes
 	// (workStampInTx), once the first write has found it.
 	workStamp time.Time
+	// wrote is whether a statement that may write has run.
+	wrote bool
+}
+
+// mayWrite reports whether a statement can change the state. Anything it
+// can't rule out counts, since a write missed would leave a reader of
+// storage.CommitNotifier waiting through a change. A table lock writes
+// nothing.
+func mayWrite(query string) bool {
+	q := strings.TrimLeft(query, " \t\r\n(")
+	word := q
+	if i := strings.IndexAny(q, " \t\r\n("); i >= 0 {
+		word = q[:i]
+	}
+	switch strings.ToUpper(word) {
+	case "SELECT":
+		return false
+	case "SAVEPOINT", "RELEASE", "SET", "LOCK", "SHOW":
+		return false
+	}
+	return true
 }
 
 // usable reports why no more statements may run in the transaction, if any.
@@ -766,6 +800,7 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	if err := t.usable(); err != nil {
 		return nil, err
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	r, err := t.tx.ExecContext(t.ctx, query, args...)
 	return r, t.fail(err)
 }
@@ -788,6 +823,7 @@ func (t *transaction) queryRow(query string, args ...any) row {
 	if err := t.usable(); err != nil {
 		return row{err: err}
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	return row{t: t, row: t.tx.QueryRowContext(t.ctx, query, args...)}
 }
 
@@ -796,6 +832,7 @@ func (t *transaction) each(query string, args []any, fn func(*sql.Rows) error) e
 	if err := t.usable(); err != nil {
 		return err
 	}
+	t.wrote = t.wrote || mayWrite(query)
 	rows, err := t.tx.QueryContext(t.ctx, query, args...)
 	if err != nil {
 		return t.fail(err)
