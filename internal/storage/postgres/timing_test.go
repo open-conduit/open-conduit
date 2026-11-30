@@ -36,15 +36,14 @@ func (r *timings) all() []storage.TransactionTiming {
 }
 
 // TestTimeTransactionsReportsWaitAndHold: each write transaction reports
-// once, committed or not. One that queued on the server for the writer lock
-// another held reports a wait covering the time it was seen queued, and the
+// once, committed or not. One that queued for the writer lock another held
+// reports a wait covering the time it was seen queued, and the
 // writer it queued behind a hold covering the same time. After a nil
 // observer nothing is reported.
 func TestTimeTransactionsReportsWaitAndHold(t *testing.T) {
 	testDSN(t)
 	ctx := context.Background()
-	location, app := named(t, freshLocation(t))
-	s, err := postgres.Open(ctx, location)
+	s, err := postgres.Open(ctx, freshLocation(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +65,8 @@ func TestTimeTransactionsReportsWaitAndHold(t *testing.T) {
 	go func() {
 		second <- s.Transact(ctx, guard, func(storage.Tx) error { return errors.New("roll back") })
 	}()
-	if !within(5*time.Second, func() bool { return lockWaiters(t, app) == 1 }) {
+	// The second writer queues in this process, ahead of the server's lock.
+	if !within(5*time.Second, func() bool { return postgres.QueuedWriters(s) == 1 }) {
 		t.Fatal("the second writer never queued for the writer lock")
 	}
 	queued := time.Now()

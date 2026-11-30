@@ -270,11 +270,7 @@ func TestWritersNeverAbortEachOther(t *testing.T) {
 	}
 }
 
-// TestFailedStatementFailsTheTransaction: PostgreSQL aborts a transaction
-// on a statement's error, so a callback that ignores one cannot commit
-// what it did before it; the failure is returned instead.
-// The pool is bounded, so concurrent writers queue in this process rather
-// than holding server connections while they wait for the writer lock.
+// The pool is bounded, so a server other hosts share keeps its connections.
 func TestPoolIsBounded(t *testing.T) {
 	s := open(t)
 	if got := postgres.MaxOpenConns(s); got != postgres.MaxConns {
@@ -282,6 +278,64 @@ func TestPoolIsBounded(t *testing.T) {
 	}
 }
 
+// TestQueuedWritersLeaveThePoolToReaders: writers queued behind one that
+// holds the writer lock wait in this process, not on connections of the
+// pool, so however many there are a View still gets a connection, as the
+// instance lease's renewal does (#1033). Were each to hold a connection
+// while it queued on the server's lock, twice the pool's bound of them
+// would leave the View none until the holder let go.
+func TestQueuedWritersLeaveThePoolToReaders(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	guard := storage.Guard{Now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
+	entered, release := make(chan struct{}), make(chan struct{})
+	done := make(chan error, 2*postgres.MaxConns+1)
+	go func() {
+		done <- s.Transact(ctx, guard, func(storage.Tx) error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+	<-entered
+	for i := range 2 * postgres.MaxConns {
+		go func() {
+			done <- s.Transact(ctx, guard, func(tx storage.Tx) error {
+				return tx.Put("test.queue", strconv.Itoa(i), []byte("v"))
+			})
+		}()
+	}
+	// They are all queued once every one waits in the process, or, were
+	// they to queue on connections, once the pool has none to give.
+	if !within(5*time.Second, func() bool {
+		pool := postgres.PoolStats(s)
+		return postgres.QueuedWriters(s) == 2*postgres.MaxConns || pool.InUse == postgres.MaxConns && pool.WaitCount > 0
+	}) {
+		t.Fatalf("%d writers queued, want %d", postgres.QueuedWriters(s), 2*postgres.MaxConns)
+	}
+	read, cancel := context.WithTimeout(ctx, 2*time.Second)
+	err := s.View(read, func(tx storage.Tx) error {
+		_, err := tx.Get("test.queue", "0")
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		return err
+	})
+	cancel()
+	close(release)
+	if err != nil {
+		t.Fatalf("a View beside the queued writers: %v", err)
+	}
+	for range 2*postgres.MaxConns + 1 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestFailedStatementFailsTheTransaction: PostgreSQL aborts a transaction
+// on a statement's error, so a callback that ignores one cannot commit
+// what it did before it; the failure is returned instead.
 func TestFailedStatementFailsTheTransaction(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -406,5 +460,48 @@ func TestIdleReaderIsEndedByTheServer(t *testing.T) {
 	})
 	if err == nil || errors.Is(err, storage.ErrNotFound) {
 		t.Fatalf("a read after the reader sat idle past the timeout: %v, want the session ended", err)
+	}
+}
+
+// TestLookupsFollowTheTransactionsOwnWrites: a transaction keeps what its
+// lookups found until it writes (#1033), so a lookup after a write, a
+// delete or a write the server refused still finds what the transaction
+// has made of the record.
+func TestLookupsFollowTheTransactionsOwnWrites(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	err := s.Transact(ctx, storage.Guard{Now: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}, func(tx storage.Tx) error {
+		get := func(want string) error {
+			v, err := tx.Get("test.lookup", "k")
+			if want == "" {
+				if !errors.Is(err, storage.ErrNotFound) {
+					return fmt.Errorf("lookup found %q, %v, want none", v, err)
+				}
+				return nil
+			}
+			if err != nil || string(v) != want {
+				return fmt.Errorf("lookup found %q, %v, want %q", v, err, want)
+			}
+			return nil
+		}
+		steps := []func() error{
+			func() error { return get("") },
+			func() error { return get("") },
+			func() error { return tx.Put("test.lookup", "k", []byte("one")) },
+			func() error { return get("one") },
+			func() error { return tx.Put("test.lookup", "k", []byte("two")) },
+			func() error { return get("two") },
+			func() error { return tx.Delete("test.lookup", "k") },
+			func() error { return get("") },
+		}
+		for i, step := range steps {
+			if err := step(); err != nil {
+				return fmt.Errorf("step %d: %w", i, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
