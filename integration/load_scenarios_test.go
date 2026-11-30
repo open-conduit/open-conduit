@@ -350,17 +350,6 @@ func (w *loadWebhooks) delivery(run string, i int) (string, func() (int, error))
 	}
 }
 
-// deliveryKey reads the key delivery returned out of an Event's delivery ID:
-// its last path segment, without the content hash Slack appends after "@"
-// ("delivery/rate10-gh-2" and "channel/C/thread/T/message/T@hash"). It must
-// match exactly: a substring match would also take "delivery/rate10-gh-20"
-// for "rate10-gh-2" and give that Event the earlier delivery's ack time.
-func deliveryKey(id string) string {
-	key := id[strings.LastIndexByte(id, '/')+1:]
-	key, _, _ = strings.Cut(key, "@")
-	return key
-}
-
 // TestLoadIngress is scenario 1: signed GitHub and Slack deliveries at fixed
 // rates, with acknowledged deliveries per second and 2xx to route.decided.
 func TestLoadIngress(t *testing.T) {

@@ -68,11 +68,15 @@ type loadReport struct {
 	// for OC_LOAD_RAW.
 	raw   map[string][][]string
 	order []string
+	// run names this run's raw files, so a second run against the same
+	// report adds files beside the first run's instead of replacing them.
+	run string
 }
 
 func newLoadReport(t *testing.T, title string) *loadReport {
 	r := &loadReport{t: t, title: title, raw: map[string][][]string{}}
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	r.run = strings.TrimSpace(string(commit)) + "-" + time.Now().UTC().Format("20060102T150405Z")
 	cpu := cpuModel()
 	load, _ := exec.Command("uptime").Output()
 	at := strings.LastIndex(string(load), "load average")
@@ -115,9 +119,11 @@ func (r *loadReport) durations(name string, header, labels []string, ds []time.D
 	r.rows(name, append(slices.Clone(header), "nanoseconds"), rows...)
 }
 
-// writeRaw writes the raw rows as <scenario>-<name>.csv to the directory
-// OC_LOAD_RAW names, by default <OC_LOAD_REPORT without .md>-raw beside the
-// report, so a published table can always be traced to its measurements.
+// writeRaw writes the raw rows as <scenario>-<run>-<name>.csv to the
+// directory OC_LOAD_RAW names, by default <OC_LOAD_REPORT without .md>-raw
+// beside the report, and names the files under the tables, so a published
+// table can always be traced to its measurements, however many runs the
+// report holds.
 func (r *loadReport) writeRaw() {
 	dir := os.Getenv("OC_LOAD_RAW")
 	if report := os.Getenv("OC_LOAD_REPORT"); dir == "" && report != "" {
@@ -131,8 +137,13 @@ func (r *loadReport) writeRaw() {
 		return
 	}
 	slug := strings.ReplaceAll(strings.ToLower(r.title), " ", "-")
-	for _, name := range r.order {
-		f, err := os.Create(filepath.Join(dir, slug+"-"+name+".csv"))
+	files := make([]string, len(r.order))
+	for i, name := range r.order {
+		files[i] = slug + "-" + r.run + "-" + name + ".csv"
+	}
+	r.note("Raw measurements: `%s`.", strings.Join(files, "`, `"))
+	for i, name := range r.order {
+		f, err := os.Create(filepath.Join(dir, files[i]))
 		if err != nil {
 			r.t.Error(err)
 			return
@@ -475,19 +486,4 @@ func slopePerHour(at []time.Time, ys []float64) float64 {
 		return 0
 	}
 	return (n*sxy - sx*sy) / den
-}
-
-// TestDeliveryKeyMatchesExactly checks the ingress scenario's match of an
-// Event to its delivery. The substring match it replaced gave GitHub delivery
-// 20 the ack time of delivery 2, which put a 26 s p95 on the 10/s row.
-func TestDeliveryKeyMatchesExactly(t *testing.T) {
-	for id, want := range map[string]string{
-		"delivery/rate10-gh-2":  "rate10-gh-2",
-		"delivery/rate10-gh-20": "rate10-gh-20",
-		"channel/C0SUPPORT/thread/1796014993.889476/message/1796014993.889476@2044aeb1": "1796014993.889476",
-	} {
-		if got := deliveryKey(id); got != want {
-			t.Errorf("deliveryKey(%q) = %q, want %q", id, got, want)
-		}
-	}
 }
