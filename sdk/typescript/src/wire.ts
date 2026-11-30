@@ -180,6 +180,14 @@ export const InitializeParams = t.object(
     protocol_versions: t.nullable(t.array(t.integer())),
     host: HostInfo,
     state_dir: t.string(),
+    // The state directories of the container provider types the
+    // extension declares, by type.
+    container_dirs: t.optional(t.record(t.string())),
+    // The host's container label (extension.ContainerLabelHost).
+    container_host: t.optional(t.string()),
+    // Labels the host made containers under before: listed as the host's
+    // too, never put on a new container.
+    container_former_hosts: t.optional(t.array(t.string())),
   },
   open,
 );
@@ -229,6 +237,18 @@ export const KVState = t.object(
 );
 export type KVState = Infer<typeof KVState>;
 
+/** One binding's container: its scope and name, the provider and the binding's whole container config. */
+export const ContainerUse = t.object(
+  {
+    scope_id: t.string(),
+    binding: t.string(),
+    provider: t.string(),
+    config: t.any(),
+  },
+  open,
+);
+export type ContainerUse = Infer<typeof ContainerUse>;
+
 export const ConfigureParams = t.object(
   {
     generation: t.string(),
@@ -237,6 +257,9 @@ export const ConfigureParams = t.object(
     public_url: t.optional(t.string()),
     dry_run: t.optional(t.boolean()),
     kv: KVState,
+    // The enabled scopes' bindings whose container provider is one the
+    // extension declares, in config order.
+    containers: t.optional(t.array(ContainerUse)),
   },
   open,
 );
@@ -515,6 +538,306 @@ export const CredentialVerifyResult = t.object(
   open,
 );
 export type CredentialVerifyResult = Infer<typeof CredentialVerifyResult>;
+
+// container_provider.* (protocol/surfaces.go): the host binds a container
+// provider package to an attempt (extension.BindContainer), which merges
+// the protected set into the needs, pins the plan's digest and the
+// container, and keeps stop, reconcile and removal; the package plans,
+// creates and reports containers, and, as it declares, names the
+// toolbelt forward's address, places launches and runs commands at the
+// placement, collects an exited run's output, and reattaches a recovered
+// run.
+
+export const ResourceOwner = t.object(
+  {
+    scope_id: t.string(),
+    work_id: t.string(),
+    execution_id: t.string(),
+  },
+  open,
+);
+export type ResourceOwner = Infer<typeof ResourceOwner>;
+
+export const SandboxNeeds = t.object(
+  {
+    read: t.optional(t.array(t.string())),
+    write: t.optional(t.array(t.string())),
+    read_only: t.optional(t.array(t.string())),
+    deny: t.optional(t.array(t.string())),
+    hosts: t.optional(t.array(t.string())),
+    sockets: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type SandboxNeeds = Infer<typeof SandboxNeeds>;
+
+export const SandboxLaunch = t.object(
+  {
+    argv: t.nullable(t.array(t.string())),
+    dir: t.optional(t.string()),
+    env: t.optional(t.array(t.string())),
+    wrapper_env: t.optional(t.array(t.string())),
+    run_dir: t.optional(t.string()),
+    secrets: t.optional(t.array(t.string())),
+    tty: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SandboxLaunch = Infer<typeof SandboxLaunch>;
+
+/** One attempt's host-set paths (extension.SandboxPaths). */
+export const SandboxPaths = t.object(
+  {
+    workspace: t.optional(t.string()),
+    run: t.optional(t.string()),
+    toolbelt: t.optional(t.string()),
+    records: t.optional(t.string()),
+    home: t.optional(t.string()),
+    // Set when the workspace is at the launch's site, not on the host.
+    site: t.optional(t.string()),
+  },
+  open,
+);
+export type SandboxPaths = Infer<typeof SandboxPaths>;
+
+export const ContainerRef = t.object(
+  {
+    id: t.string(),
+    labels: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type ContainerRef = Infer<typeof ContainerRef>;
+
+export const ContainerState = t.object(
+  {
+    ref: ContainerRef,
+    daemon: t.optional(t.string()),
+    image: t.optional(t.string()),
+    running: t.optional(t.boolean()),
+    gone: t.optional(t.boolean()),
+    exit_code: t.optional(t.integer()),
+    // RFC 3339; left out until the container has started.
+    started_at: t.optional(t.string()),
+    mounts: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type ContainerState = Infer<typeof ContainerState>;
+
+export const ContainerPlan = t.object(
+  {
+    image: t.string(),
+    // The host computes the digest itself from image and data.
+    digest: t.optional(t.string()),
+    summary: t.optional(t.string()),
+    data: Payload,
+  },
+  open,
+);
+export type ContainerPlan = Infer<typeof ContainerPlan>;
+
+export const ContainerCreated = t.object(
+  {
+    ref: ContainerRef,
+    daemon: t.optional(t.string()),
+    argv: t.nullable(t.array(t.string())),
+    env: t.optional(t.array(t.string())),
+    // The provider's own record of the container, which the host pins and
+    // hands back to container_provider.reattach.
+    record: t.optional(Payload),
+  },
+  open,
+);
+export type ContainerCreated = Infer<typeof ContainerCreated>;
+
+/** A segment's pinned container (extension.ContainerPin). */
+export const ContainerPin = t.object(
+  {
+    provider: t.optional(t.string()),
+    digest: t.string(),
+    summary: t.optional(t.string()),
+    image: t.string(),
+    daemon: t.string(),
+    id: t.string(),
+    run: t.string(),
+    at: t.string(),
+    workspace: t.optional(t.string()),
+    site: t.optional(t.string()),
+    cpus: t.optional(t.number()),
+    memory: t.optional(t.string()),
+    paths: t.optional(SandboxPaths),
+    token_file: t.optional(t.string()),
+    record: t.optional(Payload),
+    instance: t.optional(t.string()),
+  },
+  open,
+);
+export type ContainerPin = Infer<typeof ContainerPin>;
+
+export const ContainerProviderPlanParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    // The binding's whole container config (schema open-conduit.container.v1).
+    config: Payload,
+    paths: SandboxPaths,
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    // Where a provider declared with place placed the execution.
+    placement: t.optional(t.string()),
+  },
+  open,
+);
+export type ContainerProviderPlanParams = Infer<
+  typeof ContainerProviderPlanParams
+>;
+
+export const ContainerProviderCreateParams = t.object(
+  {
+    type: t.string(),
+    plan: ContainerPlan,
+    labels: t.nullable(t.record(t.string())),
+  },
+  open,
+);
+export type ContainerProviderCreateParams = Infer<
+  typeof ContainerProviderCreateParams
+>;
+
+/** Names one container: signal, stop, inspect, remove and collect. */
+export const ContainerProviderRefParams = t.object(
+  {
+    type: t.string(),
+    ref: ContainerRef,
+    signal: t.optional(t.string()),
+    grace_millis: t.optional(t.integer()),
+  },
+  open,
+);
+export type ContainerProviderRefParams = Infer<
+  typeof ContainerProviderRefParams
+>;
+
+export const ContainerProviderListParams = t.object(
+  {
+    type: t.string(),
+    // An owner with no execution_id lists every container of the host.
+    owner: ResourceOwner,
+  },
+  open,
+);
+export type ContainerProviderListParams = Infer<
+  typeof ContainerProviderListParams
+>;
+
+export const ContainerList = t.object(
+  {
+    containers: t.array(ContainerState),
+  },
+  open,
+);
+export type ContainerList = Infer<typeof ContainerList>;
+
+export const ContainerProviderForwardParams = t.object(
+  {
+    type: t.string(),
+    config: Payload,
+  },
+  open,
+);
+export type ContainerProviderForwardParams = Infer<
+  typeof ContainerProviderForwardParams
+>;
+
+export const ContainerForward = t.object(
+  {
+    // A literal loopback or private IP; empty when the provider's
+    // containers reach the toolbelt's socket itself.
+    address: t.optional(t.string()),
+  },
+  open,
+);
+export type ContainerForward = Infer<typeof ContainerForward>;
+
+export const ContainerProviderPlaceParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    config: Payload,
+    // The placement the Work last ran at.
+    prefer: t.optional(t.string()),
+  },
+  open,
+);
+export type ContainerProviderPlaceParams = Infer<
+  typeof ContainerProviderPlaceParams
+>;
+
+export const Placement = t.object(
+  {
+    id: t.string(),
+    daemon: t.string(),
+    summary: t.optional(t.string()),
+  },
+  open,
+);
+export type Placement = Infer<typeof Placement>;
+
+/** A command to run at a placement; stdin, like the result's output, is base64. */
+export const SiteCommand = t.object(
+  {
+    argv: t.nullable(t.array(t.string())),
+    dir: t.optional(t.string()),
+    env: t.optional(t.array(t.string())),
+    stdin: t.optional(t.string()),
+    timeout_millis: t.optional(t.integer()),
+    toolbelt: t.optional(t.string()),
+    token_file: t.optional(t.string()),
+  },
+  open,
+);
+export type SiteCommand = Infer<typeof SiteCommand>;
+
+export const SiteResult = t.object(
+  {
+    exit_code: t.integer(),
+    stdout: t.optional(t.string()),
+    stderr: t.optional(t.string()),
+    truncated: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SiteResult = Infer<typeof SiteResult>;
+
+export const ContainerProviderSiteRunParams = t.object(
+  {
+    type: t.string(),
+    placement: t.string(),
+    command: SiteCommand,
+  },
+  open,
+);
+export type ContainerProviderSiteRunParams = Infer<
+  typeof ContainerProviderSiteRunParams
+>;
+
+export const ContainerProviderReattachParams = t.object(
+  {
+    type: t.string(),
+    ref: ContainerRef,
+    pin: ContainerPin,
+    // This host's paths for the run.
+    paths: SandboxPaths,
+    token_file: t.optional(t.string()),
+    // Whether this host is the one that launched the run.
+    same_host: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ContainerProviderReattachParams = Infer<
+  typeof ContainerProviderReattachParams
+>;
 
 // secret.serve, secret.store and secret.delete (protocol/surfaces.go): the
 // host asks a secret provider package for the value a reference of a
@@ -1173,6 +1496,24 @@ export const SecretSchemeDecl = t.object(
 );
 export type SecretSchemeDecl = Infer<typeof SecretSchemeDecl>;
 
+export const ContainerDecl = t.object(
+  {
+    type: t.string(),
+    // Its containers reach the toolbelt through an address the host serves (container_provider.forward).
+    forward: t.optional(t.boolean()),
+    // Its doctor check runs each of its bindings' version probes in the binding's container.
+    probe: t.optional(t.boolean()),
+    // It chooses the machine a launch runs on and runs commands there (container_provider.place and site_run).
+    place: t.optional(t.boolean()),
+    // It brings back what an exited container wrote when its wrapper didn't (container_provider.collect).
+    collect: t.optional(t.boolean()),
+    // Its containers outlive their wrapper, and a recovered run gets a new one (container_provider.reattach).
+    reattach: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ContainerDecl = Infer<typeof ContainerDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -1188,6 +1529,7 @@ export const Provides = t.object(
     checks: t.optional(t.array(CheckDecl)),
     verifiers: t.optional(t.array(VerifierDecl)),
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),
+    containers: t.optional(t.array(ContainerDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
   },
@@ -1240,6 +1582,17 @@ export const VerifierCase = t.object(
 );
 export type VerifierCase = Infer<typeof VerifierCase>;
 
+/** A whole container config of a declared container type and whether validate (kind container) must refuse it (containers.policy). */
+export const ContainerCase = t.object(
+  {
+    type: t.string(),
+    config: t.optional(t.any()),
+    refused: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ContainerCase = Infer<typeof ContainerCase>;
+
 export const Fixture = t.object(
   {
     entries: t.optional(t.array(ConfigEntry)),
@@ -1247,6 +1600,7 @@ export const Fixture = t.object(
     scopes: t.optional(t.array(t.string())),
     operations: t.optional(t.array(OperationCase)),
     verifiers: t.optional(t.array(VerifierCase)),
+    containers: t.optional(t.array(ContainerCase)),
   },
   open,
 );

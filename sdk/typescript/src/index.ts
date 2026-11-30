@@ -12,12 +12,24 @@
 //
 // The guide is site/src/content/docs/architecture/extension-packaging.md.
 
-export { extension, Extension, Server, ProtocolVersions } from "./extension.ts";
+export {
+  extension,
+  Extension,
+  Server,
+  ProtocolVersions,
+  ContainerLabel,
+} from "./extension.ts";
 export type {
   CallContext,
   CheckContext,
   CheckFn,
   CommitOut,
+  ContainerConfig,
+  ContainerContext,
+  ContainerPlanRequest,
+  ContainerReattach,
+  ContainerSpec,
+  ContainerStatus,
   Context,
   EmitOut,
   EmitSpec,
@@ -36,6 +48,8 @@ export type {
   SecretRequest,
   SecretSchemeSpec,
   SecretWrite,
+  SiteOutcome,
+  SiteRun,
   SourceSpec,
   TaskFn,
   VerifiedCredential,
@@ -75,6 +89,15 @@ export {
   isProtocolCode,
 } from "./errors.ts";
 export type { ConfigDiagnostic } from "./errors.ts";
+export {
+  dialForward,
+  forwardAddress,
+  forwardClientOptions,
+  ForwardPortFile,
+  ForwardCAFile,
+  ForwardCertFile,
+  ForwardServerName,
+} from "./forward.ts";
 export {
   Conn,
   MaxMessageBytes,

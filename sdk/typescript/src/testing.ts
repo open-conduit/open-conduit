@@ -6,8 +6,12 @@
 // secrets from options, artifacts and wait.progress. A test then calls into
 // the extension (configure, operation, route, samples, reconcile, webhook,
 // trigger, task, check, validate, a secret scheme's serve, store and
-// delete, a credential verifier's verify, and call for any other method)
-// and inspects what it wrote (kv, events, artifacts, progress).
+// delete, a credential verifier's verify, a container provider's
+// container_provider.* methods, and call for any other method)
+// and inspects what it wrote (kv, events, artifacts, progress). The
+// container provider checks (checkContainerProvider, checkContainerPlacer,
+// checkContainerForwarder) hold a provider to the contract the Go
+// conformance suite does, the forward's served under a CA of its own.
 //
 // It is not the host: causal depth and rate limits, timers, Work control and
 // config.* are not served (they answer unsupported). Nothing here reads a
@@ -22,7 +26,7 @@ import {
   ProtocolError,
   SecretRefusal,
 } from "./errors.ts";
-import type { Extension } from "./extension.ts";
+import { ContainerLabel, type Extension } from "./extension.ts";
 import { base64, toBytes, type Value } from "./host.ts";
 import { Conn } from "./jsonrpc.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
@@ -33,6 +37,14 @@ import {
   type CheckRunResult,
   type ConfigEntry,
   ConfigureResult,
+  ContainerCreated,
+  ContainerForward,
+  ContainerList,
+  type ContainerPin,
+  ContainerPlan,
+  type ContainerRef,
+  ContainerState,
+  type ContainerUse,
   EmitCommit,
   EmitPlan,
   type Event,
@@ -43,11 +55,16 @@ import {
   KVListParams,
   OperationResult,
   type PendingInput,
+  Placement,
   PushResult,
+  type ResourceOwner,
   type Route,
   RouteDecision,
   type RouteInput,
   RouteSample,
+  type SandboxLaunch,
+  type SandboxNeeds,
+  type SandboxPaths,
   type Scan,
   type Scope,
   CredentialVerifyResult,
@@ -55,6 +72,7 @@ import {
   SecretResolveParams,
   SecretServeResult,
   SecretStoreResult,
+  SiteResult,
   Snapshot,
   type SourceDecl,
   StateParams,
@@ -116,6 +134,12 @@ export interface TestHostOptions {
   stateDir?: string;
   /** The authority operation calls carry; unset fields are defaulted. */
   authority?: Partial<Authority>;
+  /** The state directories of the extension's container provider types, by type, given at initialize. */
+  containerDirs?: Record<string, string>;
+  /** The host's container label given at initialize (default "sdktest-host" when the extension declares containers). */
+  containerHost?: string;
+  /** The host's former container labels given at initialize. */
+  containerFormerHosts?: string[];
 }
 
 /** What an operation returned: a handler's output, a wait's plan, an emission's Event and commit output. */
@@ -285,7 +309,25 @@ export class TestHost {
       protocol_versions: [1],
       host: { name: "sdktest", version: "0" },
       state_dir: this.stateDir,
+      ...this.#containerInit(),
     });
+  }
+
+  #containerInit(): Record<string, unknown> {
+    const o = this.#o;
+    if (!this.#ext.manifest.provides.containers?.length) return {};
+    return {
+      ...(o.containerDirs ? { container_dirs: o.containerDirs } : {}),
+      container_host: this.containerHost,
+      ...(o.containerFormerHosts?.length
+        ? { container_former_hosts: o.containerFormerHosts }
+        : {}),
+    };
+  }
+
+  /** The host's container label the extension was given. */
+  get containerHost(): string {
+    return this.#o.containerHost ?? "sdktest-host";
   }
 
   /** Ends the served connection. */
@@ -312,7 +354,12 @@ export class TestHost {
    */
   async configure(
     entries: ConfigEntry[],
-    o: { disabled?: ConfigEntry[]; publicUrl?: string } = {},
+    o: {
+      disabled?: ConfigEntry[];
+      publicUrl?: string;
+      /** The bindings whose container provider the extension declares. */
+      containers?: ContainerUse[];
+    } = {},
   ): Promise<ConfigureResult> {
     const out = result(
       ConfigureResult,
@@ -322,6 +369,7 @@ export class TestHost {
         entries,
         ...(o.disabled ? { disabled: o.disabled } : {}),
         ...(o.publicUrl ? { public_url: o.publicUrl } : {}),
+        ...(o.containers?.length ? { containers: o.containers } : {}),
         kv: {
           stored: this.#kvVersion,
           declared: this.#ext.manifest.kv_version ?? 0,
@@ -697,6 +745,97 @@ export class TestHost {
           expiresAt: new Date(out.expires_at),
         };
       },
+    };
+  }
+
+  /**
+   * The extension's container provider of type as the host reaches it over
+   * the wire (extproc's remoteContainer): each call one
+   * container_provider.* request, its answer checked as the host reads it.
+   */
+  containerProvider(type: string): TestContainerProvider {
+    const call = async <S extends Type<unknown>>(
+      schema: S,
+      method: string,
+      p: Record<string, unknown>,
+    ): Promise<Infer<S>> =>
+      result(
+        schema,
+        `container_provider.${method}`,
+        await this.#conn.call(`container_provider.${method}`, { type, ...p }),
+      );
+    const done = t.object({}, { open: true });
+    return {
+      plan: (owner, policy, needs, launch) =>
+        call(ContainerPlan, "plan", {
+          owner,
+          config: containerPayload(policy.config),
+          paths: policy.paths ?? {},
+          needs,
+          launch,
+          ...(policy.placement ? { placement: policy.placement } : {}),
+        }),
+      create: (plan, labels) =>
+        call(ContainerCreated, "create", { plan, labels }),
+      signal: async (ref, signal) => {
+        await call(done, "signal", { ref, signal });
+      },
+      stop: async (ref, graceMs) => {
+        await call(done, "stop", {
+          ref,
+          ...(graceMs > 0 ? { grace_millis: Math.floor(graceMs) } : {}),
+        });
+      },
+      inspect: (ref) => call(ContainerState, "inspect", { ref }),
+      list: async (owner) =>
+        (await call(ContainerList, "list", { owner })).containers.filter((s) =>
+          hostLabelled(owner, s),
+        ),
+      remove: async (ref) => {
+        await call(done, "remove", { ref });
+      },
+      forward: async (config) =>
+        (
+          await call(ContainerForward, "forward", {
+            config: containerPayload(config),
+          })
+        ).address ?? "",
+      place: (owner, config, prefer) =>
+        call(Placement, "place", {
+          owner,
+          config: containerPayload(config),
+          ...(prefer ? { prefer } : {}),
+        }),
+      siteRun: async (placement, c) => {
+        const stdin = c.stdin === undefined ? undefined : toBytes(c.stdin);
+        const out = await call(SiteResult, "site_run", {
+          placement,
+          command: {
+            argv: c.argv,
+            ...(c.dir ? { dir: c.dir } : {}),
+            ...(c.env?.length ? { env: c.env } : {}),
+            ...(stdin?.length ? { stdin: base64(stdin) } : {}),
+            ...(c.timeoutMs ? { timeout_millis: Math.floor(c.timeoutMs) } : {}),
+          },
+        });
+        return {
+          exitCode: out.exit_code,
+          stdout: bytes(out.stdout),
+          stderr: bytes(out.stderr),
+          truncated: out.truncated === true,
+        };
+      },
+      collect: async (ref) => {
+        await call(done, "collect", { ref });
+      },
+      reattach: (ref, at) =>
+        call(ContainerCreated, "reattach", {
+          ref,
+          pin: at.pin,
+          paths: at.paths,
+          ...(at.tokenFile ? { token_file: at.tokenFile } : {}),
+          ...(at.sameHost ? { same_host: true } : {}),
+        }),
     };
   }
 
@@ -1251,3 +1390,102 @@ function inNamespace(name: string, ns: string, sep: string): boolean {
     ns === name || (ns.startsWith(name + sep) && ns.length > name.length + 1)
   );
 }
+
+// Container providers.
+
+/** The policy of one launch a test plans (extension.ContainerPolicy). */
+export interface TestContainerPolicy {
+  /** The binding's whole container config, provider settings in its provider field. */
+  config: unknown;
+  paths?: SandboxPaths;
+  placement?: string;
+}
+
+/** What a command run at a placement did, as the host reads it. */
+export interface TestSiteResult {
+  exitCode: number;
+  stdout: Uint8Array;
+  stderr: Uint8Array;
+  truncated: boolean;
+}
+
+/**
+ * A container provider type reached over the wire, as the host's adapter
+ * reaches a package's (extproc's remoteContainer): each call is one
+ * container_provider.* request, and a refusal throws the ProtocolError it
+ * crossed as. list keeps only what carries the owner's execution label,
+ * as the host does.
+ */
+export interface TestContainerProvider {
+  plan(
+    owner: ResourceOwner,
+    policy: TestContainerPolicy,
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+  ): Promise<ContainerPlan>;
+  create(
+    plan: ContainerPlan,
+    labels: Record<string, string>,
+  ): Promise<ContainerCreated>;
+  signal(ref: ContainerRef, signal: string): Promise<void>;
+  stop(ref: ContainerRef, graceMs: number): Promise<void>;
+  inspect(ref: ContainerRef): Promise<ContainerState>;
+  list(owner: ResourceOwner): Promise<ContainerState[]>;
+  remove(ref: ContainerRef): Promise<void>;
+  forward(config: unknown): Promise<string>;
+  place(
+    owner: ResourceOwner,
+    config: unknown,
+    prefer?: string,
+  ): Promise<Placement>;
+  siteRun(
+    placement: string,
+    command: {
+      argv: string[];
+      dir?: string;
+      env?: string[];
+      stdin?: Value;
+      timeoutMs?: number;
+    },
+  ): Promise<TestSiteResult>;
+  collect(ref: ContainerRef): Promise<void>;
+  reattach(
+    ref: ContainerRef,
+    at: {
+      pin: ContainerPin;
+      paths: SandboxPaths;
+      tokenFile?: string;
+      sameHost?: boolean;
+    },
+  ): Promise<ContainerCreated>;
+}
+
+/** A plan's digest as the host pins it (extension.ContainerDigest). */
+export function containerDigest(image: string, data: unknown): string {
+  return (
+    "sha256:" +
+    createHash("sha256").update(JSON.stringify({ image, data })).digest("hex")
+  );
+}
+
+const containerPayload = (config: unknown) => ({
+  schema: "core.config.container.v1",
+  data: config ?? {},
+});
+
+function hostLabelled(owner: ResourceOwner, s: ContainerState): boolean {
+  return (
+    owner.execution_id === "" ||
+    s.ref.labels?.[ContainerLabel.Execution] === owner.execution_id
+  );
+}
+
+export {
+  checkContainerForwarder,
+  checkContainerPlacer,
+  checkContainerProvider,
+  type ContainerFixture,
+  type ForwarderFixture,
+  type PlacerFixture,
+} from "./containertest.ts";
+export { ForwardAuthority } from "./forwardca.ts";
