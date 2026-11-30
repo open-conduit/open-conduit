@@ -515,6 +515,8 @@ export class TestHost {
   /** The Work the extension's start gate holds, by ID: the hold's reason. */
   readonly #holds = new Map<string, string>();
   readonly #settled = new Map<string, string>();
+  /** The settlements by key, as the runtime dedupes them. */
+  readonly #settleKeys = new Map<string, { work: string; event: string }>();
   readonly #cancelled = new Map<string, string>();
   /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
   readonly #probeGrants = new Map<
@@ -2663,20 +2665,26 @@ export class TestHost {
             "work.settle_hold needs the work.start_gate permission",
           );
         const p = params(WorkSettleHoldParams, raw);
-        const id = `sdktest-settle/${p.work_id}`;
-        // Settling again with the same outcome is the same settlement.
-        const done = this.#settled.get(p.work_id);
-        if (done !== undefined) {
-          if (done === (p.admit ? "admitted" : "cancelled"))
-            return { event_id: id };
-          throw new ProtocolError(Code.Conflict, "the hold is already settled");
+        // As Control.SettleGateHold: idempotent per key, a key reused
+        // for another Work a conflict, and a Work the gate doesn't hold
+        // (never held, or settled under another key) not_found, as the
+        // host answers it.
+        const prior = this.#settleKeys.get(p.key);
+        if (prior !== undefined) {
+          if (prior.work !== p.work_id)
+            throw new ProtocolError(
+              Code.Conflict,
+              "the key settled another Work",
+            );
+          return { event_id: prior.event };
         }
-        // Only a hold this extension's start gate placed settles.
         if (!this.#holds.has(p.work_id))
           throw new ProtocolError(
             Code.NotFound,
-            "the Work is not held by this extension",
+            "the Work is not held by this extension's start gate",
           );
+        const id = `sdktest-settle/${p.key}`;
+        this.#settleKeys.set(p.key, { work: p.work_id, event: id });
         this.#holds.delete(p.work_id);
         this.#settled.set(p.work_id, p.admit ? "admitted" : "cancelled");
         if (!p.admit) this.#cancelled.set(p.work_id, p.reason ?? "");

@@ -23,10 +23,16 @@ const mon = {
 };
 const monday = "2026-10-26T09:00:00.000Z";
 
-async function serve(o: { sloppy?: boolean } = {}): Promise<TestHost> {
+async function serve(
+  o: {
+    sloppy?: boolean;
+    kv?: { namespace: string; key: string; value: string }[];
+  } = {},
+): Promise<TestHost> {
   let h: TestHost | undefined;
   h = await testHost(build({ ...o, now: () => new Date(h!.now()) }), {
     scopes: ["s1", "s2"],
+    ...(o.kv ? { kv: o.kv } : {}),
   });
   await h.configure([
     { scope_id: "s1", type: "window", name: "sat", config: sat },
@@ -201,6 +207,20 @@ test("the start gate holds a guarded binding's Work until window-release admits 
   await h.task("window-release");
   assert.deepEqual(h.holds(), {});
   assert.deepEqual(h.settled(), { w1: "admitted" });
+  assert.equal(h.kvText("window", "held/s1/mon/w1"), undefined);
+  h.close();
+});
+
+test("a stale held record, with no hold behind it, is dropped and doesn't keep the Work after it held", async () => {
+  // w0 sorts first: a hold the gate asked for but the host never recorded.
+  const h = await serve({
+    kv: [{ namespace: "window", key: "held/s1/mon/w0", value: "w0" }],
+  });
+  await h.admit({ work, binding: "prod", event: { type: "x.y" } });
+  h.clock.set("2026-10-26T09:30:00Z");
+  await h.task("window-release");
+  assert.deepEqual(h.settled(), { w1: "admitted" });
+  assert.equal(h.kvText("window", "held/s1/mon/w0"), undefined);
   assert.equal(h.kvText("window", "held/s1/mon/w1"), undefined);
   h.close();
 });

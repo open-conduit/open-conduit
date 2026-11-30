@@ -364,12 +364,16 @@ test("a start gate holds Work until the extension settles it, and only a hold it
     )
     .operation("acme.settle", {
       summary: "Settle a hold",
-      input: t.object({ work: t.string(), admit: t.boolean() }),
-      handler: async (input: { work: string; admit: boolean }, { host }) => ({
+      input: t.object({
+        work: t.string(),
+        admit: t.boolean(),
+        key: t.optional(t.string()),
+      }),
+      handler: async (input, { host }) => ({
         event: await host.settleHold(input.work, {
           admit: input.admit,
           reason: "decided",
-          key: `settle/${input.work}`,
+          key: input.key ?? `settle/${input.work}`,
         }),
       }),
     });
@@ -386,11 +390,30 @@ test("a start gate holds Work until the extension settles it, and only a hold it
   );
   assert.deepEqual(h.holds(), { w1: "needs a person" });
   const out = await h.operation("acme.settle", { work: "w1", admit: true });
-  assert.deepEqual(out.output, { event: "sdktest-settle/w1" });
-  // Settling again the same way is the same settlement.
-  await h.operation("acme.settle", { work: "w1", admit: true });
+  assert.deepEqual(out.output, { event: "sdktest-settle/settle/w1" });
+  // The same key again is the same settlement, as the runtime dedupes it.
+  assert.deepEqual(
+    (await h.operation("acme.settle", { work: "w1", admit: true })).output,
+    { event: "sdktest-settle/settle/w1" },
+  );
   assert.deepEqual(h.holds(), {});
   assert.deepEqual(h.settled(), { w1: "admitted" });
+  // The negative controls: a settled Work under a new key is no longer
+  // held, and a key reused for another Work is a conflict.
+  await assert.rejects(
+    h.operation("acme.settle", { work: "w1", admit: true, key: "again" }),
+    refusedWith(Code.NotFound),
+  );
+  await h.admit({
+    work: { ...work, id: "w4" },
+    binding: "prod",
+    event: tick(testStart),
+  });
+  await assert.rejects(
+    h.operation("acme.settle", { work: "w4", admit: true, key: "settle/w1" }),
+    refusedWith(Code.Conflict),
+  );
+  assert.deepEqual(h.holds(), { w4: "needs a person" });
   // The negative control: a Work the gate never held doesn't settle.
   await assert.rejects(
     h.operation("acme.settle", { work: "w2", admit: false }),

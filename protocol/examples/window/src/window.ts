@@ -31,6 +31,7 @@
 // both.
 
 import {
+  Code,
   ConfigError,
   type EntryOf,
   type Event,
@@ -347,21 +348,35 @@ export function build(o: Options = {}) {
       return undefined;
     })
     .task("window-release", 60, async ({ host }) => {
+      // Each record on its own: one that fails mustn't keep the Work after
+      // it held. The first failure is thrown once the rest are done, so the
+      // host still sees the task fail and runs it again.
+      let failed: unknown;
       for (const held of await host.list(ns, "held/")) {
         const [, scope = "", name = ""] = held.key.split("/");
         const c = windowsOf(scope).get(name);
         // A removed window holds nothing back.
         if (c !== undefined && !isOpen(c, now())) continue;
         const work = text(held.value);
-        await host.settleHold(work, {
-          admit: true,
-          reason: `the ${name} change window opened`,
-          key: `release/${work}`,
-        });
+        try {
+          await host.settleHold(work, {
+            admit: true,
+            reason: `the ${name} change window opened`,
+            key: `release/${work}`,
+          });
+        } catch (err) {
+          // not_found: the gate holds the Work no longer (the host never
+          // recorded the hold, or it was settled), so the record is stale.
+          if (!(err instanceof ProtocolError && err.code === Code.NotFound)) {
+            failed ??= err;
+            continue;
+          }
+        }
         await host.commit({
           deletes: [{ namespace: ns, key: held.key }],
         });
       }
+      if (failed !== undefined) throw failed;
     })
     .target("window", ({ scopeId, name }) =>
       windowsOf(scopeId).has(name)
