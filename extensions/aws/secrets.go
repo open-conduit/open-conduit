@@ -96,10 +96,19 @@ type storeConfig struct {
 	KMSKeyID string  `json:"kms_key_id"`
 }
 
+// OwnerTag is the tag a secret Store creates carries, whose value is the
+// identity of the daemon's secret store that created it. Store replaces,
+// and Delete removes, only a secret whose tag is the caller's: another
+// installation's secret, or one made outside Open Conduit, is refused as
+// extension.SecretUnowned and left as it was.
+const OwnerTag = "open-conduit:store"
+
 // Store writes a value the operator gave the daemon's secret store into the
-// secret <prefix><name>, in the region Serve reads it from, creating it, or
-// replacing its value when it exists (restoring it first when it is
-// scheduled for deletion), and answers that name as the reference.
+// secret <prefix><name>, in the region Serve reads it from: it creates the
+// secret, tagged with the store's identity (OwnerTag), or, when one of
+// that name exists and carries the same identity, replaces its value,
+// restoring it first when it is scheduled for deletion. It answers that
+// name as the reference.
 func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, error) {
 	var c storeConfig
 	if len(w.Config) > 0 {
@@ -109,6 +118,9 @@ func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, e
 			return "", &extension.SecretRefusal{Code: "invalid_config"}
 		}
 	}
+	if w.Owner == "" {
+		return "", &extension.SecretRefusal{Code: "no_owner"}
+	}
 	prefix := DefaultSecretPrefix
 	if c.Prefix != nil {
 		prefix = *c.Prefix
@@ -117,23 +129,58 @@ func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, e
 	if w.Name == "" || !secretName.MatchString(id) || strings.HasPrefix(id, "arn:") {
 		return "", &extension.SecretRefusal{Code: "invalid_name"}
 	}
-	create := map[string]any{"Name": id, "SecretString": w.Value, "Description": "Stored by Open Conduit"}
+	create := map[string]any{"Name": id, "SecretString": w.Value, "Description": "Stored by Open Conduit",
+		"Tags": []map[string]string{{"Key": OwnerTag, "Value": w.Owner}}}
 	if c.KMSKeyID != "" {
 		create["KmsKeyId"] = c.KMSKeyID
 	}
-	put := map[string]any{"SecretId": id, "SecretString": w.Value}
 	_, err := s.call(ctx, id, "CreateSecret", create)
-	if code := secretRefusal(err); code == "exists" || code == "unavailable" {
-		if _, err = s.call(ctx, id, "PutSecretValue", put); secretRefusal(err) == "unavailable" {
-			if _, err = s.call(ctx, id, "RestoreSecret", map[string]any{"SecretId": id}); err == nil {
-				_, err = s.call(ctx, id, "PutSecretValue", put)
-			}
+	if code := secretRefusal(err); code != "exists" && code != "unavailable" {
+		if err != nil {
+			return "", err
 		}
+		return id, nil
 	}
+	// A secret of that name exists (or is scheduled for deletion): replace
+	// it only if this store made it.
+	deleting, err := s.owned(ctx, id, w.Owner)
 	if err != nil {
 		return "", err
 	}
+	if deleting {
+		if _, err = s.call(ctx, id, "RestoreSecret", map[string]any{"SecretId": id}); err != nil {
+			return "", err
+		}
+	}
+	if _, err = s.call(ctx, id, "PutSecretValue", map[string]any{"SecretId": id, "SecretString": w.Value}); err != nil {
+		return "", err
+	}
 	return id, nil
+}
+
+// owned describes the secret id and reports whether it is scheduled for
+// deletion, refusing as extension.SecretUnowned when its OwnerTag isn't
+// owner's.
+func (s *secrets) owned(ctx context.Context, id, owner string) (deleting bool, err error) {
+	raw, err := s.call(ctx, id, "DescribeSecret", map[string]any{"SecretId": id})
+	if err != nil {
+		return false, err
+	}
+	var out struct {
+		DeletedDate any `json:"DeletedDate"`
+		Tags        []struct {
+			Key, Value string
+		} `json:"Tags"`
+	}
+	if json.Unmarshal(raw, &out) != nil {
+		return false, errors.New("aws: secrets manager answer unreadable")
+	}
+	for _, t := range out.Tags {
+		if t.Key == OwnerTag && t.Value == owner && owner != "" {
+			return out.DeletedDate != nil, nil
+		}
+	}
+	return false, &extension.SecretRefusal{Code: extension.SecretUnowned}
 }
 
 // RecoveryDays is how long a secret Delete removes can still be restored:
@@ -141,13 +188,23 @@ func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, e
 const RecoveryDays = 7
 
 // Delete schedules the secret a stored reference names for deletion after
-// RecoveryDays. One that is gone, or already scheduled, is removed.
-func (s *secrets) Delete(ctx context.Context, r extension.SecretRequest) error {
-	if r.Reference == "" || strings.Contains(r.Reference, "#") {
+// RecoveryDays, if this store made it (OwnerTag). One that is gone, or
+// already scheduled, is removed.
+func (s *secrets) Delete(ctx context.Context, d extension.SecretDelete) error {
+	if d.Reference == "" || strings.Contains(d.Reference, "#") {
 		return &extension.SecretRefusal{Code: "invalid_reference"}
 	}
-	_, err := s.call(ctx, r.Reference, "DeleteSecret", map[string]any{"SecretId": r.Reference, "RecoveryWindowInDays": RecoveryDays})
-	if code := secretRefusal(err); code == "not_found" || code == "unavailable" {
+	deleting, err := s.owned(ctx, d.Reference, d.Owner)
+	switch {
+	case secretRefusal(err) == "not_found":
+		return nil
+	case err != nil:
+		return err
+	case deleting:
+		return nil
+	}
+	_, err = s.call(ctx, d.Reference, "DeleteSecret", map[string]any{"SecretId": d.Reference, "RecoveryWindowInDays": RecoveryDays})
+	if secretRefusal(err) == "not_found" {
 		return nil
 	}
 	return err

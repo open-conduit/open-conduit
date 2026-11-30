@@ -93,7 +93,12 @@ type SecretStore struct {
 	Cache *SecretCache
 	// Timeout bounds one provider write (default 10s).
 	Timeout time.Duration
-	mu      sync.Mutex
+	// Owner is the store's stable identity, which a provider write carries
+	// so the package touches only what this store made
+	// (extension.SecretWrite.Owner). Every host sharing one installation's
+	// state answers the same. A provider write without it is refused.
+	Owner func(context.Context) (string, error)
+	mu    sync.Mutex
 }
 
 // ValidSecretName reports whether name may be stored (and referenced as
@@ -179,9 +184,13 @@ func (s *SecretStore) Provide(ctx context.Context, scheme, name, value string, c
 	if err != nil {
 		return "", err
 	}
+	owner, err := s.owner(ctx)
+	if err != nil {
+		return "", err
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
-	rest, err := w.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: name, Value: value, Config: config})
+	rest, err := w.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: name, Value: value, Config: config, Owner: owner})
 	if err := writeRefusal(ctx, err); err != nil {
 		return "", err
 	}
@@ -208,12 +217,27 @@ func (s *SecretStore) Unprovide(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
+	owner, err := s.owner(ctx)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout())
 	defer cancel()
 	_, rest, _ := strings.Cut(ref, ":")
-	err = writeRefusal(ctx, w.Delete(ctx, extension.SecretRequest{Scheme: scheme, Reference: rest}))
+	err = writeRefusal(ctx, w.Delete(ctx, extension.SecretDelete{Scheme: scheme, Reference: rest, Owner: owner}))
 	s.forget(ref)
 	return err
+}
+
+func (s *SecretStore) owner(ctx context.Context) (string, error) {
+	if s.Owner == nil {
+		return "", &StoreRefusal{Code: "no_owner"}
+	}
+	o, err := s.Owner(ctx)
+	if err != nil || o == "" {
+		return "", &StoreRefusal{Code: "no_owner"}
+	}
+	return o, nil
 }
 
 func (s *SecretStore) forget(ref string) {

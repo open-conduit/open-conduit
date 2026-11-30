@@ -1318,13 +1318,15 @@ type SecretServeResult struct {
 
 // SecretStoreParams asks a writable scheme's provider to store a value
 // (secret.store; extension.SecretWriter.Store): Name is the operator's name
-// for it in the daemon's secret store and Config the operator's opaque
-// config for the scheme's store (settings.secret_store.config).
+// for it in the daemon's secret store, Config the operator's opaque
+// config for the scheme's store (settings.secret_store.config) and Owner
+// the secret store's stable identity (extension.SecretWrite.Owner).
 type SecretStoreParams struct {
 	Scheme string          `json:"scheme"`
 	Name   string          `json:"name"`
 	Value  string          `json:"value"`
 	Config json.RawMessage `json:"config,omitempty"`
+	Owner  string          `json:"owner"`
 }
 
 // SecretStoreResult is the reference text that reads the stored value back
@@ -1340,6 +1342,7 @@ type SecretStoreResult struct {
 type SecretDeleteParams struct {
 	Scheme    string `json:"scheme"`
 	Reference string `json:"reference"`
+	Owner     string `json:"owner"`
 }
 
 // SecretDeleteResult is empty when the value is gone, else the safe code

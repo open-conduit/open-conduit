@@ -675,7 +675,7 @@ type remoteSecretWriter struct{ remoteSecrets }
 
 func (v *remoteSecretWriter) Store(ctx context.Context, w extension.SecretWrite) (string, error) {
 	var out protocol.SecretStoreResult
-	if err := v.r.p.Call(ctx, "secret.store", protocol.SecretStoreParams{Scheme: w.Scheme, Name: w.Name, Value: w.Value, Config: w.Config}, &out); err != nil {
+	if err := v.r.p.Call(ctx, "secret.store", protocol.SecretStoreParams{Scheme: w.Scheme, Name: w.Name, Value: w.Value, Config: w.Config, Owner: w.Owner}, &out); err != nil {
 		return "", err
 	}
 	switch {
@@ -687,9 +687,9 @@ func (v *remoteSecretWriter) Store(ctx context.Context, w extension.SecretWrite)
 	return out.Reference, nil
 }
 
-func (v *remoteSecretWriter) Delete(ctx context.Context, req extension.SecretRequest) error {
+func (v *remoteSecretWriter) Delete(ctx context.Context, req extension.SecretDelete) error {
 	var out protocol.SecretDeleteResult
-	if err := v.r.p.Call(ctx, "secret.delete", protocol.SecretDeleteParams{Scheme: req.Scheme, Reference: req.Reference}, &out); err != nil {
+	if err := v.r.p.Call(ctx, "secret.delete", protocol.SecretDeleteParams{Scheme: req.Scheme, Reference: req.Reference, Owner: req.Owner}, &out); err != nil {
 		return err
 	}
 	if out.Code != "" {

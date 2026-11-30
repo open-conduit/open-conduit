@@ -2,8 +2,8 @@
 // for tests and certification, so neither needs an AWS account. It checks
 // each request's Signature Version 4 against the key pairs it knows,
 // answers sts:GetCallerIdentity and sts:AssumeRole in STS's XML and
-// Secrets Manager's GetSecretValue, CreateSecret, PutSecretValue,
-// DeleteSecret and RestoreSecret in its JSON, and records each AssumeRole
+// Secrets Manager's GetSecretValue, DescribeSecret, CreateSecret,
+// PutSecretValue, DeleteSecret and RestoreSecret in its JSON, and records each AssumeRole
 // it served.
 package awstest
 
@@ -48,10 +48,11 @@ type Server struct {
 	roles    map[string]bool
 	untagged map[string]bool // roles whose trust policy denies sts:TagSession
 	assumed  []Assumed
-	secrets  map[string]string // SecretString by secret ID
-	denied   map[string]bool   // secret IDs the keys may not read or write
-	deleting map[string]bool   // secret IDs scheduled for deletion
-	kms      map[string]string // the KMS key each created secret names
+	secrets  map[string]string            // SecretString by secret ID
+	denied   map[string]bool              // secret IDs the keys may not read or write
+	deleting map[string]bool              // secret IDs scheduled for deletion
+	kms      map[string]string            // the KMS key each created secret names
+	tags     map[string]map[string]string // each created secret's tags
 
 	objects  map[string][]byte         // S3 objects by bucket/key
 	modified map[string]time.Time      // when each object was written
@@ -70,7 +71,7 @@ type key struct {
 
 // New starts a fake for region.
 func New(region string) *Server {
-	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
+	s := &Server{Region: region, Now: time.Now, keys: map[string]key{}, roles: map[string]bool{}, untagged: map[string]bool{}, secrets: map[string]string{}, denied: map[string]bool{}, deleting: map[string]bool{}, kms: map[string]string{}, tags: map[string]map[string]string{}, objects: map[string][]byte{}, modified: map[string]time.Time{}, uploads: map[string]map[int][]byte{}, started: map[string]upload{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	return s
 }
@@ -107,6 +108,13 @@ func (s *Server) Secret(id string) (value string, ok, deleting bool) {
 	defer s.mu.Unlock()
 	value, ok = s.secrets[id]
 	return value, ok, s.deleting[id]
+}
+
+// SecretTags are the tags id was created with.
+func (s *Server) SecretTags(id string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tags[id]
 }
 
 // SecretKMSKey is the KMS key id was created with, if any.
@@ -213,9 +221,10 @@ func jsonFail(w http.ResponseWriter, status int, code string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"__type": code, "message": "refused for the request"})
 }
 
-// secret answers one Secrets Manager call: GetSecretValue, CreateSecret,
-// PutSecretValue, DeleteSecret or RestoreSecret. A secret scheduled for
-// deletion is an InvalidRequestException to all but RestoreSecret.
+// secret answers one Secrets Manager call: GetSecretValue, DescribeSecret,
+// CreateSecret, PutSecretValue, DeleteSecret or RestoreSecret. A secret
+// scheduled for deletion is an InvalidRequestException to all but
+// RestoreSecret and DescribeSecret.
 func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 	var in struct {
 		SecretID     string  `json:"SecretId"`
@@ -223,6 +232,9 @@ func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 		SecretString *string `json:"SecretString"`
 		KmsKeyID     string  `json:"KmsKeyId"`
 		Recovery     int     `json:"RecoveryWindowInDays"`
+		Tags         []struct {
+			Key, Value string
+		} `json:"Tags"`
 	}
 	if json.Unmarshal(body, &in) != nil {
 		jsonFail(w, 400, "InvalidParameterException")
@@ -242,8 +254,18 @@ func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 	answer := func() {
 		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
 		out := map[string]any{"ARN": "arn:aws:secretsmanager:" + s.Region + ":111122223333:secret:" + id, "Name": id}
-		if target == "GetSecretValue" {
+		switch target {
+		case "GetSecretValue":
 			out["SecretString"], out["VersionId"] = v, "v1"
+		case "DescribeSecret":
+			tags := []map[string]string{}
+			for k, val := range s.tags[id] {
+				tags = append(tags, map[string]string{"Key": k, "Value": val})
+			}
+			out["Tags"] = tags
+			if s.deleting[id] {
+				out["DeletedDate"] = 1.7e9
+			}
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}
@@ -263,6 +285,10 @@ func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 			return
 		}
 		s.secrets[id], s.kms[id] = *in.SecretString, in.KmsKeyID
+		s.tags[id] = map[string]string{}
+		for _, t := range in.Tags {
+			s.tags[id][t.Key] = t.Value
+		}
 		answer()
 		return
 	case !ok:
@@ -270,6 +296,9 @@ func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 		return
 	case target == "RestoreSecret":
 		delete(s.deleting, id)
+		answer()
+		return
+	case target == "DescribeSecret":
 		answer()
 		return
 	case s.deleting[id]:

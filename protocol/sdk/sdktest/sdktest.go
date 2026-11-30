@@ -339,17 +339,17 @@ func (h *Host) ServeSecret(ctx context.Context, scheme, reference string) (proto
 // StoreSecret asks the extension's secret provider of scheme to store value
 // under name, as the host does when the daemon's secret store writes to
 // the scheme (secret.store).
-func (h *Host) StoreSecret(ctx context.Context, scheme, name, value string, config json.RawMessage) (protocol.SecretStoreResult, error) {
+func (h *Host) StoreSecret(ctx context.Context, p protocol.SecretStoreParams) (protocol.SecretStoreResult, error) {
 	var out protocol.SecretStoreResult
-	err := h.conn.Call(ctx, "secret.store", protocol.SecretStoreParams{Scheme: scheme, Name: name, Value: value, Config: config}, &out)
+	err := h.conn.Call(ctx, "secret.store", p, &out)
 	return out, err
 }
 
 // DeleteSecret asks the extension's secret provider of scheme to remove
 // what reference names (secret.delete).
-func (h *Host) DeleteSecret(ctx context.Context, scheme, reference string) (protocol.SecretDeleteResult, error) {
+func (h *Host) DeleteSecret(ctx context.Context, p protocol.SecretDeleteParams) (protocol.SecretDeleteResult, error) {
 	var out protocol.SecretDeleteResult
-	err := h.conn.Call(ctx, "secret.delete", protocol.SecretDeleteParams{Scheme: scheme, Reference: reference}, &out)
+	err := h.conn.Call(ctx, "secret.delete", p, &out)
 	return out, err
 }
 
@@ -379,7 +379,7 @@ func (w *WireSecrets) Serve(ctx context.Context, r extension.SecretRequest) (str
 }
 
 func (w *WireSecrets) Store(ctx context.Context, s extension.SecretWrite) (string, error) {
-	out, err := w.h.StoreSecret(ctx, s.Scheme, s.Name, s.Value, s.Config)
+	out, err := w.h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: s.Scheme, Name: s.Name, Value: s.Value, Config: s.Config, Owner: s.Owner})
 	switch {
 	case err != nil:
 		return "", err
@@ -389,8 +389,8 @@ func (w *WireSecrets) Store(ctx context.Context, s extension.SecretWrite) (strin
 	return out.Reference, nil
 }
 
-func (w *WireSecrets) Delete(ctx context.Context, r extension.SecretRequest) error {
-	out, err := w.h.DeleteSecret(ctx, r.Scheme, r.Reference)
+func (w *WireSecrets) Delete(ctx context.Context, d extension.SecretDelete) error {
+	out, err := w.h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: d.Scheme, Reference: d.Reference, Owner: d.Owner})
 	switch {
 	case err != nil:
 		return err

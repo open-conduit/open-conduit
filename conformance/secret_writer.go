@@ -24,7 +24,8 @@ type WritableSecretProvider interface {
 type SecretWriterFactory func(t testing.TB) (p WritableSecretProvider, scheme string)
 
 // SecretWriterCase is one case of a writable secret provider: what it
-// stores, it serves back through the reference it returned, and only that.
+// stores, it serves back through the reference it returned, and only that,
+// and it never replaces or deletes what another store owner stored.
 type SecretWriterCase struct {
 	Name  string
 	Check func(testing.TB, SecretWriterFactory) error
@@ -34,8 +35,10 @@ type SecretWriterCase struct {
 // pass, whatever it stores into.
 func SecretWriterCases() []SecretWriterCase {
 	ctx := context.Background()
-	store := func(p WritableSecretProvider, scheme, name, value string) (string, error) {
-		ref, err := p.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: name, Value: value})
+	// owner is the store identity every case writes as, unless it says.
+	const owner, other = "store-0001", "store-0002"
+	storeAs := func(p WritableSecretProvider, who, scheme, name, value string) (string, error) {
+		ref, err := p.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: name, Value: value, Owner: who})
 		switch {
 		case err != nil:
 			return "", fmt.Errorf("store %s: %v", name, err)
@@ -47,6 +50,13 @@ func SecretWriterCases() []SecretWriterCase {
 			return "", fmt.Errorf("store %s answered a reference that carries the value", name)
 		}
 		return ref, nil
+	}
+	store := func(p WritableSecretProvider, scheme, name, value string) (string, error) {
+		return storeAs(p, owner, scheme, name, value)
+	}
+	unowned := func(err error) bool {
+		var refused *extension.SecretRefusal
+		return errors.As(err, &refused) && refused.Code == extension.SecretUnowned
 	}
 	serves := func(p WritableSecretProvider, scheme, ref, want string) error {
 		v, err := p.Serve(ctx, extension.SecretRequest{Scheme: scheme, Reference: ref})
@@ -99,7 +109,7 @@ func SecretWriterCases() []SecretWriterCase {
 			if err != nil {
 				return err
 			}
-			if err := p.Delete(ctx, extension.SecretRequest{Scheme: scheme, Reference: ref}); err != nil {
+			if err := p.Delete(ctx, extension.SecretDelete{Scheme: scheme, Reference: ref, Owner: owner}); err != nil {
 				return fmt.Errorf("delete: %v", err)
 			}
 			v, err := p.Serve(ctx, extension.SecretRequest{Scheme: scheme, Reference: ref})
@@ -107,10 +117,24 @@ func SecretWriterCases() []SecretWriterCase {
 			if v != "" || !errors.As(err, &refused) || !extension.ValidSecretCode(refused.Code) {
 				return fmt.Errorf("a deleted reference answered %q, %v; want a refusal with a safe code", v, err)
 			}
-			if err := p.Delete(ctx, extension.SecretRequest{Scheme: scheme, Reference: ref}); err != nil {
+			if err := p.Delete(ctx, extension.SecretDelete{Scheme: scheme, Reference: ref, Owner: owner}); err != nil {
 				return fmt.Errorf("deleting what is already gone: %v", err)
 			}
 			return nil
+		}},
+		{"other_owner_refused", func(t testing.TB, f SecretWriterFactory) error {
+			p, scheme := f(t)
+			ref, err := store(p, scheme, "app-token", "s3cr3t-one")
+			if err != nil {
+				return err
+			}
+			if _, err := p.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: "app-token", Value: "s3cr3t-two", Owner: other}); !unowned(err) {
+				return fmt.Errorf("another owner's write of the same name answered %v; want a refusal %s", err, extension.SecretUnowned)
+			}
+			if err := p.Delete(ctx, extension.SecretDelete{Scheme: scheme, Reference: ref, Owner: other}); !unowned(err) {
+				return fmt.Errorf("another owner's delete answered %v; want a refusal %s", err, extension.SecretUnowned)
+			}
+			return serves(p, scheme, ref, "s3cr3t-one")
 		}},
 	}
 }

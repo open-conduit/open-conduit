@@ -238,7 +238,9 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			}
 			return h.gitUpstream.RoundTrip(r)
 		}), h.clock.Now),
-		Secrets: &config.SecretStore{File: secretsFile, Keyring: h.keyring, Providers: providers, Cache: cache},
+		Secrets: &config.SecretStore{File: secretsFile, Keyring: h.keyring, Providers: providers, Cache: cache, Owner: func(ctx context.Context) (string, error) {
+			return management.SecretStoreOwner(ctx, served, h.clock.Now)
+		}},
 		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
 			return management.StoredReference(ctx, served, h.clock.Now(), name)
 		}},

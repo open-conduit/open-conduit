@@ -10,6 +10,7 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/extensions/aws"
 	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk/sdktest"
 )
 
@@ -119,7 +120,10 @@ func TestSecretsManagerStore(t *testing.T) {
 	ctx := context.Background()
 	h, fake := secretsHarness(t, true, nil)
 	// The default prefix.
-	got, err := h.StoreSecret(ctx, aws.SecretScheme, "github-token", "ghp_one", nil)
+	store := func(name, value string, config json.RawMessage) (protocol.SecretStoreResult, error) {
+		return h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: name, Value: value, Config: config, Owner: "store-a"})
+	}
+	got, err := store("github-token", "ghp_one", nil)
 	if err != nil || got.Reference != "open-conduit/github-token" || got.Code != "" {
 		t.Fatalf("%+v, %v", got, err)
 	}
@@ -127,7 +131,10 @@ func TestSecretsManagerStore(t *testing.T) {
 		t.Fatalf("stored %q, %v", v, ok)
 	}
 	// The operator's prefix and KMS key.
-	got, err = h.StoreSecret(ctx, aws.SecretScheme, "slack-bot", "xoxb", json.RawMessage(`{"prefix": "prod/oc/", "kms_key_id": "alias/oc"}`))
+	if tags := fake.SecretTags("open-conduit/github-token"); tags[aws.OwnerTag] != "store-a" {
+		t.Fatalf("created with tags %v", tags)
+	}
+	got, err = store("slack-bot", "xoxb", json.RawMessage(`{"prefix": "prod/oc/", "kms_key_id": "alias/oc"}`))
 	if err != nil || got.Reference != "prod/oc/slack-bot" {
 		t.Fatalf("%+v, %v", got, err)
 	}
@@ -135,17 +142,38 @@ func TestSecretsManagerStore(t *testing.T) {
 		t.Fatalf("created with KMS key %q", k)
 	}
 	// A secret scheduled for deletion is restored and replaced.
-	if res, err := h.DeleteSecret(ctx, aws.SecretScheme, "open-conduit/github-token"); err != nil || res.Code != "" {
+	if res, err := h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: aws.SecretScheme, Reference: "open-conduit/github-token", Owner: "store-a"}); err != nil || res.Code != "" {
 		t.Fatalf("%+v, %v", res, err)
 	}
 	if _, _, deleting := fake.Secret("open-conduit/github-token"); !deleting {
 		t.Fatal("delete did not schedule the secret for deletion")
 	}
-	if got, err = h.StoreSecret(ctx, aws.SecretScheme, "github-token", "ghp_two", nil); err != nil || got.Code != "" {
+	if got, err = store("github-token", "ghp_two", nil); err != nil || got.Code != "" {
 		t.Fatalf("%+v, %v", got, err)
 	}
 	if v, _, deleting := fake.Secret("open-conduit/github-token"); v != "ghp_two" || deleting {
 		t.Fatalf("restored %q, deleting %v", v, deleting)
+	}
+	// A secret another store, or something outside Open Conduit, made is
+	// neither replaced nor deleted.
+	fake.AddSecret("open-conduit/terraform-made", "theirs", false)
+	if got, err := store("terraform-made", "mine", nil); err != nil || got.Code != "exists_unowned" {
+		t.Fatalf("untagged: %+v, %v", got, err)
+	}
+	other := protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: "github-token", Value: "clobber", Owner: "store-b"}
+	if got, err := h.StoreSecret(ctx, other); err != nil || got.Code != "exists_unowned" {
+		t.Fatalf("another store's: %+v, %v", got, err)
+	}
+	for _, ref := range []string{"open-conduit/github-token", "open-conduit/terraform-made"} {
+		if res, err := h.DeleteSecret(ctx, protocol.SecretDeleteParams{Scheme: aws.SecretScheme, Reference: ref, Owner: "store-b"}); err != nil || res.Code != "exists_unowned" {
+			t.Fatalf("delete %s: %+v, %v", ref, res, err)
+		}
+	}
+	if v, _, deleting := fake.Secret("open-conduit/github-token"); v != "ghp_two" || deleting {
+		t.Fatalf("another store changed it: %q, %v", v, deleting)
+	}
+	if v, _, _ := fake.Secret("open-conduit/terraform-made"); v != "theirs" {
+		t.Fatalf("replaced an unowned secret: %q", v)
 	}
 	// Refusals carry safe codes, never the value.
 	fake.AddSecret("open-conduit/locked", "x", true)
@@ -160,13 +188,13 @@ func TestSecretsManagerStore(t *testing.T) {
 		if c.config != "" {
 			config = json.RawMessage(c.config)
 		}
-		got, err := h.StoreSecret(ctx, aws.SecretScheme, c.name, "s3cr3t", config)
+		got, err := store(c.name, "s3cr3t", config)
 		if err != nil || got.Code != c.code || got.Reference != "" || strings.Contains(got.Code, "s3cr3t") {
 			t.Errorf("%s: %+v, %v; want %s", name, got, err, c.code)
 		}
 	}
 	h, _ = secretsHarness(t, false, nil)
-	if got, err := h.StoreSecret(ctx, aws.SecretScheme, "a", "b", nil); err != nil || got.Code != "no_identity" {
+	if got, err := h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: "a", Value: "b", Owner: "store-a"}); err != nil || got.Code != "no_identity" {
 		t.Fatalf("%+v, %v", got, err)
 	}
 }

@@ -402,7 +402,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		ref, err := w.Store(ctx, extension.SecretWrite{Scheme: p.Scheme, Name: p.Name, Value: p.Value, Config: p.Config})
+		ref, err := w.Store(ctx, extension.SecretWrite{Scheme: p.Scheme, Name: p.Name, Value: p.Value, Config: p.Config, Owner: p.Owner})
 		var refused *extension.SecretRefusal
 		switch {
 		case errors.As(err, &refused):
@@ -422,7 +422,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		err := w.Delete(ctx, extension.SecretRequest{Scheme: p.Scheme, Reference: p.Reference})
+		err := w.Delete(ctx, extension.SecretDelete{Scheme: p.Scheme, Reference: p.Reference, Owner: p.Owner})
 		var refused *extension.SecretRefusal
 		switch {
 		case errors.As(err, &refused):

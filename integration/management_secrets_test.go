@@ -16,6 +16,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
 )
@@ -86,13 +87,16 @@ func (v *memoryVault) Store(_ context.Context, w extension.SecretWrite) (string,
 	}
 	_ = json.Unmarshal(w.Config, &c)
 	v.config = append(v.config, string(w.Config))
+	if w.Owner == "" {
+		return "", &extension.SecretRefusal{Code: "no_owner"}
+	}
 	ref := "kv/" + c.Prefix + w.Name
 	v.values[ref] = w.Value
 	v.writes++
 	return ref, nil
 }
 
-func (v *memoryVault) Delete(_ context.Context, r extension.SecretRequest) error {
+func (v *memoryVault) Delete(_ context.Context, r extension.SecretDelete) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	delete(v.values, r.Reference)
@@ -490,6 +494,32 @@ func TestManagementProviderSecretStore(t *testing.T) {
 	if len(rows) != 1 || !rows[0].Resolves || rows[0].Store != "fixture-vault" || rows[0].Reference != "fixture-vault:kv/oc/model-key" ||
 		!slices.Equal(rows[0].ReferencedBy, []string{"/scopes/0/secret_refs/direct", "/scopes/0/secret_refs/other"}) {
 		t.Fatalf("listed: %+v", rows)
+	}
+	// A reference the config makes whose text is the stored name is a row
+	// of its own, not removable, and doesn't take over the stored one's.
+	h.vault.mu.Lock()
+	h.vault.values["model-key"] = "operator-managed"
+	h.vault.mu.Unlock()
+	h.applyText(strings.Replace(withStore, `"other": "env:SECRET_FIXTURE_TOKEN"`, `"other": "fixture-vault:model-key"`, 1))
+	list, _ = admin.Secrets(ctx)
+	var direct, written *client.Secret
+	for i, s := range list {
+		switch s.Reference {
+		case "fixture-vault:model-key":
+			direct = &list[i]
+		case "fixture-vault:kv/oc/model-key":
+			written = &list[i]
+		}
+	}
+	if direct == nil || written == nil || direct.Removable || !written.Removable || len(written.ReferencedBy) != 0 ||
+		!slices.Equal(direct.ReferencedBy, []string{"/scopes/0/secret_refs/other"}) || !direct.Resolves {
+		t.Fatalf("colliding names: direct %+v, written %+v", direct, written)
+	}
+	h.applyText(strings.Replace(withStore, `"other": "env:SECRET_FIXTURE_TOKEN"`, `"other": "stored:model-key", "direct": "fixture-vault:kv/oc/model-key"`, 1))
+	// The store's identity is stable, so a later write is still its own.
+	a, err := management.SecretStoreOwner(ctx, h.store, h.clock.Now)
+	if b, _ := management.SecretStoreOwner(ctx, h.store, h.clock.Now); err != nil || a == "" || a != b {
+		t.Fatalf("store identity %q, %q, %v", a, b, err)
 	}
 	// Replacing it writes through again, and what consumers resolve is the
 	// new value at once.

@@ -2,6 +2,8 @@ package management
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -36,6 +38,39 @@ type providerEntry struct {
 	Reference string    `json:"reference"`
 	StoredAt  time.Time `json:"stored_at"`
 	StoredBy  string    `json:"stored_by"`
+}
+
+// ownerRecord keys the secret store's identity in secretsNamespace.
+const ownerRecord = "store_id"
+
+// SecretStoreOwner is the daemon's secret store's stable identity, kept in
+// the coordination store and made on first use, so every host sharing the
+// state answers the same and another installation answers differently. A
+// provider write carries it (config.SecretStore.Owner), so the package
+// replaces or deletes only what this installation stored.
+func SecretStoreOwner(ctx context.Context, store storage.Store, now func() time.Time) (string, error) {
+	var id string
+	err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+		id = ""
+		b, err := tx.Get(secretsNamespace, ownerRecord)
+		if err == nil {
+			if err = json.Unmarshal(b, &id); err != nil || id == "" {
+				return errors.New("stored secret store identity is malformed")
+			}
+			return nil
+		}
+		if !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+		raw := make([]byte, 16)
+		if _, err = rand.Read(raw); err != nil {
+			return err
+		}
+		id = "oc-" + hex.EncodeToString(raw)
+		b, _ = json.Marshal(id)
+		return tx.Put(secretsNamespace, ownerRecord, b)
+	})
+	return id, err
 }
 
 // StoredReference is the provider reference the daemon's secret store
@@ -103,7 +138,11 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	type key struct{ store, name string }
+	// A row is a store and a name, and for a provider's the reference too,
+	// since a provider row's name is the daemon's for one the store wrote
+	// and the reference text for one the config makes, and the two may
+	// match.
+	type key struct{ store, name, ref string }
 	// found maps each row to the reference it reads.
 	found := map[key]string{}
 	names, err := store.FileNames()
@@ -112,7 +151,7 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	for _, n := range names {
-		found[key{config.StoreFile, n}] = config.StoreFile + ":" + n
+		found[key{config.StoreFile, n, ""}] = config.StoreFile + ":" + n
 	}
 	var keyring, provided []storage.Entry
 	if err = s.read(c.ctx, func(tx storage.Tx) error {
@@ -127,7 +166,7 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 	}
 	for _, en := range keyring {
 		n := strings.TrimPrefix(en.Key, config.StoreKeyring+"/")
-		found[key{config.StoreKeyring, n}] = config.StoreKeyring + ":" + n
+		found[key{config.StoreKeyring, n, ""}] = config.StoreKeyring + ":" + n
 	}
 	// The names stored through a provider, by the reference each reads.
 	byRef := map[string]key{}
@@ -137,7 +176,7 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		if json.Unmarshal(en.Value, &e) != nil || config.ProviderScheme(e.Reference) != e.Scheme {
 			continue
 		}
-		k := key{e.Scheme, strings.TrimPrefix(en.Key, providerPrefix)}
+		k := key{e.Scheme, strings.TrimPrefix(en.Key, providerPrefix), e.Reference}
 		found[k], byRef[e.Reference], inProvider[k.name] = e.Reference, k, k
 	}
 	snapshot, _ := s.o.Config.Current()
@@ -148,8 +187,12 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		switch {
 		case byRef[ref] != (key{}):
 			via[byRef[ref]] = append(via[byRef[ref]], pointers...)
-		case scheme == config.StoreKeyring || scheme == config.StoreFile || config.ProviderScheme(ref) != "":
-			k := key{scheme, name}
+		case scheme == config.StoreKeyring || scheme == config.StoreFile:
+			k := key{scheme, name, ""}
+			found[k] = ref
+			via[k] = append(via[k], pointers...)
+		case config.ProviderScheme(ref) != "":
+			k := key{scheme, name, ref}
 			found[k] = ref
 			via[k] = append(via[k], pointers...)
 		}
@@ -162,13 +205,13 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		if !ok {
 			continue
 		}
-		k := key{config.StoredScheme, name}
+		k := key{config.StoredScheme, name, ""}
 		switch {
 		case slices.Contains(names, name):
 			k.store = config.StoreFile
 		case inProvider[name] != (key{}):
 			k = inProvider[name]
-		case found[key{config.StoreKeyring, name}] != "":
+		case found[key{config.StoreKeyring, name, ""}] != "":
 			k.store = config.StoreKeyring
 		}
 		if _, ok := found[k]; !ok {
@@ -181,7 +224,7 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		referencedBy := slices.Clone(via[k])
 		slices.Sort(referencedBy)
 		w := wireSecret{Name: k.name, Store: k.store, Reference: ref, ReferencedBy: referencedBy,
-			Removable: k.store == config.StoreKeyring || k.store == config.StoreFile || inProvider[k.name] == k}
+			Removable: k.store == config.StoreKeyring || k.store == config.StoreFile || (k.ref != "" && inProvider[k.name] == k)}
 		if w.ReferencedBy == nil {
 			w.ReferencedBy = []string{}
 		}
@@ -198,7 +241,10 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		if out[i].Name != out[j].Name {
 			return out[i].Name < out[j].Name
 		}
-		return out[i].Store < out[j].Store
+		if out[i].Store != out[j].Store {
+			return out[i].Store < out[j].Store
+		}
+		return out[i].Reference < out[j].Reference
 	})
 	def := ""
 	if snapshot != nil {

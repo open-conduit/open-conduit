@@ -21,6 +21,7 @@ type vault struct {
 	answer string
 	fail   error
 	config json.RawMessage
+	owner  string
 }
 
 func (v *vault) Serve(_ context.Context, r extension.SecretRequest) (string, error) {
@@ -38,7 +39,7 @@ func (v *vault) Store(_ context.Context, w extension.SecretWrite) (string, error
 	if v.fail != nil {
 		return "", v.fail
 	}
-	v.config = w.Config
+	v.config, v.owner = w.Config, w.Owner
 	ref := "kv/" + w.Name
 	v.values[ref] = w.Value
 	if v.answer != "" {
@@ -47,7 +48,7 @@ func (v *vault) Store(_ context.Context, w extension.SecretWrite) (string, error
 	return ref, nil
 }
 
-func (v *vault) Delete(_ context.Context, r extension.SecretRequest) error {
+func (v *vault) Delete(_ context.Context, r extension.SecretDelete) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.fail != nil {
@@ -63,8 +64,10 @@ func (v *vault) set(ref, value string) {
 	v.values[ref] = value
 }
 
+func fixedOwner(context.Context) (string, error) { return "store-0001", nil }
+
 func storeWith(v extension.SecretProvider, policy *Policy, cache *SecretCache) *SecretStore {
-	return &SecretStore{Policy: policy, Cache: cache, Providers: func(scheme string) (extension.SecretProvider, string, bool) {
+	return &SecretStore{Policy: policy, Cache: cache, Owner: fixedOwner, Providers: func(scheme string) (extension.SecretProvider, string, bool) {
 		return v, "vault", scheme == "vault"
 	}}
 }
@@ -76,7 +79,7 @@ func TestSecretStoreProvide(t *testing.T) {
 	v := &vault{values: map[string]string{}}
 	s := storeWith(v, nil, nil)
 	ref, err := s.Provide(ctx, "vault", "api", "s3cr3t", json.RawMessage(`{"mount":"kv"}`))
-	if err != nil || ref != "vault:kv/api" || v.values["kv/api"] != "s3cr3t" || string(v.config) != `{"mount":"kv"}` {
+	if err != nil || ref != "vault:kv/api" || v.values["kv/api"] != "s3cr3t" || string(v.config) != `{"mount":"kv"}` || v.owner != "store-0001" {
 		t.Fatalf("%q %v %+v", ref, err, v)
 	}
 	if err = s.Unprovide(ctx, ref); err != nil || len(v.values) != 0 {
@@ -116,7 +119,7 @@ func TestSecretStoreProvide(t *testing.T) {
 // A provider that hangs is cut off at the store's timeout.
 func TestSecretStoreProvideTimesOut(t *testing.T) {
 	hang := &hangingWriter{}
-	s := &SecretStore{Timeout: time.Millisecond, Providers: func(string) (extension.SecretProvider, string, bool) { return hang, "vault", true }}
+	s := &SecretStore{Timeout: time.Millisecond, Owner: fixedOwner, Providers: func(string) (extension.SecretProvider, string, bool) { return hang, "vault", true }}
 	_, err := s.Provide(context.Background(), "vault", "api", "v", nil)
 	var r *StoreRefusal
 	if !errors.As(err, &r) || r.Code != "timeout" {
@@ -131,7 +134,7 @@ func (hangingWriter) Store(ctx context.Context, _ extension.SecretWrite) (string
 	<-ctx.Done()
 	return "", ctx.Err()
 }
-func (hangingWriter) Delete(ctx context.Context, _ extension.SecretRequest) error {
+func (hangingWriter) Delete(ctx context.Context, _ extension.SecretDelete) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -191,7 +194,7 @@ func TestSecretStoreWriteInvalidatesCache(t *testing.T) {
 	if got, _ := r.For("github").Resolve(ctx, "vault:kv/api"); got != "old" {
 		t.Fatalf("cache not in use: %q", got)
 	}
-	s := &SecretStore{Providers: providers, Cache: cache}
+	s := &SecretStore{Providers: providers, Cache: cache, Owner: fixedOwner}
 	if _, err := s.Provide(ctx, "vault", "api", "new", nil); err != nil {
 		t.Fatal(err)
 	}
