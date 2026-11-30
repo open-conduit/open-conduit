@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/aws/awstest"
@@ -127,4 +129,18 @@ func TestS3Config(t *testing.T) {
 			t.Errorf("%s: err = %v", body, err)
 		}
 	}
+}
+
+// The S3 destination passes the shared backup destination cases against
+// the fake, each target a prefix of its own in one bucket.
+func TestS3BackupConformance(t *testing.T) {
+	conformance.RunBackup(t, func(t testing.TB) conformance.BackupHarness {
+		s, target, fake := s3Harness(t.(*testing.T))
+		n := 0
+		return conformance.BackupHarness{Destination: s, Target: func(testing.TB) extension.BackupTarget {
+			n++
+			raw, _ := json.Marshal(S3Config{Bucket: "backups", Region: FixtureRegion, Prefix: fmt.Sprintf("oc/target-%d", n), Endpoint: fake.URL})
+			return extension.BackupTarget{Name: target.Name, Config: domain.Payload{Schema: extension.BackupDestinationConfigSchema, Data: raw}}
+		}}
+	})
 }

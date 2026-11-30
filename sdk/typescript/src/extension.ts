@@ -8,6 +8,12 @@
 // serves protocol version 1 on stdin and stdout until stdin closes.
 
 import { randomBytes } from "node:crypto";
+import {
+  type BackupDestinationSpec,
+  type BackupHandler,
+  BackupUploads,
+  backupHandler,
+} from "./backup.ts";
 import { type Readable, Writable } from "node:stream";
 import {
   Code,
@@ -31,6 +37,11 @@ import {
 import {
   type AcceptedEvent,
   type Authority,
+  BackupAbortParams,
+  BackupFilesParams,
+  BackupListParams,
+  BackupReadParams,
+  BackupWriteParams,
   type CertificationFile,
   CheckRunParams,
   type CheckRunResult,
@@ -791,6 +802,7 @@ export class Extension {
   readonly #secrets = new Map<string, SecretSchemeSpec>();
   readonly #verifiers = new Map<string, VerifierHandler>();
   readonly #containers = new Map<string, ContainerHandler>();
+  readonly #backups = new Map<string, BackupHandler>();
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1254,6 +1266,29 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers a backup destination type and declares it (manifest
+   * backup_destinations): settings.backup.destinations may then name the
+   * type, whose config validate (kind backup_destination) checks against
+   * spec.config and spec.validate, and the host stores bundles with it
+   * through backup_destination.*.
+   */
+  backupDestination<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: BackupDestinationSpec<S>,
+  ): this {
+    if (this.#backups.has(type))
+      throw new Error(
+        `sdk: backup destination type ${type} is registered twice`,
+      );
+    this.#backups.set(type, backupHandler(spec, validateConfig));
+    (this.manifest.provides.backup_destinations ??= []).push({
+      type,
+      ...(spec.fields && spec.fields.length > 0 ? { fields: spec.fields } : {}),
+    });
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -1357,6 +1392,7 @@ export class Extension {
     secrets: Map<string, SecretSchemeSpec>;
     verifiers: Map<string, VerifierHandler>;
     containers: Map<string, ContainerHandler>;
+    backups: Map<string, BackupHandler>;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1369,6 +1405,7 @@ export class Extension {
       secrets: this.#secrets,
       verifiers: this.#verifiers,
       containers: this.#containers,
+      backups: this.#backups,
       migrate: this.#migrate,
     };
   }
@@ -1649,6 +1686,8 @@ export class Server {
   #sources = new Map<string, Registered>();
   /** Emissions' commits, by commit ID, until the host has had its chance to call them. */
   readonly #commits = new Map<string, (emitted: Emitted) => unknown>();
+  /** The backup uploads in progress. */
+  readonly #uploads: BackupUploads;
 
   constructor(ext: Extension, input: Readable, output: Writable) {
     this.#ext = ext;
@@ -1665,6 +1704,11 @@ export class Server {
     this.host = new Host((method, p, signal) =>
       this.#conn.call(method, p, signal),
     );
+    this.#uploads = new BackupUploads(
+      (type) => ext._served().backups.get(type),
+      this.host,
+    );
+    void this.#conn.done.then(() => this.#uploads.close());
   }
 
   /** Resolves when the connection ends. */
@@ -1712,6 +1756,8 @@ export class Server {
           await served.verifiers.get(p.type)?.validate(p.config);
         if (p.kind === "container")
           await served.containers.get(p.type)?.validate(p.config);
+        if (p.kind === "backup_destination")
+          await served.backups.get(p.type)?.validate(p.config);
         return {};
       }
       case "operation.call":
@@ -1854,6 +1900,25 @@ export class Server {
           return {};
         });
       }
+      case "backup_destination.write":
+        return this.#uploads.write(params(BackupWriteParams, raw));
+      case "backup_destination.abort":
+        return this.#uploads.abort(params(BackupAbortParams, raw));
+      case "backup_destination.list":
+        return this.#uploads.list(params(BackupListParams, raw), {
+          host: this.host,
+          signal,
+        });
+      case "backup_destination.files":
+        return this.#uploads.files(params(BackupFilesParams, raw), {
+          host: this.host,
+          signal,
+        });
+      case "backup_destination.read":
+        return this.#uploads.read(params(BackupReadParams, raw), {
+          host: this.host,
+          signal,
+        });
       case "credential.verify": {
         const p = params(CredentialVerifyParams, raw);
         const v = served.verifiers.get(p.type);

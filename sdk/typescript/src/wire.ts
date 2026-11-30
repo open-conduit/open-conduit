@@ -951,6 +951,236 @@ export const ArtifactRef = t.object(
 );
 export type ArtifactRef = Infer<typeof ArtifactRef>;
 
+// backup_destination.* (protocol/surfaces.go): the host stores a backup
+// bundle's files with a package's destination and fetches them back, a
+// file at a time in chunks of at most MaxChunkBytes. Chunks are base64.
+
+export const BackupTargetParams = t.object(
+  {
+    // The declared destination type.
+    type: t.string(),
+    // The operator's name for the destination.
+    name: t.string(),
+    // Its config (schema core.config.backup_destination.v1), as the operator wrote it.
+    config: Payload,
+  },
+  open,
+);
+export type BackupTargetParams = Infer<typeof BackupTargetParams>;
+
+export const BackupWriteParams = t.object(
+  {
+    target: BackupTargetParams,
+    bundle: t.string(),
+    path: t.string(),
+    // The whole file's size.
+    size: t.integer(),
+    // The host's ID for this put.
+    upload: t.string(),
+    offset: t.integer(),
+    chunk: t.optional(t.string()),
+    // The last chunk: the answer says the file is stored.
+    final: t.optional(t.boolean()),
+  },
+  open,
+);
+export type BackupWriteParams = Infer<typeof BackupWriteParams>;
+
+export const BackupAbortParams = t.object(
+  {
+    upload: t.string(),
+  },
+  open,
+);
+export type BackupAbortParams = Infer<typeof BackupAbortParams>;
+
+export const BackupListParams = t.object(
+  {
+    target: BackupTargetParams,
+  },
+  open,
+);
+export type BackupListParams = Infer<typeof BackupListParams>;
+
+export const BackupListResult = t.object(
+  {
+    bundles: t.nullable(t.array(t.string())),
+  },
+  open,
+);
+export type BackupListResult = Infer<typeof BackupListResult>;
+
+export const BackupFilesParams = t.object(
+  {
+    target: BackupTargetParams,
+    bundle: t.string(),
+  },
+  open,
+);
+export type BackupFilesParams = Infer<typeof BackupFilesParams>;
+
+export const BackupFileEntry = t.object(
+  {
+    path: t.string(),
+    size: t.integer(),
+  },
+  open,
+);
+export type BackupFileEntry = Infer<typeof BackupFileEntry>;
+
+export const BackupFilesResult = t.object(
+  {
+    files: t.nullable(t.array(BackupFileEntry)),
+  },
+  open,
+);
+export type BackupFilesResult = Infer<typeof BackupFilesResult>;
+
+export const BackupReadParams = t.object(
+  {
+    target: BackupTargetParams,
+    bundle: t.string(),
+    path: t.string(),
+    offset: t.integer(),
+    // At most MaxChunkBytes.
+    length: t.integer(),
+  },
+  open,
+);
+export type BackupReadParams = Infer<typeof BackupReadParams>;
+
+export const BackupReadResult = t.object(
+  {
+    chunk: t.optional(t.string()),
+    // The part reaches the file's end.
+    eof: t.optional(t.boolean()),
+  },
+  open,
+);
+export type BackupReadResult = Infer<typeof BackupReadResult>;
+
+// The artifact provider protocol (protocol/artifactstore): not the
+// extension protocol, but a store process the state directory's
+// storage.json names, which the host starts and speaks JSON-RPC to.
+// Chunks are base64, at most ArtifactStoreChunk bytes.
+
+export const ArtifactStoreInitializeParams = t.object(
+  {
+    version: t.integer(),
+    // The store to open, in the provider's own terms.
+    location: t.string(),
+  },
+  open,
+);
+export type ArtifactStoreInitializeParams = Infer<
+  typeof ArtifactStoreInitializeParams
+>;
+
+export const ArtifactStoreInitializeResult = t.object(
+  {
+    version: t.integer(),
+    // Whether another host can reach what the store holds; left out, no claim either way.
+    shared: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ArtifactStoreInitializeResult = Infer<
+  typeof ArtifactStoreInitializeResult
+>;
+
+export const ArtifactStoreRef = t.object(
+  {
+    id: t.string(),
+    size: t.integer(),
+    media_type: t.string(),
+    sha256: t.optional(t.string()),
+  },
+  open,
+);
+export type ArtifactStoreRef = Infer<typeof ArtifactStoreRef>;
+
+export const ArtifactStoreCreateParams = t.object(
+  {
+    media_type: t.string(),
+  },
+  open,
+);
+export type ArtifactStoreCreateParams = Infer<typeof ArtifactStoreCreateParams>;
+
+export const ArtifactStoreHandle = t.object(
+  {
+    handle: t.string(),
+  },
+  open,
+);
+export type ArtifactStoreHandle = Infer<typeof ArtifactStoreHandle>;
+
+export const ArtifactStoreChunkParams = t.object(
+  {
+    handle: t.string(),
+    chunk: t.nullable(t.string()),
+  },
+  open,
+);
+export type ArtifactStoreChunkParams = Infer<typeof ArtifactStoreChunkParams>;
+
+export const ArtifactStoreReadResult = t.object(
+  {
+    chunk: t.optional(t.string()),
+    eof: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ArtifactStoreReadResult = Infer<typeof ArtifactStoreReadResult>;
+
+export const ArtifactStoreClaimParams = t.object(
+  {
+    // The claiming installation's ID.
+    installation: t.string(),
+    // Replace another installation's claim (an operator's forced takeover).
+    take_over: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ArtifactStoreClaimParams = Infer<typeof ArtifactStoreClaimParams>;
+
+export const ArtifactStoreCheckOwnerParams = t.object(
+  {
+    installation: t.string(),
+  },
+  open,
+);
+export type ArtifactStoreCheckOwnerParams = Infer<
+  typeof ArtifactStoreCheckOwnerParams
+>;
+
+export const ArtifactStoreListParams = t.object(
+  {
+    after: t.optional(t.string()),
+    limit: t.integer(),
+  },
+  open,
+);
+export type ArtifactStoreListParams = Infer<typeof ArtifactStoreListParams>;
+
+export const ArtifactStoreListItem = t.object(
+  {
+    ref: ArtifactStoreRef,
+    // When it was committed (RFC 3339).
+    published_at: t.string(),
+  },
+  open,
+);
+export type ArtifactStoreListItem = Infer<typeof ArtifactStoreListItem>;
+
+export const ArtifactStoreListResult = t.object(
+  {
+    items: t.nullable(t.array(ArtifactStoreListItem)),
+  },
+  open,
+);
+export type ArtifactStoreListResult = Infer<typeof ArtifactStoreListResult>;
+
 // Ingress: sources, deliveries, push and reconcile (protocol.Source and on).
 
 /** A source's namespace (its correlation keys' source) in a scope. */
@@ -1496,6 +1726,16 @@ export const SecretSchemeDecl = t.object(
 );
 export type SecretSchemeDecl = Infer<typeof SecretSchemeDecl>;
 
+export const BackupDestinationDecl = t.object(
+  {
+    type: t.string(),
+    // The destination config's fields.
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type BackupDestinationDecl = Infer<typeof BackupDestinationDecl>;
+
 export const ContainerDecl = t.object(
   {
     type: t.string(),
@@ -1530,6 +1770,7 @@ export const Provides = t.object(
     verifiers: t.optional(t.array(VerifierDecl)),
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),
     containers: t.optional(t.array(ContainerDecl)),
+    backup_destinations: t.optional(t.array(BackupDestinationDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
   },

@@ -18,7 +18,8 @@
 // real clock, the network or the operator's config: the clock is a
 // TestClock the test moves, fixed at testStart until it does.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import type { BackupChunk, BackupFile } from "./backup.ts";
 import { PassThrough } from "node:stream";
 import {
   Code,
@@ -28,11 +29,14 @@ import {
 } from "./errors.ts";
 import { ContainerLabel, type Extension } from "./extension.ts";
 import { base64, toBytes, type Value } from "./host.ts";
-import { Conn } from "./jsonrpc.ts";
+import { Conn, MaxChunkBytes } from "./jsonrpc.ts";
 import { type Infer, type Type, matches, t } from "./schema.ts";
 import {
   type AcceptedEvent,
   type ArtifactRef,
+  BackupFilesResult,
+  BackupListResult,
+  BackupReadResult,
   type Authority,
   type CheckRunResult,
   type ConfigEntry,
@@ -189,6 +193,55 @@ export interface TestCredentialVerifier {
   verify(
     token: string,
   ): Promise<{ subject: string; groups: string[]; expiresAt: Date }>;
+}
+
+/**
+ * A backup destination under one configured target, reached over the wire
+ * as the host reaches it (TestHost.backupDestination).
+ */
+export interface TestBackupDestination {
+  /**
+   * Puts one file as the host does: in chunks of at most MaxChunkBytes
+   * under a fresh upload ID, the last one final. If body fails, or ends
+   * before file.size, the upload is aborted and put rejects.
+   */
+  put(
+    bundle: string,
+    file: BackupFile,
+    body: Uint8Array | AsyncIterable<Uint8Array>,
+  ): Promise<void>;
+  list(): Promise<string[]>;
+  files(bundle: string): Promise<BackupFile[]>;
+  /** One backup_destination.read, its length capped at MaxChunkBytes as the host caps it. */
+  read(
+    bundle: string,
+    path: string,
+    offset: number,
+    length: number,
+  ): Promise<BackupChunk>;
+}
+
+/** Reads exactly n bytes from it, or fewer at its end. */
+async function readUpTo(
+  it: AsyncIterator<Uint8Array>,
+  held: { rest: Uint8Array },
+  n: number,
+): Promise<Uint8Array> {
+  const out = new Uint8Array(n);
+  let got = 0;
+  while (got < n) {
+    if (held.rest.length === 0) {
+      const r = await it.next();
+      if (r.done) break;
+      held.rest = r.value;
+      continue;
+    }
+    const take = Math.min(n - got, held.rest.length);
+    out.set(held.rest.subarray(0, take), got);
+    held.rest = held.rest.subarray(take);
+    got += take;
+  }
+  return out.subarray(0, got);
 }
 
 /** One committed artifact. */
@@ -836,6 +889,106 @@ export class TestHost {
           ...(at.tokenFile ? { token_file: at.tokenFile } : {}),
           ...(at.sameHost ? { same_host: true } : {}),
         }),
+    };
+  }
+
+  /**
+   * The extension's backup destination of type under one configured
+   * target, as the host reaches it over the wire (extproc's
+   * remoteBackupDestination). Unless given, the target's name is
+   * "sdktest-destination" and its config empty.
+   */
+  backupDestination(
+    type: string,
+    o: { name?: string; config?: unknown } = {},
+  ): TestBackupDestination {
+    const target = {
+      type,
+      name: o.name ?? "sdktest-destination",
+      config: {
+        schema: "core.config.backup_destination.v1",
+        data: o.config ?? {},
+      },
+    };
+    const done = t.object({}, { open: true });
+    return {
+      put: async (bundle, file, body) => {
+        const upload = randomBytes(16).toString("hex");
+        const source =
+          body instanceof Uint8Array
+            ? (async function* () {
+                yield body;
+              })()
+            : body;
+        const it = source[Symbol.asyncIterator]();
+        const held = { rest: new Uint8Array() };
+        let started = false;
+        try {
+          for (let offset = 0; ;) {
+            const want = Math.min(file.size - offset, MaxChunkBytes);
+            const chunk = await readUpTo(it, held, want);
+            if (chunk.length < want)
+              throw new Error(`reading ${file.path}: unexpected end`);
+            const final = offset + want === file.size;
+            started = true;
+            result(
+              done,
+              "backup_destination.write",
+              await this.#conn.call("backup_destination.write", {
+                target,
+                bundle,
+                path: file.path,
+                size: file.size,
+                upload,
+                offset,
+                ...(chunk.length > 0 ? { chunk: base64(chunk) } : {}),
+                ...(final ? { final: true } : {}),
+              }),
+            );
+            offset += want;
+            if (final) return;
+          }
+        } catch (err) {
+          if (started)
+            await this.#conn
+              .call("backup_destination.abort", { upload })
+              .catch(() => {});
+          throw err;
+        } finally {
+          await it.return?.();
+        }
+      },
+      list: async () =>
+        result(
+          BackupListResult,
+          "backup_destination.list",
+          await this.#conn.call("backup_destination.list", { target }),
+        ).bundles ?? [],
+      files: async (bundle) =>
+        (
+          result(
+            BackupFilesResult,
+            "backup_destination.files",
+            await this.#conn.call("backup_destination.files", {
+              target,
+              bundle,
+            }),
+          ).files ?? []
+        ).map((f) => ({ path: f.path, size: f.size })),
+      read: async (bundle, path, offset, length) => {
+        const out = result(
+          BackupReadResult,
+          "backup_destination.read",
+          await this.#conn.call("backup_destination.read", {
+            target,
+            bundle,
+            path,
+            offset,
+            length: Math.min(length, MaxChunkBytes),
+          }),
+        );
+        return { chunk: bytes(out.chunk), eof: out.eof === true };
+      },
     };
   }
 
@@ -1489,3 +1642,17 @@ export {
   type PlacerFixture,
 } from "./containertest.ts";
 export { ForwardAuthority } from "./forwardca.ts";
+export {
+  type ArtifactCase,
+  type ArtifactFixture,
+  type BackupCase,
+  type BackupTargets,
+  type TestArtifactProvider,
+  type TestArtifactStore,
+  type TestArtifactWriter,
+  artifactCases,
+  backupCases,
+  checkArtifactStore,
+  checkBackupDestination,
+  testArtifactProvider,
+} from "./storetest.ts";
