@@ -712,26 +712,36 @@ const soakDelivery = 2 * time.Second
 const soakOpenStates = "ready,running,waiting"
 
 // soakPools are the soak's capacity pools by the scopes whose Work runs in
-// each, all at the default limit of 4: agent turns, and the shell jobs the
-// closed loop and the webhook deliveries start.
+// each: agent turns, and the shell jobs the closed loop and the webhook
+// deliveries start.
 var soakPools = []struct {
 	name   string
 	scopes []string
 }{{"agent", []string{"agents"}}, {"job", []string{"jobs", "eng", "support"}}}
 
-const soakSlots = 4
+// A pool with ready Work starts something within seconds: its fakes finish
+// in 5 s at most, so a slot frees and the next pass fills it. The soak
+// calls a pool stalled when it has had ready Work, and started none of it,
+// for soakStallAfter while the host loop completed at least soakStallPasses
+// passes, and calls the loop stuck when it completes no pass for
+// soakStuckAfter. Starts are counted, not slots: a slot can be held by an
+// attempt with nothing behind it, and on a slow host an attempt spends
+// seconds launching before it counts as running.
+const (
+	soakStallAfter  = time.Minute
+	soakStallPasses = 20
+	soakStuckAfter  = 2 * time.Minute
+)
 
-// soakStallAfter is how long a pool may have ready Work and a free slot
-// before the soak calls it stalled. A slot frees for a moment between one
-// attempt's end and the next one's start, a pass or two of 50 ms; this is
-// hundreds of passes, and longer than the slowest pass doctor has shown.
-const soakStallAfter = 30 * time.Second
+// soakStartedStates are the states of Work that has started: each soak Work
+// runs once.
+const soakStartedStates = "running,waiting,completed,failed,cancelled"
 
-// readyIn counts the ready Work in the scopes.
-func readyIn(d *drill, scopes []string) (int, error) {
+// countIn is how many Work in the scopes are in the states.
+func countIn(d *drill, scopes []string, states string) (int, error) {
 	n := 0
 	for _, scope := range scopes {
-		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {scope}, "state": {"ready"}, "limit": {"1"}})
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {scope}, "state": {states}, "limit": {"1"}})
 		if err != nil {
 			return 0, err
 		}
@@ -742,37 +752,45 @@ func readyIn(d *drill, scopes []string) (int, error) {
 	return n, nil
 }
 
-// watchStarts checks every second that no pool leaves ready Work waiting
-// with a slot free for longer than soakStallAfter. It returns what it saw
-// when one does, after calling stop, or "" once ctx ends.
+// watchStarts checks every second that each pool keeps starting its ready
+// Work and that the host loop keeps passing. It returns what it saw when
+// either stops, after calling stop, or "" once ctx ends.
 func watchStarts(ctx context.Context, d *drill, stop func()) string {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
-	since := make([]time.Time, len(soakPools))
-	passes := make([]int, len(soakPools))
+	type watch struct {
+		since           time.Time
+		started, passes int
+	}
+	watches := make([]watch, len(soakPools))
+	passes, passedAt := d.passes(), time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return ""
 		case <-tick.C:
 		}
+		now := time.Now()
+		if p := d.passes(); p != passes {
+			passes, passedAt = p, now
+		} else if now.Sub(passedAt) > soakStuckAfter {
+			stop()
+			return fmt.Sprintf("the host loop completed no pass for %s, since %s, at %d passes", now.Sub(passedAt).Round(time.Second), passedAt.UTC().Format(time.RFC3339), passes)
+		}
 		for i, pool := range soakPools {
-			ready, err := readyIn(d, pool.scopes)
-			running := 0
-			for _, scope := range pool.scopes {
-				running += runningIn(d, scope)
-			}
-			if err != nil || ready == 0 || running >= soakSlots {
-				since[i] = time.Time{}
+			ready, err1 := countIn(d, pool.scopes, "ready")
+			started, err2 := countIn(d, pool.scopes, soakStartedStates)
+			w := &watches[i]
+			if err1 != nil || err2 != nil || ready == 0 || started != w.started || w.since.IsZero() {
+				*w = watch{since: now, started: started, passes: passes}
+				if ready == 0 {
+					w.since = time.Time{}
+				}
 				continue
 			}
-			now := time.Now()
-			if since[i].IsZero() {
-				since[i], passes[i] = now, d.passes()
-			}
-			if waited := now.Sub(since[i]); waited > soakStallAfter {
+			if waited := now.Sub(w.since); waited > soakStallAfter && passes-w.passes >= soakStallPasses {
 				stop()
-				return fmt.Sprintf("the %s pool left %d ready Work waiting with %d of %d slots running for %s, since %s, while the host loop completed %d passes", pool.name, ready, running, soakSlots, waited.Round(time.Second), since[i].UTC().Format(time.RFC3339), d.passes()-passes[i])
+				return fmt.Sprintf("the %s pool started none of its %d ready Work for %s, since %s, while the host loop completed %d passes", pool.name, ready, waited.Round(time.Second), w.since.UTC().Format(time.RFC3339), passes-w.passes)
 			}
 		}
 	}
