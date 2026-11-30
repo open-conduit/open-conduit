@@ -284,10 +284,11 @@ func TestForward(t *testing.T) {
 			t.Error("the gateway called a forward served in cleartext")
 		}
 	})
-	// Told no host, the gateway dials the one the host names beside the
-	// port, so a run follows the forward to a daemon on another address
-	// (a successor after a takeover) without restarting; one told a host
-	// at its start keeps dialling it (the control).
+	// Given a host file, the gateway dials the host it names for each
+	// connection, so a run follows the forward to a daemon on another
+	// address (a successor after a takeover) without restarting; one told
+	// a host at its start keeps dialling it, though the host file beside the
+	// port names another (the control, and the default without the flag).
 	t.Run("tcp follows the host", func(t *testing.T) {
 		if l, err := net.Listen("tcp", "[::1]:0"); err != nil {
 			t.Skip("no IPv6 loopback to stand in for a second address")
@@ -297,9 +298,9 @@ func TestForward(t *testing.T) {
 		for _, pinned := range []bool{false, true} {
 			dir := shortDir(t)
 			port := filepath.Join(dir, extension.ForwardPortFile)
-			o := Options{Socket: filepath.Join(dir, "fwd.sock"), Forward: "tcp:" + port}
+			o := Options{Socket: filepath.Join(dir, "fwd.sock"), Forward: "tcp:" + port, ForwardHostFile: filepath.Join(dir, extension.ForwardHostFile)}
 			if pinned {
-				o.ForwardHost = "::1"
+				o.ForwardHost, o.ForwardHostFile = "::1", ""
 			}
 			g := start(t, o)
 			serve := func(host, answer string) {
@@ -351,6 +352,13 @@ func TestParse(t *testing.T) {
 	o, err := Parse([]string{"--listen", ":3128", "--allow", "a.test, b.test", "--allow", "c.test:443", "--socket", "/s", "--forward", "unix:/t"})
 	if err != nil || o.Listen != ":3128" || strings.Join(o.Allow, " ") != "a.test b.test c.test:443" || o.Socket != "/s" || o.Forward != "unix:/t" {
 		t.Fatalf("%+v %v", o, err)
+	}
+	if o, err := Parse([]string{"--forward", "tcp:/t/toolbelt.port", "--forward-host-file", "/t/toolbelt.host"}); err != nil || o.ForwardHostFile != "/t/toolbelt.host" || o.ForwardHost != "" {
+		t.Fatalf("%+v %v", o, err)
+	}
+	// The host is fixed or read from a file, never both.
+	if _, err := Start(Options{Listen: "127.0.0.1:0", Socket: "/tmp/x.sock", Forward: "tcp:/t", ForwardHost: "a", ForwardHostFile: "/t"}); err == nil {
+		t.Error("a forward host and a host file were both accepted")
 	}
 	if _, err := Parse([]string{"--bogus", "x"}); err == nil {
 		t.Error("an unknown flag was accepted")

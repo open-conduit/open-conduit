@@ -3,11 +3,12 @@ package integration_test
 // A takeover drill for a run that reaches its toolbelt through a TCP
 // forward from a machine that shares no filesystem with either daemon
 // (#1014). The run's client is the gateway, started once with the run and
-// never restarted. The holder serves the execution's toolbelt at one
+// never restarted, following the host in the delivered toolbelt.host
+// (--forward-host-file). The holder serves the execution's toolbelt at one
 // address; it goes, and a successor serves it at another, under its own
 // CA, port and token. The successor's reattach hands the run the new
-// material through the provider, and the gateway, told no host, dials the
-// one the material names: the run's next call reaches the successor. The
+// material through the provider, and the gateway dials the host the
+// material names: the run's next call reaches the successor. The
 // controls: a gateway pinned to the holder's address at its start, and a
 // provider that delivers the material only at the launch, never reach it.
 
@@ -182,6 +183,8 @@ func runForwardTakeover(t *testing.T, pinGateway, deliverOnce bool) (string, err
 	o := gateway.Options{Listen: "127.0.0.1:0", Socket: filepath.Join(machine, "gw.sock"), Forward: "tcp:" + filepath.Join(machine, "toolbelt", extension.ForwardPortFile), Log: io.Discard}
 	if pinGateway {
 		o.ForwardHost = "::1"
+	} else {
+		o.ForwardHostFile = filepath.Join(machine, "toolbelt", extension.ForwardHostFile)
 	}
 	g, err := gateway.Start(o)
 	if err != nil {

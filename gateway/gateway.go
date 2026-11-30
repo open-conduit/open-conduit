@@ -44,7 +44,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -67,11 +66,13 @@ type Options struct {
 	// mutual TLS, with the CA and client certificate the host writes
 	// beside the file (extension.DialForward).
 	Forward string
-	// ForwardHost is the host a tcp forward dials. Empty dials the address
-	// in extension.ForwardHostFile beside the port file, read for each
-	// connection, so a run follows the forward to a daemon that took over
-	// on another machine; with no such file, DefaultForwardHost.
+	// ForwardHost is the host a tcp forward dials (DefaultForwardHost).
 	ForwardHost string
+	// ForwardHostFile, instead, is a file holding the host a tcp forward
+	// dials, read for each connection (extension.ForwardHostFile, beside
+	// the port file the host writes or a provider delivers), so a run
+	// follows the forward to a daemon that took over at another address.
+	ForwardHostFile string
 	// Dial reaches a checked address (net.Dialer's when nil).
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// Resolve looks a name up (the system resolver's when nil).
@@ -97,6 +98,12 @@ type Gateway struct {
 func Start(o Options) (*Gateway, error) {
 	if o.Listen == "" {
 		o.Listen = ":3128"
+	}
+	if o.ForwardHost != "" && o.ForwardHostFile != "" {
+		return nil, errors.New("a forward's host is given by --forward-host or --forward-host-file, not both")
+	}
+	if o.ForwardHost == "" {
+		o.ForwardHost = DefaultForwardHost
 	}
 	if o.Dial == nil {
 		d := &net.Dialer{Timeout: 30 * time.Second}
@@ -444,26 +451,30 @@ func (g *Gateway) dialToolbelt() (net.Conn, error) {
 	}
 	file, _ := strings.CutPrefix(g.o.Forward, "tcp:")
 	host := g.o.ForwardHost
-	if host == "" {
-		if _, err := os.Stat(filepath.Join(filepath.Dir(file), extension.ForwardHostFile)); err != nil {
-			host = DefaultForwardHost
+	if g.o.ForwardHostFile != "" {
+		raw, err := os.ReadFile(g.o.ForwardHostFile)
+		if err != nil {
+			return nil, fmt.Errorf("no toolbelt forward host: %v", err)
+		}
+		if host = strings.TrimSpace(string(raw)); host == "" {
+			return nil, errors.New("the toolbelt forward host file is empty")
 		}
 	}
 	return extension.DialForward(context.Background(), file, host)
 }
 
-// DefaultForwardHost is the host a tcp forward dials when it is told none
-// and the host wrote no extension.ForwardHostFile (one older than it).
+// DefaultForwardHost is the host a tcp forward dials when it is told none.
 const DefaultForwardHost = "host.docker.internal"
 
 // Parse reads `serve` flags, the image's contract: --listen (the proxy's
 // address, default :3128), --allow (hosts, host:port or *.domain,
 // comma-separated, may repeat), --socket (the forward's unix socket; none
 // when unset), --forward (unix:<socket> or tcp:<port file>, needed with
-// --socket) and --forward-host (the host a tcp forward dials; by default
-// the one in toolbelt.host beside the port file, read for each connection,
-// or host.docker.internal without one). An unknown flag is an error, so a caller written
-// against a newer contract fails rather than running unconfined.
+// --socket), --forward-host (the host a tcp forward dials, default
+// host.docker.internal) and --forward-host-file (a file holding that host
+// instead, read for each connection). An unknown flag is an error, so a
+// caller written against a newer contract fails rather than running
+// unconfined.
 func Parse(args []string) (Options, error) {
 	var o Options
 	for i := 0; i < len(args); i++ {
@@ -488,6 +499,8 @@ func Parse(args []string) (Options, error) {
 			o.Forward = value
 		case "--forward-host":
 			o.ForwardHost = value
+		case "--forward-host-file":
+			o.ForwardHostFile = value
 		default:
 			return Options{}, fmt.Errorf("unknown flag %s", name)
 		}

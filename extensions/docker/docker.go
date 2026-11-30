@@ -817,12 +817,6 @@ func (p *Provider) gateway(ctx context.Context, d Plan, name, network string, la
 	args = append(args, d.Gateway.Image, "serve", "--listen", ":"+GatewayPort, "--allow", strings.Join(d.Gateway.Allow, ","))
 	if d.Gateway.Forward != "" {
 		args = append(args, "--socket", ToolbeltSocket, "--forward", d.Gateway.Forward)
-		// The host listens where the container can't dial it (its own
-		// loopback, the bridge's address): the container reaches it by
-		// Docker's name for the host, not the address in toolbelt.host.
-		if strings.HasPrefix(d.Gateway.Forward, "tcp:") {
-			args = append(args, "--forward-host", "host.docker.internal")
-		}
 	}
 	if _, err := p.docker(ctx, d.Context, args...); err != nil {
 		return "", err
