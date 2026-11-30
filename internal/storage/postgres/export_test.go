@@ -142,3 +142,35 @@ func OpenConns(s *Store) int { return s.db.Stats().OpenConnections }
 // ReleaseIdle closes s's unused connections now, so its next call opens a
 // new one.
 func ReleaseIdle(s *Store) { s.loc.releaseIdle(s.db) }
+
+// ArchiveOpenConns is how many connections an archive this backend opened
+// holds in its pool, in use or not.
+func ArchiveOpenConns(a storage.EventArchive) int {
+	return a.(*eventArchive).db.Stats().OpenConnections
+}
+
+// HoldArchiveConns takes n of the archive's connections at once, as n reads
+// in flight together would, and gives them back when release is called.
+func HoldArchiveConns(ctx context.Context, a storage.EventArchive, n int) (release func(), err error) {
+	db := a.(*eventArchive).db
+	var held []*sql.Conn
+	release = func() {
+		for _, c := range held {
+			_ = c.Close()
+		}
+	}
+	for range n {
+		c, err := db.Conn(ctx)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		if err = c.PingContext(ctx); err != nil {
+			_ = c.Close()
+			release()
+			return nil, err
+		}
+		held = append(held, c)
+	}
+	return release, nil
+}

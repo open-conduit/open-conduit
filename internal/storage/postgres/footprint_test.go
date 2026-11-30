@@ -216,3 +216,86 @@ func TestStandbyHoldsNoConnectionBetweenAttempts(t *testing.T) {
 		}
 	}
 }
+
+// TestIdleArchiveKeepsNoConnection: an event archive that has been busy on
+// every connection its pool allows and is now idle closes them all, on the
+// server as in its pool, since nothing renews through it. It never opens
+// more than its own bound, whatever the location's pool_max_conns. The
+// control keeps unused connections open, and the archive keeps them all.
+func TestIdleArchiveKeepsNoConnection(t *testing.T) {
+	testDSN(t)
+	for _, c := range []struct {
+		name  string
+		idle  time.Duration
+		after int
+	}{{"idle limit", 200 * time.Millisecond, 0}, {"control: no idle limit", 0, 4}} {
+		t.Run(c.name, func(t *testing.T) {
+			defer postgres.SetConnIdle(c.idle)()
+			ctx := context.Background()
+			location, app := named(t, freshLocation(t))
+			a, err := postgres.ArchiveBackend.Open(ctx, location)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			if _, err = a.Events(ctx, 0, 10); err != nil {
+				t.Fatal(err)
+			}
+			release, err := postgres.HoldArchiveConns(ctx, a, 4)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := postgres.ArchiveOpenConns(a); n != 4 {
+				release()
+				t.Fatalf("busy on four connections at once, the archive's pool holds %d", n)
+			}
+			if n := sessions(t, app); n != 4 {
+				release()
+				t.Fatalf("busy on four connections at once, the archive holds %d sessions on the server", n)
+			}
+			release()
+			settled := func() bool { return postgres.ArchiveOpenConns(a) == c.after && sessions(t, app) == c.after }
+			ok := false
+			if c.idle > 0 {
+				ok = within(10*time.Second, settled)
+			} else {
+				time.Sleep(2500 * time.Millisecond)
+				ok = settled()
+			}
+			if !ok {
+				t.Fatalf("idle, the archive keeps %d connections in its pool and %d on the server, want %d", postgres.ArchiveOpenConns(a), sessions(t, app), c.after)
+			}
+		})
+	}
+}
+
+// TestArchivePoolIsBounded: an archive opens at most four connections, even
+// on a location whose pool_max_conns allows the store more.
+func TestArchivePoolIsBounded(t *testing.T) {
+	testDSN(t)
+	ctx := context.Background()
+	u, err := url.Parse(freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("pool_max_conns", "16")
+	u.RawQuery = q.Encode()
+	location := u.String()
+	a, err := postgres.ArchiveBackend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	release, err := postgres.HoldArchiveConns(ctx, a, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	held, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if more, err := postgres.HoldArchiveConns(held, a, 1); err == nil {
+		more()
+		t.Fatal("with four connections in use, the archive opened a fifth")
+	}
+}
