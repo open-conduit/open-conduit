@@ -55,17 +55,25 @@ const storageFile = "storage.json"
 //
 // archive names a registered storage.EventArchiveBackend and its location
 // the same way; without it the archive is SQLite's at <state>/archive.
+// password names where a backend that connects to a server takes its
+// password from, asked as each connection opens (passwordChoice), and
+// archive takes one of its own the same way.
 type storageChoice struct {
 	Backend   string           `json:"backend"`
 	Location  string           `json:"location,omitempty"`
 	Artifacts *artifactsChoice `json:"artifacts,omitempty"`
 	Archive   *archiveChoice   `json:"archive,omitempty"`
+	// Password is where the backend takes its password from, for one that
+	// connects to a server (passwordChoice).
+	Password *passwordChoice `json:"password,omitempty"`
 }
 
 // archiveChoice is storage.json's event archive backend.
 type archiveChoice struct {
 	Backend  string `json:"backend"`
 	Location string `json:"location,omitempty"`
+	// Password is as storageChoice's, for the archive's backend.
+	Password *passwordChoice `json:"password,omitempty"`
 }
 
 // artifactsChoice is storage.json's artifact backend.
@@ -177,6 +185,9 @@ func coordinationOf(stateDir string) (coordination, error) {
 	if c.backend, err = storage.LookupBackend(c.name); err != nil {
 		return c, fmt.Errorf("%s: %w", storageFile, err)
 	}
+	if c.backend, err = withPassword(c.name, c.backend, choice.Password); err != nil {
+		return c, fmt.Errorf("%s: %w", storageFile, err)
+	}
 	return c, nil
 }
 
@@ -230,6 +241,11 @@ func archiveOf(stateDir string) (eventArchiveStorage, error) {
 	}
 	if e.backend, err = storage.LookupEventArchiveBackend(e.name); err != nil {
 		return e, fmt.Errorf("%s: archive: %w", storageFile, err)
+	}
+	if c := choice.Archive; c != nil {
+		if e.backend, err = archiveWithPassword(e.name, e.backend, c.Password); err != nil {
+			return e, fmt.Errorf("%s: archive: %w", storageFile, err)
+		}
 	}
 	return e, nil
 }

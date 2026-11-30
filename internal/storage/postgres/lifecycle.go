@@ -27,12 +27,17 @@ var Backend storage.Backend = backend{}
 
 func init() { storage.RegisterBackend(Name, Backend) }
 
-type backend struct{}
+type backend struct {
+	// password, when set, is where every connection takes its password
+	// (WithCredential).
+	password *password
+}
 
 var (
-	_ storage.SharedBackend  = backend{}
-	_ storage.RecoveryStater = backend{}
-	_ storage.PriorRaiser    = (*prior)(nil)
+	_ storage.SharedBackend     = backend{}
+	_ storage.RecoveryStater    = backend{}
+	_ storage.CredentialBackend = backend{}
+	_ storage.PriorRaiser       = (*prior)(nil)
 )
 
 // SharesLocation is true for every location the backend accepts: a database
@@ -42,14 +47,21 @@ func (backend) SharesLocation(loc string) bool {
 	return err == nil
 }
 
+// WithCredential implements storage.CredentialBackend: every connection the
+// returned backend opens, and every Store, Inspection and Prior it opens,
+// takes its password from c, asked as the connection opens.
+func (backend) WithCredential(c storage.Credential) storage.Backend {
+	return backend{password: &password{get: c}}
+}
+
 func (backend) Writes() storage.StoredVersion {
 	return storage.StoredVersion{Schema: SchemaVersion, Records: RecordFormat}
 }
 
 // connect opens a pool for a call that keeps no Store, checking the server
 // as Open does.
-func connect(ctx context.Context, loc string) (location, *sql.DB, error) {
-	l, err := parseLocation(loc)
+func (b backend) connect(ctx context.Context, loc string) (location, *sql.DB, error) {
+	l, err := parseWith(loc, b.password)
 	if err != nil {
 		return l, nil, err
 	}
@@ -65,8 +77,8 @@ func connect(ctx context.Context, loc string) (location, *sql.DB, error) {
 	return l, db, nil
 }
 
-func (backend) Present(ctx context.Context, loc string) (bool, error) {
-	l, db, err := connect(ctx, loc)
+func (b backend) Present(ctx context.Context, loc string) (bool, error) {
+	l, db, err := b.connect(ctx, loc)
 	if err != nil {
 		return false, err
 	}
@@ -81,15 +93,15 @@ func (backend) Present(ctx context.Context, loc string) (bool, error) {
 	}
 }
 
-func (backend) Open(ctx context.Context, loc string) (storage.Database, error) {
-	return Open(ctx, loc)
+func (b backend) Open(ctx context.Context, loc string) (storage.Database, error) {
+	return open(ctx, loc, b.password)
 }
 
 // existing connects to state that must be there, at versions this binary can
 // read: absent state is os.ErrNotExist, newer state ErrSchemaNewer or
 // ErrRecordsNewer. Nothing is written.
-func existing(ctx context.Context, loc string) (location, *sql.DB, storage.StoredVersion, error) {
-	l, db, err := connect(ctx, loc)
+func (b backend) existing(ctx context.Context, loc string) (location, *sql.DB, storage.StoredVersion, error) {
+	l, db, err := b.connect(ctx, loc)
 	if err != nil {
 		return l, nil, storage.StoredVersion{}, err
 	}
@@ -119,8 +131,8 @@ func existing(ctx context.Context, loc string) (location, *sql.DB, storage.Store
 // ownership, since the location is shared, and reads in place: reading
 // changes nothing on a server, and state at older versions is read as it
 // stands.
-func (backend) Inspect(ctx context.Context, loc string) (storage.Inspection, error) {
-	l, db, _, err := existing(ctx, loc)
+func (b backend) Inspect(ctx context.Context, loc string) (storage.Inspection, error) {
+	l, db, _, err := b.existing(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -142,11 +154,11 @@ func (i inspection) Close() error { return i.s.Close() }
 
 // ViewInPlace implements storage.SharedBackend: one read transaction over the
 // latest committed state, which a holder's writes don't disturb.
-func (backend) ViewInPlace(ctx context.Context, loc string, read func(storage.Tx) error) error {
+func (b backend) ViewInPlace(ctx context.Context, loc string, read func(storage.Tx) error) error {
 	if read == nil {
 		return storage.ErrInvalid
 	}
-	l, db, _, err := existing(ctx, loc)
+	l, db, _, err := b.existing(ctx, loc)
 	if err != nil {
 		return err
 	}
@@ -158,8 +170,8 @@ func (backend) ViewInPlace(ctx context.Context, loc string, read func(storage.Tx
 // lock, a session advisory lock that Open's raise waits on (and refuses with
 // storage.ErrInUse while it is held), and records a digest of the state, so
 // Raise can tell whether anything has committed since.
-func (backend) OpenPrior(ctx context.Context, loc string) (storage.Prior, error) {
-	l, db, err := connect(ctx, loc)
+func (b backend) OpenPrior(ctx context.Context, loc string) (storage.Prior, error) {
+	l, db, err := b.connect(ctx, loc)
 	if err != nil {
 		return nil, err
 	}
@@ -315,11 +327,11 @@ func (p *prior) Close() error {
 // tables' constraints and crossCheck. A destination holding any state, or
 // other tables, is refused with fs.ErrExist. Memory stays at a row and a COPY
 // buffer, however large the snapshot.
-func (backend) Restore(ctx context.Context, snapshot, destination string, now time.Time) error {
+func (b backend) Restore(ctx context.Context, snapshot, destination string, now time.Time) error {
 	if now.IsZero() {
 		return storage.ErrInvalid
 	}
-	l, err := parseLocation(destination)
+	l, err := parseWith(destination, b.password)
 	if err != nil {
 		return err
 	}

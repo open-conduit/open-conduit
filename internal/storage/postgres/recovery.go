@@ -36,8 +36,8 @@ type standby struct {
 // the server's backups are all invisible here, so without a standby in view
 // the statement is unobserved, and the recovery point is whatever those
 // provide. It only reads.
-func (backend) RecoveryPoint(ctx context.Context, loc string) (storage.RecoveryPoint, error) {
-	_, db, err := connect(ctx, loc)
+func (b backend) RecoveryPoint(ctx context.Context, loc string) (storage.RecoveryPoint, error) {
+	_, db, err := b.connect(ctx, loc)
 	if err != nil {
 		return storage.RecoveryPoint{}, err
 	}

@@ -107,7 +107,7 @@ The control socket is in the state directory, and its path must be at most 100 b
 With `storage.json` naming a PostgreSQL schema, an S3-compatible artifact store and a PostgreSQL event archive ([Standbys on PostgreSQL](../postgres/)), the state is no longer on the volume, and more than one replica can run. One holds the instance lease and serves; the rest wait as standbys, with `/readyz` failing as `standby`, so the Service sends traffic only to the holder. When the holder's pod goes, a standby takes over within about 40 seconds.
 
 - Each replica still needs a volume of its own for its state directory (`storage.json`, its operator token, workspaces and Claude Code's sessions), so keep the StatefulSet and its `volumeClaimTemplates` and raise `replicas`. A standby can't read another pod's workspaces, so an agent's next attempt after a takeover starts from a fresh checkout and its handoff note.
-- Put `storage.json` in `/home/conduit/.local/state/open-conduit/` on each volume, from an init container or by hand once. Give the database password as `PGPASSWORD` from the Secret, never in the location.
+- Put `storage.json` in `/home/conduit/.local/state/open-conduit/` on each volume, from an init container or by hand once. Give the database password as `PGPASSWORD` from the Secret, never in the location, or, for one that rotates, mount the Secret as a file and name it as the [password source](../postgres/#short-lived-passwords).
 - Every replica must run the same image, the same mounted config and secrets, and the same policy, or a successor refuses to serve ([what each host must have](../postgres/#what-each-host-must-have)).
 
 ## Stopping and restarting

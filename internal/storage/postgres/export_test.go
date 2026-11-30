@@ -138,3 +138,7 @@ func SetConnIdle(d time.Duration) (restore func()) {
 
 // OpenConns is how many connections s's pool holds, in use or not.
 func OpenConns(s *Store) int { return s.db.Stats().OpenConnections }
+
+// ReleaseIdle closes s's unused connections now, so its next call opens a
+// new one.
+func ReleaseIdle(s *Store) { s.loc.releaseIdle(s.db) }
