@@ -331,8 +331,8 @@ func (w *loadWebhooks) post(path string, h http.Header, body []byte) (int, error
 }
 
 // delivery prepares the i'th signed delivery: GitHub on even i, Slack on
-// odd. It returns the delivery's key as it appears in its Event's delivery
-// ID, and a function that sends it.
+// odd. It returns the delivery's key, which deliveryKey reads back from its
+// Event's delivery ID, and a function that sends it.
 func (w *loadWebhooks) delivery(run string, i int) (string, func() (int, error)) {
 	if i%2 == 0 {
 		guid := fmt.Sprintf("%s-gh-%d", run, i)
@@ -348,6 +348,17 @@ func (w *loadWebhooks) delivery(run string, i int) (string, func() (int, error))
 	return ts, func() (int, error) {
 		return w.post("/slack/support/helpdesk", slacktest.Headers("signing-secret", body, time.Now()), body)
 	}
+}
+
+// deliveryKey reads the key delivery returned out of an Event's delivery ID:
+// its last path segment, without the content hash Slack appends after "@"
+// ("delivery/rate10-gh-2" and "channel/C/thread/T/message/T@hash"). It must
+// match exactly: a substring match would also take "delivery/rate10-gh-20"
+// for "rate10-gh-2" and give that Event the earlier delivery's ack time.
+func deliveryKey(id string) string {
+	key := id[strings.LastIndexByte(id, '/')+1:]
+	key, _, _ = strings.Cut(key, "@")
+	return key
 }
 
 // TestLoadIngress is scenario 1: signed GitHub and Slack deliveries at fixed
@@ -393,12 +404,10 @@ func TestLoadIngress(t *testing.T) {
 						return false
 					}
 					for _, e := range page.Items {
-						for key, at := range acked {
-							if strings.Contains(e.DeliveryID, key) {
-								byID[e.ID] = at
-								if !e.Routed {
-									pending++
-								}
+						if at, ok := acked[deliveryKey(e.DeliveryID)]; ok {
+							byID[e.ID] = at
+							if !e.Routed {
+								pending++
 							}
 						}
 					}

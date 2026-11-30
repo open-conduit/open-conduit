@@ -476,3 +476,18 @@ func slopePerHour(at []time.Time, ys []float64) float64 {
 	}
 	return (n*sxy - sx*sy) / den
 }
+
+// TestDeliveryKeyMatchesExactly checks the ingress scenario's match of an
+// Event to its delivery. The substring match it replaced gave GitHub delivery
+// 20 the ack time of delivery 2, which put a 26 s p95 on the 10/s row.
+func TestDeliveryKeyMatchesExactly(t *testing.T) {
+	for id, want := range map[string]string{
+		"delivery/rate10-gh-2":  "rate10-gh-2",
+		"delivery/rate10-gh-20": "rate10-gh-20",
+		"channel/C0SUPPORT/thread/1796014993.889476/message/1796014993.889476@2044aeb1": "1796014993.889476",
+	} {
+		if got := deliveryKey(id); got != want {
+			t.Errorf("deliveryKey(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
