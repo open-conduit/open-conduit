@@ -30,6 +30,9 @@ type state struct {
 	KV            map[string]map[string][]byte
 	Sequence      uint64
 	Audit         []domain.AuditRecord
+	// InstanceEpoch is an imported state's last instance tenure: the double
+	// has no instance lease, so it only carries it through to a dump.
+	InstanceEpoch uint64
 }
 type Memory struct {
 	// mu serialises Transact; cmu guards data, the committed state, which a
