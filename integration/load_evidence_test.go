@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,12 +21,17 @@ import (
 // daemon's state lives in the test's temporary directory. So every load
 // daemon keeps its evidence beside OC_LOAD_RAW, pass or fail: its logs/
 // (the lifecycle log and each package's log), the daemon's own output, and a
-// doctor report taken while it still runs, as <scenario>-daemon-<n>/.
+// doctor report taken while it still runs, as
+// <scenario>-<commit>-<start>-daemon-<n>/, named for the run as its raw
+// files are, so a second run beside the first doesn't overwrite it.
 
 var evidence struct {
 	sync.Mutex
 	dirs  map[*drill]string
 	count map[string]int
+	// runs is each scenario's commit and the time its first daemon
+	// started.
+	runs map[string]string
 }
 
 // keepEvidence registers d's evidence for keeping. Register it after the
@@ -39,10 +45,14 @@ func keepEvidence(t *testing.T, d *drill) {
 	scenario := strings.ToLower(strings.TrimPrefix(t.Name(), "TestLoad"))
 	evidence.Lock()
 	if evidence.dirs == nil {
-		evidence.dirs, evidence.count = map[*drill]string{}, map[string]int{}
+		evidence.dirs, evidence.count, evidence.runs = map[*drill]string{}, map[string]int{}, map[string]string{}
+	}
+	if evidence.runs[scenario] == "" {
+		commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+		evidence.runs[scenario] = strings.TrimSpace(string(commit)) + "-" + time.Now().UTC().Format("20060102T150405Z")
 	}
 	evidence.count[scenario]++
-	evidence.dirs[d] = filepath.Join(root, fmt.Sprintf("%s-daemon-%d", scenario, evidence.count[scenario]))
+	evidence.dirs[d] = filepath.Join(root, fmt.Sprintf("%s-%s-daemon-%d", scenario, evidence.runs[scenario], evidence.count[scenario]))
 	evidence.Unlock()
 	t.Cleanup(func() { saveEvidence(d) })
 }
