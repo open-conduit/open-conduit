@@ -284,8 +284,7 @@ func (t *transaction) importRecord(r storage.Record) error {
 			}
 		}
 	case storage.RecordExecution:
-		x := r.Execution
-		err = t.insert("INSERT INTO executions(id,work_id,attempt,active,record) VALUES(?,?,?,?,?)", x, x.ID, x.WorkID, x.Attempt, !x.State.Terminal())
+		err = t.writeExecution(*r.Execution, false)
 	case storage.RecordEvent:
 		a := r.Event
 		if a.Retired {
