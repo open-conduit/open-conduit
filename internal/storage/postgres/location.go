@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"net/url"
@@ -42,7 +43,10 @@ import (
 // same server. Credentials and TLS settings may come from the environment
 // (PGPASSWORD, PGPASSFILE, PGSSLMODE), and a password must: a location
 // holding one (in the URL's user information, or password or sslpassword) is
-// refused, because the location is stored and shown. Credentials decide
+// refused, because the location is stored and shown. A password that
+// changes (a short-lived token) comes from a storage.Credential instead
+// (password), asked each time a connection opens; it replaces any the
+// environment gives. Credentials decide
 // whether a connection is allowed, not which state it reaches.
 //
 // pool_max_conns, pgxpool's own parameter, bounds the connections one Store
@@ -57,6 +61,24 @@ type location struct {
 	conns  int
 	// described names the state without credentials, for messages.
 	described string
+	// password, when set, is asked for the password as each connection
+	// opens.
+	password *password
+}
+
+// password is the source a backend bound with WithCredential takes its
+// password from. A pointer, so the backend values holding one stay
+// comparable.
+type password struct{ get storage.Credential }
+
+// parseWith is parseLocation for a backend whose connections take their
+// password from p, when it is set.
+func parseWith(loc string, p *password) (location, error) {
+	l, err := parseLocation(loc)
+	if err == nil && p != nil && p.get != nil {
+		l.password = p
+	}
+	return l, err
 }
 
 // schemaName is the schema names a location may give.
@@ -157,11 +179,31 @@ var connIdle = 30 * time.Second
 func (l location) open() *sql.DB {
 	config := l.config.Copy()
 	config.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(idleTimeout.Milliseconds(), 10)
-	db := stdlib.OpenDB(*config)
+	var opts []stdlib.OptionOpenDB
+	if l.password != nil {
+		opts = append(opts, stdlib.OptionBeforeConnect(l.withPassword))
+	}
+	db := stdlib.OpenDB(*config, opts...)
 	db.SetMaxOpenConns(l.conns)
 	db.SetMaxIdleConns(l.conns)
 	db.SetConnMaxIdleTime(connIdle)
 	return db
+}
+
+// withPassword gives a connection about to open the password its source
+// gives now, so one that has changed since the last connection is used
+// with no restart. The source's error is the host's, which carries no part of
+// the value; nothing here repeats the value or the connection string.
+func (l location) withPassword(ctx context.Context, c *pgx.ConnConfig) error {
+	v, err := l.password.get(ctx)
+	if err != nil {
+		return fmt.Errorf("postgres: no password for %s: %w", l.described, err)
+	}
+	if v == "" {
+		return fmt.Errorf("postgres: the password source for %s gave an empty password", l.described)
+	}
+	c.Password = v
+	return nil
 }
 
 // releaseIdle closes db's unused connections now, keeping its limits.

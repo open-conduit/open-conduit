@@ -117,7 +117,11 @@ func (s *Store) TimeTransactions(fn func(storage.TransactionTiming)) {
 // transaction that finds no live instance holder (storage.ErrInstanceHeld
 // otherwise); up-to-date state is opened without a write.
 func Open(ctx context.Context, loc string) (*Store, error) {
-	l, err := parseLocation(loc)
+	return open(ctx, loc, nil)
+}
+
+func open(ctx context.Context, loc string, p *password) (*Store, error) {
+	l, err := parseWith(loc, p)
 	if err != nil {
 		return nil, err
 	}

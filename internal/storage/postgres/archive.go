@@ -30,7 +30,14 @@ const archiveKind = "event_archive"
 // reads what the old holder archived.
 var ArchiveBackend storage.EventArchiveBackend = archiveBackend{}
 
-type archiveBackend struct{}
+type archiveBackend struct{ password *password }
+
+var _ storage.CredentialEventArchiveBackend = archiveBackend{}
+
+// WithCredential implements storage.CredentialEventArchiveBackend.
+func (archiveBackend) WithCredential(c storage.Credential) storage.EventArchiveBackend {
+	return archiveBackend{password: &password{get: c}}
+}
 
 // The archive registers under the backend's own name, as SQLite's does.
 func init() { storage.RegisterEventArchiveBackend(Name, ArchiveBackend) }
@@ -73,8 +80,8 @@ func (a *eventArchive) SharesLocation() (shared, stated bool) { return true, tru
 // the archive's tables when the schema is absent or empty, and refuses a
 // schema holding anything else, or an archive a newer binary made, before it
 // writes.
-func (archiveBackend) Open(ctx context.Context, loc string) (storage.EventArchive, error) {
-	l, err := parseLocation(loc)
+func (b archiveBackend) Open(ctx context.Context, loc string) (storage.EventArchive, error) {
+	l, err := parseWith(loc, b.password)
 	if err != nil {
 		return nil, err
 	}

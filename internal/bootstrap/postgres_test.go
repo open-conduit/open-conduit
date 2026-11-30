@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
@@ -193,5 +194,127 @@ func TestStorageChoiceOpensThePostgresArchiveAsShared(t *testing.T) {
 	defer closeEvents()
 	if !archiveShared(events) {
 		t.Fatal("the PostgreSQL archive didn't count as shared")
+	}
+}
+
+// A daemon whose storage.json takes the PostgreSQL password from a file keeps
+// serving when the password is rotated under it: once its connections are
+// cut, the new ones it opens read the new password, with no restart, though
+// the environment's PGPASSWORD is wrong. The offline commands read the same
+// source.
+func TestDaemonFollowsARotatedPostgresPassword(t *testing.T) {
+	dsn := os.Getenv("OPEN_CONDUIT_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to run the daemon against PostgreSQL (make test-postgres starts one)")
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	role := "oc_rotate_" + hex.EncodeToString(b)
+	var database string
+	if err := admin.QueryRow("SELECT current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"CREATE ROLE " + role + " LOGIN PASSWORD 'first-password'", "GRANT CREATE ON DATABASE " + database + " TO " + role} {
+		if _, err := admin.Exec(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Registered before the schema's drop, so it runs after it.
+	t.Cleanup(func() {
+		defer admin.Close()
+		_, _ = admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role)
+		_, _ = admin.Exec("REVOKE CREATE ON DATABASE " + database + " FROM " + role)
+		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+	u, err := url.Parse(postgresLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.User = url.User(role)
+	location := u.String()
+	t.Setenv("PGPASSWORD", "not-the-password")
+
+	root, err := os.MkdirTemp("", "oc-pg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	secret := filepath.Join(root, "password")
+	if err := os.WriteFile(secret, []byte("first-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	choice := `{"backend":"postgres","location":"` + location + `","password":{"file":"` + secret + `"}}`
+	d := serveChoice(t, root, "a", choice, nil)
+	await(t, d, d.ready, "the daemon serving with the first password")
+
+	// Rotate, then cut every connection the daemon holds, so it must open
+	// new ones to renew its lease.
+	if _, err := admin.Exec("ALTER ROLE " + role + " PASSWORD 'second-password'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("second-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var rotated time.Time
+	if err := admin.QueryRow("SELECT now()").Scan(&rotated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var reconnected int
+		if err := admin.QueryRow("SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND backend_start > $2", role, rotated).Scan(&reconnected); err != nil {
+			t.Fatal(err)
+		}
+		if reconnected > 0 {
+			break
+		}
+		select {
+		case err := <-d.done:
+			t.Fatalf("the daemon exited after the rotation: %v\n%s", err, d.log.text())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the daemon opened no connection with the rotated password\n%s", d.log.text())
+		}
+	}
+	d.cancel()
+	if err := <-d.done; err != nil {
+		t.Fatalf("the daemon's clean stop: %v\n%s", err, d.log.text())
+	}
+
+	// The offline commands read the same source, as it is now.
+	if _, err := admin.Exec("ALTER ROLE " + role + " PASSWORD 'third-password'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("third-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if report, err := CheckState(ctx, d.state); err != nil || !report.OK {
+		t.Fatalf("state check with the rotated password: %+v, %v", report, err)
+	}
+	if _, err := BackupState(ctx, d.state, filepath.Join(root, "bundle"), "test", cli.BackupOptions{Unsigned: true}); err != nil {
+		t.Fatalf("backup create with the rotated password: %v", err)
+	}
+	// The negative control: a stale password in the source is refused,
+	// without being shown.
+	if err := os.WriteFile(secret, []byte("stale-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := CheckState(ctx, d.state)
+	if err == nil && report.OK {
+		t.Fatal("state check passed with a stale password, so the source isn't what it connects with")
+	}
+	if shown := fmt.Sprintf("%+v %v", report, err); strings.Contains(shown, "stale-password") {
+		t.Fatalf("state check shows the password: %s", shown)
 	}
 }

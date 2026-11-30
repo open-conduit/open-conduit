@@ -34,11 +34,27 @@ The location must name the same state from every host and process, so the daemon
 - `host` and `dbname` are required, and so is a port while `PGPORT` or `PGSERVICE` is set. A `service` is refused, since each host reads its own service file.
 - `search_path` names exactly one schema: lower-case letters, digits and underscores, not starting with `pg_`. The archive's schema must differ from the state's.
 - With more than one server address, set `target_session_attrs=read-write` (or `primary`) so each host reaches the writable primary.
-- A password in the location is refused, because the location is written to files and shown in messages. Give it through `PGPASSWORD` or a `PGPASSFILE` in the daemon's environment, or use client certificates. `PGSSLMODE` and the other libpq variables work as usual.
+- A password in the location is refused, because the location is written to files and shown in messages. Give it through `PGPASSWORD` or a `PGPASSFILE` in the daemon's environment, a [password source](#short-lived-passwords), or use client certificates. `PGSSLMODE` and the other libpq variables work as usual.
 - A loopback host or a Unix socket is accepted, for a per-host proxy such as the Cloud SQL Auth Proxy. Making every host's proxy reach the same server is up to you.
 - `pool_max_conns` bounds each daemon's connections. It is 8 by default, and at least 2.
 
 There is no conversion from SQLite state: a SQLite bundle restores only to SQLite. Start a PostgreSQL deployment on new state.
+
+### Short-lived passwords
+
+`PGPASSWORD` and `PGPASSFILE` are read once, when the daemon opens the database. For a password that changes, such as an IAM authentication token or a password Vault rotates, name its source in `storage.json` as `password`, beside `location` (and in `archive` for the archive's). Open Conduit asks it each time it opens a connection, so a rotated password is picked up with no restart:
+
+```json
+{"backend": "postgres",
+ "location": "postgres://oc@db.example:5432/conduit?search_path=oc&sslmode=verify-full",
+ "password": {"command": "/usr/local/bin/aws",
+              "args": ["rds", "generate-db-auth-token", "--hostname", "db.example", "--port", "5432", "--username", "oc", "--region", "eu-west-2"]}}
+```
+
+- `{"command": PATH, "args": [...]}` runs an executable (an absolute path) with the daemon's environment and uses what it prints, less a trailing newline. It has 10 seconds. `gcloud sql generate-login-token`, `az account get-access-token --resource-type oss-rdbms --query accessToken -o tsv` and `vault read -field=password database/static-creds/oc` all fit. The user is still the location's, so a source must rotate the password of a fixed user: Vault's dynamic credentials, which mint a new user each time, don't fit.
+- `{"file": PATH}` reads a file (an absolute path) on every connection, for a Vault Agent template, a CSI secrets driver or a mounted Kubernetes Secret that rotates it in place.
+
+The password itself is never written to `storage.json` or shown in messages, and a failing source is reported by what went wrong, not by what it printed. The offline commands (`backup create`, `state check`, `auth recover`) use the same source. `backup restore --database-location` doesn't record one yet: it connects with the environment's credentials, so add `password` to the restored directory's `storage.json` before starting the daemon on it.
 
 ## Start the daemons
 

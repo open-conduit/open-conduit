@@ -64,11 +64,16 @@ func serveShared(t *testing.T, root, name, location string, onReady func(), twea
 // serveBackend is serveShared over the backend named.
 func serveBackend(t *testing.T, root, name, backend, location string, onReady func(), tweak ...func(*Options)) *servedDaemon {
 	t.Helper()
+	return serveChoice(t, root, name, `{"backend":"`+backend+`","location":"`+location+`"}`, onReady, tweak...)
+}
+
+// serveChoice is serveBackend with the whole storage.json given.
+func serveChoice(t *testing.T, root, name, choice string, onReady func(), tweak ...func(*Options)) *servedDaemon {
+	t.Helper()
 	state := filepath.Join(root, name)
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	choice := `{"backend":"` + backend + `","location":"` + location + `"}`
 	if err := os.WriteFile(filepath.Join(state, storageFile), []byte(choice), 0o600); err != nil {
 		t.Fatal(err)
 	}
