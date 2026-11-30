@@ -237,7 +237,14 @@ func (h *helper) attach(port string, sigs <-chan os.Signal) (int, error) {
 	if run.TTY {
 		tty = "-t"
 	}
-	script, args := scriptRun, []string{run.ID, strconv.FormatInt(o.Now().UnixNano(), 10)}
+	// A segment's output is kept on the remote, so it outlives this
+	// helper's connection and a reattached helper relays all of it; an
+	// operator's terminal is the connection itself.
+	kept := "1"
+	if run.TTY {
+		kept = "0"
+	}
+	script, args := scriptRun, []string{run.ID, strconv.FormatInt(o.Now().UnixNano(), 10), kept}
 	if port != "" {
 		args = append(args, port)
 	}
@@ -414,11 +421,19 @@ func (h *helper) copyBack(ctx context.Context) error {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Env = h.env
 	// What the remote has and the host didn't copy comes back whatever its
-	// times: a renamed file keeps its old mtime.
+	// times: a renamed file keeps its old mtime. A reattached helper's
+	// host copied nothing, so what comes back besides what the run changed
+	// is what this host lacks: a path it has that the run didn't change is
+	// this host's own (its executor's files in the run directory, made
+	// again here), newer than the remote's copy of the first host's.
 	listed := ParseList(listing)
 	var fresh []string
 	for path := range listed {
-		if _, ok := h.run.Manifest[path]; !ok {
+		if len(h.run.Map) > 0 {
+			if _, err := os.Lstat(h.here(path)); err != nil {
+				fresh = append(fresh, path)
+			}
+		} else if _, ok := h.run.Manifest[path]; !ok {
 			fresh = append(fresh, path)
 		}
 	}

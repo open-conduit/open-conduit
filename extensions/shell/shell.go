@@ -599,7 +599,8 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 // interrupted, stopped and finalized as a launched one is. A fresh run
 // directory has none of the first host's files: the segment's own
 // timeout runs from the reattach (the attempt's deadline, the host's, still
-// holds), its log holds only what the new wrapper writes, and an Event
+// holds), its log is the run's whole output as the new wrapper relays it,
+// and an Event
 // injected into it can't reach the run, whose inbox is on the remote.
 func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, fresh bool) (extension.RunHandle, error) {
 	if r.PersistRecovery == nil {
@@ -643,7 +644,10 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 			return failed(err)
 		}
 	}
-	log, err := os.OpenFile(filepath.Join(dir, "output.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	// The new wrapper writes the run's whole output from its start, so
+	// the log starts afresh, even in a run directory the lost wrapper
+	// wrote to.
+	log, err := os.OpenFile(filepath.Join(dir, "output.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return failed(err)
 	}

@@ -6,7 +6,8 @@
 // connection to the local one, until the command ends. Like sshd with its
 // default StreamLocalBindUnlink=no, which a client can't change for a
 // remote forward, it refuses to bind over a socket already at the path.
-// TCP forwards are not served. It
+// TCP forwards are not served. The command's output comes back over pipes,
+// as a session's channel does, so it breaks when the client goes. It
 // records its PID in <machine>/pids while it runs, so a drill can kill the
 // connections a dead host's helpers held.
 package main
@@ -69,7 +70,11 @@ host:
 	cmd := exec.Command("/bin/sh", "-c", strings.Join(args[1:], " "))
 	cmd.Dir = home
 	cmd.Env = []string{"HOME=" + home, "PATH=" + filepath.Join(machine, "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"}
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// The command's output reaches this client over pipes, as a session's
+	// channel does, so it breaks when the client goes: a remote command
+	// that wrote to its stdout file directly would write on after its
+	// connection was gone.
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, struct{ io.Writer }{os.Stdout}, struct{ io.Writer }{os.Stderr}
 	err = cmd.Run()
 	var exit *exec.ExitError
 	switch {

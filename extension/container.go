@@ -344,6 +344,19 @@ func RemoveContainer(ctx context.Context, p ContainerProvider, ref ContainerRef)
 // already is collected the same way, and the wrapper exits with its
 // status at once.
 //
+// The run's standard output and error outlive the wrapper that started
+// it: the provider keeps them where the run is, never only on the
+// wrapper's connection, and the new wrapper writes on its own standard
+// output and error everything the run has written to each since its
+// start, then what it writes after, until it exits. An executor whose
+// result is the run's output (a transcript on stdout) has all of it from
+// the new wrapper alone, so it starts its own copy afresh.
+//
+// What comes back to this host's paths is what the run changed, and what
+// this host lacks of what the run has. A path this host has that the run
+// didn't change is this host's own (an executor's file in its run
+// directory, made again here), and is left as it is.
+//
 // Only one wrapper may act for a run: once a new one attaches, an earlier
 // wrapper still alive (its host cut off rather than gone) neither signals,
 // stops nor collects the run. Reattach changes nothing on a refusal, and
@@ -449,9 +462,12 @@ type ContainerBroker interface {
 	// (ContainerReattacher): the plan's argv and environment are what the
 	// executor's new wrapper runs, with Signals SandboxTerm, and the run's
 	// output comes back to run, the executor's run directory for the
-	// segment on this host. The container must be the one pinned, and
-	// running or exited but not removed. Anything else is ErrNotAdoptable,
-	// and the segment is stopped and retried as before.
+	// segment on this host. The new wrapper writes the run's whole output,
+	// from its start, on its own standard output and error
+	// (ContainerReattacher), so the executor starts its copy afresh. The
+	// container must be the one pinned, and running or exited but not
+	// removed. Anything else is ErrNotAdoptable, and the segment is
+	// stopped and retried as before.
 	Reattach(ctx context.Context, run string) (SandboxPlan, error)
 }
 
