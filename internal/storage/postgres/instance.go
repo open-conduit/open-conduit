@@ -80,13 +80,22 @@ func micros(d time.Duration) int64 {
 	return int64((d + time.Microsecond - 1) / time.Microsecond)
 }
 
-// AcquireInstance implements storage.InstanceLeaser.
-func (s *Store) AcquireInstance(ctx context.Context, owner string, ttl time.Duration) (storage.InstanceRef, error) {
+// AcquireInstance implements storage.InstanceLeaser. An acquisition that
+// fails closes the store's unused connections before it returns: the caller
+// is a standby, or a start about to give up, and a standby asks again only
+// after a wait, so a connection kept between its attempts would hold a
+// server process for nothing. A standby therefore holds a connection only
+// while it asks.
+func (s *Store) AcquireInstance(ctx context.Context, owner string, ttl time.Duration) (ref storage.InstanceRef, err error) {
 	if owner == "" || ttl <= 0 {
 		return storage.InstanceRef{}, storage.ErrInvalid
 	}
-	var ref storage.InstanceRef
-	err := s.lease(ctx, func(t *transaction) error {
+	defer func() {
+		if err != nil {
+			s.loc.releaseIdle(s.db)
+		}
+	}()
+	err = s.lease(ctx, func(t *transaction) error {
 		// A standby that opened the state before a newer binary raised it
 		// can't take it over.
 		if err := t.usable(); err != nil {
