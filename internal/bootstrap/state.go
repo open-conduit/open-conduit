@@ -32,7 +32,7 @@ import (
 
 // StateOps are the offline state operations for the operator CLI.
 func StateOps() *cli.StateOps {
-	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop}
+	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn}
 }
 
 // locked opens a stopped instance's state directory under its daemon lock.
@@ -495,17 +495,48 @@ func CheckState(ctx context.Context, stateDir string) (cli.StateReport, error) {
 // LastStop reads a stopped daemon's record of its latest stop while
 // quiescent, and its latest start if one came after, changing nothing.
 func LastStop(ctx context.Context, stateDir string) (cli.LastStop, error) {
-	out := cli.LastStop{StateDir: stateDir}
 	lock, err := locked(stateDir)
 	if err != nil {
-		return out, err
+		return cli.LastStop{Schema: LastStopSchema, StateDir: stateDir}, err
 	}
 	defer lock.Close()
 	c, err := coordinationOf(stateDir)
 	if err != nil {
+		return cli.LastStop{Schema: LastStopSchema, StateDir: stateDir}, err
+	}
+	out, err := lastStopAt(ctx, c.backend, c.location)
+	out.StateDir = stateDir
+	return out, err
+}
+
+// LastStopIn is LastStop with only the store's location: the backend, its
+// location and a password source, and no state directory, for a waker that
+// has none. A shared backend reads alongside a live holder; an exclusive one
+// (SQLite) reads only with no daemon holding it.
+func LastStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error) {
+	out := cli.LastStop{Schema: LastStopSchema}
+	if at.Location == "" {
+		return out, fmt.Errorf("the store's location is required: %w", storage.ErrInvalid)
+	}
+	name := at.Backend
+	if name == "" {
+		name = sqlite.Name
+	}
+	backend, err := storage.LookupBackend(name)
+	if err != nil {
 		return out, err
 	}
-	store, err := c.backend.Inspect(ctx, c.location)
+	if backend, err = withPassword(name, backend, passwordOf(at.Password)); err != nil {
+		return out, err
+	}
+	return lastStopAt(ctx, backend, at.Location)
+}
+
+// lastStopAt reads the latest stop and any start since from the store at
+// location, changing nothing.
+func lastStopAt(ctx context.Context, backend storage.Backend, location string) (cli.LastStop, error) {
+	out := cli.LastStop{Schema: LastStopSchema}
+	store, err := backend.Inspect(ctx, location)
 	if err != nil {
 		return out, err
 	}

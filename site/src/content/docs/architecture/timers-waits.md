@@ -70,11 +70,37 @@ A read can be out of date by the time the process stops: a package task's reconc
 2. Closes the fence on its store. Every write the daemon makes, its packages' included, goes through one store; the stop waits for the transactions in flight and takes it exclusively (`internal/bootstrap/quiescestop.go`).
 3. Reads quiescence with nothing else able to commit. Work another process is doing for the daemon is in flight too, since what it finds commits after the answer: a task run (`package_task_running`), a sleeping task already woken (`package_task_woken`), an ingress read (`ingress_reading`) or a delivery being served (`delivery_in_progress`). `GET /v1/quiescence` lists the same reasons.
 4. Not quiescent, it opens the fence and starts taking work again, and the answer (`stopped: false`) carries the reasons.
-5. Quiescent, it records the stop in the same transaction as its audit record, under the instance lease: when it stopped, which instance, T (`until`), the obligation behind it (`next`), every obligation and the package tasks on a bare interval, which owe nothing while stopped. The fence stays closed, so a write that comes later is refused (`ErrInstanceFenced`) and stays where it came from (the provider, the forwarder, the Timer) for the next start. The answer (`stopped: true`) carries the record, the host loop ends, and the process exits 0, releasing the instance lease. The service units Open Conduit installs restart it only on a failure, so it stays stopped.
+5. Quiescent, it records the stop in the same transaction as its audit record, under the instance lease: when it stopped, which instance, T (`until`), the obligation behind it (`next`), every obligation and the package tasks on a bare interval, which owe nothing while stopped. The fence stays closed, so a write that comes later is refused (`ErrInstanceFenced`) and stays where it came from (the provider, the forwarder, the Timer) for the next start. The answer (`stopped: true`) carries the record, the host loop ends, and the daemon lets go of the instance lease, the database, the state directory's lock and its listeners. Then it does what `serve --after-stop` says (below): by default the process exits 0.
 
 So a stop never records a stale T: an Event accepted before the fence closes is in the answer and the daemon stays up, and one after it is refused. A read followed by a separate stop has no such guarantee, which is the test's negative control.
 
-The record is in the store (`core.host.stop`), so a waker reads it with the daemon stopped: `open-conduit quiescence last-stop` reads it offline under the daemon lock, and says `started_after` (and exits 1) when a start has come since, after which only a new stop's record says when the daemon is next due. Each start records itself in the store before anything else writes, so a start that dies before its first pass still makes the old record out of date. A started daemon's `GET /v1/quiescence` carries it as `last_stop`.
+#### Staying stopped
+
+A stopped daemon must not start work again until it is told to. Exiting 0 achieves that only under a service manager that restarts on failure alone, as the launchd and systemd units Open Conduit installs do. Some managers keep a set number of copies running and replace any copy that exits, whatever its status: an ECS service, a Kubernetes Deployment, a Nomad service job, a machine with restart policy `always`. Under those, the replacement starts at once, records its start and takes Events from its package polls. The waker then has to race it down again.
+
+For those managers, `serve --after-stop park` keeps the process up after the stop and holds nothing in it. The instance lease, the database connection, the state directory's lock, the management socket and every listener but the probe listener are let go, just as they are before an exit. A successor, a standby taking over or a scale-to-zero wake is never blocked by a parked daemon. With nothing to replace, the manager starts nothing, and the parked process takes no work. It runs no loop, has no socket to submit to and no webhook listener. It leaves its park only when the process is ended, by a scale-down, a restart or a new deployment, which is how the operator tells it to start. It then exits 0, and whatever the manager starts next is an ordinary start. On the probe listener (`--probe-addr`), a parked daemon is alive (`/livez` `200`) and not ready (`/readyz` `503 parked`), and `GET /stopped` serves its record as an `open-conduit.last-stop.v1` document (below). Point the manager's own health check at `/livez`, since a manager that replaces an unhealthy copy would replace a parked one that fails `/readyz`. The default stays `exit`, because a parked process under launchd or systemd would only be a process to clean up.
+
+The integration drill `TestStopStaysStoppedUnderARestartAlwaysManager` runs the stop under a stand-in for such a manager. Parked, the daemon gets no second copy, accepts no Event and has no start on record until the drill ends it, after which the replacement starts. The negative control, `exit` under the same stand-in, is replaced at once.
+
+#### Reading the last stop
+
+The record is in the store, so a waker can read it with the daemon stopped or parked. `open-conduit quiescence last-stop` reads it offline. Each start records itself in the store before anything else writes, so a start that dies before its first pass still makes the old record out of date. When a start has come since, the command says `started_after` and exits 1, after which only a new stop's record says when the daemon is next due. A started daemon's `GET /v1/quiescence` carries the record as `last_stop`.
+
+There are two ways to name the store:
+
+- With no flags, the command reads through the state directory: the store its `storage.json` names, under the daemon lock.
+- With `--database-location LOC`, it reads the store alone, with no state directory and no lock. This suits a waker that is a small function or a scheduler job. `--database-backend` names the backend (`sqlite` by default, or `postgres`). `--database-password-command PATH` (with `--database-password-arg`) or `--database-password-file PATH` names where a server's password comes from, as in `storage.json`. A shared backend such as PostgreSQL reads alongside a live holder. SQLite reads only with no daemon holding the file.
+
+Either way the command prints one JSON document, versioned as `open-conduit.last-stop.v1`. A change that would break a reader of it takes a new version:
+
+| Field | |
+| --- | --- |
+| `schema` | `open-conduit.last-stop.v1` |
+| `state_dir` | the state directory it was read through; absent when read from the store alone |
+| `stop` | the latest stop while quiescent, or `null` when there has been none: `stopped_at`, `instance`, `until` (T; absent when nothing is due), `next` (the obligation behind T), `obligations` (`duty`, `due`, `latest`) and `package_tasks` (`task`, `every_seconds`) |
+| `started_after` | the time of the latest start, when one came after the stop; absent otherwise |
+
+The command exits 0 only when there is a stop and no start since. The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.
 
 ## Evidence
 

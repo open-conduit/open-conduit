@@ -49,7 +49,12 @@ type ServeRequest struct {
 	TunnelConfig                       json.RawMessage
 	// ProbeAddr enables the probe listener (/livez and /readyz, no
 	// credential) on a TCP address (--probe-addr); off when empty.
-	ProbeAddr        string
+	ProbeAddr string
+	// AfterStop is what the daemon does once it stops while quiescent
+	// (--after-stop): exit 0 ("exit", the default) or let go of everything
+	// and park until the process is ended ("park"), for a service manager
+	// that restarts a process whatever its exit status.
+	AfterStop        string
 	NoTunnel, DryRun bool
 	// NoTelemetry turns off the anonymous usage reports: --no-telemetry,
 	// or OPEN_CONDUIT_NO_TELEMETRY or DO_NOT_TRACK set in the environment.
@@ -206,7 +211,7 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 // parseServe resolves serve's flags (shared with service install); code is
 // the exit code when they are invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
-	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-database-password-file", "restore-archive-password-command", "restore-archive-password-file", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr")
+	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-database-password-file", "restore-archive-password-command", "restore-archive-password-file", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr", "after-stop")
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	restoreDatabasePasswordArgs := fs.repeated("restore-database-password-arg")
 	restoreArchivePasswordArgs := fs.repeated("restore-archive-password-arg")
@@ -238,6 +243,11 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	if pos, err := fs.parse(args); err != nil || len(pos) != 0 || *poll <= 0 || *lease <= 0 || *retention <= 0 || *sweep <= 0 || *call <= 0 || *backups < 0 || *kept < 1 || *upgradeKept < 1 || *upgradeAge < 0 {
 		return ServeRequest{}, usageError(o.errOut, "invalid serve flags")
 	}
+	switch fs.get("after-stop") {
+	case "", "exit", "park":
+	default:
+		return ServeRequest{}, usageError(o.errOut, "--after-stop is exit or park")
+	}
 	kind, rawConfig := fs.get("tunnel"), fs.get("tunnel-config")
 	var tunnelConfig json.RawMessage
 	switch {
@@ -257,7 +267,7 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 		tunnelConfig = json.RawMessage(rawConfig)
 	}
 	r := ServeRequest{StateDir: o.stateDir(), ConfigPath: o.abs(fs.get("config")), Socket: o.abs(o.socket), ToolbeltDir: o.abs(fs.get("toolbelt-dir")), LifecycleLog: o.abs(fs.get("lifecycle-log")), PollInterval: *poll, LeaseDuration: *lease, RetentionInterval: *retention, SweepInterval: *sweep, CallTimeout: *call,
-		WebhookAddr: fs.get("webhook-addr"), TunnelKind: kind, TunnelConfig: tunnelConfig, PublicURL: fs.get("public-url"), ProbeAddr: fs.get("probe-addr"), NoTunnel: *noTunnel, DryRun: *dryRun}
+		WebhookAddr: fs.get("webhook-addr"), TunnelKind: kind, TunnelConfig: tunnelConfig, PublicURL: fs.get("public-url"), ProbeAddr: fs.get("probe-addr"), AfterStop: fs.get("after-stop"), NoTunnel: *noTunnel, DryRun: *dryRun}
 	if *usage {
 		fmt.Fprintln(o.errOut, `open-conduit: --claude-usage is retired and does nothing: set "usage": true in a claude-code binding's config`)
 	}

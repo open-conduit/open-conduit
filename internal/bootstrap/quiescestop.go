@@ -187,6 +187,7 @@ func (d *daemon) stopIfQuiescent(ctx context.Context, inTx func(storage.Tx) erro
 	f.closed = true
 	f.mu.Unlock()
 	q.LastStop = &record
+	d.lastStop.Store(&record)
 	d.health.phase.Store(management.PhaseStopping)
 	until := "nothing due"
 	if record.Until != nil {
@@ -197,6 +198,49 @@ func (d *daemon) stopIfQuiescent(ctx context.Context, inTx func(storage.Tx) erro
 		d.requestStop()
 	}
 	return management.QuiescenceStop{Stopped: true, Quiescence: q, Record: &record}, nil
+}
+
+// What a daemon does once it has stopped while quiescent (Options.AfterStop).
+const (
+	// AfterStopExit exits 0: a service manager that restarts the daemon
+	// only on a failure (the launchd and systemd units Open Conduit
+	// installs) leaves it stopped.
+	AfterStopExit = "exit"
+	// AfterStopPark lets go of everything a running daemon holds (the
+	// instance lease, the database, the state directory's lock, the
+	// management socket and every listener but the probe listener) and
+	// parks until the process is ended. A manager that replaces any copy
+	// that exits, whatever its status, has nothing to replace, so nothing
+	// starts until it is told to: the process is ended by a scale-down, a
+	// restart or a new deployment, and exits 0.
+	AfterStopPark = "park"
+)
+
+// park is a stopped daemon holding nothing until ctx ends: the probe
+// listener answers alive, not ready (parked), and /stopped carries the
+// record of the stop.
+func (d *daemon) park(ctx context.Context) {
+	d.health.phase.Store(management.PhaseParked)
+	until := "nothing due"
+	if r := d.lastStop.Load(); r.Until != nil {
+		until = r.Until.Format(time.RFC3339)
+	}
+	d.log.Info("parked after stopping while quiescent: holding no lease, database or lock; end the process to start again", "until", until)
+	<-ctx.Done()
+	d.log.Info("parked daemon ended")
+}
+
+// LastStopSchema names the version of the stop-record document
+// `open-conduit quiescence last-stop` prints and a parked daemon serves on
+// its probe listener's /stopped. A change that would break a reader of it
+// takes a new version.
+const LastStopSchema = "open-conduit.last-stop.v1"
+
+// lastStopDocument is LastStopSchema's document.
+type lastStopDocument struct {
+	Schema       string                           `json:"schema"`
+	Stop         *management.QuiescenceStopRecord `json:"stop"`
+	StartedAfter *time.Time                       `json:"started_after,omitempty"`
 }
 
 // lastStopInTx is the record of the latest stop while quiescent, nil when

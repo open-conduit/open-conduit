@@ -96,6 +96,9 @@ serve [--config PATH] [--toolbelt-dir DIR] [--lifecycle-log PATH] [--poll-interv
                            a package provides, such as ngrok or cloudflared, and JSON its config)
       [--probe-addr 0.0.0.0:8080]
                            (also serve /livez and /readyz, with no credential, for an orchestrator's probes)
+      [--after-stop exit|park]
+                           (once stopped while quiescent: exit 0, the default, or let go of everything and
+                           park until the process is ended, for a manager that restarts any process that exits)
       [--no-tunnel] [--dry-run] [--no-telemetry] [--no-updates]
       (--webhook-addr takes any free local port; 8787 is only an example)
       (--no-telemetry, OPEN_CONDUIT_NO_TELEMETRY=1 or DO_NOT_TRACK=1 turn off the anonymous usage reports)
@@ -143,10 +146,12 @@ health                     the daemon's state and components; exits 1 unless it 
 ### `open-conduit quiescence`
 
 ```text
-quiescence | quiescence stop | quiescence last-stop
+quiescence | quiescence stop | quiescence last-stop [--database-location LOC [--database-backend NAME]
+      [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]]
                            what is in flight, or when the daemon is next due; exits 1 unless it is quiescent.
                            stop: stop the daemon only if it is quiescent, recording when it is next due.
-                           last-stop: with the daemon stopped, read that record
+                           last-stop: with the daemon stopped, read that record (open-conduit.last-stop.v1);
+                           with --database-location, from the store alone, with no state directory
 ```
 
 ### `open-conduit drain`

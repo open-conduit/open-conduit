@@ -292,13 +292,28 @@ type StateOps struct {
 	// LastStop reads a stopped daemon's record of its latest stop while
 	// quiescent.
 	LastStop func(ctx context.Context, stateDir string) (LastStop, error)
+	// LastStopIn reads it from a store named by its location alone, with
+	// no state directory.
+	LastStopIn func(ctx context.Context, at StoreLocation) (LastStop, error)
+}
+
+// StoreLocation names coordination storage without a state directory: its
+// backend (sqlite when empty), its location and, for a backend that
+// connects to a server, where its password comes from.
+type StoreLocation struct {
+	Backend  string
+	Location string
+	Password *PasswordSource
 }
 
 // LastStop is `quiescence last-stop`: the latest stop while quiescent (nil
 // when there has been none), and the latest start when one came after it,
 // in which case the record no longer says when the daemon is next due.
+// Schema names the document's version (open-conduit.last-stop.v1); the
+// state directory is there only when the record was read through one.
 type LastStop struct {
-	StateDir     string                       `json:"state_dir"`
+	Schema       string                       `json:"schema"`
+	StateDir     string                       `json:"state_dir,omitempty"`
 	Stop         *client.QuiescenceStopRecord `json:"stop"`
 	StartedAfter *time.Time                   `json:"started_after,omitempty"`
 }
