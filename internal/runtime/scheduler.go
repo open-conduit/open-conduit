@@ -235,6 +235,8 @@ type Scheduler struct {
 	now     func() time.Time
 	router  *Router
 	options SchedulerOptions
+	// renewals batches lease renewals (Renew).
+	renewals renewals
 }
 
 // Attempt is a claimed attempt. Claim and ClaimRecovery return it before
@@ -834,9 +836,6 @@ func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID
 		return nil
 	})
 	return out, err
-}
-func (s *Scheduler) Renew(ctx context.Context, ref domain.LeaseRef) error {
-	return s.transact(ctx, &ref, func(tx storage.Tx) error { return tx.Renew(ref, s.options.LeaseDuration) })
 }
 
 // Adoptable reports whether an attempt whose holder lost its lease is still

@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -49,4 +50,17 @@ func HoldForCapacity(ctx context.Context, s *Scheduler, ref domain.LeaseRef, r *
 // scrubbing uses it.
 func GuardedArtifacts(s *Scheduler, a storage.Artifacts) storage.Artifacts {
 	return releaseGuarded{a, s}
+}
+
+// RenewingScheduler is a Scheduler over store that only renews leases, for
+// tests of how renewals are batched.
+func RenewingScheduler(store storage.Store, now func() time.Time, lease time.Duration) *Scheduler {
+	return &Scheduler{store: store, now: now, options: SchedulerOptions{LeaseDuration: lease}}
+}
+
+// QueuedRenewals is how many renewals wait for the next batch.
+func (s *Scheduler) QueuedRenewals() int {
+	s.renewals.mu.Lock()
+	defer s.renewals.mu.Unlock()
+	return len(s.renewals.queue)
 }

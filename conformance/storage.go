@@ -88,6 +88,7 @@ func StorageCases() []StorageCase {
 		{"lease_expiry_recovery_and_fencing", leaseFencing},
 		{"lease_renew_release", leaseRenew},
 		{"lease_renew_survives_clock_step_back", leaseRenewStepBack},
+		{"lease_renewals_share_a_transaction", leaseRenewalsShared},
 		{"work_changes_stamped_in_order_across_clock_step_back", workStampStepBack},
 		{"terminal_work_cancellation_fences_worker", cancelFencing},
 		{"timer_fire_rearm_rollback", timerRollback},
@@ -1084,6 +1085,66 @@ func leaseRenewStepBack(s storage.Store) error {
 		return fmt.Errorf("renewal once the clock caught up: %w", err)
 	}
 	return nil
+}
+
+// leaseRenewalsShared: a host renews the leases of every attempt it holds
+// in one transaction between them, with no lease of its own in the Guard
+// (#1033). Each Renew authorizes its own lease, and one it refuses (a
+// lease lost) writes nothing and leaves the transaction usable, so the
+// other renewals in it commit.
+func leaseRenewalsShared(s storage.Store) error {
+	c := NewClock()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	if err := transact(s, c, func(tx storage.Tx) error {
+		if err := tx.PutWork(domain.Work{ID: "other", Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady}, 0); err != nil {
+			return err
+		}
+		return tx.PutExecution(domain.Execution{ID: "lapsed", WorkID: "other", ExecutorBinding: "shell", Attempt: 1, State: domain.ExecutionPending, TriggerID: "trigger"}, 0)
+	}); err != nil {
+		return err
+	}
+	var held, lapsed domain.LeaseRef
+	if err := transact(s, c, func(tx storage.Tx) (err error) {
+		if held, err = tx.Claim("execution", "worker", time.Minute); err != nil {
+			return err
+		}
+		lapsed, err = tx.Claim("lapsed", "worker", 30*time.Second)
+		return err
+	}); err != nil {
+		return err
+	}
+	c.Advance(45 * time.Second)
+	var refused error
+	if err := transact(s, c, func(tx storage.Tx) error {
+		if refused = tx.Renew(lapsed, time.Minute); refused == nil {
+			return nil
+		}
+		return tx.Renew(held, time.Minute)
+	}); err != nil {
+		return fmt.Errorf("renewals sharing a transaction: a lease's renewal after another's was refused: %w", err)
+	}
+	if err := wantError(refused, storage.ErrLeaseLost); err != nil {
+		return fmt.Errorf("renewals sharing a transaction: renewing a lapsed lease: %w", err)
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		x, err := tx.Execution("execution")
+		if err != nil {
+			return err
+		}
+		if want := c.Now().Add(time.Minute); !x.Lease.ExpiresAt.Equal(want) {
+			return fmt.Errorf("renewals sharing a transaction: the held lease expires at %s, want %s", x.Lease.ExpiresAt, want)
+		}
+		y, err := tx.Execution("lapsed")
+		if err != nil {
+			return err
+		}
+		if y.Lease.ExpiresAt.After(c.Now()) {
+			return fmt.Errorf("renewals sharing a transaction: the lapsed lease was renewed to %s", y.Lease.ExpiresAt)
+		}
+		return nil
+	})
 }
 func leaseRenew(s storage.Store) error {
 	c := NewClock()
