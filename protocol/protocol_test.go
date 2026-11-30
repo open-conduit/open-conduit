@@ -553,7 +553,7 @@ func TestEntryGatedAndBindingCheck(t *testing.T) {
 	if err := m.Validate(); !errors.Is(err, protocol.ErrManifest) {
 		t.Fatalf("gated with no operations accepted: %v", err)
 	}
-	b := extension.RouteBinding{Executor: "claude-code", Operations: []string{"wait"}, Config: json.RawMessage(`{"builtin_tools":[]}`),
+	b := extension.RouteBinding{Executor: "claude-code", Capabilities: domain.Capabilities{Toolbelt: "mcp", NoProcess: true}, Operations: []string{"wait"}, Config: json.RawMessage(`{"builtin_tools":[]}`),
 		Grants: []domain.BindingGrant{{Name: "shell", Label: "Shell", Operations: []string{"x.y"}, Config: json.RawMessage(`{"a":1}`)}}}
 	raw, _ := json.Marshal(protocol.ValidateParams{Kind: protocol.ValidateBinding, Type: "h", Binding: protocol.WireBinding(b)})
 	var p protocol.ValidateParams
@@ -563,8 +563,13 @@ func TestEntryGatedAndBindingCheck(t *testing.T) {
 	if got := p.Binding.Contract(); !reflect.DeepEqual(got, b) {
 		t.Fatalf("binding round trip: %+v want %+v", got, b)
 	}
-	if !strings.Contains(string(raw), `"grants":[{"name":"shell","label":"Shell"`) {
+	if !strings.Contains(string(raw), `"grants":[{"name":"shell","label":"Shell"`) || !strings.Contains(string(raw), `"capabilities":{"toolbelt":"mcp","no_process":true}`) {
 		t.Fatalf("wire form: %s", raw)
+	}
+	// A host that sends no capabilities declares nothing.
+	var old protocol.RouteBinding
+	if err := json.Unmarshal([]byte(`{"executor":"x"}`), &old); err != nil || old.Contract().Capabilities != (domain.Capabilities{}) {
+		t.Fatalf("no capabilities: %+v %v", old.Contract(), err)
 	}
 }
 

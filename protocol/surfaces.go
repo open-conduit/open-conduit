@@ -186,13 +186,16 @@ type DescribeLine struct {
 }
 
 // RouteBinding is the binding a route binds, as its handler's binding
-// check sees it (extension.RouteBinding): its executor, the toolbelt
-// operations it grants, its executor config and its grants.
+// check sees it (extension.RouteBinding): its executor and what the
+// executor declares, the toolbelt operations it grants, its executor config
+// and its grants. A host older than capabilities sends none, which reads as
+// an executor that declares nothing.
 type RouteBinding struct {
-	Executor   string          `json:"executor"`
-	Operations []string        `json:"operations,omitempty"`
-	Config     json.RawMessage `json:"config,omitempty"`
-	Grants     []BindingGrant  `json:"grants,omitempty"`
+	Executor     string          `json:"executor"`
+	Capabilities *Capabilities   `json:"capabilities,omitempty"`
+	Operations   []string        `json:"operations,omitempty"`
+	Config       json.RawMessage `json:"config,omitempty"`
+	Grants       []BindingGrant  `json:"grants,omitempty"`
 }
 
 // BindingGrant is one grant the binding offers (domain.BindingGrant).
@@ -206,6 +209,9 @@ type BindingGrant struct {
 // Contract is the binding as extension code sees it.
 func (b RouteBinding) Contract() extension.RouteBinding {
 	out := extension.RouteBinding{Executor: b.Executor, Operations: b.Operations, Config: b.Config}
+	if b.Capabilities != nil {
+		out.Capabilities = b.Capabilities.Domain()
+	}
 	for _, g := range b.Grants {
 		out.Grants = append(out.Grants, domain.BindingGrant{Name: g.Name, Label: g.Label, Operations: g.Operations, Config: g.Config})
 	}
@@ -215,6 +221,10 @@ func (b RouteBinding) Contract() extension.RouteBinding {
 // WireBinding is a binding as the validate call carries it.
 func WireBinding(b extension.RouteBinding) *RouteBinding {
 	out := &RouteBinding{Executor: b.Executor, Operations: b.Operations, Config: b.Config}
+	if b.Capabilities != (domain.Capabilities{}) {
+		c := FromCapabilities(b.Capabilities)
+		out.Capabilities = &c
+	}
 	for _, g := range b.Grants {
 		out.Grants = append(out.Grants, BindingGrant{Name: g.Name, Label: g.Label, Operations: g.Operations, Config: g.Config})
 	}
