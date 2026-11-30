@@ -93,7 +93,18 @@ import {
   WaitPlan,
   WebhookHandleResult,
   type Work,
+  type ActionTarget,
+  type Annotation,
+  type ConnectionEntry,
+  ProbeRunResult,
+  ViewRenderResult,
+  WorkActResult,
+  WorkActionsResult,
+  WorkAnnotateResult,
+  WorkRequestsResult,
 } from "./wire.ts";
+import type { ActionCaller, Panel, RequestInfo } from "./actions.ts";
+import type { TestActionProvider } from "./actiontest.ts";
 
 /** The test clock's start (sdktest.Start, conformance.NewClock's start). */
 export const testStart = "2026-10-24T12:00:00.000Z";
@@ -345,6 +356,11 @@ export class TestHost {
   >();
   readonly #artifacts: TestArtifact[] = [];
   readonly #progress = new Map<string, string>();
+  /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
+  readonly #probeGrants = new Map<
+    string,
+    { scopeId: string; connection: string; values: Record<string, string> }
+  >();
   /** The webhook paths the last configure registered. */
   #paths: string[] = [];
   #kvVersion: number;
@@ -817,6 +833,178 @@ export class TestHost {
    * one credential.verify, a refusal or failure thrown as
    * CredentialRefusal.
    */
+  /**
+   * The extension's actions, requests and panels as the host reaches them
+   * over the wire (extproc's remoteActions): each call one work.actions,
+   * work.act, work.requests or view.render, its answer checked as the host
+   * reads it. An invocation's refusal throws the OperationError (or
+   * ProtocolError) it crossed as. An extension that serves no requests or
+   * no panels shows none, as the host treats it.
+   */
+  actionProvider(): TestActionProvider {
+    const provides = this.#ext.manifest.provides;
+    return {
+      actions: async (target) => {
+        if (!provides.actions) return [];
+        const out = result(
+          WorkActionsResult,
+          "work.actions",
+          await this.#conn.call("work.actions", { target }),
+        );
+        const actions = out.actions ?? [];
+        if (!provides.secret_actions && actions.some((a) => a.secret))
+          throw new ProtocolError(
+            "undeclared_secret_action",
+            "an action asks for a secret without secret_actions",
+          );
+        return actions;
+      },
+      invoke: async (c) => {
+        if (!provides.actions)
+          throw invalid("the extension declares no actions");
+        const out = result(
+          WorkActResult,
+          "work.act",
+          await this.#conn.call("work.act", {
+            target: c.target,
+            action: c.action,
+            ...(c.input ? { input: c.input } : {}),
+            caller: c.caller,
+          }),
+        );
+        const e = out.event;
+        if (
+          e.id ||
+          e.source ||
+          e.delivery_id ||
+          e.causation_id ||
+          e.execution_id ||
+          e.work_id
+        )
+          throw invalid("work.act planned an Event with host-assigned fields");
+        if (!(provides.families ?? []).some((f) => f.type === e.type))
+          throw new ProtocolError(Code.Undeclared, "family not declared");
+        return {
+          event: {
+            type: e.type,
+            ...(e.correlation_key
+              ? { correlation_key: e.correlation_key }
+              : {}),
+            ...(e.data === undefined ? {} : { data: e.data }),
+          },
+          ...(out.message ? { message: out.message } : {}),
+        };
+      },
+      requests: async (target) => {
+        if (!provides.actions) return [];
+        let raw: unknown;
+        try {
+          raw = await this.#conn.call("work.requests", { target });
+        } catch (err) {
+          if (err instanceof ProtocolError && err.code === Code.MethodNotFound)
+            return [];
+          throw err;
+        }
+        const out = result(WorkRequestsResult, "work.requests", raw);
+        return (out.requests ?? []).map((r): RequestInfo => {
+          const { settled_at, ...rest } = r;
+          return {
+            ...rest,
+            state: r.state as RequestInfo["state"],
+            ...(settled_at ? { settledAt: new Date(settled_at) } : {}),
+          };
+        });
+      },
+      panels: async (target) => {
+        if (!provides.panels) return [];
+        const out = result(
+          ViewRenderResult,
+          "view.render",
+          await this.#conn.call("view.render", { target }),
+        );
+        return (out.panels ?? []).map((p): Panel => ({
+          ...p,
+          sections: p.sections.map(({ messages, ...s }) => ({
+            ...s,
+            ...(messages
+              ? {
+                  messages: messages.map((m) => {
+                    const { at, ...line } = m;
+                    return {
+                      ...line,
+                      from: m.from as "operator" | "participant" | "note",
+                      ...(at ? { at: new Date(at) } : {}),
+                    };
+                  }),
+                }
+              : {}),
+          })),
+        }));
+      },
+    };
+  }
+
+  /** Asks for the extension's annotations of work (work.annotate), as the host does. */
+  async annotate(work: Work): Promise<Annotation[]> {
+    const out = result(
+      WorkAnnotateResult,
+      "work.annotate",
+      await this.#conn.call("work.annotate", { work }),
+    );
+    return out.annotations ?? [];
+  }
+
+  /**
+   * Runs one of the extension's probes (probe.serve) as the host's
+   * probe.run does: arguments it doesn't declare, or a required one
+   * missing, are refused before the probe sees them. With connection, the
+   * run goes through that connection in scopeId, and the probe may read
+   * its values (default none) until the run ends.
+   */
+  async probe(
+    name: string,
+    args: Record<string, string> = {},
+    o: {
+      scopeId?: string;
+      connection?: ConnectionEntry;
+      values?: Record<string, string>;
+    } = {},
+  ): Promise<ProbeRunResult> {
+    const decl = this.#ext.manifest.provides.probes?.find(
+      (p) => p.name === name,
+    );
+    if (decl === undefined)
+      throw new ProtocolError(Code.NotFound, "no such probe");
+    for (const a of decl.args ?? [])
+      if (a.required && !args[a.name])
+        throw invalid(`argument ${a.name} is required`);
+    for (const k of Object.keys(args))
+      if (!(decl.args ?? []).some((a) => a.name === k))
+        throw invalid(`the probe takes no argument ${k}`);
+    const grant =
+      o.connection === undefined ? "" : randomBytes(8).toString("hex");
+    if (o.connection !== undefined)
+      this.#probeGrants.set(grant, {
+        scopeId: o.scopeId ?? "",
+        connection: o.connection.id,
+        values: o.values ?? {},
+      });
+    try {
+      return result(
+        ProbeRunResult,
+        "probe.serve",
+        await this.#conn.call("probe.serve", {
+          name,
+          ...(Object.keys(args).length ? { args } : {}),
+          ...(o.scopeId ? { scope_id: o.scopeId } : {}),
+          ...(o.connection ? { connection: o.connection, grant } : {}),
+        }),
+      );
+    } finally {
+      this.#probeGrants.delete(grant);
+    }
+  }
+
   credentialVerifier(
     type: string,
     o: { issuer?: string; config?: unknown } = {},
@@ -1211,6 +1399,21 @@ export class TestHost {
         return this.#deliver(params(IngressDeliverParams, raw));
       case "secret.resolve": {
         const p = params(SecretResolveParams, raw);
+        if (p.probe_grant) {
+          // A probe run's grant reads its one connection, until the run ends.
+          const g = this.#probeGrants.get(p.probe_grant);
+          if (
+            g === undefined ||
+            g.scopeId !== p.scope_id ||
+            g.connection !== p.connection
+          )
+            throw unauthorized("no such probe grant");
+          return {
+            values: Object.fromEntries(
+              p.names.filter((n) => n in g.values).map((n) => [n, g.values[n]]),
+            ),
+          };
+        }
         if (!this.#scopes.has(p.scope_id))
           throw unauthorized("scope is not configured for this extension");
         let values: Record<string, string> | undefined;
@@ -1754,6 +1957,17 @@ export {
   type PlacerFixture,
 } from "./containertest.ts";
 export { ForwardAuthority } from "./forwardca.ts";
+export {
+  type ActionFixture,
+  type PanelFixture,
+  type RequestFixture,
+  type TestActionProvider,
+  checkActions,
+  checkPanels,
+  checkRequests,
+  testScope,
+  testWork,
+} from "./actiontest.ts";
 export {
   type InjectFixture,
   type Persist,

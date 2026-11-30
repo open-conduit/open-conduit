@@ -497,6 +497,8 @@ export const SecretResolveParams = t.object(
   {
     scope_id: t.string(),
     connection: t.optional(t.string()),
+    // The grant probe.serve carried, for the secrets of the connection that probe runs through.
+    probe_grant: t.optional(t.string()),
     names: t.array(t.string()),
   },
   open,
@@ -2125,6 +2127,321 @@ export const ExecutorDecl = t.object(
 );
 export type ExecutorDecl = Infer<typeof ExecutorDecl>;
 
+// work.actions, work.act, work.requests and view.render
+// (protocol/surfaces.go): an extension lists the actions available on a
+// target now, authorises one invocation as the one Event the host accepts
+// under core.action, reports the requests its actions answer, and shows
+// panels whose buttons name those actions (extension.ActionProvider,
+// RequestProvider and PanelProvider).
+
+export const ActionTarget = t.object(
+  {
+    scope: Scope,
+    work: t.optional(Work),
+  },
+  open,
+);
+export type ActionTarget = Infer<typeof ActionTarget>;
+
+export const Caller = t.object(
+  {
+    kind: t.string(),
+    id: t.string(),
+  },
+  open,
+);
+export type Caller = Infer<typeof Caller>;
+
+export const WorkActionsParams = t.object(
+  {
+    target: ActionTarget,
+  },
+  open,
+);
+export type WorkActionsParams = Infer<typeof WorkActionsParams>;
+
+export const Action = t.object(
+  {
+    id: t.string(),
+    label: t.string(),
+    prompt: t.optional(t.string()),
+    choices: t.optional(t.array(t.string())),
+    detail: t.optional(t.string()),
+    // The Work waits for a person to take this action.
+    awaited: t.optional(t.boolean()),
+    // The action asks a person for a secret stored under this name, and is invoked with the name, never the value.
+    secret: t.optional(t.string()),
+  },
+  open,
+);
+export type Action = Infer<typeof Action>;
+
+export const WorkActionsResult = t.object(
+  {
+    actions: t.optional(t.array(Action)),
+  },
+  open,
+);
+export type WorkActionsResult = Infer<typeof WorkActionsResult>;
+
+export const WorkActParams = t.object(
+  {
+    target: ActionTarget,
+    action: t.string(),
+    input: t.optional(t.string()),
+    caller: Caller,
+  },
+  open,
+);
+export type WorkActParams = Infer<typeof WorkActParams>;
+
+export const WorkActResult = t.object(
+  {
+    // Only type, correlation key and data: the host assigns everything else.
+    event: Event,
+    message: t.optional(t.string()),
+  },
+  open,
+);
+export type WorkActResult = Infer<typeof WorkActResult>;
+
+export const WorkRequestsParams = t.object(
+  {
+    target: ActionTarget,
+  },
+  open,
+);
+export type WorkRequestsParams = Infer<typeof WorkRequestsParams>;
+
+export const WordingField = t.object(
+  {
+    name: t.string(),
+    value: t.string(),
+  },
+  open,
+);
+export type WordingField = Infer<typeof WordingField>;
+
+export const ChoiceWording = t.object(
+  {
+    choice: t.string(),
+    label: t.optional(t.string()),
+    tone: t.optional(t.string()),
+    confirm: t.optional(t.string()),
+  },
+  open,
+);
+export type ChoiceWording = Infer<typeof ChoiceWording>;
+
+export const Wording = t.object(
+  {
+    wants: t.optional(t.string()),
+    question: t.optional(t.string()),
+    fields: t.optional(t.array(WordingField)),
+    input: t.optional(t.string()),
+    note: t.optional(t.string()),
+    choices: t.optional(t.array(ChoiceWording)),
+  },
+  open,
+);
+export type Wording = Infer<typeof Wording>;
+
+export const Request = t.object(
+  {
+    id: t.string(),
+    label: t.string(),
+    detail: t.optional(t.string()),
+    action: t.optional(t.string()),
+    responders: t.optional(t.array(t.string())),
+    state: t.string(),
+    by: t.optional(t.string()),
+    settled_at: t.optional(t.string()),
+    wording: t.optional(Wording),
+  },
+  open,
+);
+export type Request = Infer<typeof Request>;
+
+export const WorkRequestsResult = t.object(
+  {
+    requests: t.optional(t.array(Request)),
+  },
+  open,
+);
+export type WorkRequestsResult = Infer<typeof WorkRequestsResult>;
+
+export const ViewRenderParams = t.object(
+  {
+    target: ActionTarget,
+  },
+  open,
+);
+export type ViewRenderParams = Infer<typeof ViewRenderParams>;
+
+export const PanelField = t.object(
+  {
+    name: t.string(),
+    value: t.string(),
+  },
+  open,
+);
+export type PanelField = Infer<typeof PanelField>;
+
+export const PanelTable = t.object(
+  {
+    columns: t.array(t.string()),
+    rows: t.optional(t.array(t.array(t.string()))),
+  },
+  open,
+);
+export type PanelTable = Infer<typeof PanelTable>;
+
+export const PanelMessage = t.object(
+  {
+    from: t.string(),
+    label: t.optional(t.string()),
+    text: t.string(),
+    at: t.optional(t.string()),
+    choices: t.optional(t.array(t.string())),
+    chosen: t.optional(t.string()),
+  },
+  open,
+);
+export type PanelMessage = Infer<typeof PanelMessage>;
+
+export const PanelLink = t.object(
+  {
+    label: t.string(),
+    url: t.string(),
+  },
+  open,
+);
+export type PanelLink = Infer<typeof PanelLink>;
+
+export const PanelSection = t.object(
+  {
+    title: t.optional(t.string()),
+    text: t.optional(t.string()),
+    fields: t.optional(t.array(PanelField)),
+    table: t.optional(PanelTable),
+    messages: t.optional(t.array(PanelMessage)),
+    links: t.optional(t.array(PanelLink)),
+    actions: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type PanelSection = Infer<typeof PanelSection>;
+
+export const Panel = t.object(
+  {
+    id: t.string(),
+    title: t.string(),
+    sections: t.array(PanelSection),
+  },
+  open,
+);
+export type Panel = Infer<typeof Panel>;
+
+export const ViewRenderResult = t.object(
+  {
+    panels: t.optional(t.array(Panel)),
+  },
+  open,
+);
+export type ViewRenderResult = Infer<typeof ViewRenderResult>;
+
+// work.annotate (protocol/surfaces.go): name/value lines an extension adds to a Work's view.
+
+export const WorkAnnotateParams = t.object(
+  {
+    work: Work,
+  },
+  open,
+);
+export type WorkAnnotateParams = Infer<typeof WorkAnnotateParams>;
+
+export const Annotation = t.object(
+  {
+    name: t.string(),
+    value: t.string(),
+  },
+  open,
+);
+export type Annotation = Infer<typeof Annotation>;
+
+export const WorkAnnotateResult = t.object(
+  {
+    annotations: t.optional(t.array(Annotation)),
+  },
+  open,
+);
+export type WorkAnnotateResult = Infer<typeof WorkAnnotateResult>;
+
+// probe.serve (protocol/surfaces.go): one run of a read-only setup probe
+// the extension declares, through a connection when an argument names one.
+
+export const ProbeArg = t.object(
+  {
+    name: t.string(),
+    summary: t.optional(t.string()),
+    required: t.optional(t.boolean()),
+    // The argument's value is a connection ID.
+    connection: t.optional(t.boolean()),
+  },
+  open,
+);
+export type ProbeArg = Infer<typeof ProbeArg>;
+
+export const ProbeInfo = t.object(
+  {
+    name: t.string(),
+    summary: t.string(),
+    args: t.optional(t.array(ProbeArg)),
+  },
+  open,
+);
+export type ProbeInfo = Infer<typeof ProbeInfo>;
+
+export const ProbeRunParams = t.object(
+  {
+    name: t.string(),
+    args: t.optional(t.record(t.string())),
+    scope_id: t.optional(t.string()),
+    // The connection a run through one goes through, without reference text, and the grant secret.resolve reads its secrets under until the run ends.
+    connection: t.optional(ConnectionEntry),
+    grant: t.optional(t.string()),
+  },
+  open,
+);
+export type ProbeRunParams = Infer<typeof ProbeRunParams>;
+
+export const ProbeRunResult = t.object(
+  {
+    command: t.optional(t.string()),
+    output: t.optional(t.any()),
+    // A probe that ran and failed: its fixed, secret-free reason.
+    error: t.optional(t.string()),
+  },
+  open,
+);
+export type ProbeRunResult = Infer<typeof ProbeRunResult>;
+
+/** A page the extension contributes to the operator's web view (extension.Page). */
+export const PageDecl = t.object(
+  {
+    id: t.string(),
+    title: t.string(),
+    summary: t.optional(t.string()),
+    entry: t.string(),
+    work_kind: t.string(),
+    start: t.string(),
+    compose: t.optional(t.array(t.string())),
+    route: t.optional(t.string()),
+  },
+  open,
+);
+export type PageDecl = Infer<typeof PageDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -2143,8 +2460,17 @@ export const Provides = t.object(
     containers: t.optional(t.array(ContainerDecl)),
     backup_destinations: t.optional(t.array(BackupDestinationDecl)),
     executors: t.optional(t.array(ExecutorDecl)),
+    annotate: t.optional(t.boolean()),
+    actions: t.optional(t.boolean()),
+    // Some actions ask a person for a secret (Action.secret); it needs actions.
+    secret_actions: t.optional(t.boolean()),
+    panels: t.optional(t.boolean()),
+    // On a scope, the extension goes by the name of its first entry there.
+    entry_named: t.optional(t.boolean()),
+    pages: t.optional(t.array(PageDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
+    probes: t.optional(t.array(ProbeInfo)),
   },
   open,
 );

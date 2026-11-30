@@ -62,6 +62,33 @@ export type {
   WorkKindSpec,
 } from "./extension.ts";
 export {
+  LocalOperator,
+  PanelLimits,
+  RequestState,
+  Tone,
+  panelProblem,
+} from "./actions.ts";
+export type {
+  ActionCall,
+  ActionCaller,
+  ActionPlan,
+  ActionsSpec,
+  AnnotateFn,
+  PageSpec,
+  Panel,
+  PanelMessage,
+  PanelSection,
+  RequestInfo,
+} from "./actions.ts";
+export { ProbeFailure } from "./probe.ts";
+export type {
+  ProbeArgSpec,
+  ProbeConnection,
+  ProbeContext,
+  ProbeOutput,
+  ProbeSpec,
+} from "./probe.ts";
+export {
   BackupManifest,
   validBackupBundle,
   validBackupPath,
