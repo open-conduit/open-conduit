@@ -3,6 +3,8 @@ package shell_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -751,5 +753,81 @@ func TestContainerWorkspaceAtSite(t *testing.T) {
 	}
 	if len(container.launches) != 1 || container.launches[0].Dir != remote {
 		t.Fatalf("launches %+v, want one in the site's workspace", container.launches)
+	}
+}
+
+func (*recordingContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}
+
+func (*siteContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}
+
+// offHost is a container whose run outlives its wrapper: Reattach gives a
+// recovered segment a wrapper for it that writes the run's output to the
+// run directory it is given, as a provider's copy back would.
+type offHost struct {
+	recordingContainer
+	refuse error
+	runs   []string
+}
+
+func (b *offHost) Reattach(_ context.Context, run string) (extension.SandboxPlan, error) {
+	if b.refuse != nil {
+		return extension.SandboxPlan{}, b.refuse
+	}
+	b.runs = append(b.runs, run)
+	script := `printf 'from the remote' > "$1/outputs/carried.txt"`
+	return extension.SandboxPlan{Argv: []string{"/bin/sh", "-c", script, "attach", run}, Env: []string{"PATH=/usr/bin:/bin"}, Signals: extension.SandboxTerm}, nil
+}
+
+// #953: a segment launched from another host's state directory has no run
+// directory here. With a container that outlives its wrapper it carries on
+// under a wrapper this host starts, and its result is this host's; the
+// control: one the broker can't reattach is not adoptable, and nothing is
+// left behind.
+func TestRecoverReattachesOffTheHost(t *testing.T) {
+	art := &memoryArtifacts{data: map[string][]byte{}}
+	dir := stateDir(t)
+	e := newExecutor(t, dir, art, "PATH=/usr/bin:/bin")
+	sum := sha256.Sum256([]byte("exec-moved"))
+	state := domain.Payload{Schema: shell.RecoverySchema, Data: json.RawMessage(`{"run":"` + hex.EncodeToString(sum[:16]) + `/` + strings.Repeat("a", 32) + `"}`)}
+
+	refused := &offHost{refuse: extension.ErrNotAdoptable}
+	r, _ := request("exec-moved", 2, `{"command":"true"}`)
+	r.Context.Container = refused
+	if _, err := e.Recover(context.Background(), r, state); !errors.Is(err, extension.ErrNotAdoptable) {
+		t.Fatalf("recover with a container that can't reattach: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs", hex.EncodeToString(sum[:16]), strings.Repeat("a", 32))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused reattach left its run directory: %v", err)
+	}
+	r, _ = request("exec-moved", 2, `{"command":"true"}`)
+	if _, err := e.Recover(context.Background(), r, state); !errors.Is(err, extension.ErrNotAdoptable) {
+		t.Fatalf("recover without a container: %v", err)
+	}
+
+	container := &offHost{}
+	r, saved := request("exec-moved", 2, `{"command":"true"}`)
+	r.Context.Container = container
+	h, err := e.Recover(context.Background(), r, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Schema != shell.RecoverySchema || string(saved.Data) != string(state.Data) {
+		t.Fatalf("re-acknowledged %+v, want the same metadata", saved)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := h.Wait(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Kind != domain.OutcomeCompleted || art.content(data(t, res).Outputs["carried.txt"]) != "from the remote" {
+		t.Fatalf("result %+v", res.Outcome)
+	}
+	if len(container.runs) != 1 || !strings.HasPrefix(container.runs[0], dir) {
+		t.Fatalf("reattached into %v, want this executor's run directory", container.runs)
 	}
 }

@@ -254,3 +254,7 @@ func TestCodexVersionProbe(t *testing.T) {
 		t.Fatalf("a refused config probes %v", argv)
 	}
 }
+
+func (*fakeBroker) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

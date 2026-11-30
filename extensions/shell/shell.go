@@ -482,10 +482,17 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, extension.ErrNotAdoptable
 	}
 	dir := filepath.Join(e.o.StateDir, "runs", key, nonce)
-	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
-		return nil, extension.ErrNotAdoptable
-	}
 	epoch := r.Execution.Lease.Epoch
+	if _, err := os.Stat(filepath.Join(dir, "lease")); err != nil {
+		// The segment ran from another host's state directory: only a
+		// container that outlives its wrapper (one off the host) can
+		// carry on here, under a wrapper this host starts for it.
+		if r.Context.Container == nil || !errors.Is(err, os.ErrNotExist) {
+			return nil, extension.ErrNotAdoptable
+		}
+		rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: epoch}
+		return e.reattach(ctx, r, state, rn, true)
+	}
 	if current, err := readLease(dir); err != nil || current > epoch {
 		return nil, extension.ErrNotAdoptable
 	}
@@ -536,6 +543,15 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 				return nil, extension.ErrNotAdoptable
 			}
 			exit, err := r.Context.Container.Adopt(ctx, false)
+			if err != nil && !exit.Exited {
+				// A container still running without its wrapper carries on
+				// under a new one when its provider can reattach.
+				h, rerr := e.reattach(ctx, r, state, rn, false)
+				if rerr == nil {
+					return h, nil
+				}
+				return nil, errors.Join(extension.ErrNotAdoptable, err, rerr)
+			}
 			if err != nil || !exit.Exited {
 				return nil, errors.Join(extension.ErrNotAdoptable, err)
 			}
@@ -573,6 +589,85 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	return adopt()
+}
+
+// reattach starts a new wrapper for a recovered segment whose container
+// runs on without one (extension.ContainerBroker.Reattach), in the
+// segment's run directory: made here when the segment ran from another
+// host's state directory (fresh), where the run's output comes back to.
+// The wrapper is this executor's own, so the segment is observed,
+// interrupted, stopped and finalized as a launched one is. A fresh run
+// directory has none of the first host's files: the segment's own
+// timeout runs from the reattach (the attempt's deadline, the host's, still
+// holds), its log holds only what the new wrapper writes, and an Event
+// injected into it can't reach the run, whose inbox is on the remote.
+func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state domain.Payload, rn *run, fresh bool) (extension.RunHandle, error) {
+	if r.PersistRecovery == nil {
+		return nil, extension.ErrInvalid
+	}
+	dir := rn.dir
+	if fresh {
+		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
+			return nil, err
+		}
+		for _, d := range []string{filepath.Join(dir, "outputs"), filepath.Join(dir, inboxDir, "consumed")} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				return nil, err
+			}
+		}
+		if err := writeLease(dir, rn.epoch); err != nil {
+			os.RemoveAll(dir)
+			return nil, err
+		}
+	}
+	plan, err := r.Context.Container.Reattach(ctx, dir)
+	if err != nil {
+		if fresh {
+			os.RemoveAll(dir)
+		}
+		return nil, errors.Join(extension.ErrNotAdoptable, err)
+	}
+	if fresh {
+		cfg, _ := ParseConfig(r.Context.Config.Data)
+		in := intent{ExecutionID: string(r.Execution.ID), Nonce: rn.nonce, StartedAt: e.o.Now().UTC(), TimeoutSeconds: cfg.TimeoutSeconds}
+		rn.timeout = cfg.TimeoutSeconds
+		if cfg.TimeoutSeconds > 0 {
+			rn.deadline = e.o.Now().Add(time.Duration(cfg.TimeoutSeconds) * time.Second).UTC()
+			in.Deadline = &rn.deadline
+		}
+		if err := writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
+			return nil, err
+		}
+	}
+	log, err := os.OpenFile(filepath.Join(dir, "output.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer log.Close()
+	_ = os.Remove(filepath.Join(dir, "pid"))
+	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
+	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, log, log
+	if plan.Dir != "" {
+		cmd.Dir = plan.Dir
+	}
+	detach(cmd)
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Join(extension.ErrNotAdoptable, err)
+	}
+	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
+	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
+	go func() {
+		state, _ := cmd.Process.Wait()
+		rn.mu.Lock()
+		rn.state = state
+		rn.mu.Unlock()
+		close(rn.done)
+	}()
+	if err := r.PersistRecovery(state); err != nil {
+		return nil, err
+	}
+	e.register(rn)
+	return &handle{e: e, r: rn}, nil
 }
 
 // Interrupt requests termination of the segment this instance holds for the

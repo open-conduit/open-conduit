@@ -447,3 +447,7 @@ func TestResumeAfterTheSiteIsGone(t *testing.T) {
 		})
 	}
 }
+
+func (*fakeContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

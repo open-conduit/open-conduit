@@ -305,6 +305,20 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return struct{}{}, nil
+	case "container_provider.reattach":
+		var p protocol.ContainerProviderReattachParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Containers[p.Type].(extension.ContainerReattacher)
+		if !ok {
+			return nil, notFound(method)
+		}
+		created, err := prov.Reattach(ctx, p.Ref.Extension(), p.Reattach())
+		if err != nil {
+			return nil, err
+		}
+		return protocol.FromContainerCreated(created), nil
 	case "container_provider.place":
 		var p protocol.ContainerProviderPlaceParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

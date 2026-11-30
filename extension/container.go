@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -19,9 +20,9 @@ import (
 // checked against it, the host's protected set always applies, and anything
 // the host can't check or enforce refuses the launch.
 //
-// An executor sees a ContainerBroker with two calls: Launch, which creates
-// the container (not started) and returns the argv its wrapper runs to
-// start and attach to it, and Adopt, in Recover. Stopping, reconciling,
+// An executor sees a ContainerBroker with three calls: Launch, which
+// creates the container (not started) and returns the argv its wrapper
+// runs to start and attach to it, and Adopt and Reattach, in Recover. Stopping, reconciling,
 // collecting and removing containers are the host's (StopContainer,
 // ReconcileContainers, CollectContainer, RemoveContainers): executors never
 // see them, and there is no Signal call for executors.
@@ -145,11 +146,24 @@ type ContainerPlan struct {
 // from there reads a short-lived, narrow credential the provider writes to
 // its own owner-only records. The host refuses a launch that carries one
 // (ContainerBinding.Withheld).
+//
+// Record, when set, is the provider's own record of the container: what
+// it needs to reattach to the container from another host
+// (ContainerReattacher), which its records there, kept on the host that
+// created it, don't survive. The host pins it with the segment, in the
+// shared store, and hands it back to Reattach. It is the host's record,
+// so a provider trusts it as it trusts its own; it carries no credential
+// (the host refuses one it resolved, as for Argv and Env) and is at most
+// MaxContainerRecord bytes.
 type ContainerCreated struct {
 	Ref       ContainerRef
 	Daemon    string
 	Argv, Env []string
+	Record    *domain.Payload
 }
+
+// MaxContainerRecord is the largest ContainerCreated.Record the host pins.
+const MaxContainerRecord = 64 << 10
 
 // ContainerProvider is an optional extension that runs launches in
 // containers. Core never calls it; the host binds it to an attempt.
@@ -254,6 +268,97 @@ func RemoveContainer(ctx context.Context, p ContainerProvider, ref ContainerRef)
 	return p.Remove(ctx, ref)
 }
 
+// ContainerReattacher is an optional ContainerProvider capability: a
+// provider whose containers outlive the wrapper that started them, because
+// they run off the host and the wrapper only watches them (the ssh
+// provider's runs), gives a recovered segment a new wrapper for its pinned
+// container, so the segment carries on instead of being stopped and
+// retried. The host calls it once it has proved the container is the one
+// pinned (Inspect), for a segment whose wrapper is gone: the daemon that
+// ran it restarted, or another host took the state over.
+//
+// The new wrapper does what the first did from the run's attach on: it
+// re-establishes the run's way back to the toolbelt (at.Paths.Toolbelt,
+// reached from the path the run was launched with), gives the run the
+// execution's current token (at.TokenFile, in place of the one it was
+// launched with, which the host has revoked), relays the host's signals,
+// waits for the run's exit, brings back what it wrote to this host's
+// paths (at.Map) and exits with its status. A container that has exited
+// already is collected the same way, and the wrapper exits with its
+// status at once.
+//
+// Only one wrapper may act for a run: once a new one attaches, an earlier
+// wrapper still alive (its host cut off rather than gone) neither signals,
+// stops nor collects the run. Reattach changes nothing on a refusal, and
+// its error is the reason the segment is retried instead.
+type ContainerReattacher interface {
+	Reattach(ctx context.Context, ref ContainerRef, at ContainerReattach) (ContainerCreated, error)
+}
+
+// ContainerReattaching is optional beside ContainerReattacher, as
+// ContainerCollecting is beside ContainerCollector: Reattaching false means
+// the provider can't reattach.
+type ContainerReattaching interface {
+	Reattaching() bool
+}
+
+// Reattaches reports whether p can reattach to its containers.
+func Reattaches(p ContainerProvider) bool {
+	if _, ok := p.(ContainerReattacher); !ok {
+		return false
+	}
+	if r, ok := p.(ContainerReattaching); ok {
+		return r.Reattaching()
+	}
+	return true
+}
+
+// ContainerReattach is what a reattach is given: the segment's pin, with
+// the paths the run was launched with (Pin.Paths) and the provider's
+// record (Pin.Record), and this host's paths for the same roles. The run
+// keeps the paths it was launched with for its whole life; Map says where
+// each is on this host.
+type ContainerReattach struct {
+	Pin ContainerPin
+	// Paths are this host's: Run is the executor's run directory for the
+	// segment here, Toolbelt the execution's socket, Records its container
+	// records and Home the Work's home. Workspace and Site are the pin's
+	// when the workspace is at the site.
+	Paths SandboxPaths
+	// TokenFile holds the execution's token for the lease epoch that
+	// adopts the segment.
+	TokenFile string
+}
+
+// Map is where a path the run was launched with is on this host: beneath
+// the pinned run directory, Work home, records directory, toolbelt socket
+// or token file, the same place beneath this host's, and ok. A path under
+// none of them is returned as it is, with ok false, and the provider
+// decides: a grant the operator named by an absolute path is the same on
+// every host that has it, as the config is, but what the old host made in
+// its own state directory isn't here.
+func (r ContainerReattach) Map(path string) (string, bool) {
+	from := r.Pin.Paths
+	if from == nil {
+		return path, false
+	}
+	pairs := [][2]string{{from.Run, r.Paths.Run}, {from.Home, r.Paths.Home}, {from.Records, r.Paths.Records}, {from.Toolbelt, r.Paths.Toolbelt}, {r.Pin.TokenFile, r.TokenFile}}
+	best := -1
+	for i, p := range pairs {
+		if p[0] == "" || p[1] == "" || !Within(path, []string{p[0]}) {
+			continue
+		}
+		if best < 0 || len(p[0]) > len(pairs[best][0]) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return path, false
+	}
+	p := pairs[best]
+	return filepath.Join(p[1], strings.TrimPrefix(path, p[0])), true
+}
+
 // ContainerExit is what Adopt found when a recovered segment's wrapper was
 // dead and its container had exited: the container's exit code, and
 // whether it was stopped by a TERM the host didn't send.
@@ -277,6 +382,15 @@ type ContainerBroker interface {
 	// segment's result, once its output is collected (ContainerCollector).
 	// Anything else, a collect that fails among it, is ErrNotAdoptable.
 	Adopt(ctx context.Context, alive bool) (ContainerExit, error)
+	// Reattach gives a recovered segment whose wrapper is gone a new one
+	// for its pinned container, when the provider can reattach
+	// (ContainerReattacher): the plan's argv and environment are what the
+	// executor's new wrapper runs, with Signals SandboxTerm, and the run's
+	// output comes back to run, the executor's run directory for the
+	// segment on this host. The container must be the one pinned, and
+	// running or exited but not removed. Anything else is ErrNotAdoptable,
+	// and the segment is stopped and retried as before.
+	Reattach(ctx context.Context, run string) (SandboxPlan, error)
 }
 
 // ContainerPin is what the host records with a segment for its container:
@@ -287,12 +401,23 @@ type ContainerBroker interface {
 // and the site, so an attach to the Work's session goes back to it. CPUs
 // and Memory are the limits the binding planned for the container, in its
 // config's terms; zero says it set none and the provider's default applied.
+//
+// Paths are the host paths the container was launched with (its workspace,
+// run directory, toolbelt socket, records and the Work's home) and
+// TokenFile the token file it was given: the run keeps them for its whole
+// life, so a reattach on another host maps them to its own
+// (ContainerReattach.Map). Record is the provider's own record of the
+// container (ContainerCreated.Record). A pin from before they were kept
+// has none, and its container can't be reattached.
 type ContainerPin struct {
 	Provider, Digest, Summary, Image, Daemon, ID, Run string
 	At                                                time.Time
-	Workspace, Site                                   string  `json:",omitempty"`
-	CPUs                                              float64 `json:",omitempty"`
-	Memory                                            string  `json:",omitempty"`
+	Workspace, Site                                   string          `json:",omitempty"`
+	CPUs                                              float64         `json:",omitempty"`
+	Memory                                            string          `json:",omitempty"`
+	Paths                                             *SandboxPaths   `json:",omitempty"`
+	TokenFile                                         string          `json:",omitempty"`
+	Record                                            *domain.Payload `json:",omitempty"`
 }
 
 // ContainerEgress is how a provider holds a binding's network.allow. Every

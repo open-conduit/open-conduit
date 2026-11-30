@@ -226,3 +226,7 @@ func TestUsageRecordCarriesTheContainerSize(t *testing.T) {
 		t.Fatalf("container %+v, want %+v", c, want)
 	}
 }
+
+func (sizedContainers) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

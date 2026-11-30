@@ -867,6 +867,12 @@ type ContainerDecl struct {
 	// container's exit and before it removes one, and keeps a container
 	// whose collect fails.
 	Collect bool `json:"collect,omitempty"`
+	// Reattach marks a provider whose containers outlive the wrapper that
+	// started them (extension.ContainerReattacher): for a recovered
+	// segment whose wrapper is gone, the host calls
+	// container_provider.reattach for a new wrapper instead of stopping
+	// the container and retrying the attempt.
+	Reattach bool `json:"reattach,omitempty"`
 }
 
 // TunnelDecl declares a tunnel provider type (settings.webhooks.tunnel).
@@ -1468,6 +1474,7 @@ func (m Manifest) Enabled() []string {
 		set("containers.forward", c.Forward)
 		set("containers.place", c.Place)
 		set("containers.collect", c.Collect)
+		set("containers.reattach", c.Reattach)
 	}
 	set("tunnels", len(p.Tunnels) > 0)
 	set("backup_destinations", len(p.BackupDestinations) > 0)

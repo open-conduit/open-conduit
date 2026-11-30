@@ -114,3 +114,7 @@ func TestProductionSchedulerContainerHook(t *testing.T) {
 		t.Fatalf("broken container attempt: %+v %v", failed, err)
 	}
 }
+
+func (pinningContainers) Reattach(context.Context, string) (extension.SandboxPlan, error) {
+	return extension.SandboxPlan{}, extension.ErrNotAdoptable
+}

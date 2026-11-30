@@ -15,8 +15,10 @@ import (
 // stub), secrets (removed by the stub before anything runs), started (the
 // host's time the helper started it, so a recovered run is proved against
 // the host's clock), pid (the stub's, the leader of its own session and
-// group), stamp (when its upload finished: anything newer comes back) and
-// exit (the stub's status).
+// group), port (the remote port its egress gateway's proxy is forwarded
+// to, behind one), stamp (when its upload finished: anything newer comes
+// back), exit (the stub's status) and attached (the nonce of the helper a
+// reattach gave the run, once one has: no other helper acts for it).
 
 // runsDir is where a remote keeps its runs' records, under its home.
 const runsDir = ".open-conduit/runs"
@@ -48,6 +50,7 @@ show() {
   if [ -f "$d/started" ]; then echo "started $1 $(cat "$d/started")"; fi
   if [ -f "$d/exit" ]; then echo "exit $1 $(cat "$d/exit")"; fi
   if [ -f "$d/pid" ]; then echo "pid $1"; fi
+  if [ -s "$d/attached" ]; then echo "attached $1 $(cat "$d/attached")"; fi
   if [ -n "$a" ]; then echo "running $1"; fi
 }
 guard() {
@@ -81,12 +84,34 @@ mkdir -p "$R/" && tar -xf - -C "$R/" && : > "$d/stamp"`
 	scriptRun = `d="$D/$1"; cd "$d" || exit 125
 [ ! -e started ] || { echo "run $1 has already started" >&2; exit 125; }
 echo "$2" > started
+echo "${3-}" > port
 exec 3<&0
 setsid env -i /bin/sh "$d/start" "` + marker + `$1" "${3-}" <&3 3<&- &
 c=$!
 exec 3<&-
 echo "$c" > pid.tmp && mv pid.tmp pid
 wait "$c"`
+	// scriptReattach <id> <nonce> [<token path>]: gives a started run to
+	// the helper with the nonce, from now on the only one that acts for
+	// it, replaces the run's token file with stdin when a path is given,
+	// and reports the run's gateway port ("port <port>") when it has one.
+	scriptReattach = `d="$D/$1"
+[ -f "$d/record.json" ] && [ -e "$d/started" ] || { echo "run $1 has not started" >&2; exit 3; }
+if [ -n "${3-}" ]; then
+  guard "$3"; mkdir -p "$R${3%/*}" && cat > "$R$3.tmp" && chmod 600 "$R$3.tmp" && mv -f "$R$3.tmp" "$R$3" || exit 3
+fi
+echo "$2" > "$d/attached.tmp" && mv -f "$d/attached.tmp" "$d/attached" || exit 3
+if [ -s "$d/port" ]; then echo "port $(cat "$d/port")"; fi`
+	// scriptAttach <id> <nonce>: waits for a started run's stub while the
+	// helper with the nonce is the one attached, and exits with the run's
+	// status; 125 when the run never started or another helper took it.
+	scriptAttach = `d="$D/$1"
+[ -e "$d/started" ] || { echo "run $1 has not started" >&2; exit 125; }
+mine() { [ "$(cat "$d/attached" 2>/dev/null)" = "$2" ]; }
+mine "$@" || { echo "another helper attached to run $1" >&2; exit 125; }
+while alive "$d" "$1"; do mine "$@" || exit 125; sleep 0.2; done
+if [ -f "$d/exit" ]; then exit "$(cat "$d/exit")"; fi
+exit 137`
 	// scriptSignal <id> <signal>: the signal to the run's stub, which
 	// passes it on.
 	scriptSignal = `d="$D/$1"; alive "$d" "$1" || exit 0; kill -"$2" "$p"`

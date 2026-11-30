@@ -578,11 +578,14 @@ func (p *remoteSandbox) Adopt(ctx context.Context, plan extension.SandboxPlan, p
 // extension.ContainerPlacer. Every one is an extension.ContainerCollector
 // whose Collecting (extension.ContainerCollecting) is whether the type is
 // declared with collect: only then does Collect call
-// container_provider.collect.
+// container_provider.collect. Every one is an
+// extension.ContainerReattacher too, whose Reattaching
+// (extension.ContainerReattaching) is whether the type is declared with
+// reattach.
 func (r *Remote) Container(typ string) (extension.ContainerProvider, bool) {
 	for _, d := range r.m.Provides.Containers {
 		if d.Type == typ {
-			p := &remoteContainer{r: r, typ: typ, collect: d.Collect}
+			p := &remoteContainer{r: r, typ: typ, collect: d.Collect, reattach: d.Reattach}
 			switch {
 			case d.Forward && d.Place:
 				return forwardingPlacingContainer{forwardingContainer{p}, placingContainer{p}}, true
@@ -713,9 +716,10 @@ func (v *remoteSecrets) Serve(ctx context.Context, req extension.SecretRequest) 
 }
 
 type remoteContainer struct {
-	r       *Remote
-	typ     string
-	collect bool
+	r        *Remote
+	typ      string
+	collect  bool
+	reattach bool
 }
 
 type remoteTunnel struct {
@@ -840,6 +844,24 @@ func (p *remoteContainer) Collect(ctx context.Context, ref extension.ContainerRe
 		return nil
 	}
 	return p.r.p.Call(ctx, "container_provider.collect", protocol.ContainerProviderRefParams{Type: p.typ, Ref: protocol.FromContainerRef(ref)}, nil)
+}
+
+// Reattaching is whether the type is declared with reattach
+// (extension.ContainerReattaching).
+func (p *remoteContainer) Reattaching() bool { return p.reattach }
+
+// Reattach asks a type declared with reattach for a new wrapper; any other
+// can't reattach.
+func (p *remoteContainer) Reattach(ctx context.Context, ref extension.ContainerRef, at extension.ContainerReattach) (extension.ContainerCreated, error) {
+	if !p.reattach {
+		return extension.ContainerCreated{}, extension.ErrUnsupported
+	}
+	var out protocol.ContainerCreated
+	err := p.r.p.Call(ctx, "container_provider.reattach", protocol.ContainerProviderReattachParams{Type: p.typ, Ref: protocol.FromContainerRef(ref), Pin: protocol.FromContainerPin(at.Pin), Paths: protocol.FromSandboxPaths(at.Paths), TokenFile: at.TokenFile}, &out)
+	if err != nil {
+		return extension.ContainerCreated{}, err
+	}
+	return out.Extension(), nil
 }
 
 func (p *remoteContainer) Remove(ctx context.Context, ref extension.ContainerRef) error {

@@ -133,6 +133,11 @@ func RunHelper(args []string, o HelperOptions) int {
 	if err != nil {
 		return fail("could not read the run's status: %v", err)
 	}
+	// Another helper was given the run (a reattach from the host that
+	// recovered it): that one stops and collects it, not this one.
+	if !h.owns(st) {
+		return fail("another helper attached to the run on %s", run.Host)
+	}
 	code := st.ExitCode
 	lost := false
 	if st.Running {
@@ -216,10 +221,19 @@ func (h *helper) attach(port string, sigs <-chan os.Signal) (int, error) {
 	run, o := h.run, h.o
 	start := append([]string{}, run.SSH...)
 	if run.Toolbelt != "" {
-		start = append(start, "-R", run.Root+run.Toolbelt+":"+run.Toolbelt, "-o", "StreamLocalBindUnlink=yes")
+		local := run.Toolbelt
+		if run.LocalToolbelt != "" {
+			local = run.LocalToolbelt
+		}
+		start = append(start, "-R", run.Root+run.Toolbelt+":"+local, "-o", "StreamLocalBindUnlink=yes")
 	}
 	if port != "" {
-		start = append(start, "-R", "127.0.0.1:"+port+":127.0.0.1:"+port)
+		// A reattached run's proxy is on the port it started with.
+		remote := port
+		if run.Port != "" {
+			remote = run.Port
+		}
+		start = append(start, "-R", "127.0.0.1:"+remote+":127.0.0.1:"+port)
 	}
 	if run.Toolbelt != "" || port != "" {
 		start = append(start, "-o", "ExitOnForwardFailure=yes")
@@ -228,11 +242,14 @@ func (h *helper) attach(port string, sigs <-chan os.Signal) (int, error) {
 	if run.TTY {
 		tty = "-t"
 	}
-	args := []string{run.ID, strconv.FormatInt(o.Now().UnixNano(), 10)}
+	script, args := scriptRun, []string{run.ID, strconv.FormatInt(o.Now().UnixNano(), 10)}
 	if port != "" {
 		args = append(args, port)
 	}
-	start = append(start, tty, run.Host, command(run.Root, scriptRun, args...))
+	if run.Attach != "" {
+		script, args = scriptAttach, []string{run.ID, run.Attach}
+	}
+	start = append(start, tty, run.Host, command(run.Root, script, args...))
 	cli := exec.Command(start[0], start[1:]...)
 	cli.Stdin, cli.Stdout, cli.Stderr = o.Stdin, o.Stdout, o.Stderr
 	// An operator's attach runs ssh on their terminal, which carries their
@@ -298,21 +315,43 @@ func (h *helper) remote(ctx context.Context, stdin io.Reader, script string, arg
 	return out, nil
 }
 
+// runState is the run's state on the remote and the nonce of the helper
+// attached to it, "" while none has been.
+type runState struct {
+	extension.ContainerState
+	attached string
+}
+
 // state is the run's state on the remote.
-func (h *helper) state(ctx context.Context) (extension.ContainerState, error) {
+func (h *helper) state(ctx context.Context) (runState, error) {
 	out, err := h.remote(ctx, nil, scriptInspect, h.run.ID)
 	if err != nil {
-		return extension.ContainerState{}, err
+		return runState{}, err
 	}
 	states, err := parseStates(Settings{}, out)
 	if err != nil {
-		return extension.ContainerState{}, err
+		return runState{}, err
 	}
 	st, ok := states[h.run.ID]
 	if !ok || st.Gone {
-		return extension.ContainerState{}, errors.New("the run's records are gone")
+		return runState{}, errors.New("the run's records are gone")
 	}
-	return st, nil
+	return runState{ContainerState: st, attached: attachedNonce(out, h.run.ID)}, nil
+}
+
+// owns reports whether this helper is the one that acts for the run: the
+// one a reattach named, or the one that started it while none has.
+func (h *helper) owns(st runState) bool { return st.attached == h.run.Attach }
+
+// attachedNonce is the nonce the remote's report names as attached to run
+// id, "" for none.
+func attachedNonce(out []byte, id string) string {
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		if rest, ok := bytes.CutPrefix(line, []byte("attached "+id+" ")); ok {
+			return strings.TrimSpace(string(rest))
+		}
+	}
+	return ""
 }
 
 // relay sends a signal to the run once it runs; one not yet started is
@@ -326,6 +365,10 @@ func (h *helper) relay(name string) {
 		if err == nil {
 			has := func(fact string) bool { return bytes.Contains(out, append([]byte(fact), id...)) }
 			switch {
+			case attachedNonce(out, h.run.ID) != h.run.Attach:
+				// Another helper acts for the run now.
+				cancel()
+				return
 			case has("running"):
 				if _, err := h.remote(ctx, nil, scriptSignal, h.run.ID, name); err == nil {
 					cancel()
@@ -339,6 +382,31 @@ func (h *helper) relay(name string) {
 		cancel()
 		time.Sleep(h.o.Interval)
 	}
+}
+
+// here is where a path the run was launched with is on this host: the
+// same path but for a reattached run (Run.Map).
+func (h *helper) here(path string) string {
+	best := -1
+	for i, m := range h.run.Map {
+		if extension.Within(path, []string{m[0]}) && (best < 0 || len(m[0]) > len(h.run.Map[best][0])) {
+			best = i
+		}
+	}
+	if best < 0 {
+		return path
+	}
+	m := h.run.Map[best]
+	return m[1] + strings.TrimPrefix(path, m[0])
+}
+
+// mapped is paths, each where it is on this host.
+func (h *helper) mapped(paths []string) []string {
+	out := make([]string, len(paths))
+	for i, p := range paths {
+		out[i] = h.here(p)
+	}
+	return out
 }
 
 // copyBack brings back what the run changed in its write grants.
@@ -374,7 +442,23 @@ func (h *helper) copyBack(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	applyErr := Apply(out, listed, h.run.Manifest, h.run.Write, h.run.Keep)
+	var archive io.Reader = out
+	write, keep := h.run.Write, h.run.Keep
+	if len(h.run.Map) > 0 {
+		here := map[string]bool{}
+		for path := range listed {
+			here[h.here(path)] = true
+		}
+		listed, write, keep = here, h.mapped(write), h.mapped(keep)
+		var done func()
+		archive, done = renamed(out, h.here)
+		defer done()
+	}
+	applyErr := Apply(archive, listed, h.run.Manifest, write, keep)
+	if len(h.run.Map) > 0 {
+		// Nothing else reads the remote's archive once Apply is done.
+		_, _ = io.Copy(io.Discard, archive)
+	}
 	if applyErr != nil {
 		_ = cmd.Process.Kill()
 	}
