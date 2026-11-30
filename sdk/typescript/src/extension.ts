@@ -29,6 +29,12 @@ import {
   sandboxHandler,
 } from "./sandbox.ts";
 import {
+  type ExporterSpec,
+  type MetricsFn,
+  type RunEnvironmentFn,
+  type SinkFn,
+} from "./telemetry.ts";
+import {
   type TunnelHandler,
   type TunnelProviderSpec,
   tunnelHandler,
@@ -117,6 +123,8 @@ import {
   RouteMatchParams,
   type RouteSample,
   RouteSamplesParams,
+  RunEnvironmentParams,
+  type RunEnvironmentResult,
   SecretDeleteParams,
   type SecretDeleteResult,
   SecretServeParams,
@@ -133,6 +141,9 @@ import {
   type SourceDecl,
   TaskRunParams,
   type TaskRunResult,
+  TelemetryEvent,
+  TelemetryExportParams,
+  TelemetryMetricsParams,
   ValidateParams,
   ViewRenderParams,
   type WaitRequest,
@@ -847,6 +858,10 @@ export class Extension {
   readonly #probes = new Map<string, ProbeHandler>();
   #actions: ActionsHandler | undefined;
   #annotate: AnnotateFn | undefined;
+  #exporter: ExporterSpec | undefined;
+  #metrics: MetricsFn | undefined;
+  #sink: SinkFn | undefined;
+  #runEnvironment: RunEnvironmentFn | undefined;
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1466,6 +1481,64 @@ export class Extension {
   }
 
   /**
+   * Registers the extension's telemetry exporter and declares it (manifest
+   * exporters): the host sends it batches of its lifecycle records through
+   * telemetry.export, and shutdown when it shuts the extension down.
+   */
+  exporter(spec: ExporterSpec): this {
+    if (this.#exporter !== undefined)
+      throw new Error("sdk: an exporter is registered twice");
+    this.#exporter = spec;
+    this.manifest.provides.exporters = true;
+    return this;
+  }
+
+  /**
+   * Registers what receives each collection of the host's meter, and asks
+   * for the permission that sends it (telemetry.metrics).
+   */
+  metrics(fn: MetricsFn): this {
+    if (this.#metrics !== undefined)
+      throw new Error("sdk: metrics are registered twice");
+    this.#metrics = fn;
+    this.#permit("telemetry.metrics");
+    return this;
+  }
+
+  /**
+   * Registers the extension's telemetry sink, and asks for the permission
+   * that sends it every named telemetry event the host records
+   * (telemetry.sink). Capturing one is host.capture, under the
+   * telemetry.capture permission, which Options.permissions asks for.
+   */
+  sink(fn: SinkFn): this {
+    if (this.#sink !== undefined)
+      throw new Error("sdk: a sink is registered twice");
+    this.#sink = fn;
+    this.#permit("telemetry.sink");
+    return this;
+  }
+
+  /**
+   * Registers the extension's run environment and declares it (manifest
+   * run_environment): the host asks it for a layer of environment
+   * variables and files for each run of a Work in a scope that uses the
+   * extension, through run.environment.
+   */
+  runEnvironment(fn: RunEnvironmentFn): this {
+    if (this.#runEnvironment !== undefined)
+      throw new Error("sdk: a run environment is registered twice");
+    this.#runEnvironment = fn;
+    this.manifest.provides.run_environment = true;
+    return this;
+  }
+
+  #permit(permission: string): void {
+    const permissions = (this.manifest.permissions ??= []);
+    if (!permissions.includes(permission)) permissions.push(permission);
+  }
+
+  /**
    * Declares a page of the extension's own in the operator's web view
    * (manifest pages): a session of one of its Work kinds, started from a
    * scope with one of its entries, drawn by core from the entry's actions
@@ -1606,6 +1679,10 @@ export class Extension {
     probes: Map<string, ProbeHandler>;
     actions: ActionsHandler | undefined;
     annotate: AnnotateFn | undefined;
+    exporter: ExporterSpec | undefined;
+    metrics: MetricsFn | undefined;
+    sink: SinkFn | undefined;
+    runEnvironment: RunEnvironmentFn | undefined;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1626,6 +1703,10 @@ export class Extension {
       probes: this.#probes,
       actions: this.#actions,
       annotate: this.#annotate,
+      exporter: this.#exporter,
+      metrics: this.#metrics,
+      sink: this.#sink,
+      runEnvironment: this.#runEnvironment,
       migrate: this.#migrate,
     };
   }
@@ -1968,6 +2049,12 @@ export class Server {
         return this.#configure(params(ConfigureParams, raw), signal);
       case "shutdown":
         this.#draining = true;
+        // As the Go SDK shuts its Exporter down: what it throws is ignored.
+        try {
+          await served.exporter?.shutdown?.({ host: this.host, signal });
+        } catch {
+          // The host is shutting the extension down either way.
+        }
         return {};
       case "validate": {
         const p = params(ValidateParams, raw);
@@ -2289,6 +2376,47 @@ export class Server {
           host: this.host,
           signal,
         });
+      }
+      case "telemetry.export": {
+        const p = params(TelemetryExportParams, raw);
+        const exporter = served.exporter;
+        if (exporter === undefined) throw notFound(method);
+        await exporter.export(p.records ?? [], { host: this.host, signal });
+        return {};
+      }
+      case "telemetry.metrics": {
+        const p = params(TelemetryMetricsParams, raw);
+        const metrics = served.metrics;
+        if (metrics === undefined) throw notFound(method);
+        await metrics(p.metrics ?? [], { host: this.host, signal });
+        return {};
+      }
+      case "telemetry.sink": {
+        const p = params(TelemetryEvent, raw);
+        const sink = served.sink;
+        if (sink === undefined) throw notFound(method);
+        await sink(p, { host: this.host, signal });
+        return {};
+      }
+      case "run.environment": {
+        const p = params(RunEnvironmentParams, raw);
+        const fn = served.runEnvironment;
+        if (fn === undefined) throw notFound(method);
+        const layer = await fn(
+          {
+            owner: p.owner,
+            connection: p.connection ?? "",
+            binding: p.binding ?? "",
+            filesDir: p.files_dir ?? "",
+          },
+          { host: this.host, signal },
+        );
+        const out: RunEnvironmentResult = {};
+        if (layer.env !== undefined && Object.keys(layer.env).length > 0)
+          out.env = { ...layer.env };
+        if (layer.files !== undefined && Object.keys(layer.files).length > 0)
+          out.files = { ...layer.files };
+        return out;
       }
       case "work.annotate": {
         const annotate = served.annotate;
