@@ -377,6 +377,16 @@
             "additionalProperties": false
           }
         },
+        "secret_store": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["scheme"],
+          "description": "Where the daemon's secret store writes a value given no store of its own (PUT /v1/secrets/{name}, the Secrets page, setup): keyring, file, or a writable secret scheme a package provides, such as aws-sm, whose package then decides where the name goes and answers its reference. Without it, the keyring with the secrets file as fallback. The daemon policy's secret_schemes must allow the scheme.",
+          "properties": {
+            "scheme": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$", "description": "keyring, file, or a scheme a package declares writable in its manifest's secret_schemes."},
+            "config": {"type": "object", "description": "The provider scheme's store config, opaque to the host and handed to the package with each write (for aws-sm, prefix and kms_key_id). Only a provider scheme takes it."}
+          }
+        },
         "extension_trust": {
           "description": "Which installed extension packages may run: those a listed publisher signed, or whose digest is pinned. Present, even empty, it is enforced at install and at every start, and a package it doesn't admit is refused; without it every package is admitted. Bundled packages are the release's and are not subject to it. extension install and update read it from the config file; serve reads the committed generation's at each start (the file's on a first start), so a change reaches the daemon once applied with open-conduit config apply and serve restarts.",
           "type": "object",

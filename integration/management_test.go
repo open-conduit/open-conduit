@@ -86,7 +86,10 @@ type managementHarness struct {
 	containerDetach func(context.Context, domain.Work, string) error
 	// keyring is the secret store's keyring, observed the records the
 	// management server observes.
-	keyring  *memoryKeyring
+	keyring *memoryKeyring
+	// vault is a writable secret provider serving fixture-vault, which a
+	// config may name once a test registers the scheme.
+	vault    *memoryVault
 	observed *recordedObserver
 	// gitUpstream, when set, is how the toolbelt's git transport reaches
 	// repositories (a test's TLS server).
@@ -134,7 +137,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 	}
 	t.Cleanup(func() { os.RemoveAll(state) })
 	h := &managementHarness{t: t, state: state, clock: conformance.NewClock(), tokens: make(chan string, 8), sockets: map[string]string{}, secrets: make(chan map[string]string, 8),
-		keyring: &memoryKeyring{values: map[string]string{}}, observed: &recordedObserver{}, releases: &fakeReleases{latest: "1.0.0"}}
+		keyring: &memoryKeyring{values: map[string]string{}}, vault: &memoryVault{values: map[string]string{}}, observed: &recordedObserver{}, releases: &fakeReleases{latest: "1.0.0"}}
 	h.lock, err = management.AcquireLock(state)
 	if err != nil {
 		t.Fatal(err)
@@ -220,6 +223,10 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		served = wrap(db)
 	}
 	secretsFile := filepath.Join(state, "config", "secrets.json")
+	providers := func(scheme string) (extension.SecretProvider, string, bool) {
+		return h.vault, "fixture", scheme == "fixture-vault"
+	}
+	cache := &config.SecretCache{Now: h.clock.Now}
 	var releases management.Releases
 	if releasing {
 		releases = h.releases
@@ -231,8 +238,10 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			}
 			return h.gitUpstream.RoundTrip(r)
 		}), h.clock.Now),
-		Secrets:  &config.SecretStore{File: secretsFile, Keyring: h.keyring},
-		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }},
+		Secrets: &config.SecretStore{File: secretsFile, Keyring: h.keyring, Providers: providers, Cache: cache},
+		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
+			return management.StoredReference(ctx, served, h.clock.Now(), name)
+		}},
 		Observer: h.observed,
 		Verifiers: func(typ string) (management.Verifier, bool) {
 			v, ok := h.verifiers[typ]

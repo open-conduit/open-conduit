@@ -25,6 +25,52 @@ type keyringEntry struct {
 	StoredBy string    `json:"stored_by"`
 }
 
+// providerPrefix keys the names the store wrote through a provider package
+// (a writable scheme, settings.secret_store), each with the reference the
+// package answered, so stored:NAME reads it and GET /secrets lists it. The
+// value itself is only in the secrets manager.
+const providerPrefix = "provider/"
+
+type providerEntry struct {
+	Scheme    string    `json:"scheme"`
+	Reference string    `json:"reference"`
+	StoredAt  time.Time `json:"stored_at"`
+	StoredBy  string    `json:"stored_by"`
+}
+
+// StoredReference is the provider reference the daemon's secret store
+// wrote name to, or "" when it wrote it to none: what a stored: reference
+// reads after the secrets file (config.Resolver.Stored). It reads the
+// coordination store, so every host sharing it reads the same answer.
+func StoredReference(ctx context.Context, st storage.Store, now time.Time, name string) (string, error) {
+	e, err := storedEntry(ctx, st, now, name)
+	if e == nil || err != nil {
+		return "", err
+	}
+	return e.Reference, nil
+}
+
+func storedEntry(ctx context.Context, st storage.Store, now time.Time, name string) (*providerEntry, error) {
+	var out *providerEntry
+	err := storage.View(ctx, st, now, func(tx storage.Tx) error {
+		out = nil
+		b, err := tx.Get(secretsNamespace, providerPrefix+name)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var e providerEntry
+		if json.Unmarshal(b, &e) != nil || config.ProviderScheme(e.Reference) != e.Scheme {
+			return errors.New("unreadable record of a provider-stored secret")
+		}
+		out = &e
+		return nil
+	})
+	return out, err
+}
+
 // wireSecret is one stored secret as GET /secrets lists it: never its value.
 type wireSecret struct {
 	Name         string   `json:"name"`
@@ -33,6 +79,7 @@ type wireSecret struct {
 	Resolves     bool     `json:"resolves"`
 	Failure      string   `json:"failure,omitempty"`
 	ReferencedBy []string `json:"referenced_by"`
+	Removable    bool     `json:"removable"`
 }
 
 func (s *Server) secretStore() (*config.SecretStore, error) {
@@ -44,11 +91,11 @@ func (s *Server) secretStore() (*config.SecretStore, error) {
 
 // listSecrets is GET /secrets: every name the daemon's secret store holds
 // that it can know of (the secrets file's names, the names stored in the
-// keyring through this API, and every stored:, keyring:, file: or provider reference
-// the active config makes, a provider's store being its scheme), with where
-// it is stored, whether it resolves now and which
-// references in the active config name it. Values are read only to check
-// they resolve, and never returned.
+// keyring or a provider store through this API, and every stored:,
+// keyring:, file: or provider reference the active config makes, a
+// provider's store being its scheme), with where it is stored, whether it
+// resolves now and which references in the active config name it. Values
+// are read only to check they resolve, and never returned.
 func (s *Server) listSecrets(c *call) (int, any, error) {
 	var err error
 	defer func() { s.observeOperator(c, "operator.secrets_listed", "", "", err) }()
@@ -57,61 +104,84 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		return 0, nil, err
 	}
 	type key struct{ store, name string }
-	found := map[key]bool{}
+	// found maps each row to the reference it reads.
+	found := map[key]string{}
 	names, err := store.FileNames()
 	if err != nil {
 		err = secretStoreError(err)
 		return 0, nil, err
 	}
 	for _, n := range names {
-		found[key{config.StoreFile, n}] = true
+		found[key{config.StoreFile, n}] = config.StoreFile + ":" + n
 	}
-	var entries []storage.Entry
+	var keyring, provided []storage.Entry
 	if err = s.read(c.ctx, func(tx storage.Tx) error {
 		var e error
-		entries, e = tx.List(secretsNamespace, config.StoreKeyring+"/")
+		if keyring, e = tx.List(secretsNamespace, config.StoreKeyring+"/"); e != nil {
+			return e
+		}
+		provided, e = tx.List(secretsNamespace, providerPrefix)
 		return e
 	}); err != nil {
 		return 0, nil, err
 	}
-	for _, en := range entries {
-		found[key{config.StoreKeyring, strings.TrimPrefix(en.Key, config.StoreKeyring+"/")}] = true
+	for _, en := range keyring {
+		n := strings.TrimPrefix(en.Key, config.StoreKeyring+"/")
+		found[key{config.StoreKeyring, n}] = config.StoreKeyring + ":" + n
+	}
+	// The names stored through a provider, by the reference each reads.
+	byRef := map[string]key{}
+	inProvider := map[string]key{}
+	for _, en := range provided {
+		var e providerEntry
+		if json.Unmarshal(en.Value, &e) != nil || config.ProviderScheme(e.Reference) != e.Scheme {
+			continue
+		}
+		k := key{e.Scheme, strings.TrimPrefix(en.Key, providerPrefix)}
+		found[k], byRef[e.Reference], inProvider[k.name] = e.Reference, k, k
 	}
 	snapshot, _ := s.o.Config.Current()
 	refs := secretReferences(snapshot)
-	for ref := range refs {
+	via := map[key][]string{}
+	for ref, pointers := range refs {
 		scheme, name, _ := strings.Cut(ref, ":")
-		if scheme == config.StoreKeyring || scheme == config.StoreFile || config.ProviderScheme(ref) != "" {
-			found[key{scheme, name}] = true
+		switch {
+		case byRef[ref] != (key{}):
+			via[byRef[ref]] = append(via[byRef[ref]], pointers...)
+		case scheme == config.StoreKeyring || scheme == config.StoreFile || config.ProviderScheme(ref) != "":
+			k := key{scheme, name}
+			found[k] = ref
+			via[k] = append(via[k], pointers...)
 		}
 	}
 	// A stored: reference counts against the entry it reads, in the order
-	// the resolver reads them. With neither, it has a row of its own, so a
+	// the resolver reads them. With none, it has a row of its own, so a
 	// reference to a value not stored yet shows as failing.
-	viaStored := map[key][]string{}
 	for ref, pointers := range refs {
 		name, ok := strings.CutPrefix(ref, config.StoredScheme+":")
 		if !ok {
 			continue
 		}
 		k := key{config.StoredScheme, name}
-		if slices.Contains(names, name) {
+		switch {
+		case slices.Contains(names, name):
 			k.store = config.StoreFile
-		} else if found[key{config.StoreKeyring, name}] {
+		case inProvider[name] != (key{}):
+			k = inProvider[name]
+		case found[key{config.StoreKeyring, name}] != "":
 			k.store = config.StoreKeyring
 		}
-		found[k] = true
-		viaStored[k] = append(viaStored[k], pointers...)
+		if _, ok := found[k]; !ok {
+			found[k] = ref
+		}
+		via[k] = append(via[k], pointers...)
 	}
 	out := make([]wireSecret, 0, len(found))
-	for k := range found {
-		ref := k.store + ":" + k.name
-		referencedBy := append(slices.Clone(refs[ref]), viaStored[k]...)
-		if k.store == config.StoredScheme {
-			referencedBy = slices.Clone(viaStored[k])
-		}
+	for k, ref := range found {
+		referencedBy := slices.Clone(via[k])
 		slices.Sort(referencedBy)
-		w := wireSecret{Name: k.name, Store: k.store, Reference: ref, ReferencedBy: referencedBy}
+		w := wireSecret{Name: k.name, Store: k.store, Reference: ref, ReferencedBy: referencedBy,
+			Removable: k.store == config.StoreKeyring || k.store == config.StoreFile || inProvider[k.name] == k}
 		if w.ReferencedBy == nil {
 			w.ReferencedBy = []string{}
 		}
@@ -130,14 +200,25 @@ func (s *Server) listSecrets(c *call) (int, any, error) {
 		}
 		return out[i].Store < out[j].Store
 	})
-	return 200, map[string]any{"secrets": out}, nil
+	def := ""
+	if snapshot != nil {
+		def = snapshot.Settings.SecretStore.Scheme
+	}
+	return 200, map[string]any{"secrets": out, "default_store": def}, nil
 }
 
 // putSecret is PUT /secrets/{name}: store or replace the value in the body
-// in the keyring (preferred, falling back to the secrets file) or the store
-// the body names, and answer with the reference a config uses to read it.
-// The value is never logged, recorded or returned, and the request is not
-// kept for replay: storing the same value again has the same effect.
+// in the store the body names, else the daemon's default
+// (settings.secret_store), else the keyring with the secrets file as
+// fallback, and answer with the reference a config uses to read it. A
+// provider store is a writable scheme's package, which decides where the
+// name goes and answers its reference. The value is never logged, recorded
+// or returned, and the request is not kept for replay: storing the same
+// value again has the same effect.
+//
+// stored:NAME reads the secrets file, then a provider store, then the
+// keyring, so a write that a store earlier in that order would shadow is
+// refused, and a default write of a name a store already holds goes there.
 func (s *Server) putSecret(c *call) (int, any, error) {
 	name := c.params[0]
 	var in struct {
@@ -159,32 +240,97 @@ func (s *Server) putSecret(c *call) (int, any, error) {
 		err = fail(400, "malformed", "value is required")
 		return 0, nil, err
 	}
-	if in.Store != "" && in.Store != config.StoreKeyring && in.Store != config.StoreFile {
-		err = fail(422, "invalid_store", "store is keyring or file, or omitted for the keyring with the secrets file as fallback")
+	if !config.ValidSecretName(name) {
+		err = secretStoreError(config.ErrSecretName)
 		return 0, nil, err
 	}
-	ref, fellBack, err := store.Set(c.ctx, name, *in.Value, in.Store)
+	if in.Store != "" && in.Store != config.StoreKeyring && in.Store != config.StoreFile && config.ProviderScheme(in.Store+":x") == "" {
+		err = fail(422, "invalid_store", "store is keyring, file or a writable provider scheme, or omitted for the daemon's default")
+		return 0, nil, err
+	}
+	var def config.SecretStoreSettings
+	if snapshot, _ := s.o.Config.Current(); snapshot != nil {
+		def = snapshot.Settings.SecretStore
+	}
+	prior, err := storedEntry(c.ctx, s.o.Store, s.o.Now(), name)
+	if err != nil {
+		return 0, nil, err
+	}
+	names, err := store.FileNames()
 	if err != nil {
 		err = secretStoreError(err)
 		return 0, nil, err
 	}
-	stored, _, _ := strings.Cut(ref, ":")
-	in.Store = stored
-	c.note("store", stored)
-	if stored == config.StoreKeyring {
-		b, _ := json.Marshal(keyringEntry{StoredAt: s.o.Now().UTC(), StoredBy: c.who.actor()})
-		if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
-			return tx.Put(secretsNamespace, config.StoreKeyring+"/"+name, b)
-		}); err != nil {
+	inFile := slices.Contains(names, name)
+	target := in.Store
+	switch {
+	case target != "":
+	case inFile:
+		// The secrets file keeps a name it holds, wherever the default is.
+	case prior != nil:
+		target = prior.Scheme
+	default:
+		target = def.Scheme
+	}
+	var ref string
+	if target == "" || target == config.StoreKeyring || target == config.StoreFile {
+		if prior != nil && target != config.StoreFile {
+			err = fail(409, "secret_in_provider", prior.Scheme+" already holds this name; store it there (omit store), or remove it first")
 			return 0, nil, err
 		}
+		var fellBack bool
+		ref, fellBack, err = store.Set(c.ctx, name, *in.Value, target)
+		if err != nil {
+			err = secretStoreError(err)
+			return 0, nil, err
+		}
+		stored, _, _ := strings.Cut(ref, ":")
+		in.Store = stored
+		c.note("store", stored)
+		if stored == config.StoreKeyring {
+			b, _ := json.Marshal(keyringEntry{StoredAt: s.o.Now().UTC(), StoredBy: c.who.actor()})
+			if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+				return tx.Put(secretsNamespace, config.StoreKeyring+"/"+name, b)
+			}); err != nil {
+				return 0, nil, err
+			}
+		}
+		return 200, map[string]any{"name": name, "store": stored, "reference": ref, "fell_back": fellBack}, nil
 	}
-	return 200, map[string]any{"name": name, "store": stored, "reference": ref, "fell_back": fellBack}, nil
+	in.Store = target
+	c.note("store", target)
+	if prior != nil && prior.Scheme != target {
+		err = fail(409, "secret_in_provider", prior.Scheme+" already holds this name; store it there (omit store), or remove it first")
+		return 0, nil, err
+	}
+	if inFile {
+		err = fail(409, "secret_in_file", "the secrets file already holds this name, and stored:"+name+" would go on reading it; remove it first")
+		return 0, nil, err
+	}
+	var storeConfig json.RawMessage
+	if target == def.Scheme {
+		storeConfig = def.Config
+	}
+	if ref, err = store.Provide(c.ctx, target, name, *in.Value, storeConfig); err != nil {
+		err = secretStoreError(err)
+		return 0, nil, err
+	}
+	b, _ := json.Marshal(providerEntry{Scheme: target, Reference: ref, StoredAt: s.o.Now().UTC(), StoredBy: c.who.actor()})
+	if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+		return tx.Put(secretsNamespace, providerPrefix+name, b)
+	}); err != nil {
+		return 0, nil, err
+	}
+	if prior != nil && prior.Reference != ref && store.Cache != nil {
+		store.Cache.Forget(prior.Reference)
+	}
+	return 200, map[string]any{"name": name, "store": target, "reference": ref, "fell_back": false}, nil
 }
 
-// deleteSecret is DELETE /secrets/{name}: remove the name from the keyring
-// and the secrets file, refused while a reference in the active config
-// reads it from either. No apply commits between the check and the removal.
+// deleteSecret is DELETE /secrets/{name}: remove the name from the keyring,
+// the secrets file and the provider store that holds it, refused while a
+// reference in the active config reads it from any of them. No apply
+// commits between the check and the removal.
 func (s *Server) deleteSecret(c *call) (int, any, error) {
 	name := c.params[0]
 	var err error
@@ -205,8 +351,16 @@ func (s *Server) deleteSecret(c *call) (int, any, error) {
 	}
 	err = s.o.Config.Holding(func(snapshot *config.Snapshot) error {
 		refs := secretReferences(snapshot)
+		prior, e := storedEntry(c.ctx, s.o.Store, s.o.Now(), name)
+		if e != nil {
+			return e
+		}
+		reading := []string{config.StoredScheme + ":" + name, config.StoreKeyring + ":" + name, config.StoreFile + ":" + name}
+		if prior != nil {
+			reading = append(reading, prior.Reference)
+		}
 		var using []config.Diagnostic
-		for _, ref := range []string{config.StoredScheme + ":" + name, config.StoreKeyring + ":" + name, config.StoreFile + ":" + name} {
+		for _, ref := range reading {
 			for _, p := range refs[ref] {
 				using = append(using, config.Diagnostic{Path: p, Code: "secret_in_use", Message: "the active config reads " + ref + " here"})
 			}
@@ -234,12 +388,18 @@ func (s *Server) deleteSecret(c *call) (int, any, error) {
 		if e := store.Remove(c.ctx, name, config.StoreFile); e != nil {
 			return secretStoreError(e)
 		}
-		return s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
-			e := tx.Delete(secretsNamespace, config.StoreKeyring+"/"+name)
-			if errors.Is(e, storage.ErrNotFound) {
-				return nil
+		if prior != nil {
+			if e := store.Unprovide(c.ctx, prior.Reference); e != nil {
+				return secretStoreError(e)
 			}
-			return e
+		}
+		return s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+			for _, key := range []string{config.StoreKeyring + "/" + name, providerPrefix + name} {
+				if e := tx.Delete(secretsNamespace, key); e != nil && !errors.Is(e, storage.ErrNotFound) {
+					return e
+				}
+			}
+			return nil
 		})
 	})
 	if err != nil {
@@ -267,6 +427,18 @@ func secretStoreError(err error) error {
 		return fail(409, "secret_in_file", "the secrets file already holds this name; store it there (omit store, or store: file), or remove it first")
 	case errors.Is(err, config.ErrSecretsFile):
 		return fail(503, "secrets_file_unavailable", "the secrets file is unreadable, not owner-only or not a JSON object of strings")
+	case errors.Is(err, config.ErrStorePolicy):
+		return fail(422, config.PolicyDenied, "the daemon's policy does not allow this secret store; name a store whose scheme it allows")
+	}
+	var refused *config.StoreRefusal
+	if errors.As(err, &refused) {
+		switch refused.Code {
+		case "provider_unavailable":
+			return fail(503, "provider_unavailable", "no running package serves this secret store's scheme")
+		case "provider_read_only":
+			return fail(422, "provider_read_only", "the package that serves this scheme only reads it")
+		}
+		return fail(502, "provider_refused", "the secret store's package refused the write: "+refused.Code)
 	}
 	return err
 }

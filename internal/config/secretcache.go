@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"time"
 )
@@ -54,6 +55,20 @@ func (c *SecretCache) Reset() {
 	defer c.mu.Unlock()
 	c.epoch++
 	c.entries = nil
+}
+
+// Forget drops what is held for the provider reference ref, for every
+// consumer, and keeps a call already in flight from storing what it
+// answers: a write to the reference has made it stale.
+func (c *SecretCache) Forget(ref string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.epoch++
+	for k := range c.entries {
+		if _, r, _ := strings.Cut(k, "\x00"); r == ref {
+			delete(c.entries, k)
+		}
+	}
 }
 
 // do answers key from the cache, from a call in flight for it, or by

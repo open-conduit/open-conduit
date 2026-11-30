@@ -72,6 +72,11 @@ type Resolver struct {
 	// Policy, when set, refuses a scheme it doesn't allow (policy_denied),
 	// whichever generation the reference came from.
 	Policy *Policy
+	// Stored, when set, is the provider reference the daemon's secret store
+	// wrote name to (a writable scheme's, settings.secret_store), or ""
+	// when it wrote none: what a stored: reference reads after the secrets
+	// file and before the keyring.
+	Stored func(ctx context.Context, name string) (ref string, err error)
 
 	consumer string
 	fresh    bool
@@ -163,10 +168,12 @@ func (r *Resolver) ResolveNamed(ctx context.Context, name, ref string) (string, 
 }
 
 // stored reads the value the daemon's secret store holds under name: the
-// secrets file's if it has the name, else the keyring's. SecretStore keeps
-// the file's copy current whenever both hold a name, so the order can't
-// serve a stale value. A secrets file that exists but can't be read fails
-// rather than falling through to a keyring value it might replace.
+// secrets file's if it has the name, else the provider reference's the
+// store wrote it to (Stored), else the keyring's. The store refuses a write
+// a store earlier in that order would shadow, so the order can't serve a
+// stale value. A secrets file that exists but can't be read, or a record
+// of provider writes that can't be read, fails rather than falling through
+// to a value it might replace.
 func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
 	if r.SecretsFile != "" {
 		_, err := os.Lstat(r.SecretsFile)
@@ -177,6 +184,21 @@ func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
 			}
 		case !errors.Is(err, fs.ErrNotExist):
 			return "", "file_unavailable"
+		}
+	}
+	if r.Stored != nil {
+		ref, err := r.Stored(ctx, name)
+		switch {
+		case err != nil:
+			return "", "stored_unavailable"
+		case ref != "" && ProviderScheme(ref) == "":
+			return "", "stored_unavailable"
+		case ref != "":
+			v, err := r.ResolveNamed(ctx, name, ref)
+			if err != nil {
+				return "", SecretCode(err)
+			}
+			return v, ""
 		}
 	}
 	v, err := r.fromKeyring(ctx, name)

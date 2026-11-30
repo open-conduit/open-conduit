@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
@@ -54,6 +56,54 @@ func (k *memoryKeyring) Remove(_ context.Context, service, name string) error {
 	}
 	delete(k.values, service+"/"+name)
 	return nil
+}
+
+// memoryVault is a writable secret provider in memory, serving
+// fixture-vault: Store keeps a value at kv/<prefix><name>, the prefix
+// being the store config's. writes counts the values stored.
+type memoryVault struct {
+	mu     sync.Mutex
+	values map[string]string
+	writes int
+	config []string
+}
+
+func (v *memoryVault) Serve(_ context.Context, r extension.SecretRequest) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	val, ok := v.values[r.Reference]
+	if !ok {
+		return "", &extension.SecretRefusal{Code: "not_found"}
+	}
+	return val, nil
+}
+
+func (v *memoryVault) Store(_ context.Context, w extension.SecretWrite) (string, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	var c struct {
+		Prefix string `json:"prefix"`
+	}
+	_ = json.Unmarshal(w.Config, &c)
+	v.config = append(v.config, string(w.Config))
+	ref := "kv/" + c.Prefix + w.Name
+	v.values[ref] = w.Value
+	v.writes++
+	return ref, nil
+}
+
+func (v *memoryVault) Delete(_ context.Context, r extension.SecretRequest) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.values, r.Reference)
+	return nil
+}
+
+func (v *memoryVault) value(ref string) (string, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	val, ok := v.values[ref]
+	return val, ok
 }
 
 // recordedObserver keeps every record it observes.
@@ -392,5 +442,136 @@ func (h *managementHarness) applyText(text string) {
 	g := strconv.FormatUint(gen, 10)
 	if _, err = c.ApplyConfigText(ctx, []byte(text), v.CandidateHash, g, "apply-secrets-"+g); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+// vaultRegistry registers fixture-vault as a writable scheme.
+func vaultRegistry(r *config.Registry) {
+	r.SecretSchemes = map[string]string{"fixture-vault": "fixture"}
+	r.WritableSecretSchemes = map[string]bool{"fixture-vault": true}
+}
+
+// With settings.secret_store naming a writable provider scheme, PUT
+// /secrets/{name} stores through the package and answers its reference,
+// GET /secrets lists it as resolving, stored:NAME reads it, and DELETE
+// removes it there. A write another store would shadow is refused.
+func TestManagementProviderSecretStore(t *testing.T) {
+	ctx := context.Background()
+	withStore := strings.Replace(managementConfig, `"settings": {}`, `"settings": {"secret_store": {"scheme": "fixture-vault", "config": {"prefix": "oc/"}}}`, 1)
+	h := newManagementHarnessWith(t, withStore, vaultRegistry)
+	admin := h.operatorClient()
+	const value = "vault-held-value-77"
+
+	stored, err := admin.SetSecret(ctx, "model-key", value, "")
+	if err != nil || stored.Store != "fixture-vault" || stored.Reference != "fixture-vault:kv/oc/model-key" || stored.FellBack {
+		t.Fatalf("stored: %+v %v", stored, err)
+	}
+	if got, ok := h.vault.value("kv/oc/model-key"); !ok || got != value {
+		t.Fatalf("vault holds %q", got)
+	}
+	if got, _ := h.keyring.Get("open-conduit", "model-key"); got != "" {
+		t.Fatal("the value also went to the keyring")
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.state, "config", "secrets.json")); strings.Contains(string(b), value) {
+		t.Fatal("the value also went to the secrets file")
+	}
+	// The config reads it both ways.
+	h.applyText(strings.Replace(withStore, `"other": "env:SECRET_FIXTURE_TOKEN"`, `"other": "stored:model-key", "direct": "fixture-vault:kv/oc/model-key"`, 1))
+	list, err := admin.Secrets(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []client.Secret
+	for _, s := range list {
+		if s.Name == "model-key" || strings.Contains(s.Reference, "model-key") {
+			rows = append(rows, s)
+		}
+	}
+	if len(rows) != 1 || !rows[0].Resolves || rows[0].Store != "fixture-vault" || rows[0].Reference != "fixture-vault:kv/oc/model-key" ||
+		!slices.Equal(rows[0].ReferencedBy, []string{"/scopes/0/secret_refs/direct", "/scopes/0/secret_refs/other"}) {
+		t.Fatalf("listed: %+v", rows)
+	}
+	// Replacing it writes through again, and what consumers resolve is the
+	// new value at once.
+	if _, err = admin.SetSecret(ctx, "model-key", value+"-2", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := h.vault.value("kv/oc/model-key"); got != value+"-2" {
+		t.Fatalf("replaced with %q", got)
+	}
+	var api *client.Error
+	if _, err = admin.SetSecret(ctx, "model-key", "x", "keyring"); !errors.As(err, &api) || api.Code != "secret_in_provider" {
+		t.Fatalf("a keyring write the provider would shadow: %v", err)
+	}
+	if _, err = admin.SetSecret(ctx, "in-file", "x", "file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = admin.SetSecret(ctx, "in-file", "y", "fixture-vault"); !errors.As(err, &api) || api.Code != "secret_in_file" {
+		t.Fatalf("a provider write the file would shadow: %v", err)
+	}
+	if stored, err = admin.SetSecret(ctx, "in-file", "z", ""); err != nil || stored.Reference != "file:in-file" {
+		t.Fatalf("a default write of a name the file holds stays in the file: %+v %v", stored, err)
+	}
+	if _, err = admin.SetSecret(ctx, "x", "y", "no-such-vault"); !errors.As(err, &api) || api.Code != "provider_unavailable" {
+		t.Fatalf("a scheme no package serves: %v", err)
+	}
+	if err = admin.DeleteSecret(ctx, "model-key"); !errors.As(err, &api) || api.Code != "secret_in_use" {
+		t.Fatalf("removing a name the config reads: %v", err)
+	}
+	h.applyText(withStore)
+	if err = admin.DeleteSecret(ctx, "model-key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.vault.value("kv/oc/model-key"); ok {
+		t.Fatal("delete left the value in the vault")
+	}
+	list, _ = admin.Secrets(ctx)
+	for _, s := range list {
+		if s.Name == "model-key" {
+			t.Fatalf("still listed: %+v", s)
+		}
+	}
+	// No record carries the value.
+	for _, rec := range h.observed.named("operator.") {
+		for _, v := range rec.Attributes {
+			if strings.Contains(v, value) {
+				t.Fatalf("%s carries the value", rec.Name)
+			}
+		}
+	}
+}
+
+// settings.secret_store names a store the daemon can write to.
+func TestSecretStoreSettingIsChecked(t *testing.T) {
+	ctx := context.Background()
+	h := newManagementHarnessWith(t, managementConfig, func(r *config.Registry) {
+		vaultRegistry(r)
+		r.SecretSchemes["fixture-ro"] = "fixture"
+	})
+	c := h.operatorClient()
+	for store, code := range map[string]string{
+		`{"scheme": "fixture-ro"}`:                          "invalid_value",
+		`{"scheme": "nope"}`:                                "unknown_registration",
+		`{"scheme": "keyring", "config": {"prefix": "x/"}}`: "invalid_value",
+		`{}`: "missing_field",
+	} {
+		v, err := c.ValidateConfig(ctx, []byte(strings.Replace(managementConfig, `"settings": {}`, `"settings": {"secret_store": `+store+`}`, 1)))
+		var api *client.Error
+		found := false
+		if errors.As(err, &api) {
+			for _, d := range api.Details {
+				if strings.HasPrefix(d.Path, "settings/secret_store") && d.Code == code {
+					found = true
+				}
+			}
+		}
+		if v.Valid || !found {
+			t.Errorf("%s: %v, want %s", store, err, code)
+		}
+	}
+	for _, store := range []string{`{"scheme": "fixture-vault", "config": {"prefix": "x/"}}`, `{"scheme": "file"}`} {
+		if v, err := c.ValidateConfig(ctx, []byte(strings.Replace(managementConfig, `"settings": {}`, `"settings": {"secret_store": `+store+`}`, 1))); err != nil || !v.Valid {
+			t.Errorf("%s: %+v %v", store, v, err)
+		}
 	}
 }

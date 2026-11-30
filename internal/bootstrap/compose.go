@@ -104,6 +104,12 @@ func packageRegistry(reg *config.Registry, xs []*installed) {
 				reg.SecretSchemes = map[string]string{}
 			}
 			reg.SecretSchemes[sc.Scheme] = x.Name()
+			if sc.Writable {
+				if reg.WritableSecretSchemes == nil {
+					reg.WritableSecretSchemes = map[string]bool{}
+				}
+				reg.WritableSecretSchemes[sc.Scheme] = true
+			}
 		}
 		reg.Operations = append(reg.Operations, x.Operations()...)
 		if reg.Toolsets == nil {

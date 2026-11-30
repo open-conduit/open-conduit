@@ -1655,6 +1655,17 @@ type Secret struct {
 	Resolves     bool     `json:"resolves"`
 	Failure      string   `json:"failure,omitempty"`
 	ReferencedBy []string `json:"referenced_by"`
+	// Removable says DELETE /secrets/{name} removes it: a name the store
+	// holds, not a reference the config makes to a value it never stored.
+	Removable bool `json:"removable"`
+}
+
+// SecretListing is GET /secrets: the names, and the store a write that
+// names none goes to (settings.secret_store's scheme, "" for the keyring
+// with the file as fallback).
+type SecretListing struct {
+	Secrets      []Secret `json:"secrets"`
+	DefaultStore string   `json:"default_store"`
 }
 
 // StoredSecret is where PUT /secrets/{name} stored a value.
@@ -1724,16 +1735,21 @@ func (c *Client) Audit(ctx context.Context, after uint64, limit int) (AuditPage,
 
 // Secrets lists the names in the daemon's secret store (admin).
 func (c *Client) Secrets(ctx context.Context) ([]Secret, error) {
-	var out struct {
-		Secrets []Secret `json:"secrets"`
-	}
-	err := c.Do(ctx, "GET", "secrets", nil, nil, "", &out)
+	out, err := c.SecretListing(ctx)
 	return out.Secrets, err
 }
 
+// SecretListing lists the daemon's secrets with its default store (admin).
+func (c *Client) SecretListing(ctx context.Context) (SecretListing, error) {
+	var out SecretListing
+	err := c.Do(ctx, "GET", "secrets", nil, nil, "", &out)
+	return out, err
+}
+
 // SetSecret stores or replaces a value in the daemon's secret store (admin):
-// store is "keyring", "file" or "" for the keyring with the file as
-// fallback.
+// store is "keyring", "file", a writable provider scheme, or "" for the
+// daemon's default (settings.secret_store, else the keyring with the file
+// as fallback).
 func (c *Client) SetSecret(ctx context.Context, name, value, store string) (out StoredSecret, err error) {
 	body := map[string]string{"value": value}
 	if store != "" {

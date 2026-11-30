@@ -70,6 +70,7 @@ type fake struct {
 	adminRefused bool
 	invokeErr    error
 	secrets      []client.Secret
+	defaultStore string
 	stored       []string
 	removed      []string
 	operators    []client.Operator

@@ -18,7 +18,7 @@
     <label class="field"><span>Name</span><input name="name" required spellcheck="false" autocomplete="off"></label>
     <label class="field"><span>Value</span><input name="value" type="password" autocomplete="new-password"></label>
     <label class="field"><span>Or a file, for a multi-line value</span><input name="value_file" type="file"></label>
-    <label class="field"><span>Store</span><select name="store"><option value="">Keyring, else file</option><option value="keyring">Keyring</option><option value="file">Secrets file</option></select></label>
+    <label class="field"><span>Store</span><select name="store">{{if or (eq $d.DefaultStore "") (eq $d.DefaultStore "keyring") (eq $d.DefaultStore "file")}}<option value="">{{if eq $d.DefaultStore "file"}}Default: secrets file{{else if eq $d.DefaultStore "keyring"}}Default: keyring{{else}}Keyring, else file{{end}}</option>{{else}}<option value="">Default: {{$d.DefaultStore}}</option>{{end}}<option value="keyring">Keyring</option><option value="file">Secrets file</option></select></label>
     <button type="submit" class="btn btn-primary">Store secret</button>
   </form>
   {{- if $d.Secrets}}
@@ -26,7 +26,7 @@
   {{- range $d.Secrets}}
     <tr><td><code>{{.Name}}</code></td><td>{{.Store}}</td><td>{{if .Resolves}}Yes{{else}}No{{with .Failure}} ({{.}}){{end}}{{end}}</td>
     <td>{{range .ReferencedBy}}<code>{{.}}</code> {{else}}<span class="quiet">nothing</span>{{end}}</td>
-    <td>{{if or (eq .Store "keyring") (eq .Store "file")}}<form method="post" action="/secrets/remove"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-quiet"{{if .ReferencedBy}} disabled title="The active config uses this secret"{{end}}>Remove</button></form>{{end}}</td></tr>
+    <td>{{if .Removable}}<form method="post" action="/secrets/remove"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-quiet"{{if .ReferencedBy}} disabled title="The active config uses this secret"{{end}}>Remove</button></form>{{end}}</td></tr>
   {{- end}}
   </tbody></table>
   {{- else}}<div class="empty"><p>No secrets stored yet.</p></div>{{end}}

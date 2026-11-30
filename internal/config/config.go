@@ -153,6 +153,19 @@ type Settings struct {
 	// (settings.extension_trust): nil when unset, and every installed
 	// package is admitted as before.
 	ExtensionTrust *ExtensionTrust
+	// SecretStore is where the daemon's secret store writes a value given
+	// no store of its own (settings.secret_store): zero for the keyring,
+	// falling back to the secrets file.
+	SecretStore SecretStoreSettings
+}
+
+// SecretStoreSettings are settings.secret_store: Scheme is keyring, file
+// or a writable scheme a package provides (manifest secret_schemes), and
+// Config that scheme's store config, opaque to the host and handed to the
+// package with each write.
+type SecretStoreSettings struct {
+	Scheme string
+	Config json.RawMessage
 }
 
 // ExtensionTrust says which installed extension packages may run: those a
@@ -684,7 +697,7 @@ func (c *checker) document(n *node) *Document {
 	return doc
 }
 func (c *checker) settings(n *node) Settings {
-	s := Settings{4, 0, 900, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil}
+	s := Settings{4, 0, 900, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil, SecretStoreSettings{}}
 	fields := []struct {
 		key string
 		dst *int
@@ -693,7 +706,7 @@ func (c *checker) settings(n *node) Settings {
 		{"causal_max_depth", &s.CausalMaxDepth}, {"causal_per_minute", &s.CausalPerMinute},
 		{"job_concurrency", &s.JobConcurrency}, {"kept_finished_days", &s.KeptFinishedDays},
 		{"archive_finished_days", &s.ArchiveFinishedDays}, {"archive_unmatched_days", &s.ArchiveUnmatchedDays}}
-	names := []string{"retry_delays_seconds", "webhooks", "budgets", "extensions", "backup", "extension_trust"}
+	names := []string{"retry_delays_seconds", "webhooks", "budgets", "extensions", "backup", "extension_trust", "secret_store"}
 	for _, f := range fields {
 		names = append(names, f.key)
 	}
@@ -727,6 +740,15 @@ func (c *checker) settings(n *node) Settings {
 	s.Extensions = c.packages(n.field("extensions"))
 	s.Backup = c.backupSettings(n.field("backup"))
 	s.ExtensionTrust = c.extensionTrust(n.field("extension_trust"))
+	if st := n.field("secret_store"); st != nil && c.object(st, "settings/secret_store", []string{"scheme"}, "config") {
+		s.SecretStore.Scheme, _ = c.str(st.field("scheme"), "settings/secret_store/scheme", idPattern)
+		if cfg := st.field("config"); cfg != nil {
+			s.SecretStore.Config = c.opaque(cfg, "settings/secret_store/config")
+		}
+		if len(s.SecretStore.Config) > 0 && (s.SecretStore.Scheme == StoreKeyring || s.SecretStore.Scheme == StoreFile) {
+			c.fail("settings/secret_store/config", "invalid_value", "only a provider scheme's store takes config")
+		}
+	}
 	return s
 }
 
@@ -1433,6 +1455,15 @@ func (d *Document) normalized(redact bool) any {
 			pkgs[name] = m
 		}
 		settings["extensions"] = pkgs
+	}
+	// Only a configured store joins the hash, so configurations without one
+	// keep their generation hash.
+	if st := s.SecretStore; st.Scheme != "" {
+		m := map[string]any{"scheme": st.Scheme}
+		if len(st.Config) > 0 {
+			m["config"] = st.Config
+		}
+		settings["secret_store"] = m
 	}
 	// Only configured signing joins the hash, so configurations without it
 	// keep their generation hash.

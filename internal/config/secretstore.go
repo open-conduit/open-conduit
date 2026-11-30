@@ -17,6 +17,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // The stores a SecretStore writes to, as the scheme of the reference that
@@ -46,7 +48,19 @@ var (
 	ErrSecretInFile = errors.New("the secrets file already holds this name")
 	// ErrSecretsFile is a secrets file that cannot be read or written.
 	ErrSecretsFile = errors.New("the secrets file is unreadable or not a JSON object of strings")
+	// ErrStorePolicy is a write to a store whose scheme the daemon's policy
+	// doesn't allow.
+	ErrStorePolicy = errors.New("the daemon's policy does not allow this secret store")
 )
+
+// StoreRefusal is a provider store's refusal of a write, with the safe code
+// the operator is shown: the package's own refusal code, or
+// provider_unavailable, provider_read_only, provider_refused,
+// provider_failed, invalid_reference (an answer that is no reference),
+// timeout or cancelled.
+type StoreRefusal struct{ Code string }
+
+func (e *StoreRefusal) Error() string { return "secret store refused: " + e.Code }
 
 // KeyringWriter stores and removes values under a keyring service. Remove
 // of a name the keyring does not hold is not an error.
@@ -67,6 +81,18 @@ const keyringTimeout = 10 * time.Second
 type SecretStore struct {
 	File    string        // owner-only secrets.json
 	Keyring KeyringWriter // nil uses the platform keyring
+	// Providers finds the running package that serves a scheme, as
+	// Resolver.Providers does; a writable scheme's is an
+	// extension.SecretWriter (Provide).
+	Providers func(scheme string) (p extension.SecretProvider, pkg string, ok bool)
+	// Policy, when set, refuses a write to a store whose scheme it doesn't
+	// allow (ErrStorePolicy).
+	Policy *Policy
+	// Cache, when set, is the resolvers' cache of provider answers, which a
+	// write to a provider reference drops the reference from.
+	Cache *SecretCache
+	// Timeout bounds one provider write (default 10s).
+	Timeout time.Duration
 	mu      sync.Mutex
 }
 
@@ -90,6 +116,9 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	if store != "" && store != StoreKeyring && store != StoreFile {
 		return "", false, fmt.Errorf("store is %s or %s", StoreKeyring, StoreFile)
 	}
+	if store != "" && !s.Policy.AllowsScheme(store) {
+		return "", false, ErrStorePolicy
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	values, err := s.readFile()
@@ -99,6 +128,21 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	_, held := values[name]
 	if held && store == StoreKeyring {
 		return "", false, ErrSecretInFile
+	}
+	// A default write goes where the policy allows: the keyring, falling
+	// back to the file, or only the one it allows. A name the file holds
+	// stays there.
+	if store == "" {
+		keyring, file := s.Policy.AllowsScheme(StoreKeyring), s.Policy.AllowsScheme(StoreFile)
+		switch {
+		case held && !file, !keyring && !file:
+			return "", false, ErrStorePolicy
+		case held:
+		case !keyring:
+			store = StoreFile
+		case !file:
+			store = StoreKeyring
+		}
 	}
 	if store != StoreFile && !held {
 		if err := s.keyring().Set(ctx, KeyringService, name, value); err == nil {
@@ -113,6 +157,110 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 		return "", false, err
 	}
 	return StoreFile + ":" + name, fellBack, nil
+}
+
+// Provide stores value under name through the package serving the
+// writable scheme, handing it config (settings.secret_store.config), and
+// returns the reference that reads it back: "<scheme>:<the package's
+// reference>". It fails with ErrSecretName, ErrSecretValue, ErrStorePolicy
+// or a StoreRefusal, never with the package's error text, and on success
+// drops the reference from Cache.
+func (s *SecretStore) Provide(ctx context.Context, scheme, name, value string, config json.RawMessage) (string, error) {
+	if !ValidSecretName(name) {
+		return "", ErrSecretName
+	}
+	if value == "" || len(value) > MaxSecretValue {
+		return "", ErrSecretValue
+	}
+	if !s.Policy.AllowsScheme(scheme) {
+		return "", ErrStorePolicy
+	}
+	w, err := s.writer(scheme)
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout())
+	defer cancel()
+	rest, err := w.Store(ctx, extension.SecretWrite{Scheme: scheme, Name: name, Value: value, Config: config})
+	if err := writeRefusal(ctx, err); err != nil {
+		return "", err
+	}
+	ref := scheme + ":" + rest
+	if ProviderScheme(ref) != scheme {
+		return "", &StoreRefusal{Code: "invalid_reference"}
+	}
+	s.forget(ref)
+	return ref, nil
+}
+
+// Unprovide removes what the provider reference ref names through the
+// package serving its scheme, and drops it from Cache. It fails as Provide
+// does. Removing what is already gone succeeds.
+func (s *SecretStore) Unprovide(ctx context.Context, ref string) error {
+	scheme := ProviderScheme(ref)
+	if scheme == "" {
+		return &StoreRefusal{Code: "invalid_reference"}
+	}
+	if !s.Policy.AllowsScheme(scheme) {
+		return ErrStorePolicy
+	}
+	w, err := s.writer(scheme)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.timeout())
+	defer cancel()
+	_, rest, _ := strings.Cut(ref, ":")
+	err = writeRefusal(ctx, w.Delete(ctx, extension.SecretRequest{Scheme: scheme, Reference: rest}))
+	s.forget(ref)
+	return err
+}
+
+func (s *SecretStore) forget(ref string) {
+	if s.Cache != nil {
+		s.Cache.Forget(ref)
+	}
+}
+
+func (s *SecretStore) timeout() time.Duration {
+	if s.Timeout > 0 {
+		return s.Timeout
+	}
+	return 10 * time.Second
+}
+
+func (s *SecretStore) writer(scheme string) (extension.SecretWriter, error) {
+	if s.Providers == nil {
+		return nil, &StoreRefusal{Code: "provider_unavailable"}
+	}
+	p, _, ok := s.Providers(scheme)
+	if !ok || p == nil {
+		return nil, &StoreRefusal{Code: "provider_unavailable"}
+	}
+	w, ok := p.(extension.SecretWriter)
+	if !ok {
+		return nil, &StoreRefusal{Code: "provider_read_only"}
+	}
+	return w, nil
+}
+
+// writeRefusal maps a provider write's error to a StoreRefusal with a
+// safe code, discarding its text.
+func writeRefusal(ctx context.Context, err error) error {
+	var refused *extension.SecretRefusal
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return &StoreRefusal{Code: "timeout"}
+	case ctx.Err() != nil:
+		return &StoreRefusal{Code: "cancelled"}
+	case err == nil:
+		return nil
+	case errors.As(err, &refused) && extension.ValidSecretCode(refused.Code):
+		return &StoreRefusal{Code: refused.Code}
+	case errors.As(err, &refused):
+		return &StoreRefusal{Code: "provider_refused"}
+	}
+	return &StoreRefusal{Code: "provider_failed"}
 }
 
 // Remove removes name from store. Removing a name the store does not hold
