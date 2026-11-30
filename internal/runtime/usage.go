@@ -140,8 +140,8 @@ func usageSize(c extension.ContainerPin) *domain.UsageSize {
 		return &domain.UsageSize{Source: domain.SizeUnknown}
 	}
 	size := &domain.UsageSize{Source: domain.SizeRequested, CPUs: c.CPUs}
-	// The binding's config was checked when the segment launched, so its
-	// memory reads; a pin from before that check that doesn't is left out.
+	// limits.memory is the provider's to read: one the host can't convert
+	// is left out of the size, as a limit the binding didn't set is.
 	if c.Memory != "" {
 		size.MemoryBytes, _ = extension.ParseMemory(c.Memory)
 	}

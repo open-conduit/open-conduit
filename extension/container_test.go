@@ -236,12 +236,13 @@ func TestContainerLaunchPinsTheReportedSize(t *testing.T) {
 
 func TestParseMemory(t *testing.T) {
 	const kib, mib, gib = int64(1) << 10, int64(1) << 20, int64(1) << 30
-	for in, want := range map[string]int64{"512": 512, "512b": 512, "64k": 64 * kib, "8192m": 8 * gib, "8g": 8 * gib, "8G": 8 * gib, "8gb": 8 * gib, "8GiB": 8 * gib, "1t": 1024 * gib, "300Mi": 300 * mib} {
+	for in, want := range map[string]int64{"512": 512, "512b": 512, "64k": 64 * kib, "8192m": 8 * gib, "8g": 8 * gib, "8G": 8 * gib, "8gb": 8 * gib, "8GiB": 8 * gib, "1t": 1024 * gib, "300Mi": 300 * mib,
+		"1.5g": 3 * gib / 2, "0.5G": gib / 2, "512 m": 512 * mib, "8 GiB": 8 * gib, "1p": 1 << 50, "1.0000000001k": kib} {
 		if got, err := extension.ParseMemory(in); err != nil || got != want {
 			t.Errorf("ParseMemory(%q) = %d, %v; want %d", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "g", "8x", "8 gigs", "1.5g", "-1g", "8ib", "99999999999t"} {
+	for _, bad := range []string{"", "g", "8x", "8 gigs", "1.5.2g", "-1g", "8  g", ".5g", "99999999999p"} {
 		if _, err := extension.ParseMemory(bad); err == nil {
 			t.Errorf("ParseMemory(%q) accepted", bad)
 		}
@@ -337,8 +338,6 @@ func TestParseContainerConfig(t *testing.T) {
 		`{"image":"` + testImage + `","write":["relative"]}`,
 		`{"image":"` + testImage + `","network":{"allow":["http://x"]}}`,
 		`{"image":"` + testImage + `","limits":{"cpus":-1}}`,
-		`{"image":"` + testImage + `","limits":{"memory":"8 gigs"}}`,
-		`{"image":"` + testImage + `","limits":{"memory":"8x"}}`,
 		`{"image":"` + testImage + `","unknown":1}`,
 		`{"image":"` + testImage + `","connection":"Cloud Account"}`,
 	} {
@@ -348,6 +347,13 @@ func TestParseContainerConfig(t *testing.T) {
 	}
 	if _, err := extension.ParseContainerConfig(containerConfig(testImage, `,"limits":{"cpus":4,"memory":"8g","pids":2048}`).Data); err != nil {
 		t.Errorf("good config: %v", err)
+	}
+	// limits.memory is the provider's to read: the host loads one it
+	// can't convert rather than refuse a config the provider runs.
+	for _, mem := range []string{"1.5g", "512 m", "lots"} {
+		if c, err := extension.ParseContainerConfig(containerConfig(testImage, `,"limits":{"memory":"`+mem+`"}`).Data); err != nil || c.Limits.Memory != mem {
+			t.Errorf("memory %q: %+v %v", mem, c, err)
+		}
 	}
 	if c, err := extension.ParseContainerConfig(containerConfig(testImage, `,"connection":"cloud-a"`).Data); err != nil || c.Connection != "cloud-a" {
 		t.Errorf("a config naming a connection: %+v %v", c, err)

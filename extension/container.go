@@ -6,10 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"math/big"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -542,44 +541,35 @@ func ParseContainerConfig(raw []byte) (ContainerConfig, error) {
 	if c.Limits.CPUs < 0 || c.Limits.PIDs < 0 {
 		return ContainerConfig{}, errors.New("container limits can't be negative")
 	}
-	if c.Limits.Memory != "" {
-		if _, err := ParseMemory(c.Limits.Memory); err != nil {
-			return ContainerConfig{}, fmt.Errorf("container limits: %v", err)
-		}
-	}
 	return c, nil
 }
 
-// memoryLimit is a memory limit as a binding writes it: a whole number of
-// bytes, or one with a binary unit.
-var memoryLimit = regexp.MustCompile(`^([0-9]+)([a-zA-Z]*)$`)
+// memoryLimit is a memory limit as Docker reads one (go-units'
+// RAMInBytes): a number, an optional space and an optional unit.
+var memoryLimit = regexp.MustCompile(`^(?i)([0-9]+(?:\.[0-9]+)?) ?([kmgtp])?i?b?$`)
 
 // ParseMemory reads a memory limit as a binding writes it (ContainerLimits)
-// into bytes: a whole number with an optional unit, b, k, m, g or t, each
-// a power of 1024 as Docker reads them, case-insensitive and with an
-// optional trailing i, b or ib ("8g", "8192m", "8Gi", "8GiB" and "8gb" are
-// all 8 GiB).
+// into bytes, as Docker reads one: a number, which may be fractional, with
+// an optional unit, k, m, g, t or p, each a power of 1024, case-insensitive
+// and optionally followed by i, b or ib ("8g", "8192m", "8Gi", "8 GiB" and
+// "8gb" are all 8 GiB; "1.5g" is 1.5 GiB, rounded down to a whole byte).
+// The host never refuses a limit it can't read: limits.memory is the
+// provider's to read, and a usage record leaves out a size it can't convert.
 func ParseMemory(s string) (int64, error) {
 	m := memoryLimit.FindStringSubmatch(strings.TrimSpace(s))
 	if m == nil {
-		return 0, fmt.Errorf("memory %q must be a whole number with an optional unit (b, k, m, g or t)", s)
+		return 0, fmt.Errorf("memory %q must be a number with an optional unit (k, m, g, t or p)", s)
 	}
-	unit := strings.ToLower(m[2])
-	for _, suffix := range []string{"ib", "i", "b"} {
-		if p, ok := strings.CutSuffix(unit, suffix); ok && len(p) == 1 {
-			unit = p
-			break
-		}
-	}
-	shift, ok := map[string]uint{"": 0, "b": 0, "k": 10, "m": 20, "g": 30, "t": 40}[unit]
+	shift := map[string]int{"": 0, "k": 10, "m": 20, "g": 30, "t": 40, "p": 50}[strings.ToLower(m[2])]
+	n, ok := new(big.Float).SetPrec(256).SetString(m[1])
 	if !ok {
-		return 0, fmt.Errorf("memory %q has an unknown unit %q (b, k, m, g or t)", s, m[2])
+		return 0, fmt.Errorf("memory %q must be a number with an optional unit (k, m, g, t or p)", s)
 	}
-	n, err := strconv.ParseInt(m[1], 10, 64)
-	if err != nil || n > math.MaxInt64>>shift {
+	bytes, _ := n.SetMantExp(n, shift).Int(nil)
+	if !bytes.IsInt64() {
 		return 0, fmt.Errorf("memory %q is too large", s)
 	}
-	return n << shift, nil
+	return bytes.Int64(), nil
 }
 
 // ContainerReason is the structured failure reason for a Launch error:
