@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -257,6 +258,15 @@ var typescriptWire = map[string]any{
 	"ResourceCase":                    protocol.ResourceCase{},
 	"SandboxCase":                     protocol.SandboxCase{},
 	"TunnelCase":                      protocol.TunnelCase{},
+	"Correlation":                     protocol.Correlation{},
+	"TelemetryRecord":                 protocol.TelemetryRecord{},
+	"TelemetryExportParams":           protocol.TelemetryExportParams{},
+	"MetricPoint":                     observability.MetricPoint{},
+	"Metric":                          observability.Metric{},
+	"TelemetryMetricsParams":          protocol.TelemetryMetricsParams{},
+	"TelemetryEvent":                  protocol.TelemetryEvent{},
+	"RunEnvironmentParams":            protocol.RunEnvironmentParams{},
+	"RunEnvironmentResult":            protocol.RunEnvironmentResult{},
 }
 
 // Messages the SDK decodes (the host sends them); the rest it only sends.
@@ -277,6 +287,7 @@ var typescriptInbound = map[string]bool{
 	"Lease": true, "Outcome": true, "Execution": true, "ExecutionContext": true, "RunRequest": true, "ExecutorRunParams": true, "ExecutorWaitParams": true, "ExecutorTargetParams": true, "ExecutorSweepParams": true, "ExecutorKnown": true, "Resource": true, "ResourceResult": true,
 	"AcquireSite": true, "ProviderAcquireParams": true, "ProviderLookupParams": true, "OwnerStatus": true, "ProviderReconcileParams": true, "ProviderUnsavedParams": true, "SandboxPlan": true, "SandboxProviderPlanParams": true, "SandboxProviderAdoptParams": true, "TunnelRunParams": true,
 	"ValidateResult": true, "VersionProbe": true, "ContainerExit": true, "ContainerAttachParams": true, "ContainerAttachSpec": true, "InteractiveLaunchParams": true, "InteractiveLaunchSpec": true,
+	"Correlation": true, "TelemetryRecord": true, "TelemetryExportParams": true, "MetricPoint": true, "Metric": true, "TelemetryMetricsParams": true, "TelemetryEvent": true, "RunEnvironmentParams": true,
 }
 
 var (

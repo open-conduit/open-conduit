@@ -446,6 +446,37 @@ export class Host {
       signal,
     );
   }
+
+  /**
+   * Records a named telemetry event in the host's telemetry events log,
+   * which every telemetry sink receives (telemetry.capture; it needs the
+   * telemetry.capture permission). scopeId is one of the extension's
+   * configured scopes, or absent for an event about the machine, and goes
+   * there rather than in properties; at (RFC 3339) defaults to the host's
+   * now. The host refuses a name over 128 bytes or with a newline, and
+   * properties over 64 KiB as JSON.
+   */
+  async capture(
+    e: {
+      scopeId?: string;
+      name: string;
+      at?: string;
+      properties?: Record<string, unknown>;
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call(
+      "telemetry.capture",
+      {
+        ...(e.scopeId ? { scope_id: e.scopeId } : {}),
+        name: e.name,
+        ...(e.at === undefined ? {} : { at: e.at }),
+        ...(e.properties === undefined ? {} : { properties: e.properties }),
+      },
+      Empty,
+      signal,
+    );
+  }
 }
 
 function entry(e: {

@@ -10,8 +10,10 @@
 // container_provider.* methods, a resource provider's provider.* methods
 // with the provider.owner_status and site.run they call back, a sandbox
 // provider's plan and adopt, a tunnel provider's tunnel.run with the URLs
-// it publishes, and call for any other method)
-// and inspects what it wrote (kv, events, artifacts, progress). The
+// it publishes, an exporter's telemetry.export, telemetry.metrics,
+// telemetry.sink, a run environment's run.environment checked as the host
+// checks it, and call for any other method) and inspects what it wrote
+// (kv, events, artifacts, progress, captured). The
 // container provider checks (checkContainerProvider, checkContainerPlacer,
 // checkContainerForwarder) hold a provider to the contract the Go
 // conformance suite does, the forward's served under a CA of its own, and
@@ -35,6 +37,7 @@ import {
 import { ContainerLabel, type Extension } from "./extension.ts";
 import type { ResourceOwnerStatus } from "./resources.ts";
 import { checkPublicURL } from "./tunnel.ts";
+import { type RunLayer, appliedEnv, checkRunFiles } from "./telemetry.ts";
 import {
   type Persist,
   type TestExecutor,
@@ -75,6 +78,10 @@ import {
   ResourceReport,
   ResourceResult,
   ResourceSweepReport,
+  RunEnvironmentResult,
+  type TelemetryEvent,
+  type Metric,
+  type TelemetryRecord,
   type ResourceUnsaved,
   SandboxPlan,
   SiteRunParams,
@@ -395,6 +402,7 @@ export class TestHost {
   >();
   readonly #artifacts: TestArtifact[] = [];
   readonly #progress = new Map<string, string>();
+  readonly #captured: TelemetryEvent[] = [];
   /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
   readonly #probeGrants = new Map<
     string,
@@ -1590,6 +1598,93 @@ export class TestHost {
     }
   }
 
+  /**
+   * Sends the extension's exporter a batch of lifecycle records
+   * (telemetry.export), as the host's telemetry pipeline does. Only an
+   * extension that declares exporters is sent any.
+   */
+  async exportTelemetry(records: TelemetryRecord[]): Promise<void> {
+    if (!this.#ext.manifest.provides.exporters)
+      throw new Error("sdk: the extension declares no exporter (exporters)");
+    await this.#conn.call("telemetry.export", { records });
+  }
+
+  /**
+   * Sends the extension one collection of the host's meter
+   * (telemetry.metrics), as the host does only for an extension with the
+   * telemetry.metrics permission.
+   */
+  async exportMetrics(metrics: Metric[]): Promise<void> {
+    if (!this.#allows("telemetry.metrics"))
+      throw new Error(
+        "sdk: the extension lacks the telemetry.metrics permission",
+      );
+    await this.#conn.call("telemetry.metrics", { metrics });
+  }
+
+  /**
+   * Hands the extension one of the host's named telemetry events
+   * (telemetry.sink), as the host hands each to every extension with the
+   * telemetry.sink permission, and returns whether it was sent: one
+   * without the permission gets nothing. at defaults to the clock's now.
+   */
+  async sink(e: {
+    scopeId?: string;
+    name: string;
+    at?: string;
+    properties?: Record<string, unknown>;
+  }): Promise<boolean> {
+    if (!this.#allows("telemetry.sink")) return false;
+    await this.#conn.call("telemetry.sink", {
+      ...(e.scopeId ? { scope_id: e.scopeId } : {}),
+      name: e.name,
+      at: e.at ?? this.clock.now(),
+      ...(e.properties === undefined ? {} : { properties: e.properties }),
+    });
+    return true;
+  }
+
+  /**
+   * Asks for the extension's environment layer for a run
+   * (run.environment), as the host does: an extension that doesn't
+   * declare run_environment has none; files for a run with no filesDir
+   * are dropped; files checkRunFiles refuses fail the call as they fail
+   * the run (ProtocolError invalid); and env is what the host applies,
+   * without the variables it skips (appliedEnv).
+   */
+  async runEnvironment(r: {
+    owner: ResourceOwner;
+    connection?: string;
+    binding?: string;
+    filesDir?: string;
+  }): Promise<RunLayer> {
+    if (!this.#ext.manifest.provides.run_environment) return {};
+    const out = result(
+      RunEnvironmentResult,
+      "run.environment",
+      await this.#conn.call("run.environment", {
+        owner: r.owner,
+        ...(r.connection ? { connection: r.connection } : {}),
+        ...(r.binding ? { binding: r.binding } : {}),
+        ...(r.filesDir ? { files_dir: r.filesDir } : {}),
+      }),
+    );
+    const files = r.filesDir ? out.files : undefined;
+    const refused = checkRunFiles(files);
+    if (refused !== undefined) throw invalid(refused);
+    const env = appliedEnv(out.env);
+    return {
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+      ...(files !== undefined && Object.keys(files).length > 0
+        ? { files: { ...files } }
+        : {}),
+    };
+  }
+
+  #allows(permission: string): boolean {
+    return this.#ext.manifest.permissions?.includes(permission) ?? false;
+  }
+
   // What the extension wrote.
 
   /** A KV value, or undefined. */
@@ -1621,6 +1716,11 @@ export class TestHost {
   /** The progress line wait.progress last set for a Work ("" for none). */
   progress(workId: string): string {
     return this.#progress.get(workId) ?? "";
+  }
+
+  /** The telemetry events the extension captured (telemetry.capture), in order, each at the time the host recorded. */
+  captured(): TelemetryEvent[] {
+    return this.#captured.map((e) => ({ ...e }));
   }
 
   // Serving the extension's calls.
@@ -1938,6 +2038,52 @@ export class TestHost {
           );
         }
         publish(p.url, false);
+        return {};
+      }
+      case "telemetry.capture": {
+        // As the host's catalogue and extproc's capture check it.
+        if (!this.#allows("telemetry.capture"))
+          throw new ProtocolError(
+            Code.Undeclared,
+            "telemetry.capture needs the telemetry.capture permission",
+          );
+        const p = params(
+          t.object(
+            {
+              scope_id: t.optional(t.string()),
+              name: t.string(),
+              at: t.optional(t.string()),
+              properties: t.optional(t.record(t.any())),
+            },
+            { open: true },
+          ),
+          raw,
+        );
+        if (p.scope_id && !this.#scopes.has(p.scope_id))
+          throw new ProtocolError(
+            Code.Unauthorized,
+            "scope is not configured for this extension",
+          );
+        if (
+          p.name === "" ||
+          Buffer.byteLength(p.name, "utf8") > 128 ||
+          /[\0\n]/.test(p.name)
+        )
+          throw invalid("an event name of at most 128 bytes");
+        if (p.properties !== undefined && "scope" in p.properties)
+          throw invalid("the scope goes in scope_id, not the properties");
+        if (
+          Buffer.byteLength(JSON.stringify(p.properties ?? null), "utf8") >
+          64 << 10
+        )
+          throw invalid("properties of at most 64 KiB");
+        const zero = p.at === undefined || p.at.startsWith("0001-01-01");
+        this.#captured.push({
+          ...(p.scope_id ? { scope_id: p.scope_id } : {}),
+          name: p.name,
+          at: zero ? this.clock.now() : p.at!,
+          ...(p.properties === undefined ? {} : { properties: p.properties }),
+        });
         return {};
       }
       case "wait.progress": {

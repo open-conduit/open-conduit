@@ -112,6 +112,20 @@ export type {
   SandboxProviderSpec,
 } from "./sandbox.ts";
 export { TunnelConfigError, checkPublicURL } from "./tunnel.ts";
+export {
+  MaxRunFileBytes,
+  MaxRunFiles,
+  appliedEnv,
+  checkRunFiles,
+} from "./telemetry.ts";
+export type {
+  ExporterSpec,
+  MetricsFn,
+  RunEnvironmentFn,
+  RunEnvironmentRequest,
+  RunLayer,
+  SinkFn,
+} from "./telemetry.ts";
 export type {
   PublishFn,
   TunnelProviderSpec,

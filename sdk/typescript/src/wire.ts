@@ -1652,6 +1652,145 @@ export const Usage = t.object(
 );
 export type Usage = Infer<typeof Usage>;
 
+// Telemetry: exporters (telemetry.export), metrics (telemetry.metrics) and
+// the named telemetry events log (telemetry.capture, telemetry.sink).
+
+/** What a lifecycle record is about: its Work, Event, Execution, scope, binding and trace (observability.Correlation). */
+export const Correlation = t.object(
+  {
+    work_id: t.optional(t.string()),
+    event_id: t.optional(t.string()),
+    execution_id: t.optional(t.string()),
+    scope_id: t.optional(t.string()),
+    executor_binding: t.optional(t.string()),
+    trace_id: t.optional(t.string()),
+  },
+  open,
+);
+export type Correlation = Infer<typeof Correlation>;
+
+/** One lifecycle record of the host's telemetry pipeline (observability.Record). */
+export const TelemetryRecord = t.object(
+  {
+    name: t.string(),
+    // An RFC 3339 time.
+    at: t.string(),
+    correlation: Correlation,
+    // A transition's states, from and to.
+    from: t.optional(t.string()),
+    to: t.optional(t.string()),
+    attributes: t.optional(t.record(t.string())),
+    usage: t.optional(Usage),
+  },
+  open,
+);
+export type TelemetryRecord = Infer<typeof TelemetryRecord>;
+
+/** One batch of lifecycle records for an exporter (telemetry.export). */
+export const TelemetryExportParams = t.object(
+  {
+    records: t.nullable(t.array(TelemetryRecord)),
+  },
+  open,
+);
+export type TelemetryExportParams = Infer<typeof TelemetryExportParams>;
+
+/**
+ * One series of a Metric (observability.MetricPoint): value for a sum or
+ * gauge, and count, sum, bounds (explicit bucket upper bounds) and buckets
+ * (one more count than bounds) for a histogram.
+ */
+export const MetricPoint = t.object(
+  {
+    attributes: t.optional(t.record(t.string())),
+    // When a sum or histogram started accumulating (RFC 3339).
+    start: t.optional(t.string()),
+    time: t.string(),
+    value: t.optional(t.number()),
+    count: t.optional(t.integer()),
+    sum: t.optional(t.number()),
+    bounds: t.optional(t.array(t.number())),
+    buckets: t.optional(t.array(t.integer())),
+    min: t.optional(t.number()),
+    max: t.optional(t.number()),
+  },
+  open,
+);
+export type MetricPoint = Infer<typeof MetricPoint>;
+
+/**
+ * One instrument's data at one collection of the host's meter
+ * (observability.Metric). Sums and histograms are cumulative from each
+ * point's start; point attributes never carry an identifier.
+ */
+export const Metric = t.object(
+  {
+    name: t.string(),
+    description: t.optional(t.string()),
+    unit: t.optional(t.string()),
+    // "sum", "gauge" or "histogram"; monotonic marks a sum that only grows.
+    kind: t.string(),
+    monotonic: t.optional(t.boolean()),
+    points: t.nullable(t.array(MetricPoint)),
+  },
+  open,
+);
+export type Metric = Infer<typeof Metric>;
+
+/** One collection of the host's meter (telemetry.metrics). */
+export const TelemetryMetricsParams = t.object(
+  {
+    metrics: t.nullable(t.array(Metric)),
+  },
+  open,
+);
+export type TelemetryMetricsParams = Infer<typeof TelemetryMetricsParams>;
+
+/**
+ * One named event of the host's telemetry events log: telemetry.capture
+ * writes one and telemetry.sink hands one to an extension. scope_id is the
+ * scope it belongs to, absent for one about the machine; properties never
+ * carry it.
+ */
+export const TelemetryEvent = t.object(
+  {
+    scope_id: t.optional(t.string()),
+    name: t.string(),
+    // An RFC 3339 time.
+    at: t.string(),
+    properties: t.optional(t.record(t.any())),
+  },
+  open,
+);
+export type TelemetryEvent = Infer<typeof TelemetryEvent>;
+
+// Run environments (run.environment).
+
+/** Asks for the extension's environment layer for one run of a Work in a scope that uses it. */
+export const RunEnvironmentParams = t.object(
+  {
+    owner: ResourceOwner,
+    // The connection the run's binding names.
+    connection: t.optional(t.string()),
+    // The run's executor binding.
+    binding: t.optional(t.string()),
+    // Where the host writes the result's files; absent when the run has no directory for them.
+    files_dir: t.optional(t.string()),
+  },
+  open,
+);
+export type RunEnvironmentParams = Infer<typeof RunEnvironmentParams>;
+
+export const RunEnvironmentResult = t.object(
+  {
+    env: t.optional(t.record(t.string())),
+    // Files for the host to write into files_dir, by name.
+    files: t.optional(t.record(t.string())),
+  },
+  open,
+);
+export type RunEnvironmentResult = Infer<typeof RunEnvironmentResult>;
+
 /** The resource an attempt ran in, for history (extension.WorkspaceRecord). */
 export const WorkspaceRecord = t.object(
   {
@@ -2891,6 +3030,10 @@ export const Provides = t.object(
     tunnels: t.optional(t.array(TunnelDecl)),
     backup_destinations: t.optional(t.array(BackupDestinationDecl)),
     executors: t.optional(t.array(ExecutorDecl)),
+    // A telemetry exporter (telemetry.export).
+    exporters: t.optional(t.boolean()),
+    // Contributes an environment layer to runs in scopes that use it (run.environment).
+    run_environment: t.optional(t.boolean()),
     annotate: t.optional(t.boolean()),
     actions: t.optional(t.boolean()),
     // Some actions ask a person for a secret (Action.secret); it needs actions.
