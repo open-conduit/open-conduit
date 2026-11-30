@@ -38,7 +38,7 @@ The location must name the same state from every host and process, so the daemon
 - A loopback host or a Unix socket is accepted, for a per-host proxy such as the Cloud SQL Auth Proxy. Making every host's proxy reach the same server is up to you.
 - `pool_max_conns` bounds each daemon's connections. It is 8 by default, and at least 2.
 
-There is no conversion from SQLite state: a SQLite bundle restores only to SQLite. Start a PostgreSQL deployment on new state.
+To start from state a daemon on SQLite already holds, [move it onto PostgreSQL](#move-sqlite-state-onto-postgresql).
 
 ### Short-lived passwords
 
@@ -100,6 +100,28 @@ A drain is stored in the database, so it holds across a takeover until `drain en
 [Bundles](../backups/) work as on one host. Keep them at a [backup destination](/open-conduit/architecture/backup-bundles/#backup-destinations) such as a bucket, since a host's own `backups/` directory goes with the host. To restore a bundle, name an empty schema for it with `backup restore BUNDLE --to DIR --database-location LOC`, and an empty archive with `--archive postgres --archive-location LOC`. A restore never writes over state that is already there, and refuses to swap shared state out of a directory another daemon may be running on.
 
 Losing the database server is the server's own recovery: fail over to its replica or restore its backup, then point the hosts at it.
+
+## Move SQLite state onto PostgreSQL
+
+A bundle of a daemon's SQLite state restores onto PostgreSQL with `--database-backend postgres`. Everything carries across as it was stored: Work, Events with their sequences, config generations, the audit ledger, named operators and KV. The restore fences every run's lease, as any restore does.
+
+1. **Stop the daemon.** Draining isn't enough. A drained daemon still accepts Events and records them, and anything it records after the bundle is taken stays behind in SQLite. `backup create` refuses a directory whose daemon is running.
+2. **Take a bundle:** `open-conduit backup create BUNDLE`.
+3. **Restore it into an empty schema**, in place over the stopped daemon's own directory or into a new one with `--to DIR`:
+
+   ```sh
+   open-conduit backup restore BUNDLE --in-place \
+     --database-backend postgres \
+     --database-location 'postgres://oc@db.example:5432/conduit?search_path=oc&sslmode=verify-full' \
+     --archive postgres \
+     --archive-location 'postgres://oc@db.example:5432/conduit?search_path=oc_archive&sslmode=verify-full'
+   ```
+
+   The schema must be empty or not exist yet. A restore never writes over state, and it refuses a schema that holds any. The password flags in [short-lived passwords](#short-lived-passwords) work here too. Add `--artifacts NAME --artifacts-location LOC` to move the artifacts to a store every host reaches. The restore writes `storage.json` naming the backend and the locations, so the directory now opens PostgreSQL.
+4. **Start the daemon once with `--accept-policy`.** SQLite state holds no record of the policy it ran under, so PostgreSQL's first start can't tell whether this daemon's policy is looser than the last. It refuses to serve until you name the policy: `serve --accept-policy sha256:DIGEST`, or `none` for no policy. Its error gives the digest. The audit ledger records the acceptance, and later starts need no flag.
+5. **Retire the old SQLite state.** An in-place restore moves `conduit.db` into `before-restore-*` in the state directory, and a restore with `--to` leaves the old directory where it was. Never start a daemon on the old state again, because it would run the same Work a second time from where the bundle left off. Keep it until the daemon on PostgreSQL has run for a while, then delete it.
+
+The same flag goes the other way: `--database-backend sqlite` restores a PostgreSQL bundle into a directory's own SQLite database.
 
 ## What hasn't been proved
 

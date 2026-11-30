@@ -242,3 +242,57 @@ func TestRestorePasswordSources(t *testing.T) {
 		t.Fatalf("a refused command restored %d times", restored)
 	}
 }
+
+// TestRestoreDatabaseBackend: backup restore names the backend the database
+// is restored into, with --to or --in-place, and the other backup commands
+// refuse the flag.
+func TestRestoreDatabaseBackend(t *testing.T) {
+	root := t.TempDir()
+	var got RestoreOptions
+	var restored int
+	run := func(args ...string) (string, int) {
+		var out, errOut bytes.Buffer
+		record := func(_ context.Context, _, _ string, o RestoreOptions) (BackupInfo, error) {
+			got, restored = o, restored+1
+			return BackupInfo{InPlace: &InPlaceReport{Check: &StateReport{OK: true}}}, nil
+		}
+		e := Env{Getenv: func(k string) string {
+			if k == "OPEN_CONDUIT_DATA_DIR" {
+				return filepath.Join(root, "state")
+			}
+			return ""
+		}, Cwd: root, Serve: func(ServeRequest) int { return 0 },
+			State: &StateOps{RestoreInPlace: record, Restore: record, Verify: func(_ context.Context, _ string, o RestoreOptions) (BackupInfo, error) {
+				restored++
+				return BackupInfo{}, nil
+			}}}
+		code := RunOperator("test", "abc", args, e, &out, &errOut)
+		return errOut.String(), code
+	}
+	for _, args := range [][]string{
+		{"backup", "restore", "b", "--to", "d", "--database-backend", "postgres", "--database-location", "host=db dbname=c search_path=oc"},
+		{"backup", "restore", "b", "--in-place", "--database-backend", "postgres", "--database-location", "host=db dbname=c search_path=oc"},
+	} {
+		got = RestoreOptions{}
+		if msg, code := run(args...); code != 0 || got.DatabaseBackend != "postgres" {
+			t.Fatalf("%v: %d %q %+v", args, code, msg, got)
+		}
+	}
+	// The negative control: without the flag the restore names none.
+	got = RestoreOptions{}
+	if msg, code := run("backup", "restore", "b", "--to", "d"); code != 0 || got.DatabaseBackend != "" {
+		t.Fatalf("no backend flag: %d %q %+v", code, msg, got)
+	}
+	restored = 0
+	for _, args := range [][]string{
+		{"backup", "verify", "b", "--database-backend", "postgres"},
+		{"backup", "restore-replica", "r", "--to", "d", "--database-backend", "postgres"},
+	} {
+		if msg, code := run(args...); code == 0 || !strings.Contains(msg, "--database-backend goes with backup restore BUNDLE") {
+			t.Errorf("%v: %d %q, want it refused", args, code, msg)
+		}
+	}
+	if restored != 0 {
+		t.Fatalf("a refused command ran %d times", restored)
+	}
+}

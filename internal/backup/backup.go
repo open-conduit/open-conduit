@@ -433,7 +433,14 @@ type Record func(dir, backend string) error
 // into, opened at ArtifactLocation, or, when that is empty, at the restored
 // directory's artifacts (the file store's default place).
 type Target struct {
-	Database         string
+	Database string
+	// DatabaseBackend names the backend the database is restored into,
+	// looked up with the restore's Backends. Empty, or the bundle's own, is
+	// the bundle's backend, which restores its snapshot. Another is a
+	// conversion (storage.Dumper, storage.Importer): the bundle's backend
+	// dumps the snapshot and this one imports it, and a backend lacking
+	// either contract refuses the restore before anything is copied.
+	DatabaseBackend  string
 	Artifacts        storage.ArtifactBackend
 	ArtifactLocation string
 	// EventArchive is the backend a bundle's event archive is restored
@@ -502,11 +509,15 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	if err := refuseNewer(m, backend); err != nil {
 		return err
 	}
+	into, intoName, convert, err := restoreInto(m.backend(), backend, backends, target)
+	if err != nil {
+		return err
+	}
 	switch {
-	case target.CheckOnly && target.Database != "":
-		return fmt.Errorf("backup: a check restores no database, so it names no location: %w", storage.ErrInvalid)
+	case target.CheckOnly && (target.Database != "" || convert != nil):
+		return fmt.Errorf("backup: a check restores no database, so it names no location or backend: %w", storage.ErrInvalid)
 	case target.Database != "":
-		switch present, err := backend.Present(ctx, target.Database); {
+		switch present, err := into.Present(ctx, target.Database); {
 		case err != nil:
 			return err
 		case present:
@@ -519,8 +530,8 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		if err != nil {
 			return err
 		}
-		if _, err := backend.Present(ctx, filepath.Join(abs, snapshotName)); err != nil {
-			return fmt.Errorf("backup: the bundle's %s database can't be kept in a state directory: name the empty location it goes to (--database-location LOC): %w", m.backend(), err)
+		if _, err := into.Present(ctx, filepath.Join(abs, snapshotName)); err != nil {
+			return fmt.Errorf("backup: a %s database can't be kept in a state directory: name the empty location it goes to (--database-location LOC): %w", intoName, err)
 		}
 	}
 	// The bundle may be somewhere others can write, so its database is read
@@ -739,7 +750,12 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		if location == "" {
 			location = filepath.Join(stage, snapshotName)
 		}
-		if err := backend.Restore(ctx, database, location, now); err != nil {
+		if convert != nil {
+			err = convert(ctx, database, location, now)
+		} else {
+			err = backend.Restore(ctx, database, location, now)
+		}
+		if err != nil {
 			return err
 		}
 		wrote = target.Database != ""
@@ -753,7 +769,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			}
 		}
 		if record != nil {
-			return record(stage, m.backend())
+			return record(stage, intoName)
 		}
 		return nil
 	})
@@ -764,6 +780,37 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 		return fmt.Errorf("backup: %s now holds the restored database but the restore failed after writing it; nothing uses it, so clear it before restoring there again: %w", target.Database, err)
 	}
 	return err
+}
+
+// conversion publishes a snapshot of one backend at a location of another.
+type conversion func(ctx context.Context, snapshot, location string, now time.Time) error
+
+// restoreInto is the backend a restore writes the database with and its
+// name: the bundle's own (source, named name), restoring its snapshot, or
+// target.DatabaseBackend, with the conversion that dumps the snapshot
+// through source and imports it there. It refuses a pair that can't
+// convert, before anything is copied.
+func restoreInto(name string, source storage.Backend, backends Backends, target Target) (storage.Backend, string, conversion, error) {
+	if target.DatabaseBackend == "" || target.DatabaseBackend == name {
+		return source, name, nil, nil
+	}
+	into, err := backends(target.DatabaseBackend)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	dumper, ok := source.(storage.Dumper)
+	if !ok {
+		return nil, "", nil, fmt.Errorf("backup: the bundle's %s backend can't dump its state for another backend: %w", name, storage.ErrInvalid)
+	}
+	importer, ok := into.(storage.Importer)
+	if !ok {
+		return nil, "", nil, fmt.Errorf("backup: the %s backend can't import another backend's state: %w", target.DatabaseBackend, storage.ErrInvalid)
+	}
+	return into, target.DatabaseBackend, func(ctx context.Context, snapshot, location string, now time.Time) error {
+		return importer.Import(ctx, location, now, func(emit func(storage.Record) error) error {
+			return dumper.Dump(ctx, snapshot, now, emit)
+		})
+	}, nil
 }
 
 // records is the record format the manifest names, 0 when it names none.

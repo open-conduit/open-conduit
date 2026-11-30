@@ -360,7 +360,7 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 		if o.ArtifactLocation != "" || o.ArtifactCommand != "" || len(o.ArtifactArgs) > 0 {
 			return backup.Target{}, nil, fmt.Errorf("an artifact location or command needs its backend (--artifacts NAME)")
 		}
-		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, nil, nil
+		return backup.Target{Database: o.DatabaseLocation, DatabaseBackend: o.DatabaseBackend, Artifacts: artifacts.Backend, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, nil, nil
 	}
 	choice := &artifactsChoice{Backend: o.ArtifactBackend, Location: o.ArtifactLocation, Command: o.ArtifactCommand, Args: o.ArtifactArgs}
 	if o.ArtifactLocation == "" && o.ArtifactBackend != artifacts.BackendName {
@@ -374,7 +374,7 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 		// The default store: nothing to record.
 		choice = nil
 	}
-	return backup.Target{Database: o.DatabaseLocation, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, choice, nil
+	return backup.Target{Database: o.DatabaseLocation, DatabaseBackend: o.DatabaseBackend, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, choice, nil
 }
 
 // restoreArchive is the event archive backend a restore imports into: the
@@ -443,15 +443,31 @@ func checkRestorePasswords(o cli.RestoreOptions) error {
 }
 
 // restoreBackendsFor is restoreBackends with the database password source
-// o names bound to the bundle's backend, so every connection the restore
-// opens to its destination (the presence checks, the claim and the restore
-// itself) asks it.
+// o names bound to the backend the database is restored into (the
+// bundle's, or o.DatabaseBackend), so every connection the restore opens
+// to its destination (the presence checks, the claim and the restore
+// itself) asks it. A bundle's backend another one converts from only reads
+// the bundle, so it gets none.
 func restoreBackendsFor(o cli.RestoreOptions) backup.Backends {
 	choice := passwordOf(o.DatabasePassword)
 	if choice == nil {
 		return restoreBackends
 	}
-	return func(name string) (storage.Backend, error) { return restoreBackendWith(name, choice) }
+	return func(name string) (storage.Backend, error) {
+		if o.DatabaseBackend != "" && name != o.DatabaseBackend {
+			return restoreBackends(name)
+		}
+		return restoreBackendWith(name, choice)
+	}
+}
+
+// restoredBackend is the name of the backend a restore of a bundle taken
+// with backend writes its database with: the one o names, or the bundle's.
+func restoredBackend(o cli.RestoreOptions, backend string) string {
+	if o.DatabaseBackend != "" {
+		return o.DatabaseBackend
+	}
+	return backend
 }
 
 // restoreBackendWith is the restore backend named, bound to the password

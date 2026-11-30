@@ -155,6 +155,12 @@ type RestoreOptions struct {
 	// state, and the directory's storage.json records it. Empty is conduit.db
 	// in the directory.
 	DatabaseLocation string
+	// DatabaseBackend names the storage backend the database is restored
+	// into (--database-backend), and the directory's storage.json records
+	// it. Empty is the bundle's own. Another converts the bundle's state
+	// into that backend, when both backends can (storage.Dumper,
+	// storage.Importer).
+	DatabaseBackend string
 	// DatabasePassword is where the restore takes the password for
 	// DatabaseLocation from, asked as each of its connections opens, and
 	// what the directory's storage.json records as the database's password
@@ -334,9 +340,9 @@ func (o *operator) backup(args []string) int {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
 	if len(args) < 2 {
-		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
+		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
 	}
-	f := newFlags("backup", "to", "database-location", "database-password-command", "database-password-file", "artifacts", "artifacts-location", "archive", "archive-location", "archive-password-command", "archive-password-file", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
+	f := newFlags("backup", "to", "database-backend", "database-location", "database-password-command", "database-password-file", "artifacts", "artifacts-location", "archive", "archive-location", "archive-password-command", "archive-password-file", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
 	artifactArgs := f.repeated("artifacts-arg")
 	databasePasswordArgs := f.repeated("database-password-arg")
 	archivePasswordArgs := f.repeated("archive-password-arg")
@@ -363,6 +369,9 @@ func (o *operator) backup(args []string) int {
 	if args[0] != "restore" && (databasePassword != nil || archivePassword != nil) {
 		return usageError(o.errOut, "--database-password-command, --database-password-file, --archive-password-command and --archive-password-file (and their -arg) go with backup restore BUNDLE --database-location LOC or --archive-location LOC")
 	}
+	if args[0] != "restore" && f.get("database-backend") != "" {
+		return usageError(o.errOut, "--database-backend goes with backup restore BUNDLE, to restore its state into another storage backend")
+	}
 	switch args[0] {
 	case "list":
 		return o.emit(o.env.State.ListDestination(cx, pos[0], RestoreOptions{ConfigPath: o.configPath(f.get("config"))}))
@@ -375,7 +384,7 @@ func (o *operator) backup(args []string) int {
 	case "verify":
 		return o.emit(o.env.State.Verify(cx, o.abs(pos[0]), RestoreOptions{ConfigPath: o.configPath(f.get("config")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}))
 	case "restore":
-		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), DatabasePassword: databasePassword, ArchivePassword: archivePassword, ArchiveBackend: f.get("archive"), ArchiveLocation: f.get("archive-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned, TakeOverStorage: *takeOver}
+		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), DatabaseBackend: f.get("database-backend"), DatabasePassword: databasePassword, ArchivePassword: archivePassword, ArchiveBackend: f.get("archive"), ArchiveLocation: f.get("archive-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned, TakeOverStorage: *takeOver}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
 		}
