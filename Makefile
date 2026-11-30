@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -264,8 +264,14 @@ load-soak:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadSoak$$' ./integration
 # #955 many daemons, each with a standby, in schemas of their own on one
 # PostgreSQL server: a throwaway container, as for test-postgres, whose CPU
-# the scenario reads. OC_LOAD_DAEMONS sizes the runs.
-load-postgres:
+# the scenario reads. OC_LOAD_DAEMONS sizes the runs and OC_LOAD_BUSY_RATE
+# the Events a second each holder takes in its busy window.
+# load-on-postgres (#1019) runs the single-daemon ingress, scheduler and
+# recovery scenarios with the daemon's state on such a server
+# (OC_LOAD_BACKEND=postgres), to set beside their SQLite figures;
+# LOAD_POSTGRES_SCENARIOS narrows it.
+LOAD_POSTGRES_SCENARIOS ?= TestLoadIngress|TestLoadScheduler|TestLoadRecovery
+define load_postgres_run
 	@set -eu; \
 	name="open-conduit-load-postgres-$$$$"; \
 	trap 'docker rm -f "$$name" >/dev/null 2>&1 || true' EXIT; \
@@ -279,7 +285,12 @@ load-postgres:
 	if [ "$$ready" != 1 ]; then echo "load-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OC_LOAD_PG_CONTAINER="$$name"; \
-	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadPostgresDaemons$$' ./integration
+	$(2) $(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^($(1))$$' ./integration
+endef
+load-postgres:
+	$(call load_postgres_run,TestLoadPostgresDaemons,)
+load-on-postgres:
+	$(call load_postgres_run,$(LOAD_POSTGRES_SCENARIOS),OC_LOAD_BACKEND=postgres)
 
 # The in-transaction extension calls' performance budget (#428), without
 # -race so the numbers are the protocol's: make check runs the same test
