@@ -222,6 +222,44 @@ type ContainerForwarder interface {
 	Forward(ctx context.Context, config domain.Payload) (string, error)
 }
 
+// ContainerForwardDeliverer is an optional ContainerForwarder capability:
+// a provider whose runs share no filesystem with the host (another
+// machine, a VM or task of their own) is handed the forward's material
+// (ForwardMaterial) by the host instead of finding it in the run
+// directory. The host delivers it whenever it changes for a running
+// container: once the launch's container is created (before its wrapper
+// starts it), and on each recovery, after a daemon restart or takeover
+// has served the forward again under a new CA, port and possibly
+// address, both when the container's wrapper is still alive (Adopt) and
+// when a new one takes over (Reattach). DeliverForward must put the
+// material where the run's client reads it, replacing what was there,
+// before it returns: the files beside the run's toolbelt path
+// (ForwardMaterial.Files) and the token at the run's token file. It never
+// goes in argv, the environment, ContainerCreated.Record or anything else
+// the host pins or records. An error fails the launch, or leaves the
+// recovered segment unadopted to be retried.
+type ContainerForwardDeliverer interface {
+	DeliverForward(ctx context.Context, ref ContainerRef, m ForwardMaterial) error
+}
+
+// ContainerForwardDelivering is optional beside ContainerForwardDeliverer,
+// as ContainerCollecting is beside ContainerCollector: Delivering false
+// means the provider's runs read the material from the host's files.
+type ContainerForwardDelivering interface {
+	ForwardDelivering() bool
+}
+
+// DeliversForward reports whether p is handed the forward's material.
+func DeliversForward(p ContainerProvider) bool {
+	if _, ok := p.(ContainerForwardDeliverer); !ok {
+		return false
+	}
+	if d, ok := p.(ContainerForwardDelivering); ok {
+		return d.ForwardDelivering()
+	}
+	return true
+}
+
 // ContainerCollector is an optional ContainerProvider capability: a
 // provider whose containers write somewhere other than the host's own
 // paths (another machine) brings back what an exited container wrote, as

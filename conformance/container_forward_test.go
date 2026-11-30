@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -114,5 +115,90 @@ func TestCheckContainerForwarder(t *testing.T) {
 		if err := CheckContainerForwarder(f); err == nil {
 			t.Errorf("%s: the check passed", name)
 		}
+	}
+}
+
+// machineForwarder is a provider whose runs are on machines of their own,
+// directories standing in for them: delivery writes the material into the
+// run's machine, and the run's call reads only that.
+type machineForwarder struct {
+	remoteForwarder
+	root string
+	// once delivers only the first material, as a provider that carries it
+	// at the launch and never again; noToken leaves the token out.
+	once, noToken bool
+	delivered     map[string]bool
+}
+
+func (m *machineForwarder) DeliverForward(_ context.Context, ref extension.ContainerRef, fm extension.ForwardMaterial) error {
+	if m.once && m.delivered[ref.ID] {
+		return nil
+	}
+	m.delivered[ref.ID] = true
+	dir := filepath.Join(m.root, ref.ID, "toolbelt")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	for name, content := range fm.Files() {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	if m.noToken {
+		return nil
+	}
+	return os.WriteFile(filepath.Join(m.root, ref.ID, "token"), []byte(fm.Token+"\n"), 0o600)
+}
+
+func (m *machineForwarder) run(context.Context) (extension.ContainerRef, error) {
+	id := fmt.Sprintf("run-%d", len(m.delivered)+1)
+	return extension.ContainerRef{ID: id}, os.MkdirAll(filepath.Join(m.root, id), 0o700)
+}
+
+// call is the run's client: the gateway's dial (the host the delivered
+// files name) and the token it holds.
+func (m *machineForwarder) call(ctx context.Context, ref extension.ContainerRef) (string, error) {
+	machine := filepath.Join(m.root, ref.ID)
+	token, _ := os.ReadFile(filepath.Join(machine, "token"))
+	c := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return extension.DialForward(ctx, filepath.Join(machine, "toolbelt", extension.ForwardPortFile), "")
+	}}}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://toolbelt/", nil)
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	resp, err := c.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s: %s", resp.Status, b)
+	}
+	return string(b), err
+}
+
+func TestCheckContainerForwardDelivery(t *testing.T) {
+	fixture := func(m *machineForwarder) ForwardDeliveryFixture {
+		m.root, m.delivered = t.TempDir(), map[string]bool{}
+		if m.addr == "" {
+			m.addr = "127.0.0.1"
+		}
+		return ForwardDeliveryFixture{Provider: m, Run: m.run, Call: m.call}
+	}
+	if err := CheckContainerForwardDelivery(fixture(&machineForwarder{})); err != nil {
+		t.Fatalf("a provider that delivers the forward's material to its runs each time failed: %v", err)
+	}
+	// Negative control: a provider that carries the material to the run
+	// once, at its launch, leaves it with a CA and port that are gone
+	// after a restart.
+	err := CheckContainerForwardDelivery(fixture(&machineForwarder{once: true}))
+	if err == nil || !strings.Contains(err.Error(), "served the forward again") {
+		t.Errorf("a provider that delivered only at the launch passed, or failed for another reason: %v", err)
+	}
+	if err := CheckContainerForwardDelivery(fixture(&machineForwarder{noToken: true})); err == nil {
+		t.Error("a provider that doesn't deliver the token passed")
+	}
+	if err := CheckContainerForwardDelivery(fixture(&machineForwarder{remoteForwarder: remoteForwarder{"8.8.8.8"}})); err == nil {
+		t.Error("a provider forwarding to a public address passed")
 	}
 }

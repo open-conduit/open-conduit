@@ -171,16 +171,22 @@ var useCases = map[string][]string{
 	"setup.run_command":           {"slack"},
 }
 
-// contractReads are methods no shipped extension calls yet but sdk.Store
-// needs to keep a storage.Tx read's promise over the wire, with why. A
-// method listed here still carries its contract.
-var contractReads = map[string]string{
+// contractOnly are methods no shipped extension calls yet but a public
+// contract needs over the wire, with why: sdk.Store keeping a storage.Tx
+// read's promise, or a provider capability no bundled provider has a use
+// for. A method listed here still carries its contract.
+var contractOnly = map[string]string{
 	// storage.Tx.WorkEvents' cost follows the Work's own events; without
 	// it sdk.Store would scan the whole log through state.events (#536).
 	"state.work_events": "storage.Tx.WorkEvents",
 	// storage.Tx.EventByDelivery's cost follows one Event; without it
 	// sdk.Store would scan the whole log through state.events (#707).
 	"state.delivery": "storage.Tx.EventByDelivery",
+	// A provider whose runs share no filesystem with the host is handed
+	// the forward's material when it changes (#1014). The bundled
+	// providers don't need it: docker's runs share the host's files and
+	// ssh's reach the socket over ssh's own forward.
+	"container_provider.deliver_forward": "extension.ContainerForwardDeliverer.DeliverForward",
 }
 
 func TestCatalogueMapsEveryMethodToAShippedUse(t *testing.T) {
@@ -190,9 +196,9 @@ func TestCatalogueMapsEveryMethodToAShippedUse(t *testing.T) {
 			t.Errorf("duplicate method %s", m.Name)
 		}
 		names[m.Name] = true
-		if contract, ok := contractReads[m.Name]; ok {
+		if contract, ok := contractOnly[m.Name]; ok {
 			if !slices.Contains(m.Contract, contract) || len(useCases[m.Name]) > 0 {
-				t.Errorf("%s: a contract read carries %s and has no shipped use case yet; once one ships, list it in useCases instead", m.Name, contract)
+				t.Errorf("%s: a contract-only method carries %s and has no shipped use case yet; once one ships, list it in useCases instead", m.Name, contract)
 			}
 		} else if len(useCases[m.Name]) == 0 || len(m.Contract) == 0 {
 			t.Errorf("%s: needs a shipped use case and the contract it carries", m.Name)
@@ -366,7 +372,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Targets, m.Provides.SegmentEnd = []string{"chat"}, true
 	m.Provides.Sandboxes = []protocol.SandboxDecl{{Type: "chat-jail"}}
 	m.Provides.Extensions[0].Sandbox = protocol.EntrySandboxOptional
-	m.Provides.Containers = []protocol.ContainerDecl{{Type: "chat-pod", Forward: true, Place: true, Collect: true, Reattach: true}}
+	m.Provides.Containers = []protocol.ContainerDecl{{Type: "chat-pod", Forward: true, Place: true, Collect: true, Reattach: true, DeliverForward: true}}
 	m.Provides.Tunnels = []protocol.TunnelDecl{{Type: "chat-tunnel"}}
 	m.Provides.Verifiers = []protocol.VerifierDecl{{Type: "chat-idp"}}
 	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault", Writable: true}}

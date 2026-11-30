@@ -284,6 +284,64 @@ func TestForward(t *testing.T) {
 			t.Error("the gateway called a forward served in cleartext")
 		}
 	})
+	// Told no host, the gateway dials the one the host names beside the
+	// port, so a run follows the forward to a daemon on another address
+	// (a successor after a takeover) without restarting; one told a host
+	// at its start keeps dialling it (the control).
+	t.Run("tcp follows the host", func(t *testing.T) {
+		if l, err := net.Listen("tcp", "[::1]:0"); err != nil {
+			t.Skip("no IPv6 loopback to stand in for a second address")
+		} else {
+			l.Close()
+		}
+		for _, pinned := range []bool{false, true} {
+			dir := shortDir(t)
+			port := filepath.Join(dir, extension.ForwardPortFile)
+			o := Options{Socket: filepath.Join(dir, "fwd.sock"), Forward: "tcp:" + port}
+			if pinned {
+				o.ForwardHost = "::1"
+			}
+			g := start(t, o)
+			serve := func(host, answer string) {
+				ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				ca, err := extension.NewForwardAuthority()
+				if err != nil {
+					t.Fatal(err)
+				}
+				creds, err := ca.Credentials("execution/gw", net.ParseIP(host))
+				if err != nil {
+					t.Fatal(err)
+				}
+				files := creds.Files()
+				_, p, _ := net.SplitHostPort(ln.Addr().String())
+				files[extension.ForwardHostFile] = host + "\n"
+				files[extension.ForwardPortFile] = p + "\n"
+				for name, content := range files {
+					if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, answer) })}
+				go func() { _ = srv.Serve(creds.Listen(ln)) }()
+				t.Cleanup(func() { _ = srv.Close() })
+			}
+			serve("::1", "holder")
+			if got, err := tryCall(g.o.Socket); err != nil || got != "holder" {
+				t.Fatalf("pinned %v: the holder's forward answered %q %v", pinned, got, err)
+			}
+			serve("127.0.0.1", "successor")
+			got, err := tryCall(g.o.Socket)
+			if !pinned && (err != nil || got != "successor") {
+				t.Errorf("the gateway didn't follow the forward to its new host: %q %v", got, err)
+			}
+			if pinned && err == nil && got == "successor" {
+				t.Error("a gateway told its host reached another")
+			}
+		}
+	})
 	if _, err := Start(Options{Listen: "127.0.0.1:0", Socket: "/tmp/x.sock", Forward: "http://x"}); err == nil {
 		t.Error("a forward that is neither unix nor tcp was accepted")
 	}

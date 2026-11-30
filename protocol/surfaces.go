@@ -1715,3 +1715,36 @@ type ContainerProviderForwardParams struct {
 type ContainerForward struct {
 	Address string `json:"address,omitempty"`
 }
+
+// ContainerProviderDeliverForwardParams hands a provider declared with
+// deliver_forward the forward's material for the running container ref
+// (container_provider.deliver_forward): once it is created, and again on
+// each recovery that adopts or reattaches it. The answer is {} once the
+// run's client reads it; an error fails the launch or leaves the segment
+// unadopted.
+type ContainerProviderDeliverForwardParams struct {
+	Type     string          `json:"type"`
+	Ref      ContainerRef    `json:"ref"`
+	Material ForwardMaterial `json:"material"`
+}
+
+// ForwardMaterial is extension.ForwardMaterial: the forward's address and
+// port, its CA's certificate, the execution's client certificate and key,
+// and its current toolbelt token.
+type ForwardMaterial struct {
+	Host   string `json:"host"`
+	Port   string `json:"port"`
+	CA     string `json:"ca"`
+	Client string `json:"client"`
+	Token  string `json:"token"`
+}
+
+// FromForwardMaterial is m on the wire.
+func FromForwardMaterial(m extension.ForwardMaterial) ForwardMaterial {
+	return ForwardMaterial{Host: m.Host, Port: m.Port, CA: m.CA, Client: m.Client, Token: m.Token}
+}
+
+// Extension is m as extension.ForwardMaterial.
+func (m ForwardMaterial) Extension() extension.ForwardMaterial {
+	return extension.ForwardMaterial{Host: m.Host, Port: m.Port, CA: m.CA, Client: m.Client, Token: m.Token}
+}

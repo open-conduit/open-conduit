@@ -34,6 +34,11 @@ import (
 const (
 	// ForwardPortFile holds the port the host serves the forward on.
 	ForwardPortFile = "toolbelt.port"
+	// ForwardHostFile, beside it, holds the address the host serves the
+	// forward at: the literal IP the provider named. A client that isn't
+	// told which host to dial reads it for each connection, so a run
+	// follows the forward to a successor on another machine.
+	ForwardHostFile = "toolbelt.host"
 	// ForwardCAFile, beside it, holds the PEM certificate of the CA that
 	// signs the forward's certificates.
 	ForwardCAFile = "toolbelt-ca.pem"
@@ -56,6 +61,52 @@ func ForwardAddress(host string) error {
 	ip := net.ParseIP(host)
 	if ip == nil || ip.IsUnspecified() || !(ip.IsLoopback() || ip.IsPrivate()) {
 		return fmt.Errorf("the provider named %q, not a loopback or private IP address", host)
+	}
+	return nil
+}
+
+// ForwardMaterial is everything a run needs to call its execution's
+// toolbelt through the forward, and all of it changes: the host serves
+// the forward again, under a new CA if the daemon restarted and at a new
+// address if another daemon took over, on each launch and recovery, and
+// the token changes with each lease epoch. A provider whose runs share
+// the host's filesystem finds it in the run's directories; one whose runs
+// don't is handed it (ContainerForwardDeliverer).
+type ForwardMaterial struct {
+	// Host is the address the forward is served at (ForwardHostFile) and
+	// Port its port (ForwardPortFile).
+	Host, Port string
+	// CA is the PEM certificate of the CA that signed the forward's
+	// (ForwardCAFile); Client the execution's PEM client certificate and
+	// key (ForwardCertFile).
+	CA, Client string
+	// Token is the execution's current toolbelt token, for the run's
+	// token file.
+	Token string
+}
+
+// Files are the material's files by name, to write owner-only beside the
+// run's toolbelt path, where DialForward and the gateway read them. The
+// token goes in the run's token file instead.
+func (m ForwardMaterial) Files() map[string]string {
+	return map[string]string{
+		ForwardHostFile: m.Host + "\n",
+		ForwardPortFile: m.Port + "\n",
+		ForwardCAFile:   m.CA,
+		ForwardCertFile: m.Client,
+	}
+}
+
+// Check reports material missing a part, or with a host that isn't a
+// literal IP or a port that isn't one.
+func (m ForwardMaterial) Check() error {
+	switch {
+	case net.ParseIP(m.Host) == nil:
+		return fmt.Errorf("the forward's host %q is not an IP address", m.Host)
+	case m.Port == "" || strings.Trim(m.Port, "0123456789") != "":
+		return fmt.Errorf("the forward's port %q is not a port", m.Port)
+	case m.CA == "" || m.Client == "" || m.Token == "":
+		return errors.New("the forward's CA, client certificate and token are all needed")
 	}
 	return nil
 }
@@ -213,13 +264,24 @@ func (c *ForwardCredentials) config() *tls.Config {
 // DialForward reaches an execution's toolbelt forward as a run does: the
 // port in portFile at host, over TLS 1.3, verifying the host's certificate
 // for ForwardServerName against the CA in ForwardCAFile beside it and
-// presenting the client certificate in ForwardCertFile. It never falls
-// back to cleartext: missing files, a host that doesn't speak TLS or one
-// whose certificate the CA didn't sign are errors.
+// presenting the client certificate in ForwardCertFile. An empty host is
+// the one in ForwardHostFile beside the port file, so the run dials
+// wherever the forward is served now. It never falls back to cleartext:
+// missing files, a host that doesn't speak TLS or one whose certificate
+// the CA didn't sign are errors.
 func DialForward(ctx context.Context, portFile, host string) (net.Conn, error) {
 	raw, err := os.ReadFile(portFile)
 	if err != nil {
 		return nil, fmt.Errorf("no toolbelt port: %v", err)
+	}
+	if host == "" {
+		named, err := os.ReadFile(filepath.Join(filepath.Dir(portFile), ForwardHostFile))
+		if err != nil {
+			return nil, fmt.Errorf("no toolbelt forward host: %v", err)
+		}
+		if host = strings.TrimSpace(string(named)); host == "" {
+			return nil, errors.New("the toolbelt forward host file is empty")
+		}
 	}
 	cfg, err := ForwardClientConfig(filepath.Dir(portFile))
 	if err != nil {

@@ -575,7 +575,11 @@ func (p *remoteSandbox) Adopt(ctx context.Context, plan extension.SandboxPlan, p
 // container, and keeps stop, reconcile and removal, so the package only
 // plans, creates and reports containers. One declared with forward is an
 // extension.ContainerForwarder, and one declared with place an
-// extension.ContainerPlacer. Every one is an extension.ContainerCollector
+// extension.ContainerPlacer. One declared with forward is an
+// extension.ContainerForwardDeliverer too, whose ForwardDelivering is
+// whether the type is declared with deliver_forward: only then does
+// DeliverForward call container_provider.deliver_forward. Every one is an
+// extension.ContainerCollector
 // whose Collecting (extension.ContainerCollecting) is whether the type is
 // declared with collect: only then does Collect call
 // container_provider.collect. Every one is an
@@ -585,7 +589,7 @@ func (p *remoteSandbox) Adopt(ctx context.Context, plan extension.SandboxPlan, p
 func (r *Remote) Container(typ string) (extension.ContainerProvider, bool) {
 	for _, d := range r.m.Provides.Containers {
 		if d.Type == typ {
-			p := &remoteContainer{r: r, typ: typ, collect: d.Collect, reattach: d.Reattach}
+			p := &remoteContainer{r: r, typ: typ, collect: d.Collect, reattach: d.Reattach, deliver: d.DeliverForward}
 			switch {
 			case d.Forward && d.Place:
 				return forwardingPlacingContainer{forwardingContainer{p}, placingContainer{p}}, true
@@ -720,6 +724,7 @@ type remoteContainer struct {
 	typ      string
 	collect  bool
 	reattach bool
+	deliver  bool
 }
 
 type remoteTunnel struct {
@@ -768,6 +773,19 @@ func (p placingContainer) SiteRun(ctx context.Context, placement string, cmd ext
 		return extension.SiteResult{}, errors.Join(extension.ErrSiteUnavailable, err)
 	}
 	return out.Extension(), nil
+}
+
+// ForwardDelivering is whether the type is declared with deliver_forward
+// (extension.ContainerForwardDelivering).
+func (p forwardingContainer) ForwardDelivering() bool { return p.deliver }
+
+// DeliverForward is nil for a type not declared with deliver_forward: its
+// runs read the host's files.
+func (p forwardingContainer) DeliverForward(ctx context.Context, ref extension.ContainerRef, m extension.ForwardMaterial) error {
+	if !p.deliver {
+		return nil
+	}
+	return p.r.p.Call(ctx, "container_provider.deliver_forward", protocol.ContainerProviderDeliverForwardParams{Type: p.typ, Ref: protocol.FromContainerRef(ref), Material: protocol.FromForwardMaterial(m)}, nil)
 }
 
 func (p forwardingContainer) Forward(ctx context.Context, config domain.Payload) (string, error) {

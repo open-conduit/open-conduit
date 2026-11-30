@@ -12,9 +12,10 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { connect } from "node:net";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import { connect as tlsConnect } from "node:tls";
@@ -23,15 +24,19 @@ import {
   ContainerLabel,
   type ContainerSpec,
   type ContainerStatus,
+  type ForwardMaterial,
   extension,
 } from "./extension.ts";
 import {
+  ForwardPortFile,
   dialForward,
   forwardAddress,
   forwardClientOptions,
+  forwardFiles,
 } from "./forward.ts";
 import { t } from "./schema.ts";
 import {
+  checkContainerForwardDelivery,
   checkContainerForwarder,
   checkContainerPlacer,
   checkContainerProvider,
@@ -65,6 +70,8 @@ type Breaks = {
   dropsLabels?: boolean;
   /** A removed container still inspects as there. */
   keepsRemoved?: boolean;
+  /** Carries the forward's material to a box at its launch only. */
+  deliversOnce?: boolean;
 };
 
 /**
@@ -74,6 +81,9 @@ type Breaks = {
  */
 function reference(breaks: Breaks = {}, size?: ContainerSize) {
   const boxes = new Map<string, Box>();
+  const delivered: Record<string, string>[] = [];
+  /** What each box's machine holds of the forward: only what was delivered. */
+  const machines = new Map<string, ForwardMaterial>();
   let n = 0;
   const machineOf = (id: string) => id.split("/")[0] ?? "";
   const state = (b: Box): ContainerStatus => ({
@@ -179,6 +189,11 @@ function reference(breaks: Breaks = {}, size?: ContainerSize) {
       });
     },
     collect: () => {},
+    deliverForward: (ref, m) => {
+      delivered.push({ id: ref.id, ...m });
+      if (!breaks.deliversOnce || !machines.has(ref.id))
+        machines.set(ref.id, m);
+    },
     reattach: (ref, at) => ({
       ref,
       daemon: at.pin.daemon,
@@ -196,7 +211,7 @@ function reference(breaks: Breaks = {}, size?: ContainerSize) {
     b.exited = true;
     return b.code;
   };
-  return { ext, start, boxes };
+  return { ext, start, boxes, delivered, machines };
 }
 
 const hosts: TestHost[] = [];
@@ -235,7 +250,14 @@ const fixture = (
 test("the manifest declares each container type with what its spec gives", async () => {
   const { ext } = reference();
   assert.deepEqual(ext.manifest.provides.containers, [
-    { type, forward: true, place: true, collect: true, reattach: true },
+    {
+      type,
+      forward: true,
+      place: true,
+      collect: true,
+      reattach: true,
+      deliver_forward: true,
+    },
   ]);
   const plain = extension("x", { version: "0.1.0" }).containerProvider("p", {
     plan: () => ({ image, data: {} }),
@@ -264,6 +286,20 @@ test("the manifest declares each container type with what its spec gives", async
       }),
     /both place and siteRun/,
   );
+  assert.throws(
+    () =>
+      extension("z", { version: "0.1.0" }).containerProvider("p", {
+        plan: () => ({ image, data: {} }),
+        create: () => ({ ref: { id: "c" }, argv: ["run"] }),
+        signal: () => {},
+        stop: () => {},
+        inspect: (ref) => ({ ref, gone: true }),
+        list: () => [],
+        remove: () => {},
+        deliverForward: () => {},
+      }),
+    /delivers a forward but has no forward/,
+  );
 });
 
 test("the reference provider keeps the container contract", async () => {
@@ -282,8 +318,8 @@ test("the reference provider keeps the placement contract", async () => {
   });
 });
 
-/** One GET through a connected socket, resolving the response's body. */
-function get(socket: Duplex): Promise<string> {
+/** One GET through a connected socket, with a bearer token when given, resolving the response's body. */
+function get(socket: Duplex, token?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     socket.on("data", (d: Buffer) => chunks.push(d));
@@ -296,7 +332,7 @@ function get(socket: Duplex): Promise<string> {
       else resolve(text.slice(at + 4));
     });
     socket.write(
-      "GET / HTTP/1.1\r\nHost: toolbelt\r\nConnection: close\r\n\r\n",
+      `GET / HTTP/1.1\r\nHost: toolbelt\r\n${token === undefined ? "" : `Authorization: Bearer ${token}\r\n`}Connection: close\r\n\r\n`,
     );
   });
 }
@@ -332,6 +368,59 @@ test("the reference provider's forward is mutual TLS under the host's CA", async
     config: config({ forward: "127.0.0.1" }),
     call: verified,
   });
+});
+
+/** A run's call from what its machine was delivered: the files written where its client reads them, the host they name dialled, its token presented. */
+const fromMachine =
+  (machines: Map<string, ForwardMaterial>) =>
+  async (ref: { id: string }): Promise<string> => {
+    const m = machines.get(ref.id);
+    if (m === undefined) throw new Error("nothing was delivered to the run");
+    const dir = await mkdtemp(join(tmpdir(), "machine-"));
+    try {
+      for (const [name, content] of Object.entries(forwardFiles(m)))
+        await writeFile(join(dir, name), content, { mode: 0o600 });
+      return await get(
+        await dialForward(join(dir, ForwardPortFile), ""),
+        m.token,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+/** Starts a box on m1 for the delivery check. */
+const runOn = (p: TestContainerProvider) => async () => {
+  const owner = { scope_id: "s", work_id: "w", execution_id: "e" };
+  const plan = await p.plan(owner, { config: config() }, {}, { argv: ["x"] });
+  plan.digest = containerDigest(plan.image, plan.data);
+  return (await p.create(plan, { [ContainerLabel.Execution]: "e" })).ref;
+};
+
+test("the reference provider delivers the forward's material to its runs each time the host serves it", async () => {
+  const { p, machines } = await served();
+  await checkContainerForwardDelivery({
+    provider: p,
+    config: config({ forward: "127.0.0.1" }),
+    run: runOn(p),
+    call: fromMachine(machines),
+  });
+});
+
+// The negative control: a provider that carries the material to its run
+// only at the launch leaves it calling a forward that's gone after a
+// restart.
+test("a provider that delivers the forward's material only at the launch fails the delivery check", async () => {
+  const { p, machines } = await served({ deliversOnce: true });
+  await assert.rejects(
+    checkContainerForwardDelivery({
+      provider: p,
+      config: config({ forward: "127.0.0.1" }),
+      run: runOn(p),
+      call: fromMachine(machines),
+    }),
+    /served the forward again/,
+  );
 });
 
 test("a forward served in cleartext to a private address fails the forward check", async () => {
@@ -548,8 +637,8 @@ test("a call's context carries the host's container directory, labels and the ty
   });
 });
 
-test("collect and reattach are served for a type that declares them", async () => {
-  const { p, start } = await served();
+test("collect, reattach and deliverForward are served for a type that declares them", async () => {
+  const { p, start, delivered } = await served();
   const owner = { scope_id: "s", work_id: "w", execution_id: "e" };
   const plan = await p.plan(
     owner,
@@ -575,6 +664,15 @@ test("collect and reattach are served for a type that declares them", async () =
     sameHost: false,
   });
   assert.deepEqual(again.argv, ["mem-wrapper", c.ref.id, "/run/token"]);
+  const material = {
+    host: "10.0.0.5",
+    port: "4711",
+    ca: "ca",
+    client: "client",
+    token: "token",
+  };
+  await p.deliverForward(c.ref, material);
+  assert.deepEqual(delivered, [{ id: c.ref.id, ...material }]);
   assert.equal(again.daemon, c.daemon);
   // Inspecting the started box reports its start as RFC 3339.
   const st = await p.inspect(c.ref);

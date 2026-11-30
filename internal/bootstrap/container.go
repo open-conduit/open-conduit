@@ -314,6 +314,11 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 		Prefer:   workPlacement(workHome, desc.Provider),
 		Placed:   func(at extension.Placement) { placeWork(workHome, desc.Provider, at) },
 		Withheld: func() []string { return withheld },
+		// The forward this host serves now, for a provider that delivers
+		// it to a run on another machine.
+		Forward: func() (extension.ForwardMaterial, bool, error) {
+			return d.endpoints.ForwardMaterial(state.ExecutionID)
+		},
 		// Bound again with the site, so the resource can be made there;
 		// a binding that can't be bound again keeps the host's.
 		AtSite: func(site extension.Site) extension.ResourceBroker {

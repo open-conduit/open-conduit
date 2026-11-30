@@ -55,6 +55,9 @@ type endpoint struct {
 	// tcp serves the same handler on a port over mutual TLS, for a
 	// container's gateway that can't reach the socket (ServeTCP).
 	tcp *http.Server
+	// forward is the material ServeTCP wrote beside the socket, without
+	// the token (ForwardMaterial).
+	forward extension.ForwardMaterial
 }
 
 const (
@@ -198,8 +201,10 @@ func WriteFiles(dir string, files map[string]string) error {
 // of its own at host (a loopback or private IP the provider named), for a
 // container whose gateway can't reach a host socket. It is always mutual
 // TLS (extension.ForwardAuthority): beside the socket it writes the port
-// in toolbelt.port, the CA's certificate and the execution's client
-// certificate and key, where the gateway reads them for each connection,
+// in toolbelt.port, the address in toolbelt.host, the CA's certificate and
+// the execution's client certificate and key, where the gateway reads them
+// for each connection (ForwardMaterial gives the same to a provider that
+// delivers them to a run on another machine),
 // and it accepts only a client that verifies and presents that
 // certificate. A port already served is kept. Calls are still authorised
 // by the execution's token; Close and Shutdown stop it with the socket.
@@ -229,26 +234,52 @@ func (e *Endpoints) ServeTCP(id domain.ID, host string) (string, error) {
 		return "", fmt.Errorf("toolbelt forward certificate: %w", err)
 	}
 	dir := filepath.Dir(ep.socket)
-	for name, content := range creds.Files() {
-		if err := writePrivate(filepath.Join(dir, name), []byte(content)); err != nil {
-			return "", err
-		}
-	}
 	l, err := e.listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return "", fmt.Errorf("toolbelt port: %w", err)
 	}
 	_, port, _ := net.SplitHostPort(l.Addr().String())
-	if err := writePrivate(filepath.Join(dir, endpointPort), []byte(port+"\n")); err != nil {
-		l.Close()
-		return "", err
+	files := creds.Files()
+	m := extension.ForwardMaterial{Host: ip.String(), Port: port, CA: files[extension.ForwardCAFile], Client: files[extension.ForwardCertFile]}
+	// The port file last: a client reading the files between two writes
+	// finds the old port, which nothing serves, rather than a new port
+	// under the old CA.
+	for _, name := range []string{extension.ForwardCAFile, extension.ForwardCertFile, extension.ForwardHostFile, endpointPort} {
+		if err := writePrivate(filepath.Join(dir, name), []byte(m.Files()[name])); err != nil {
+			l.Close()
+			return "", err
+		}
 	}
+	ep.forward = m
 	// A failed handshake (a scan, a client in cleartext) is refused, not
 	// logged; everything else the server logs (a handler's panic, an
 	// accept error) goes where the socket's does.
 	ep.tcp = &http.Server{Addr: l.Addr().String(), Handler: e.handler(id), ReadHeaderTimeout: 5 * time.Second, ErrorLog: quietHandshakes(log.Default())}
 	go func(srv *http.Server) { _ = srv.Serve(creds.Listen(l)) }(ep.tcp)
 	return ep.tcp.Addr, nil
+}
+
+// ForwardMaterial is the execution's forward as ServeTCP serves it, with
+// its current token: what a provider whose runs share no filesystem with
+// the host delivers to the run (extension.ContainerForwardDeliverer). ok is
+// false while no forward is served for it.
+func (e *Endpoints) ForwardMaterial(id domain.ID) (extension.ForwardMaterial, bool, error) {
+	e.mu.Lock()
+	ep := e.served[id]
+	var m extension.ForwardMaterial
+	if ep != nil && ep.tcp != nil {
+		m = ep.forward
+	}
+	e.mu.Unlock()
+	if m.Port == "" {
+		return extension.ForwardMaterial{}, false, nil
+	}
+	token, err := os.ReadFile(e.TokenFile(id))
+	if err != nil {
+		return extension.ForwardMaterial{}, false, fmt.Errorf("the execution's token: %w", err)
+	}
+	m.Token = strings.TrimSpace(string(token))
+	return m, true, nil
 }
 
 // handshakeError is how net/http logs a connection whose TLS handshake
