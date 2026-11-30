@@ -7,8 +7,12 @@
 // the start returned. The attempt saves its continuity state through
 // persistRecovery before it is acknowledged, and recover and resume are
 // given that state back. The controls (interrupt, inject, stop, forget,
-// sweep, live, attach) are served as the spec gives them, and the
-// manifest declares exactly those.
+// sweep, live, attach, container_attach, interactive_launch) are served as
+// the spec gives them, and the manifest declares exactly those. A run
+// whose binding names a sandbox or container reaches it through the run's
+// brokers (sandbox.plan and sandbox.adopt, container.launch, adopt and
+// reattach), and the validate kinds executor_mode, executor_playbook,
+// executor_probe and executor_folder are answered by the hooks given.
 
 import { Code, ConfigError, ProtocolError } from "./errors.ts";
 import type { Context } from "./extension.ts";
@@ -19,6 +23,9 @@ import {
   type Event,
   type Execution,
   type ExecutionContext,
+  ContainerAttachParams,
+  ContainerExit,
+  type ContainerAttachSpec as WireContainerAttachSpec,
   ExecutorKnown,
   ExecutorRunParams,
   ExecutorSweepParams,
@@ -28,10 +35,16 @@ import {
   type FieldDecl,
   type LiveResult,
   type Payload,
+  InteractiveLaunchParams,
+  type InteractiveLaunchSpec as WireInteractiveLaunchSpec,
   type Resource,
   ResourceResult,
   type Result,
+  type SandboxLaunch,
   type SandboxNeeds,
+  SandboxPlan,
+  type ValidateParams,
+  type ValidateResult,
   type StateSweepReport,
   type Work,
   type WorkspaceRecord,
@@ -43,9 +56,12 @@ export type ToolbeltTransport = "none" | "cli" | "mcp" | "sdk";
 /**
  * The mechanical labels a binding's requires is checked against, and a
  * route's binding check sees (domain.Capabilities). interrupt, inject and
- * resume each need their handler. noProcess says the executor runs no
- * process the agent controls, so a scope that requires isolation accepts
- * its bindings without a sandbox or container.
+ * resume each need their handler. sandbox and container say the
+ * executor runs a binding's launch in its process sandbox or its
+ * container, through the run's brokers (AttemptRequest.sandbox and
+ * container). noProcess says the executor runs no process the agent
+ * controls, so a scope that requires isolation accepts its bindings
+ * without a sandbox or container.
  */
 export interface ExecutorCapabilities {
   interrupt?: boolean;
@@ -53,6 +69,8 @@ export interface ExecutorCapabilities {
   resume?: boolean;
   workspace?: boolean;
   toolbelt: ToolbeltTransport;
+  sandbox?: boolean;
+  container?: boolean;
   noProcess?: boolean;
 }
 
@@ -138,6 +156,65 @@ export interface ResourceBroker {
   lookup(ref: string, signal?: AbortSignal): Promise<AcquiredResource>;
 }
 
+/**
+ * A wrapped launch the host planned (extension.SandboxPlan): what the
+ * executor runs in place of its own argv, with env, in dir when given.
+ * signals says what an interrupt can promise (SandboxSignals).
+ */
+export interface LaunchPlan {
+  argv: string[];
+  env: string[];
+  signals: string;
+  summary: string;
+  data?: Payload;
+  dir: string;
+}
+
+/**
+ * The run's process sandbox, bound by the host to the binding's provider
+ * and policy (extension.SandboxBroker). Any error means nothing may run.
+ */
+export interface SandboxBroker {
+  /** Wraps one launch; needs are the executor's own, the host merges the rest. */
+  plan(
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    signal?: AbortSignal,
+  ): Promise<LaunchPlan>;
+  /** Proves a recovered segment's wrapper, pid parent, still runs inside its sandbox; throws when it doesn't. */
+  adopt(parent: number, signal?: AbortSignal): Promise<void>;
+}
+
+/** How an adopted container's segment ended (extension.ContainerExit). */
+export interface ContainerExitStatus {
+  exited: boolean;
+  exitCode: number;
+  interrupted: boolean;
+}
+
+/**
+ * The run's container, bound by the host to the binding's provider and
+ * policy (extension.ContainerBroker). Any error means nothing may run; an
+ * adopt or reattach that can't prove the pinned container throws
+ * Code.NotAdoptable.
+ */
+export interface ContainerBroker {
+  /** Creates the launch's container and answers the wrapper's argv and env, with signals term. */
+  launch(
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    signal?: AbortSignal,
+  ): Promise<LaunchPlan>;
+  /**
+   * Proves a recovered segment's container is the one pinned: with its
+   * wrapper alive, adopted as it runs; with it dead, the exited
+   * container's exit.
+   */
+  adopt(alive: boolean, signal?: AbortSignal): Promise<ContainerExitStatus>;
+  /** A new wrapper for a recovered segment's pinned container, its output brought back to run. */
+  reattach(run: string, signal?: AbortSignal): Promise<LaunchPlan>;
+}
+
 /** An attempt to run, recover or resume (extension.RunRequest). */
 export interface AttemptRequest<C = unknown> {
   work: Work;
@@ -159,6 +236,52 @@ export interface AttemptRequest<C = unknown> {
   persistRecovery(state: Payload): Promise<void>;
   /** The binding's resource provider, when it declares one. */
   resources?: ResourceBroker;
+  /** The binding's process sandbox, when it names one (capability sandbox). */
+  sandbox?: SandboxBroker;
+  /** The binding's container, when it names one (capability container). */
+  container?: ContainerBroker;
+}
+
+/** What an operator's takeover in the binding's container attaches to (extension.ContainerAttachRequest). */
+export interface ContainerAttachRequest<C = unknown> {
+  work: Work;
+  /** The binding's config data, decoded through the spec's config schema. */
+  config: C;
+  /** The binding's secrets, as a launch would get them. */
+  secrets: Record<string, string>;
+  /** The Work's container home. */
+  home: string;
+}
+
+/** The interactive launch the host's container broker plans for the takeover (extension.ContainerAttachSpec); launch.dir is the workspace. */
+export interface ContainerAttachSpec {
+  needs: SandboxNeeds;
+  launch: SandboxLaunch;
+}
+
+/** What an interactive session of the executor's CLI starts on (extension.InteractiveLaunchRequest). */
+export interface InteractiveLaunchRequest {
+  /** The playbook's text, frontmatter and all. */
+  playbook: string;
+  /** The playbook's name. */
+  name: string;
+  summary: string;
+  /** Command prefixes the session may run without asking. */
+  allow: string[];
+  /** The session's working directory. */
+  dir: string;
+  /** A host directory it may create and write the files its launch needs into. */
+  filesDir: string;
+  /** The operator's choice of CLI, "" for the executor's default. */
+  program: string;
+}
+
+/** The command the host execs for an interactive session (extension.InteractiveLaunchSpec). */
+export interface InteractiveLaunchSpec {
+  argv: string[];
+  dir?: string;
+  /** The variables to add to the session's environment; never one the host decides. */
+  setEnv?: Record<string, string>;
 }
 
 /** What an executor's handlers can reach. */
@@ -213,6 +336,37 @@ export interface ExecutorSpec<S extends Type<unknown>> {
   fields?: FieldDecl[];
   /** "jobs" counts its runs against settings.job_concurrency, not settings.concurrency. */
   pool?: "jobs";
+  /**
+   * The resource mode a binding config makes it request (shared, work or
+   * fresh), "" for the resource config's default; validate kind
+   * executor_mode, manifest resource_mode. Config check uses it to tell
+   * when a resource config's own mode never applies.
+   */
+  resourceMode?: (config: Infer<S>) => string;
+  /** The playbook a binding config starts its turns on, "" for none; validate kind executor_playbook, manifest playbook. */
+  playbook?: (config: Infer<S>) => string;
+  /**
+   * The command that shows the program a binding config runs is installed
+   * where it runs, with the variables it runs with in a container, or
+   * undefined for none; validate kind executor_probe, manifest
+   * version_probe. A container provider's doctor check runs it in the
+   * binding's image, with no network, mounts or secrets.
+   */
+  versionProbe?: (
+    config: Infer<S>,
+  ) => { argv: string[]; env?: string[] } | undefined;
+  /**
+   * Adapts a binding from an included folder's config, before it is
+   * validated and stored: resolves relative paths against folder, and may
+   * default the folder a binding without a resource runs in; validate
+   * kind executor_folder, manifest folder_config. It gets the config as
+   * written; throw to refuse it.
+   */
+  folderConfig?: (
+    config: Record<string, unknown>,
+    folder: string,
+    resource: boolean,
+  ) => Record<string, unknown>;
   /** Starts an attempt: persistRecovery first, then launch, then the handle. */
   run(r: AttemptRequest<Infer<S>>, ctx: ExecutorContext): Promise<RunHandle>;
   /**
@@ -256,12 +410,36 @@ export interface ExecutorSpec<S extends Type<unknown>> {
     work: string,
     ctx: ExecutorContext,
   ): Promise<{ argv: string[]; dir?: string }>;
+  /**
+   * The interactive launch an operator's takeover runs in the binding's
+   * container (control container_attach), which the host's container
+   * broker plans under the binding's policy.
+   */
+  containerAttach?(
+    r: ContainerAttachRequest<Infer<S>>,
+    ctx: ExecutorContext,
+  ): Promise<ContainerAttachSpec>;
+  /**
+   * The command that starts an interactive session of the executor's own
+   * CLI on a playbook in the operator's terminal, outside any Work
+   * (control interactive_launch). The host decides the playbook, the
+   * allowed commands, the directory and the environment; the executor only
+   * expresses them in its CLI's terms.
+   */
+  interactiveLaunch?(
+    r: InteractiveLaunchRequest,
+    ctx: ExecutorContext,
+  ): Promise<InteractiveLaunchSpec>;
+  /** Other names an operator may launch it by (`init --with`); they need interactiveLaunch. */
+  launchNames?: string[];
 }
 
 /** @internal An executor's validate and executor.* methods. */
 export interface ExecutorHandler {
   decl: ExecutorDecl;
   validate: (config: unknown) => Promise<void>;
+  /** The validate kinds executor_mode, executor_playbook, executor_probe and executor_folder. */
+  answer: (p: ValidateParams) => ValidateResult;
   serve: (
     method: string,
     raw: unknown,
@@ -470,6 +648,77 @@ function broker(host: Host, run: string): ResourceBroker {
   };
 }
 
+function launchPlan(p: Infer<typeof SandboxPlan>): LaunchPlan {
+  return {
+    argv: [...(p.argv ?? [])],
+    env: [...(p.env ?? [])],
+    signals: p.signals ?? "",
+    summary: p.summary ?? "",
+    ...(p.data ? { data: p.data } : {}),
+    dir: p.dir ?? "",
+  };
+}
+
+/** The run's sandbox broker over sandbox.plan and sandbox.adopt. */
+function sandboxBroker(host: Host, run: string): SandboxBroker {
+  return {
+    plan: async (needs, launch, signal) =>
+      launchPlan(
+        await host.call(
+          "sandbox.plan",
+          { run_id: run, needs, launch },
+          SandboxPlan,
+          signal,
+        ),
+      ),
+    adopt: async (parent, signal) => {
+      await host.call(
+        "sandbox.adopt",
+        { run_id: run, parent },
+        anything,
+        signal,
+      );
+    },
+  };
+}
+
+/** The run's container broker over container.launch, container.adopt and container.reattach. */
+function containerBroker(host: Host, run: string): ContainerBroker {
+  return {
+    launch: async (needs, launch, signal) =>
+      launchPlan(
+        await host.call(
+          "container.launch",
+          { run_id: run, needs, launch },
+          SandboxPlan,
+          signal,
+        ),
+      ),
+    adopt: async (alive, signal) => {
+      const out = await host.call(
+        "container.adopt",
+        { run_id: run, alive },
+        ContainerExit,
+        signal,
+      );
+      return {
+        exited: out.exited === true,
+        exitCode: out.exit_code ?? 0,
+        interrupted: out.interrupted === true,
+      };
+    },
+    reattach: async (r, signal) =>
+      launchPlan(
+        await host.call(
+          "container.reattach",
+          { run_id: run, run: r },
+          SandboxPlan,
+          signal,
+        ),
+      ),
+  };
+}
+
 const done = (v: unknown) => v ?? {};
 
 // persist_recovery answers an empty object.
@@ -495,11 +744,19 @@ export function executorHandler<S extends Type<unknown>>(
       throw new Error(
         `sdk: executor ${name} declares ${cap} but has no ${cap} handler`,
       );
-  for (const cap of ["sandbox", "container"])
-    if ((c as unknown as Record<string, unknown>)[cap])
-      throw new Error(
-        `sdk: executor ${name}: the TypeScript SDK doesn't serve the ${cap} broker yet`,
-      );
+  if (spec.launchNames?.length && spec.interactiveLaunch === undefined)
+    throw new Error(
+      `sdk: executor ${name} launch names need an interactiveLaunch handler`,
+    );
+  const launchNames = spec.launchNames ?? [];
+  launchNames.forEach((n, i) => {
+    // As the manifest rules check it: an identifier, given once, and not
+    // the executor's own name.
+    if (!/^[a-z][a-z0-9_-]{0,62}$/.test(n))
+      throw new Error(`sdk: executor ${name} launch name ${n} is not a name`);
+    if (n === name || launchNames.indexOf(n) !== i)
+      throw new Error(`sdk: executor ${name} launch name ${n} repeats a name`);
+  });
   const schema = spec.config;
   const decode = (p: Payload): Infer<S> => {
     const data = p.data ?? {};
@@ -520,6 +777,8 @@ export function executorHandler<S extends Type<unknown>>(
       ...(c.resume ? { resume: true } : {}),
       ...(c.workspace ? { workspace: true } : {}),
       toolbelt: c.toolbelt,
+      ...(c.sandbox ? { sandbox: true } : {}),
+      ...(c.container ? { container: true } : {}),
       ...(c.noProcess ? { no_process: true } : {}),
     },
   };
@@ -528,10 +787,17 @@ export function executorHandler<S extends Type<unknown>>(
     ...(spec.forget ? { forget: true } : {}),
     ...(spec.sweep ? { sweep: true } : {}),
     ...(spec.attach ? { attach: true } : {}),
+    ...(spec.containerAttach ? { container_attach: true } : {}),
     ...(spec.live ? { live: true } : {}),
+    ...(spec.interactiveLaunch ? { interactive_launch: true } : {}),
   };
   if (Object.keys(controls).length > 0) decl.controls = controls;
+  if (spec.resourceMode) decl.resource_mode = true;
+  if (spec.playbook) decl.playbook = true;
+  if (spec.versionProbe) decl.version_probe = true;
+  if (spec.folderConfig) decl.folder_config = true;
   if (spec.pool) decl.pool = spec.pool;
+  if (launchNames.length) decl.launch_names = [...launchNames];
   if (spec.fields?.length) decl.fields = spec.fields;
 
   const start = async (
@@ -560,6 +826,12 @@ export function executorHandler<S extends Type<unknown>>(
         );
       },
       ...(req.context.resources ? { resources: broker(ctx.host, run) } : {}),
+      ...(req.context.sandbox && c.sandbox
+        ? { sandbox: sandboxBroker(ctx.host, run) }
+        : {}),
+      ...(req.context.container && c.container
+        ? { container: containerBroker(ctx.host, run) }
+        : {}),
     };
     let h: RunHandle;
     if (method === "executor.run") h = await spec.run(r, ctx);
@@ -577,8 +849,70 @@ export function executorHandler<S extends Type<unknown>>(
     return { handle: runs.add(h) };
   };
 
+  // The config a hook reads: the schema's when it matches, else nothing
+  // (the host's validate refuses such a config anyway).
+  const readable = (config: unknown): Infer<S> | undefined => {
+    const data = config ?? {};
+    if (schema !== undefined && !matches(schema, data)) return undefined;
+    return data as Infer<S>;
+  };
+  const answer = (p: ValidateParams): ValidateResult => {
+    switch (p.kind) {
+      case "executor_mode": {
+        const config = readable(p.config);
+        const mode =
+          config === undefined ? "" : (spec.resourceMode?.(config) ?? "");
+        return mode ? { mode } : {};
+      }
+      case "executor_playbook": {
+        const config = readable(p.config);
+        const playbook =
+          config === undefined ? "" : (spec.playbook?.(config) ?? "");
+        return playbook ? { playbook } : {};
+      }
+      case "executor_probe": {
+        const config = readable(p.config);
+        const probe =
+          config === undefined ? undefined : spec.versionProbe?.(config);
+        if (!probe?.argv.length) return {};
+        return {
+          probe: {
+            argv: [...probe.argv],
+            ...(probe.env?.length ? { env: [...probe.env] } : {}),
+          },
+        };
+      }
+      case "executor_folder": {
+        const config = p.config ?? {};
+        if (spec.folderConfig === undefined) return { config };
+        const bad = new ProtocolError(Code.Invalid, "invalid executor config");
+        if (
+          typeof config !== "object" ||
+          config === null ||
+          Array.isArray(config)
+        )
+          throw bad;
+        let out: unknown;
+        try {
+          out = spec.folderConfig(
+            structuredClone(config) as Record<string, unknown>,
+            p.folder ?? "",
+            p.resource === true,
+          );
+        } catch {
+          throw bad;
+        }
+        if (typeof out !== "object" || out === null || Array.isArray(out))
+          throw bad;
+        return { config: out };
+      }
+    }
+    return {};
+  };
+
   return {
     decl,
+    answer,
     validate: async (config) => {
       if (schema === undefined) {
         try {
@@ -609,6 +943,50 @@ export function executorHandler<S extends Type<unknown>>(
           // Kept until it answers, so a wait the host cancelled can be made again.
           runs.delete(p.handle);
           return wireResult(result);
+        }
+        case "executor.container_attach": {
+          const p = params(ContainerAttachParams, raw);
+          if (spec.containerAttach === undefined)
+            throw new ProtocolError(Code.Unsupported, method);
+          const a = await spec.containerAttach(
+            {
+              work: p.work,
+              config: decode(p.config),
+              secrets: { ...(p.secrets ?? {}) },
+              home: p.home,
+            },
+            ctx,
+          );
+          const out: WireContainerAttachSpec = {
+            needs: { ...a.needs },
+            launch: { ...a.launch, argv: [...(a.launch.argv ?? [])] },
+          };
+          return out;
+        }
+        case "executor.interactive_launch": {
+          const p = params(InteractiveLaunchParams, raw);
+          if (spec.interactiveLaunch === undefined)
+            throw new ProtocolError(Code.Unsupported, method);
+          const l = await spec.interactiveLaunch(
+            {
+              playbook: p.playbook,
+              name: p.name,
+              summary: p.summary ?? "",
+              allow: [...(p.allow ?? [])],
+              dir: p.dir ?? "",
+              filesDir: p.files_dir,
+              program: p.program ?? "",
+            },
+            ctx,
+          );
+          const out: WireInteractiveLaunchSpec = {
+            argv: [...l.argv],
+            ...(l.dir ? { dir: l.dir } : {}),
+            ...(l.setEnv && Object.keys(l.setEnv).length > 0
+              ? { set_env: { ...l.setEnv } }
+              : {}),
+          };
+          return out;
         }
         case "executor.sweep": {
           const p = params(ExecutorSweepParams, raw);

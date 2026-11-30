@@ -5,7 +5,13 @@
 // lifecycle as any executor.
 //
 // Capabilities: interrupt, inject and resume, and the toolbelt through the
-// SDK. Controls: stop (epoch-fenced), forget and sweep. The continuity
+// SDK. Controls: stop (epoch-fenced), forget and sweep. A binding with a
+// resource runs its commands in the workspace it acquires, in the mode the
+// config's workspace_mode names (resource_mode); one without runs them in
+// its dir, which a binding from an included folder resolves against that
+// folder (folder_config). The config's playbook is handed to the commands
+// (playbook), and the first command's program is what doctor probes for
+// where a binding runs (version_probe). The continuity
 // state names the execution and its segment, so a restarted extension
 // adopts the live job or its finished result through recover, and a call
 // that parks the run ends the segment; resume starts the next segment from
@@ -13,7 +19,7 @@
 
 import { spawn } from "node:child_process";
 import { readdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   type AttemptRequest,
   Code,
@@ -21,6 +27,7 @@ import {
   ProtocolError,
   type RunHandle,
   type SweepReport,
+  type Infer,
   extension,
   fromWireResult,
   t,
@@ -60,7 +67,32 @@ export const Config = t.object({
         "Wait until the segment's finish file exists before running anything.",
     }),
   ),
+  workspace_mode: t.optional(
+    t.string({
+      description:
+        "The resource mode a binding with a resource acquires its workspace in; the resource config's default when unset.",
+    }),
+  ),
+  dir: t.optional(
+    t.string({
+      description:
+        "Where the commands run when the binding has no resource: an absolute path, or one relative to the included folder the binding comes from.",
+    }),
+  ),
+  playbook: t.optional(
+    t.string({
+      description:
+        "A playbook the commands read, through STEPS_PLAYBOOK (its SKILL.md under the host's playbook directory).",
+    }),
+  ),
 });
+
+type StepsConfig = Infer<typeof Config>;
+
+/** The first command a config runs, which is what shows the binding can run where it does. */
+function firstProgram(c: StepsConfig): string | undefined {
+  return c.steps.find((s) => s.run !== undefined)?.run?.[0];
+}
 
 export interface Options {
   /** The command that runs one job; the segment directory is added. */
@@ -127,14 +159,19 @@ async function latest(
 
 export function build(o: Options) {
   const launch = async (
-    r: AttemptRequest<{ steps: JobSpec["steps"]; hold?: boolean }>,
+    r: AttemptRequest<StepsConfig>,
     ctx: ExecutorContext,
     segment: number,
     from: number,
+    workdir: string | undefined,
   ): Promise<RunHandle> => {
     const dir = segmentDir(ctx.stateDir, r.execution.id, segment);
     await ensureDir(join(dir, "inbox"));
     const c = r.context;
+    const playbook =
+      r.config.playbook && c.playbook_dir
+        ? join(c.playbook_dir, "skills", r.config.playbook, "SKILL.md")
+        : undefined;
     const spec: JobSpec = {
       execution: r.execution.id,
       segment,
@@ -148,7 +185,9 @@ export function build(o: Options) {
         PATH: process.env.PATH ?? "/usr/bin:/bin",
         ...(c.env ?? {}),
         ...(c.host_env ?? {}),
+        ...(playbook ? { STEPS_PLAYBOOK: playbook } : {}),
       },
+      ...(workdir ? { dir: workdir } : {}),
       ...(c.toolbelt_endpoint && (c.toolbelt_token_file || c.toolbelt_token)
         ? {
             toolbelt: {
@@ -202,6 +241,19 @@ export function build(o: Options) {
     return handle(dir);
   };
 
+  /** Where a run's commands go: its workspace when the binding has a resource, else its dir. */
+  const workdir = async (
+    r: AttemptRequest<StepsConfig>,
+  ): Promise<string | undefined> => {
+    if (r.resources === undefined) return r.config.dir;
+    const res = await r.resources.acquire({
+      ...(r.config.workspace_mode ? { mode: r.config.workspace_mode } : {}),
+    });
+    if (res.setupFailed)
+      throw new ProtocolError(Code.Invalid, "the workspace's setup failed");
+    return res.dir || undefined;
+  };
+
   const ext = extension(Name, {
     version: "0.1.0",
     summary:
@@ -225,8 +277,44 @@ export function build(o: Options) {
         name: "hold",
         help: "Wait for the segment's finish file before running anything.",
       },
+      {
+        name: "workspace_mode",
+        help: "The resource mode (shared, work or fresh) of the workspace a binding with a resource runs in.",
+      },
+      {
+        name: "dir",
+        help: "Where the commands run when the binding has no resource.",
+      },
+      {
+        name: "playbook",
+        help: "A playbook the commands read through STEPS_PLAYBOOK.",
+      },
     ],
+    resourceMode: (c) => c.workspace_mode ?? "",
+    playbook: (c) => c.playbook ?? "",
+    versionProbe: (c) => {
+      const program = firstProgram(c);
+      // Where it is on the binding's PATH: the first line doctor shows.
+      return program === undefined
+        ? undefined
+        : { argv: ["sh", "-c", 'command -v -- "$0"', program] };
+    },
+    folderConfig: (c, folder, resource) => {
+      const dir = typeof c.dir === "string" ? c.dir : undefined;
+      if (dir !== undefined && dir !== "" && !isAbsolute(dir))
+        return { ...c, dir: resolve(folder, dir) };
+      // A binding without a resource runs in its folder by default.
+      if (dir === undefined && !resource) return { ...c, dir: folder };
+      return c;
+    },
     validate: (c) => {
+      if (c.dir !== undefined && !isAbsolute(c.dir))
+        throw new Error("dir must be an absolute path");
+      if (
+        c.workspace_mode !== undefined &&
+        !["shared", "work", "fresh"].includes(c.workspace_mode)
+      )
+        throw new Error("workspace_mode must be shared, work or fresh");
       c.steps.forEach((s, i) => {
         if ((s.run === undefined) === (s.call === undefined))
           throw new Error(`step ${i + 1} needs exactly one of run and call`);
@@ -238,7 +326,7 @@ export function build(o: Options) {
       // Saved before anything launches: a crash after it is adopted, or
       // found to have run nothing.
       await r.persistRecovery(recovery(r.execution.id, 1));
-      return launch(r, ctx, 1, 0);
+      return launch(r, ctx, 1, 0, await workdir(r));
     },
     recover: adopt,
     resume: async (r, state, ctx) => {
@@ -251,8 +339,11 @@ export function build(o: Options) {
       if (parked === undefined)
         throw new ProtocolError(Code.NotAdoptable, "the run isn't parked");
       const next = s.segment + 1;
+      // Acquiring again returns the run's own lease (the provider's
+      // contract), so the next segment runs where the host vouches for.
+      const dir = await workdir(r);
       await r.persistRecovery(recovery(r.execution.id, next));
-      return launch(r, ctx, next, parked.next);
+      return launch(r, ctx, next, parked.next, dir);
     },
     inject: async (execution, event: Event, ctx) => {
       const l = await latest(ctx.stateDir, execution);

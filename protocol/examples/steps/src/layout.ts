@@ -49,6 +49,8 @@ export interface JobSpec {
   /** The trigger and the inputs the segment was started with. */
   inputs: unknown[];
   env: Record<string, string>;
+  /** Where the commands run: the binding's workspace or its dir (default the segment's directory). */
+  dir?: string;
   toolbelt?: { endpoint: string; token?: string; tokenFile?: string };
 }
 

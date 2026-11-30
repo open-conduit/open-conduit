@@ -96,6 +96,10 @@ import {
   RouteSample,
   type SandboxLaunch,
   type SandboxNeeds,
+  LaunchParams,
+  SandboxAdoptParams,
+  ContainerAdoptParams,
+  ContainerReattachParams,
   type SandboxPaths,
   type Scan,
   type Scope,
@@ -192,6 +196,14 @@ export interface TestHostOptions {
     acquire?: (p: Infer<typeof ResourceAcquireParams>) => Resource;
     lookup?: (ref: string) => Resource;
   };
+  /**
+   * Answers a run's sandbox.plan and sandbox.adopt, as the binding's
+   * sandbox provider bound by the host would. A run whose request doesn't
+   * set context.sandbox is refused, as the host refuses it.
+   */
+  sandbox?: TestSandboxBroker;
+  /** Answers a run's container.launch, adopt and reattach, as the binding's container provider bound by the host would; only for a run whose request sets context.container. */
+  container?: TestContainerBroker;
   /**
    * The sites a resource provider declared with sites may run commands at,
    * by ID: an acquisition given one runs there under its call, and
@@ -395,7 +407,11 @@ export class TestHost {
   /** The runs executor.* calls started, by run ID: where their persist_recovery goes. */
   readonly #runs = new Map<
     string,
-    { persist: Persist | undefined; err: unknown }
+    {
+      persist: Persist | undefined;
+      err: unknown;
+      confine: { sandbox: boolean; container: boolean };
+    }
   >();
   readonly #sweeps = new Map<
     string,
@@ -1391,8 +1407,8 @@ export class TestHost {
     );
     return testExecutor(name, {
       call: (method, p, signal) => this.#conn.call(method, p, signal),
-      open: (run, persist) => {
-        const r = { persist, err: undefined as unknown };
+      open: (run, persist, confine) => {
+        const r = { persist, err: undefined as unknown, confine };
         this.#runs.set(run, r);
         return { persistErr: () => r.err };
       },
@@ -1500,6 +1516,78 @@ export class TestHost {
         return { chunk: bytes(out.chunk), eof: out.eof === true };
       },
     };
+  }
+
+  /** A run's brokers, as extproc's confine serves them. */
+  async #confine(method: string, raw: unknown): Promise<unknown> {
+    const runID = params(
+      t.object({ run_id: t.string() }, { open: true }),
+      raw,
+    ).run_id;
+    const run = this.#runs.get(runID);
+    if (run === undefined)
+      throw new ProtocolError(
+        Code.Conflict,
+        "run is not served by this process",
+      );
+    const sandbox = method.startsWith("sandbox.");
+    const broker = sandbox ? this.#o.sandbox : this.#o.container;
+    if (!(sandbox ? run.confine.sandbox : run.confine.container) || !broker)
+      throw new ProtocolError(
+        Code.Unsupported,
+        `the binding declares no ${sandbox ? "sandbox" : "container"}`,
+      );
+    const plan = (p: TestLaunchPlan) => ({
+      argv: p.argv,
+      ...(p.env?.length ? { env: p.env } : {}),
+      ...(p.signals ? { signals: p.signals } : {}),
+      ...(p.summary ? { summary: p.summary } : {}),
+      ...(p.data ? { data: p.data } : {}),
+      ...(p.dir ? { dir: p.dir } : {}),
+    });
+    switch (method) {
+      case "sandbox.plan": {
+        const p = params(LaunchParams, raw);
+        return plan(
+          await (broker as TestSandboxBroker).plan(p.needs, p.launch, runID),
+        );
+      }
+      case "container.launch": {
+        const p = params(LaunchParams, raw);
+        return plan(
+          await (broker as TestContainerBroker).launch(
+            p.needs,
+            p.launch,
+            runID,
+          ),
+        );
+      }
+      case "sandbox.adopt":
+        await (broker as TestSandboxBroker).adopt(
+          params(SandboxAdoptParams, raw).parent,
+          runID,
+        );
+        return {};
+      case "container.reattach": {
+        const b = broker as TestContainerBroker;
+        if (b.reattach === undefined)
+          throw new ProtocolError(Code.NotAdoptable, "no reattach");
+        return plan(
+          await b.reattach(params(ContainerReattachParams, raw).run, runID),
+        );
+      }
+      default: {
+        const e = await (broker as TestContainerBroker).adopt(
+          params(ContainerAdoptParams, raw).alive,
+          runID,
+        );
+        return {
+          ...(e.exited ? { exited: true } : {}),
+          ...(e.exitCode ? { exit_code: e.exitCode } : {}),
+          ...(e.interrupted ? { interrupted: true } : {}),
+        };
+      }
+    }
   }
 
   // What the extension wrote.
@@ -1761,6 +1849,12 @@ export class TestHost {
           );
         return { resource: got };
       }
+      case "sandbox.plan":
+      case "sandbox.adopt":
+      case "container.launch":
+      case "container.adopt":
+      case "container.reattach":
+        return this.#confine(method, raw);
       case "provider.owner_status": {
         const p = params(OwnerStatusParams, raw);
         const status = this.#reconciles.get(p.reconcile);
@@ -2262,6 +2356,43 @@ export interface TestSandboxPolicy {
 }
 
 /** A sandbox provider type reached over the wire. */
+/** A wrapped launch a test broker answers. */
+export interface TestLaunchPlan {
+  argv: string[];
+  env?: string[];
+  signals?: string;
+  summary?: string;
+  data?: Payload;
+  dir?: string;
+}
+
+/** The host's sandbox broker as a test gives it (TestHostOptions.sandbox); throwing a ProtocolError refuses with its code. */
+export interface TestSandboxBroker {
+  plan(
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    run: string,
+  ): TestLaunchPlan | Promise<TestLaunchPlan>;
+  adopt(parent: number, run: string): void | Promise<void>;
+}
+
+/** The host's container broker as a test gives it (TestHostOptions.container). Without reattach, a reattach is not adoptable. */
+export interface TestContainerBroker {
+  launch(
+    needs: SandboxNeeds,
+    launch: SandboxLaunch,
+    run: string,
+  ): TestLaunchPlan | Promise<TestLaunchPlan>;
+  adopt(
+    alive: boolean,
+    run: string,
+  ):
+    | { exited?: boolean; exitCode?: number; interrupted?: boolean }
+    | Promise<{ exited?: boolean; exitCode?: number; interrupted?: boolean }>;
+  /** A new wrapper for the run's pinned container, its output brought back to dir. */
+  reattach?(dir: string, run: string): TestLaunchPlan | Promise<TestLaunchPlan>;
+}
+
 export interface TestSandboxProvider {
   /** The plan, with the digest the host pins. */
   plan(

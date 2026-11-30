@@ -240,6 +240,16 @@ var typescriptWire = map[string]any{
 	"TunnelRunParams":                 protocol.TunnelRunParams{},
 	"TunnelURLParams":                 protocol.TunnelURLParams{},
 	"ValidateResult":                  protocol.ValidateResult{},
+	"VersionProbe":                    protocol.Probe{},
+	"LaunchParams":                    protocol.LaunchParams{},
+	"SandboxAdoptParams":              protocol.SandboxAdoptParams{},
+	"ContainerAdoptParams":            protocol.ContainerAdoptParams{},
+	"ContainerReattachParams":         protocol.ContainerReattachParams{},
+	"ContainerExit":                   protocol.ContainerExit{},
+	"ContainerAttachParams":           protocol.ContainerAttachParams{},
+	"ContainerAttachSpec":             protocol.ContainerAttachSpec{},
+	"InteractiveLaunchParams":         protocol.InteractiveLaunchParams{},
+	"InteractiveLaunchSpec":           protocol.InteractiveLaunchSpec{},
 	"SettingDecl":                     protocol.SettingDecl{},
 	"ResourceDecl":                    protocol.ResourceDecl{},
 	"SandboxDecl":                     protocol.SandboxDecl{},
@@ -266,6 +276,7 @@ var typescriptInbound = map[string]bool{
 	"ActionTarget": true, "Caller": true, "WorkActionsParams": true, "WorkActParams": true, "WorkRequestsParams": true, "ViewRenderParams": true, "WorkAnnotateParams": true, "ProbeRunParams": true,
 	"Lease": true, "Outcome": true, "Execution": true, "ExecutionContext": true, "RunRequest": true, "ExecutorRunParams": true, "ExecutorWaitParams": true, "ExecutorTargetParams": true, "ExecutorSweepParams": true, "ExecutorKnown": true, "Resource": true, "ResourceResult": true,
 	"AcquireSite": true, "ProviderAcquireParams": true, "ProviderLookupParams": true, "OwnerStatus": true, "ProviderReconcileParams": true, "ProviderUnsavedParams": true, "SandboxPlan": true, "SandboxProviderPlanParams": true, "SandboxProviderAdoptParams": true, "TunnelRunParams": true,
+	"ValidateResult": true, "VersionProbe": true, "ContainerExit": true, "ContainerAttachParams": true, "ContainerAttachSpec": true, "InteractiveLaunchParams": true, "InteractiveLaunchSpec": true,
 }
 
 var (
