@@ -112,6 +112,13 @@ export async function run(file: string, cleartext = false): Promise<number> {
     env,
     stdio: "inherit",
   });
+  // Listened for at once: a run that ends while the record is written
+  // must still be seen to end.
+  const exited = new Promise<number>((resolve) =>
+    child.once("exit", (code, signal) =>
+      resolve(code ?? 128 + (signal === "SIGKILL" ? 9 : 15)),
+    ),
+  );
   const started = await new Promise<boolean>((resolve) => {
     child.once("spawn", () => resolve(true));
     child.once("error", () => resolve(false));
@@ -132,11 +139,7 @@ export async function run(file: string, cleartext = false): Promise<number> {
   });
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"] as const)
     process.on(sig, () => child.kill(sig));
-  const code = await new Promise<number>((resolve) =>
-    child.once("exit", (code, signal) =>
-      resolve(code ?? 128 + (signal === "SIGKILL" ? 9 : 15)),
-    ),
-  );
+  const code = await exited;
   await close();
   const now = JSON.parse(
     await readFile(file, "utf8").catch(() => "null"),
