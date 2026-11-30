@@ -61,6 +61,12 @@ var typescriptWire = map[string]any{
 	"EventAcceptResult":      protocol.EventAcceptResult{},
 	"SecretResolveParams":    protocol.SecretResolveParams{},
 	"SecretResolveResult":    protocol.SecretResolveResult{},
+	"SecretServeParams":      protocol.SecretServeParams{},
+	"SecretServeResult":      protocol.SecretServeResult{},
+	"SecretStoreParams":      protocol.SecretStoreParams{},
+	"SecretStoreResult":      protocol.SecretStoreResult{},
+	"SecretDeleteParams":     protocol.SecretDeleteParams{},
+	"SecretDeleteResult":     protocol.SecretDeleteResult{},
 	"ArtifactCreateParams":   protocol.ArtifactCreateParams{},
 	"ArtifactCreateResult":   protocol.ArtifactCreateResult{},
 	"ArtifactWriteParams":    protocol.ArtifactWriteParams{},
@@ -108,6 +114,7 @@ var typescriptWire = map[string]any{
 	"ToolsetOperation":       extension.ToolsetOperation{},
 	"TaskDecl":               protocol.TaskDecl{},
 	"CheckDecl":              protocol.CheckDecl{},
+	"SecretSchemeDecl":       protocol.SecretSchemeDecl{},
 	"Provides":               protocol.Provides{},
 	"Manifest":               protocol.Manifest{},
 	"CertificationFile":      protocol.CertificationFile{},
@@ -125,7 +132,7 @@ var typescriptInbound = map[string]bool{
 	"Source": true, "Delivery": true, "Scan": true, "IngressPushParams": true, "IngressReconcileParams": true,
 	"IngressDeliverResult": true, "WebhookHandleParams": true, "Route": true, "Scope": true, "RouteInput": true,
 	"RouteMatchParams": true, "RouteSamplesParams": true, "WorkKindTriggerParams": true, "Emitted": true,
-	"EmitCommitParams": true,
+	"EmitCommitParams": true, "SecretServeParams": true, "SecretStoreParams": true, "SecretDeleteParams": true,
 }
 
 var (

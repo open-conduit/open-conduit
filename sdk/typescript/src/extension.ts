@@ -9,7 +9,13 @@
 
 import { randomBytes } from "node:crypto";
 import { type Readable, Writable } from "node:stream";
-import { Code, ConfigError, OperationError, ProtocolError } from "./errors.ts";
+import {
+  Code,
+  ConfigError,
+  OperationError,
+  ProtocolError,
+  SecretRefusal,
+} from "./errors.ts";
 import { type DeliveryInput, Host, type Put, base64, toBytes } from "./host.ts";
 import { Conn, laneOf } from "./jsonrpc.ts";
 import {
@@ -48,6 +54,12 @@ import {
   RouteMatchParams,
   type RouteSample,
   RouteSamplesParams,
+  SecretDeleteParams,
+  type SecretDeleteResult,
+  SecretServeParams,
+  type SecretServeResult,
+  SecretStoreParams,
+  type SecretStoreResult,
   type Scan,
   type Scope,
   type Snapshot,
@@ -335,6 +347,54 @@ export type TaskFn = (
   ctx: Context,
 ) => void | TaskRunResult | Promise<void | TaskRunResult>;
 
+/** One reference the host asks a secret scheme to resolve (extension.SecretRequest). */
+export interface SecretRequest {
+  scheme: string;
+  /** The reference text after "<scheme>:", as the operator wrote it (a vault path and field). */
+  reference: string;
+}
+
+/** One value the host asks a writable secret scheme to store (extension.SecretWrite). */
+export interface SecretWrite {
+  scheme: string;
+  /** The operator's name for the value in the daemon's secret store ([a-z][a-z0-9_-]*). */
+  name: string;
+  value: string;
+  /** The operator's opaque config for the scheme's store (settings.secret_store.config), or undefined. */
+  config: unknown;
+  /** The secret store's stable identity: every host sharing one installation's state has the same. */
+  owner: string;
+}
+
+/** What the host asks a writable secret scheme to remove (extension.SecretDelete). */
+export interface SecretDeleteRequest {
+  scheme: string;
+  /** Reference text the scheme's store returned. */
+  reference: string;
+  owner: string;
+}
+
+/**
+ * A secret reference scheme the package resolves (extension.SecretProvider),
+ * and, with store and delete, stores values of (extension.SecretWriter).
+ *
+ * serve returns the value, or throws SecretRefusal with a safe code when
+ * the reference names nothing it can serve. store returns the reference
+ * text that reads the value back, which must not carry the value, and
+ * refuses with SecretUnowned a name another owner stored; delete removes
+ * what a reference it stored names, succeeds when it is already gone, and
+ * refuses another owner's. Anything else thrown is reported to the
+ * operator as the provider failing, its text discarded, so an error can't
+ * carry a value out; the SDK logs nothing of a request either.
+ */
+export interface SecretSchemeSpec {
+  /** One line for the operator: what a reference of the scheme names ("a Vault KV path and field"). */
+  summary?: string;
+  serve: (r: SecretRequest, ctx: Context) => string | Promise<string>;
+  store?: (w: SecretWrite, ctx: Context) => string | Promise<string>;
+  delete?: (d: SecretDeleteRequest, ctx: Context) => void | Promise<void>;
+}
+
 export type MigrateFn = (
   from: number,
   to: number,
@@ -434,6 +494,7 @@ export class Extension {
   readonly #entryTypes = new Map<string, EntryType>();
   readonly #routes = new Map<string, RouteHandler>();
   readonly #triggers = new Map<string, (inputs: Event[]) => number>();
+  readonly #secrets = new Map<string, SecretSchemeSpec>();
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -767,6 +828,31 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers a secret reference scheme and declares it (manifest
+   * secret_schemes): config may then name a secret as
+   * "<scheme>:<reference>", and the host asks serve for its value only
+   * when the slot's authorised consumer needs it. A spec with store and
+   * delete declares the scheme writable, so the daemon's secret store can
+   * write to it (settings.secret_store).
+   */
+  secretScheme(scheme: string, spec: SecretSchemeSpec): this {
+    if (this.#secrets.has(scheme))
+      throw new Error(`sdk: secret scheme ${scheme} is registered twice`);
+    const writable = spec.store !== undefined;
+    if (writable !== (spec.delete !== undefined))
+      throw new Error(
+        `sdk: secret scheme ${scheme} needs both store and delete to be writable`,
+      );
+    this.#secrets.set(scheme, spec);
+    (this.manifest.provides.secret_schemes ??= []).push({
+      scheme,
+      ...(spec.summary === undefined ? {} : { summary: spec.summary }),
+      ...(writable ? { writable: true } : {}),
+    });
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -867,6 +953,7 @@ export class Extension {
     entryTypes: Map<string, EntryType>;
     routes: Map<string, RouteHandler>;
     triggers: Map<string, (inputs: Event[]) => number>;
+    secrets: Map<string, SecretSchemeSpec>;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -876,6 +963,7 @@ export class Extension {
       entryTypes: this.#entryTypes,
       routes: this.#routes,
       triggers: this.#triggers,
+      secrets: this.#secrets,
       migrate: this.#migrate,
     };
   }
@@ -902,6 +990,23 @@ function print(v: unknown): Promise<void> {
 
 function notFound(method: string): ProtocolError {
   return new ProtocolError(Code.MethodNotFound, `no such method ${method}`);
+}
+
+/**
+ * Runs a secret scheme's handler: a SecretRefusal answers its code, and
+ * anything else thrown crosses as a fixed internal error, so neither the
+ * provider's error text nor a value it carries reaches the host, a log or
+ * the operator. A cancelled request still answers as cancelled.
+ */
+async function secretCall<R>(
+  fn: () => Promise<R>,
+): Promise<R | { code: string }> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof SecretRefusal) return { code: err.code };
+    throw new ProtocolError(Code.Internal, "secret provider failed");
+  }
 }
 
 /** Decodes a request's params, refusing malformed ones as jsonrpc.Params does in Go. */
@@ -1074,6 +1179,56 @@ export class Server {
         const fn = served.tasks.get(params(TaskRunParams, raw).task);
         if (fn === undefined) throw notFound(method);
         return (await fn({ host: this.host, signal })) ?? {};
+      }
+      case "secret.serve": {
+        const p = params(SecretServeParams, raw);
+        const spec = served.secrets.get(p.scheme);
+        if (spec === undefined) throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return secretCall<SecretServeResult>(async () => {
+          const value = await spec.serve(
+            { scheme: p.scheme, reference: p.reference },
+            ctx,
+          );
+          // An empty value is no value: the host refuses it as empty.
+          return typeof value === "string" && value !== ""
+            ? { value }
+            : { code: "empty" };
+        });
+      }
+      case "secret.store": {
+        const p = params(SecretStoreParams, raw);
+        const store = served.secrets.get(p.scheme)?.store;
+        if (store === undefined) throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return secretCall<SecretStoreResult>(async () => {
+          const reference = await store(
+            {
+              scheme: p.scheme,
+              name: p.name,
+              value: p.value,
+              config: p.config ?? undefined,
+              owner: p.owner,
+            },
+            ctx,
+          );
+          return typeof reference === "string" && reference !== ""
+            ? { reference }
+            : { code: "no_reference" };
+        });
+      }
+      case "secret.delete": {
+        const p = params(SecretDeleteParams, raw);
+        const del = served.secrets.get(p.scheme)?.delete;
+        if (del === undefined) throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return secretCall<SecretDeleteResult>(async () => {
+          await del(
+            { scheme: p.scheme, reference: p.reference, owner: p.owner },
+            ctx,
+          );
+          return {};
+        });
       }
       case "check.run": {
         const p = params(CheckRunParams, raw);
