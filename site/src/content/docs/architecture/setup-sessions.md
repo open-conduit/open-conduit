@@ -70,7 +70,7 @@ Everything else is refused: `codex`, whose sandbox limits what a command may do 
 
 The session's Work context and `setup.read` both name the executor, so the playbook runs `claude-code.status` only on Claude Code. On another executor it says which model endpoint it runs on, skips the Claude Code steps and doesn't offer `shell` or `connectors`.
 
-`init setup` writes only the `claude-code` scope for now. A session on `chat-completions` works until it asks its first question: the executor ends its turn only on core's `wait` and `declare_outcome`, not on a package operation that parks the run such as `setup.ask` or `setup.ask_secret`, so the answer never resumes it. [#968](https://github.com/open-conduit/open-conduit/issues/968) fixes that in the executor; until it lands, a `chat-completions` setup scope written by hand validates but can't hold a conversation.
+`init setup` writes only the `claude-code` scope for now. The executor ends its turn on any operation whose result parks the run, `setup.ask` and `setup.ask_secret` included ([#968](https://github.com/open-conduit/open-conduit/issues/968)), so a `chat-completions` session written by hand resumes with the operator's answer. Offering the endpoint from `init setup` (`--base-url`, `--models`), and a daemon test in which a `chat-completions` session asks a question and resumes, are [open-conduit/extension-setup#17](https://github.com/open-conduit/extension-setup/issues/17) and the pin bump after it.
 
 ### Why not a reserved scope
 
