@@ -154,7 +154,7 @@ func (s *Server) extensionAnnotations(ctx context.Context, w domain.Work) []Anno
 // wireRebindWorkRequest is the body of POST /v1/work/{id}/rebind.
 type wireRebindWorkRequest struct {
 	ExpectedRevision string `json:"expected_revision"`
-	Binding          string `json:"binding"`
+	Binding          string `json:"binding" api:"required"`
 	Reason           string `json:"reason"`
 }
 
@@ -365,7 +365,7 @@ func (s *Server) containerAttach(c *call, in *noBody) (int, *ContainerAttachment
 
 // wireContainerDetachRequest is the body of POST /v1/work/{id}/container-detach.
 type wireContainerDetachRequest struct {
-	Ref string `json:"ref"`
+	Ref string `json:"ref" api:"required"`
 }
 
 // containerDetach removes an attach container of the Work, with what was

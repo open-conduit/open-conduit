@@ -320,7 +320,7 @@ const maxGroup = 256
 
 // wirePutIssuerRequest is the body of PUT /v1/auth/issuers/{id}.
 type wirePutIssuerRequest struct {
-	Type   string            `json:"type"`
+	Type   string            `json:"type" api:"required"`
 	Config json.RawMessage   `json:"config"`
 	Groups map[string]string `json:"groups"`
 	Grants []groupGrant      `json:"grants"`

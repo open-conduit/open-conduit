@@ -1,6 +1,6 @@
 # @open-conduit/management
 
-A typed client of [Open Conduit](https://github.com/open-conduit/open-conduit)'s management API, the one the CLI, the terminal UI and the web view use. Its types are generated from the API's published [OpenAPI 3.1 description](https://open-conduit.github.io/open-conduit/openapi/management-v1.json), which the daemon's own route table generates, so a route, a request field or a response field that changes changes the types too.
+A typed client of [Open Conduit](https://github.com/open-conduit/open-conduit)'s management API, the one the CLI, the terminal UI and the web view use. Its types are generated from the API's published [OpenAPI 3.1 description](https://open-conduit.github.io/open-conduit/openapi/management-v1.json), which the daemon's own route table generates, so a route, a request field or a response field that changes changes the types too. A call that leaves out a field the daemon refuses the request without doesn't compile, and each route's success statuses (`200`, `201` or `202`) are in its response types.
 
 ```ts
 import {

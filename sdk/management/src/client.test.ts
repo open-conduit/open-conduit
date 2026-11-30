@@ -11,6 +11,7 @@ import {
   readTokenFile,
   unwrap,
 } from "./index.ts";
+import type { paths } from "./schema.ts";
 
 function recording(answer: (r: Request) => Response) {
   const seen: Request[] = [];
@@ -163,4 +164,59 @@ test("the socket and credential are where the daemon keeps them", async () => {
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// The types know which request fields the daemon refuses a request without,
+// and each route's success statuses: a call that leaves out a required
+// field doesn't compile, and neither does reading a status the route never
+// answers with. `@ts-expect-error` fails the typecheck when its line
+// compiles, so each is also the negative control of the line beside it.
+test("required fields and success statuses are in the types", () => {
+  type Body<P extends keyof paths> = paths[P] extends {
+    post: { requestBody?: { content: { "application/json": infer B } } };
+  }
+    ? B
+    : never;
+  const work: Body<"/v1/work"> = { scope_id: "ops", kind: "k", binding: "b" };
+  // @ts-expect-error: kind is required.
+  const noKind: Body<"/v1/work"> = { scope_id: "ops", binding: "b" };
+  const event: Body<"/v1/events"> = {
+    scope_id: "ops",
+    type: "ops.note",
+    delivery_id: "d1",
+  };
+  // @ts-expect-error: delivery_id is required.
+  const noDelivery: Body<"/v1/events"> = { scope_id: "ops", type: "ops.note" };
+  const operator: Body<"/v1/auth/operators"> = { name: "ci", role: "view" };
+  // @ts-expect-error: a role or grants is required.
+  const noAuthority: Body<"/v1/auth/operators"> = { name: "ci" };
+  const apply: Body<"/v1/config/apply"> = {
+    config_text: "{}",
+    candidate_hash: "h",
+    expected_generation: "1",
+  };
+  // @ts-expect-error: config or config_text is required.
+  const noConfig: Body<"/v1/config/apply"> = {
+    candidate_hash: "h",
+    expected_generation: "1",
+  };
+
+  type Statuses<P extends keyof paths> = paths[P] extends {
+    post: { responses: infer R };
+  }
+    ? Exclude<keyof R, "4XX" | "5XX">
+    : never;
+  const created: Statuses<"/v1/work"> = 201;
+  // @ts-expect-error: POST /v1/work answers 201, never 200.
+  const ok: Statuses<"/v1/work"> = 200;
+  const accepted: Statuses<"/v1/work/{id}/cancel"> = 202;
+  const either: Statuses<"/v1/events">[] = [200, 201];
+  assert.ok(
+    [work, noKind, event, noDelivery, operator, noAuthority, apply, noConfig]
+      .length,
+  );
+  assert.deepEqual(
+    [created, ok, accepted, ...either],
+    [201, 200, 202, 200, 201],
+  );
 });

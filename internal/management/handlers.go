@@ -627,7 +627,7 @@ func (s *Server) eventRoute(c *call) (int, *wireEventRoute, error) {
 
 // wireTraceRouteRequest is the body of POST /v1/scopes/{id}/route/trace.
 type wireTraceRouteRequest struct {
-	Type           string     `json:"type"`
+	Type           string     `json:"type" api:"required"`
 	Source         string     `json:"source"`
 	CorrelationKey *keyIn     `json:"correlation_key"`
 	WorkID         string     `json:"work_id"`
@@ -1030,8 +1030,8 @@ func (s *Server) artifactContent(c *call) (int, any, error) {
 // ---- mutations ----
 
 type keyIn struct {
-	Source     string `json:"source"`
-	ExternalID string `json:"external_id"`
+	Source     string `json:"source" api:"required"`
+	ExternalID string `json:"external_id" api:"required"`
 }
 type payloadIn struct {
 	Schema string          `json:"schema"`
@@ -1053,9 +1053,9 @@ func (k *keyIn) domain() *domain.CorrelationKey {
 
 // wirePostEventRequest is the body of POST /v1/events.
 type wirePostEventRequest struct {
-	ScopeID        string     `json:"scope_id"`
-	Type           string     `json:"type"`
-	DeliveryID     string     `json:"delivery_id"`
+	ScopeID        string     `json:"scope_id" api:"required"`
+	Type           string     `json:"type" api:"required"`
+	DeliveryID     string     `json:"delivery_id" api:"required"`
 	Data           *payloadIn `json:"data"`
 	CorrelationKey *keyIn     `json:"correlation_key"`
 	WorkID         string     `json:"work_id"`
@@ -1082,12 +1082,12 @@ func (s *Server) postEvent(c *call, in *wirePostEventRequest) (int, *wireEvent, 
 
 // wirePostWorkRequest is the body of POST /v1/work.
 type wirePostWorkRequest struct {
-	ScopeID         string     `json:"scope_id"`
-	Kind            string     `json:"kind"`
+	ScopeID         string     `json:"scope_id" api:"required"`
+	Kind            string     `json:"kind" api:"required"`
 	Context         *payloadIn `json:"context"`
 	CorrelationKeys []keyIn    `json:"correlation_keys"`
 	ParentID        string     `json:"parent_id"`
-	Binding         string     `json:"binding"`
+	Binding         string     `json:"binding" api:"required"`
 }
 
 func (s *Server) postWork(c *call, in *wirePostWorkRequest) (int, *wireCreatedWork, error) {
@@ -1177,10 +1177,10 @@ func (s *Server) skipEvent(c *call, in *wireReasonRequest) (int, *wireEventContr
 // wireWakeWorkRequest is the body of POST /v1/work/{id}/wake.
 type wireWakeWorkRequest struct {
 	ExpectedRevision string     `json:"expected_revision"`
-	Type             string     `json:"type"`
-	DeliveryID       string     `json:"delivery_id"`
+	Type             string     `json:"type" api:"required"`
+	DeliveryID       string     `json:"delivery_id" api:"required"`
 	Data             *payloadIn `json:"data"`
-	CorrelationKey   *keyIn     `json:"correlation_key"`
+	CorrelationKey   *keyIn     `json:"correlation_key" api:"required"`
 }
 
 // rerouteEvent routes an Event again: an unrouted one at once, one routing
@@ -1283,7 +1283,7 @@ func executorSettings(reg config.Registry, executor string) func(json.RawMessage
 
 // wireValidateConfigRequest is the body of POST /v1/config/validate.
 type wireValidateConfigRequest struct {
-	Config json.RawMessage `json:"config"`
+	Config json.RawMessage `json:"config" api:"required"`
 }
 
 func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *wireValidatedConfig, error) {
@@ -1320,10 +1320,10 @@ func (s *Server) exportConfig(c *call) (int, *wireExportedConfig, error) {
 
 // wireApplyConfigRequest is the body of POST /v1/config/apply.
 type wireApplyConfigRequest struct {
-	Config             json.RawMessage `json:"config"`
-	ConfigText         *string         `json:"config_text"`
-	CandidateHash      string          `json:"candidate_hash"`
-	ExpectedGeneration string          `json:"expected_generation"`
+	Config             json.RawMessage `json:"config" api:"oneof=config"`
+	ConfigText         *string         `json:"config_text" api:"oneof=config"`
+	CandidateHash      string          `json:"candidate_hash" api:"required"`
+	ExpectedGeneration string          `json:"expected_generation" api:"required"`
 }
 
 func (s *Server) applyConfig(c *call, in *wireApplyConfigRequest) (int, *wireAppliedConfig, error) {
@@ -1364,9 +1364,9 @@ func (s *Server) getInclude(c *call) (int, *wireInclude, error) {
 
 // wireApplyIncludeRequest is the body of POST /v1/config/includes/{id}/apply.
 type wireApplyIncludeRequest struct {
-	Fragment     json.RawMessage `json:"fragment"`
-	FragmentText *string         `json:"fragment_text"`
-	ExpectedHash string          `json:"expected_hash"`
+	Fragment     json.RawMessage `json:"fragment" api:"oneof=fragment"`
+	FragmentText *string         `json:"fragment_text" api:"oneof=fragment"`
+	ExpectedHash string          `json:"expected_hash" api:"required"`
 }
 
 // applyInclude applies a submitted include's fragment, given as fragment
@@ -1507,7 +1507,7 @@ func (s *Server) listExtensions(c *call) (int, *wireExtensions, error) {
 
 // wireRotateRequest is the body of POST /v1/auth/rotate.
 type wireRotateRequest struct {
-	ExpectedTokenID string `json:"expected_token_id"`
+	ExpectedTokenID string `json:"expected_token_id" api:"required"`
 }
 
 // rotate never stores the replacement in idempotency history; a lost response
@@ -1560,7 +1560,7 @@ func (s *Server) rotate(c *call, in *wireRotateRequest) (int, *wireRotated, erro
 
 // wireRevokeRequest is the body of POST /v1/auth/revoke.
 type wireRevokeRequest struct {
-	TokenID string `json:"token_id"`
+	TokenID string `json:"token_id" api:"required"`
 	Reason  string `json:"reason"`
 }
 
@@ -1685,9 +1685,9 @@ func (s *Server) listOperators(c *call) (int, *wireOperators, error) {
 
 // wireAddOperatorRequest is the body of POST /v1/auth/operators.
 type wireAddOperatorRequest struct {
-	Name   string  `json:"name"`
-	Role   string  `json:"role"`
-	Grants []Grant `json:"grants"`
+	Name   string  `json:"name" api:"required"`
+	Role   string  `json:"role" api:"anyof=authority"`
+	Grants []Grant `json:"grants" api:"anyof=authority"`
 	ActFor string  `json:"act_for"`
 	TTL    string  `json:"ttl"`
 }

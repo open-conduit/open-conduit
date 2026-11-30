@@ -1276,10 +1276,17 @@ export interface components {
     AddOperatorRequest: {
       act_for?: string;
       grants?: components["schemas"]["GrantInput"][];
-      name?: string;
+      name: string;
       role?: string;
       ttl?: string;
-    };
+    } & (
+      | {
+          role: string;
+        }
+      | {
+          grants: components["schemas"]["GrantInput"][];
+        }
+    );
     Annotation: {
       name: string;
       source: string;
@@ -1290,18 +1297,34 @@ export interface components {
       hash: string;
     };
     ApplyConfigRequest: {
-      candidate_hash?: string;
+      candidate_hash: string;
       /** @description Any JSON value. */
       config?: unknown;
       config_text?: string;
-      expected_generation?: string;
-    };
+      expected_generation: string;
+    } & (
+      | {
+          /** @description Any JSON value. */
+          config: unknown;
+        }
+      | {
+          config_text: string;
+        }
+    );
     ApplyIncludeRequest: {
-      expected_hash?: string;
+      expected_hash: string;
       /** @description Any JSON value. */
       fragment?: unknown;
       fragment_text?: string;
-    };
+    } & (
+      | {
+          /** @description Any JSON value. */
+          fragment: unknown;
+        }
+      | {
+          fragment_text: string;
+        }
+    );
     Artifact: {
       execution_id?: string;
       id: string;
@@ -1456,7 +1479,7 @@ export interface components {
       ref: string;
     };
     ContainerDetachRequest: {
-      ref?: string;
+      ref: string;
     };
     ControlRequest: {
       expected_revision?: string;
@@ -1634,8 +1657,8 @@ export interface components {
       operations: string[];
     };
     GrantInput: {
-      role?: string;
-      scope?: string;
+      role: string;
+      scope: string;
     };
     GroupGrant: {
       group: string;
@@ -1643,9 +1666,9 @@ export interface components {
       scope: string;
     };
     GroupGrantInput: {
-      group?: string;
-      role?: string;
-      scope?: string;
+      group: string;
+      role: string;
+      scope: string;
     };
     Health: {
       components: {
@@ -1670,7 +1693,7 @@ export interface components {
       parent: string;
     };
     InstallReleaseRequest: {
-      version?: string;
+      version: string;
     };
     InstalledRelease: {
       version: string;
@@ -1704,8 +1727,8 @@ export interface components {
       source: string;
     };
     KeyIn: {
-      external_id?: string;
-      source?: string;
+      external_id: string;
+      source: string;
     };
     LaunchPhase: {
       /** Format: int64 */
@@ -1850,18 +1873,18 @@ export interface components {
       causation_id?: string;
       correlation_key?: components["schemas"]["KeyIn"];
       data?: components["schemas"]["PayloadIn"];
-      delivery_id?: string;
-      scope_id?: string;
-      type?: string;
+      delivery_id: string;
+      scope_id: string;
+      type: string;
       work_id?: string;
     };
     PostWorkRequest: {
-      binding?: string;
+      binding: string;
       context?: components["schemas"]["PayloadIn"];
       correlation_keys?: components["schemas"]["KeyIn"][];
-      kind?: string;
+      kind: string;
       parent_id?: string;
-      scope_id?: string;
+      scope_id: string;
     };
     PutIssuerRequest: {
       /** @description Any JSON value. */
@@ -1870,11 +1893,11 @@ export interface components {
       groups?: {
         [key: string]: string;
       };
-      type?: string;
+      type: string;
     };
     PutSecretRequest: {
       store?: string;
-      value?: string;
+      value: string;
     };
     Quiescence: {
       last_stop?: components["schemas"]["QuiescenceStopRecord"];
@@ -1938,7 +1961,7 @@ export interface components {
       reason?: string;
     };
     RebindWorkRequest: {
-      binding?: string;
+      binding: string;
       expected_revision?: string;
       reason?: string;
     };
@@ -1983,14 +2006,14 @@ export interface components {
     };
     RevokeRequest: {
       reason?: string;
-      token_id?: string;
+      token_id: string;
     };
     Revoked: {
       revoked_at: string;
       token_id: string;
     };
     RotateRequest: {
-      expected_token_id?: string;
+      expected_token_id: string;
     };
     Rotated: {
       token: string;
@@ -2174,7 +2197,7 @@ export interface components {
       correlation_key?: components["schemas"]["KeyIn"];
       data?: components["schemas"]["PayloadIn"];
       source?: string;
-      type?: string;
+      type: string;
       work_id?: string;
     };
     Trigger: {
@@ -2199,7 +2222,7 @@ export interface components {
     };
     ValidateConfigRequest: {
       /** @description Any JSON value. */
-      config?: unknown;
+      config: unknown;
     };
     ValidatedConfig: {
       candidate_hash: string;
@@ -2232,11 +2255,11 @@ export interface components {
       matched: boolean;
     };
     WakeWorkRequest: {
-      correlation_key?: components["schemas"]["KeyIn"];
+      correlation_key: components["schemas"]["KeyIn"];
       data?: components["schemas"]["PayloadIn"];
-      delivery_id?: string;
+      delivery_id: string;
       expected_revision?: string;
-      type?: string;
+      type: string;
     };
     Work: {
       context?: components["schemas"]["Payload"];
@@ -2359,7 +2382,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2390,8 +2413,17 @@ export interface operations {
     };
     requestBody?: never;
     responses: {
-      /** @description The artifact's bytes, or the one byte range a `Range` header asks for (206). */
-      "2XX": {
+      /** @description The artifact's bytes. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/octet-stream": string;
+        };
+      };
+      /** @description The one byte range a `Range` header asks for. */
+      206: {
         headers: {
           [name: string]: unknown;
         };
@@ -2423,7 +2455,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2452,7 +2484,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2490,7 +2522,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2524,7 +2556,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2553,7 +2585,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2587,8 +2619,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Created: what the request made, in its envelope. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -2623,7 +2655,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2658,7 +2690,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2687,7 +2719,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2716,7 +2748,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2751,7 +2783,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2780,7 +2812,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2812,7 +2844,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2850,7 +2882,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2885,7 +2917,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2917,7 +2949,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2946,7 +2978,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -2981,7 +3013,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3012,7 +3044,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3052,7 +3084,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3087,7 +3119,18 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Event"];
+          };
+        };
+      };
+      /** @description Created: what the request made, in its envelope. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -3122,7 +3165,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3159,8 +3202,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -3192,7 +3235,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3229,8 +3272,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -3268,7 +3311,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3300,7 +3343,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3337,8 +3380,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -3367,7 +3410,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3396,7 +3439,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3425,7 +3468,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3454,7 +3497,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3483,7 +3526,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3518,7 +3561,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3553,7 +3596,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3595,7 +3638,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3627,7 +3670,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3662,7 +3705,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3691,7 +3734,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3730,7 +3773,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3762,7 +3805,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3794,7 +3837,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3836,7 +3879,18 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Acted"];
+          };
+        };
+      };
+      /** @description Created: what the request made, in its envelope. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -3868,7 +3922,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3905,8 +3959,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -3938,7 +3992,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -3976,7 +4030,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4005,7 +4059,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4041,7 +4095,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4077,7 +4131,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4116,7 +4170,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4148,7 +4202,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4196,7 +4250,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4230,8 +4284,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Created: what the request made, in its envelope. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -4269,7 +4323,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4304,7 +4358,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4336,7 +4390,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4378,7 +4432,18 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Acted"];
+          };
+        };
+      };
+      /** @description Created: what the request made, in its envelope. */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -4416,7 +4481,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4453,8 +4518,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4486,7 +4551,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4524,7 +4589,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4562,7 +4627,7 @@ export interface operations {
     };
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4599,8 +4664,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4637,8 +4702,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4670,7 +4735,7 @@ export interface operations {
     requestBody?: never;
     responses: {
       /** @description Success: the data in its envelope. */
-      "2XX": {
+      200: {
         headers: {
           [name: string]: unknown;
         };
@@ -4707,8 +4772,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4745,8 +4810,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4783,8 +4848,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };
@@ -4849,8 +4914,8 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Success: the data in its envelope. */
-      "2XX": {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
         headers: {
           [name: string]: unknown;
         };

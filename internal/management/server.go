@@ -590,7 +590,7 @@ var routes = []route{
 	{"GET", []string{"work", "*", "panels"}, targetWork, false, false, respond((*Server).listWorkPanels)},
 	// A WebSocket opens with a GET, but this acts on the Work: requiredRole
 	// and audited treat it as the control it is.
-	{"GET", []string{"work", "*", "terminal"}, targetWork, false, false, raw((*Server).openTerminal)},
+	{"GET", []string{"work", "*", "terminal"}, targetWork, false, false, raw((*Server).openTerminal, 101)},
 	// A candidate's text is the whole daemon's config, so it is read
 	// daemon-wide, as GET /config is.
 	{"GET", []string{"work", "*", "config-candidate"}, targetDaemon, false, false, respond((*Server).configCandidate)},
@@ -612,26 +612,26 @@ var routes = []route{
 	{"GET", []string{"config"}, targetDaemon, false, false, respond((*Server).config)},
 	{"GET", []string{"config", "export"}, targetDaemon, false, false, respond((*Server).exportConfig)},
 	{"GET", []string{"artifacts"}, targetList, false, false, respond((*Server).listArtifacts)},
-	{"GET", []string{"artifacts", "*", "content"}, targetArtifact, false, false, raw((*Server).artifactContent)},
-	{"POST", []string{"events"}, targetBodyScope, true, true, accept((*Server).postEvent)},
-	{"POST", []string{"work"}, targetBodyScope, true, true, accept((*Server).postWork)},
-	{"POST", []string{"work", "*", "cancel"}, targetWork, true, true, accept((*Server).cancelWork)},
-	{"POST", []string{"work", "*", "retry"}, targetWork, true, true, accept((*Server).retryWork)},
-	{"POST", []string{"work", "*", "wake"}, targetWork, true, true, accept((*Server).wakeWork)},
-	{"POST", []string{"work", "*", "rebind"}, targetWork, true, true, accept((*Server).rebindWork)},
-	{"POST", []string{"work", "*", "hold"}, targetWork, true, true, accept((*Server).holdWork)},
-	{"POST", []string{"work", "*", "interrupt"}, targetWork, true, true, accept((*Server).interruptWork)},
-	{"POST", []string{"work", "*", "release"}, targetWork, true, true, accept((*Server).releaseWork)},
+	{"GET", []string{"artifacts", "*", "content"}, targetArtifact, false, false, raw((*Server).artifactContent, 200, 206)},
+	{"POST", []string{"events"}, targetBodyScope, true, true, accept((*Server).postEvent, 200, 201)},
+	{"POST", []string{"work"}, targetBodyScope, true, true, accept((*Server).postWork, 201)},
+	{"POST", []string{"work", "*", "cancel"}, targetWork, true, true, accept((*Server).cancelWork, 202)},
+	{"POST", []string{"work", "*", "retry"}, targetWork, true, true, accept((*Server).retryWork, 202)},
+	{"POST", []string{"work", "*", "wake"}, targetWork, true, true, accept((*Server).wakeWork, 202)},
+	{"POST", []string{"work", "*", "rebind"}, targetWork, true, true, accept((*Server).rebindWork, 202)},
+	{"POST", []string{"work", "*", "hold"}, targetWork, true, true, accept((*Server).holdWork, 202)},
+	{"POST", []string{"work", "*", "interrupt"}, targetWork, true, true, accept((*Server).interruptWork, 202)},
+	{"POST", []string{"work", "*", "release"}, targetWork, true, true, accept((*Server).releaseWork, 202)},
 	{"POST", []string{"work", "*", "attach"}, targetWork, true, true, accept((*Server).attachWork)},
 	{"POST", []string{"work", "*", "container-attach"}, targetWork, true, true, accept((*Server).containerAttach)},
 	{"POST", []string{"work", "*", "container-detach"}, targetWork, true, true, accept((*Server).containerDetach)},
-	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, accept((*Server).invokeWorkAction)},
-	{"POST", []string{"scopes", "*", "reconcile"}, targetScope, true, true, accept((*Server).reconcileScope)},
+	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, accept((*Server).invokeWorkAction, 200, 201)},
+	{"POST", []string{"scopes", "*", "reconcile"}, targetScope, true, true, accept((*Server).reconcileScope, 202)},
 	{"POST", []string{"scopes", "*", "route", "trace"}, targetScope, true, false, accept((*Server).traceRoute)},
-	{"POST", []string{"scopes", "*", "actions", "*", "*"}, targetScope, true, true, accept((*Server).invokeScopeAction)},
-	{"POST", []string{"executions", "*", "cancel"}, targetExecution, true, true, accept((*Server).cancelExecution)},
-	{"POST", []string{"events", "*", "skip"}, targetEvent, true, true, accept((*Server).skipEvent)},
-	{"POST", []string{"events", "*", "reroute"}, targetEvent, true, true, accept((*Server).rerouteEvent)},
+	{"POST", []string{"scopes", "*", "actions", "*", "*"}, targetScope, true, true, accept((*Server).invokeScopeAction, 200, 201)},
+	{"POST", []string{"executions", "*", "cancel"}, targetExecution, true, true, accept((*Server).cancelExecution, 202)},
+	{"POST", []string{"events", "*", "skip"}, targetEvent, true, true, accept((*Server).skipEvent, 202)},
+	{"POST", []string{"events", "*", "reroute"}, targetEvent, true, true, accept((*Server).rerouteEvent, 202)},
 	{"POST", []string{"config", "validate"}, targetDaemon, true, false, accept((*Server).validateConfig)},
 	{"POST", []string{"config", "apply"}, targetDaemon, true, true, accept((*Server).applyConfig)},
 	{"GET", []string{"config", "includes", "*"}, targetInclude, false, false, respond((*Server).getInclude)},
@@ -643,7 +643,7 @@ var routes = []route{
 	{"POST", []string{"releases", "install"}, targetDaemon, true, false, accept((*Server).installRelease)},
 	{"POST", []string{"auth", "rotate"}, targetAny, true, false, accept((*Server).rotate)},
 	{"GET", []string{"auth", "operators"}, targetDaemon, false, false, respond((*Server).listOperators)},
-	{"POST", []string{"auth", "operators"}, targetDaemon, true, false, accept((*Server).addOperator)},
+	{"POST", []string{"auth", "operators"}, targetDaemon, true, false, accept((*Server).addOperator, 201)},
 	{"POST", []string{"auth", "revoke"}, targetAny, true, true, accept((*Server).revoke)},
 	{"GET", []string{"auth", "issuers"}, targetDaemon, false, false, respond((*Server).listIssuersRoute)},
 	{"PUT", []string{"auth", "issuers", "*"}, targetDaemon, true, false, accept((*Server).putIssuer)},
@@ -947,6 +947,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 // couldn't join (a secret, a release) is recorded once it returns.
 func (s *Server) handle(c *call) (int, any, error) {
 	status, data, err := c.rt.handler.fn(s, c)
+	if err == nil && !c.written && !c.rt.handler.declares(status) && s.o.Diagnostic != nil {
+		// The published description lists each route's successes; one it
+		// doesn't is the route's declaration to correct. A handler that
+		// wrote its own response (a WebSocket, an artifact's bytes) has
+		// answered already.
+		s.o.Diagnostic("undeclared_status")
+	}
 	if err == nil && audited(c.rt) {
 		if !c.recorded && !eventAudited[strings.Join(c.rt.pattern, "/")] {
 			s.auditAfter(c.ctx, c.auditRecord(domain.AuditOK))

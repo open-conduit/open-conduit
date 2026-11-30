@@ -100,6 +100,41 @@ type managementHarness struct {
 	// packages are the installed packages' names, which act for their own
 	// kind of people (Host.Act), so no client credential may.
 	packages map[string]bool
+	// drain and stopIfQuiescent, when set, are the daemon's drain and its
+	// stop on request.
+	drain           management.DrainControl
+	stopIfQuiescent func(context.Context, func(storage.Tx) error) (management.QuiescenceStop, error)
+}
+
+// harnessDrain is the daemon's drain as h.drain has it.
+type harnessDrain struct{ h *managementHarness }
+
+func (d harnessDrain) control() (management.DrainControl, error) {
+	if d.h.drain == nil {
+		return nil, errors.New("the harness has no drain")
+	}
+	return d.h.drain, nil
+}
+func (d harnessDrain) DrainStatus(ctx context.Context) (runtime.DrainStatus, error) {
+	c, err := d.control()
+	if err != nil {
+		return runtime.DrainStatus{}, err
+	}
+	return c.DrainStatus(ctx)
+}
+func (d harnessDrain) BeginDrain(ctx context.Context, reason string) (runtime.DrainStatus, error) {
+	c, err := d.control()
+	if err != nil {
+		return runtime.DrainStatus{}, err
+	}
+	return c.BeginDrain(ctx, reason)
+}
+func (d harnessDrain) EndDrain(ctx context.Context) (runtime.DrainStatus, error) {
+	c, err := d.control()
+	if err != nil {
+		return runtime.DrainStatus{}, err
+	}
+	return c.EndDrain(ctx)
 }
 
 // upstreamFunc is a function as an http.RoundTripper.
@@ -270,6 +305,13 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			return h.containerDetach(ctx, w, ref)
 		},
 		StartTerminal: bootstrap.StartTerminal,
+		Drain:         harnessDrain{h},
+		StopIfQuiescent: func(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
+			if h.stopIfQuiescent == nil {
+				return management.QuiescenceStop{}, errors.New("the harness doesn't stop")
+			}
+			return h.stopIfQuiescent(ctx, inTx)
+		},
 		ProviderTimeout: func(p string) <-chan time.Time {
 			if h.providerTimeout != nil {
 				return h.providerTimeout(p)
