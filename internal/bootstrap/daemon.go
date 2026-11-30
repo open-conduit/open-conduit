@@ -124,6 +124,10 @@ type Options struct {
 	// of everything and parks until it is ended, for a service manager that
 	// restarts a process whatever its exit status (quiescestop.go).
 	AfterStop string
+	// Ended, when set, is called once the daemon has stopped serving,
+	// before it parks or returns: whatever the caller runs beside it (the
+	// web view) ends with it.
+	Ended func()
 	// StallAfter is how long the host loop may go without completing a
 	// pass before its host_loop component is stalled and /livez fails
 	// (default DefaultStallAfter).
@@ -470,14 +474,34 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// listener, which it ends either way.
 	parent := ctx
 	defer func() {
+		if d.o.Ended != nil {
+			d.o.Ended()
+		}
 		if d.stopProbes == nil {
 			return
 		}
-		if err == nil && d.o.AfterStop == AfterStopPark && d.lastStop.Load() != nil {
+		if err == nil && d.o.AfterStop == AfterStopPark && d.lastStop.Load() != nil && d.phase() != management.PhaseParked {
 			d.park(parent)
 		}
 		d.stopProbes()
 	}()
+	// Under AfterStopPark the stop outlives the process that made it: a
+	// start that finds it neither started nor released since parks, before
+	// it takes the lock, the lease or anything else.
+	if o.AfterStop == AfterStopPark {
+		held, err := stillStopped(ctx, o.StateDir)
+		if err != nil {
+			return fmt.Errorf("reading the last stop while quiescent: %w", err)
+		}
+		if held != nil {
+			d.lastStop.Store(held)
+			if d.stopProbes, err = d.startProbes(); err != nil {
+				return err
+			}
+			d.park(ctx)
+			return nil
+		}
+	}
 	// A listener that would serve plaintext to the network, or is
 	// half-configured, stops the start before anything is touched.
 	if err = o.Management.Check(); err != nil {

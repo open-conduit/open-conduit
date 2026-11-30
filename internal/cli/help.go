@@ -68,7 +68,8 @@ var helpGroups = []helpGroup{
                              (also serve /livez and /readyz, with no credential, for an orchestrator's probes)
         [--after-stop exit|park]
                              (once stopped while quiescent: exit 0, the default, or let go of everything and
-                             park until the process is ended, for a manager that restarts any process that exits)
+                             park, for a manager that restarts any process that exits; a start parks too until
+                             open-conduit quiescence release)
         [--no-tunnel] [--dry-run] [--no-telemetry] [--no-updates]
         (--webhook-addr takes any free local port; 8787 is only an example)
         (--no-telemetry, OPEN_CONDUIT_NO_TELEMETRY=1 or DO_NOT_TRACK=1 turn off the anonymous usage reports)
@@ -91,12 +92,13 @@ var helpGroups = []helpGroup{
 	}},
 	{"Observe", []helpEntry{
 		{"health", `  health                     the daemon's state and components; exits 1 unless it is ready`},
-		{"quiescence", `  quiescence | quiescence stop | quiescence last-stop [--database-location LOC [--database-backend NAME]
+		{"quiescence", `  quiescence | quiescence stop | quiescence last-stop|release [--database-location LOC [--database-backend NAME]
         [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]]
                              what is in flight, or when the daemon is next due; exits 1 unless it is quiescent.
                              stop: stop the daemon only if it is quiescent, recording when it is next due.
                              last-stop: with the daemon stopped, read that record (open-conduit.last-stop.v1);
-                             with --database-location, from the store alone, with no state directory`},
+                             with --database-location, from the store alone, with no state directory.
+                             release: let the next start under serve --after-stop park run instead of parking`},
 		{"drain", `  drain [--reason TEXT] | drain status | drain end
                              stop starting attempts so the state can be moved; exits 1 until it is safe to move`},
 		{"portability", `  portability                what is tied to this machine, before a move; exits 1 unless nothing is and it is drained`},

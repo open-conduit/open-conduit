@@ -295,6 +295,10 @@ type StateOps struct {
 	// LastStopIn reads it from a store named by its location alone, with
 	// no state directory.
 	LastStopIn func(ctx context.Context, at StoreLocation) (LastStop, error)
+	// ReleaseStop and ReleaseStopIn release that stop, so the next start
+	// under --after-stop park runs instead of parking.
+	ReleaseStop   func(ctx context.Context, stateDir string) (LastStop, error)
+	ReleaseStopIn func(ctx context.Context, at StoreLocation) (LastStop, error)
 }
 
 // StoreLocation names coordination storage without a state directory: its
@@ -316,6 +320,8 @@ type LastStop struct {
 	StateDir     string                       `json:"state_dir,omitempty"`
 	Stop         *client.QuiescenceStopRecord `json:"stop"`
 	StartedAfter *time.Time                   `json:"started_after,omitempty"`
+	// ReleasedAt is when an operator released the stop, if one has.
+	ReleasedAt *time.Time `json:"released_at,omitempty"`
 }
 
 func offlineCtx() (context.Context, context.CancelFunc) {

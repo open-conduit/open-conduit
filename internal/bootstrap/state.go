@@ -32,7 +32,7 @@ import (
 
 // StateOps are the offline state operations for the operator CLI.
 func StateOps() *cli.StateOps {
-	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn}
+	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn, ReleaseStop: ReleaseStop, ReleaseStopIn: ReleaseStopIn}
 }
 
 // locked opens a stopped instance's state directory under its daemon lock.
@@ -509,14 +509,86 @@ func LastStop(ctx context.Context, stateDir string) (cli.LastStop, error) {
 	return out, err
 }
 
-// LastStopIn is LastStop with only the store's location: the backend, its
-// location and a password source, and no state directory, for a waker that
-// has none. A shared backend reads alongside a live holder; an exclusive one
-// (SQLite) reads only with no daemon holding it.
-func LastStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error) {
-	out := cli.LastStop{Schema: LastStopSchema}
+// ReleaseStop releases the latest stop while quiescent through stateDir's
+// store, under the daemon lock: the next start under --after-stop park runs
+// instead of parking. It answers the last stop as it then stands.
+func ReleaseStop(ctx context.Context, stateDir string) (cli.LastStop, error) {
+	lock, err := locked(stateDir)
+	if err != nil {
+		return cli.LastStop{Schema: LastStopSchema, StateDir: stateDir}, err
+	}
+	defer lock.Close()
+	c, err := coordinationOf(stateDir)
+	if err != nil {
+		return cli.LastStop{Schema: LastStopSchema, StateDir: stateDir}, err
+	}
+	out, err := releaseAt(ctx, c.backend, c.location)
+	out.StateDir = stateDir
+	return out, err
+}
+
+// ReleaseStopIn is ReleaseStop with only the store's location.
+func ReleaseStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error) {
+	backend, err := storeBackend(at)
+	if err != nil {
+		return cli.LastStop{Schema: LastStopSchema}, err
+	}
+	return releaseAt(ctx, backend, at.Location)
+}
+
+// releaseAt records the release of the latest stop, unless a start or a
+// release has already come since. It writes only to state at the versions
+// this binary writes, so it never raises a store's format, and a store a
+// running daemon holds refuses it (ErrInstanceFenced): a running daemon has
+// nothing to release.
+func releaseAt(ctx context.Context, backend storage.Backend, location string) (cli.LastStop, error) {
+	out, err := lastStopAt(ctx, backend, location)
+	if err != nil || out.Stop == nil || out.StartedAfter != nil || out.ReleasedAt != nil {
+		if err == nil && out.Stop == nil {
+			err = fmt.Errorf("there is no stop while quiescent to release: %w", storage.ErrNotFound)
+		}
+		return out, err
+	}
+	prior, err := backend.OpenPrior(ctx, location)
+	if err != nil {
+		return out, err
+	}
+	if prior != nil {
+		_ = prior.Close()
+		return out, fmt.Errorf("the store is at an older format than this binary writes; release it with the daemon's own version: %w", storage.ErrInvalid)
+	}
+	db, err := backend.Open(ctx, location)
+	if err != nil {
+		return out, err
+	}
+	defer db.Close()
+	now := time.Now().UTC()
+	err = db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		stop, e := lastStopInTx(tx)
+		if e != nil {
+			return e
+		}
+		if stop == nil || stop.Instance != out.Stop.Instance || !stop.StoppedAt.Equal(out.Stop.StoppedAt) {
+			return fmt.Errorf("the last stop changed while it was being released: %w", storage.ErrConflict)
+		}
+		raw, e := json.Marshal(stopRelease{At: now, StoppedAt: stop.StoppedAt, Instance: stop.Instance})
+		if e != nil {
+			return e
+		}
+		return tx.Put(stopNamespace, releaseKey, raw)
+	})
+	if err != nil {
+		return out, err
+	}
+	out.ReleasedAt = &now
+	return out, nil
+}
+
+// storeBackend is the backend a StoreLocation names, bound to its password
+// source.
+func storeBackend(at cli.StoreLocation) (storage.Backend, error) {
 	if at.Location == "" {
-		return out, fmt.Errorf("the store's location is required: %w", storage.ErrInvalid)
+		return nil, fmt.Errorf("the store's location is required: %w", storage.ErrInvalid)
 	}
 	name := at.Backend
 	if name == "" {
@@ -524,10 +596,19 @@ func LastStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error)
 	}
 	backend, err := storage.LookupBackend(name)
 	if err != nil {
-		return out, err
+		return nil, err
 	}
-	if backend, err = withPassword(name, backend, passwordOf(at.Password)); err != nil {
-		return out, err
+	return withPassword(name, backend, passwordOf(at.Password))
+}
+
+// LastStopIn is LastStop with only the store's location: the backend, its
+// location and a password source, and no state directory, for a waker that
+// has none. A shared backend reads alongside a live holder; an exclusive one
+// (SQLite) reads only with no daemon holding it.
+func LastStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error) {
+	backend, err := storeBackend(at)
+	if err != nil {
+		return cli.LastStop{Schema: LastStopSchema}, err
 	}
 	return lastStopAt(ctx, backend, at.Location)
 }
@@ -542,13 +623,16 @@ func lastStopAt(ctx context.Context, backend storage.Backend, location string) (
 	}
 	defer store.Close()
 	var stop *management.QuiescenceStopRecord
-	var since *time.Time
+	var since, released *time.Time
 	err = store.View(ctx, func(tx storage.Tx) error {
 		var e error
 		if stop, e = lastStopInTx(tx); e != nil {
 			return e
 		}
-		since, e = startedSince(tx, stop)
+		if since, e = startedSince(tx, stop); e != nil {
+			return e
+		}
+		released, e = releasedInTx(tx, stop)
 		return e
 	})
 	if err != nil || stop == nil {
@@ -562,7 +646,7 @@ func lastStopAt(ctx context.Context, backend storage.Backend, location string) (
 	if err = json.Unmarshal(raw, out.Stop); err != nil {
 		return out, err
 	}
-	out.StartedAfter = since
+	out.StartedAfter, out.ReleasedAt = since, released
 	return out, nil
 }
 

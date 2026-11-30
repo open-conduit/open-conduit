@@ -134,11 +134,11 @@ func probeBody(addr, path string) (int, string) {
 	return r.StatusCode, string(b)
 }
 
-// lastStopFromStore is `quiescence last-stop` with the store's location
-// alone, as a waker with no state directory runs it.
-func lastStopFromStore(t *testing.T, d *drill) (stop *client.QuiescenceStopRecord, startedAfter *time.Time, schema string, err error) {
+// lastStopFromStore is `quiescence last-stop` (or `release`) with the
+// store's location alone, as a waker with no state directory runs it.
+func lastStopFromStore(t *testing.T, d *drill, action string) (stop *client.QuiescenceStopRecord, startedAfter *time.Time, schema string, err error) {
 	t.Helper()
-	cmd := exec.Command(daemonBinary(t), "quiescence", "last-stop", "--database-location", filepath.Join(d.state, "conduit.db"))
+	cmd := exec.Command(daemonBinary(t), "quiescence", action, "--database-location", filepath.Join(d.state, "conduit.db"))
 	cmd.Env = append(cmd.Environ(), "HOME="+t.TempDir())
 	raw, runErr := cmd.Output()
 	var out struct {
@@ -167,10 +167,21 @@ type afterStop struct {
 // stopUnderRestartAlways runs the stop while quiescent under the stand-in,
 // with serve's --after-stop, and waits for it to settle: parked, or a
 // replacement serving.
-func stopUnderRestartAlways(t *testing.T, then string) afterStop {
+func stopUnderRestartAlways(t *testing.T, then string, extra ...string) afterStop {
 	t.Helper()
 	a := afterStop{d: newDrill(t), probes: freeAddr(t)}
-	a.m = superviseRestartAlways(t, a.d, "--probe-addr", a.probes, "--after-stop", then)
+	a.m = superviseRestartAlways(t, a.d, append([]string{"--probe-addr", a.probes, "--after-stop", then}, extra...)...)
+	for i, f := range extra {
+		if f == "--web-addr" && i+1 < len(extra) {
+			a.d.until("web view serving", 20*time.Second, func() bool {
+				c, err := net.DialTimeout("tcp", extra[i+1], time.Second)
+				if err == nil {
+					c.Close()
+				}
+				return err == nil
+			})
+		}
+	}
 	a.d.until("stopped while quiescent", 30*time.Second, func() bool {
 		var err error
 		a.stop, err = a.d.c.StopIfQuiescent(context.Background())
@@ -188,17 +199,14 @@ func stopUnderRestartAlways(t *testing.T, then string) afterStop {
 }
 
 // startedAgain says how the daemon started again by itself after its stop,
-// or "" when it didn't: the manager started another copy, an Event was
-// accepted, or a start is on record after the stop.
+// or "" when it didn't: an Event was accepted, the store is held, or a
+// start is on record after the stop.
 func (a afterStop) startedAgain(t *testing.T) string {
 	t.Helper()
-	if starts, _ := a.m.copies(); starts > 1 {
-		return fmt.Sprintf("the manager started copy %d", starts)
-	}
 	if _, err := a.d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: "drill.after-stop", DeliveryID: "after-stop", CorrelationKey: &client.Key{Source: "drill", ExternalID: "after-stop"}}, "after-stop"); err == nil {
 		return "an Event was accepted after the stop"
 	}
-	stop, since, _, err := lastStopFromStore(t, a.d)
+	stop, since, _, err := lastStopFromStore(t, a.d, "last-stop")
 	switch {
 	case err != nil:
 		return "the store is held: " + err.Error()
@@ -210,11 +218,37 @@ func (a afterStop) startedAgain(t *testing.T) string {
 	return ""
 }
 
+// replace ends the running copy, as a node drain, an eviction or a new
+// deployment does, and waits for the manager's next copy to settle: parked,
+// or serving.
+func (a afterStop) replace(t *testing.T) {
+	t.Helper()
+	before, _ := a.m.copies()
+	a.m.mu.Lock()
+	old := a.m.cmd
+	a.m.mu.Unlock()
+	a.m.end(syscall.SIGTERM)
+	a.d.until("the replacement settled", 30*time.Second, func() bool {
+		if starts, _ := a.m.copies(); starts <= before {
+			return false
+		}
+		if _, body := probeBody(a.probes, "/readyz"); body == "parked\n" {
+			return true
+		}
+		_, err := a.d.c.Health(context.Background())
+		return err == nil
+	})
+	if !old.ProcessState.Success() {
+		t.Fatalf("ended copy's exit: %v", old.ProcessState)
+	}
+}
+
 // Under a manager that replaces any copy that exits, a daemon that parks
-// after its stop is not started again until the operator ends it: no second
-// copy, no Event accepted, no start on record. Ended, it exits 0 and the
-// manager's replacement starts. The negative control is today's exit 0
-// under the same manager, which is replaced at once.
+// after its stop doesn't start again until the operator releases the stop:
+// not parked, and not when the manager replaces the parked copy for its own
+// reasons (no Event accepted, no start on record either time). Released,
+// the next copy starts. The negative control is today's exit 0 under the
+// same manager, which is replaced and starts at once.
 func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process drills")
@@ -222,7 +256,8 @@ func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 	if why := stopUnderRestartAlways(t, "exit").startedAgain(t); why == "" {
 		t.Fatal("negative control: exiting 0 under a restart-always manager stayed stopped")
 	}
-	a := stopUnderRestartAlways(t, "park")
+	web := freeAddr(t)
+	a := stopUnderRestartAlways(t, "park", "--web", "--web-addr", web)
 	if why := a.startedAgain(t); why != "" {
 		t.Fatalf("parked, the daemon started again by itself: %s", why)
 	}
@@ -237,28 +272,39 @@ func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &parked) != nil || parked.Schema != "open-conduit.last-stop.v1" || parked.Stop == nil || !parked.Stop.StoppedAt.Equal(a.stop.Record.StoppedAt) {
 		t.Fatalf("parked /stopped: %d %s", code, body)
 	}
+	// The web view went with the rest.
+	if c, err := net.DialTimeout("tcp", web, time.Second); err == nil {
+		c.Close()
+		t.Fatal("a parked daemon still serves its web view")
+	}
 	// Holding nothing, it leaves the store readable with no state directory,
 	// and the record there says when it is next due.
-	stop, _, schema, err := lastStopFromStore(t, a.d)
+	stop, _, schema, err := lastStopFromStore(t, a.d, "last-stop")
 	if err != nil || schema != "open-conduit.last-stop.v1" || stop.Until == nil || !stop.Until.Equal(*a.stop.Record.Until) {
 		t.Fatalf("store read while parked: %+v, %q, %v", stop, schema, err)
 	}
-	// The operator starts it: a restart ends the parked copy, which exits
-	// 0, and the manager's replacement starts.
-	a.m.mu.Lock()
-	parkedCopy := a.m.cmd
-	a.m.mu.Unlock()
-	a.m.end(syscall.SIGTERM)
-	a.d.until("replacement serving", 30*time.Second, func() bool {
-		starts, _ := a.m.copies()
-		_, err := a.d.c.Health(context.Background())
-		return starts == 2 && err == nil
-	})
-	if !parkedCopy.ProcessState.Success() {
-		t.Fatalf("parked copy's exit: %v", parkedCopy.ProcessState)
+	// The manager replaces the parked copy on its own account: the
+	// replacement finds the stop in the store and parks too.
+	a.replace(t)
+	if starts, _ := a.m.copies(); starts != 2 {
+		t.Fatalf("copies after a replacement: %d", starts)
 	}
+	if _, body := probeBody(a.probes, "/readyz"); body != "parked\n" {
+		t.Fatalf("the replacement of a parked copy didn't park: /readyz %q", body)
+	}
+	if why := a.startedAgain(t); why != "" {
+		t.Fatalf("replaced, the daemon started again by itself: %s", why)
+	}
+	// The operator releases the stop, then the next copy starts.
+	if _, _, _, err = lastStopFromStore(t, a.d, "release"); err != nil {
+		t.Fatal(err)
+	}
+	a.replace(t)
 	q, err := a.d.c.Quiescence(context.Background())
 	if err != nil || q.LastStop == nil || !q.LastStop.StoppedAt.Equal(a.stop.Record.StoppedAt) {
-		t.Fatalf("replacement's last stop: %+v, %v", q.LastStop, err)
+		t.Fatalf("released copy's last stop: %+v, %v", q.LastStop, err)
+	}
+	if _, since, _, err := lastStopFromStore(t, a.d, "last-stop"); err == nil && since == nil {
+		t.Fatal("the released start isn't on record")
 	}
 }

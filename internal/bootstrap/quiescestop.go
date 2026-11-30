@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
 	"time"
 
@@ -25,11 +26,80 @@ import (
 // stopNamespace holds the record of the latest stop while quiescent, under
 // stopKey.
 // startKey holds a startMarker, written as each start opens the store.
+// releaseKey holds a stopRelease, written by `quiescence release`.
 const (
 	stopNamespace = "core.host.stop"
 	stopKey       = "latest"
 	startKey      = "started"
+	releaseKey    = "released"
 )
+
+// stopRelease is an operator's word that the stop it names is over: a start
+// under AfterStopPark that finds it goes on to run.
+type stopRelease struct {
+	At        time.Time `json:"at"`
+	StoppedAt time.Time `json:"stopped_at"`
+	Instance  string    `json:"instance"`
+}
+
+// releasedInTx is when stop was released, if it was.
+func releasedInTx(tx storage.Tx, stop *management.QuiescenceStopRecord) (*time.Time, error) {
+	if stop == nil {
+		return nil, nil
+	}
+	raw, err := tx.Get(stopNamespace, releaseKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r stopRelease
+	if err = json.Unmarshal(raw, &r); err != nil {
+		return nil, err
+	}
+	if r.Instance != stop.Instance || !r.StoppedAt.Equal(stop.StoppedAt) {
+		return nil, nil
+	}
+	return &r.At, nil
+}
+
+// stillStopped is the stop a start under AfterStopPark keeps to: the latest
+// stop while quiescent, when nothing has started or released it since. It
+// reads the store without changing it or holding anything after; with no
+// store yet there is none.
+func stillStopped(ctx context.Context, stateDir string) (*management.QuiescenceStopRecord, error) {
+	c, err := coordinationOf(stateDir)
+	if err != nil {
+		return nil, err
+	}
+	store, err := c.backend.Inspect(ctx, c.location)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	var held *management.QuiescenceStopRecord
+	err = store.View(ctx, func(tx storage.Tx) error {
+		stop, e := lastStopInTx(tx)
+		if e != nil || stop == nil {
+			return e
+		}
+		started, e := startedSince(tx, stop)
+		if e != nil || started != nil {
+			return e
+		}
+		released, e := releasedInTx(tx, stop)
+		if e != nil || released != nil {
+			return e
+		}
+		held = stop
+		return nil
+	})
+	return held, err
+}
 
 // startMarker is the latest start: written before the start can change
 // anything, so a stop record from another instance is known to be out of
@@ -209,23 +279,25 @@ const (
 	// AfterStopPark lets go of everything a running daemon holds (the
 	// instance lease, the database, the state directory's lock, the
 	// management socket and every listener but the probe listener) and
-	// parks until the process is ended. A manager that replaces any copy
-	// that exits, whatever its status, has nothing to replace, so nothing
-	// starts until it is told to: the process is ended by a scale-down, a
-	// restart or a new deployment, and exits 0.
+	// parks until the process is ended, then exits 0. The stop is in the
+	// store, so a start under it that finds the stop neither started nor
+	// released since parks too, holding nothing: a manager that replaces
+	// any copy that exits, for any reason, starts nothing until an
+	// operator releases the stop (`quiescence release`).
 	AfterStopPark = "park"
 )
 
 // park is a stopped daemon holding nothing until ctx ends: the probe
 // listener answers alive, not ready (parked), and /stopped carries the
-// record of the stop.
+// record of the stop. It never reads the store while parked; a release
+// takes effect at the next start.
 func (d *daemon) park(ctx context.Context) {
 	d.health.phase.Store(management.PhaseParked)
 	until := "nothing due"
 	if r := d.lastStop.Load(); r.Until != nil {
 		until = r.Until.Format(time.RFC3339)
 	}
-	d.log.Info("parked after stopping while quiescent: holding no lease, database or lock; end the process to start again", "until", until)
+	d.log.Info("parked after stopping while quiescent: holding no lease, database or lock; release the stop (open-conduit quiescence release) and end the process to start again", "until", until)
 	<-ctx.Done()
 	d.log.Info("parked daemon ended")
 }
@@ -241,6 +313,7 @@ type lastStopDocument struct {
 	Schema       string                           `json:"schema"`
 	Stop         *management.QuiescenceStopRecord `json:"stop"`
 	StartedAfter *time.Time                       `json:"started_after,omitempty"`
+	ReleasedAt   *time.Time                       `json:"released_at,omitempty"`
 }
 
 // lastStopInTx is the record of the latest stop while quiescent, nil when

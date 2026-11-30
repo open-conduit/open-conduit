@@ -97,3 +97,49 @@ func TestLastStopReadsFromTheStoreAlone(t *testing.T) {
 		t.Fatal("sqlite took a password")
 	}
 }
+
+// A stop holds a start under --after-stop park until it is released or a
+// start has come since; a release names the stop it releases, and there is
+// nothing to release without a stop.
+func TestAReleaseEndsTheStopAStartKeepsTo(t *testing.T) {
+	ctx := context.Background()
+	state := t.TempDir()
+	at := cli.StoreLocation{Location: filepath.Join(state, "conduit.db")}
+	if held, err := stillStopped(ctx, state); err != nil || held != nil {
+		t.Fatalf("no store: %+v, %v", held, err)
+	}
+	db, err := sqlite.Backend.Open(ctx, at.Location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err = ReleaseStopIn(ctx, at); err == nil {
+		t.Fatal("released with no stop")
+	}
+	if db, err = sqlite.Backend.Open(ctx, at.Location); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	stop := management.QuiescenceStopRecord{StoppedAt: until.Add(-time.Hour), Instance: "open-conduit/a", Until: &until}
+	for key, v := range map[string]any{startKey: startMarker{At: until.Add(-2 * time.Hour), Instance: "open-conduit/a"}, stopKey: stop, releaseKey: stopRelease{At: until.Add(-3 * time.Hour), StoppedAt: until.Add(-4 * time.Hour), Instance: "open-conduit/a"}} {
+		raw, _ := json.Marshal(v)
+		if err := db.Transact(ctx, storage.Guard{Now: time.Now()}, func(tx storage.Tx) error { return tx.Put(stopNamespace, key, raw) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+	// An earlier stop's release doesn't release this one.
+	if held, err := stillStopped(ctx, state); err != nil || held == nil || !held.StoppedAt.Equal(stop.StoppedAt) {
+		t.Fatalf("held stop: %+v, %v", held, err)
+	}
+	out, err := ReleaseStopIn(ctx, at)
+	if err != nil || out.ReleasedAt == nil || out.Stop == nil {
+		t.Fatalf("release: %+v, %v", out, err)
+	}
+	if held, err := stillStopped(ctx, state); err != nil || held != nil {
+		t.Fatalf("released stop still held: %+v, %v", held, err)
+	}
+	if out, err = LastStopIn(ctx, at); err != nil || out.ReleasedAt == nil || out.StartedAfter != nil {
+		t.Fatalf("last stop after the release: %+v, %v", out, err)
+	}
+}
