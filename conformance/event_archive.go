@@ -55,6 +55,8 @@ func EventArchiveCases() []EventArchiveCase {
 		{"scope_and_type_reads_select_by_the_record", archiveScopeAndType},
 		{"correlation_events_select_by_the_key", archiveCorrelationEvents},
 		{"records_survive_reopen", archiveReopen},
+		{"a_claimed_archive_refuses_another_installation", archiveRefusesAnotherInstallation},
+		{"a_forced_take_over_replaces_the_claim", archiveTakeOver},
 	}
 }
 

@@ -399,3 +399,68 @@ func (a *eventArchive) Close() error {
 	a.closed = true
 	return a.db.Close()
 }
+
+var _ storage.OwnedLocation = (*eventArchive)(nil)
+
+// archiveOwnerKey is the archive_metadata row naming the installation that
+// owns the archive (storage.OwnedLocation).
+const archiveOwnerKey = "installation"
+
+// Claim records the installation that owns the archive in its
+// archive_metadata, under the archive's lock, so two claims at once are
+// decided in turn. A schema can't nest in another, so the schema is the
+// whole of the location.
+func (a *eventArchive) Claim(ctx context.Context, o storage.Ownership) error {
+	a.state.RLock()
+	defer a.state.RUnlock()
+	if a.closed {
+		return storage.ErrInvalid
+	}
+	tx, err := a.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return mapError(err)
+	}
+	defer tx.Rollback()
+	if err = bounded(ctx, tx); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", archiveKey(a.loc.schema)); err != nil {
+		return mapError(err)
+	}
+	holder, err := a.owner(ctx, tx)
+	if err != nil {
+		return err
+	}
+	write, err := storage.ClaimOf("the event archive "+a.loc.described, holder, o)
+	if err != nil || !write {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO archive_metadata(key,value) VALUES($1,$2) ON CONFLICT (key) DO UPDATE SET value=excluded.value`, archiveOwnerKey, o.Installation); err != nil {
+		return mapError(err)
+	}
+	return mapError(tx.Commit())
+}
+
+// CheckOwner reports a claim on the archive that isn't installation's.
+func (a *eventArchive) CheckOwner(ctx context.Context, installation string) error {
+	a.state.RLock()
+	defer a.state.RUnlock()
+	if a.closed {
+		return storage.ErrInvalid
+	}
+	holder, err := a.owner(ctx, a.db)
+	if err != nil {
+		return err
+	}
+	return storage.CheckOf("the event archive "+a.loc.described, holder, installation)
+}
+
+func (a *eventArchive) owner(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (string, error) {
+	var holder sql.NullString
+	if err := q.QueryRowContext(ctx, `SELECT value FROM archive_metadata WHERE key=$1`, archiveOwnerKey).Scan(&holder); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", mapError(err)
+	}
+	return holder.String, nil
+}

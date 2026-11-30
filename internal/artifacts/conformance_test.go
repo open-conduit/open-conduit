@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -30,6 +32,7 @@ func harness(b storage.ArtifactBackend) conformance.ArtifactHarness {
 				t.Fatal(err)
 			}
 		},
+		Nested: func(location string) string { return filepath.Join(location, "inner") },
 	}
 }
 
@@ -52,6 +55,8 @@ func TestFileBackendIsRegistered(t *testing.T) {
 
 type weakBackend struct {
 	wrap func(storage.ArtifactStore) storage.ArtifactStore
+	// at, when set, is wrap given the location too.
+	at func(string, storage.ArtifactStore) storage.ArtifactStore
 }
 
 func (b weakBackend) Open(ctx context.Context, location string) (storage.ArtifactStore, error) {
@@ -59,7 +64,47 @@ func (b weakBackend) Open(ctx context.Context, location string) (storage.Artifac
 	if err != nil {
 		return nil, err
 	}
+	if b.at != nil {
+		return b.at(location, s), nil
+	}
 	return b.wrap(s), nil
+}
+
+// weakOwner is a store whose claims a control decides.
+type weakOwner struct {
+	storage.ArtifactStore
+	claim func(context.Context, storage.Ownership) error
+	check func(context.Context, string) error
+}
+
+func (s weakOwner) Claim(ctx context.Context, o storage.Ownership) error { return s.claim(ctx, o) }
+func (s weakOwner) CheckOwner(ctx context.Context, installation string) error {
+	return s.check(ctx, installation)
+}
+
+// exactOwner claims only the location itself, as a store blind to nesting
+// would.
+func exactOwner(location string, s storage.ArtifactStore) storage.ArtifactStore {
+	return weakOwner{ArtifactStore: s,
+		claim: func(_ context.Context, o storage.Ownership) error {
+			holder, err := localfs.ReadOwner(location)
+			if err != nil {
+				return err
+			}
+			write, err := storage.ClaimOf(location, holder, o)
+			if err != nil || !write {
+				return err
+			}
+			return localfs.WriteOwner(location, o.Installation, time.Now())
+		},
+		check: func(_ context.Context, installation string) error {
+			holder, err := localfs.ReadOwner(location)
+			if err != nil {
+				return err
+			}
+			return storage.CheckOf(location, holder, installation)
+		},
+	}
 }
 
 // weakStore overrides whichever of the store's methods a control sets.
@@ -150,6 +195,7 @@ func (w deduplicating) Commit(ctx context.Context) (storage.ArtifactRef, error) 
 }
 
 func TestWeakenedArtifactsAreRejected(t *testing.T) {
+	ats := map[string]func(string, storage.ArtifactStore) storage.ArtifactStore{}
 	controls := []struct {
 		name, failing, want string
 		wrap                func(storage.ArtifactStore) storage.ArtifactStore
@@ -228,9 +274,43 @@ func TestWeakenedArtifactsAreRejected(t *testing.T) {
 			}}
 		},
 	}}
+	owned := func(s storage.ArtifactStore) storage.OwnedLocation { return s.(storage.OwnedLocation) }
+	for _, c := range []struct {
+		name, failing, want string
+		at                  func(string, storage.ArtifactStore) storage.ArtifactStore
+	}{{
+		// The store records no owner at all.
+		name: "no_ownership", failing: "a_claimed_location_refuses_another_installation", want: "doesn't record which installation owns its location",
+		at: func(_ string, s storage.ArtifactStore) storage.ArtifactStore { return weakStore{ArtifactStore: s} },
+	}, {
+		// Every claim is accepted: the store without the check.
+		name: "claims_accept_anyone", failing: "a_claimed_location_refuses_another_installation", want: "want ErrOwnedElsewhere",
+		at: func(_ string, s storage.ArtifactStore) storage.ArtifactStore {
+			return weakOwner{ArtifactStore: s, claim: func(context.Context, storage.Ownership) error { return nil }, check: func(context.Context, string) error { return nil }}
+		},
+	}, {
+		// A forced takeover is refused like any other claim.
+		name: "take_over_ignored", failing: "a_forced_take_over_replaces_the_claim", want: "a forced takeover",
+		at: func(_ string, s storage.ArtifactStore) storage.ArtifactStore {
+			return weakOwner{ArtifactStore: s, claim: func(ctx context.Context, o storage.Ownership) error {
+				o.TakeOver = false
+				return owned(s).Claim(ctx, o)
+			}, check: owned(s).CheckOwner}
+		},
+	}, {
+		// Only the location itself is checked, not one nested with it.
+		name: "nesting_unchecked", failing: "a_nested_location_is_refused_to_another_installation", want: "inside another installation's",
+		at: exactOwner,
+	}} {
+		controls = append(controls, struct {
+			name, failing, want string
+			wrap                func(storage.ArtifactStore) storage.ArtifactStore
+		}{name: c.name, failing: c.failing, want: c.want})
+		ats[c.name] = c.at
+	}
 	for _, control := range controls {
 		t.Run(control.name, func(t *testing.T) {
-			h := harness(weakBackend{wrap: control.wrap})
+			h := harness(weakBackend{wrap: control.wrap, at: ats[control.name]})
 			for _, c := range conformance.ArtifactCases() {
 				if c.Name != control.failing {
 					continue

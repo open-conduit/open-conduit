@@ -42,8 +42,14 @@ A **ref** is `{"id", "size", "media_type", "sha256"}`. `sha256` is 64 lower-case
 | `artifactstore.import_write` | `{"handle", "chunk"}` | `{}` | Appends to an import |
 | `artifactstore.import_finish` | handle | `{}` | Publishes the import and ends it. Content that doesn't match the ref is `artifact_corrupt` and publishes nothing |
 | `artifactstore.import_abort` | handle | `{}` | Discards the import and ends it |
+| `artifactstore.claim` | `{"installation", "take_over"?}` | `{}` | Makes the installation the location's owner, writing the store's ownership marker on first use. The same installation again succeeds. Another installation's claim, or one on a location nested with this one, is `artifact_owned_elsewhere`; `take_over` replaces a claim on this very location only |
+| `artifactstore.check_owner` | `{"installation"}` | `{}` | The same check without writing. An empty installation is refused by any claim |
 
-Uncommitted content is never readable or listed, and a provider clears up what a dead process left unfinished. The full guarantees are those of [`storage.ArtifactStore`](https://github.com/open-conduit/open-conduit/blob/main/storage/artifactstore.go), and the [conformance suite](https://github.com/open-conduit/open-conduit/blob/main/conformance/artifacts.go) proves them.
+Uncommitted content is never readable or listed, and a provider clears up what a dead process left unfinished.
+
+### Ownership
+
+A location belongs to one installation. The installation is the random ID a daemon makes on its first start and keeps in its coordination state, so a standby taking over that state, or a restore of a bundle of it, is the same installation. A provider records the owner in a marker at the location, and the host claims the location (`artifactstore.claim`) as soon as it opens the store, before it collects, imports into or sweeps it. It claims again whenever it starts a provider afresh after one died. Opening must change nothing another installation could own, so a provider that clears up after dead writers waits until the store has been claimed. A provider whose store keeps no marker answers both methods with `method_not_found`; the host uses it and `doctor` warns that nothing stops another installation using the store. The [`storage.OwnedLocation`](https://github.com/open-conduit/open-conduit/blob/main/storage/ownership.go) contract and the conformance suite's ownership cases state the rest. The full guarantees are those of [`storage.ArtifactStore`](https://github.com/open-conduit/open-conduit/blob/main/storage/artifactstore.go), and the [conformance suite](https://github.com/open-conduit/open-conduit/blob/main/conformance/artifacts.go) proves them.
 
 ## Errors
 
@@ -56,6 +62,7 @@ A refusal is a JSON-RPC error with code `-32000` and `data.code`:
 | `invalid` | A malformed request, an unknown handle, or a ref that doesn't match |
 | `artifact_corrupt` | Stored or imported content doesn't match its ref |
 | `artifact_in_use` | Another owner holds a store that allows only one |
+| `artifact_owned_elsewhere` | Another installation has claimed the location, or one nested with it. The message names the conflict and the host shows it |
 | `unsupported_protocol_version` | The handshake's version isn't one the provider speaks |
 
 ## What the host checks itself

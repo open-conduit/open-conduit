@@ -341,7 +341,10 @@ func openArtifacts(ctx context.Context, stateDir string) (artifactStorage, stora
 // location the operator names, or in the restored directory, and its
 // artifacts in the file store there, or the backend and location the
 // operator names (cli.RestoreOptions). The artifact backend is looked up
-// before anything is restored, so an unknown one refuses the restore.
+// before anything is restored, so an unknown one refuses the restore. A
+// named artifact location or archive is claimed for the bundle's
+// installation before anything is imported there (#954), and one another
+// installation owns is refused unless the operator takes it over.
 func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error) {
 	if o.ArchiveLocation != "" && o.ArchiveLocation == o.DatabaseLocation {
 		return backup.Target{}, nil, fmt.Errorf("the event archive and the database can't share a location: name a different one for --archive-location")
@@ -357,7 +360,7 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 		if o.ArtifactLocation != "" || o.ArtifactCommand != "" || len(o.ArtifactArgs) > 0 {
 			return backup.Target{}, nil, fmt.Errorf("an artifact location or command needs its backend (--artifacts NAME)")
 		}
-		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation}, nil, nil
+		return backup.Target{Database: o.DatabaseLocation, Artifacts: artifacts.Backend, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, nil, nil
 	}
 	choice := &artifactsChoice{Backend: o.ArtifactBackend, Location: o.ArtifactLocation, Command: o.ArtifactCommand, Args: o.ArtifactArgs}
 	if o.ArtifactLocation == "" && o.ArtifactBackend != artifacts.BackendName {
@@ -371,7 +374,7 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 		// The default store: nothing to record.
 		choice = nil
 	}
-	return backup.Target{Database: o.DatabaseLocation, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation}, choice, nil
+	return backup.Target{Database: o.DatabaseLocation, Artifacts: b, ArtifactLocation: o.ArtifactLocation, EventArchive: archive, EventArchiveLocation: o.ArchiveLocation, Installation: installationIn, TakeOver: o.TakeOverStorage}, choice, nil
 }
 
 // restoreArchive is the event archive backend a restore imports into: the

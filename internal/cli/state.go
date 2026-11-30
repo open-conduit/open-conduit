@@ -177,6 +177,11 @@ type RestoreOptions struct {
 	// published with the restore or the restore publishes nothing, and the
 	// packages it is checked against are those beside it.
 	StartConfig string
+	// TakeOverStorage replaces another installation's claim on a named
+	// artifact location or event archive (--take-over-storage) rather
+	// than refusing the restore. That installation, if it still runs, is
+	// refused its storage from then on.
+	TakeOverStorage bool
 	// Once makes an in-place restore a no-op when the directory was
 	// already restored from this bundle (serve --restore, which runs on
 	// every start).
@@ -308,7 +313,7 @@ func (o *operator) backup(args []string) int {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
 	if len(args) < 2 {
-		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
+		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
 	}
 	f := newFlags("backup", "to", "database-location", "database-password-command", "database-password-file", "artifacts", "artifacts-location", "archive", "archive-location", "archive-password-command", "archive-password-file", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
 	artifactArgs := f.repeated("artifacts-arg")
@@ -317,6 +322,7 @@ func (o *operator) backup(args []string) int {
 	inPlace := f.fs.Bool("in-place", false, "")
 	unsigned := f.fs.Bool("unsigned", false, "")
 	acceptUnsigned := f.fs.Bool("accept-unsigned", false, "")
+	takeOver := f.fs.Bool("take-over-storage", false, "")
 	pos, err := f.parse(args[1:])
 	want := 1
 	if args[0] == "fetch" {
@@ -348,7 +354,7 @@ func (o *operator) backup(args []string) int {
 	case "verify":
 		return o.emit(o.env.State.Verify(cx, o.abs(pos[0]), RestoreOptions{ConfigPath: o.configPath(f.get("config")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}))
 	case "restore":
-		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), DatabasePassword: databasePassword, ArchivePassword: archivePassword, ArchiveBackend: f.get("archive"), ArchiveLocation: f.get("archive-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}
+		ro := RestoreOptions{DatabaseLocation: f.get("database-location"), DatabasePassword: databasePassword, ArchivePassword: archivePassword, ArchiveBackend: f.get("archive"), ArchiveLocation: f.get("archive-location"), ArtifactBackend: f.get("artifacts"), ArtifactLocation: f.get("artifacts-location"), ArtifactCommand: f.get("artifacts-command"), ArtifactArgs: *artifactArgs, ConfigPath: o.configPath(f.get("config")), PolicyPath: o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY")), TrustKeys: trust, AcceptUnsigned: *acceptUnsigned, TakeOverStorage: *takeOver}
 		if v := f.get("start-config"); v != "" {
 			ro.StartConfig = o.abs(v)
 		}

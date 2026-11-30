@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/localfs"
@@ -643,4 +644,46 @@ func (a *eventArchive) Close() error {
 	}
 	errs = append(errs, a.lock.Close())
 	return errors.Join(errs...)
+}
+
+var _ storage.OwnedLocation = (*eventArchive)(nil)
+
+// Claim records the installation that owns the archive's directory in its
+// marker (localfs.OwnerFile), beside index.db. An archive reads only its
+// own files, so a directory nested in another's is no conflict.
+func (a *eventArchive) Claim(ctx context.Context, o storage.Ownership) error {
+	a.state.RLock()
+	defer a.state.RUnlock()
+	if a.closed {
+		return storage.ErrInvalid
+	}
+	a.write.Lock()
+	defer a.write.Unlock()
+	holder, err := localfs.ReadOwner(a.dir)
+	if err != nil {
+		return err
+	}
+	write, err := storage.ClaimOf("the event archive at "+a.dir, holder, o)
+	if err != nil || !write {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return localfs.WriteOwner(a.dir, o.Installation, time.Now())
+}
+
+// CheckOwner reports a claim on the archive's directory that isn't
+// installation's.
+func (a *eventArchive) CheckOwner(_ context.Context, installation string) error {
+	a.state.RLock()
+	defer a.state.RUnlock()
+	if a.closed {
+		return storage.ErrInvalid
+	}
+	holder, err := localfs.ReadOwner(a.dir)
+	if err != nil {
+		return err
+	}
+	return storage.CheckOf("the event archive at "+a.dir, holder, installation)
 }

@@ -73,6 +73,11 @@ type client struct {
 	closed   bool
 	failedAt time.Time
 	failed   error
+	// claimed is the installation that claimed the store through this
+	// client, claimed again by a provider started after one died: a new
+	// process sweeps up after dead writers only once claimed, and refuses
+	// if the location changed hands meanwhile.
+	claimed string
 }
 
 type process struct {
@@ -110,7 +115,7 @@ func (s *client) current(ctx context.Context) (*process, error) {
 	if s.failed != nil && time.Since(s.failedAt) < restartBackoff {
 		return nil, s.failed
 	}
-	p, err := start(ctx, s.path, s.args, s.location)
+	p, err := start(ctx, s.path, s.args, s.location, s.claimed)
 	if err != nil {
 		s.failed, s.failedAt = err, time.Now()
 		return nil, err
@@ -119,7 +124,7 @@ func (s *client) current(ctx context.Context) (*process, error) {
 	return p, nil
 }
 
-func start(ctx context.Context, path string, args []string, location string) (*process, error) {
+func start(ctx context.Context, path string, args []string, location, claimed string) (*process, error) {
 	// Not CommandContext: the process outlives the call that starts it.
 	cmd := exec.Command(path, args...)
 	cmd.Stderr = os.Stderr
@@ -157,8 +162,52 @@ func start(ctx context.Context, path string, args []string, location string) (*p
 		<-p.exited
 		return nil, decodeError(err)
 	}
+	if claimed != "" {
+		if err = p.conn.Call(cx, MethodClaim, ClaimParams{Installation: claimed}, nil); err != nil {
+			_ = p.conn.Close()
+			<-p.exited
+			return nil, decodeError(err)
+		}
+	}
 	p.shared = res.Shared
 	return p, nil
+}
+
+var _ storage.OwnedLocation = (*client)(nil)
+
+// Claim claims the location in the provider, and again in any provider
+// started after this one dies. A provider that keeps no ownership marker is
+// storage.ErrOwnershipUnsupported.
+func (s *client) Claim(ctx context.Context, o storage.Ownership) error {
+	p, err := s.current(ctx)
+	if err != nil {
+		return err
+	}
+	if err := ownership(s.call(ctx, p, MethodClaim, ClaimParams{Installation: o.Installation, TakeOver: o.TakeOver}, nil)); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.claimed = o.Installation
+	return nil
+}
+
+// CheckOwner asks the provider about a claim on the location.
+func (s *client) CheckOwner(ctx context.Context, installation string) error {
+	p, err := s.current(ctx)
+	if err != nil {
+		return err
+	}
+	return ownership(s.call(ctx, p, MethodCheckOwner, CheckOwnerParams{Installation: installation}, nil))
+}
+
+// ownership is a claim's answer, a provider that doesn't know the method
+// being one whose store keeps no marker.
+func ownership(err error) error {
+	if protocol.ErrorCode(err) == protocol.CodeMethodNotFound {
+		return fmt.Errorf("artifact provider: %w", storage.ErrOwnershipUnsupported)
+	}
+	return err
 }
 
 // call runs one method on p.
