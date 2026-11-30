@@ -3,7 +3,7 @@ title: "Performance"
 description: "What is known about Open Conduit's throughput, latency, contention, recovery and resource use, what has not been measured, and how each gap would be measured."
 ---
 
-This page gathers the performance evidence for Open Conduit as it stands. Most of it is design bounds: defaults and limits set in code, and properties that follow from how the daemon is built. Little is measured: the extension transport, the calls the host makes to extensions inside its transaction, and how the daemon's hot paths cost as history grows. Each section keeps the two apart, says plainly where nothing has been measured, and sets out the benchmark or load test that would produce the number.
+This page gathers the performance evidence for Open Conduit as it stands. Most of it is design bounds: defaults and limits set in code, and properties that follow from how the daemon is built. Less is measured: the extension transport, the calls the host makes to extensions inside its transaction, how the daemon's hot paths cost as history grows, and one full run of the load harness on a quiet host. Each section keeps the two apart, says plainly where nothing has been measured, and sets out the benchmark or load test that would produce the number.
 
 Open Conduit is a single local daemon ([overview](../../start/overview/)). Its management API is served only on an owner-only Unix socket ([local transport](../config-management/#local-transport-discovery-and-authority)), and the [extension protocol](../extension-protocol/) has no consumers outside this project. The load it is built for is one operator's repositories, Slack threads and schedules, running at most four agent turns and four jobs at once by default ([capacity pools](../execution-scheduling/#capacity-pools)). It is not a multi-tenant service, and several pages state outright that they make no throughput claim: [storage contracts](../domain-storage/), [event ingress](../event-ingress/#bounded-scheduling-and-inspection) and [routing limits](../routing-lifecycle/#limits).
 
@@ -37,7 +37,7 @@ Open Conduit is a single local daemon ([overview](../../start/overview/)). Its m
 - **Volume in correctness tests, untimed.** [`TestSlackPushReconcileOverlapOneWork`](https://github.com/open-conduit/open-conduit/blob/main/integration/slack_test.go) pushes and reconciles 300 replies in one thread (150 under `-race`) and checks they become 301 distinct Events on one Work, each queued once. It shows correctness at that volume, not speed.
 - **Informal observations.** Two code comments record timings that nobody measured systematically: the [Makefile](https://github.com/open-conduit/open-conduit/blob/main/Makefile) says the integration package takes about 8 minutes on hosted runners under `-race`, and [`slack_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/slack_test.go) says the race-instrumented SQLite driver is about 30× slower per transaction.
 
-- **The load harness, with no published figures yet.** [`load_scenarios_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/load_scenarios_test.go) drives the composed daemon on real SQLite with fakes only, behind the `loadtest` build tag and outside `make check`. Each target appends its tables, headed with the host, Go version, commit and load average, to the file `OC_LOAD_REPORT` names:
+- **The load harness.** [`load_scenarios_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/load_scenarios_test.go) drives the composed daemon on real SQLite with fakes only, behind the `loadtest` build tag and outside `make check`. Each target appends its tables, headed with the host, Go version, commit and load average, to the file `OC_LOAD_REPORT` names:
 
   | Target | Measures | Sized by |
   | --- | --- | --- |
@@ -49,7 +49,9 @@ Open Conduit is a single local daemon ([overview](../../start/overview/)). Its m
   | `make load-postgres` | N holders and N standbys, each pair in a schema of its own on one PostgreSQL server, idle: the server's sessions, lease writes and transactions a second, and its CPU | `OC_LOAD_DAEMONS`, `OC_LOAD_DURATION`, `OC_LOAD_SETTLE` |
   | `make load-soak` | Full default capacity with signed webhook traffic: RSS, processes, goroutines, open files, CPU and the database, WAL and artifact sizes, with peak and slope | `OC_SOAK_DURATION`, `OC_SOAK_INTERVAL` |
 
-  Every latency behind a table (each step, acknowledgement, route and read) and every soak sample is also written as CSV to the directory `OC_LOAD_RAW` names, by default beside the report (`load-report-raw/` for `load-report.md`), so a table can be checked against its measurements. Run it on a quiet host: the figures describe the machine as much as the daemon, and a busy one measures its other work. `execution.queued` and `execution.started` are recorded by the same claim, so that step reads 0. The recovery drill crashes the daemon with the `faultinject` build and writes the outage's unrouted Events and due timers into the dead daemon's store. `make load-idle` reports context switches per second, which follow wake-ups without needing root but can overstate them. `make bench-history` also times a whole backup against retained history. These stay manual: a shared CI runner's timings are too noisy to gate on, a soak takes hours, and there is no baseline to compare with.
+  Every latency behind a table (each step, acknowledgement, route and read) and every soak sample is also written as CSV to the directory `OC_LOAD_RAW` names, by default beside the report (`load-report-raw/` for `load-report.md`), so a table can be checked against its measurements. Run it on a quiet host: the figures describe the machine as much as the daemon, and a busy one measures its other work. `execution.queued` and `execution.started` are recorded by the same claim, so that step reads 0. The recovery drill crashes the daemon with the `faultinject` build and writes the outage's unrouted Events and due timers into the dead daemon's store. `make load-idle` reports context switches per second, which follow wake-ups without needing root but can overstate them. `make bench-history` also times a whole backup against retained history. These stay manual: a shared CI runner's timings are too noisy to gate on, and a soak takes hours.
+
+  One full run is published in the sections below: a Google Compute Engine `c3-standard-8-lssd` in europe-west2 (Intel Xeon Platinum 8481C at 2.70 GHz, 8 dedicated vCPUs, 32 GB, Debian 12 on Linux 6.1, the state directory and `TMPDIR` on the local NVMe SSD), Go 1.27.3, without `-race`, nothing else running, with a load average between 0.4 and 1.4 at the start of each step. It is the run's baseline, not a gate. Every report, step log, raw CSV and host note from it is in [the run's archive](https://github.com/open-conduit/open-conduit/blob/open-conduit-attachments/863/6c78e3049972-oc-load-863-results.tar.gz?raw=true) ([#863](https://github.com/open-conduit/open-conduit/issues/863)). Each table gives the commit it ran at; the harness changed between them only in what it records.
 
 CI runs `make check` (split over parallel jobs), `make certify` and `make cross-build` ([`ci.yml`](https://github.com/open-conduit/open-conduit/blob/main/.github/workflows/ci.yml)). Apart from the in-transaction call budget, which `make check` enforces, all of them check correctness, and no CI job records a performance number.
 
@@ -71,11 +73,19 @@ CI runs `make check` (split over parallel jobs), `make certify` and `make cross-
 
 ### Measurements
 
-Accepting and routing one Event that opens a new Work is flat against retained history: about 0.7 ms at 1,000, 10,000 and 50,000 Events. Before the unrouted index it took 31 ms, 283 ms and 1.35 s ([history growth](#history-growth)). Push throughput under load is not yet published (`make load-ingress`).
+Accepting and routing one Event that opens a new Work is flat against retained history: about 0.7 ms at 1,000, 10,000 and 50,000 Events. Before the unrouted index it took 31 ms, 283 ms and 1.35 s ([history growth](#history-growth)).
 
-### To measure
+`make load-ingress` sends 400 signed deliveries at each rate, alternately a GitHub issue opening and a Slack message, each of which opens a Work, and times the 2xx and the time from it to the Event's `route.decided`. On the [load host](#what-is-measured), commit b08ddf5f, load average 2.2 at the start (the test binary had just been built):
 
-- A load test against a composed daemon: replay N signed GitHub and Slack webhook deliveries at a fixed rate, and record the acknowledged deliveries per second and the time from 2xx to `route.decided` in the lifecycle log. It would live beside the drills in `integration` behind its own build tag, run by a new `make` target outside `make check`.
+| Offered/s | Acknowledged/s | Refused | Ack p50 | Ack p99 | 2xx → routed p50 | p95 | p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 10.0 | 0 | 4.0 ms | 8.9 ms | 3.5 ms | 5.0 ms | 7.7 ms |
+| 50 | 50.1 | 0 | 5.3 ms | 16.8 ms | 761 ms | 2.33 s | 2.56 s |
+| 200 | 199.2 | 0 | 5.4 ms | 29.5 ms | 1.99 s | 2.01 s | 2.01 s |
+
+Acknowledgement keeps up at every rate, at most 30 ms at the 99th percentile, and nothing is refused, because a delivery is answered once its acceptance commits. Routing keeps up at 10/s. At 50/s and 200/s it falls behind acceptance by up to about 2 s while deliveries keep arriving, and catches up once they stop. A local check of the lifecycle log showed the delay between `event.accepted` and `route.decided` for GitHub and Slack Events alike, so it is the routing pass, not either adapter. Each delivery here opens a Work and starts an attempt; 50 a second is far above what one operator's repositories and threads send.
+
+Two earlier runs at commits 49b320af and da318ee9 reported a p95 of 26 s at 10/s. That was the harness: it matched each Event to the first delivery whose key its delivery ID contained, so GitHub delivery 20 took the ack time of delivery 2. The run above matches exactly.
 
 ## Scheduler latency
 
@@ -96,12 +106,31 @@ Accepting and routing one Event that opens a new Work is flat against retained h
 
 ### Measurements
 
-The parts of an idle pass that read history are measured against retained history ([history growth](#history-growth)): at a million Events the routing pass takes 18 µs, `Poll` 80 µs and the live Work read `startReady` and control dispatch each make 57 µs, about the same as at a thousand. Every `execution.started` and `execution.resumed` record carries `execution.start_latency_ms` from its trigger's acceptance (the `open_conduit.execution.start_latency` histogram, [metrics](../observability-history/)); no test measures it under load. The daemon times every pass and phase: doctor's `loop` check gives the latest 600 passes' median, 95th percentile and longest, for the pass and for each phase, and the OpenTelemetry meter records `open_conduit.host.pass.duration` and `open_conduit.host.phase.duration`. No figures from them are published here yet.
+The parts of an idle pass that read history are measured against retained history ([history growth](#history-growth)): at a million Events the routing pass takes 18 µs, `Poll` 80 µs and the live Work read `startReady` and control dispatch each make 57 µs, about the same as at a thousand. Every `execution.started` and `execution.resumed` record carries `execution.start_latency_ms` from its trigger's acceptance (the `open_conduit.execution.start_latency` histogram, [metrics](../observability-history/)); no test measures it under load. The daemon times every pass and phase: doctor's `loop` check gives the latest 600 passes' median, 95th percentile and longest, for the pass and for each phase, and the OpenTelemetry meter records `open_conduit.host.pass.duration` and `open_conduit.host.phase.duration`.
 
-### To measure
+`make load-scheduler` submits 200 Events through the management API at 5 and at 20 a second, each opening a Work bound to a shell job that exits at once, over 1,000, 50,000 and 1,000,000 retained Events, and reads each step from the lifecycle log. On the [load host](#what-is-measured), commit da318ee9 (`OC_LOAD_HISTORY=1000,50000,1000000`); `execution.queued` → `execution.started` reads 0 in every row, so it is left out:
 
-- Lifecycle records already carry their time (`At`) and IDs, so the latency can be read off `logs/lifecycle.jsonl`: `event.accepted` → `route.decided` → `execution.queued` → `execution.started` → `execution.launched`. A load test against a composed daemon with a shell binding that exits at once would emit Events through the management API at a fixed rate, at several history sizes, and report the p50, p95 and p99 of each step from the log.
-- The same load test reads pass and phase durations from doctor's `loop` check (or the OpenTelemetry histograms, once a reader is configured) and records them against Event count, so an idle daemon's pass time can be watched as history grows.
+| Retained Events | Events/s | Accepted → routed p50 / p95 / p99 | Routed → queued p50 / p95 / p99 | Started → launched p50 / p95 / p99 |
+| ---: | ---: | --- | --- | --- |
+| 1,000 | 5 | 2.8 / 3.5 / 6.5 ms | 44.8 / 45.5 / 46 ms | 27.2 / 32.2 / 38.7 ms |
+| 1,000 | 20 | 4.0 / 8.2 / 11.5 ms | 10.1 / 15.4 / 18.5 ms | 27.2 / 31.7 / 32.9 ms |
+| 50,000 | 5 | 2.9 / 3.4 / 6.1 ms | 41.1 / 41.7 / 42.2 ms | 27.7 / 32.0 / 33.9 ms |
+| 50,000 | 20 | 6.6 / 45.2 / 200 ms | 11.3 / 503 / 1,220 ms | 27.8 / 93.7 / 311 ms |
+| 1,000,000 | 5 | 3.0 / 3.6 / 6.5 ms | 25.5 / 26.4 / 26.6 ms | 27.1 / 31.8 / 32.9 ms |
+| 1,000,000 | 20 | 3.5 / 8.9 / 13.8 ms | 6.9 / 13.9 / 17.3 ms | 30.9 / 37.3 / 40.2 ms |
+
+The whole pass over the same runs (doctor, latest 600 passes):
+
+| Retained Events | Events/s | Median | 95th percentile | Longest |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 5 | 0.70 ms | 11.3 ms | 19.8 ms |
+| 1,000 | 20 | 3.4 ms | 18.7 ms | 29.6 ms |
+| 50,000 | 5 | 0.75 ms | 11.1 ms | 15.8 ms |
+| 50,000 | 20 | 3.2 ms | 23.2 ms | 534 ms |
+| 1,000,000 | 5 | 0.74 ms | 10.7 ms | 16.3 ms |
+| 1,000,000 | 20 | 12.6 ms | 26.4 ms | 32.2 ms |
+
+Retained history doesn't change the latency: a million Events cost the same as a thousand at either rate, and launching a shell job takes about 27 ms throughout. The 50,000-Event row at 20/s had one slow episode (a pass of 534 ms, with every phase's longest at 30–130 ms), which an earlier run of the same scenario at commit 49b320af, before the harness wrote raw CSVs, did not have: there routed → queued was 17 / 21.7 / 25.8 ms and the longest pass 37 ms. The table is the later run, since its raw measurements are kept. Routed → queued is slower at 5/s than at 20/s and moved between runs (17.9 ms and 44.8 ms at 1,000 Events), so load doesn't set it; nothing here measures what does. The pass and phase breakdown of every row is in the archive.
 
 ## SQLite contention
 
@@ -122,12 +151,21 @@ The parts of an idle pass that read history are measured against retained histor
 
 ### Measurements
 
-No figures are published yet (`make load-contention`). [`TestConcurrentFirstOpen`](https://github.com/open-conduit/open-conduit/blob/main/internal/storage/sqlite/store_test.go) (4 concurrent opens) and [`TestProductionSchedulerCapacityAcrossInstances`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_test.go) prove correctness under competing handles, not timing.
+`make load-contention` runs the TUI's 2 s refresh (its Work and Events reads), a management list loop and signed webhook pushes together for the default duration, through the management API. On the [load host](#what-is-measured), commit da318ee9:
+
+| Reader | Reads | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: | ---: |
+| TUI refresh (Work and Events) | 30 | 5.9 ms | 7.2 ms | 7.3 ms |
+| Management list loop | 15,019 | 3.9 ms | 5.4 ms | 6.3 ms |
+
+Alongside them 1,199 webhook deliveries were acknowledged. Over the latest 600 of 68,546 write transactions (doctor), a transaction waited a median 2.75 ms for the writer (p95 14.3 ms, longest 28.8 ms) and held it a median 0.63 ms (p95 2.6 ms, longest 14.1 ms). Reads on the reader connections stay in single milliseconds while the writer is busy, and no write waited as long as 30 ms.
+
+[`TestConcurrentFirstOpen`](https://github.com/open-conduit/open-conduit/blob/main/internal/storage/sqlite/store_test.go) (4 concurrent opens) and [`TestProductionSchedulerCapacityAcrossInstances`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_test.go) prove correctness under competing handles, not timing.
 
 ### To measure
 
 - Go benchmarks in `internal/storage/sqlite`: `BenchmarkTransactEmpty` (the floor: `BEGIN IMMEDIATE` and `COMMIT` at `synchronous=FULL`), `BenchmarkAcceptEvent`, and `BenchmarkListEvents` at 10,000 and 100,000 rows. Run with `b.RunParallel` to show queueing on the single connection. Record ns/op and the p99 wait for the connection.
-- The daemon times each write transaction, from requesting the connection to `BEGIN IMMEDIATE` succeeding and from there to `COMMIT` or rollback: the `open_conduit.storage.transaction.wait` and `.hold` histograms, and doctor's `transactions` check over the latest 600. A load test would drive the TUI's 2 s refresh, a management list loop and webhook pushes together, and report how long reads wait behind writes.
+- The daemon times each write transaction, from requesting the connection to `BEGIN IMMEDIATE` succeeding and from there to `COMMIT` or rollback: the `open_conduit.storage.transaction.wait` and `.hold` histograms, and doctor's `transactions` check over the latest 600. `make load-contention` reports them under mixed load (above).
 
 ## Large-queue recovery
 
@@ -162,11 +200,20 @@ Before, 10,000 Events took about 12 minutes, and 71 ms per Event on the daemon's
 make bench-backlog
 ```
 
-The timers, expired leases and peak RSS of a whole recovery are not yet published (`make load-recovery`).
+#### Whole recovery
 
-### To measure
+`make load-recovery` kills the daemon with SIGKILL inside a route's transaction (the `faultinject` build) while 100 attempts run, writes an outage's backlog into the dead daemon's store, 10,000 unrouted Events over 1,000 Work and 1,000 due timers, and starts it again once the attempts' leases have expired. On the [load host](#what-is-measured), commit da318ee9:
 
-- A drill in `integration` that seeds a state directory with a large backlog (for example 10,000 unrouted Events across 1,000 Work, 1,000 due timers, and 100 running attempts with expired leases), starts the daemon on it and records: time to the first `execution.started`, time until no Events are unrouted, time until every due timer has fired, and peak RSS. The `faultinject` build the kill drills use can produce the crashed state honestly instead of seeding it. It would be a new test beside the drills that `make drill` runs, or have its own `make` target if it is too slow for every CI run.
+| Measure | Value |
+| --- | ---: |
+| Start to management API answering | 160 ms |
+| Start to first `execution.started` | 17.5 s |
+| Start to no unrouted Event | 18.3 s |
+| Start to every due timer fired | 23.5 s |
+| Peak daemon RSS | 90 MiB |
+| Peak RSS, daemon and packages | 151 MiB |
+
+The management API answers at once, but the first attempt starts only after the first pass has routed the backlog: that pass's route phase took 15.0 s, about 1.5 ms an Event, in line with the [backlog drain](#backlog-drain) benchmark. The 1,000 timers then fire at 100 a pass over the next five seconds. Doctor's breakdown of the nine passes after the drain is in the archive.
 
 ## Resource consumption under concurrent load
 
@@ -186,12 +233,41 @@ The timers, expired leases and peak RSS of a whole recovery are not yet publishe
 
 ### Measurements
 
-No figures are published yet (`make load-soak`, `make load-idle`).
+#### Idle daemon
+
+`make load-idle` starts the daemon on 1,000, 50,000 and 1,000,000 retained Events and leaves it idle for the default window. On the [load host](#what-is-measured), commit da318ee9 (`OC_LOAD_HISTORY=1000,50000,1000000`):
+
+| Retained Events | Start to API | Idle CPU | Daemon switches/s | Daemon RSS | Processes | RSS, all | `conduit.db` |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 80 ms | 1.9% | 229 | 77 MiB | 2 | 128 MiB | 3 MiB |
+| 50,000 | 318 ms | 1.9% | 231 | 74 MiB | 2 | 124 MiB | 118 MiB |
+| 1,000,000 | 4.98 s | 2.0% | 223 | 77 MiB | 2 | 129 MiB | 2,379 MiB, WAL 8 MiB |
+
+Idle CPU, wake-ups and memory don't follow retained history: an idle daemon reads only the live set. Start-up does, at about 5 ms per thousand Events, so a daemon on a million-Event store takes 5 s to answer. Switches are context switches a second from `/proc` over the idle window; they follow wake-ups but can overstate them. So an idle daemon costs about 2% of one core and 230 switches a second whatever its history.
+
+#### Soak
+
+`make load-soak` with `OC_SOAK_DURATION=4h` keeps 4 agent turns (a fake `claude` that streams output) and 4 jobs running, tops each scope up to 6 open Work as they finish, sends a signed webhook delivery every 2 s, and samples every 10 s. On the [load host](#what-is-measured), commit da318ee9.
+
+After 3 h 37 m the daemon stopped starting Work: from then on no agent turn ran, open Work rose by one for every webhook delivery, and `conduit.db` stopped growing, while the daemon still used about 1.3 cores and acknowledged every delivery ([#994](https://github.com/open-conduit/open-conduit/issues/994)). The table below covers the 3 h 37 m before that, 1,303 samples, worked out from the run's raw samples; the harness's own table over all 4 h, which the stall skews, is in the archive.
+
+| Series | Start | Peak | End | Slope per hour |
+| --- | ---: | ---: | ---: | ---: |
+| Daemon RSS | 73 MiB | 286 MiB | 286 MiB | 10.7 MiB |
+| RSS, daemon and descendants | 279 MiB | 785 MiB | 785 MiB | 73 MiB |
+| Processes | 5 | 29 | 29 | -0.6 |
+| Open Work | 0 | 15 | 12 | -0.2 |
+| Goroutines | 37 | 68 | 62 | -0.5 |
+| Open files | 44 | 59 | 57 | 0.2 |
+| `conduit.db` | 0.1 MiB | 1,161 MiB | 1,161 MiB | 322 MiB |
+| WAL | 0.8 MiB | 64 MiB | 64 MiB | 19.6 MiB |
+| `artifacts/` | 0 MiB | 85 MiB | 85 MiB | 23.5 MiB |
+
+Over that time the agent slots averaged 3.96 of 4 and the job slots 3.80 of 4, and the daemon used 1.2 cores. Goroutines, open files and processes stay level, so nothing leaks a handle or a process at this rate. The daemon's RSS mostly ranged from 100 to 180 MiB, with peaks such as the 286 MiB in the last sample and 278 MiB a few minutes earlier; its slope is a few MiB an hour. `conduit.db` grows by about 320 MiB an hour, because the soak finishes and replaces Work as fast as the fakes allow and Event rows and Work are never deleted (above); the WAL reaches its 64 MiB limit and stays there.
 
 ### To measure
 
-- A soak test against a composed daemon at full default capacity (4 agent turns using a fake `claude` that streams output for a set time, and 4 shell jobs), with webhook traffic, for several hours. Sample the daemon's RSS, goroutine count, open file descriptors and CPU every 10 s, and the sizes of `conduit.db`, its WAL and `artifacts/`. Report peak and slope. Drive it from a new `make` target outside `make check`. Its results would go in a table on this page, with the host, Go version and commit, the way the transport table is reported.
-- A history-growth run of the whole daemon: idle at 1,000, 50,000 and 1,000,000 retained Events, recording RSS and the duration of a whole pass. The [history benchmarks](#history-growth) cover the storage reads, not the rest of the pass.
+- The soak again for its full length, once [#994](https://github.com/open-conduit/open-conduit/issues/994) has found and fixed the stall.
 
 ## History growth
 
@@ -273,6 +349,27 @@ The retention sweep is timed as a running daemon makes it: an earlier sweep has 
 | | 1,000,000 | 435 ms | 1.1 ms |
 
 Before is the code as of #353 for retention and the full list for projections. Both now allocate the same at every size (41 KB a sweep, 40 KB a pass) where the full list allocated 183 MB at a million Events. The full `ListWorks` read alone, which retention and every projection made, took 167 ms at a million Events. `TestGitHubProjectionPassReadsTheLiveAndChanged` and `TestRetentionSweepReadsTheLiveChangedAndAged` bound the records each reads, against a store that answers every query from the whole list.
+
+### On the load host, with backups (#863)
+
+`make bench-history` on the [load host](#what-is-measured), commit da318ee9, 20 iterations (3 for backups). Every path is timed at 1,000, 10,000, 50,000 and 1,000,000 retained Events:
+
+| Pass | 1,000 | 10,000 | 50,000 | 1,000,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Accept and route | 3.0 ms | 2.7 ms | 3.0 ms | 2.9 ms |
+| Routing pass | 46 µs | 44 µs | 45 µs | 43 µs |
+| `Poll` | 196 µs | 182 µs | 183 µs | 181 µs |
+| Live Work | 106 µs | 100 µs | 100 µs | 109 µs |
+| Capacity | 49 µs | 47 µs | 48 µs | 50 µs |
+| Retention | 2.2 ms | 2.2 ms | 2.3 ms | 2.3 ms |
+| A Work's events | 343 µs | 363 µs | 389 µs | 397 µs |
+| Usage feed | 792 µs | 796 µs | 814 µs | 795 µs |
+| Projection reads | 1.15 ms | 1.13 ms | 1.26 ms | 1.16 ms |
+| Full Work list | 241 µs | 1.52 ms | 7.1 ms | 159 ms |
+| Projection full list (before #707) | 838 µs | 4.9 ms | 22.7 ms | 537 ms |
+| Whole backup | 42 ms | 338 ms | 1.94 s | 41.4 s |
+
+Every path the daemon takes on its own stays flat to a million Events. The full Work list, which only a management read of every Work makes now, and the old projection list still grow with history, as above. A whole backup grows linearly, at about 41 ms per thousand Events, so a million-Event store takes 41 s and allocates 170 MB; it runs on its own worker, not in the pass. The same paths take two to four times as long here as on the M1 Pro above (accept and route 2.9 ms against 0.8 ms, the routing pass 43 µs against 18 µs), so compare figures from the same host.
 
 ## Operator views (#523)
 
@@ -372,7 +469,7 @@ The trigger costs most because it carries the whole pending batch each way. Its 
 
 ## Gaps
 
-- The [load harness](#what-is-measured) exists, but no figures from it are published. Event-ingress throughput, end-to-end scheduler latency, SQLite transaction hold and wait times under load, whole-recovery time, and daemon RSS, CPU and disk growth stay unmeasured until it has run on a quiet host ([#863](https://github.com/open-conduit/open-conduit/issues/863)).
+- The [load harness](#what-is-measured) has one published run, on one Linux host. The soak stopped starting Work after 3 h 37 m of its 4 h ([#994](https://github.com/open-conduit/open-conduit/issues/994)), so behaviour over several hours is unproven, and there is no run on macOS or Arm to set beside it.
 - An idle daemon on PostgreSQL runs about 15 transactions a second, its loop's passes, so a shared server's load grows with the daemons it holds even when none has work ([figures](#daemons-sharing-one-postgresql-server)).
 - The harness runs by hand and no CI job runs it, so nothing catches a regression in these figures automatically.
 - The admission pass reads every open Work in one transaction on each pass, as the start pass does, so its cost follows the open set.
