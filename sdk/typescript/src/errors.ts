@@ -134,6 +134,32 @@ export class OperationError extends Error {
   }
 }
 
+/**
+ * A secret provider's safe answer for a reference it can't serve, or a
+ * write or delete it won't make (extension.SecretRefusal): throw one from
+ * a secret scheme's serve, store or delete. The operator is shown the
+ * code, so it must never carry the value, the reference or the manager's
+ * error text: lower-case letters, digits and underscores, at most 64
+ * characters (validSecretCode). The host reports an invalid code as
+ * provider_refused, and anything else thrown as provider_failed.
+ */
+export class SecretRefusal extends Error {
+  readonly code: string;
+  constructor(code: string) {
+    super(`secret refused: ${code}`);
+    this.name = "SecretRefusal";
+    this.code = code;
+  }
+}
+
+/** The refusal code of a write or delete that would touch a value its owner didn't store (extension.SecretUnowned). */
+export const SecretUnowned = "exists_unowned";
+
+/** Reports whether code is a safe secret refusal code (extension.ValidSecretCode). */
+export function validSecretCode(code: string): boolean {
+  return /^[a-z][a-z0-9_]{0,63}$/.test(code);
+}
+
 /** The error a request answered after its caller cancelled it. */
 export class CancelledError extends Error {
   constructor() {

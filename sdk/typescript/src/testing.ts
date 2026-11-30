@@ -5,8 +5,9 @@
 // ingress.deliver, the state.* reads of seeded scopes, Work and Events,
 // secrets from options, artifacts and wait.progress. A test then calls into
 // the extension (configure, operation, route, samples, reconcile, webhook,
-// trigger, task, check, validate, and call for any other method) and
-// inspects what it wrote (kv, events, artifacts, progress).
+// trigger, task, check, validate, a secret scheme's serve, store and
+// delete, and call for any other method) and inspects what it wrote (kv,
+// events, artifacts, progress).
 //
 // It is not the host: causal depth and rate limits, timers, Work control and
 // config.* are not served (they answer unsupported). Nothing here reads a
@@ -15,7 +16,7 @@
 
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
-import { Code, ProtocolError } from "./errors.ts";
+import { Code, ProtocolError, SecretRefusal } from "./errors.ts";
 import type { Extension } from "./extension.ts";
 import { base64, toBytes, type Value } from "./host.ts";
 import { Conn } from "./jsonrpc.ts";
@@ -44,7 +45,10 @@ import {
   RouteSample,
   type Scan,
   type Scope,
+  SecretDeleteResult,
   SecretResolveParams,
+  SecretServeResult,
+  SecretStoreResult,
   Snapshot,
   type SourceDecl,
   StateParams,
@@ -132,6 +136,17 @@ export interface WebhookOut {
   status: number;
   headers: Record<string, string[]>;
   body: Uint8Array;
+}
+
+/** A secret scheme reached over the wire (TestHost.secretProvider). */
+export interface TestSecretProvider {
+  serve(reference: string): Promise<string>;
+  store(
+    name: string,
+    value: string,
+    o?: { owner?: string; config?: unknown },
+  ): Promise<string>;
+  delete(reference: string, o?: { owner?: string }): Promise<void>;
 }
 
 /** One committed artifact. */
@@ -508,6 +523,101 @@ export class TestHost {
       ...(o.deep ? { deep: true } : {}),
       config: o.config ?? {},
     })) as CheckRunResult;
+  }
+
+  /**
+   * Asks the extension's secret scheme for the value reference names
+   * (secret.serve), as the host's resolver does: the value, or the code it
+   * refused with. An answer with both, or neither, fails the call.
+   */
+  async serveSecret(
+    scheme: string,
+    reference: string,
+  ): Promise<SecretServeResult> {
+    const out = result(
+      SecretServeResult,
+      "secret.serve",
+      await this.#conn.call("secret.serve", { scheme, reference }),
+    );
+    if (!out.value === !out.code)
+      throw invalid(
+        "secret.serve answered both a value and a code, or neither",
+      );
+    return out;
+  }
+
+  /**
+   * Asks a writable secret scheme to store value under name for owner
+   * (secret.store): the reference that reads it back, or the code it
+   * refused with. Unless given, owner is "sdktest-store" and there is no
+   * config.
+   */
+  async storeSecret(
+    scheme: string,
+    name: string,
+    value: string,
+    o: { owner?: string; config?: unknown } = {},
+  ): Promise<SecretStoreResult> {
+    const out = result(
+      SecretStoreResult,
+      "secret.store",
+      await this.#conn.call("secret.store", {
+        scheme,
+        name,
+        value,
+        ...(o.config === undefined ? {} : { config: o.config }),
+        owner: o.owner ?? "sdktest-store",
+      }),
+    );
+    if (!out.reference === !out.code)
+      throw invalid(
+        "secret.store answered both a reference and a code, or neither",
+      );
+    return out;
+  }
+
+  /** Asks a writable secret scheme to remove what reference names (secret.delete): empty, or the code it refused with. */
+  async deleteSecret(
+    scheme: string,
+    reference: string,
+    o: { owner?: string } = {},
+  ): Promise<SecretDeleteResult> {
+    return result(
+      SecretDeleteResult,
+      "secret.delete",
+      await this.#conn.call("secret.delete", {
+        scheme,
+        reference,
+        owner: o.owner ?? "sdktest-store",
+      }),
+    );
+  }
+
+  /**
+   * The extension's secret scheme as the host reaches it over the wire
+   * (sdktest.Host.SecretProvider): each call is one secret.serve,
+   * secret.store or secret.delete, a refused one throwing SecretRefusal
+   * with its code.
+   */
+  secretProvider(scheme: string): TestSecretProvider {
+    const refuse = (code: string | undefined): void => {
+      if (code) throw new SecretRefusal(code);
+    };
+    return {
+      serve: async (reference) => {
+        const out = await this.serveSecret(scheme, reference);
+        refuse(out.code);
+        return out.value!;
+      },
+      store: async (name, value, o = {}) => {
+        const out = await this.storeSecret(scheme, name, value, o);
+        refuse(out.code);
+        return out.reference!;
+      },
+      delete: async (reference, o = {}) => {
+        refuse((await this.deleteSecret(scheme, reference, o)).code);
+      },
+    };
   }
 
   // What the extension wrote.

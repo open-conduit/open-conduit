@@ -485,6 +485,73 @@ export const SecretResolveResult = t.object(
 );
 export type SecretResolveResult = Infer<typeof SecretResolveResult>;
 
+// secret.serve, secret.store and secret.delete (protocol/surfaces.go): the
+// host asks a secret provider package for the value a reference of a
+// scheme it declares names, and a writable scheme's package to store or
+// remove one. A result carries the value or reference, or a safe refusal
+// code, never both.
+
+export const SecretServeParams = t.object(
+  {
+    scheme: t.string(),
+    // The reference text after "<scheme>:", as the operator wrote it.
+    reference: t.string(),
+  },
+  open,
+);
+export type SecretServeParams = Infer<typeof SecretServeParams>;
+
+export const SecretServeResult = t.object(
+  {
+    value: t.optional(t.string()),
+    code: t.optional(t.string()),
+  },
+  open,
+);
+export type SecretServeResult = Infer<typeof SecretServeResult>;
+
+export const SecretStoreParams = t.object(
+  {
+    scheme: t.string(),
+    // The operator's name for the value in the daemon's secret store.
+    name: t.string(),
+    value: t.string(),
+    // The operator's opaque config for the scheme's store (settings.secret_store.config).
+    config: t.optional(t.any()),
+    // The secret store's stable identity: every host sharing one installation's state has the same.
+    owner: t.string(),
+  },
+  open,
+);
+export type SecretStoreParams = Infer<typeof SecretStoreParams>;
+
+export const SecretStoreResult = t.object(
+  {
+    reference: t.optional(t.string()),
+    code: t.optional(t.string()),
+  },
+  open,
+);
+export type SecretStoreResult = Infer<typeof SecretStoreResult>;
+
+export const SecretDeleteParams = t.object(
+  {
+    scheme: t.string(),
+    reference: t.string(),
+    owner: t.string(),
+  },
+  open,
+);
+export type SecretDeleteParams = Infer<typeof SecretDeleteParams>;
+
+export const SecretDeleteResult = t.object(
+  {
+    code: t.optional(t.string()),
+  },
+  open,
+);
+export type SecretDeleteResult = Infer<typeof SecretDeleteResult>;
+
 export const ArtifactCreateParams = t.object(
   {
     media_type: t.string(),
@@ -1039,6 +1106,18 @@ export const CheckDecl = t.object(
 );
 export type CheckDecl = Infer<typeof CheckDecl>;
 
+export const SecretSchemeDecl = t.object(
+  {
+    scheme: t.string(),
+    // One line for the operator: what a reference of the scheme names.
+    summary: t.optional(t.string()),
+    // The package also stores values of the scheme (secret.store and secret.delete).
+    writable: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SecretSchemeDecl = Infer<typeof SecretSchemeDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -1052,6 +1131,7 @@ export const Provides = t.object(
     webhooks: t.optional(t.boolean()),
     webhook_max_bytes: t.optional(t.integer()),
     checks: t.optional(t.array(CheckDecl)),
+    secret_schemes: t.optional(t.array(SecretSchemeDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
   },
