@@ -26,6 +26,7 @@ import {
   diagnose,
   isRecord,
   matches,
+  t,
 } from "./schema.ts";
 import {
   type AcceptedEvent,
@@ -37,6 +38,20 @@ import {
   ConfigureParams,
   type ConfigureResult,
   type ConnectionEntry,
+  type ContainerCreated,
+  type ContainerPin,
+  type ContainerPlan,
+  ContainerProviderCreateParams,
+  ContainerProviderForwardParams,
+  ContainerProviderListParams,
+  ContainerProviderPlaceParams,
+  ContainerProviderPlanParams,
+  ContainerProviderReattachParams,
+  ContainerProviderRefParams,
+  ContainerProviderSiteRunParams,
+  type ContainerRef,
+  type ContainerState,
+  type ContainerUse,
   CredentialVerifyParams,
   type CredentialVerifyResult,
   type Dependency,
@@ -51,7 +66,9 @@ import {
   type Manifest,
   type OperationDecl,
   OperationParams,
+  type Placement,
   type PushResult,
+  type ResourceOwner,
   type Route,
   type RouteDecision,
   type RouteInput,
@@ -64,9 +81,13 @@ import {
   type SecretServeResult,
   SecretStoreParams,
   type SecretStoreResult,
+  type SandboxLaunch,
+  type SandboxNeeds,
+  type SandboxPaths,
   type Scan,
   type Scope,
   type Snapshot,
+  type SiteResult,
   type SourceDecl,
   TaskRunParams,
   type TaskRunResult,
@@ -76,6 +97,20 @@ import {
   type WebhookHandleResult,
   WorkKindTriggerParams,
 } from "./wire.ts";
+
+/**
+ * The labels the host gives a container it asks a provider to create
+ * (extension.ContainerLabel*): list a container by them, and never act on
+ * one that doesn't carry the host's.
+ */
+export const ContainerLabel = {
+  /** The host's container label (ContainerContext.hostLabel). */
+  Host: "dev.open-conduit.host",
+  Execution: "dev.open-conduit.execution",
+  Work: "dev.open-conduit.work",
+  Segment: "dev.open-conduit.segment",
+  Digest: "dev.open-conduit.digest",
+} as const;
 
 /** The protocol versions this SDK speaks. */
 export const ProtocolVersions = [1];
@@ -464,6 +499,196 @@ interface VerifierHandler {
   ) => Promise<CredentialVerifyResult>;
 }
 
+/**
+ * A binding's whole container config (extension.ContainerConfig), as the
+ * host checked it, with the provider's own settings (its provider field)
+ * decoded by the provider's settings schema.
+ */
+export interface ContainerConfig<P = unknown> {
+  /** The image, pinned by digest (name@sha256:…). */
+  image: string;
+  /** The connection whose credential the provider uses, if any. */
+  connection?: string;
+  /** Host paths the run may write and read: absolute, under ~, or starting with {workspace} or {run}. */
+  write?: string[];
+  read?: string[];
+  network?: { allow?: string[] };
+  limits?: { cpus?: number; memory?: string; pids?: number };
+  /** The provider's own settings. */
+  provider: P;
+}
+
+/** The context of a container provider's call: the host's container directory and label for the type, and the bindings that use it. */
+export interface ContainerContext extends Context {
+  /** The type's state directory the host named at initialize ("" when it named none). */
+  dir: string;
+  /** The host's container label (extension.ContainerLabelHost): label what it creates with it, and list only what carries it or a former one. */
+  hostLabel: string;
+  /** Labels the host made containers under before: listed as the host's too, never put on a new container. */
+  formerHosts: string[];
+  /** The enabled bindings whose container provider is this type, from the last configure, in config order. */
+  uses: ContainerUse[];
+}
+
+/** One launch to plan (extension.ContainerProvider.Plan). */
+export interface ContainerPlanRequest<P> {
+  type: string;
+  owner: ResourceOwner;
+  config: ContainerConfig<P>;
+  /** This attempt's host-set paths. */
+  paths: SandboxPaths;
+  /** The launch's needs, the resource's and the host's protected set already merged in. */
+  needs: SandboxNeeds;
+  launch: SandboxLaunch;
+  /** Where place put the execution ("" when the provider places nothing). */
+  placement: string;
+}
+
+/** A provider's view of one container (extension.ContainerState). */
+export type ContainerStatus = Omit<ContainerState, "started_at"> & {
+  /** When the container started; left out until it has. */
+  started_at?: Date | string;
+};
+
+/** A command to run at a placement (extension.SiteCommand). */
+export interface SiteRun {
+  argv: string[];
+  dir: string;
+  env: string[];
+  stdin: Uint8Array;
+  /** 0 for none. */
+  timeoutMs: number;
+  toolbelt: string;
+  tokenFile: string;
+}
+
+/** What a command run at a placement did (extension.SiteResult). A command that ran and failed is its exit code, not an error. */
+export interface SiteOutcome {
+  exitCode: number;
+  stdout?: Uint8Array | string;
+  stderr?: Uint8Array | string;
+  truncated?: boolean;
+}
+
+/** A recovered segment the host asks a provider declared with reattach to give a new wrapper (extension.ContainerReattach). */
+export interface ContainerReattach {
+  pin: ContainerPin;
+  /** This host's paths for the run. */
+  paths: SandboxPaths;
+  tokenFile: string;
+  /** Whether this host is the one that launched the run. */
+  sameHost: boolean;
+}
+
+/**
+ * A container provider type (extension.ContainerProvider), which a
+ * binding's container config names. The host binds it to an attempt: it
+ * merges the protected set into the needs, pins the plan's digest and the
+ * container, and keeps stop, reconcile and removal, so the provider only
+ * plans, creates and reports containers.
+ *
+ * plan applies the binding's config and checks every need against it,
+ * never widening it; create creates the plan's container with the labels
+ * and never starts it, answering the argv and env the executor's wrapper
+ * runs to start it and wait for its exit; inspect reports one container,
+ * gone when the daemon that answered holds none; list reports every
+ * container carrying the owner's execution label, or every one of the
+ * host's for an owner without one; remove removes a container and what
+ * the provider made for it, a gone one included. A listing or inspection
+ * that fails must throw, never answer empty or gone: the host acts on
+ * both.
+ *
+ * Refuse with a ProtocolError of the confinement codes, whose message
+ * crosses to the executor: Code.SandboxDenied for a need outside the
+ * policy, Code.SandboxUnavailable when the provider can't run the launch,
+ * Code.NoCapacity (with resetAt when known) when it has no room now, and
+ * Code.SiteUnavailable from siteRun for a placement it can't name or
+ * reach. Anything else thrown crosses as internal, which the host treats
+ * as the container being unavailable, so nothing runs.
+ *
+ * The optional capabilities are declared by being given: forward names
+ * the loopback or private IP the host serves the execution's toolbelt on,
+ * over mutual TLS under its own CA (dialForward reaches it); place and
+ * siteRun (both or neither) choose the machine and run commands there;
+ * collect brings back what an exited container wrote when its wrapper
+ * didn't; reattach gives a recovered run a new wrapper.
+ */
+export interface ContainerSpec<S extends Type<unknown>> {
+  /** The schema of the container config's provider settings: validate (kind container) refuses settings it doesn't match, at /provider. */
+  settings?: S;
+  /**
+   * Checks the schema can't express; throw to refuse the config. A
+   * ConfigError says which field is wrong and why; anything else thrown is
+   * reported only as invalid.
+   */
+  validate?: (config: ContainerConfig<Infer<S>>) => void | Promise<void>;
+  /** Its doctor check runs each of its bindings' version probes in the binding's container (manifest probe). */
+  probe?: boolean;
+  plan: (
+    r: ContainerPlanRequest<Infer<S>>,
+    ctx: ContainerContext,
+  ) => ContainerPlan | Promise<ContainerPlan>;
+  create: (
+    r: { plan: ContainerPlan; labels: Record<string, string> },
+    ctx: ContainerContext,
+  ) => ContainerCreated | Promise<ContainerCreated>;
+  signal: (
+    ref: ContainerRef,
+    signal: string,
+    ctx: ContainerContext,
+  ) => void | Promise<void>;
+  /** Stops a container within graceMs, then kills it; an exited one is no error. */
+  stop: (
+    ref: ContainerRef,
+    graceMs: number,
+    ctx: ContainerContext,
+  ) => void | Promise<void>;
+  inspect: (
+    ref: ContainerRef,
+    ctx: ContainerContext,
+  ) => ContainerStatus | Promise<ContainerStatus>;
+  list: (
+    owner: ResourceOwner,
+    ctx: ContainerContext,
+  ) => ContainerStatus[] | Promise<ContainerStatus[]>;
+  remove: (ref: ContainerRef, ctx: ContainerContext) => void | Promise<void>;
+  /** The address the host serves the toolbelt on for a binding's config, or "" when its containers reach the socket. */
+  forward?: (
+    config: ContainerConfig<Infer<S>>,
+    ctx: ContainerContext,
+  ) => string | Promise<string>;
+  /** Where an execution runs, before anything is acquired for it; prefer is where the Work last ran. */
+  place?: (
+    r: {
+      owner: ResourceOwner;
+      config: ContainerConfig<Infer<S>>;
+      prefer: string;
+    },
+    ctx: ContainerContext,
+  ) => Placement | Promise<Placement>;
+  siteRun?: (
+    placement: string,
+    command: SiteRun,
+    ctx: ContainerContext,
+  ) => SiteOutcome | Promise<SiteOutcome>;
+  /** Brings back what an exited container wrote; collecting again changes nothing, and one with nothing to collect is no error. */
+  collect?: (ref: ContainerRef, ctx: ContainerContext) => void | Promise<void>;
+  reattach?: (
+    ref: ContainerRef,
+    at: ContainerReattach,
+    ctx: ContainerContext,
+  ) => ContainerCreated | Promise<ContainerCreated>;
+}
+
+interface ContainerHandler {
+  validate: (config: unknown) => Promise<void>;
+  serve: (
+    method: string,
+    raw: unknown,
+    ctx: ContainerContext,
+  ) => Promise<unknown>;
+}
+
 export type MigrateFn = (
   from: number,
   to: number,
@@ -565,6 +790,7 @@ export class Extension {
   readonly #triggers = new Map<string, (inputs: Event[]) => number>();
   readonly #secrets = new Map<string, SecretSchemeSpec>();
   readonly #verifiers = new Map<string, VerifierHandler>();
+  readonly #containers = new Map<string, ContainerHandler>();
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -996,6 +1222,38 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers a container provider type and declares it (manifest
+   * containers), with forward, place, collect and reattach as the spec
+   * gives them: a binding's container config may then name the type, the
+   * host checks it through validate (kind container) against
+   * spec.settings and spec.validate, and binds it to each attempt through
+   * container_provider.*.
+   */
+  containerProvider<S extends Type<unknown> = Type<Record<string, unknown>>>(
+    type: string,
+    spec: ContainerSpec<S>,
+  ): this {
+    if (this.#containers.has(type))
+      throw new Error(
+        `sdk: container provider type ${type} is registered twice`,
+      );
+    if ((spec.place === undefined) !== (spec.siteRun === undefined))
+      throw new Error(
+        `sdk: container provider type ${type} needs both place and siteRun to place launches`,
+      );
+    this.#containers.set(type, containerHandler(spec));
+    (this.manifest.provides.containers ??= []).push({
+      type,
+      ...(spec.forward ? { forward: true } : {}),
+      ...(spec.probe ? { probe: true } : {}),
+      ...(spec.place ? { place: true } : {}),
+      ...(spec.collect ? { collect: true } : {}),
+      ...(spec.reattach ? { reattach: true } : {}),
+    });
+    return this;
+  }
+
   /** Registers a doctor check and declares it. */
   check(name: string, fn: CheckFn, o: { deep?: boolean } = {}): this {
     this.#checks.set(name, fn);
@@ -1098,6 +1356,7 @@ export class Extension {
     triggers: Map<string, (inputs: Event[]) => number>;
     secrets: Map<string, SecretSchemeSpec>;
     verifiers: Map<string, VerifierHandler>;
+    containers: Map<string, ContainerHandler>;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1109,6 +1368,7 @@ export class Extension {
       triggers: this.#triggers,
       secrets: this.#secrets,
       verifiers: this.#verifiers,
+      containers: this.#containers,
       migrate: this.#migrate,
     };
   }
@@ -1154,6 +1414,216 @@ async function secretCall<R>(
   }
 }
 
+const typed = t.object({ type: t.string() }, { open: true });
+
+/** The container config's provider settings, decoded, or undefined when they don't match the schema. */
+function containerConfig(
+  schema: Type<unknown> | undefined,
+  raw: unknown,
+): ContainerConfig | undefined {
+  const c = isRecord(raw) ? raw : {};
+  const provider = c.provider ?? {};
+  if (schema !== undefined && !matches(schema, provider)) return undefined;
+  return { ...(c as Omit<ContainerConfig, "provider">), provider };
+}
+
+function containerState(s: ContainerStatus): ContainerState {
+  const { started_at, ...rest } = s;
+  const out: ContainerState = { ...rest, ref: containerRef(s.ref) };
+  const at =
+    started_at instanceof Date
+      ? Number.isNaN(started_at.getTime())
+        ? ""
+        : started_at.toISOString()
+      : (started_at ?? "");
+  if (at !== "") out.started_at = at;
+  return out;
+}
+
+function containerRef(r: ContainerRef): ContainerRef {
+  return r.labels && Object.keys(r.labels).length > 0
+    ? { id: r.id, labels: { ...r.labels } }
+    : { id: r.id };
+}
+
+function containerCreated(c: ContainerCreated): ContainerCreated {
+  const out: ContainerCreated = {
+    ref: containerRef(c.ref),
+    argv: [...(c.argv ?? [])],
+  };
+  if (c.daemon) out.daemon = c.daemon;
+  if (c.env && c.env.length > 0) out.env = [...c.env];
+  if (c.record !== undefined) out.record = c.record;
+  return out;
+}
+
+function outputBytes(b: Uint8Array | string | undefined): string | undefined {
+  if (b === undefined) return undefined;
+  const bytes = typeof b === "string" ? new TextEncoder().encode(b) : b;
+  return bytes.length === 0 ? undefined : base64(bytes);
+}
+
+/** A container provider type's validate and container_provider.* methods, as protocol/sdk serves sdk.Extension.Containers. */
+function containerHandler<S extends Type<unknown>>(
+  spec: ContainerSpec<S>,
+): ContainerHandler {
+  const schema = spec.settings;
+  // A stored binding passed validate; one whose settings no longer match
+  // (a package upgrade changed the schema) runs nothing.
+  const config = (raw: unknown): ContainerConfig<Infer<S>> => {
+    const c = containerConfig(schema, raw);
+    if (c === undefined)
+      throw new ProtocolError(
+        Code.SandboxUnavailable,
+        "the binding's container settings don't match the provider's",
+      );
+    return c as ContainerConfig<Infer<S>>;
+  };
+  return {
+    validate: async (raw) => {
+      const c = isRecord(raw) ? raw : {};
+      if (schema !== undefined) {
+        const provider = c.provider ?? {};
+        if (!matches(schema, provider)) {
+          const diagnostics = diagnose(schema, provider).map((d) => ({
+            ...d,
+            path: `/provider${d.path}`,
+          }));
+          if (diagnostics.length > 0) throw new ConfigError(diagnostics);
+          throw new ProtocolError(Code.Invalid, "invalid container config");
+        }
+      }
+      try {
+        await spec.validate?.(config(c));
+      } catch (err) {
+        if (err instanceof ConfigError) throw err;
+        throw new ProtocolError(Code.Invalid, "invalid container config");
+      }
+    },
+    serve: async (method, raw, ctx) => {
+      switch (method) {
+        case "container_provider.plan": {
+          const p = params(ContainerProviderPlanParams, raw);
+          const plan = await spec.plan(
+            {
+              type: p.type,
+              owner: p.owner,
+              config: config(p.config.data),
+              paths: p.paths,
+              needs: p.needs,
+              launch: p.launch,
+              placement: p.placement ?? "",
+            },
+            ctx,
+          );
+          const out: ContainerPlan = { image: plan.image, data: plan.data };
+          if (plan.summary) out.summary = plan.summary;
+          return out;
+        }
+        case "container_provider.create": {
+          const p = params(ContainerProviderCreateParams, raw);
+          return containerCreated(
+            await spec.create({ plan: p.plan, labels: p.labels ?? {} }, ctx),
+          );
+        }
+        case "container_provider.signal": {
+          const p = params(ContainerProviderRefParams, raw);
+          await spec.signal(p.ref, p.signal ?? "", ctx);
+          return {};
+        }
+        case "container_provider.stop": {
+          const p = params(ContainerProviderRefParams, raw);
+          await spec.stop(p.ref, p.grace_millis ?? 0, ctx);
+          return {};
+        }
+        case "container_provider.inspect": {
+          const p = params(ContainerProviderRefParams, raw);
+          return containerState(await spec.inspect(p.ref, ctx));
+        }
+        case "container_provider.list": {
+          const p = params(ContainerProviderListParams, raw);
+          const states = await spec.list(p.owner, ctx);
+          return { containers: states.map(containerState) };
+        }
+        case "container_provider.remove": {
+          const p = params(ContainerProviderRefParams, raw);
+          await spec.remove(p.ref, ctx);
+          return {};
+        }
+        case "container_provider.forward": {
+          if (spec.forward === undefined) break;
+          const p = params(ContainerProviderForwardParams, raw);
+          const address = await spec.forward(config(p.config.data), ctx);
+          return address ? { address } : {};
+        }
+        case "container_provider.place": {
+          if (spec.place === undefined) break;
+          const p = params(ContainerProviderPlaceParams, raw);
+          const at = await spec.place(
+            {
+              owner: p.owner,
+              config: config(p.config.data),
+              prefer: p.prefer ?? "",
+            },
+            ctx,
+          );
+          const out: Placement = { id: at.id, daemon: at.daemon };
+          if (at.summary) out.summary = at.summary;
+          return out;
+        }
+        case "container_provider.site_run": {
+          if (spec.siteRun === undefined) break;
+          const p = params(ContainerProviderSiteRunParams, raw);
+          const c = p.command;
+          const r = await spec.siteRun(
+            p.placement,
+            {
+              argv: [...(c.argv ?? [])],
+              dir: c.dir ?? "",
+              env: [...(c.env ?? [])],
+              stdin: bytes(c.stdin),
+              timeoutMs: c.timeout_millis ?? 0,
+              toolbelt: c.toolbelt ?? "",
+              tokenFile: c.token_file ?? "",
+            },
+            ctx,
+          );
+          const out: SiteResult = { exit_code: r.exitCode };
+          const stdout = outputBytes(r.stdout);
+          const stderr = outputBytes(r.stderr);
+          if (stdout !== undefined) out.stdout = stdout;
+          if (stderr !== undefined) out.stderr = stderr;
+          if (r.truncated) out.truncated = true;
+          return out;
+        }
+        case "container_provider.collect": {
+          if (spec.collect === undefined) break;
+          const p = params(ContainerProviderRefParams, raw);
+          await spec.collect(p.ref, ctx);
+          return {};
+        }
+        case "container_provider.reattach": {
+          if (spec.reattach === undefined) break;
+          const p = params(ContainerProviderReattachParams, raw);
+          return containerCreated(
+            await spec.reattach(
+              p.ref,
+              {
+                pin: p.pin,
+                paths: p.paths,
+                tokenFile: p.token_file ?? "",
+                sameHost: p.same_host === true,
+              },
+              ctx,
+            ),
+          );
+        }
+      }
+      throw notFound(method);
+    },
+  };
+}
+
 /** Decodes a request's params, refusing malformed ones as jsonrpc.Params does in Go. */
 function params<S extends Type<unknown>>(schema: S, raw: unknown): Infer<S> {
   const p = raw ?? {};
@@ -1170,6 +1640,11 @@ export class Server {
   #ready = false;
   #draining = false;
   #stateDir = "";
+  #containerDirs: Record<string, string> = {};
+  #containerHost = "";
+  #formerHosts: string[] = [];
+  /** The container bindings the last configure named. */
+  #containerUses: ContainerUse[] = [];
   /** The sources the last configure registered, by name. */
   #sources = new Map<string, Registered>();
   /** Emissions' commits, by commit ID, until the host has had its chance to call them. */
@@ -1235,6 +1710,8 @@ export class Server {
           await served.routes.get(p.type)?.validate(p.config);
         if (p.kind === "verifier")
           await served.verifiers.get(p.type)?.validate(p.config);
+        if (p.kind === "container")
+          await served.containers.get(p.type)?.validate(p.config);
         return {};
       }
       case "operation.call":
@@ -1383,6 +1860,30 @@ export class Server {
         if (v === undefined) throw notFound(method);
         return v.verify(p, { host: this.host, signal });
       }
+      case "container_provider.plan":
+      case "container_provider.create":
+      case "container_provider.signal":
+      case "container_provider.stop":
+      case "container_provider.inspect":
+      case "container_provider.list":
+      case "container_provider.remove":
+      case "container_provider.forward":
+      case "container_provider.place":
+      case "container_provider.site_run":
+      case "container_provider.collect":
+      case "container_provider.reattach": {
+        const type = params(typed, raw).type;
+        const c = served.containers.get(type);
+        if (c === undefined) throw notFound(method);
+        return c.serve(method, raw, {
+          host: this.host,
+          signal,
+          dir: this.#containerDirs[type] ?? "",
+          hostLabel: this.#containerHost,
+          formerHosts: [...this.#formerHosts],
+          uses: this.#containerUses.filter((u) => u.provider === type),
+        });
+      }
       case "check.run": {
         const p = params(CheckRunParams, raw);
         const fn = served.checks.get(p.check);
@@ -1420,6 +1921,9 @@ export class Server {
       );
     this.#ready = true;
     this.#stateDir = p.state_dir;
+    this.#containerDirs = { ...(p.container_dirs ?? {}) };
+    this.#containerHost = p.container_host ?? "";
+    this.#formerHosts = [...(p.container_former_hosts ?? [])];
     return {
       protocol_version: Math.max(...common),
       manifest: this.#ext.manifest,
@@ -1452,6 +1956,7 @@ export class Server {
       }
     // Replaced only once the whole generation is read, so a refused one keeps the last.
     this.#sources = sources;
+    this.#containerUses = [...(p.containers ?? [])];
     const out: ConfigureResult = {
       kv_version: this.#ext.manifest.kv_version ?? 0,
     };
