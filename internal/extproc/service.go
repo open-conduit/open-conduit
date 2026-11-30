@@ -348,8 +348,14 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		if s.deps.SettleHold == nil {
 			return nil, protocol.Errorf(protocol.CodeUnsupported, "work.settle_hold")
 		}
-		// Only a hold this extension's start gate placed settles.
+		// Only a hold this extension's start gate placed settles. A Work
+		// it doesn't hold (never held, or settled under another key) is
+		// not_found, so the package can tell a stale record of its own from
+		// a failure, which crosses as internal.
 		id, err := s.deps.SettleHold(ctx, s.name, domain.ID(p.WorkID), p.Admit, p.Reason, p.Key)
+		if errors.Is(err, runtime.ErrHeld) {
+			return nil, protocol.Errorf(protocol.CodeNotFound, "the Work is not held by this extension's start gate")
+		}
 		if err != nil {
 			return nil, err
 		}
