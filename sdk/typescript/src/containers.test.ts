@@ -418,6 +418,8 @@ test("forwardAddress allows only a literal loopback or private IP", () => {
     "0.0.0.0",
     "::",
     "2001:db8::1",
+    "fd00::1%eth0",
+    "::1%lo0",
     "localhost",
     "",
   ])

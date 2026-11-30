@@ -29,7 +29,12 @@ export const ForwardServerName = "toolbelt.open-conduit.invalid";
  * name, or a public or unspecified address. It throws otherwise.
  */
 export function forwardAddress(host: string): void {
-  if (!(isIP(host) && (loopback(host) || privateIP(host))))
+  // Node's isIP accepts an IPv6 zone ID ("fd00::1%eth0"); Go's
+  // net.ParseIP doesn't, so the host refuses one.
+  if (
+    host.includes("%") ||
+    !(isIP(host) && (loopback(host) || privateIP(host)))
+  )
     throw new Error(
       `the provider named ${JSON.stringify(host)}, not a loopback or private IP address`,
     );
