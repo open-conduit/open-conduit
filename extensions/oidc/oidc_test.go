@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -309,4 +310,45 @@ func TestParseConfig(t *testing.T) {
 			t.Errorf("refused %s: %v", good, err)
 		}
 	}
+}
+
+// oidcIssuer is the fake identity provider as the shared verifier cases
+// see it: RS256 tokens under its published key, and forgeries signed by
+// another key under the same key ID.
+type oidcIssuer struct {
+	f       *fixture
+	forgery *rsa.PrivateKey
+}
+
+func (i oidcIssuer) Config() domain.Payload {
+	return domain.Payload{Schema: extension.IssuerConfigSchema, Data: i.f.config(nil)}
+}
+
+func (i oidcIssuer) Now() time.Time { return i.f.now }
+
+func (i oidcIssuer) claims(c conformance.CredentialClaims) map[string]any {
+	groups := any(nil)
+	if c.Groups != nil {
+		groups = c.Groups
+	}
+	return i.f.claims(map[string]any{"sub": c.Subject, "groups": groups, "exp": i.f.now.Add(c.ExpiresIn).Unix()})
+}
+
+func (i oidcIssuer) Sign(c conformance.CredentialClaims) string {
+	return sign(i.f.t, "RS256", "k1", i.f.key, i.claims(c))
+}
+
+func (i oidcIssuer) Forge(c conformance.CredentialClaims) string {
+	return sign(i.f.t, "RS256", "k1", i.forgery, i.claims(c))
+}
+
+func TestVerifierConformance(t *testing.T) {
+	forgery, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conformance.RunVerifier(t, func(t testing.TB) (extension.CredentialVerifier, conformance.CredentialIssuer) {
+		f := newFixture(t.(*testing.T))
+		return f.v, oidcIssuer{f: f, forgery: forgery}
+	})
 }
