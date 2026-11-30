@@ -53,6 +53,8 @@ The daemon is **not quiescent** while it has a live attempt, a finished attempt 
 
 Otherwise it is **quiescent until T**, the earliest `latest` among its obligations: the earliest core Timer, each ingress source's `NextDue`, each durable host duty, and each sleeping package task. If the process is stopped and started again by T, or earlier for a delivery, durable state carries on: a Timer fires once and a schedule slot follows its [six-hour catch-up](../schedule-extension/). Whatever wakes a stopped daemon has to hold deliveries until `/readyz` answers, because `github.delivery` Events and webhook POSTs can't be derived again.
 
+A running daemon reads the same answer to decide when its loop next needs storage: while it is quiescent and nothing commits, its passes read nothing until T ([host loop](../daemon-core-gate/#host-loop)).
+
 Every periodic duty of the host is listed in `hostDuties` (`internal/bootstrap/duties.go`), and each place that paces one carries a `//duty:<name>` comment; a test parses the package and fails on a ticker or elapsed-time pace that names no listed duty. A duty is one of two kinds:
 
 - **Durable** (retention, the workspace sweep, the scheduled backup, and a failed upload's retry to a backup destination): its next due time is in the `core.host.duties` namespace, so a restart keeps it. An awake daemon runs it when due. Retention carries six hours of slack, so its ten-minute pace doesn't wake a stopped daemon: it counts towards T only at due plus slack.

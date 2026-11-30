@@ -61,6 +61,12 @@ type taskClock struct {
 	// generation is the package process each sleep was asked for in. A new
 	// process has lost whatever the old one held in memory.
 	generation map[string]uint64
+	// scanned is the watches the latest scan for wakes read, and the store's
+	// commit count before it (idle.go): until either changes, another scan
+	// would find what that one did.
+	scanned    string
+	scannedAt  uint64
+	hasScanned bool
 }
 
 func (c *taskClock) init() {
@@ -174,6 +180,16 @@ func (d *daemon) wakeSleepingTasks(ctx context.Context, packages []*installed) {
 	if len(watches) == 0 {
 		return
 	}
+	// Only a commit wakes a watching task, so with none since the last scan
+	// of the same watches there is nothing new to find.
+	signature := fmt.Sprint(watches)
+	count, counted := d.commitCount()
+	c.mu.Lock()
+	unchanged := counted && c.hasScanned && c.scannedAt == count && c.scanned == signature
+	c.mu.Unlock()
+	if unchanged {
+		return
+	}
 	woken := []string{}
 	scanned := map[string]uint64{}
 	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
@@ -215,6 +231,7 @@ func (d *daemon) wakeSleepingTasks(ctx context.Context, packages []*installed) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.scanned, c.scannedAt, c.hasScanned = signature, count, counted
 	for _, key := range woken {
 		c.woken[key] = true
 	}

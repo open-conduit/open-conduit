@@ -252,6 +252,8 @@ type daemon struct {
 	reportedAt map[string]time.Time
 	wg         sync.WaitGroup
 	nudge      chan struct{}
+	// idle is whether the loop's next pass needs storage (idle.go).
+	idle idleGate
 	// workers are the sources and Work the pass's workers are busy with.
 	workers workerState
 	// passTimes records how long each pass and its phases take.
@@ -640,6 +642,11 @@ func Serve(ctx context.Context, o Options) (err error) {
 	}
 	if d.passTimes, err = newPassTimes(meter.Meter(telemetry.Scope)); err != nil {
 		return err
+	}
+	// The loop skips the passes over storage that would find nothing
+	// (idle.go), when the store says when it changed.
+	if commits, ok := rawDatabase(store).(storage.CommitNotifier); ok {
+		d.idle.commits = commits
 	}
 	if timer, ok := rawDatabase(store).(storage.TransactionTimer); ok {
 		if d.txTimes, err = newTxTimes(meter.Meter(telemetry.Scope)); err != nil {

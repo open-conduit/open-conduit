@@ -28,12 +28,13 @@ type passTimes struct {
 	mu     sync.Mutex
 	passes window
 	phases map[string]*window
-	// total counts every pass recorded, beyond the window.
-	total  uint64
-	pass   metric.Float64Histogram
-	phase  metric.Float64Histogram
-	since  func(time.Time) time.Duration
-	nowFor func() time.Time
+	// total counts every pass recorded, beyond the window, and read those
+	// that ran the phases that read storage (idle.go).
+	total, read uint64
+	pass        metric.Float64Histogram
+	phase       metric.Float64Histogram
+	since       func(time.Time) time.Duration
+	nowFor      func() time.Time
 }
 
 // window is a ring of the latest durations.
@@ -105,12 +106,16 @@ func (x *pass) phase(name string, fn func()) {
 	x.took[name] += x.t.since(start)
 }
 
-// done records the pass and its phases.
-func (x *pass) done(ctx context.Context) {
+// done records the pass and its phases. read is whether it ran the phases
+// that read storage.
+func (x *pass) done(ctx context.Context, read bool) {
 	whole := x.t.since(x.start)
 	p := x.t
 	p.mu.Lock()
 	p.total++
+	if read {
+		p.read++
+	}
 	p.passes.add(whole)
 	for name, d := range x.took {
 		w := p.phases[name]
@@ -147,7 +152,7 @@ func (d *daemon) loopCheck(context.Context) runtime.Check {
 		check.Detail = "no pass yet"
 		return check
 	}
-	check.Detail = fmt.Sprintf("latest %d of %d passes: %s", len(passes), p.total, spread(passes))
+	check.Detail = fmt.Sprintf("latest %d of %d passes: %s; %d of the %d read storage", len(passes), p.total, spread(passes), p.read, p.total)
 	for _, name := range passPhases {
 		if w := p.phases[name]; w != nil {
 			check.Items = append(check.Items, name+": "+spread(w.sorted()))
