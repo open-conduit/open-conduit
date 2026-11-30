@@ -276,7 +276,11 @@ func (g *openAPIGen) operation(rt *route) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", rt.method, e.Path, err)
 		}
-		body := map[string]any{"required": h.in != reflect.TypeFor[noBody](), "content": map[string]any{"application/json": map[string]any{"schema": s}}}
+		// Only a DELETE may come without a body (serve refuses any other
+		// request without JSON), so a noBody route's {} is optional there
+		// alone.
+		optional := h.in == reflect.TypeFor[noBody]() && rt.method == "DELETE"
+		body := map[string]any{"required": !optional, "content": map[string]any{"application/json": map[string]any{"schema": s}}}
 		op["requestBody"] = body
 	}
 	return op, nil

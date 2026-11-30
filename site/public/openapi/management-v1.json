@@ -6028,7 +6028,7 @@
               }
             }
           },
-          "required": false
+          "required": true
         },
         "responses": {
           "2XX": {
@@ -7766,7 +7766,7 @@
               }
             }
           },
-          "required": false
+          "required": true
         },
         "responses": {
           "2XX": {
@@ -7965,7 +7965,7 @@
               }
             }
           },
-          "required": false
+          "required": true
         },
         "responses": {
           "2XX": {

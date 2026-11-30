@@ -59,6 +59,11 @@ func TestOpenAPICoversEveryOperatorRoute(t *testing.T) {
 				t.Errorf("%s %s: filter %s is not a parameter", r.Method, r.Path, f)
 			}
 		}
+		// serve refuses a request without a JSON body unless it is a
+		// DELETE, so only a DELETE's body may be optional.
+		if body, ok := op["requestBody"].(map[string]any); ok && body["required"] != true && r.Method != "DELETE" {
+			t.Errorf("%s %s: its body is optional, but serve requires one", r.Method, r.Path)
+		}
 		if _, ok := op["responses"].(map[string]any)["4XX"]; !ok {
 			t.Errorf("%s %s: no error response", r.Method, r.Path)
 		}
@@ -112,6 +117,24 @@ func TestOpenAPIReferencesResolve(t *testing.T) {
 	}
 	if !bytes.Contains(b, []byte(`"openapi":"3.1.0"`)) {
 		t.Error("not an OpenAPI 3.1 document")
+	}
+}
+
+// A route that takes {} needs it unless it is a DELETE: serve refuses any
+// other request without a JSON body, and an idempotent one hashes it.
+func TestOpenAPIEmptyBodyRequiredButOnDelete(t *testing.T) {
+	paths := openAPIDoc(t, routes)["paths"].(map[string]any)
+	required := func(method, path string) any {
+		op := paths[path].(map[string]any)[method].(map[string]any)
+		return op["requestBody"].(map[string]any)["required"]
+	}
+	for _, path := range []string{"/v1/work/{id}/attach", "/v1/work/{id}/container-attach", "/v1/quiescence/stop"} {
+		if required("post", path) != true {
+			t.Errorf("POST %s: its {} body is optional", path)
+		}
+	}
+	if required("delete", "/v1/secrets/{id}") != false {
+		t.Error("DELETE /v1/secrets/{id}: its body is required")
 	}
 }
 
