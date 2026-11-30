@@ -19,13 +19,15 @@ import (
 // the first conversion left, each held to the conversion suite. Each backend
 // converting to itself runs in its own package.
 func TestPostgresConvertsWithSQLite(t *testing.T) {
+	if os.Getenv("OPEN_CONDUIT_TEST_POSTGRES") == "" {
+		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to convert between SQLite and PostgreSQL (make test-postgres starts one)")
+	}
 	sqliteSide := conformance.ConversionSide{Backend: sqlite.Backend, Location: func(_ *testing.T, dir string) string { return filepath.Join(dir, "conduit.db") }}
 	postgresSide := conformance.ConversionSide{Backend: postgres.Backend, Location: func(t *testing.T, _ string) string { return postgresLocation(t) }}
 	t.Run("sqlite_to_postgres", func(t *testing.T) {
 		conformance.RunConversion(t, conformance.ConversionHarness{Source: sqliteSide, Target: postgresSide})
 	})
 	t.Run("postgres_to_sqlite", func(t *testing.T) {
-		postgresLocation(t) // skips without a server
 		conformance.RunConversion(t, conformance.ConversionHarness{Source: postgresSide, Target: sqliteSide})
 	})
 	// The round trip converts SQLite state to PostgreSQL and back: its
