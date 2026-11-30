@@ -122,7 +122,7 @@ func RestoreReplicaInPlace(ctx context.Context, replica, stateDir string, o cli.
 	stage := filepath.Join(stateDir, ".restore-"+stamp)
 	source := backup.ReplicaSource{Database: replica, Artifacts: o.ArtifactsFrom, Archive: o.ArchiveFrom}
 	// The drain's origin is the state directory, where the stage is going.
-	restored, err := backup.RestoreReplica(ctx, source, stage, now, retentionExpired, sqlite.Name, restoreBackends, target, drainedReplica(ctx, withStartConfig(ctx, recordChoiceWith("", choice, nil), o.RestoreOptions, policy), stateDir, now))
+	restored, err := backup.RestoreReplica(ctx, source, stage, now, retentionExpired, sqlite.Name, restoreBackends, target, drainedReplica(ctx, withStartConfig(ctx, recordChoiceWith("", nil, choice, nil), o.RestoreOptions, policy), stateDir, now))
 	if err != nil {
 		return info, err
 	}

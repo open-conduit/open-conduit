@@ -117,9 +117,10 @@ func settleIntent(stateDir string) error {
 // refuses and says so; any other state there is refused with no record. It
 // isn't carried on from: the leftover may hold part of the steps after the
 // write, and a restore doesn't delete a database. A leftover at another
-// location is reported.
-func claimDatabase(ctx context.Context, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
-	backend, err := restoreBackends(backendName)
+// location is reported. backends binds this restore's password source,
+// which is used for location alone.
+func claimDatabase(ctx context.Context, backends backup.Backends, stateDir, location, digest, bundle, backendName string, report *cli.InPlaceReport) error {
+	backend, err := backends(backendName)
 	if err != nil {
 		return err
 	}
@@ -140,7 +141,14 @@ func claimDatabase(ctx context.Context, stateDir, location, digest, bundle, back
 		return fmt.Errorf("%s already holds state: restore into an empty location: %w", location, os.ErrExist)
 	}
 	if ok && prior.Location != location {
-		left, err := backend.Present(ctx, prior.Location)
+		// Another location, perhaps on another server, so it is asked with
+		// the environment's credentials: this restore's password source is
+		// for location alone.
+		plain, err := restoreBackends(backendName)
+		if err != nil {
+			return err
+		}
+		left, err := plain.Present(ctx, prior.Location)
 		if err != nil {
 			return err
 		}
@@ -253,18 +261,18 @@ func RestoreInPlace(ctx context.Context, bundle, stateDir string, o cli.RestoreO
 	}
 
 	if o.DatabaseLocation != "" {
-		if err := claimDatabase(ctx, stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
+		if err := claimDatabase(ctx, restoreBackendsFor(o), stateDir, o.DatabaseLocation, digest, bundle, info.Backend, report); err != nil {
 			return info, err
 		}
 	}
 	now := time.Now().UTC()
 	stamp := now.Format("20060102T150405Z")
 	stage := filepath.Join(stateDir, ".restore-"+stamp)
-	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackends, target, withStartConfig(ctx, recordChoiceWith(o.DatabaseLocation, choice, restoredArchiveChoice(o)), o, policy)); err != nil {
+	if err := backup.Restore(ctx, bundle, stage, trust, now, retentionExpired, restoreBackendsFor(o), target, withStartConfig(ctx, restoreRecord(o, choice), o, policy)); err != nil {
 		// Refused before the write: the record must not outlive it, or
 		// whatever is put at the location later would pass for a leftover.
 		if o.DatabaseLocation != "" {
-			if backend, lookup := restoreBackends(info.Backend); lookup == nil {
+			if backend, lookup := restoreBackendsFor(o)(info.Backend); lookup == nil {
 				if present, perr := backend.Present(ctx, o.DatabaseLocation); perr == nil && !present {
 					_ = os.Remove(filepath.Join(stateDir, restoreIntent))
 				}

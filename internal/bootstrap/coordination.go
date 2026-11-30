@@ -346,6 +346,9 @@ func restoreTarget(o cli.RestoreOptions) (backup.Target, *artifactsChoice, error
 	if o.ArchiveLocation != "" && o.ArchiveLocation == o.DatabaseLocation {
 		return backup.Target{}, nil, fmt.Errorf("the event archive and the database can't share a location: name a different one for --archive-location")
 	}
+	if err := checkRestorePasswords(o); err != nil {
+		return backup.Target{}, nil, err
+	}
 	archive, err := restoreArchive(o)
 	if err != nil {
 		return backup.Target{}, nil, err
@@ -389,16 +392,76 @@ func restoreArchive(o cli.RestoreOptions) (storage.EventArchiveBackend, error) {
 	if err != nil {
 		return nil, err
 	}
-	return b, nil
+	return archiveWithPassword(o.ArchiveBackend, b, passwordOf(o.ArchivePassword))
 }
 
 // restoredArchiveChoice is the archive choice a restore records: the one
-// the operator named, or nil for the directory's own.
+// the operator named, with the password source they named for it, or nil
+// for the directory's own.
 func restoredArchiveChoice(o cli.RestoreOptions) *archiveChoice {
 	if o.ArchiveLocation == "" {
 		return nil
 	}
-	return &archiveChoice{Backend: o.ArchiveBackend, Location: o.ArchiveLocation}
+	return &archiveChoice{Backend: o.ArchiveBackend, Location: o.ArchiveLocation, Password: passwordOf(o.ArchivePassword)}
+}
+
+// passwordOf is the storage.json password choice for a source the
+// operator named, or nil for none.
+func passwordOf(p *cli.PasswordSource) *passwordChoice {
+	if p == nil {
+		return nil
+	}
+	return &passwordChoice{Command: p.Command, Args: p.Args, File: p.File}
+}
+
+// checkRestorePasswords refuses a restore's password source for a location
+// it doesn't name, or one that isn't a valid source, before anything is
+// restored. A source is only ever the operator's, named for this restore:
+// never taken from the bundle or from the storage.json a restore replaces,
+// since a credential for one server must not be sent to another.
+func checkRestorePasswords(o cli.RestoreOptions) error {
+	if o.DatabasePassword != nil {
+		if o.DatabaseLocation == "" {
+			return fmt.Errorf("a database password source is for the database location the restore writes to: give --database-location too: %w", storage.ErrInvalid)
+		}
+		if err := passwordOf(o.DatabasePassword).check(); err != nil {
+			return fmt.Errorf("database %w", err)
+		}
+	}
+	if o.ArchivePassword != nil {
+		if o.ArchiveLocation == "" {
+			return fmt.Errorf("an event archive password source is for the archive location the restore writes to: give --archive-location too: %w", storage.ErrInvalid)
+		}
+		if err := passwordOf(o.ArchivePassword).check(); err != nil {
+			return fmt.Errorf("event archive %w", err)
+		}
+	}
+	return nil
+}
+
+// restoreBackendsFor is restoreBackends with the database password source
+// o names bound to the bundle's backend, so every connection the restore
+// opens to its destination (the presence checks, the claim and the restore
+// itself) asks it.
+func restoreBackendsFor(o cli.RestoreOptions) backup.Backends {
+	choice := passwordOf(o.DatabasePassword)
+	if choice == nil {
+		return restoreBackends
+	}
+	return func(name string) (storage.Backend, error) {
+		b, err := restoreBackends(name)
+		if err != nil {
+			return nil, err
+		}
+		return withPassword(name, b, choice)
+	}
+}
+
+// restoreRecord is the storage choice a restore records: the database
+// location and password source it wrote with, and the artifact store and
+// event archive it imported into.
+func restoreRecord(o cli.RestoreOptions, art *artifactsChoice) backup.Record {
+	return recordChoiceWith(o.DatabaseLocation, passwordOf(o.DatabasePassword), art, restoredArchiveChoice(o))
 }
 
 // recordChoice writes a restored directory's storage choice when its
@@ -407,21 +470,22 @@ func restoredArchiveChoice(o cli.RestoreOptions) *archiveChoice {
 // directory, before publishing, so the location is left to its default
 // (<state>/conduit.db, where the snapshot was restored).
 func recordChoice(stateDir, backendName string) error {
-	return recordChoiceWith("", nil, nil)(stateDir, backendName)
+	return recordChoiceWith("", nil, nil, nil)(stateDir, backendName)
 }
 
 // recordChoiceWith is recordChoice that also records the database location
-// a restore wrote to and the artifact backend and event archive it imported
-// into, when they are not the defaults.
-func recordChoiceWith(location string, art *artifactsChoice, arc *archiveChoice) backup.Record {
+// a restore wrote to and the password source it connected with, and the
+// artifact backend and event archive it imported into, when they are not
+// the defaults.
+func recordChoiceWith(location string, password *passwordChoice, art *artifactsChoice, arc *archiveChoice) backup.Record {
 	return func(stateDir, backendName string) error {
 		if backendName == "" {
 			backendName = sqlite.Name
 		}
-		if backendName == sqlite.Name && location == "" && art == nil && arc == nil {
+		if backendName == sqlite.Name && location == "" && password == nil && art == nil && arc == nil {
 			return nil
 		}
-		data, err := json.Marshal(storageChoice{Backend: backendName, Location: location, Artifacts: art, Archive: arc})
+		data, err := json.Marshal(storageChoice{Backend: backendName, Location: location, Password: password, Artifacts: art, Archive: arc})
 		if err != nil {
 			return err
 		}

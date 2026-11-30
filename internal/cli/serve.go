@@ -96,6 +96,9 @@ type ServeRequest struct {
 	// RestoreArchive and RestoreArchiveLocation are --restore's event
 	// archive, as backup restore's --archive and --archive-location.
 	RestoreArchive, RestoreArchiveLocation string
+	// RestoreDatabasePassword and RestoreArchivePassword are --restore's
+	// password sources for those locations, as backup restore's.
+	RestoreDatabasePassword, RestoreArchivePassword *PasswordSource
 	// RestoreStartConfig is --restore-start-config: the config to start on
 	// in place of the bundle's generation, published by the restore itself.
 	RestoreStartConfig string
@@ -162,7 +165,7 @@ func (o *operator) restoreBeforeServe(r ServeRequest) bool {
 	}
 	cx, cancel := offlineCtx()
 	defer cancel()
-	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
+	info, err := o.env.State.RestoreInPlace(cx, r.Restore, r.StateDir, RestoreOptions{ConfigPath: r.ConfigPath, PolicyPath: r.PolicyPath, DatabaseLocation: r.RestoreDatabaseLocation, DatabasePassword: r.RestoreDatabasePassword, ArchivePassword: r.RestoreArchivePassword, ArchiveBackend: r.RestoreArchive, ArchiveLocation: r.RestoreArchiveLocation, ArtifactBackend: r.RestoreArtifacts, ArtifactLocation: r.RestoreArtifactsLocation, ArtifactCommand: r.RestoreArtifactsCommand, ArtifactArgs: r.RestoreArtifactsArgs, StartConfig: r.RestoreStartConfig, Once: true, TrustKeys: r.RestoreTrustKeys, AcceptUnsigned: r.RestoreAcceptUnsigned})
 	if err != nil {
 		fmt.Fprintf(o.errOut, "open-conduit: serve --restore: %s\n", err)
 		return false
@@ -203,8 +206,10 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 // parseServe resolves serve's flags (shared with service install); code is
 // the exit code when they are invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
-	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr")
+	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-database-password-file", "restore-archive-password-command", "restore-archive-password-file", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr")
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
+	restoreDatabasePasswordArgs := fs.repeated("restore-database-password-arg")
+	restoreArchivePasswordArgs := fs.repeated("restore-archive-password-arg")
 	trustedProxy := fs.fs.Bool("management-trusted-proxy", false, "")
 	noTunnel := fs.fs.Bool("no-tunnel", false, "")
 	dryRun := fs.fs.Bool("dry-run", false, "")
@@ -284,6 +289,11 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	r.RestoreArchive, r.RestoreArchiveLocation = fs.get("restore-archive"), fs.get("restore-archive-location")
 	if r.Restore == "" && (r.RestoreArchive != "" || r.RestoreArchiveLocation != "") {
 		return ServeRequest{}, usageError(o.errOut, "--restore-archive and --restore-archive-location go with --restore BUNDLE")
+	}
+	r.RestoreDatabasePassword = passwordSource(fs.get("restore-database-password-command"), o.abs(fs.get("restore-database-password-file")), *restoreDatabasePasswordArgs)
+	r.RestoreArchivePassword = passwordSource(fs.get("restore-archive-password-command"), o.abs(fs.get("restore-archive-password-file")), *restoreArchivePasswordArgs)
+	if r.Restore == "" && (r.RestoreDatabasePassword != nil || r.RestoreArchivePassword != nil) {
+		return ServeRequest{}, usageError(o.errOut, "--restore-database-password-command, --restore-database-password-file, --restore-archive-password-command and --restore-archive-password-file (and their -arg) go with --restore BUNDLE")
 	}
 	r.RestoreReplica = o.abs(fs.get("restore-replica"))
 	r.RestoreArtifactsFrom, r.RestoreArchiveFrom = o.abs(fs.get("restore-artifacts-from")), o.abs(fs.get("restore-archive-from"))
