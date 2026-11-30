@@ -21,7 +21,7 @@ test("the description validates", async () => {
 test("validation catches a broken description", async () => {
   const config = await createConfig({ extends: ["recommended"] });
   const doc = JSON.parse(await readFile(description, "utf8"));
-  doc.paths["/v1/health"].get.responses["2XX"].content[
+  doc.paths["/v1/health"].get.responses["200"].content[
     "application/json"
   ].schema.properties.data = { $ref: "#/components/schemas/Missing" };
   const problems = await lintFromString({

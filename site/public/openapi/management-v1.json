@@ -149,6 +149,35 @@
       },
       "AddOperatorRequest": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "properties": {
+                  "role": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "role"
+                ]
+              },
+              {
+                "properties": {
+                  "grants": {
+                    "items": {
+                      "$ref": "#/components/schemas/GrantInput"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "grants"
+                ]
+              }
+            ]
+          }
+        ],
         "properties": {
           "act_for": {
             "type": "string"
@@ -169,6 +198,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "name"
+        ],
         "type": "object"
       },
       "Annotation": {
@@ -207,6 +239,32 @@
       },
       "ApplyConfigRequest": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "config": {
+                    "description": "Any JSON value."
+                  }
+                },
+                "required": [
+                  "config"
+                ]
+              },
+              {
+                "properties": {
+                  "config_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "config_text"
+                ]
+              }
+            ]
+          }
+        ],
         "properties": {
           "candidate_hash": {
             "type": "string"
@@ -221,10 +279,40 @@
             "type": "string"
           }
         },
+        "required": [
+          "candidate_hash",
+          "expected_generation"
+        ],
         "type": "object"
       },
       "ApplyIncludeRequest": {
         "additionalProperties": false,
+        "allOf": [
+          {
+            "oneOf": [
+              {
+                "properties": {
+                  "fragment": {
+                    "description": "Any JSON value."
+                  }
+                },
+                "required": [
+                  "fragment"
+                ]
+              },
+              {
+                "properties": {
+                  "fragment_text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "fragment_text"
+                ]
+              }
+            ]
+          }
+        ],
         "properties": {
           "expected_hash": {
             "type": "string"
@@ -236,6 +324,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "expected_hash"
+        ],
         "type": "object"
       },
       "Artifact": {
@@ -853,6 +944,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "ref"
+        ],
         "type": "object"
       },
       "ControlRequest": {
@@ -1509,6 +1603,10 @@
             "type": "string"
           }
         },
+        "required": [
+          "role",
+          "scope"
+        ],
         "type": "object"
       },
       "GroupGrant": {
@@ -1543,6 +1641,11 @@
             "type": "string"
           }
         },
+        "required": [
+          "group",
+          "role",
+          "scope"
+        ],
         "type": "object"
       },
       "Health": {
@@ -1630,6 +1733,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "version"
+        ],
         "type": "object"
       },
       "InstalledRelease": {
@@ -1759,6 +1865,10 @@
             "type": "string"
           }
         },
+        "required": [
+          "external_id",
+          "source"
+        ],
         "type": "object"
       },
       "LaunchPhase": {
@@ -2320,6 +2430,11 @@
             "type": "string"
           }
         },
+        "required": [
+          "delivery_id",
+          "scope_id",
+          "type"
+        ],
         "type": "object"
       },
       "PostWorkRequest": {
@@ -2347,6 +2462,11 @@
             "type": "string"
           }
         },
+        "required": [
+          "binding",
+          "kind",
+          "scope_id"
+        ],
         "type": "object"
       },
       "PutIssuerRequest": {
@@ -2371,6 +2491,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "type"
+        ],
         "type": "object"
       },
       "PutSecretRequest": {
@@ -2383,6 +2506,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "value"
+        ],
         "type": "object"
       },
       "Quiescence": {
@@ -2610,6 +2736,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "binding"
+        ],
         "type": "object"
       },
       "Rebound": {
@@ -2767,6 +2896,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "token_id"
+        ],
         "type": "object"
       },
       "Revoked": {
@@ -2791,6 +2923,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "expected_token_id"
+        ],
         "type": "object"
       },
       "Rotated": {
@@ -3496,6 +3631,9 @@
             "type": "string"
           }
         },
+        "required": [
+          "type"
+        ],
         "type": "object"
       },
       "Trigger": {
@@ -3559,6 +3697,9 @@
             "description": "Any JSON value."
           }
         },
+        "required": [
+          "config"
+        ],
         "type": "object"
       },
       "ValidatedConfig": {
@@ -3688,6 +3829,11 @@
             "type": "string"
           }
         },
+        "required": [
+          "correlation_key",
+          "delivery_id",
+          "type"
+        ],
         "type": "object"
       },
       "Work": {
@@ -4025,7 +4171,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4071,7 +4217,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -4080,7 +4226,18 @@
                 }
               }
             },
-            "description": "The artifact's bytes, or the one byte range a `Range` header asks for (206)."
+            "description": "The artifact's bytes."
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "contentMediaType": "application/octet-stream",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "The one byte range a `Range` header asks for."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -4139,7 +4296,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4185,7 +4342,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4234,7 +4391,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4303,7 +4460,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4350,7 +4507,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4407,7 +4564,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4423,7 +4580,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Created: what the request made, in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -4467,7 +4624,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4527,7 +4684,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4574,7 +4731,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4620,7 +4777,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4679,7 +4836,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4726,7 +4883,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4772,7 +4929,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4853,7 +5010,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4913,7 +5070,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4969,7 +5126,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5018,7 +5175,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5063,7 +5220,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5120,7 +5277,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5214,7 +5371,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5271,7 +5428,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5288,6 +5445,24 @@
               }
             },
             "description": "Success: the data in its envelope."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Event"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created: what the request made, in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -5327,7 +5502,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5408,7 +5583,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5424,7 +5599,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -5455,7 +5630,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5536,7 +5711,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5552,7 +5727,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -5614,7 +5789,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5660,7 +5835,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5741,7 +5916,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5757,7 +5932,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -5788,7 +5963,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5834,7 +6009,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5880,7 +6055,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5926,7 +6101,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -5972,7 +6147,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6031,7 +6206,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6091,7 +6266,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6201,7 +6376,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6247,7 +6422,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6313,7 +6488,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6370,7 +6545,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6448,7 +6623,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6494,7 +6669,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6551,7 +6726,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6650,7 +6825,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6667,6 +6842,24 @@
               }
             },
             "description": "Success: the data in its envelope."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Acted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created: what the request made, in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -6697,7 +6890,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6778,7 +6971,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6794,7 +6987,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -6825,7 +7018,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6906,7 +7099,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6953,7 +7146,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7009,7 +7202,7 @@
           "required": false
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7074,7 +7267,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7159,7 +7352,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7205,7 +7398,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7352,7 +7545,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7409,7 +7602,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7425,7 +7618,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Created: what the request made, in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -7487,7 +7680,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7542,7 +7735,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7599,7 +7792,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7698,7 +7891,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7715,6 +7908,24 @@
               }
             },
             "description": "Success: the data in its envelope."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Acted"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Created: what the request made, in its envelope."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -7769,7 +7980,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7840,7 +8051,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7856,7 +8067,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -7887,7 +8098,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7968,7 +8179,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8039,7 +8250,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8110,7 +8321,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8126,7 +8337,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8181,7 +8392,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8197,7 +8408,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8228,7 +8439,7 @@
           }
         ],
         "responses": {
-          "2XX": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8309,7 +8520,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8325,7 +8536,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8380,7 +8591,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8396,7 +8607,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8451,7 +8662,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8467,7 +8678,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"
@@ -8564,7 +8775,7 @@
           "required": true
         },
         "responses": {
-          "2XX": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
@@ -8580,7 +8791,7 @@
                 }
               }
             },
-            "description": "Success: the data in its envelope."
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
           },
           "4XX": {
             "$ref": "#/components/responses/Error"

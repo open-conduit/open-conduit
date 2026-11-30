@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -255,16 +256,24 @@ func (g *openAPIGen) operation(rt *route) (map[string]any, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: %w", rt.method, e.Path, err)
 		}
-		responses["2XX"] = map[string]any{
-			"description": "Success: the data in its envelope.",
-			"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{
-				"type": "object", "required": []string{"data"}, "properties": map[string]any{"data": s},
-			}}},
+		for _, status := range h.statuses {
+			responses[strconv.Itoa(status)] = map[string]any{
+				"description": successDescription(status),
+				"content": map[string]any{"application/json": map[string]any{"schema": map[string]any{
+					"type": "object", "required": []string{"data"}, "properties": map[string]any{"data": s},
+				}}},
+			}
 		}
 	case h.name == "artifactContent":
-		responses["2XX"] = map[string]any{
-			"description": "The artifact's bytes, or the one byte range a `Range` header asks for (206).",
-			"content":     map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "contentMediaType": "application/octet-stream"}}},
+		for _, status := range h.statuses {
+			d := "The artifact's bytes."
+			if status == 206 {
+				d = "The one byte range a `Range` header asks for."
+			}
+			responses[strconv.Itoa(status)] = map[string]any{
+				"description": d,
+				"content":     map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "contentMediaType": "application/octet-stream"}}},
+			}
 		}
 	case h.name == "openTerminal":
 		responses["101"] = map[string]any{"description": "A WebSocket to the Work's terminal."}
@@ -284,6 +293,19 @@ func (g *openAPIGen) operation(rt *route) (map[string]any, error) {
 		op["requestBody"] = body
 	}
 	return op, nil
+}
+
+// successDescription says what a success status means in this API.
+func successDescription(status int) string {
+	switch status {
+	case 200:
+		return "Success: the data in its envelope."
+	case 201:
+		return "Created: what the request made, in its envelope."
+	case 202:
+		return "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+	}
+	return "Success."
 }
 
 // apiRoute is rt as APIRoutes reports it.
@@ -375,23 +397,61 @@ func (g *openAPIGen) schema(t reflect.Type, request bool) (map[string]any, error
 
 // object is a struct's schema: each field encoding/json writes, embedded
 // structs' fields in place. A response's fields without omitempty are
-// required; a request's are all optional, and it takes no others.
+// required. A request takes no other fields, and requires those its
+// handler refuses it without: each tagged `api:"required"`, and of each
+// group tagged `api:"oneof=GROUP"` exactly one, or `api:"anyof=GROUP"` at
+// least one.
 func (g *openAPIGen) object(t reflect.Type, request bool) (map[string]any, error) {
-	props, required := map[string]any{}, []string{}
-	if err := g.fields(t, request, props, &required); err != nil {
+	o := objectFields{props: map[string]any{}, groups: map[string][]string{}, exclusive: map[string]bool{}}
+	if err := g.fields(t, request, &o); err != nil {
 		return nil, err
 	}
-	sort.Strings(required)
-	out := map[string]any{"type": "object", "properties": props}
+	sort.Strings(o.required)
+	out := map[string]any{"type": "object", "properties": o.props}
+	if len(o.required) > 0 {
+		out["required"] = o.required
+	}
 	if request {
 		out["additionalProperties"] = false
-	} else if len(required) > 0 {
-		out["required"] = required
+		names := make([]string, 0, len(o.groups))
+		for name := range o.groups {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		var allOf []any
+		for _, name := range names {
+			var alts []any
+			// Each alternative names its field's schema as well as
+			// requiring it, so a generated client's types say which.
+			for _, f := range o.groups[name] {
+				alts = append(alts, map[string]any{"required": []string{f}, "properties": map[string]any{f: o.props[f]}})
+			}
+			kind := "anyOf"
+			if o.exclusive[name] {
+				kind = "oneOf"
+			}
+			allOf = append(allOf, map[string]any{kind: alts})
+		}
+		// Under allOf, as a constraint beside the properties: a generated
+		// client then joins it to them rather than offering it instead.
+		if len(allOf) > 0 {
+			out["allOf"] = allOf
+		}
 	}
 	return out, nil
 }
 
-func (g *openAPIGen) fields(t reflect.Type, request bool, props map[string]any, required *[]string) error {
+// objectFields is a struct's fields as object collects them: each one's
+// schema, those required, and a request's groups of alternatives by name
+// (exclusive for oneof).
+type objectFields struct {
+	props     map[string]any
+	required  []string
+	groups    map[string][]string
+	exclusive map[string]bool
+}
+
+func (g *openAPIGen) fields(t reflect.Type, request bool, o *objectFields) error {
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
 		tag := f.Tag.Get("json")
@@ -405,7 +465,7 @@ func (g *openAPIGen) fields(t reflect.Type, request bool, props map[string]any, 
 				ft = ft.Elem()
 			}
 			if ft.Kind() == reflect.Struct {
-				if err := g.fields(ft, request, props, required); err != nil {
+				if err := g.fields(ft, request, o); err != nil {
 					return err
 				}
 				continue
@@ -428,9 +488,23 @@ func (g *openAPIGen) fields(t reflect.Type, request bool, props map[string]any, 
 		if !omit && !request && f.Type.Kind() == reflect.Pointer {
 			s = map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
 		}
-		props[name] = s
-		if !omit {
-			*required = append(*required, name)
+		o.props[name] = s
+		if !request {
+			if !omit {
+				o.required = append(o.required, name)
+			}
+			continue
+		}
+		switch api := f.Tag.Get("api"); {
+		case api == "":
+		case api == "required":
+			o.required = append(o.required, name)
+		case strings.HasPrefix(api, "oneof=") || strings.HasPrefix(api, "anyof="):
+			group := api[len("oneof="):]
+			o.groups[group] = append(o.groups[group], name)
+			o.exclusive[group] = strings.HasPrefix(api, "oneof=")
+		default:
+			return fmt.Errorf("%s.%s: api tag %q is not required, oneof=GROUP or anyof=GROUP", t.Name(), f.Name, api)
 		}
 	}
 	return nil

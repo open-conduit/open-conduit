@@ -171,6 +171,11 @@ func TestOpenAPIDetectsDrift(t *testing.T) {
 		wirePostWorkRequest
 		Extra string `json:"extra"`
 	}
+	type requiredDropped struct {
+		ScopeID string `json:"scope_id" api:"required"`
+		Kind    string `json:"kind" api:"required"`
+		Binding string `json:"binding"`
+	}
 	type renamedField struct {
 		Work    wireWork `json:"work"`
 		EventID string   `json:"created_event_id"`
@@ -197,6 +202,14 @@ func TestOpenAPIDetectsDrift(t *testing.T) {
 			return rs
 		},
 		"a request body dropped": func(rs []route) []route { find(rs, "POST", "/v1/drain").handler.in = nil; return rs },
+		"a required request field unmarked": func(rs []route) []route {
+			find(rs, "POST", "/v1/work").handler.in = reflect.TypeFor[requiredDropped]()
+			return rs
+		},
+		"a success status changed": func(rs []route) []route {
+			find(rs, "POST", "/v1/work").handler.statuses = []int{200}
+			return rs
+		},
 		"a list filter added": func(rs []route) []route {
 			listFilters["runs"] = append(slices.Clone(listFilters["runs"]), "extra")
 			return rs
@@ -248,4 +261,73 @@ func find(t *testing.T, method, path string) *route {
 	}
 	t.Fatalf("no route %s %s", method, path)
 	return nil
+}
+
+// Each operation lists the statuses its route declares, 200 unless it
+// names others, and nothing as a range; a request lists the fields its
+// type tags required, and its groups of alternatives.
+func TestOpenAPIStatusesAndRequiredFields(t *testing.T) {
+	doc := openAPIDoc(t, routes)
+	paths := doc["paths"].(map[string]any)
+	successes := func(method, path string) []string {
+		var out []string
+		for k := range paths[path].(map[string]any)[method].(map[string]any)["responses"].(map[string]any) {
+			if k != "4XX" && k != "5XX" {
+				out = append(out, k)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	for _, c := range []struct {
+		method, path string
+		want         []string
+	}{
+		{"get", "/v1/health", []string{"200"}},
+		{"post", "/v1/work", []string{"201"}},
+		{"post", "/v1/events", []string{"200", "201"}},
+		{"post", "/v1/work/{id}/cancel", []string{"202"}},
+		{"get", "/v1/artifacts/{id}/content", []string{"200", "206"}},
+		{"get", "/v1/work/{id}/terminal", []string{"101"}},
+	} {
+		if got := successes(c.method, c.path); !slices.Equal(got, c.want) {
+			t.Errorf("%s %s: successes %v, want %v", c.method, c.path, got, c.want)
+		}
+	}
+	b, _ := json.Marshal(doc)
+	if bytes.Contains(b, []byte(`"2XX"`)) {
+		t.Error("a success is given as a range")
+	}
+	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	required := func(name string) any { return schemas[name].(map[string]any)["required"] }
+	if got, _ := json.Marshal(required("PostWorkRequest")); string(got) != `["binding","kind","scope_id"]` {
+		t.Errorf("POST /v1/work requires %s", got)
+	}
+	if got := required("ControlRequest"); got != nil {
+		t.Errorf("a control requires %v", got)
+	}
+	apply, _ := json.Marshal(schemas["ApplyConfigRequest"].(map[string]any)["allOf"])
+	if !bytes.Contains(apply, []byte(`"oneOf"`)) || !bytes.Contains(apply, []byte(`"required":["config"]`)) || !bytes.Contains(apply, []byte(`"required":["config_text"]`)) {
+		t.Errorf("config apply's config or config_text: %s", apply)
+	}
+	operator, _ := json.Marshal(schemas["AddOperatorRequest"].(map[string]any)["allOf"])
+	if !bytes.Contains(operator, []byte(`"anyOf"`)) {
+		t.Errorf("an operator's role or grants: %s", operator)
+	}
+}
+
+// An api tag the generator doesn't know is refused, not ignored.
+func TestOpenAPIRefusesUnknownAPITag(t *testing.T) {
+	type badTag struct {
+		Name string `json:"name" api:"mandatory"`
+	}
+	rs := slices.Clone(routes)
+	for i := range rs {
+		if rs[i].method == "POST" && routePath(&rs[i]) == "/v1/work" {
+			rs[i].handler.in = reflect.TypeFor[badTag]()
+		}
+	}
+	if _, err := openAPI(rs); err == nil || !strings.Contains(err.Error(), "mandatory") {
+		t.Fatalf("an unknown api tag: %v", err)
+	}
 }

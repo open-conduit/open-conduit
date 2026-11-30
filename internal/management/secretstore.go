@@ -255,7 +255,7 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 
 // wirePutSecretRequest is the body of PUT /v1/secrets/{id}.
 type wirePutSecretRequest struct {
-	Value *string `json:"value"`
+	Value *string `json:"value" api:"required"`
 	Store string  `json:"store"`
 }
 

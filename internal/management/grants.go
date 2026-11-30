@@ -17,8 +17,8 @@ import (
 // daemon-wide (an operator's role), since what it governs (the whole
 // config, secrets, operators) is the daemon's, not a scope's.
 type Grant struct {
-	Scope domain.ID `json:"scope"`
-	Role  string    `json:"role"`
+	Scope domain.ID `json:"scope" api:"required"`
+	Role  string    `json:"role" api:"required"`
 }
 
 // maxGrants bounds the grants one credential or issuer carries.
@@ -355,9 +355,9 @@ func grantsOf(table []groupGrant, groups []string) []Grant {
 // groupGrant is one row of an issuer's scoped group table: members of
 // Group hold Role at Scope.
 type groupGrant struct {
-	Group string    `json:"group"`
-	Scope domain.ID `json:"scope"`
-	Role  string    `json:"role"`
+	Group string    `json:"group" api:"required"`
+	Scope domain.ID `json:"scope" api:"required"`
+	Role  string    `json:"role" api:"required"`
 }
 
 // readGrants is the shape GET /auth/operators and the issuer routes show

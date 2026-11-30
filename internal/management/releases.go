@@ -19,7 +19,7 @@ const installTimeout = 5 * time.Minute
 
 // wireInstallReleaseRequest is the body of POST /v1/releases/install.
 type wireInstallReleaseRequest struct {
-	Version string `json:"version"`
+	Version string `json:"version" api:"required"`
 }
 
 // installRelease is POST /releases/install: put the latest release in
