@@ -807,6 +807,19 @@ func TestRecoverReattachesOffTheHost(t *testing.T) {
 	if _, err := e.Recover(context.Background(), r, state); !errors.Is(err, extension.ErrNotAdoptable) {
 		t.Fatalf("recover without a container: %v", err)
 	}
+	// A host that can't re-acknowledge the segment (it lost the lease)
+	// asks for no wrapper, so the provider never gives the run to one
+	// nobody tracks, and leaves nothing behind.
+	lost := &offHost{}
+	r, _ = request("exec-moved", 2, `{"command":"true"}`)
+	r.Context.Container = lost
+	r.PersistRecovery = func(domain.Payload) error { return errors.New("lease lost") }
+	if _, err := e.Recover(context.Background(), r, state); err == nil || len(lost.runs) != 0 {
+		t.Fatalf("recover after a failed re-acknowledgement: %v, reattached %v", err, lost.runs)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "runs", hex.EncodeToString(sum[:16]), strings.Repeat("a", 32))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a failed re-acknowledgement left its run directory: %v", err)
+	}
 
 	container := &offHost{}
 	r, saved := request("exec-moved", 2, `{"command":"true"}`)

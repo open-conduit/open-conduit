@@ -38,6 +38,11 @@ type containerState struct {
 	reconciling atomic.Bool
 	// hosts are this installation's container labels (containerHosts).
 	hosts atomic.Pointer[extension.ContainerHosts]
+	// instance is this host's identity (instanceOwner), which no other
+	// machine shares even with its state at the same path: pinned with
+	// each container, so a reattach knows whether it is on the host that
+	// launched it (extension.ContainerBinding.Instance).
+	instance string
 	// failed is what the last reconcile pass couldn't do (a container it
 	// couldn't collect among it), for doctor; nil when it did it all.
 	mu     sync.Mutex
@@ -59,6 +64,13 @@ func (d *daemon) openContainers(ctx context.Context) error {
 		return fmt.Errorf("the container host label: %w", err)
 	}
 	d.containers.hosts.Store(&hosts)
+	// Without an identity no host counts as the one that launched a
+	// container, which only refuses more reattaches.
+	if instance, err := instanceOwner(d.o.StateDir); err == nil {
+		d.containers.instance = instance
+	} else {
+		d.log.Warn("no instance identity for container pins: a reattach won't count as on the launching host", "error", err)
+	}
 	return nil
 }
 
@@ -280,6 +292,7 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 		Env:         env,
 		Records:     d.containerRecords(state.ExecutionID),
 		Home:        home,
+		Instance:    d.containers.instance,
 		WorkHome:    workHome,
 		Pin: func(c extension.ContainerPin) error {
 			c.Provider = desc.Provider

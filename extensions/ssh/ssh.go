@@ -414,12 +414,10 @@ type Run struct {
 	// starting it, and acts for the run only while the remote names it.
 	// Map is where each path the run was launched with is on this host,
 	// as [launched, here] prefixes, for what comes back. LocalToolbelt is
-	// this host's socket the run's toolbelt path is forwarded to, and
-	// Port the remote port the run's gateway proxy is forwarded to.
+	// this host's socket the run's toolbelt path is forwarded to.
 	Attach        string      `json:"attach,omitempty"`
 	Map           [][2]string `json:"map,omitempty"`
 	LocalToolbelt string      `json:"local_toolbelt,omitempty"`
-	Port          string      `json:"port,omitempty"`
 }
 
 // RunRecord is the provider's record of a run that the host pins
@@ -559,10 +557,11 @@ func (p *Provider) Create(ctx context.Context, plan extension.ContainerPlan, lab
 // alive on a host cut off from the state neither signals, stops nor
 // collects it, and replaces its token file with the execution's current
 // token. The new helper forwards the run's toolbelt path to this host's
-// socket (and its gateway's port to a gateway here), waits for the run and
-// copies everything it has in its write grants back to this host's paths
-// for them (ContainerReattach.Map), in full, since this host has no
-// manifest of what it copied there.
+// socket, waits for the run and copies everything it has in its write
+// grants back to this host's paths for them (ContainerReattach.Map), in
+// full, since this host has no manifest of what it copied there. A run
+// behind an egress gateway is refused: its proxy's remote port is still
+// held by the old helper's session.
 //
 // The record pinned with the segment is the host's, so its write grants
 // are trusted as the helper's own record is; the remote's never is. A
@@ -583,11 +582,17 @@ func (p *Provider) Reattach(ctx context.Context, ref extension.ContainerRef, at 
 	if !filepath.IsAbs(at.Paths.Records) || !filepath.IsAbs(at.Paths.Run) {
 		return extension.ContainerCreated{}, errors.New("incomplete reattach")
 	}
-	same := at.Pin.Paths != nil && at.Pin.Paths.Records == at.Paths.Records
+	// A run behind a gateway reaches it on the remote port its first
+	// helper forwarded, which that helper's sshd session holds until the
+	// remote notices the connection is gone (hours, with TCP's defaults):
+	// a new helper can't take the port over, so the run is retried.
+	if rec.Gateway {
+		return extension.ContainerCreated{}, fmt.Errorf("run %s is behind an egress gateway whose port the old helper's session still holds on %s", ref.ID, s.Endpoint())
+	}
 	var pairs [][2]string
 	for _, w := range rec.Write {
 		here, ok := at.Map(w)
-		if !ok && !same {
+		if !ok && !at.SameHost {
 			return extension.ContainerCreated{}, fmt.Errorf("the write grant %s was the launching host's, and this host has no path for it", w)
 		}
 		pairs = append(pairs, [2]string{w, here})
@@ -606,25 +611,19 @@ func (p *Provider) Reattach(ctx context.Context, ref extension.ContainerRef, at 
 		return extension.ContainerCreated{}, err
 	}
 	nonce := hex.EncodeToString(b)
-	args := []string{id, nonce}
+	// The old helper's forward left its socket at the run's toolbelt
+	// path, and sshd binds a remote forward over an existing socket only
+	// when its own StreamLocalBindUnlink says so (by default it doesn't),
+	// so the remote removes it before the new helper connects.
+	args := []string{id, nonce, rec.Toolbelt}
 	if tokenPath != "" {
 		args = append(args, tokenPath)
 	}
-	out, err := p.ssh(ctx, s, token, scriptReattach, args...)
-	if err != nil {
+	if _, err := p.ssh(ctx, s, token, scriptReattach, args...); err != nil {
 		return extension.ContainerCreated{}, fmt.Errorf("could not reattach to run %s: %v", ref.ID, err)
 	}
-	port := ""
-	for _, line := range strings.Split(string(out), "\n") {
-		if v, ok := strings.CutPrefix(line, "port "); ok && regexp.MustCompile(`^[0-9]{1,5}$`).MatchString(strings.TrimSpace(v)) {
-			port = strings.TrimSpace(v)
-		}
-	}
-	if rec.Gateway && port == "" {
-		return extension.ContainerCreated{}, fmt.Errorf("run %s is behind a gateway whose port the remote doesn't record", ref.ID)
-	}
 	run := Run{ID: id, Ref: ref.ID, SSH: p.sshArgv(s), Host: s.Host, Root: p.o.Root, Write: rec.Write, Keep: rec.Keep, Toolbelt: rec.Toolbelt,
-		Gateway: rec.Gateway, Allow: rec.Allow, Attach: nonce, Map: pairs, LocalToolbelt: at.Paths.Toolbelt, Port: port}
+		Attach: nonce, Map: pairs, LocalToolbelt: at.Paths.Toolbelt}
 	raw, _ := json.Marshal(run)
 	if err := os.MkdirAll(at.Paths.Records, 0o700); err != nil {
 		return extension.ContainerCreated{}, err

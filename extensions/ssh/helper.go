@@ -228,12 +228,7 @@ func (h *helper) attach(port string, sigs <-chan os.Signal) (int, error) {
 		start = append(start, "-R", run.Root+run.Toolbelt+":"+local, "-o", "StreamLocalBindUnlink=yes")
 	}
 	if port != "" {
-		// A reattached run's proxy is on the port it started with.
-		remote := port
-		if run.Port != "" {
-			remote = run.Port
-		}
-		start = append(start, "-R", "127.0.0.1:"+remote+":127.0.0.1:"+port)
+		start = append(start, "-R", "127.0.0.1:"+port+":127.0.0.1:"+port)
 	}
 	if run.Toolbelt != "" || port != "" {
 		start = append(start, "-o", "ExitOnForwardFailure=yes")

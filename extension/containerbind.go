@@ -46,6 +46,12 @@ type ContainerBinding struct {
 	MaxScan                    int
 	// Home expands ~ in the grant.
 	Home string
+	// Instance is this host's identity: random, kept in its own state
+	// directory rather than the shared store, so no other machine has it
+	// even with its state at the same path. It is pinned with each
+	// container, and a reattach is on the launching host only when it
+	// matches (ContainerReattach.SameHost).
+	Instance string
 	// WorkHome is the Work's own home (ExecutionContext.ContainerHome):
 	// granted read-write and an exception to the protected set for this
 	// Work's containers only. Empty gives the container none.
@@ -507,7 +513,7 @@ func (c *BoundContainer) Launch(ctx context.Context, needs SandboxNeeds, l Sandb
 		tokenFile = CanonicalPath(tokenFile)
 	}
 	pin := ContainerPin{Digest: plan.Digest, Summary: plan.Summary, Image: plan.Image, Daemon: created.Daemon, ID: created.Ref.ID, Run: g.Run, At: b.Now(), CPUs: cfg.Limits.CPUs, Memory: cfg.Limits.Memory,
-		Paths: &launched, TokenFile: tokenFile, Record: created.Record}
+		Paths: &launched, TokenFile: tokenFile, Record: created.Record, Instance: b.Instance}
 	if atSite {
 		pin.Workspace, pin.Site = g.Workspace, res.Site
 	}
@@ -756,7 +762,7 @@ func (c *BoundContainer) Adopt(ctx context.Context, alive bool) (ContainerExit, 
 // the host that launched it (not at its site, nor in its run directory)
 // is only on that host, so a run reattached from another one would write
 // its work to nowhere: it is refused unless this host is that one (the
-// same records directory).
+// pin's Instance is this host's).
 func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan, error) {
 	b := c.b
 	pin := b.Pinned
@@ -773,7 +779,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 		return SandboxPlan{}, fmt.Errorf("%w: the run directory %s is not one of this host's", ErrNotAdoptable, run)
 	}
 	from := *pin.Paths
-	sameHost := from.Records == b.Records
+	sameHost := pin.Instance != "" && pin.Instance == b.Instance
 	if !sameHost && from.Site == "" && from.Workspace != "" && !Within(from.Workspace, []string{from.Run}) {
 		return SandboxPlan{}, fmt.Errorf("%w: the run's workspace %s was on the host that launched it", ErrNotAdoptable, from.Workspace)
 	}
@@ -799,7 +805,7 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 		here.Workspace = from.Workspace
 	}
 	end := phase(b.Phase, "container reattach")
-	created, err := b.Provider.(ContainerReattacher).Reattach(ctx, ContainerRef{ID: pin.ID, Labels: st.Ref.Labels}, ContainerReattach{Pin: *pin, Paths: here, TokenFile: b.TokenFile})
+	created, err := b.Provider.(ContainerReattacher).Reattach(ctx, ContainerRef{ID: pin.ID, Labels: st.Ref.Labels}, ContainerReattach{Pin: *pin, Paths: here, TokenFile: b.TokenFile, SameHost: sameHost})
 	if err == nil && len(created.Argv) == 0 {
 		err = errors.New("the provider returned no wrapper")
 	}

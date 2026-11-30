@@ -15,8 +15,7 @@ import (
 // stub), secrets (removed by the stub before anything runs), started (the
 // host's time the helper started it, so a recovered run is proved against
 // the host's clock), pid (the stub's, the leader of its own session and
-// group), port (the remote port its egress gateway's proxy is forwarded
-// to, behind one), stamp (when its upload finished: anything newer comes
+// group), stamp (when its upload finished: anything newer comes
 // back), exit (the stub's status) and attached (the nonce of the helper a
 // reattach gave the run, once one has: no other helper acts for it).
 
@@ -84,24 +83,25 @@ mkdir -p "$R/" && tar -xf - -C "$R/" && : > "$d/stamp"`
 	scriptRun = `d="$D/$1"; cd "$d" || exit 125
 [ ! -e started ] || { echo "run $1 has already started" >&2; exit 125; }
 echo "$2" > started
-echo "${3-}" > port
 exec 3<&0
 setsid env -i /bin/sh "$d/start" "` + marker + `$1" "${3-}" <&3 3<&- &
 c=$!
 exec 3<&-
 echo "$c" > pid.tmp && mv pid.tmp pid
 wait "$c"`
-	// scriptReattach <id> <nonce> [<token path>]: gives a started run to
-	// the helper with the nonce, from now on the only one that acts for
-	// it, replaces the run's token file with stdin when a path is given,
-	// and reports the run's gateway port ("port <port>") when it has one.
+	// scriptReattach <id> <nonce> <toolbelt path> [<token path>]: gives a
+	// started run to the helper with the nonce, from now on the only one
+	// that acts for it, removes the socket an earlier helper's forward
+	// left at the toolbelt path (sshd won't bind a remote forward over it
+	// unless its own config says to), and replaces the run's token file
+	// with stdin when a path is given.
 	scriptReattach = `d="$D/$1"
 [ -f "$d/record.json" ] && [ -e "$d/started" ] || { echo "run $1 has not started" >&2; exit 3; }
-if [ -n "${3-}" ]; then
-  guard "$3"; mkdir -p "$R${3%/*}" && cat > "$R$3.tmp" && chmod 600 "$R$3.tmp" && mv -f "$R$3.tmp" "$R$3" || exit 3
-fi
 echo "$2" > "$d/attached.tmp" && mv -f "$d/attached.tmp" "$d/attached" || exit 3
-if [ -s "$d/port" ]; then echo "port $(cat "$d/port")"; fi`
+if [ -n "$3" ]; then guard "$3"; if [ -S "$R$3" ]; then rm -f -- "$R$3" || exit 3; fi; fi
+if [ -n "${4-}" ]; then
+  guard "$4"; mkdir -p "$R${4%/*}" && cat > "$R$4.tmp" && chmod 600 "$R$4.tmp" && mv -f "$R$4.tmp" "$R$4" || exit 3
+fi`
 	// scriptAttach <id> <nonce>: waits for a started run's stub while the
 	// helper with the nonce is the one attached, and exits with the run's
 	// status; 125 when the run never started or another helper took it.

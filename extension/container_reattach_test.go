@@ -59,7 +59,7 @@ func successor(t *testing.T, p extension.ContainerProvider, pin *extension.Conta
 	}
 	return extension.BindContainer(extension.ContainerBinding{Provider: p, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
 		Config: containerConfig(testImage, ""), Host: "host-a", Segment: 2, Protected: []string{b.state}, RunRoot: b.runRoot,
-		Toolbelt: b.toolbelt, TokenFile: token, Records: b.records, Home: b.home, WorkHome: b.home, Pinned: pin, Now: func() time.Time { return b.now }}), b, token
+		Toolbelt: b.toolbelt, TokenFile: token, Records: b.records, Home: b.home, WorkHome: b.home, Instance: "host-b-instance", Pinned: pin, Now: func() time.Time { return b.now }}), b, token
 }
 
 // launchedIn launches on host h, with the workspace in the run directory as
@@ -74,7 +74,7 @@ func launchedIn(t *testing.T, h *containerHost, p *reattaching) *extension.Conta
 	l.Dir = ws
 	b := extension.BindContainer(extension.ContainerBinding{Provider: p, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
 		Config: containerConfig(testImage, ""), Host: "host-a", Segment: 1, Protected: []string{h.state}, Shared: []string{filepath.Dir(h.toolbelt)}, RunRoot: h.runRoot,
-		Toolbelt: h.toolbelt, TokenFile: filepath.Join(filepath.Dir(h.toolbelt), "token", "token"), Records: h.records, Home: h.home, WorkHome: h.home, Now: func() time.Time { return h.now },
+		Toolbelt: h.toolbelt, TokenFile: filepath.Join(filepath.Dir(h.toolbelt), "token", "token"), Records: h.records, Home: h.home, WorkHome: h.home, Instance: "host-a-instance", Now: func() time.Time { return h.now },
 		Pin: func(p extension.ContainerPin) error { h.pins = append(h.pins, p); return nil }})
 	needs := h.needs()
 	needs.Write = []string{ws}
@@ -98,7 +98,7 @@ func TestContainerReattach(t *testing.T) {
 		if pin.Paths == nil || pin.Paths.Run != a.run || pin.Paths.Toolbelt != a.toolbelt || pin.Paths.Records != a.records || pin.Paths.Home != a.home {
 			t.Fatalf("pinned paths %+v", pin.Paths)
 		}
-		if pin.TokenFile == "" || pin.Record == nil || string(pin.Record.Data) != `{"id":"c1"}` {
+		if pin.TokenFile == "" || pin.Record == nil || string(pin.Record.Data) != `{"id":"c1"}` || pin.Instance != "host-a-instance" {
 			t.Fatalf("pin %+v", pin)
 		}
 	})
@@ -118,7 +118,7 @@ func TestContainerReattach(t *testing.T) {
 			t.Fatalf("asked %d times", len(p.asked))
 		}
 		at := p.asked[0]
-		if at.Pin.Record == nil || at.Paths.Run != run || at.Paths.Toolbelt != bh.toolbelt || at.Paths.Records != bh.records || at.TokenFile != token {
+		if at.Pin.Record == nil || at.Paths.Run != run || at.Paths.Toolbelt != bh.toolbelt || at.Paths.Records != bh.records || at.TokenFile != token || at.SameHost {
 			t.Fatalf("reattach %+v", at)
 		}
 		for from, want := range map[string]string{
@@ -219,16 +219,35 @@ func TestContainerReattach(t *testing.T) {
 			t.Fatalf("reattach into the old host's run directory: %v", err)
 		}
 	})
-	t.Run("the_same_host_keeps_a_workspace_of_its_own", func(t *testing.T) {
-		a, p := newContainerHost(t), &reattaching{fakeContainers: newFakeContainers(), record: record}
-		pin := launchedIn(t, a, p)
-		pin.Paths.Workspace = a.ws
-		b := a.bindAs(extension.ContainerHosts{Host: "host-a"}, p, containerConfig(testImage, ""), pin)
-		if _, err := b.Reattach(ctx, a.run); err != nil {
-			t.Fatal(err)
-		}
-		if p.asked[0].Paths.Workspace != a.ws {
-			t.Errorf("workspace %s", p.asked[0].Paths.Workspace)
+	// The same host is the one whose identity the pin names, not one whose
+	// state directory has the same path: two machines from one image share
+	// every path. The control is the launching host itself.
+	t.Run("a_host_workspace_needs_the_launching_host", func(t *testing.T) {
+		for name, tc := range map[string]struct {
+			instance string
+			ok       bool
+		}{"another_machine_at_the_same_paths": {"host-b-instance", false}, "the_launching_host": {"host-a-instance", true}} {
+			t.Run(name, func(t *testing.T) {
+				a, p := newContainerHost(t), &reattaching{fakeContainers: newFakeContainers(), record: record}
+				pin := launchedIn(t, a, p)
+				pin.Paths.Workspace = a.ws
+				b := extension.BindContainer(extension.ContainerBinding{Provider: p, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+					Config: containerConfig(testImage, ""), Host: "host-a", Segment: 2, Protected: []string{a.state}, RunRoot: a.runRoot,
+					Toolbelt: a.toolbelt, Records: a.records, Home: a.home, WorkHome: a.home, Instance: tc.instance, Pinned: pin, Now: func() time.Time { return a.now }})
+				_, err := b.Reattach(ctx, a.run)
+				if !tc.ok {
+					if !errors.Is(err, extension.ErrNotAdoptable) || len(p.asked) != 0 {
+						t.Fatalf("reattach on another machine with the same paths: %v, asked %d", err, len(p.asked))
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !p.asked[0].SameHost || p.asked[0].Paths.Workspace != a.ws {
+					t.Errorf("reattach %+v", p.asked[0])
+				}
+			})
 		}
 	})
 	t.Run("a_record_over_the_limit_refuses_the_launch", func(t *testing.T) {

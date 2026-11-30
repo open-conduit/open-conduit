@@ -606,28 +606,32 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		return nil, extension.ErrInvalid
 	}
 	dir := rn.dir
+	// Everything that can fail here does before the provider claims the
+	// run for a new wrapper: the re-acknowledgement (which a host that has
+	// lost the lease fails) and the run directory's files. After the
+	// claim only the wrapper's start can fail, and a fresh directory goes
+	// with it.
+	if err := r.PersistRecovery(state); err != nil {
+		return nil, err
+	}
+	failed := func(err error) (extension.RunHandle, error) {
+		if fresh {
+			os.RemoveAll(dir)
+		}
+		return nil, err
+	}
 	if fresh {
 		if err := recordExecution(filepath.Dir(dir), r.Execution.ID); err != nil {
 			return nil, err
 		}
 		for _, d := range []string{filepath.Join(dir, "outputs"), filepath.Join(dir, inboxDir, "consumed")} {
 			if err := os.MkdirAll(d, 0o700); err != nil {
-				return nil, err
+				return failed(err)
 			}
 		}
 		if err := writeLease(dir, rn.epoch); err != nil {
-			os.RemoveAll(dir)
-			return nil, err
+			return failed(err)
 		}
-	}
-	plan, err := r.Context.Container.Reattach(ctx, dir)
-	if err != nil {
-		if fresh {
-			os.RemoveAll(dir)
-		}
-		return nil, errors.Join(extension.ErrNotAdoptable, err)
-	}
-	if fresh {
 		cfg, _ := ParseConfig(r.Context.Config.Data)
 		in := intent{ExecutionID: string(r.Execution.ID), Nonce: rn.nonce, StartedAt: e.o.Now().UTC(), TimeoutSeconds: cfg.TimeoutSeconds}
 		rn.timeout = cfg.TimeoutSeconds
@@ -636,14 +640,18 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 			in.Deadline = &rn.deadline
 		}
 		if err := writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
-			return nil, err
+			return failed(err)
 		}
 	}
 	log, err := os.OpenFile(filepath.Join(dir, "output.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, err
+		return failed(err)
 	}
 	defer log.Close()
+	plan, err := r.Context.Container.Reattach(ctx, dir)
+	if err != nil {
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
+	}
 	_ = os.Remove(filepath.Join(dir, "pid"))
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + rn.nonce, dir}, plan.Argv...)...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, plan.Env, log, log
@@ -652,7 +660,7 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 	}
 	detach(cmd)
 	if err := cmd.Start(); err != nil {
-		return nil, errors.Join(extension.ErrNotAdoptable, err)
+		return failed(errors.Join(extension.ErrNotAdoptable, err))
 	}
 	rn.pid, rn.done = cmd.Process.Pid, make(chan struct{})
 	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
@@ -663,9 +671,6 @@ func (e *Executor) reattach(ctx context.Context, r extension.RunRequest, state d
 		rn.mu.Unlock()
 		close(rn.done)
 	}()
-	if err := r.PersistRecovery(state); err != nil {
-		return nil, err
-	}
 	e.register(rn)
 	return &handle{e: e, r: rn}, nil
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -669,9 +670,31 @@ func TestReattachOnAnotherHost(t *testing.T) {
 	successor := extension.BindContainer(extension.ContainerBinding{Provider: f.p, Name: Type, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
 		Config: f.config, Host: "host-a", Segment: 2, Protected: []string{other}, RunRoot: filepath.Join(other, "executors", "shell", "runs"),
 		Toolbelt: tbB, TokenFile: tokenB, Records: recordsB, Pinned: &pin})
+	// The old helper's forward left its socket at the run's toolbelt path,
+	// which sshd won't bind a new forward over by default.
+	if err := os.MkdirAll(filepath.Dir(f.root+f.tb), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	short, err := os.MkdirTemp("/tmp", "oc-sock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(short)
+	stale, err := net.Listen("unix", filepath.Join(short, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stale.Close()
+	// Renamed into the path, which is longer than a socket address holds.
+	if err := os.Rename(filepath.Join(short, "s"), f.root+f.tb); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := successor.Reattach(ctx, runB)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Lstat(f.root + f.tb); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the old forward's socket is still at the run's toolbelt path: %v", err)
 	}
 	if got := read(t, f.root+token); got != "epoch-2-token" {
 		t.Errorf("the run's token file holds %q, want the successor's token", got)
@@ -723,6 +746,15 @@ func TestReattachOnAnotherHost(t *testing.T) {
 		Config: f.config, Host: "host-a", Segment: 3, RunRoot: filepath.Join(other, "executors", "shell", "runs"), Toolbelt: tbB, TokenFile: tokenB, Records: recordsB, Pinned: &stray})
 	if _, err := refused.Reattach(ctx, runB); !errors.Is(err, extension.ErrNotAdoptable) || !strings.Contains(err.Error(), "no path for it") {
 		t.Errorf("reattach with a stray grant: %v", err)
+	}
+	// A run behind a gateway is refused: the old helper's session still
+	// holds the remote port its proxy is forwarded to.
+	_ = json.Unmarshal(pin.Record.Data, &rec)
+	rec.Gateway = true
+	raw, _ = json.Marshal(rec)
+	stray.Record = &domain.Payload{Schema: RecordSchema, Data: raw}
+	if _, err := refused.Reattach(ctx, runB); !errors.Is(err, extension.ErrNotAdoptable) || !strings.Contains(err.Error(), "egress gateway") {
+		t.Errorf("reattach behind a gateway: %v", err)
 	}
 }
 

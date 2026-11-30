@@ -857,7 +857,7 @@ func (p *remoteContainer) Reattach(ctx context.Context, ref extension.ContainerR
 		return extension.ContainerCreated{}, extension.ErrUnsupported
 	}
 	var out protocol.ContainerCreated
-	err := p.r.p.Call(ctx, "container_provider.reattach", protocol.ContainerProviderReattachParams{Type: p.typ, Ref: protocol.FromContainerRef(ref), Pin: protocol.FromContainerPin(at.Pin), Paths: protocol.FromSandboxPaths(at.Paths), TokenFile: at.TokenFile}, &out)
+	err := p.r.p.Call(ctx, "container_provider.reattach", protocol.ContainerProviderReattachParams{Type: p.typ, Ref: protocol.FromContainerRef(ref), Pin: protocol.FromContainerPin(at.Pin), Paths: protocol.FromSandboxPaths(at.Paths), TokenFile: at.TokenFile, SameHost: at.SameHost}, &out)
 	if err != nil {
 		return extension.ContainerCreated{}, err
 	}

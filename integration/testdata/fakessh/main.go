@@ -2,9 +2,11 @@
 // this machine (#953). Installed as <machine>/bin/ssh, it runs the command
 // with HOME <machine>/home and PATH <machine>/bin then the system's, as a
 // login over ssh would, and serves each -R <remote socket>:<local socket>
-// forward as ssh does: it listens at the remote path (replacing what is
-// there, as StreamLocalBindUnlink=yes asks) and relays every connection to
-// the local one, until the command ends. TCP forwards are not served. It
+// forward as ssh does: it listens at the remote path and relays every
+// connection to the local one, until the command ends. Like sshd with its
+// default StreamLocalBindUnlink=no, which a client can't change for a
+// remote forward, it refuses to bind over a socket already at the path.
+// TCP forwards are not served. It
 // records its PID in <machine>/pids while it runs, so a drill can kill the
 // connections a dead host's helpers held.
 package main
@@ -55,7 +57,6 @@ host:
 	defer os.Remove(mine)
 	for _, f := range forwards {
 		_ = os.MkdirAll(filepath.Dir(f[0]), 0o700)
-		_ = os.Remove(f[0])
 		l, err := net.Listen("unix", f[0])
 		if err != nil {
 			os.Stderr.WriteString("fakessh: remote port forwarding failed for listen path " + f[0] + "\n")

@@ -328,6 +328,11 @@ type ContainerReattach struct {
 	// TokenFile holds the execution's token for the lease epoch that
 	// adopts the segment.
 	TokenFile string
+	// SameHost says the host reattaching is the one that launched the
+	// container (the pin's Instance is its own), so a path the run was
+	// launched with that Map doesn't move is still this host's. Two
+	// machines whose state directories share a path are not the same host.
+	SameHost bool
 }
 
 // Map is where a path the run was launched with is on this host: beneath
@@ -407,7 +412,8 @@ type ContainerBroker interface {
 // TokenFile the token file it was given: the run keeps them for its whole
 // life, so a reattach on another host maps them to its own
 // (ContainerReattach.Map). Record is the provider's own record of the
-// container (ContainerCreated.Record). A pin from before they were kept
+// container (ContainerCreated.Record). Instance is the launching host's
+// identity (ContainerBinding.Instance). A pin from before they were kept
 // has none, and its container can't be reattached.
 type ContainerPin struct {
 	Provider, Digest, Summary, Image, Daemon, ID, Run string
@@ -418,6 +424,7 @@ type ContainerPin struct {
 	Paths                                             *SandboxPaths   `json:",omitempty"`
 	TokenFile                                         string          `json:",omitempty"`
 	Record                                            *domain.Payload `json:",omitempty"`
+	Instance                                          string          `json:",omitempty"`
 }
 
 // ContainerEgress is how a provider holds a binding's network.allow. Every
