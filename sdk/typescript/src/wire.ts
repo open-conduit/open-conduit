@@ -485,6 +485,37 @@ export const SecretResolveResult = t.object(
 );
 export type SecretResolveResult = Infer<typeof SecretResolveResult>;
 
+// credential.verify (protocol/surfaces.go): the host asks a credential
+// verifier package about one bearer credential it didn't issue itself,
+// offered to one trusted issuer. The package answers who it names, or
+// refuses; the host decides what that subject may do.
+
+export const CredentialVerifyParams = t.object(
+  {
+    // The declared verifier type.
+    type: t.string(),
+    // The host's ID for the trusted issuer.
+    issuer: t.string(),
+    // The issuer's config (schema core.auth.issuer.v1), as the admin gave it.
+    config: Payload,
+    // The bearer credential exactly as the request carried it.
+    token: t.string(),
+  },
+  open,
+);
+export type CredentialVerifyParams = Infer<typeof CredentialVerifyParams>;
+
+export const CredentialVerifyResult = t.object(
+  {
+    subject: t.string(),
+    groups: t.optional(t.array(t.string())),
+    // When the credential stops being valid (RFC 3339, required).
+    expires_at: t.string(),
+  },
+  open,
+);
+export type CredentialVerifyResult = Infer<typeof CredentialVerifyResult>;
+
 // secret.serve, secret.store and secret.delete (protocol/surfaces.go): the
 // host asks a secret provider package for the value a reference of a
 // scheme it declares names, and a writable scheme's package to store or
@@ -1106,6 +1137,30 @@ export const CheckDecl = t.object(
 );
 export type CheckDecl = Infer<typeof CheckDecl>;
 
+/** One field of a config a manifest declaration describes (protocol.FieldDecl), for adapters and the config editor. */
+export const FieldDecl = t.object(
+  {
+    name: t.string(),
+    help: t.optional(t.string()),
+    default: t.optional(t.string()),
+    required: t.optional(t.boolean()),
+    options: t.optional(t.array(t.string())),
+    secret: t.optional(t.boolean()),
+  },
+  open,
+);
+export type FieldDecl = Infer<typeof FieldDecl>;
+
+export const VerifierDecl = t.object(
+  {
+    type: t.string(),
+    // The trusted issuer config's fields.
+    fields: t.optional(t.array(FieldDecl)),
+  },
+  open,
+);
+export type VerifierDecl = Infer<typeof VerifierDecl>;
+
 export const SecretSchemeDecl = t.object(
   {
     scheme: t.string(),
@@ -1131,6 +1186,7 @@ export const Provides = t.object(
     webhooks: t.optional(t.boolean()),
     webhook_max_bytes: t.optional(t.integer()),
     checks: t.optional(t.array(CheckDecl)),
+    verifiers: t.optional(t.array(VerifierDecl)),
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
@@ -1167,12 +1223,30 @@ export const OperationCase = t.object(
 );
 export type OperationCase = Infer<typeof OperationCase>;
 
+/**
+ * An issuer config of a declared credential verifier type and whether
+ * validate (kind verifier) must refuse it; under an accepted one,
+ * credential.verify must refuse each of refused_tokens, and the runner adds
+ * one that is no credential at all (verifiers.policy).
+ */
+export const VerifierCase = t.object(
+  {
+    type: t.string(),
+    config: t.optional(t.any()),
+    refused: t.optional(t.boolean()),
+    refused_tokens: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type VerifierCase = Infer<typeof VerifierCase>;
+
 export const Fixture = t.object(
   {
     entries: t.optional(t.array(ConfigEntry)),
     secrets: t.optional(t.record(t.string())),
     scopes: t.optional(t.array(t.string())),
     operations: t.optional(t.array(OperationCase)),
+    verifiers: t.optional(t.array(VerifierCase)),
   },
   open,
 );

@@ -6,8 +6,8 @@
 // secrets from options, artifacts and wait.progress. A test then calls into
 // the extension (configure, operation, route, samples, reconcile, webhook,
 // trigger, task, check, validate, a secret scheme's serve, store and
-// delete, and call for any other method) and inspects what it wrote (kv,
-// events, artifacts, progress).
+// delete, a credential verifier's verify, and call for any other method)
+// and inspects what it wrote (kv, events, artifacts, progress).
 //
 // It is not the host: causal depth and rate limits, timers, Work control and
 // config.* are not served (they answer unsupported). Nothing here reads a
@@ -16,7 +16,12 @@
 
 import { createHash } from "node:crypto";
 import { PassThrough } from "node:stream";
-import { Code, ProtocolError, SecretRefusal } from "./errors.ts";
+import {
+  Code,
+  CredentialRefusal,
+  ProtocolError,
+  SecretRefusal,
+} from "./errors.ts";
 import type { Extension } from "./extension.ts";
 import { base64, toBytes, type Value } from "./host.ts";
 import { Conn } from "./jsonrpc.ts";
@@ -45,6 +50,7 @@ import {
   RouteSample,
   type Scan,
   type Scope,
+  CredentialVerifyResult,
   SecretDeleteResult,
   SecretResolveParams,
   SecretServeResult,
@@ -147,6 +153,18 @@ export interface TestSecretProvider {
     o?: { owner?: string; config?: unknown },
   ): Promise<string>;
   delete(reference: string, o?: { owner?: string }): Promise<void>;
+}
+
+/** A credential verifier reached over the wire, under one trusted issuer (TestHost.credentialVerifier). */
+export interface TestCredentialVerifier {
+  /**
+   * One credential.verify: who the credential names, or a
+   * CredentialRefusal when the verifier refused it or failed, as the host
+   * answers 401 either way.
+   */
+  verify(
+    token: string,
+  ): Promise<{ subject: string; groups: string[]; expiresAt: Date }>;
 }
 
 /** One committed artifact. */
@@ -616,6 +634,68 @@ export class TestHost {
       },
       delete: async (reference, o = {}) => {
         refuse((await this.deleteSecret(scheme, reference, o)).code);
+      },
+    };
+  }
+
+  /**
+   * Asks the extension's credential verifier of type about token
+   * (credential.verify) under a trusted issuer's config, as the host does
+   * (sdktest.Host.Verify): the answer, or the ProtocolError it refused
+   * with. Unless given, the issuer's ID is "sdktest-issuer" and its config
+   * empty. The answer must name a subject and a valid expires_at.
+   */
+  async verify(
+    type: string,
+    token: string,
+    o: { issuer?: string; config?: unknown } = {},
+  ): Promise<CredentialVerifyResult> {
+    const out = result(
+      CredentialVerifyResult,
+      "credential.verify",
+      await this.#conn.call("credential.verify", {
+        type,
+        issuer: o.issuer ?? "sdktest-issuer",
+        config: {
+          schema: "core.auth.issuer.v1",
+          data: o.config ?? {},
+        },
+        token,
+      }),
+    );
+    if (Number.isNaN(Date.parse(out.expires_at)))
+      throw invalid("credential.verify answered without a valid expires_at");
+    return out;
+  }
+
+  /**
+   * The extension's credential verifier of type, under one trusted
+   * issuer's config, as the host reaches it over the wire: each verify is
+   * one credential.verify, a refusal or failure thrown as
+   * CredentialRefusal.
+   */
+  credentialVerifier(
+    type: string,
+    o: { issuer?: string; config?: unknown } = {},
+  ): TestCredentialVerifier {
+    return {
+      verify: async (token) => {
+        let out: CredentialVerifyResult;
+        try {
+          out = await this.verify(type, token, o);
+        } catch (err) {
+          if (
+            err instanceof ProtocolError &&
+            (err.code === Code.Unauthorized || err.code === Code.Internal)
+          )
+            throw new CredentialRefusal(err.code);
+          throw err;
+        }
+        return {
+          subject: out.subject,
+          groups: out.groups ?? [],
+          expiresAt: new Date(out.expires_at),
+        };
       },
     };
   }

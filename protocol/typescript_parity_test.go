@@ -61,6 +61,8 @@ var typescriptWire = map[string]any{
 	"EventAcceptResult":      protocol.EventAcceptResult{},
 	"SecretResolveParams":    protocol.SecretResolveParams{},
 	"SecretResolveResult":    protocol.SecretResolveResult{},
+	"CredentialVerifyParams": protocol.CredentialVerifyParams{},
+	"CredentialVerifyResult": protocol.CredentialVerifyResult{},
 	"SecretServeParams":      protocol.SecretServeParams{},
 	"SecretServeResult":      protocol.SecretServeResult{},
 	"SecretStoreParams":      protocol.SecretStoreParams{},
@@ -114,9 +116,12 @@ var typescriptWire = map[string]any{
 	"ToolsetOperation":       extension.ToolsetOperation{},
 	"TaskDecl":               protocol.TaskDecl{},
 	"CheckDecl":              protocol.CheckDecl{},
+	"FieldDecl":              protocol.FieldDecl{},
+	"VerifierDecl":           protocol.VerifierDecl{},
 	"SecretSchemeDecl":       protocol.SecretSchemeDecl{},
 	"Provides":               protocol.Provides{},
 	"Manifest":               protocol.Manifest{},
+	"VerifierCase":           protocol.VerifierCase{},
 	"CertificationFile":      protocol.CertificationFile{},
 	"Fixture":                protocol.Fixture{},
 	"OperationCase":          protocol.OperationCase{},
@@ -133,6 +138,7 @@ var typescriptInbound = map[string]bool{
 	"IngressDeliverResult": true, "WebhookHandleParams": true, "Route": true, "Scope": true, "RouteInput": true,
 	"RouteMatchParams": true, "RouteSamplesParams": true, "WorkKindTriggerParams": true, "Emitted": true,
 	"EmitCommitParams": true, "SecretServeParams": true, "SecretStoreParams": true, "SecretDeleteParams": true,
+	"CredentialVerifyParams": true,
 }
 
 var (
