@@ -402,3 +402,86 @@ func TestS3ArtifactAnotherInstallationTouchesNothing(t *testing.T) {
 		t.Fatalf("the owner's sweep left %v", keys)
 	}
 }
+
+// The first claim of a store that already holds content (an upgrade) looks
+// below the prefix for another store's marker without reading objects/,
+// so its cost doesn't grow with the artifacts held and it fits one
+// provider call however large the store is. It still finds a marker in any
+// other directory, under pending/ included.
+func TestS3ArtifactFirstClaimSkipsTheObjects(t *testing.T) {
+	ctx := context.Background()
+	fake, location := artifactFake(t)
+	fake.S3PageSize = 2
+	b := testBackend(s3PartSize, s3MaxCopy)
+	loc := location()
+	c, _ := ParseArtifactLocation(loc)
+	s, err := b.Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		w, err := s.Create(ctx, "text/plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.WriteString(w, "held"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var listed []string
+	fake.S3Listed = func(prefix string) { listed = append(listed, prefix) }
+	if err := s.(storage.OwnedLocation).Claim(ctx, storage.Ownership{Installation: testInstallation}); err != nil {
+		t.Fatal(err)
+	}
+	fake.S3Listed = nil
+	for _, p := range listed {
+		if strings.HasPrefix(p, c.root()+"objects/") {
+			t.Fatalf("the first claim listed %s: %v", p, listed)
+		}
+	}
+	if len(listed) == 0 {
+		t.Fatal("the first claim looked below the prefix not at all")
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another installation's store under pending/ of a prefix not yet
+	// claimed: the outer claim finds it.
+	loc = location()
+	c, _ = ParseArtifactLocation(loc)
+	fake.PutObject(c.Bucket+"/"+c.root()+"pending/inner/"+s3OwnerKey, []byte(`{"installation":"fedcba9876543210fedcba9876543210"}`))
+	s, err = b.Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.(storage.OwnedLocation).Claim(ctx, storage.Ownership{Installation: testInstallation}); !errors.Is(err, storage.ErrOwnedElsewhere) || !strings.Contains(err.Error(), "pending/inner") {
+		t.Fatalf("a store nested under pending/: %v", err)
+	}
+}
+
+// The sweep clears up only this store's own pending/ID keys, never what
+// lies deeper under pending/, however old.
+func TestS3ArtifactSweepLeavesWhatIsDeeper(t *testing.T) {
+	ctx := context.Background()
+	fake, location := artifactFake(t)
+	loc := location()
+	c, _ := ParseArtifactLocation(loc)
+	pending := c.Bucket + "/" + c.root() + "pending/"
+	fake.PutObject(pending+"zz1", []byte("a dead writer's"))
+	fake.PutObject(pending+"deeper/objects/x", []byte("not this store's"))
+	fake.Age(s3Stale + time.Hour)
+	s, err := testBackend(s3PartSize, s3MaxCopy).Open(ctx, loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	swept(t, s)
+	if keys := fake.Keys(pending); len(keys) != 1 || keys[0] != pending+"deeper/objects/x" {
+		t.Fatalf("pending keys after the sweep: %v", keys)
+	}
+}

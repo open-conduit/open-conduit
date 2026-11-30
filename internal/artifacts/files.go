@@ -832,8 +832,8 @@ var _ storage.OwnedLocation = (*Store)(nil)
 // store, or one inside it, is refused too: the outer store's collection and
 // clean-up don't reach into a nested one today, but one moved or opened
 // with a different layout would. A store being claimed for the first time
-// reads its whole tree for a nested marker; once claimed, a store made
-// inside it later finds this marker above it instead.
+// reads its tree, but for objects/, for a nested marker; once claimed, a
+// store made inside it later finds this marker above it instead.
 func (s *Store) Claim(ctx context.Context, o storage.Ownership) error {
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -879,7 +879,11 @@ func (s *Store) CheckOwner(ctx context.Context, installation string) error {
 }
 
 func (s *Store) nested(installation string, within bool) error {
-	holder, where, err := localfs.NestedOwner(s.root, installation, within)
+	// objects/ holds every committed artifact and is never read for
+	// markers, so the first claim of a large store stays quick; a store
+	// nested in it is out of this one's reach, which reads only its own
+	// fan-out layout there.
+	holder, where, err := localfs.NestedOwner(s.root, installation, within, "objects")
 	if err != nil {
 		return err
 	}

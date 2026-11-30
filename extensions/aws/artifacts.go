@@ -757,7 +757,7 @@ func (a *s3Artifacts) sweep(ctx context.Context) {
 			break
 		}
 		for _, u := range page.Uploads {
-			if strings.HasPrefix(u.Key, a.pending()) && u.Initiated.Before(cutoff) {
+			if a.sweepable(u.Key) && u.Initiated.Before(cutoff) {
 				a.abortUpload(ctx, u.Key, u.UploadID)
 			}
 		}
@@ -774,7 +774,7 @@ func (a *s3Artifacts) sweep(ctx context.Context) {
 			return
 		}
 		for _, x := range p.Contents {
-			if x.LastModified.Before(cutoff) {
+			if a.sweepable(x.Key) && x.LastModified.Before(cutoff) {
 				if err := a.deleteObject(ctx, x.Key); err != nil {
 					logf("removing %s: %v", x.Key, err)
 				}

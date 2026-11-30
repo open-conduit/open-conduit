@@ -3,9 +3,11 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -45,14 +47,14 @@ func (c S3Config) described() string {
 // Claim makes o.Installation the prefix's owner, in the marker at
 // PREFIX/open-conduit-owner.json, written with a conditional PUT so two
 // installations claiming one fresh prefix at once can't both win. A prefix
-// inside another installation's, or holding one, is refused too: the outer
-// store's sweep clears up under its pending/, so a store nested there
-// would lose its content. The markers above the prefix are read on every
-// claim (one GET each; one the identity may not read counts as none, since
-// what it can't read it can't touch either); the prefix's whole listing is
-// read for markers below only on its first claim, since a store claimed
-// later inside an owned one finds the owner above it. Once claimed, the
-// store sweeps up after dead writers.
+// inside another installation's, or holding one, is refused too. The
+// markers above the prefix are read on every claim (one GET each; one the
+// identity may not read counts as none, since what it can't read it can't
+// touch either). Markers below are looked for only on the first claim,
+// since a store claimed later inside an owned one finds the owner above
+// it, and never under objects/ (nested), so the first claim of a large
+// store fits one provider call. Once claimed, the store sweeps up after
+// dead writers, under pending/ only its own pending/ID keys.
 func (a *s3Artifacts) Claim(ctx context.Context, o storage.Ownership) error {
 	if err := a.available(); err != nil {
 		return err
@@ -198,27 +200,72 @@ func (a *s3Artifacts) nested(ctx context.Context, installation string, within bo
 	if !within {
 		return nil
 	}
-	own, token := a.ownerKey(), ""
-	for {
-		p, err := a.page(ctx, a.c.root(), "", 1000, token)
-		if err != nil {
-			return err
-		}
-		for _, x := range p.Contents {
-			if x.Key == own || !strings.HasSuffix(x.Key, "/"+s3OwnerKey) {
-				continue
-			}
-			holder, err := a.owner(ctx, x.Key, false)
+	// Below the prefix, a level at a time. objects/ is never read: it holds
+	// every committed artifact, so reading it would make the first claim of
+	// a large store outlast a provider call, and a store nested under it is
+	// out of this one's reach anyway (List and Delete take only keys of
+	// exactly objects/ID/SHA256/mTYPE). pending/ is read for directories
+	// only, which the sweep leaves alone (sweepable).
+	dirs := []string{a.c.root()}
+	for len(dirs) > 0 {
+		dir := dirs[0]
+		dirs = dirs[1:]
+		token := ""
+		for {
+			p, err := a.level(ctx, dir, token)
 			if err != nil {
 				return err
 			}
-			if holder != "" && holder != installation {
-				return refuse(strings.TrimSuffix(x.Key, "/"+s3OwnerKey), holder)
+			for _, x := range p.Contents {
+				if dir == a.c.root() || !strings.HasSuffix(x.Key, "/"+s3OwnerKey) {
+					continue
+				}
+				holder, err := a.owner(ctx, x.Key, false)
+				if err != nil {
+					return err
+				}
+				if holder != "" && holder != installation {
+					return refuse(strings.TrimSuffix(x.Key, "/"+s3OwnerKey), holder)
+				}
 			}
+			for _, c := range p.CommonPrefixes {
+				if c.Prefix != a.objects() {
+					dirs = append(dirs, c.Prefix)
+				}
+			}
+			if !p.IsTruncated {
+				break
+			}
+			token = p.Next
 		}
-		if !p.IsTruncated {
-			return nil
-		}
-		token = p.Next
 	}
+	return nil
+}
+
+// level is one page of the keys and directories directly under dir.
+func (a *s3Artifacts) level(ctx context.Context, dir, token string) (s3Listing, error) {
+	q := url.Values{"list-type": {"2"}, "prefix": {dir}, "delimiter": {"/"}, "max-keys": {"1000"}}
+	if token != "" {
+		q.Set("continuation-token", token)
+	}
+	_, raw, err := a.s3.call(ctx, a.c, http.MethodGet, "", q, nil, nil)
+	if err != nil {
+		return s3Listing{}, err
+	}
+	var p s3Listing
+	if xml.Unmarshal(raw, &p) != nil {
+		return p, errors.New("s3: answer unreadable")
+	}
+	if p.IsTruncated && (p.Next == "" || p.Next == token) {
+		return p, errors.New("s3: listing did not advance")
+	}
+	return p, nil
+}
+
+// sweepable is whether the sweep may clear key up: a pending upload or
+// object of this store's own, pending/ID, never anything deeper, which
+// would be a store nested under pending/.
+func (a *s3Artifacts) sweepable(key string) bool {
+	id, ok := strings.CutPrefix(key, a.pending())
+	return ok && s3ArtifactID.MatchString(id)
 }

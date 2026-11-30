@@ -259,6 +259,9 @@ func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix, keyMarker, idM
 }
 
 func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, startAfter, token string, maxKeys int) {
+	if s.S3Listed != nil {
+		s.S3Listed(prefix)
+	}
 	root := strings.TrimSuffix(bucket, "/") + "/"
 	sizes := map[string]int{}
 	times := map[string]time.Time{}

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 )
 
@@ -77,10 +78,11 @@ func WriteOwner(dir, installation string, now time.Time) error {
 // NestedOwner is the first marker naming another installation than
 // installation in a directory holding dir or one within it, and the
 // directory it is in; "" when there is none. within is whether to look
-// inside dir too, which reads the whole tree: a claim does it only on
-// first use, since a location claimed later inside an owned one finds the
-// owner above it.
-func NestedOwner(dir, installation string, within bool) (holder, where string, err error) {
+// inside dir too, which reads the tree but for the directories directly
+// in dir that skip names (a store's own content, which can be large): a
+// claim does it only on first use, since a location claimed later inside
+// an owned one finds the owner above it.
+func NestedOwner(dir, installation string, within bool, skip ...string) (holder, where string, err error) {
 	for up := filepath.Dir(dir); ; up = filepath.Dir(up) {
 		switch h, err := readOwner(filepath.Join(up, OwnerFile)); {
 		case errors.Is(err, fs.ErrPermission):
@@ -99,6 +101,9 @@ func NestedOwner(dir, installation string, within bool) (holder, where string, e
 	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || holder != "" {
 			return err
+		}
+		if d.IsDir() && filepath.Dir(path) == dir && slices.Contains(skip, d.Name()) {
+			return filepath.SkipDir
 		}
 		if d.IsDir() || d.Name() != OwnerFile || filepath.Dir(path) == dir {
 			return nil
