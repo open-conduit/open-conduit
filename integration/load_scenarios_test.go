@@ -151,12 +151,24 @@ func seedRetained(t *testing.T, d *drill, n int) {
 // doctorLines is the named check's detail and items.
 func doctorLines(t *testing.T, d *drill, name string) string {
 	t.Helper()
-	r, err := d.c.Doctor(context.Background(), false)
+	lines, err := doctorDetail(d, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return lines
+}
+
+// doctorDetail is doctorLines for a daemon that may not answer: a stalled
+// one, whose stacks are still to be taken.
+func doctorDetail(d *drill, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	r, err := d.c.Doctor(ctx, false)
+	if err != nil {
+		return "", err
+	}
 	c := check(r, name)
-	return strings.Join(append([]string{c.Detail}, c.Items...), "; ")
+	return strings.Join(append([]string{c.Detail}, c.Items...), "; "), nil
 }
 
 // TestLoadScheduler is scenario 2: Events through the management API at
@@ -737,11 +749,28 @@ const (
 // runs once.
 const soakStartedStates = "running,waiting,completed,failed,cancelled"
 
+// soakWatchEvery is how often the soak checks its pools and loop. A stall
+// takes a minute to call, so a finer tick only adds the watcher's own reads
+// to the daemon's CPU, which the soak publishes.
+const soakWatchEvery = 10 * time.Second
+
+// soakCallTimeout bounds each API read the soak makes, so a daemon that
+// stops answering is reported rather than hanging the run until go test's
+// timeout, which runs no cleanup and so keeps no evidence.
+const soakCallTimeout = 10 * time.Second
+
+// soakCall is a context for one of the soak's API reads.
+func soakCall() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), soakCallTimeout)
+}
+
 // countIn is how many Work in the scopes are in the states.
 func countIn(d *drill, scopes []string, states string) (int, error) {
 	n := 0
 	for _, scope := range scopes {
-		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {scope}, "state": {states}, "limit": {"1"}})
+		ctx, cancel := soakCall()
+		page, err := d.c.Works(ctx, url.Values{"scope_id": {scope}, "state": {states}, "limit": {"1"}})
+		cancel()
 		if err != nil {
 			return 0, err
 		}
@@ -752,11 +781,13 @@ func countIn(d *drill, scopes []string, states string) (int, error) {
 	return n, nil
 }
 
-// watchStarts checks every second that each pool keeps starting its ready
-// Work and that the host loop keeps passing. It returns what it saw when
-// either stops, after calling stop, or "" once ctx ends.
+// watchStarts checks every soakWatchEvery that the host loop keeps passing,
+// that the API answers, and that each pool keeps starting its ready Work. It
+// returns what it saw when one of them stops, after calling stop, or ""
+// once ctx ends. The loop check reads a file, so it holds when the API
+// doesn't answer.
 func watchStarts(ctx context.Context, d *drill, stop func()) string {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(soakWatchEvery)
 	defer tick.Stop()
 	type watch struct {
 		since           time.Time
@@ -764,6 +795,7 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 	}
 	watches := make([]watch, len(soakPools))
 	passes, passedAt := d.passes(), time.Now()
+	answeredAt := passedAt
 	for {
 		select {
 		case <-ctx.Done():
@@ -778,10 +810,24 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 			return fmt.Sprintf("the host loop completed no pass for %s, since %s, at %d passes", now.Sub(passedAt).Round(time.Second), passedAt.UTC().Format(time.RFC3339), passes)
 		}
 		for i, pool := range soakPools {
-			ready, err1 := countIn(d, pool.scopes, "ready")
-			started, err2 := countIn(d, pool.scopes, soakStartedStates)
+			ready, err := countIn(d, pool.scopes, "ready")
+			var started int
+			if err == nil {
+				started, err = countIn(d, pool.scopes, soakStartedStates)
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return ""
+				}
+				if now := time.Now(); now.Sub(answeredAt) > soakStuckAfter {
+					stop()
+					return fmt.Sprintf("the API answered no Work count for %s, since %s, with the host loop at %d passes: %v", now.Sub(answeredAt).Round(time.Second), answeredAt.UTC().Format(time.RFC3339), d.passes(), err)
+				}
+				break
+			}
+			answeredAt = time.Now()
 			w := &watches[i]
-			if err1 != nil || err2 != nil || ready == 0 || started != w.started || w.since.IsZero() {
+			if ready == 0 || started != w.started || w.since.IsZero() {
 				*w = watch{since: now, started: started, passes: passes}
 				if ready == 0 {
 					w.since = time.Time{}
@@ -894,7 +940,12 @@ func TestLoadSoak(t *testing.T) {
 		report.note("**Stalled after %s:** %s.", elapsed, stalled)
 		report.table([]string{"Series", "Start", "Peak", "End", "Slope per hour"}, soakRows(samples))
 		report.rows("samples", sampleHeader, sampleRows(samples)...)
-		report.note("Pass and phases (doctor): %s. Write transactions: %s.", doctorLines(t, d, "loop"), doctorLines(t, d, "transactions"))
+		if loop, err := doctorDetail(d, "loop"); err != nil {
+			report.note("Doctor did not answer: %v.", err)
+		} else {
+			txs, _ := doctorDetail(d, "transactions")
+			report.note("Pass and phases (doctor): %s. Write transactions: %s.", loop, txs)
+		}
 		saveEvidence(d)
 		_ = d.cmd.Process.Signal(syscall.SIGQUIT)
 		select {
@@ -920,7 +971,9 @@ func TestLoadSoak(t *testing.T) {
 // openWork counts the Work not yet finished, in every scope. A soak's slopes
 // are steady-state figures only while this stays flat.
 func openWork(d *drill) int {
-	page, err := d.c.Works(context.Background(), url.Values{"state": {soakOpenStates}, "limit": {"1"}})
+	ctx, cancel := soakCall()
+	defer cancel()
+	page, err := d.c.Works(ctx, url.Values{"state": {soakOpenStates}, "limit": {"1"}})
 	if err != nil || page.Total == nil {
 		return 0
 	}
@@ -929,7 +982,9 @@ func openWork(d *drill) int {
 
 // runningIn counts a scope's running attempts.
 func runningIn(d *drill, scope string) int {
-	page, err := d.c.Executions(context.Background(), url.Values{"scope_id": {scope}, "state": {"running"}, "limit": {"50"}})
+	ctx, cancel := soakCall()
+	defer cancel()
+	page, err := d.c.Executions(ctx, url.Values{"scope_id": {scope}, "state": {"running"}, "limit": {"50"}})
 	if err != nil {
 		return 0
 	}
