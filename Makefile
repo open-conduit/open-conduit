@@ -243,7 +243,9 @@ bench-backlog:
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -run '^$$' -bench 'BenchmarkBacklogDrain' -benchtime 3x -benchmem ./integration
 
 # #703 the load harness: the composed daemon on real SQLite, with fakes only.
-# Each target appends its tables to OC_LOAD_REPORT and is not part of check.
+# Each target appends its tables to OC_LOAD_REPORT, and writes the raw
+# measurements behind them as CSV to OC_LOAD_RAW (default: beside the report,
+# <report>-raw/). None is part of check.
 # OC_LOAD_RATES, OC_LOAD_EVENTS, OC_LOAD_DELIVERIES, OC_LOAD_HISTORY,
 # OC_LOAD_DURATION, OC_RECOVERY_* and OC_SOAK_DURATION size the runs.
 LOAD_TIMEOUT ?= 12h

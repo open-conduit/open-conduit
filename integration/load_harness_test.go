@@ -4,7 +4,9 @@ package integration_test
 
 import (
 	"bufio"
+	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -59,17 +61,26 @@ func loadDuration(t *testing.T, name string, def time.Duration) time.Duration {
 
 // loadReport writes a scenario's results to the log and OC_LOAD_REPORT.
 type loadReport struct {
-	t *testing.T
-	b strings.Builder
+	t     *testing.T
+	title string
+	b     strings.Builder
+	// raw holds every measurement behind the tables, by file, header first,
+	// for OC_LOAD_RAW.
+	raw   map[string][][]string
+	order []string
+	// run names this run's raw files, so a second run against the same
+	// report adds files beside the first run's instead of replacing them.
+	run string
 }
 
 func newLoadReport(t *testing.T, title string) *loadReport {
-	r := &loadReport{t: t}
+	r := &loadReport{t: t, title: title, raw: map[string][][]string{}}
 	commit, _ := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
-	cpu, _ := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+	r.run = strings.TrimSpace(string(commit)) + "-" + time.Now().UTC().Format("20060102T150405Z")
+	cpu := cpuModel()
 	load, _ := exec.Command("uptime").Output()
 	at := strings.LastIndex(string(load), "load average")
-	fmt.Fprintf(&r.b, "\n### %s\n\n%s/%s (%s, %d CPUs), %s, commit %s, without -race", title, runtime.GOOS, runtime.GOARCH, strings.TrimSpace(string(cpu)), runtime.NumCPU(), runtime.Version(), strings.TrimSpace(string(commit)))
+	fmt.Fprintf(&r.b, "\n### %s\n\n%s/%s (%s, %d CPUs), %s, commit %s, without -race", title, runtime.GOOS, runtime.GOARCH, cpu, runtime.NumCPU(), runtime.Version(), strings.TrimSpace(string(commit)))
 	if at >= 0 {
 		fmt.Fprintf(&r.b, ", %s", strings.TrimSpace(string(load)[at:]))
 	}
@@ -88,8 +99,66 @@ func (r *loadReport) table(head []string, rows [][]string) {
 
 func (r *loadReport) note(format string, args ...any) { fmt.Fprintf(&r.b, format+"\n\n", args...) }
 
+// rows records raw rows behind a table, for OC_LOAD_RAW: each name becomes
+// one CSV file with header as its first line.
+func (r *loadReport) rows(name string, header []string, rows ...[]string) {
+	if _, ok := r.raw[name]; !ok {
+		r.raw[name] = [][]string{header}
+		r.order = append(r.order, name)
+	}
+	r.raw[name] = append(r.raw[name], rows...)
+}
+
+// durations records every duration behind a spread, in nanoseconds, after
+// the labels that pick out its row of the table.
+func (r *loadReport) durations(name string, header, labels []string, ds []time.Duration) {
+	rows := make([][]string, len(ds))
+	for i, d := range ds {
+		rows[i] = append(slices.Clone(labels), strconv.FormatInt(int64(d), 10))
+	}
+	r.rows(name, append(slices.Clone(header), "nanoseconds"), rows...)
+}
+
+// writeRaw writes the raw rows as <scenario>-<run>-<name>.csv to the
+// directory OC_LOAD_RAW names, by default <OC_LOAD_REPORT without .md>-raw
+// beside the report, and names the files under the tables, so a published
+// table can always be traced to its measurements, however many runs the
+// report holds.
+func (r *loadReport) writeRaw() {
+	dir := os.Getenv("OC_LOAD_RAW")
+	if report := os.Getenv("OC_LOAD_REPORT"); dir == "" && report != "" {
+		dir = strings.TrimSuffix(report, ".md") + "-raw"
+	}
+	if dir == "" || len(r.order) == 0 {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		r.t.Error(err)
+		return
+	}
+	slug := strings.ReplaceAll(strings.ToLower(r.title), " ", "-")
+	files := make([]string, len(r.order))
+	for i, name := range r.order {
+		files[i] = slug + "-" + r.run + "-" + name + ".csv"
+	}
+	r.note("Raw measurements: `%s`.", strings.Join(files, "`, `"))
+	for i, name := range r.order {
+		f, err := os.Create(filepath.Join(dir, files[i]))
+		if err != nil {
+			r.t.Error(err)
+			return
+		}
+		w := csv.NewWriter(f)
+		_ = w.WriteAll(r.raw[name])
+		if err := errors.Join(w.Error(), f.Close()); err != nil {
+			r.t.Error(err)
+		}
+	}
+}
+
 func (r *loadReport) flush() {
 	r.t.Log(r.b.String())
+	r.writeRaw()
 	path := os.Getenv("OC_LOAD_REPORT")
 	if path == "" {
 		return
@@ -199,8 +268,9 @@ type procSample struct {
 	procs, goroutines, fds        int
 	cpu                           time.Duration
 	dbBytes, walBytes, artifactsB int64
-	// openWork is the unfinished Work, where the scenario samples it.
-	openWork int
+	// openWork is the unfinished Work, and agents and jobs the running
+	// attempts in each pool, where the scenario samples them.
+	openWork, agents, jobs int
 }
 
 // sampleDaemon reads the daemon's process, its descendants and its state's
@@ -222,6 +292,9 @@ func sampleDaemon(d *drill, stats string) procSample {
 			kids[pp] = append(kids[pp], p)
 		}
 		s.rssKB, s.cpu = rss[pid], cpu[pid]
+		if ticks, ok := procCPU(pid); ok {
+			s.cpu = ticks // ps gives Linux CPU time in whole seconds
+		}
 		for todo := []int{pid}; len(todo) > 0; {
 			p := todo[0]
 			todo = append(todo[1:], kids[p]...)
@@ -229,7 +302,10 @@ func sampleDaemon(d *drill, stats string) procSample {
 			s.procs++
 		}
 	}
-	if out, err := exec.Command("lsof", "-n", "-P", "-p", strconv.Itoa(pid), "-F", "f").Output(); err == nil {
+	if runtime.GOOS == "linux" {
+		fds, _ := os.ReadDir(filepath.Join("/proc", strconv.Itoa(pid), "fd"))
+		s.fds = len(fds)
+	} else if out, err := exec.Command("lsof", "-n", "-P", "-p", strconv.Itoa(pid), "-F", "f").Output(); err == nil {
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.HasPrefix(line, "f") {
 				s.fds++
@@ -315,6 +391,50 @@ func switchCounts(t *testing.T, pids []int) map[int]int64 {
 }
 
 // parseCPUTime reads ps's [[dd-]hh:]mm:ss.cc.
+// cpuModel names the host's processor: from sysctl on macOS and
+// /proc/cpuinfo on Linux.
+func cpuModel() string {
+	if runtime.GOOS == "linux" {
+		b, _ := os.ReadFile("/proc/cpuinfo")
+		for _, line := range strings.Split(string(b), "\n") {
+			if name, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(name) == "model name" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	out, _ := exec.Command("sysctl", "-n", "machdep.cpu.brand_string").Output()
+	return strings.TrimSpace(string(out))
+}
+
+// procCPU is a Linux process's user and system CPU time from
+// /proc/<pid>/stat, in clock ticks of 1/100 s (USER_HZ).
+func procCPU(pid int) (time.Duration, bool) {
+	if runtime.GOOS != "linux" {
+		return 0, false
+	}
+	b, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	// The command name is in parentheses and may hold spaces: fields
+	// count from after its closing one, where field 3 (state) is first.
+	at := strings.LastIndexByte(string(b), ')')
+	if at < 0 {
+		return 0, false
+	}
+	f := strings.Fields(string(b)[at+1:])
+	if len(f) < 13 {
+		return 0, false
+	}
+	utime, err1 := strconv.ParseInt(f[11], 10, 64)
+	stime, err2 := strconv.ParseInt(f[12], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return time.Duration(utime+stime) * (time.Second / 100), true
+}
+
 func parseCPUTime(v string) time.Duration {
 	var days int
 	if head, tail, ok := strings.Cut(v, "-"); ok {
