@@ -38,6 +38,14 @@ import { ContainerLabel, type Extension } from "./extension.ts";
 import type { ResourceOwnerStatus } from "./resources.ts";
 import { checkPublicURL } from "./tunnel.ts";
 import { type RunLayer, appliedEnv, checkRunFiles } from "./telemetry.ts";
+import { type Candidate, candidateOf } from "./setup.ts";
+import {
+  type TestConfig,
+  TestConfigService,
+  type TestSetupOptions,
+  type TestSetupRecord,
+  TestSetupSession,
+} from "./setuptest.ts";
 import {
   type Persist,
   type TestExecutor,
@@ -79,6 +87,8 @@ import {
   ResourceResult,
   ResourceSweepReport,
   RunEnvironmentResult,
+  ConfigCandidateResult,
+  SetupRunResult,
   type TelemetryEvent,
   type Metric,
   type TelemetryRecord,
@@ -218,6 +228,12 @@ export interface TestHostOptions {
    * would.
    */
   sites?: Record<string, TestSite>;
+  /**
+   * The configuration the host's config service holds (config.*, for an
+   * extension with the config.read permission). Without it config.* is
+   * refused, as a host with no configuration yet refuses it.
+   */
+  config?: TestConfig;
 }
 
 /** What an operation returned: a handler's output, a wait's plan, an emission's Event and commit output. */
@@ -403,6 +419,8 @@ export class TestHost {
   readonly #artifacts: TestArtifact[] = [];
   readonly #progress = new Map<string, string>();
   readonly #captured: TelemetryEvent[] = [];
+  readonly #config: TestConfigService;
+  readonly #setups = new Map<string, TestSetupSession>();
   /** The probe runs in progress through a connection, by grant: what secret.resolve may read under it. */
   readonly #probeGrants = new Map<
     string,
@@ -441,6 +459,7 @@ export class TestHost {
     this.clock = o.clock ?? new TestClock();
     this.stateDir = o.stateDir ?? "/sdktest/state";
     this.#kvVersion = o.kvVersion ?? 0;
+    this.#config = new TestConfigService(o.config);
     this.#works = [...(o.works ?? [])];
     for (const s of o.scopes ?? []) this.#scopes.add(s);
     for (const w of this.#works) this.#scopes.add(w.scope_id);
@@ -1681,6 +1700,81 @@ export class TestHost {
     };
   }
 
+  /**
+   * Asks what a Work proposes (config.candidate), as the host does: an
+   * extension that doesn't declare config_candidate, or lacks the
+   * config.read permission, is never asked and has none (undefined), as is
+   * a Work it proposes nothing on. A candidate whose handle the host
+   * doesn't hold is refused (ProtocolError not_found), as the daemon
+   * refuses to serve it; configText(handle) is the text behind one it
+   * does, as the operator is served it.
+   */
+  async configCandidate(work: Work): Promise<Candidate | undefined> {
+    if (
+      !this.#ext.manifest.provides.config_candidate ||
+      !this.#allows("config.read")
+    )
+      return undefined;
+    const c = candidateOf(
+      result(
+        ConfigCandidateResult,
+        "config.candidate",
+        await this.#conn.call("config.candidate", { work }),
+      ),
+    );
+    if (c?.handle && this.#config.text(c.handle) === undefined)
+      throw new ProtocolError(
+        Code.NotFound,
+        "the candidate's handle is not one the host holds",
+      );
+    return c;
+  }
+
+  /** The config text behind a handle the host gave out, unredacted, as the operator is served it; undefined for one it doesn't hold. */
+  configText(handle: string): string | undefined {
+    return this.#config.text(handle);
+  }
+
+  /**
+   * Runs the extension's setup flow of type (setup.run), as `open-conduit
+   * init <type>` does: its setup.* callbacks are answered from o for this
+   * run alone, and any quoting another run ID is refused as conflict.
+   * Returns what the flow answered and what the operator saw. A flow the
+   * manifest doesn't declare is refused without a call.
+   */
+  async setup(
+    type: string,
+    o: TestSetupOptions = {},
+  ): Promise<{ result: SetupRunResult; record: TestSetupRecord }> {
+    if (this.#ext.manifest.provides.setup?.type !== type)
+      throw new Error(`sdk: the extension declares no setup ${type}`);
+    const run = `setup-${++this.#calls}`;
+    const session = new TestSetupSession(o);
+    this.#setups.set(run, session);
+    try {
+      const out = result(
+        SetupRunResult,
+        "setup.run",
+        await this.#conn.call("setup.run", {
+          run,
+          type,
+          ...(o.args !== undefined && o.args.length > 0
+            ? { args: o.args }
+            : {}),
+          ...(o.config === undefined
+            ? {}
+            : { config: Buffer.from(o.config).toString("base64") }),
+          cwd: o.cwd ?? "/sdktest/work",
+          state_dir: o.stateDir ?? this.stateDir,
+          ...(o.dryRun ? { dry_run: true } : {}),
+        }),
+      );
+      return { result: out, record: session.record };
+    } finally {
+      this.#setups.delete(run);
+    }
+  }
+
   #allows(permission: string): boolean {
     return this.#ext.manifest.permissions?.includes(permission) ?? false;
   }
@@ -2039,6 +2133,33 @@ export class TestHost {
         }
         publish(p.url, false);
         return {};
+      }
+      case "config.base":
+      case "config.edit":
+      case "config.validate":
+      case "config.trace":
+        // As the host's catalogue refuses config.* without the permission.
+        if (!this.#allows("config.read"))
+          throw new ProtocolError(
+            Code.Undeclared,
+            `${method} needs the config.read permission`,
+          );
+        return this.#config.serve(method, raw);
+      case "setup.print":
+      case "setup.prompt":
+      case "setup.choose":
+      case "setup.open_url":
+      case "setup.store_secret":
+      case "setup.look_path":
+      case "setup.run_command": {
+        const p = params(t.object({ run: t.string() }, { open: true }), raw);
+        const session = this.#setups.get(p.run);
+        if (session === undefined)
+          throw new ProtocolError(
+            Code.Conflict,
+            "no setup run in progress under that ID",
+          );
+        return session.serve(method, raw);
       }
       case "telemetry.capture": {
         // As the host's catalogue and extproc's capture check it.
@@ -2726,3 +2847,11 @@ export {
   checkBackupDestination,
   testArtifactProvider,
 } from "./storetest.ts";
+export {
+  type TestConfig,
+  type TestSetupOptions,
+  type TestSetupRecord,
+  Redacted,
+  configHash,
+  redactConfig,
+} from "./setuptest.ts";

@@ -1791,6 +1791,261 @@ export const RunEnvironmentResult = t.object(
 );
 export type RunEnvironmentResult = Infer<typeof RunEnvironmentResult>;
 
+// The host's config service (config.*, permission config.read). The host
+// keeps config text behind handles and answers only copies with every
+// secret_refs value "[redacted]"; nothing here applies a configuration.
+
+/** The configuration now: its generation and hash, a handle on its file text, the text redacted, and the scopes from included folders. */
+export const ConfigBaseResult = t.object(
+  {
+    generation: t.string(),
+    hash: t.string(),
+    handle: t.string(),
+    text: t.string(),
+    folders: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type ConfigBaseResult = Infer<typeof ConfigBaseResult>;
+
+/** One RFC 6902 edit (add, replace or remove) to the text behind handle. */
+export const ConfigEditParams = t.object(
+  {
+    handle: t.string(),
+    op: t.string(),
+    pointer: t.string(),
+    value: t.optional(t.any()),
+  },
+  open,
+);
+export type ConfigEditParams = Infer<typeof ConfigEditParams>;
+
+/** The candidate an edit built: its handle, its text redacted and the value the edit replaced, redacted. */
+export const ConfigEditResult = t.object(
+  {
+    handle: t.string(),
+    text: t.string(),
+    before: t.optional(t.any()),
+  },
+  open,
+);
+export type ConfigEditResult = Infer<typeof ConfigEditResult>;
+
+export const ConfigHandleParams = t.object(
+  {
+    handle: t.string(),
+  },
+  open,
+);
+export type ConfigHandleParams = Infer<typeof ConfigHandleParams>;
+
+/** One validation problem, as `config validate` prints it. */
+export const ConfigDiagnostic = t.object(
+  {
+    path: t.string(),
+    code: t.string(),
+    message: t.string(),
+  },
+  open,
+);
+export type ConfigDiagnostic = Infer<typeof ConfigDiagnostic>;
+
+/** The candidate's hash when it is valid, its diagnostics when not. */
+export const ConfigValidateResult = t.object(
+  {
+    hash: t.optional(t.string()),
+    diagnostics: t.optional(t.array(ConfigDiagnostic)),
+  },
+  open,
+);
+export type ConfigValidateResult = Infer<typeof ConfigValidateResult>;
+
+/** Traces one of a scope's named samples against the candidate behind handle; with no sample it lists the scope's samples. */
+export const ConfigTraceParams = t.object(
+  {
+    handle: t.string(),
+    scope: t.string(),
+    sample: t.optional(t.string()),
+  },
+  open,
+);
+export type ConfigTraceParams = Infer<typeof ConfigTraceParams>;
+
+export const ConfigTraceSample = t.object(
+  {
+    id: t.string(),
+    title: t.string(),
+  },
+  open,
+);
+export type ConfigTraceSample = Infer<typeof ConfigTraceSample>;
+
+/** What routing would do with the sample, route by route, or the trace's reason (error) when it can't run. */
+export const ConfigTraceResult = t.object(
+  {
+    samples: t.optional(t.array(ConfigTraceSample)),
+    sample: t.optional(t.string()),
+    routes: t.optional(t.array(t.record(t.any()))),
+    effect: t.optional(t.record(t.any())),
+    error: t.optional(t.string()),
+  },
+  open,
+);
+export type ConfigTraceResult = Infer<typeof ConfigTraceResult>;
+
+// Config candidates (config.candidate, manifest config_candidate).
+
+export const ConfigCandidateParams = t.object(
+  {
+    work: Work,
+  },
+  open,
+);
+export type ConfigCandidateParams = Infer<typeof ConfigCandidateParams>;
+
+/** One proposed change: an edit at a JSON pointer, its state and reason, the redacted value before and after, its problems and the actions that decide it. */
+export const CandidateChange = t.object(
+  {
+    id: t.string(),
+    op: t.string(),
+    pointer: t.string(),
+    state: t.string(),
+    why: t.optional(t.string()),
+    before: t.optional(t.any()),
+    after: t.optional(t.any()),
+    problems: t.optional(t.array(t.string())),
+    approve: t.optional(t.string()),
+    reject: t.optional(t.string()),
+  },
+  open,
+);
+export type CandidateChange = Infer<typeof CandidateChange>;
+
+export const ConfigCandidateResult = t.object(
+  {
+    // False for a Work with nothing proposed.
+    found: t.boolean(),
+    handle: t.optional(t.string()),
+    base_generation: t.optional(t.string()),
+    hash: t.optional(t.string()),
+    changes: t.optional(t.array(CandidateChange)),
+    approve_all: t.optional(t.string()),
+    validate: t.optional(t.string()),
+  },
+  open,
+);
+export type ConfigCandidateResult = Infer<typeof ConfigCandidateResult>;
+
+// Setup flows (setup.run, manifest setup): the extension drives the
+// operator through the setup.* callbacks while it runs, each quoting the
+// run's ID.
+
+export const SetupRunParams = t.object(
+  {
+    run: t.string(),
+    type: t.string(),
+    args: t.optional(t.array(t.string())),
+    // The config file's bytes, base64, when there is one.
+    config: t.optional(t.string()),
+    cwd: t.string(),
+    state_dir: t.string(),
+    dry_run: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SetupRunParams = Infer<typeof SetupRunParams>;
+
+export const SetupRunResult = t.object(
+  {
+    connections: t.optional(t.array(t.any())),
+    scope: t.optional(t.any()),
+    summary: t.optional(t.array(t.string())),
+    next: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type SetupRunResult = Infer<typeof SetupRunResult>;
+
+export const SetupPrintParams = t.object(
+  {
+    run: t.string(),
+    text: t.string(),
+  },
+  open,
+);
+export type SetupPrintParams = Infer<typeof SetupPrintParams>;
+
+export const SetupPromptParams = t.object(
+  {
+    run: t.string(),
+    question: t.string(),
+    default: t.optional(t.string()),
+    secret: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SetupPromptParams = Infer<typeof SetupPromptParams>;
+
+/** A setup callback's answer: a prompt's value, a choice's index, a stored secret's reference or a found path. */
+export const SetupAnswer = t.object(
+  {
+    value: t.optional(t.string()),
+    index: t.optional(t.integer()),
+    found: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SetupAnswer = Infer<typeof SetupAnswer>;
+
+export const SetupChooseParams = t.object(
+  {
+    run: t.string(),
+    question: t.string(),
+    options: t.array(t.string()),
+  },
+  open,
+);
+export type SetupChooseParams = Infer<typeof SetupChooseParams>;
+
+export const SetupURLParams = t.object(
+  {
+    run: t.string(),
+    url: t.string(),
+  },
+  open,
+);
+export type SetupURLParams = Infer<typeof SetupURLParams>;
+
+export const SetupSecretParams = t.object(
+  {
+    run: t.string(),
+    name: t.string(),
+    value: t.string(),
+  },
+  open,
+);
+export type SetupSecretParams = Infer<typeof SetupSecretParams>;
+
+export const SetupLookPathParams = t.object(
+  {
+    run: t.string(),
+    name: t.string(),
+  },
+  open,
+);
+export type SetupLookPathParams = Infer<typeof SetupLookPathParams>;
+
+export const SetupCommandParams = t.object(
+  {
+    run: t.string(),
+    dir: t.string(),
+    name: t.string(),
+    args: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type SetupCommandParams = Infer<typeof SetupCommandParams>;
+
 /** The resource an attempt ran in, for history (extension.WorkspaceRecord). */
 export const WorkspaceRecord = t.object(
   {
@@ -3009,6 +3264,19 @@ export const PageDecl = t.object(
 );
 export type PageDecl = Infer<typeof PageDecl>;
 
+/** An `open-conduit init <type>` flow (manifest setup). */
+export const SetupDecl = t.object(
+  {
+    type: t.string(),
+    summary: t.string(),
+    usage: t.optional(t.string()),
+    // The setup whose result, with no flags, is the configuration a daemon with no config runs on.
+    first_run: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SetupDecl = Infer<typeof SetupDecl>;
+
 export const Provides = t.object(
   {
     extensions: t.optional(t.array(ExtensionDecl)),
@@ -3045,6 +3313,10 @@ export const Provides = t.object(
     // A directory, relative to the manifest, of prompt material the host offers agent executors.
     playbooks: t.optional(t.string()),
     probes: t.optional(t.array(ProbeInfo)),
+    // The `open-conduit init <type>` flow (setup.run).
+    setup: t.optional(SetupDecl),
+    // Its Work proposes configuration for the operator to review (config.candidate); it needs config.read.
+    config_candidate: t.optional(t.boolean()),
   },
   open,
 );

@@ -112,6 +112,15 @@ export type {
   SandboxProviderSpec,
 } from "./sandbox.ts";
 export { TunnelConfigError, checkPublicURL } from "./tunnel.ts";
+export { ChangeState, SetupNoInput, SetupUsageError } from "./setup.ts";
+export type {
+  Candidate,
+  CandidateChange,
+  ConfigCandidateFn,
+  SetupHost,
+  SetupResult,
+  SetupSpec,
+} from "./setup.ts";
 export {
   MaxRunFileBytes,
   MaxRunFiles,

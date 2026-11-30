@@ -10,6 +10,10 @@ import {
   AcceptedEvent,
   ArtifactCreateResult,
   ArtifactRef,
+  ConfigBaseResult,
+  ConfigEditResult,
+  ConfigTraceResult,
+  ConfigValidateResult,
   type Event,
   EventAcceptResult,
   IngressDeliverResult,
@@ -474,6 +478,81 @@ export class Host {
         ...(e.properties === undefined ? {} : { properties: e.properties }),
       },
       Empty,
+      signal,
+    );
+  }
+
+  // The host's config service (config.*; it needs the config.read
+  // permission). The host keeps config text behind handles and answers only
+  // copies with every secret_refs value "[redacted]", so an extension builds
+  // a candidate by editing a handle and never holds reference text. Nothing
+  // here applies a configuration: only the operator does that.
+
+  /**
+   * Reads the configuration now (config.base): its generation and hash, a
+   * handle on its file text, the text redacted, and the IDs of the scopes
+   * from included folders, whose text is in other files.
+   */
+  async configBase(signal?: AbortSignal): Promise<ConfigBaseResult> {
+    return this.call("config.base", {}, ConfigBaseResult, signal);
+  }
+
+  /**
+   * Makes one RFC 6902 edit to the text behind handle (config.edit): op is
+   * add, replace or remove at a JSON pointer, and value (any JSON value, at
+   * most 64 KiB) is for add and replace. It answers the new candidate's
+   * handle, its text redacted and the value the edit replaced, redacted
+   * (undefined for an insert). The host refuses a pointer that doesn't
+   * start with "/" or is over 512 bytes as invalid, and a handle it no
+   * longer holds as not_found: read the base again.
+   */
+  async configEdit(
+    handle: string,
+    op: "add" | "replace" | "remove",
+    pointer: string,
+    value?: unknown,
+    signal?: AbortSignal,
+  ): Promise<ConfigEditResult> {
+    return this.call(
+      "config.edit",
+      { handle, op, pointer, ...(value === undefined ? {} : { value }) },
+      ConfigEditResult,
+      signal,
+    );
+  }
+
+  /**
+   * Validates the text behind handle as POST /config/validate would,
+   * changing nothing (config.validate): its hash when it is valid, its
+   * diagnostics when not.
+   */
+  async configValidate(
+    handle: string,
+    signal?: AbortSignal,
+  ): Promise<ConfigValidateResult> {
+    return this.call(
+      "config.validate",
+      { handle },
+      ConfigValidateResult,
+      signal,
+    );
+  }
+
+  /**
+   * Traces one of a scope's named samples against the text behind handle,
+   * writing nothing (config.trace); with no sample it lists the scope's
+   * samples. A trace that can't run answers error, a fixed reason.
+   */
+  async configTrace(
+    handle: string,
+    scope: string,
+    sample?: string,
+    signal?: AbortSignal,
+  ): Promise<ConfigTraceResult> {
+    return this.call(
+      "config.trace",
+      { handle, scope, ...(sample ? { sample } : {}) },
+      ConfigTraceResult,
       signal,
     );
   }

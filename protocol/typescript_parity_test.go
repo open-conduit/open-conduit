@@ -267,6 +267,29 @@ var typescriptWire = map[string]any{
 	"TelemetryEvent":                  protocol.TelemetryEvent{},
 	"RunEnvironmentParams":            protocol.RunEnvironmentParams{},
 	"RunEnvironmentResult":            protocol.RunEnvironmentResult{},
+	"ConfigBaseResult":                protocol.ConfigBaseResult{},
+	"ConfigEditParams":                protocol.ConfigEditParams{},
+	"ConfigEditResult":                protocol.ConfigEditResult{},
+	"ConfigHandleParams":              protocol.ConfigHandleParams{},
+	"ConfigDiagnostic":                protocol.ConfigDiagnostic{},
+	"ConfigValidateResult":            protocol.ConfigValidateResult{},
+	"ConfigTraceParams":               protocol.ConfigTraceParams{},
+	"ConfigTraceSample":               protocol.ConfigTraceSample{},
+	"ConfigTraceResult":               protocol.ConfigTraceResult{},
+	"ConfigCandidateParams":           protocol.ConfigCandidateParams{},
+	"CandidateChange":                 protocol.CandidateChange{},
+	"ConfigCandidateResult":           protocol.ConfigCandidateResult{},
+	"SetupRunParams":                  protocol.SetupRunParams{},
+	"SetupRunResult":                  protocol.SetupRunResult{},
+	"SetupPrintParams":                protocol.SetupPrintParams{},
+	"SetupPromptParams":               protocol.SetupPromptParams{},
+	"SetupAnswer":                     protocol.SetupAnswer{},
+	"SetupChooseParams":               protocol.SetupChooseParams{},
+	"SetupURLParams":                  protocol.SetupURLParams{},
+	"SetupSecretParams":               protocol.SetupSecretParams{},
+	"SetupLookPathParams":             protocol.SetupLookPathParams{},
+	"SetupCommandParams":              protocol.SetupCommandParams{},
+	"SetupDecl":                       protocol.SetupDecl{},
 }
 
 // Messages the SDK decodes (the host sends them); the rest it only sends.
@@ -288,6 +311,7 @@ var typescriptInbound = map[string]bool{
 	"AcquireSite": true, "ProviderAcquireParams": true, "ProviderLookupParams": true, "OwnerStatus": true, "ProviderReconcileParams": true, "ProviderUnsavedParams": true, "SandboxPlan": true, "SandboxProviderPlanParams": true, "SandboxProviderAdoptParams": true, "TunnelRunParams": true,
 	"ValidateResult": true, "VersionProbe": true, "ContainerExit": true, "ContainerAttachParams": true, "ContainerAttachSpec": true, "InteractiveLaunchParams": true, "InteractiveLaunchSpec": true,
 	"Correlation": true, "TelemetryRecord": true, "TelemetryExportParams": true, "MetricPoint": true, "Metric": true, "TelemetryMetricsParams": true, "TelemetryEvent": true, "RunEnvironmentParams": true,
+	"ConfigBaseResult": true, "ConfigEditResult": true, "ConfigDiagnostic": true, "ConfigValidateResult": true, "ConfigTraceSample": true, "ConfigTraceResult": true, "ConfigCandidateParams": true, "SetupRunParams": true, "SetupAnswer": true,
 }
 
 var (
