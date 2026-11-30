@@ -381,6 +381,19 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	var plan extension.SandboxPlan
 	if contained {
+		// A run in a container may outlive this host: the turn and
+		// workspace it settles from go with its recovery metadata, in the
+		// shared store, for a successor that reattaches to it (Recover).
+		meta := recovery{Run: key + "/" + nonce, Turn: &turn}
+		var ws workspaceRecord
+		if readJSON(filepath.Join(dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+			ws.Files = nil
+			meta.Workspace = &ws
+		}
+		data, _ := json.Marshal(meta)
+		if err = r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not record the turn for recovery", nil)
+		}
 		if belt {
 			// The MCP server inherits the endpoint, which the provider
 			// moves to its forward, and the token file's path.
