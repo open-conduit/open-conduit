@@ -89,7 +89,7 @@ An unstructured binding (`structured: false`) completes with codex's last agent 
 
 ## Private continuity
 
-A Work's thread lives in the executor's state directory (`work/<key>.json`, holding the thread ID, the time of its last turn, the last handoff note and the context the last turn ended with). Core never reads it. A segment records the thread when it finishes, from the `thread.started` event of its first turn, or the thread it resumed. The handoff note is the last status's `handoff`; a turn without a status keeps the earlier note.
+The executor's state directory is the one the host names for it, `<state>/executors/codex`, as for the other executors, so its runs are under the root the host's sandbox and container guards know. A package that kept it in its own directory (`<state>/extensions/codex/codex`) moves it there the first time it starts, leaving a link at the old path for a segment still running under it. A Work's thread lives in the executor's state directory (`work/<key>.json`, holding the thread ID, the time of its last turn, the last handoff note and the context the last turn ended with). Core never reads it. A segment records the thread when it finishes, from the `thread.started` event of its first turn, or the thread it resumed. The handoff note is the last status's `handoff`; a turn without a status keeps the earlier note.
 
 The context is the `total_tokens` of the last `token_count` event's `last_token_usage` in the session file codex keeps for the thread (`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl`, `CODEX_HOME` defaulting to `~/.codex` in codex's environment). That file is codex's own, not an interface, so a missing or unreadable one counts as 0. The segment's result data carries it as `context_tokens`.
 
