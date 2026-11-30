@@ -46,7 +46,8 @@ Open Conduit is a single local daemon ([overview](../../start/overview/)). Its m
   | `make load-contention` | The TUI's refresh, a list loop and webhook pushes together, then the SQLite benchmarks | `OC_LOAD_DURATION` |
   | `make load-recovery` | A SIGKILL inside a route's transaction with attempts running, then an outage's backlog: time to first start, to drained and to every timer fired, and peak RSS | `OC_RECOVERY_EVENTS`, `_WORK`, `_TIMERS`, `_RUNNING` |
   | `make load-idle` | Start-up on retained history, idle CPU, memory across processes and disk by part | `OC_LOAD_HISTORY`, `OC_LOAD_DURATION` |
-  | `make load-postgres` | N holders and N standbys, each pair in a schema of its own on one PostgreSQL server, idle: the server's sessions, lease writes and transactions a second, and its CPU | `OC_LOAD_DAEMONS`, `OC_LOAD_DURATION`, `OC_LOAD_SETTLE` |
+  | `make load-postgres` | N holders and N standbys, each pair in a schema of its own on one PostgreSQL server and each holder with an event archive in another, idle and then with Events arriving: the server's sessions (stores' and archives' apart), lease writes and transactions a second, its CPU, and each holder's write transactions' wait and hold | `OC_LOAD_DAEMONS`, `OC_LOAD_DURATION`, `OC_LOAD_SETTLE`, `OC_LOAD_BUSY_RATE` |
+  | `make load-on-postgres` | `load-ingress`, `load-scheduler` and `load-recovery` with the daemon's state in a schema on a throwaway PostgreSQL server (`OC_LOAD_BACKEND=postgres`), to set beside their SQLite figures | as those targets, and `LOAD_POSTGRES_SCENARIOS` |
   | `make load-soak` | Full default capacity with signed webhook traffic: RSS, processes, goroutines, open files, CPU and the database, WAL and artifact sizes, with peak and slope | `OC_SOAK_DURATION`, `OC_SOAK_INTERVAL` |
 
   Every latency behind a table (each step, acknowledgement, route and read) and every soak sample is also written as CSV to the directory `OC_LOAD_RAW` names, by default beside the report (`load-report-raw/` for `load-report.md`). Each run's files carry its commit and start time in their names, and the report names them under the run's tables, so a table can be checked against its measurements however many runs a report holds. Beside them, each scenario's daemons keep their evidence, pass or fail, as `<scenario>-<commit>-<start>-daemon-<n>/`: the state's `logs/` (the lifecycle log and each package's log), the daemon's own output, and a doctor report taken before it stops, so a run on a host that is gone afterwards can still be read. The soak also fails, rather than passing on a peak, when a pool has ready Work and starts none of it for a minute while the host loop completes at least 20 passes, when the loop completes no pass for 2 minutes, or when the API answers none of its reads for 2 minutes. It checks every 10 s, and each of its reads gives up after 10 s, so a daemon that stops answering is reported rather than hanging the run. It then keeps a doctor report and stops the daemon with `SIGQUIT`, which writes every goroutine's stack to that output. The soak's CPU figure includes the harness's own reads: the closed loop's four top-up reads a second, each sample's five, and the stall check's eight every 10 s. Run it on a quiet host: the figures describe the machine as much as the daemon, and a busy one measures its other work. `execution.queued` and `execution.started` are recorded by the same claim, so that step reads 0. The recovery drill crashes the daemon with the `faultinject` build and writes the outage's unrouted Events and due timers into the dead daemon's store. `make load-idle` reports context switches per second, which follow wake-ups without needing root but can overstate them. `make bench-history` also times a whole backup against retained history. These stay manual: a shared CI runner's timings are too noisy to gate on, and a soak takes hours.
@@ -437,6 +438,62 @@ One run, darwin/arm64 (Apple M1 Pro), Go 1.27.3, 300 calls, on a quiet machine. 
 
 The trigger costs most because it carries the whole pending batch each way. Its first draft carried 1 KiB of NUL bytes per input, which JSON escapes to 6 KiB: that put its median at 0.8 ms and its 99th percentile at 28 ms. So a trigger's cost follows the size of its inputs' payloads, and a kind whose inputs are large pays for it on every pass.
 
+## One daemon on PostgreSQL beside SQLite
+
+`make load-on-postgres` runs the ingress, scheduler and recovery scenarios with the daemon's state in a schema on a `postgres:17` container. For a like-for-like comparison, the same scenarios were run on SQLite on the same host and commit straight afterwards. The host is darwin/arm64 (Apple M1 Pro, 8 CPUs, 32 GB, macOS 27.0), go1.27.3, without `-race`, at commit 64105090 ([#1019](https://github.com/open-conduit/open-conduit/issues/1019)). It is a laptop with the server on the same machine, and it was not quiet: other work held the load average between 6 and 50 across the runs. So set the two backends beside each other, not beside the [load host](#what-is-measured)'s figures. A managed server or a quiet separate host is still to measure.
+
+### Scheduler
+
+`make load-scheduler`'s 200 Events at each rate, over 1,000 and 50,000 retained Events (`queued → started` reads 0 on both):
+
+| Retained | Events/s | Step | SQLite p50 | SQLite p99 | PostgreSQL p50 | PostgreSQL p99 |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| 1,000 | 5 | accepted → routed | 1.4 ms | 5.5 ms | 24.6 ms | 391 ms |
+| 1,000 | 5 | routed → queued | 7.9 ms | 10.9 ms | 38.7 ms | 10.1 s |
+| 1,000 | 5 | started → launched | 47.7 ms | 119 ms | 148 ms | 1.3 s |
+| 1,000 | 20 | accepted → routed | 15.6 ms | 50.4 ms | 205 ms | 511 ms |
+| 1,000 | 20 | routed → queued | 1.14 s | 10.5 s | 15.6 s | 34.8 s |
+| 1,000 | 20 | started → launched | 160 ms | 237 ms | 425 ms | 1.25 s |
+| 50,000 | 5 | accepted → routed | 1.3 ms | 6.9 ms | 59.5 ms | 194 ms |
+| 50,000 | 5 | routed → queued | 43.7 ms | 50.3 ms | 115 ms | 7.63 s |
+| 50,000 | 5 | started → launched | 46 ms | 112 ms | 304 ms | 769 ms |
+| 50,000 | 20 | accepted → routed | 16.4 ms | 49.8 ms | 139 ms | 416 ms |
+| 50,000 | 20 | routed → queued | 1.07 s | 11.5 s | 15.5 s | 35.1 s |
+| 50,000 | 20 | started → launched | 160 ms | 241 ms | 476 ms | 981 ms |
+
+- The loop's median pass is about 1–2 ms on SQLite and 45–117 ms on PostgreSQL, with a p95 of up to 1 s and a longest of 8.6 s. Every phase costs more, because each read is a round trip to the server instead of a call into the process.
+- At 5 a second both keep up at the median. PostgreSQL's 99th percentile reaches several seconds where SQLite's stays in milliseconds.
+- At 20 a second both queue behind the four job slots. PostgreSQL waits about 15 s at the median to SQLite's 1 s: its slower passes start Work more slowly than Events arrive.
+- Retained history changes little on either backend. The PostgreSQL run started at a load average of 50, so read its tails as an upper bound.
+
+### Recovery
+
+`make load-recovery`: a SIGKILL inside a route's transaction with 100 attempts running, then 10,000 unrouted Events over 1,000 Work and 1,000 due timers:
+
+| Measure | SQLite | PostgreSQL |
+| --- | ---: | ---: |
+| Start to management API answering | 166 ms | 1.71 s |
+| Start to first `execution.started` | 9.08 s | 1 m 49 s |
+| Start to no unrouted Event | 9.2 s | 1 m 49 s |
+| Start to every due timer fired | 13.5 s | 6 m 58 s |
+| Peak daemon RSS | 95 MiB | 87 MiB |
+| Peak RSS, daemon and packages | 175 MiB | 172 MiB |
+
+On PostgreSQL the drain's passes took a median of 34 s and up to 1 m 48 s. Most of that was the poll phase (median 29 s) and the route phase (p95 1 m 22 s), so the backlog is worked through in a handful of very long passes. The first run on PostgreSQL failed: its 100 held attempts never all started, because launches kept losing the drill's 2 s execution lease (`lease lost while launching`). The run above is the second.
+
+### Ingress
+
+`make load-ingress` on SQLite, 400 deliveries at each rate:
+
+| Offered/s | Acked/s | Refused | Ack p50 | Ack p99 | 2xx → routed p50 | p95 | p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 10.0 | 0 | 12.1 ms | 119 ms | 187 ms | 554 ms | 681 ms |
+| 50 | 50.0 | 0 | 13.1 ms | 106 ms | 1.64 s | 3.36 s | 3.53 s |
+| 200 | 191.9 | 0 | 27.1 ms | 237 ms | 2.83 s | 3.09 s | 3.11 s |
+
+On PostgreSQL the scenario has no figures. In three runs every delivery was acknowledged and routed, but the daemon then failed to complete the harness's settling passes within 30 s: twice at 50 a second, and once at 10 a second with the load average near 30. The 10-a-second rate completed once, before the harness kept a finished rate's row when a later rate failed. That points to the same long passes as recovery: with a backlog of Work to start, a PostgreSQL pass takes seconds to tens of seconds ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)).
+
+
 ## Daemons sharing one PostgreSQL server
 
 ### Design bounds
@@ -474,12 +531,41 @@ The same scenario on the change that stopped an idle loop reading storage betwee
 - The server's CPU fell from 5.0% to 1.5% for 10 pairs and from 9.3% to 4.4% for 25, so most of what an idle pair now costs it is the server's own background work and the standby's attempts.
 - Sessions are unchanged: an idle holder keeps the one its renewals use. A standby was seen with two once, mid-attempt.
 
+#### With work arriving, and an archive's pool
+
+The same scenario with an event archive for each holder in a schema of its own, idle and then with work arriving ([#1019](https://github.com/open-conduit/open-conduit/issues/1019)). In the busy window every holder takes 1 Event a second, each opening a Work whose shell job finishes at once, while a reader lists its Events and Work every 2 s, as the TUI does. Every Event read is answered across the live log and the archive. The run was on the same laptop as the [comparison above](#one-daemon-on-postgresql-beside-sqlite), commit 64105090, load average about 9, with 60 s windows after a 75 s settle:
+
+| Holders | Standbys | Holders' sessions | Per holder (most) | Archives' sessions (most) | Standbys' sessions (most) | Lease writes/s | Transactions/s | Server CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 10 | 10–10 | 1.00 | 0 | 1 | 1.0 | 7.6 | 1.6% |
+| 25 | 25 | 25–25 | 1.00 | 0 | 4 | 2.5 | 16.5 | 4.3% |
+
+| Holders | Events/s each | Events accepted/s | Holders' sessions | Per holder (most) | Archives' sessions | Per archive (most) | Standbys' sessions (most) | Transactions/s | Server CPU |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 1 | 9.9 | 10–48 | 5 | 0–10 | 1 | 0 | 784.4 | 74.5% |
+| 25 | 1 | 16.6 | 25–200 | 8 | 0–25 | 1 | 8 | 810.9 | 111.2% |
+
+Write transactions in each holder's doctor `transactions` check at the end of the busy window (its latest 600, as `open_conduit.storage.transaction.wait` and `.hold` record them):
+
+| Holders | Wait median (median holder) | Wait p95 (worst holder) | Wait longest | Hold median (median holder) | Hold p95 (worst holder) | Hold longest |
+| --- | --- | --- | --- | --- | --- | --- |
+| 10 | 1.8 ms | 30.7 ms | 85.8 ms | 2.9 ms | 33.8 ms | 120 ms |
+| 25 | 95.7 ms | 269 ms | 610 ms | 19.9 ms | 112 ms | 425 ms |
+
+- **Idle, an archive holds no session.** Its pool closes connections after the store's idle limit and nothing renews through it ([what a daemon costs the server](../domain-storage/#instance-lease)). The idle figures match the run above.
+- **Busy, an archive holds one.** The reader's Event lists use at most one archive connection per holder, so an archive's busy footprint at this load is one session, well within its bound of four.
+- **Busy, a holder's store uses up to its pool's bound.** At 10 pairs a holder held at most 5 sessions and the holders together 48. At 25 pairs every holder reached `pool_max_conns` (8), for 200 sessions in all. Size `max_connections` for `pool_max_conns` + 4 for each busy installation, not for the idle figure.
+- **Transactions per Event are many.** At 10 pairs the server answered about 80 transactions for each Event accepted. Those were the loop's passes, which now read storage on every pass because something is in flight, plus the job's toolbelt calls and the reader. That, not connections, is what loads the server.
+- **25 busy installations saturated this host.** The server used more than one CPU. Holders accepted 16.6 of the 25 Events a second offered, because each submission waited for the one before it. A write waited a median of 96 ms for the holder's writer, against 1.8 ms at 10 pairs. The figures describe this laptop with the daemons and the server sharing its CPUs, not a dedicated server.
+
 ### To measure
 
-- The same scenario with work arriving, for the busy footprint and the transaction timings (`open_conduit.storage.transaction.wait` and `.hold`, which PostgreSQL now reports) under contention between daemons on one server.
-- A managed server (RDS, Cloud SQL) on its own host, where its CPU is the server's alone.
+- A managed server (RDS, Aurora, Cloud SQL), or a self-hosted one on a separate quiet machine, so its CPU is the server's alone and the daemons don't compete with it. Every figure on this page so far has the server in a container on the daemons' own host. `make load-postgres` and `make load-on-postgres` run against any server once `OPEN_CONDUIT_TEST_POSTGRES` names it, though the server CPU figure needs `OC_LOAD_PG_CONTAINER`.
 
 ## Gaps
+
+- On PostgreSQL the loop's passes slow to seconds and, under a backlog, to tens of seconds: the poll and route phases ([comparison](#one-daemon-on-postgresql-beside-sqlite)). So recovery from an outage's backlog takes minutes where SQLite takes seconds. The ingress scenario can't complete its settling passes, and work queues for longer at 20 Events a second. The cause is not yet known ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)).
+- No PostgreSQL figure comes from a managed server or a quiet host of its own. The server has always shared the daemons' host, and that host was a busy laptop.
 
 - The [load harness](#what-is-measured) has one published run, on one Linux host. The soak stopped starting Work after 3 h 37 m of its 4 h ([#994](https://github.com/open-conduit/open-conduit/issues/994)), so behaviour over several hours is unproven, and there is no run on macOS or Arm to set beside it.
 - An idle daemon reads storage only when something is in flight, has committed or comes due, so an idle holder and its standby cost a shared PostgreSQL server under one transaction a second ([figures](#daemons-sharing-one-postgresql-server)). A daemon that stays short of quiescent with nothing to do still reads storage on every pass, as before: one whose attempt's stop stays unconfirmed, one with an obligation overdue that it can't meet, or a dry run holding scheduled jobs' input. No run measures how many installations are like that.
