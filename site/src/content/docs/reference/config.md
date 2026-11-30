@@ -283,6 +283,7 @@ Binding `config`:
 | --- | --- | --- |
 | `base_url` |  | Required. the endpoint's API root; requests go to <base_url>/chat/completions |
 | `model` |  | Required. the request's model |
+| `models` |  | models a Work may pick with model in its context; any other Work uses model |
 | `api_key_secret` |  | a selected secret sent as the bearer token |
 | `headers` |  | added to every request; may not carry credentials |
 | `playbook` |  | the playbook a turn starts on; none (or -) starts it on the rendered Work alone |

@@ -126,6 +126,7 @@ The config is strict and validated at load:
 | --- | --- |
 | `base_url` | Required. The API root: requests go to `<base_url>/chat/completions` (`https://openrouter.ai/api/v1`, `http://localhost:11434/v1`). `http` or `https`, with a host and no credentials, query or fragment. |
 | `model` | Required. The request's model. |
+| `models` | Models a Work may choose for its turns through a `model` field in its context (one an operator picked when starting it, as a [setup session](../setup-sessions/)'s start does). A Work that names none, or one not listed, uses `model`. The choice stays on the Work, never in config. |
 | `api_key_secret` | A secret the binding selects, sent as `Authorization: Bearer`. Unset sends none. |
 | `headers` | Added to every request, such as OpenRouter's `HTTP-Referer` and `X-Title`. They may not carry credentials: names that look like an authorization, cookie, key, token, secret, session, password or signature header are refused, and so are the executor's own headers. At run time a header whose value holds a selected secret fails the attempt. |
 | `playbook`, `plugin_dir`, `args` | As for Codex. `args` defaults to `{number}`. |
@@ -145,6 +146,7 @@ The config is strict and validated at load:
   - a 429 with `Retry-After` and the retry carrying the open turn on, and every failure class
   - `wait` and the wake replaying the conversation
   - the reminder and `no_outcome`, the size handoff, interrupt, stop, and a call cut off by an interrupt answered as maybe run, not made again
+  - the model a Work's context chooses from `models`, and `model` otherwise
   - the config's validation
 - `open-conduit extension certify` certifies the package (`TestCertificationFirstPartyPackages`). Its fixture command serves a fake endpoint on loopback, so certification never calls a provider.
 - [`TestDaemonChatCompletionsExecution`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_chatcompletions_test.go) runs the composed daemon with the package and the notes example installed, against a fake endpoint. The tools are listed from the grant, a call reaches the notes package through the toolbelt, `wait` parks the Work, the wake replays the conversation, a 429 ends that attempt with a retry hint the runtime schedules a retry from, and the retry carries the turn on to its declared outcome.

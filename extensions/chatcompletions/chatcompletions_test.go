@@ -658,6 +658,35 @@ func TestCutOffCallsNotRepeated(t *testing.T) {
 	}
 }
 
+// TestModelFromWork: a binding with models sends the model the Work's
+// context names when it is listed, and the binding's model otherwise.
+func TestModelFromWork(t *testing.T) {
+	declare := calls([3]string{"c1", "declare_outcome", `{"kind":"completed","summary":"done"}`})
+	for _, c := range []struct{ context, want string }{
+		{`{"model":"anthropic/claude-opus-5-5"}`, `"anthropic/claude-opus-5-5"`},
+		{`{"model":"not-listed"}`, `"fake-model"`},
+		{``, `"fake-model"`},
+	} {
+		h := newHarness(t, declare)
+		r := h.request(map[string]any{"models": []string{"anthropic/claude-opus-5-5", "openai/gpt-5"}})
+		if c.context != "" {
+			r.Work.Context = domain.Payload{Schema: "setup.context.v1", Data: json.RawMessage(c.context)}
+		}
+		h.run(r)
+		if got := string(h.ep.requests()[0].Body["model"]); got != c.want {
+			t.Errorf("context %s: model %s, want %s", c.context, got, c.want)
+		}
+	}
+	// Negative control: without models, the context's model is ignored.
+	h := newHarness(t, declare)
+	r := h.request(nil)
+	r.Work.Context = domain.Payload{Schema: "setup.context.v1", Data: json.RawMessage(`{"model":"openai/gpt-5"}`)}
+	h.run(r)
+	if got := string(h.ep.requests()[0].Body["model"]); got != `"fake-model"` {
+		t.Errorf("without models: %s", got)
+	}
+}
+
 func TestConfig(t *testing.T) {
 	ok := `{"base_url":"https://openrouter.ai/api/v1","model":"m"}`
 	if _, err := chatcompletions.ParseConfig([]byte(ok)); err != nil {
@@ -674,6 +703,7 @@ func TestConfig(t *testing.T) {
 		`{"base_url":"https://x/v1","model":"m","operations":["Bad Name"]}`,
 		`{"base_url":"https://x/v1","model":"m","max_rounds":-1}`,
 		`{"base_url":"https://x/v1","model":"m","unknown":1}`,
+		`{"base_url":"https://x/v1","model":"m","models":[" "]}`,
 	} {
 		if _, err := chatcompletions.ParseConfig([]byte(bad)); !errors.Is(err, chatcompletions.ErrConfig) {
 			t.Errorf("%s accepted", bad)

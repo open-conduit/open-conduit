@@ -471,7 +471,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			}
 		}
 	}
-	ep := &endpoint{url: cfg.BaseURL, key: apiKey, headers: cfg.Headers, model: cfg.Model, extra: cfg.Request,
+	ep := &endpoint{url: cfg.BaseURL, key: apiKey, headers: cfg.Headers, model: cfg.model(r.Work), extra: cfg.Request,
 		timeout: time.Duration(cfg.TimeoutSeconds) * time.Second, client: e.o.HTTPClient, now: e.o.Now}
 
 	var tb Toolbelt
