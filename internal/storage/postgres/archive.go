@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -140,8 +139,8 @@ func (a *eventArchive) migrate(ctx context.Context) error {
 		}
 		return nil
 	}
-	if _, err = tx.ExecContext(ctx, "CREATE SCHEMA IF NOT EXISTS "+pgx.Identifier{a.loc.schema}.Sanitize()); err != nil {
-		return fmt.Errorf("postgres: creating schema %s: %w", a.loc.schema, mapError(err))
+	if err = ensureSchema(ctx, tx, a.loc.schema); err != nil {
+		return err
 	}
 	for _, statement := range archiveStatements {
 		if _, err = tx.ExecContext(ctx, statement); err != nil {
