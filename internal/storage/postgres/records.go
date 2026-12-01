@@ -41,36 +41,47 @@ func ids[T ~string](values []T) []string {
 }
 
 func (t *transaction) Event(id domain.ID) (domain.AcceptedEvent, error) {
-	a, err := read[domain.AcceptedEvent](t, "SELECT record FROM events WHERE id=$1", string(id))
-	if errors.Is(err, storage.ErrNotFound) {
-		return read[domain.AcceptedEvent](t, "SELECT record FROM event_tombstones WHERE id=$1", string(id))
-	}
-	return a, err
+	return read[domain.AcceptedEvent](t, eventByID, string(id))
 }
+
+// eventByID and eventByDelivery find an Event's record by each of its
+// identities, live or retired: an identity is in one table or the other,
+// never both, so one statement answers where a miss among the live Events
+// once cost a second round trip to the tombstones. writeEvent remembers
+// both for the Event it writes.
+const (
+	eventByID       = "SELECT record FROM events WHERE id=$1 UNION ALL SELECT record FROM event_tombstones WHERE id=$1"
+	eventByDelivery = "SELECT record FROM events WHERE source=$1 AND delivery_id=$2 UNION ALL SELECT record FROM event_tombstones WHERE source=$1 AND delivery_id=$2"
+)
 
 // eventColumns are the columns an Event's row keeps beside its record.
 const eventColumns = "sequence,id,source,delivery_id,type,work_id,execution_id,key_source,key_id,routed,routed_work_id,scope_id,record"
 
 // writeEvent inserts a's row, or updates the columns routing and scope
-// change and the record.
+// change and the record. The transaction then knows what a lookup of the
+// Event by either identity finds (execRow), so acceptance's read of what it
+// inserted, a firing timer's check that its Event is accepted and the reads
+// that follow a routing or scope write make no round trip (#1037).
 func (t *transaction) writeEvent(a domain.AcceptedEvent, insert bool) error {
 	b, err := encode(a)
 	if err != nil {
 		return err
 	}
+	row := []remembered{
+		{eventByID, []any{string(a.Event.ID)}, b},
+		{eventByDelivery, []any{a.Event.Source, a.Event.DeliveryID}, b},
+	}
 	if !insert {
-		_, err = t.exec("UPDATE events SET routed=$2, routed_work_id=$3, scope_id=$4, record=$5 WHERE id=$1",
+		return t.execRow("UPDATE events SET routed=$2, routed_work_id=$3, scope_id=$4, record=$5 WHERE id=$1", row,
 			string(a.Event.ID), a.Routed, string(a.RoutedWorkID), string(a.ScopeID), b)
-		return err
 	}
 	var keySource, keyID any
 	if k := a.Event.CorrelationKey; k != nil {
 		keySource, keyID = k.Source, k.ExternalID
 	}
-	_, err = t.exec("INSERT INTO events("+eventColumns+") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+	return t.execRow("INSERT INTO events("+eventColumns+") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)", row,
 		int64(a.Sequence), string(a.Event.ID), a.Event.Source, a.Event.DeliveryID, a.Event.Type, string(a.Event.WorkID), string(a.Event.ExecutionID),
 		keySource, keyID, a.Routed, string(a.RoutedWorkID), string(a.ScopeID), b)
-	return err
 }
 
 // RetireEvent implements storage.Tx.
@@ -222,11 +233,7 @@ func (t *transaction) LatestSequence() (uint64, error) {
 }
 
 func (t *transaction) EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error) {
-	a, err := read[domain.AcceptedEvent](t, "SELECT record FROM events WHERE source=$1 AND delivery_id=$2", source, deliveryID)
-	if errors.Is(err, storage.ErrNotFound) {
-		return read[domain.AcceptedEvent](t, "SELECT record FROM event_tombstones WHERE source=$1 AND delivery_id=$2", source, deliveryID)
-	}
-	return a, err
+	return read[domain.AcceptedEvent](t, eventByDelivery, source, deliveryID)
 }
 
 func (t *transaction) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {

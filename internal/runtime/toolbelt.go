@@ -1373,7 +1373,7 @@ func (t *Toolbelt) declareWaitInTx(tx storage.Tx, x domain.Execution, w domain.W
 		}
 		timerID := domain.ID("wait-timeout/" + suffix)
 		wait.TimeoutTimerID = timerID
-		event := domain.Event{ID: timerID, Type: "core.wait.timeout", Source: "core.timer", DeliveryID: string(timerID), CausationID: trigger, WorkID: w.ID, ExecutionID: x.ID, OccurredAt: *request.Timeout}
+		event := domain.Event{ID: timerID, Type: waitTimeoutType, Source: "core.timer", DeliveryID: string(timerID), CausationID: trigger, WorkID: w.ID, ExecutionID: x.ID, OccurredAt: *request.Timeout}
 		decl.Timer = &domain.Timer{ID: timerID, FireAt: *request.Timeout, Event: event}
 	}
 	return decl, nil

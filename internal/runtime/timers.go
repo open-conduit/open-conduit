@@ -452,6 +452,32 @@ func rearmInTx(tx storage.Tx, id domain.ID, expected domain.Revision, next *doma
 	}
 	return tx.DeleteTimer(id, expected)
 }
+
+// timeoutWaitsInTx are the Waits whose timeout is timer. A Wait is registered
+// only with a timeout timer whose core.wait.timeout Event names the Wait's
+// own Work (Scheduler.Wait), so they are among that Work's Waits: firing a
+// timer reads those, and none for any other timer, where it once read every
+// Wait there had ever been to find one (#1037).
+func timeoutWaitsInTx(tx storage.Tx, timer domain.Timer) ([]domain.Wait, error) {
+	if timer.Event.Type != waitTimeoutType || timer.Event.WorkID == "" {
+		return nil, nil
+	}
+	all, err := tx.ListWaits(timer.Event.WorkID)
+	if err != nil {
+		return nil, err
+	}
+	var waits []domain.Wait
+	for _, wait := range all {
+		if wait.TimeoutTimerID == timer.ID {
+			waits = append(waits, wait)
+		}
+	}
+	return waits, nil
+}
+
+// Fire fires a due timer. A Wait's timeout goes through the Wait's wake,
+// which arbitrates accepted history before the timeout; any other timer's
+// Event is accepted directly.
 func (t *Timers) Fire(ctx context.Context, id domain.ID, expected domain.Revision, replacement *domain.Timer) (result TimerFire, err error) {
 	now := t.now()
 	err = t.store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
@@ -473,14 +499,14 @@ func (t *Timers) Fire(ctx context.Context, id domain.ID, expected domain.Revisio
 		if currentErr == nil && current.Revision != expected {
 			return storage.ErrConflict
 		}
-		waits, e := tx.ListWaits("")
-		if e != nil {
-			return e
+		var waits []domain.Wait
+		if currentErr == nil {
+			var e error
+			if waits, e = timeoutWaitsInTx(tx, current); e != nil {
+				return e
+			}
 		}
 		for _, wait := range waits {
-			if wait.TimeoutTimerID != id {
-				continue
-			}
 			if replacement != nil {
 				return storage.ErrInvalid
 			}
@@ -506,6 +532,7 @@ func (t *Timers) Fire(ctx context.Context, id domain.ID, expected domain.Revisio
 				return e
 			}
 		}
+		var e error
 		result, e = fireTimerInTx(tx, now, t.options.CausalLimits, t.options.Recurrences, "", id, expected, replacement)
 		return e
 	})

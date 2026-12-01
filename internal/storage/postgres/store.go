@@ -99,6 +99,9 @@ type Store struct {
 	// keepLookups keeps every lookup through writes, for the tests'
 	// controls (noteWrite).
 	keepLookups bool
+	// noLookups keeps no lookup at all, so every one is a round trip, for
+	// the tests' controls (lookup).
+	noLookups bool
 	// commits counts the transactions that changed the state. A holder's
 	// instance lease fences every other writer, so while this process holds
 	// the state they are every change; a standby, which can't write, never
@@ -703,7 +706,7 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	if !asked.IsZero() {
 		began = time.Now()
 	}
-	t := &transaction{tx: conn, ctx: ctx, now: g.Now, live: true, keepLookups: s.keepLookups}
+	t := &transaction{tx: conn, ctx: ctx, now: g.Now, live: true, keepLookups: s.keepLookups, noLookups: s.noLookups}
 	defer func() { t.live = false }()
 	if fenced {
 		if err = authorizeInstance(r, found, g.Instance); err != nil {
@@ -903,8 +906,8 @@ type transaction struct {
 	// looked holds the transaction's lookups, each until a statement
 	// writes a table it read (lookup).
 	looked map[string]looked
-	// keepLookups is the store's (Store.keepLookups).
-	keepLookups bool
+	// keepLookups and noLookups are the store's (Store.keepLookups).
+	keepLookups, noLookups bool
 }
 
 // mayWrite reports whether a statement can change the state. Anything it
@@ -1084,44 +1087,74 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	return r, t.fail(err)
 }
 
-// execKV runs query, a write of the one KV entry ns and key, which then
-// holds value (nil when the write deletes it). Where exec forgets every
-// lookup of the kv table, execKV keeps Get's lookups of other entries,
-// which the write can't have changed, and remembers what this entry now
-// holds, so the transaction's reads of entries it has read or written cost
-// no further round trip (#1033).
-func (t *transaction) execKV(query, ns, key string, value []byte, args ...any) error {
+// remembered is what a lookup by a unique key of a row finds once the
+// transaction has written that row: the column's value, or nil for no row.
+type remembered struct {
+	query string
+	args  []any
+	value []byte
+}
+
+// execRow runs query, a write of one row of one table, after which the
+// lookups in row hold: each is a lookup by a unique key of that row, and
+// together they are every such lookup the row answers. Where exec forgets
+// every lookup of the table, execRow keeps the lookups by those keys of
+// other rows, which the write can't have changed, and remembers what this
+// row's now find, so the transaction's reads of a row it has read or
+// written cost no further round trip (#1033, #1037). A write that isn't
+// plainly of that one table, or an update that found no row, forgets as any
+// write does.
+func (t *transaction) execRow(query string, row []remembered, args ...any) error {
 	if err := t.usable(); err != nil {
 		return err
 	}
-	if !mayWrite(query) || !slices.Equal(tablesWritten(query), []string{"kv"}) {
-		// Not a write of one entry: forget as any write does.
+	written := tablesWritten(query)
+	if !mayWrite(query) || len(written) != 1 {
 		_, err := t.exec(query, args...)
 		return err
 	}
 	t.wrote = true
-	others := kvGet + "\x00"
-	if !t.keepLookups {
+	byKey := func(k string) bool {
+		return slices.ContainsFunc(row, func(r remembered) bool { return strings.HasPrefix(k, r.query+"\x00") })
+	}
+	forget := func(keep func(string) bool) {
 		for k, l := range t.looked {
-			if strings.HasPrefix(k, others) {
+			if keep(k) {
 				continue
 			}
-			if l.tables == nil || slices.Contains(l.tables, "kv") {
+			if l.tables == nil || slices.Contains(l.tables, written[0]) {
 				delete(t.looked, k)
 			}
 		}
 	}
-	if _, err := t.tx.ExecContext(t.ctx, query, args...); err != nil {
+	if !t.keepLookups {
+		forget(byKey)
+	}
+	result, err := t.tx.ExecContext(t.ctx, query, args...)
+	if err != nil {
 		return t.fail(err)
 	}
-	if t.keepLookups {
+	if t.keepLookups || t.noLookups {
+		return nil
+	}
+	if n, err := result.RowsAffected(); err != nil || n > 1 || n == 0 && slices.ContainsFunc(row, func(r remembered) bool { return r.value != nil }) {
+		// Not the one row it was to write: nothing is known of the table.
+		forget(func(string) bool { return false })
 		return nil
 	}
 	if t.looked == nil {
 		t.looked = map[string]looked{}
 	}
-	t.looked[lookupKey(kvGet, []any{ns, []byte(key)})] = looked{value: bytes.Clone(value), found: value != nil, tables: tablesRead(kvGet)}
+	for _, r := range row {
+		t.looked[lookupKey(r.query, r.args)] = looked{value: bytes.Clone(r.value), found: r.value != nil, tables: tablesRead(r.query)}
+	}
 	return nil
+}
+
+// execKV runs query, a write of the one KV entry ns and key, which then
+// holds value (nil when the write deletes it): execRow, for Get's lookup.
+func (t *transaction) execKV(query, ns, key string, value []byte, args ...any) error {
+	return t.execRow(query, []remembered{{kvGet, []any{ns, []byte(key)}, value}}, args...)
 }
 
 type row struct {
@@ -1187,6 +1220,11 @@ func read[T any](t *transaction, query string, args ...any) (T, error) {
 func (t *transaction) lookup(query string, args ...any) ([]byte, error) {
 	if err := t.usable(); err != nil {
 		return nil, err
+	}
+	if t.noLookups {
+		var b []byte
+		err := t.queryRow(query, args...).Scan(&b)
+		return b, err
 	}
 	key := lookupKey(query, args)
 	if r, ok := t.looked[key]; ok {

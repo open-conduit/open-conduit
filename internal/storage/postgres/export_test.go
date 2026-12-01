@@ -191,6 +191,9 @@ func WithoutWriterQueue(s *Store) *Store { s.writers.off = true; return s }
 // the controls.
 func KeepingLookups(s *Store) *Store { s.keepLookups = true; return s }
 
+// WithoutLookups keeps none of s's transactions' lookups, for the controls.
+func WithoutLookups(s *Store) *Store { s.noLookups = true; return s }
+
 // SetLockTimeout shortens lockTimeout for a test, returning what restores
 // it.
 func SetLockTimeout(d time.Duration) (restore func()) {
@@ -216,5 +219,34 @@ func SchemaTables() map[string]bool { return maps.Clone(tables) }
 func TransactWithSavepoint(ctx context.Context, s *Store, g storage.Guard, fn func(tx storage.Tx, savepoint func(func() error) error) error) error {
 	return s.run(ctx, g, true, func(t *transaction) error {
 		return fn(t, func(f func() error) error { return t.savepoint("test", f) })
+	})
+}
+
+// countingQuerier counts the statements a transaction sends the server.
+type countingQuerier struct {
+	querier
+	n *int
+}
+
+func (c countingQuerier) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	*c.n++
+	return c.querier.ExecContext(ctx, query, args...)
+}
+func (c countingQuerier) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	*c.n++
+	return c.querier.QueryContext(ctx, query, args...)
+}
+func (c countingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	*c.n++
+	return c.querier.QueryRowContext(ctx, query, args...)
+}
+
+// TransactCounting is a write transaction whose fn can read how many
+// statements, each a round trip, it has sent the server so far.
+func TransactCounting(ctx context.Context, s *Store, g storage.Guard, fn func(tx storage.Tx, statements func() int) error) error {
+	return s.run(ctx, g, true, func(t *transaction) error {
+		n := 0
+		t.tx = countingQuerier{t.tx, &n}
+		return fn(t, func() int { return n })
 	})
 }
