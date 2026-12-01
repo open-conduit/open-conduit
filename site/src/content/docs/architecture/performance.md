@@ -622,13 +622,57 @@ A firing is now 17 round trips. `make load-recovery` didn't move for it. On the 
 
 The statement log of a whole run shows why. From the first timer fired to the last, the 1,000 firings' transactions took about 13% of the time, 8.8 ms each with every statement logged. The largest share, about 42%, went to the drill's 100 held attempts renewing their 2 s lease: about three transactions a second of some 250 statements each, about 145 ms under the writer lock. Routing the Events the timers published took about 11%. So the drill's timer figure on PostgreSQL mostly measures renewals of a lease thirty times shorter than the default one minute, and a pass's other work between each hundred timers, not what a firing costs.
 
+### All three scenarios after #1033 and #1037
+
+`make load-on-postgres`, then `make load-ingress`, `make load-scheduler` and `make load-recovery` on SQLite straight afterwards, all on the same laptop and commit (593426ce), with the server in a `postgres:17` container beside the daemon ([#1035](https://github.com/open-conduit/open-conduit/issues/1035)). The load average was between 6 and 11 at the start of each scenario, except PostgreSQL's scheduler run, which started at 24. The report, its raw CSVs and the step log are in [the run's archive](https://github.com/open-conduit/open-conduit/blob/open-conduit-attachments/1035/e1b7947196f1-oc-load-1035-report.tar.gz?raw=true).
+
+| `make load-recovery` | PostgreSQL | SQLite |
+| --- | ---: | ---: |
+| Start to management API answering | 1.14 s | 169 ms |
+| Start to first `execution.started` | 40.4 s | 8.9 s |
+| Start to no unrouted Event | 40.4 s | 8.95 s |
+| Start to every due timer fired | 1 m 15 s | 12.6 s |
+| Poll phase, median pass after the drain | 4.02 s | 425 ms |
+| Peak RSS, daemon and packages | 188 MiB | 175 MiB |
+
+| `make load-ingress`, 400 deliveries | PostgreSQL acked/s | Ack p99 | 2xx → routed p50 | p99 | SQLite acked/s | Ack p99 | 2xx → routed p50 | p99 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10/s | 10.0 | 53 ms | 280 ms | 721 ms | 10.0 | 10.2 ms | 1.7 ms | 11.7 ms |
+| 50/s | 50.1 | 40.9 ms | 1.09 s | 1.72 s | 50.1 | 34.1 ms | 144 ms | 327 ms |
+| 200/s | 183.3 | 187 ms | 3.02 s | 3.53 s | 200.3 | 45.4 ms | 539 ms | 779 ms |
+
+`make load-scheduler`, `routed → queued` (median and p99), and the loop's median and p95 pass:
+
+| Retained | Events/s | PostgreSQL | SQLite |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 5 | 33.1 ms, 67.5 ms | 26.9 ms, 30.1 ms |
+| 1,000 | 20 | 8.41 s, 21.4 s | 140 ms, 12.0 s |
+| 50,000 | 5 | 15 ms, 62.7 ms | 17 ms, 22.5 ms |
+| 50,000 | 20 | 9.87 s, 23.9 s | 128 ms, 12.3 s |
+| | Pass median, p95 | 13–18 ms, 37–368 ms | 1–3 ms, 16–89 ms |
+
+- All three scenarios pass on PostgreSQL. Recovery is 4.5 times SQLite's for the drain and 6 times for the timers, about where [#1033](#the-loops-reads-and-the-renewals) and [#1037](#a-timers-firing) left it on this host.
+- At 5 Events a second the two backends now start Work equally fast. At 20 a second both queue behind the four job slots, but PostgreSQL's median wait is about 9 s to SQLite's 0.14 s, because its passes start Work more slowly than Events arrive.
+- Ingress acknowledges at the offered rate on both up to 50 a second. At 200 a second PostgreSQL acknowledges 183 and routes each delivery in about 3 s, against SQLite's 200 and 0.5 s.
+- These are still a laptop's figures, with the server competing with the daemon for its CPUs. They show where PostgreSQL stands against SQLite on current code, not what a dedicated server costs.
+
+`make load-postgres` ran straight afterwards at the same commit, [with work arriving](#with-work-arriving-and-an-archives-pool) as before. It started at a load average of 7, and the load average had reached 39 by the end of the 25-pair busy window. Idle, the figures match the earlier runs: 7.6 and 16.1 transactions a second, with the server's CPU at 2.1% and 4.9%. Busy:
+
+| Holders | Events accepted/s | Holders' sessions | Per holder (most) | Transactions/s | Server CPU | Wait median (median holder) | Wait p95 (worst holder) | Hold median (median holder) |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10 | 10.0 | 10–31 | 4 | 756.7 | 46.3% | 0.48 ms | 10.3 ms | 1.8 ms |
+| 25 | 24.3 | 25–96 | 4 | 1130.8 | 100.4% | 85 ms | 222 ms | 26.7 ms |
+
+- 25 busy holders now accept 24.3 of the 25 Events a second offered, where they accepted 16.6, and no holder used more than 4 of its 8 connections, so all of them together held 96 sessions rather than 200. The writer queue in the process keeps waiting writers from taking the pool.
+- The server still uses about one CPU for 25 busy installations. Transactions per Event accepted fell from about 49 to 47 at 25 pairs and from 79 to 76 at 10.
+
 ### To measure
 
 - A managed server (RDS, Aurora, Cloud SQL), or a self-hosted one on a separate quiet machine, so its CPU is the server's alone and the daemons don't compete with it. Every figure on this page so far has the server in a container on the daemons' own host. `make load-postgres` and `make load-on-postgres` run against any server once `OPEN_CONDUIT_TEST_POSTGRES` names it, though the server CPU figure needs `OC_LOAD_PG_CONTAINER`.
 
 ## Gaps
 
-- On PostgreSQL, recovery from an outage's backlog takes three to five and a half times as long as on SQLite: 38 s to route 10,000 Events and 1 m 4 s to fire 1,000 timers, against 11.6 s and 11.5 s ([figures](#the-loops-reads-and-the-renewals)). Work also waits longer for a slot at 20 Events a second, and an Event takes longer from delivery to routed. The cause is round trips, not slow queries: the store's share and the loop's per-item transactions are cut, and each routed Event and each fired timer still commits in a transaction of its own, one after another. A firing itself is 17 round trips, from 26, and is a small part of the timer figure: most of it is the drill's 100 held attempts renewing a 2 s lease, some 250 statements a batch ([a timer's firing](#a-timers-firing)). No run measures the timers with attempts on the default lease.
+- On PostgreSQL, recovery from an outage's backlog takes four and a half to six times as long as on SQLite: 40 s to route 10,000 Events and 1 m 15 s to fire 1,000 timers, against 9 s and 12.6 s ([figures](#all-three-scenarios-after-1033-and-1037)). Work also waits longer for a slot at 20 Events a second, and an Event takes longer from delivery to routed. The cause is round trips, not slow queries: the store's share and the loop's per-item transactions are cut, and each routed Event and each fired timer still commits in a transaction of its own, one after another. A firing itself is 17 round trips, from 26, and is a small part of the timer figure: most of it is the drill's 100 held attempts renewing a 2 s lease, some 250 statements a batch ([a timer's firing](#a-timers-firing)). No run measures the timers with attempts on the default lease.
 - No PostgreSQL figure comes from a managed server or a quiet host of its own. The server has always shared the daemons' host, and that host was a busy laptop.
 
 - The [load harness](#what-is-measured) has one published run, on one Linux host. The soak stopped starting Work after 3 h 37 m of its 4 h ([#994](https://github.com/open-conduit/open-conduit/issues/994)), so behaviour over several hours is unproven, and there is no run on macOS or Arm to set beside it.
