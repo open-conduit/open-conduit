@@ -475,3 +475,110 @@ func TestRestoreIntoAPostgresRoleThroughAPasswordSource(t *testing.T) {
 		t.Fatalf("state check of the directory restored in place: %+v, %v", report, err)
 	}
 }
+
+// A restore with a PostgreSQL archive into a role that holds nothing on the
+// database, only USAGE and CREATE on the two schemas an operator pre-created
+// for it, puts the state and the archive there, and a daemon then starts on
+// the restored directory. The negative control: the same restore with the
+// archive at a schema the operator didn't create is refused, since the role
+// may not create one, so the role truly lacks the database's CREATE.
+func TestRestoreIntoAPostgresRoleWithoutDatabaseCreate(t *testing.T) {
+	dsn := os.Getenv("OPEN_CONDUIT_TEST_POSTGRES")
+	if dsn == "" {
+		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to run the daemon against PostgreSQL (make test-postgres starts one)")
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	role := "oc_schemas_" + hex.EncodeToString(b)
+	var database string
+	if err := admin.QueryRow("SELECT current_database()").Scan(&database); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec("CREATE ROLE " + role + " LOGIN PASSWORD 'schemas-password'"); err != nil {
+		t.Fatal(err)
+	}
+	// Registered before the schemas' drops, so it runs after them.
+	t.Cleanup(func() {
+		defer admin.Close()
+		_, _ = admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role)
+		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
+			t.Errorf("drop role %s: %v", role, err)
+		}
+	})
+	var databaseCreate bool
+	if err := admin.QueryRow("SELECT has_database_privilege($1, $2, 'CREATE')", role, database).Scan(&databaseCreate); err != nil {
+		t.Fatal(err)
+	}
+	if databaseCreate {
+		t.Skipf("every role may create schemas in %s, so a role without database CREATE can't be made", database)
+	}
+	asRole := func(precreate bool) string {
+		location := postgresLocation(t)
+		u, err := url.Parse(location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if precreate {
+			schema := u.Query().Get("search_path")
+			for _, s := range []string{"CREATE SCHEMA " + schema, "GRANT USAGE, CREATE ON SCHEMA " + schema + " TO " + role} {
+				if _, err := admin.Exec(s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// What the role made there goes before the schema does, so the
+			// role's drop isn't refused.
+			t.Cleanup(func() { _, _ = admin.Exec("DROP OWNED BY " + role) })
+		}
+		u.User = url.User(role)
+		return u.String()
+	}
+	root, err := os.MkdirTemp("", "oc-pg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+
+	d := serveBackend(t, root, "a", postgres.Name, postgresLocation(t), nil)
+	await(t, d, d.ready, "the first daemon serving")
+	d.cancel()
+	if err := <-d.done; err != nil {
+		t.Fatalf("the first daemon's clean stop: %v\n%s", err, d.log.text())
+	}
+	ctx := context.Background()
+	bundle := filepath.Join(root, "bundle")
+	if _, err := BackupState(ctx, d.state, bundle, "test", cli.BackupOptions{Unsigned: true}); err != nil {
+		t.Fatalf("backup create: %v", err)
+	}
+
+	secret := filepath.Join(root, "password")
+	if err := os.WriteFile(secret, []byte("schemas-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	password := &cli.PasswordSource{File: secret}
+	o := cli.RestoreOptions{DatabaseLocation: asRole(true), DatabasePassword: password, ArchiveBackend: postgres.Name, ArchiveLocation: asRole(false), ArchivePassword: password, AcceptUnsigned: true}
+	if _, err := RestoreState(ctx, bundle, filepath.Join(root, "refused"), o); err == nil || !strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("a restore with the archive at a schema the role can't create: %v, want permission denied", err)
+	}
+	o.DatabaseLocation, o.ArchiveLocation = asRole(true), asRole(true)
+	restored := filepath.Join(root, "restored")
+	if _, err := RestoreState(ctx, bundle, restored, o); err != nil {
+		t.Fatalf("backup restore --archive postgres into pre-created schemas: %v", err)
+	}
+	if report, err := CheckState(ctx, restored); err != nil || !report.OK {
+		t.Fatalf("state check of the restored directory: %+v, %v", report, err)
+	}
+	data, err := os.ReadFile(filepath.Join(restored, storageFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := serveChoice(t, root, "restored", string(data), nil)
+	await(t, served, served.ready, "the daemon serving on the restored directory")
+	served.cancel()
+	if err := <-served.done; err != nil {
+		t.Fatalf("the restored daemon's clean stop: %v\n%s", err, served.log.text())
+	}
+}

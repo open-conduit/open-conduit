@@ -403,18 +403,31 @@ func (s *Store) migrate(ctx context.Context) error {
 	return mapError(tx.Commit())
 }
 
-// create makes the schema, if it is absent, and every object in it.
-func create(ctx context.Context, tx *sql.Tx, schema string) error {
+// ensureSchema creates schema only when it is absent. PostgreSQL checks the
+// database's CREATE privilege before it looks for the schema, so even
+// CREATE SCHEMA IF NOT EXISTS fails for a role without it; asking first lets
+// an operator pre-create the schema and grant the role only USAGE and CREATE
+// on it, nothing on the database.
+func ensureSchema(ctx context.Context, tx *sql.Tx, schema string) error {
 	var exists bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname=$1)", schema).Scan(&exists); err != nil {
 		return mapError(err)
 	}
-	if !exists {
-		// Quoted, so a name that is also a keyword is still a name; the
-		// names parseLocation admits are already lower case.
-		if _, err := tx.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
-			return fmt.Errorf("postgres: creating schema %s: %w", schema, mapError(err))
-		}
+	if exists {
+		return nil
+	}
+	// Quoted, so a name that is also a keyword is still a name; the names
+	// parseLocation admits are already lower case.
+	if _, err := tx.ExecContext(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
+		return fmt.Errorf("postgres: creating schema %s: %w", schema, mapError(err))
+	}
+	return nil
+}
+
+// create makes the schema, if it is absent, and every object in it.
+func create(ctx context.Context, tx *sql.Tx, schema string) error {
+	if err := ensureSchema(ctx, tx, schema); err != nil {
+		return err
 	}
 	statements := append([]string{}, schemaStatements...)
 	for _, d := range derived {
