@@ -174,10 +174,22 @@ type drill struct {
 	environ []string
 }
 
+// drillRoot is where drills make their state: OC_DRILL_ROOT, or /tmp. A
+// run's sockets sit several levels under it and a Unix socket's path is
+// limited to about 100 bytes, so it must be short, which TMPDIR often
+// isn't. Long load runs fill a disk: on a host whose /tmp is a small boot
+// disk, point it at a bigger filesystem.
+func drillRoot() string {
+	if dir := os.Getenv("OC_DRILL_ROOT"); dir != "" {
+		return dir
+	}
+	return "/tmp"
+}
+
 func newDrill(t *testing.T) *drill {
 	t.Helper()
 	daemonBinary(t)
-	root, err := os.MkdirTemp("/tmp", "oc-drill-")
+	root, err := os.MkdirTemp(drillRoot(), "oc-drill-")
 	if err != nil {
 		t.Fatal(err)
 	}

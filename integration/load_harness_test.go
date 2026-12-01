@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -281,6 +282,9 @@ type procSample struct {
 	// passes is the host loop passes the daemon has completed, so a loop
 	// stuck in a phase shows as a count that stops.
 	passes int
+	// freeBytes is the space left on the state's filesystem, so a daemon
+	// that stops for a full disk isn't read as a stuck one.
+	freeBytes int64
 }
 
 // sampleDaemon reads the daemon's process, its descendants and its state's
@@ -328,6 +332,7 @@ func sampleDaemon(d *drill, stats string) procSample {
 	s.passes = d.passes()
 	s.dbBytes, s.walBytes = fileSize(filepath.Join(d.state, "conduit.db")), fileSize(filepath.Join(d.state, "conduit.db-wal"))
 	s.artifactsB = treeBytes(filepath.Join(d.state, "artifacts"))
+	s.freeBytes = freeBytes(d.state)
 	return s
 }
 
@@ -466,6 +471,16 @@ func fileSize(path string) int64 {
 		return 0
 	}
 	return info.Size()
+}
+
+// freeBytes is the space an unprivileged process may still use on path's
+// filesystem, or -1 when it can't be read.
+func freeBytes(path string) int64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return -1
+	}
+	return int64(st.Bavail) * int64(st.Bsize)
 }
 
 func treeBytes(root string) int64 {

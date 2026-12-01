@@ -791,7 +791,7 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 			passes, passedAt = p, now
 		} else if now.Sub(passedAt) > soakStuckAfter {
 			stop()
-			return fmt.Sprintf("the host loop completed no pass for %s, since %s, at %d passes", now.Sub(passedAt).Round(time.Second), passedAt.UTC().Format(time.RFC3339), passes)
+			return fmt.Sprintf("the host loop completed no pass for %s, since %s, at %d passes, %s", now.Sub(passedAt).Round(time.Second), passedAt.UTC().Format(time.RFC3339), passes, stateFree(d))
 		}
 		for i, pool := range soakPools {
 			ready, err := countIn(d, pool.scopes, "ready")
@@ -805,7 +805,7 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 				}
 				if now := time.Now(); now.Sub(answeredAt) > soakStuckAfter {
 					stop()
-					return fmt.Sprintf("the API answered no Work count for %s, since %s, with the host loop at %d passes: %v", now.Sub(answeredAt).Round(time.Second), answeredAt.UTC().Format(time.RFC3339), d.passes(), err)
+					return fmt.Sprintf("the API answered no Work count for %s, since %s, with the host loop at %d passes, %s: %v", now.Sub(answeredAt).Round(time.Second), answeredAt.UTC().Format(time.RFC3339), d.passes(), stateFree(d), err)
 				}
 				break
 			}
@@ -820,10 +820,21 @@ func watchStarts(ctx context.Context, d *drill, stop func()) string {
 			}
 			if waited := now.Sub(w.since); waited > soakStallAfter && passes-w.passes >= soakStallPasses {
 				stop()
-				return fmt.Sprintf("the %s pool started none of its %d ready Work for %s, since %s, while the host loop completed %d passes", pool.name, ready, waited.Round(time.Second), w.since.UTC().Format(time.RFC3339), passes-w.passes)
+				return fmt.Sprintf("the %s pool started none of its %d ready Work for %s, since %s, while the host loop completed %d passes, %s", pool.name, ready, waited.Round(time.Second), w.since.UTC().Format(time.RFC3339), passes-w.passes, stateFree(d))
 			}
 		}
 	}
+}
+
+// stateFree says how much space is left on the state's filesystem, so a
+// stall from a full disk reads as one: a daemon that can't write starts no
+// Work, which looks like a stuck loop from the outside.
+func stateFree(d *drill) string {
+	free := freeBytes(d.state)
+	if free < 0 {
+		return "with the free space on the state's filesystem unreadable"
+	}
+	return fmt.Sprintf("with %.1f MiB free on the state's filesystem (%s)", float64(free)/(1<<20), d.root)
 }
 
 // TestLoadSoak is scenario 5: full default capacity with new Work topped up
@@ -977,13 +988,13 @@ func runningIn(d *drill, scope string) int {
 }
 
 // sampleHeader and sampleRows are every soak sample, for OC_LOAD_RAW.
-var sampleHeader = []string{"at", "daemon_rss_kb", "tree_rss_kb", "processes", "goroutines", "open_files", "daemon_cpu_ns", "db_bytes", "wal_bytes", "artifacts_bytes", "open_work", "agents_running", "jobs_running", "loop_passes"}
+var sampleHeader = []string{"at", "daemon_rss_kb", "tree_rss_kb", "processes", "goroutines", "open_files", "daemon_cpu_ns", "db_bytes", "wal_bytes", "artifacts_bytes", "open_work", "agents_running", "jobs_running", "loop_passes", "free_bytes"}
 
 func sampleRows(samples []procSample) [][]string {
 	rows := make([][]string, len(samples))
 	for i, s := range samples {
 		n := func(v int64) string { return strconv.FormatInt(v, 10) }
-		rows[i] = []string{s.at.UTC().Format(time.RFC3339Nano), n(s.rssKB), n(s.treeRSSKB), strconv.Itoa(s.procs), strconv.Itoa(s.goroutines), strconv.Itoa(s.fds), n(int64(s.cpu)), n(s.dbBytes), n(s.walBytes), n(s.artifactsB), strconv.Itoa(s.openWork), strconv.Itoa(s.agents), strconv.Itoa(s.jobs), strconv.Itoa(s.passes)}
+		rows[i] = []string{s.at.UTC().Format(time.RFC3339Nano), n(s.rssKB), n(s.treeRSSKB), strconv.Itoa(s.procs), strconv.Itoa(s.goroutines), strconv.Itoa(s.fds), n(int64(s.cpu)), n(s.dbBytes), n(s.walBytes), n(s.artifactsB), strconv.Itoa(s.openWork), strconv.Itoa(s.agents), strconv.Itoa(s.jobs), strconv.Itoa(s.passes), n(s.freeBytes)}
 	}
 	return rows
 }
@@ -1014,6 +1025,7 @@ func soakRows(samples []procSample) [][]string {
 		series("`conduit.db`", " MiB", mib, func(s procSample) float64 { return float64(s.dbBytes) }),
 		series("WAL", " MiB", mib, func(s procSample) float64 { return float64(s.walBytes) }),
 		series("`artifacts/`", " MiB", mib, func(s procSample) float64 { return float64(s.artifactsB) }),
+		series("Free on the state's filesystem", " MiB", mib, func(s procSample) float64 { return float64(s.freeBytes) }),
 	}
 	if n := len(samples); n > 1 {
 		if elapsed := samples[n-1].at.Sub(samples[0].at); elapsed > 0 {
