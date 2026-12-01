@@ -9,8 +9,12 @@ import (
 )
 
 func (t *transaction) Timer(id domain.ID) (domain.Timer, error) {
-	return read[domain.Timer](t, "SELECT record FROM timers WHERE id=$1", string(id))
+	return read[domain.Timer](t, timerByID, string(id))
 }
+
+// timerByID is Timer's lookup, which a write of the timer remembers
+// (execRow).
+const timerByID = "SELECT record FROM timers WHERE id=$1"
 
 func (t *transaction) ListTimers() ([]domain.Timer, error) {
 	return list[domain.Timer](t, "SELECT record FROM timers ORDER BY id")
@@ -70,12 +74,11 @@ func (t *transaction) PutTimer(v domain.Timer, expected domain.Revision) error {
 	if _, err = t.exec("INSERT INTO timer_versions(id,revision) VALUES($1,$2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision", string(v.ID), int64(v.Revision)); err != nil {
 		return err
 	}
+	row := []remembered{{timerByID, []any{string(v.ID)}, b}}
 	if exists {
-		_, err = t.exec("UPDATE timers SET record=$2 WHERE id=$1", string(v.ID), b)
-	} else {
-		_, err = t.exec("INSERT INTO timers(id,record) VALUES($1,$2)", string(v.ID), b)
+		return t.execRow("UPDATE timers SET record=$2 WHERE id=$1", row, string(v.ID), b)
 	}
-	return err
+	return t.execRow("INSERT INTO timers(id,record) VALUES($1,$2)", row, string(v.ID), b)
 }
 
 func (t *transaction) DeleteTimer(id domain.ID, expected domain.Revision) error {
@@ -86,8 +89,7 @@ func (t *transaction) DeleteTimer(id domain.ID, expected domain.Revision) error 
 	if v.Revision != expected {
 		return storage.ErrConflict
 	}
-	_, err = t.exec("DELETE FROM timers WHERE id=$1", string(id))
-	return err
+	return t.execRow("DELETE FROM timers WHERE id=$1", []remembered{{timerByID, []any{string(id)}, nil}}, string(id))
 }
 
 func (t *transaction) FireTimer(id domain.ID, expected domain.Revision, next *domain.Timer) error {
@@ -104,6 +106,19 @@ func (t *transaction) FireTimer(id domain.ID, expected domain.Revision, next *do
 	if next != nil && (next.ID != id || !next.FireAt.After(v.FireAt) || next.Event.ID == v.Event.ID || next.Event.Source == v.Event.Source && next.Event.DeliveryID == v.Event.DeliveryID) {
 		return storage.ErrInvalid
 	}
+	e := v.Event
+	if next == nil {
+		// The runtime accepts a firing's Event through its scoped boundary
+		// before it fires the timer. The delete is then the whole of the
+		// firing: one statement, with nothing to undo should it fail, so it
+		// needs no savepoint, and the check is of an Event this transaction
+		// wrote, which it remembers (#1037).
+		if _, err = t.EventByDelivery(e.Source, e.DeliveryID); err == nil {
+			return t.DeleteTimer(id, expected)
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+	}
 	return t.savepoint("fire_timer", func() error {
 		if next != nil {
 			if err := t.PutTimer(*next, expected); err != nil {
@@ -112,7 +127,6 @@ func (t *transaction) FireTimer(id domain.ID, expected domain.Revision, next *do
 		} else if err := t.DeleteTimer(id, expected); err != nil {
 			return err
 		}
-		e := v.Event
 		e.OccurredAt = v.FireAt
 		e.ReceivedAt = t.now
 		_, _, err := t.AcceptEvent(e)

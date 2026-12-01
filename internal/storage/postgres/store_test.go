@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -626,6 +627,7 @@ func lookupsAfterWrites(s *postgres.Store) error {
 			},
 			func() error { return get("kept") },
 		}
+		steps = append(steps, rowLookupSteps(tx, savepoint, guard.Now)...)
 		for i, step := range steps {
 			if err := step(); err != nil {
 				return fmt.Errorf("step %d: %w", i, err)
@@ -633,6 +635,173 @@ func lookupsAfterWrites(s *postgres.Store) error {
 		}
 		return nil
 	})
+}
+
+// rowLookupSteps are lookupsAfterWrites' steps for the rows a write
+// remembers (#1037): an Event by either identity and a timer, each read
+// after every write the transaction makes of it, with another row's lookups
+// left right. They follow the scope and Work the earlier steps wrote.
+func rowLookupSteps(tx storage.Tx, savepoint func(func() error) error, now time.Time) []func() error {
+	event := func(id string) domain.Event {
+		return domain.Event{ID: domain.ID(id), Type: "test.changed", Source: "test", DeliveryID: "delivery-" + id, OccurredAt: now, ReceivedAt: now}
+	}
+	// found reads the Event by both identities, which must agree.
+	found := func(id string, want bool, check func(domain.AcceptedEvent) bool) error {
+		byID, err := tx.Event(domain.ID(id))
+		if got := err == nil; got != want || err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("lookup found Event %s by its ID: %v (%v), want %v", id, got, err, want)
+		}
+		byDelivery, err := tx.EventByDelivery("test", "delivery-"+id)
+		if got := err == nil; got != want || err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("lookup found Event %s by its delivery: %v (%v), want %v", id, got, err, want)
+		}
+		if want && (!reflect.DeepEqual(byID, byDelivery) || check != nil && !check(byID)) {
+			return fmt.Errorf("lookup found Event %s as %+v by its ID and %+v by its delivery", id, byID, byDelivery)
+		}
+		return nil
+	}
+	timer := func(want bool, at time.Time) error {
+		v, err := tx.Timer("timer")
+		if got := err == nil; got != want || err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return fmt.Errorf("lookup found the timer: %v (%v), want %v", got, err, want)
+		}
+		if want && !v.FireAt.Equal(at) {
+			return fmt.Errorf("lookup found the timer firing at %s, want %s", v.FireAt, at)
+		}
+		return nil
+	}
+	put := func(at time.Time, expected domain.Revision) error {
+		return tx.PutTimer(domain.Timer{ID: "timer", FireAt: at, Event: event("fired")}, expected)
+	}
+	return []func() error{
+		func() error { return found("one", false, nil) },
+		func() error { return found("two", false, nil) },
+		func() error {
+			a, added, err := tx.AcceptEvent(event("one"))
+			if err != nil || !added || a.Sequence == 0 {
+				return fmt.Errorf("accepting the Event: %+v, %v, %v", a, added, err)
+			}
+			return nil
+		},
+		func() error {
+			return found("one", true, func(a domain.AcceptedEvent) bool { return a.Sequence != 0 && !a.Routed && a.ScopeID == "" })
+		},
+		// Another Event's lookups are left as they were, then follow its own
+		// acceptance.
+		func() error { return found("two", false, nil) },
+		func() error { _, _, err := tx.AcceptEvent(event("two")); return err },
+		func() error { return found("two", true, nil) },
+		func() error { return tx.SetEventScope("one", "scope") },
+		func() error {
+			return found("one", true, func(a domain.AcceptedEvent) bool { return a.ScopeID == "scope" && !a.Routed })
+		},
+		func() error { return found("two", true, func(a domain.AcceptedEvent) bool { return a.ScopeID == "" }) },
+		func() error { return tx.MarkRouted("one", "work", "matched") },
+		func() error {
+			return found("one", true, func(a domain.AcceptedEvent) bool { return a.Routed && a.RoutedWorkID == "work" })
+		},
+		// A write rolled back is forgotten with its savepoint.
+		func() error {
+			err := savepoint(func() error {
+				if err := tx.SetEventScope("two", "scope"); err != nil {
+					return err
+				}
+				if err := found("two", true, func(a domain.AcceptedEvent) bool { return a.ScopeID == "scope" }); err != nil {
+					return err
+				}
+				return errors.New("roll back")
+			})
+			if err == nil || err.Error() != "roll back" {
+				return fmt.Errorf("the savepoint: %v, want it rolled back", err)
+			}
+			return nil
+		},
+		func() error { return found("two", true, func(a domain.AcceptedEvent) bool { return a.ScopeID == "" }) },
+		// Retiring moves the Event to its tombstone, where both lookups
+		// still find it.
+		func() error { return tx.RetireEvent("one") },
+		func() error {
+			return found("one", true, func(a domain.AcceptedEvent) bool { return a.Retired })
+		},
+		// A timer through its writes.
+		func() error { return timer(false, time.Time{}) },
+		func() error { return put(now.Add(-time.Minute), 0) },
+		func() error { return timer(true, now.Add(-time.Minute)) },
+		func() error { return put(now.Add(-time.Second), 1) },
+		func() error { return timer(true, now.Add(-time.Second)) },
+		func() error { return tx.DeleteTimer("timer", 2) },
+		func() error { return timer(false, time.Time{}) },
+		// Firing a timer whose Event is accepted already deletes it, and
+		// leaves the Event as it was accepted.
+		func() error { return put(now.Add(-time.Minute), 0) },
+		func() error { return timer(true, now.Add(-time.Minute)) },
+		func() error { _, _, err := tx.AcceptEvent(event("fired")); return err },
+		func() error {
+			v, err := tx.Timer("timer")
+			if err != nil {
+				return err
+			}
+			return tx.FireTimer("timer", v.Revision, nil)
+		},
+		func() error { return timer(false, time.Time{}) },
+		func() error { return found("fired", true, nil) },
+	}
+}
+
+// TestAFiringTimersRoundTrips: a transaction remembers the rows it writes
+// (#1037), so accepting an Event reads back what it inserted without a
+// round trip, and firing a timer whose Event the transaction has accepted
+// is one statement, the delete, with the reads that follow it answered
+// from memory. The control keeps no lookups, and makes a round trip for
+// each.
+func TestAFiringTimersRoundTrips(t *testing.T) {
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	run := func(s *postgres.Store) (accept, fire, after int) {
+		t.Helper()
+		e := domain.Event{ID: "fired", Type: "test.fired", Source: "test", DeliveryID: "fired", OccurredAt: now, ReceivedAt: now}
+		err := postgres.TransactCounting(context.Background(), s, storage.Guard{Now: now}, func(tx storage.Tx, statements func() int) error {
+			if err := tx.PutScope(domain.Scope{ID: "scope", Name: "scope"}, 0); err != nil {
+				return err
+			}
+			if err := tx.PutTimer(domain.Timer{ID: "timer", FireAt: now.Add(-time.Minute), Event: e}, 0); err != nil {
+				return err
+			}
+			start := statements()
+			a, added, err := tx.AcceptEvent(e)
+			if err != nil || !added {
+				return fmt.Errorf("accepting the Event: %v, %v", added, err)
+			}
+			accept = statements() - start
+			if err = tx.SetEventScope(a.Event.ID, "scope"); err != nil {
+				return err
+			}
+			start = statements()
+			if err = tx.FireTimer("timer", 1, nil); err != nil {
+				return err
+			}
+			fire = statements() - start
+			start = statements()
+			if got, err := tx.Event(a.Event.ID); err != nil || got.ScopeID != "scope" {
+				return fmt.Errorf("the Event after the firing: %+v, %v", got, err)
+			}
+			if _, err := tx.Timer("timer"); !errors.Is(err, storage.ErrNotFound) {
+				return fmt.Errorf("the timer after the firing: %v, want none", err)
+			}
+			after = statements() - start
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return accept, fire, after
+	}
+	// Accepting: one lookup by each identity, the sequence and the insert.
+	if accept, fire, after := run(open(t)); accept != 4 || fire != 1 || after != 0 {
+		t.Fatalf("accepting an Event took %d round trips, firing its timer %d and the reads after it %d, want 4, 1 and 0", accept, fire, after)
+	}
+	if accept, fire, after := run(postgres.WithoutLookups(open(t))); accept <= 4 || fire <= 1 || after != 2 {
+		t.Fatalf("control, no lookups kept: accepting took %d round trips, firing %d and the reads after it %d, want more than 4, more than 1, and 2", accept, fire, after)
+	}
 }
 
 // TestEveryWriteNamesItsTables: the lookups' cache forgets what a write may
