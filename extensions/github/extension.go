@@ -402,6 +402,20 @@ func (x *Extension) authCheck(ctx context.Context, cfg protocol.CheckConfig) inp
 			warn("base_unprotected")
 			notes = append(notes, unguarded+" has no branch protection or ruleset, so nothing on GitHub stops a run's credential (contents: write) pushing straight to it; protect it or add a ruleset that requires a pull request")
 		}
+		if writers := x.workflowWriters(cfg, e, client); len(writers) > 0 {
+			cx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			if base := checkBase(cx, client, s, a); base != "" {
+				g, err := client.WorkflowGuards(cx, s.Repo, base)
+				switch {
+				case err != nil:
+					notes = append(notes, "the protections for workflow changes on "+s.Repo+" could not be read")
+				case len(g.Missing) > 0:
+					warn("workflows_unguarded")
+					notes = append(notes, fmt.Sprintf("%s can push with Workflows write (git_permissions), so a pushed change can alter what CI runs and reach its secrets, and on %s, %s; these protections are yours to choose, and Open Conduit doesn't require them", joinWords(writers), s.Repo, joinWords(g.Missing)))
+				}
+			}
+			cancel()
+		}
 		if a.Public && len(s.Labels.Require) == 0 {
 			if open := unconfinedAgents(cfg, string(e.Scope)); len(open) > 0 {
 				warn("public_unconfined")
@@ -547,8 +561,8 @@ func joinWords(words []string) string {
 }
 
 // driftNotes says where the client an entry runs with differs from one
-// built from the current connection config: who writes go out as, and
-// whether git works as the bot.
+// built from the current connection config: who writes go out as,
+// whether git works as the bot, and what its git tokens are given.
 func driftNotes(live, configured *Client) []string {
 	var out []string
 	if live.Writer() != configured.Writer() {
@@ -563,7 +577,23 @@ func driftNotes(live, configured *Client) []string {
 		}
 		out = append(out, "git still works as "+who(live.GitBot())+", the config says "+who(configured.GitBot()))
 	}
+	if l, c := live.GitPermissions(), configured.GitPermissions(); !slices.Equal(l, c) {
+		out = append(out, "git tokens are still given "+permissionList(l)+", the config says "+permissionList(c))
+	}
 	return out
+}
+
+// permissionList names perms as GitHub's settings do ("Workflows write and
+// Actions read"), or "nothing extra".
+func permissionList(perms []Permission) string {
+	if len(perms) == 0 {
+		return "nothing extra"
+	}
+	words := make([]string, len(perms))
+	for i, p := range perms {
+		words[i] = p.String()
+	}
+	return joinWords(words)
 }
 
 type writerItem struct{ status, code, item string }
@@ -725,6 +755,15 @@ func (x *Extension) permissionItems(ctx context.Context, cfg protocol.CheckConfi
 				sort.Strings(ops)
 				out = append(out, writerItem{inproc.CheckWarn, "git_permission_missing", fmt.Sprintf("%s: binding %s is granted %s and %s, but %s has %s %s on %s, not %s, so its git token goes without it and what git does as the pusher with it fails (a pushed \"Closes #N\" doesn't close the issue); grant %s in the App's settings", s.Namespace, b.Name, strings.Join(slices.Compact(ops), ", "), OpGitCredential, client.Writer(), permissionLabel(p.Name), held(h.perms[p.Name]), s.Repo, p.Level, p)})
 			}
+			// What the operator adds to the connection's git tokens
+			// (git_permissions), each left out when the installation
+			// doesn't hold it.
+			for _, p := range client.GitPermissions() {
+				if covers(h.perms[p.Name], p.Level) {
+					continue
+				}
+				out = append(out, writerItem{inproc.CheckWarn, "git_permission_missing", fmt.Sprintf("%s: binding %s is granted %s, and its connection's git_permissions add %s to its git token, but %s has %s %s on %s, not %s, so the token goes without it and what it was added for fails; grant %s in the App's settings, or take it out of git_permissions", s.Namespace, b.Name, OpGitCredential, p, client.Writer(), permissionLabel(p.Name), held(h.perms[p.Name]), s.Repo, p.Level, p)})
+			}
 		}
 	}
 	return out
@@ -752,6 +791,62 @@ func unconfinedAgents(cfg protocol.CheckConfig, scope string) []string {
 	return out
 }
 
+// checkBase is the entry's base branch: base_branch, else the code
+// repository's default branch, or "" when it can't be read.
+func checkBase(ctx context.Context, c *Client, s Settings, a Access) string {
+	if s.BaseBranch != "" {
+		return s.BaseBranch
+	}
+	if s.Repo == s.TrackerRepo && a.DefaultBranch != "" {
+		return a.DefaultBranch
+	}
+	base, err := c.DefaultBranch(ctx, s.Repo)
+	if err != nil {
+		return ""
+	}
+	return base
+}
+
+// workflowWriters names the bindings in the entry's scope granted
+// github.git.credential whose git token's connection (the binding's own
+// `github` connection when it names one, else the entry's) adds Workflows
+// write through git_permissions.
+func (x *Extension) workflowWriters(cfg protocol.CheckConfig, e ViewEntry, entry *Client) []string {
+	github := map[string]bool{}
+	for _, c := range cfg.Connections {
+		if c.Type == Type {
+			github[c.ID] = true
+		}
+	}
+	var out []string
+	for _, scope := range cfg.Scopes {
+		if scope.ID != string(e.Scope) {
+			continue
+		}
+		for _, b := range scope.Bindings {
+			if !slices.Contains(b.Operations, OpGitCredential) {
+				continue
+			}
+			client := entry
+			if b.Connection != "" && b.Connection != e.Connection && github[b.Connection] {
+				c, err := x.clients.Client(e.Scope, b.Connection, entry)
+				if err != nil {
+					continue
+				}
+				client = c
+			}
+			for _, p := range client.GitPermissions() {
+				if p.Name == "workflows" && covers(p.Level, "write") {
+					out = append(out, "binding "+b.Name)
+					break
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // requiredChecksNote reports where the checks the base branch requires
 // (08-01) are read from: the branch protection and rulesets of the entry's
 // base branch. A refused protection read warns, since a check it requires is
@@ -761,15 +856,9 @@ func unconfinedAgents(cfg protocol.CheckConfig, scope string) []string {
 func requiredChecksNote(ctx context.Context, c *Client, s Settings, a Access) (note string, unreadable bool, unguarded string) {
 	cx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	base := s.BaseBranch
-	if base == "" && s.Repo == s.TrackerRepo {
-		base = a.DefaultBranch
-	}
+	base := checkBase(cx, c, s, a)
 	if base == "" {
-		var err error
-		if base, err = c.DefaultBranch(cx, s.Repo); err != nil || base == "" {
-			return "", false, ""
-		}
+		return "", false, ""
 	}
 	req, err := c.RequiredChecks(cx, s.Repo, base)
 	if err != nil {

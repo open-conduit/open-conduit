@@ -109,6 +109,18 @@ open-conduit config set /connections/github-builder/config/git '"bot"'
 
 and give that binding `"connection": "github-builder"`. The App needs **Contents** read and write to push, and the binding still needs `github.git.credential`. A binding connection on another GitHub than the repository's stops the binding's runs from starting (`run environment unavailable`), rather than letting them push as `github`.
 
+### Give the token more
+
+Each token starts narrow: `contents: write` for the one repository, plus the write permissions the binding's operations already allow (Issues write for `github.issue.comment`, Pull requests write for the PR operations). Anything more is yours to add, with `git_permissions` on the connection, in GitHub's permission names and levels. For example, to let agents push changes to `.github/workflows`, which GitHub refuses without **Workflows** write:
+
+```sh
+open-conduit config set /connections/github/config/git_permissions '{"workflows": "write"}'
+```
+
+Every token the connection mints then carries them as well. They only ever add to the token; a level below what it already has changes nothing. To widen one binding's token and not the rest, give that binding [its own connection](#choose-per-binding) with the same App and set `git_permissions` there. The App's installation must hold each one too: GitHub won't mint a token with more than the App has, so one it lacks is left out of the token, and `open-conduit doctor --check-secrets` warns `git_permission_missing` naming it.
+
+A token with Workflows write lets a pushed change alter what CI runs, and so reach whatever CI's secrets reach. Open Conduit doesn't require any particular protection for it, but with Workflows write configured, `doctor --check-secrets` warns `workflows_unguarded` about each one GitHub reports missing on the repository: an owner for `.github/workflows` in CODEOWNERS, a code owner's review and approval of the most recent push required on the base branch, and Actions secrets kept in a protected environment rather than open to every workflow. A read GitHub refuses (branch protection without Administration read, secrets without Secrets read) says nothing.
+
 `open-conduit config check` refuses `git` `bot` on a connection that signs in with a token and has no `bot_app_id`, because there is no App to mint from. Leave `git` out, or set it to `owner`, to keep git as yourself.
 
 A few things to know:

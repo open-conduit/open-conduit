@@ -43,6 +43,8 @@ var (
 	digitPattern = regexp.MustCompile(`^[0-9]{1,20}$`)
 	// brokerIDPattern is an App ID as a broker knows a daemon by.
 	brokerIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	// permissionPattern is a GitHub App permission's name.
+	permissionPattern = regexp.MustCompile(`^[a-z][a-z_]{0,62}$`)
 	// workflowPattern is a workflow file's name in .github/workflows.
 	workflowPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}\.ya?ml$`)
 )
@@ -62,13 +64,23 @@ var (
 // daemon's own keys, which the broker registered, and app_id and
 // bot_app_id are the IDs the broker knows them by. Everything else
 // (installation tokens, scoping, revocation) is GitHub's as before.
+//
+// GitPermissions are what the operator adds to every git token the
+// connection mints (github.git.credential), on top of contents: write and
+// what the binding's granted operations need: GitHub's repository
+// permission names and levels ({"workflows": "write"}). They widen the
+// token and never narrow it, and like the rest each is left out of the
+// token when the App's installation doesn't hold it (doctor warns
+// git_permission_missing). A binding gets its own by naming its own
+// connection. They need git "bot", the only setting that mints tokens.
 type ConnectionConfig struct {
-	APIURL    string `json:"api_url,omitempty"`
-	Auth      string `json:"auth,omitempty"`
-	AppID     string `json:"app_id,omitempty"`
-	BotAppID  string `json:"bot_app_id,omitempty"`
-	AppAPIURL string `json:"app_api_url,omitempty"`
-	Git       string `json:"git,omitempty"`
+	APIURL         string            `json:"api_url,omitempty"`
+	Auth           string            `json:"auth,omitempty"`
+	AppID          string            `json:"app_id,omitempty"`
+	BotAppID       string            `json:"bot_app_id,omitempty"`
+	AppAPIURL      string            `json:"app_api_url,omitempty"`
+	Git            string            `json:"git,omitempty"`
+	GitPermissions map[string]string `json:"git_permissions,omitempty"`
 }
 
 // Brokered reports whether the connection's App calls go to a broker
@@ -157,6 +169,17 @@ func ParseConnection(data []byte) (ConnectionConfig, error) {
 		}
 	default:
 		return c, errors.New("github connection: git must be owner or bot")
+	}
+	if len(c.GitPermissions) > 0 && c.Git != GitBot {
+		return c, errors.New(`github connection: git_permissions are added to the tokens git "bot" mints: set git "bot"`)
+	}
+	for name, level := range c.GitPermissions {
+		if !permissionPattern.MatchString(name) {
+			return c, fmt.Errorf("github connection: git_permissions: %q is not a GitHub permission name (lower case and _, as in workflows or pull_requests)", name)
+		}
+		if levels[level] == 0 {
+			return c, fmt.Errorf("github connection: git_permissions: %s must be read, write or admin, not %q", name, level)
+		}
 	}
 	return c, nil
 }
