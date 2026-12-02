@@ -70,7 +70,7 @@ Every request carries an operator credential as ` + "`Authorization: Bearer <tok
 
 A success is ` + "`{\"data\": …}`" + `. ` + openAPIErrors + ` Every response has an ` + "`X-Request-Id`" + ` header.
 
-A request that changes something takes a JSON body of at most 1 MiB and no query string; unknown, duplicate and null fields are refused as ` + "`400 malformed`" + `. An ` + "`Idempotency-Key`" + ` (1 to 128 printable ASCII characters) makes it safe to retry: the same key with the same body, within 30 days, returns the first response, and with another body is ` + "`409 idempotency_conflict`" + `. ` + "`x-open-conduit-idempotency-key`" + ` says where it is required.
+A request that changes something takes a JSON body of at most 1 MiB (14 MiB for an extension operation on ` + "`POST /v1/toolbelt/call`" + `, whose input may carry a file inline) and no query string; unknown, duplicate and null fields are refused as ` + "`400 malformed`" + `. An ` + "`Idempotency-Key`" + ` (1 to 128 printable ASCII characters) makes it safe to retry: the same key with the same body, within 30 days, returns the first response, and with another body is ` + "`409 idempotency_conflict`" + `. ` + "`x-open-conduit-idempotency-key`" + ` says where it is required.
 
 IDs are opaque and often contain ` + "`/`" + `: percent-encode the whole ID as one path segment. A list returns ` + "`{\"items\", \"next_cursor\"}`" + `; pass ` + "`next_cursor`" + ` back as ` + "`cursor`" + `, with the same filters, until it is empty. A cursor expires after 15 minutes (` + "`410 cursor_expired`" + `). A record read by ID carries an ` + "`ETag`" + ` of its revision, and ` + "`If-None-Match`" + ` with it answers ` + "`304`" + ` while it is unchanged.
 

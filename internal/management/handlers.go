@@ -1887,6 +1887,14 @@ func (s *Server) toolbeltCall(c *call) (int, any, error) {
 	if err := c.decodeInto(&in); err != nil {
 		return 0, nil, err
 	}
+	// The route reads up to protocol.MaxOperationInputBytes so an extension
+	// operation's input can carry a file to the extension. A built-in's
+	// input becomes durable state (an Event's data, a Work's context), so
+	// it keeps the 1 MiB every other mutation has: a large payload belongs
+	// in an artifact.
+	if extension.BuiltinOperation(in.Operation) && len(c.body) > maxBody {
+		return 0, nil, fail(413, "body_too_large", "request body exceeds 1 MiB")
+	}
 	if in.RequestID == "" {
 		in.RequestID = c.key
 	}

@@ -134,9 +134,9 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[checksInput]()},
 		{Name: OpChecksLog, Summary: "Read the failing part of a GitHub Actions job's log on a PR's head, or save the whole log to a file.",
 			Input: extension.InputSchema[checksLogInput]()},
-		{Name: OpUpload, Summary: "Upload a file to this Work's issue tracker and get a link to put in a comment.",
+		{Name: OpUpload, Summary: "Upload a file of up to 10 MiB to this Work's issue tracker and get a link to put in a comment.",
 			Input: extension.InputSchema[uploadInput]()},
-		{Name: OpFetch, Summary: "Download a file a comment or link points to on GitHub, signed in, to a path you choose.",
+		{Name: OpFetch, Summary: "Download a file of up to 10 MiB a comment or link points to on GitHub, signed in, to a path you choose.",
 			Input: extension.InputSchema[fetchInput]()},
 		{Name: OpWait, Summary: "Park this Work until a PR, issue or job condition is met or a time comes; end the turn after calling it.",
 			Input: extension.InputSchema[waitInput]()},
@@ -1674,7 +1674,7 @@ func nonNil(s []string) []string {
 
 type uploadInput struct {
 	Name          string `json:"name,omitempty" doc:"the file's name, shown in the link; file_path's base name when the os client fills content_base64"`
-	ContentBase64 string `json:"content_base64" doc:"the file's content, base64, up to 50 MB; pass file_path instead and the os client reads the file into it"`
+	ContentBase64 string `json:"content_base64" doc:"the file's content, base64, up to 10 MiB; pass file_path instead and the os client reads the file into it"`
 }
 
 func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1687,7 +1687,7 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 		return nil, refuse("missing_field", "content_base64 (the file, base64) is required; pass file_path to the os client to fill it")
 	}
 	if len(content) > MaxAttachment {
-		return nil, refuse("too_large", "attachments go up to %d MB", MaxAttachment>>20)
+		return nil, refuse("too_large", "attachments go up to %d MiB", MaxAttachment>>20)
 	}
 	name := SafeName(in.Name)
 	if b.issue.Settings.Projection.DryRun {

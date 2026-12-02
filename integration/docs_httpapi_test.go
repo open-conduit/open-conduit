@@ -51,7 +51,7 @@ A success is ` + "`{\"data\": …}`" + `. A failure is ` + "`{\"error\": {\"code
 
 ## Requests that change something
 
-A ` + "`POST`" + ` or ` + "`PUT`" + ` takes a JSON body (` + "`Content-Type: application/json`" + `, at most 1 MiB) and no query string. Unknown, duplicate and ` + "`null`" + ` fields are refused as ` + "`400 malformed`" + `. A ` + "`DELETE`" + ` needs no body.
+A ` + "`POST`" + ` or ` + "`PUT`" + ` takes a JSON body (` + "`Content-Type: application/json`" + `, at most 1 MiB, or 14 MiB for an extension operation on ` + "`POST /v1/toolbelt/call`" + `) and no query string. Unknown, duplicate and ` + "`null`" + ` fields are refused as ` + "`400 malformed`" + `. A ` + "`DELETE`" + ` needs no body.
 
 - **Idempotency.** An ` + "`Idempotency-Key`" + ` header (1 to 128 printable ASCII characters) makes a request safe to retry: the same key with the same body, within 30 days, returns the first response (with an ` + "`Idempotency-Expires-At`" + ` header) rather than doing it again, and the same key with another body is ` + "`409 idempotency_conflict`" + `. Where the table says *required*, a request without one is ` + "`400 idempotency_key_required`" + `. A named operator's keys are their own: two operators' equal keys are two requests.
 - **Revisions.** A control on Work, an execution or a scope takes an optional ` + "`expected_revision`" + ` (a decimal string, from the record's ` + "`revision`" + `). Given, the control acts only while the record is still at that revision (` + "`409 revision_conflict`" + ` otherwise); omitted, it acts on the current one.

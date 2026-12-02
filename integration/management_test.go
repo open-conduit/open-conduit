@@ -26,6 +26,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -479,6 +480,25 @@ func TestManagementOperatorWorkflow(t *testing.T) {
 	exec := h.execClient(token, token)
 	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "read_context"}); err != nil {
 		t.Fatalf("execution token on its own toolbelt socket: %v", err)
+	}
+	// An extension operation's input may carry a file inline, so the
+	// toolbelt call takes more than the 1 MiB other mutations do, up to
+	// what a protocol message carries to the operation (#1046): a padded
+	// input past 1 MiB is read, and refused as an operation nobody serves;
+	// one past the bound is 413. A built-in's input becomes durable state,
+	// so an emit past 1 MiB is still 413.
+	padded := func(n int) json.RawMessage {
+		return json.RawMessage(`{"pad":"` + strings.Repeat("a", n) + `"}`)
+	}
+	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "fixture.unserved", Input: padded(4 << 20)}); err == nil || isStatus(err, 413) {
+		t.Fatalf("a 4 MiB extension operation input: %v", err)
+	}
+	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "fixture.unserved", Input: padded(protocol.MaxOperationInputBytes)}); !isStatus(err, 413) {
+		t.Fatalf("an extension operation input over the bound: %v", err)
+	}
+	big := json.RawMessage(`{"type":"fixture.reported.v1","delivery_id":"big","data":{"schema":"fixture.v1","data":{"pad":"` + strings.Repeat("a", 2<<20) + `"}}}`)
+	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "emit", Input: big}); !isStatus(err, 413) {
+		t.Fatalf("a 2 MiB emit: %v", err)
 	}
 	// Credential classes are separated in both directions.
 	if _, err = h.operatorClient().ToolbeltCall(ctx, client.ToolCall{Operation: "read_context"}); !isStatus(err, 403) {

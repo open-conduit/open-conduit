@@ -98,6 +98,16 @@ const (
 	// domain.Payload) with room for the envelope; delivery bodies, which are
 	// bytes, are base64 and grow by a third.
 	MaxMessageBytes = 16 << 20
+	// MaxOperationInputBytes bounds one toolbelt operation call's input as
+	// the host accepts it: the input crosses to the operation's extension
+	// in one message, so it is what fits MaxMessageBytes less 2 MiB for the
+	// envelope.
+	MaxOperationInputBytes = MaxMessageBytes - 2<<20
+	// MaxOperationFileBytes is the largest file an operation's input
+	// carries inline as base64 (the toolbelt's file_path, sent as
+	// content_base64): what fits MaxOperationInputBytes once encoded, with
+	// room for the rest of the input.
+	MaxOperationFileBytes = MaxMessageBytes/4*3 - 2<<20
 	// MaxChunkBytes bounds the raw bytes of one artifact.write chunk.
 	MaxChunkBytes = 256 << 10
 	// MaxInflight bounds requests one side serves concurrently; beyond it

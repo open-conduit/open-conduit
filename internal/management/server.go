@@ -28,6 +28,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -534,6 +535,18 @@ func (s *Server) issuedOperator(ctx context.Context, token string) (principal, b
 // own.
 const maxBearer = 16 << 10
 
+// bodyLimit is the most a mutation route reads of a request body: maxBody,
+// except a toolbelt operation call, whose input may carry a file inline
+// (protocol.MaxOperationFileBytes, as base64) and is bounded by what one
+// extension protocol message carries to the operation. A built-in
+// operation's call is held to maxBody once decoded (toolbeltCall).
+func bodyLimit(rt *route) int {
+	if rt.method == "POST" && slices.Equal(rt.pattern, []string{"toolbelt", "call"}) {
+		return protocol.MaxOperationInputBytes
+	}
+	return maxBody
+}
+
 type route struct {
 	method  string
 	pattern []string // "*" captures one segment
@@ -894,12 +907,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 		if r.URL.RawQuery != "" {
 			return fail(400, "query_not_allowed", "mutation routes accept no query")
 		}
-		body, err := io.ReadAll(io.LimitReader(r.Body, maxBody+1))
+		limit := bodyLimit(matched)
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 		if err != nil {
 			return fail(400, "malformed", "request body unreadable")
 		}
-		if len(body) > maxBody {
-			return fail(413, "body_too_large", "request body exceeds 1 MiB")
+		if len(body) > limit {
+			return fail(413, "body_too_large", fmt.Sprintf("request body exceeds %d MiB", limit>>20))
 		}
 		// A DELETE may come without a body; any other body is JSON.
 		if mt := strings.TrimSpace(strings.Split(r.Header.Get("Content-Type"), ";")[0]); mt != "application/json" && (len(body) > 0 || r.Method != "DELETE") {
