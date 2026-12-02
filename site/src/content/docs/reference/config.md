@@ -407,6 +407,8 @@ Connection `config`:
 | `app_id` |  | for auth app |
 | `bot_app_id` |  | an App that performs writes |
 | `app_api_url` |  | a broker that holds the App's key and answers its App calls; the key secrets are then the daemon's own |
+| `git` | `owner` | who git works as in the runs: owner (your own credentials) or bot (tokens the App mints) One of owner, bot. |
+| `git_permissions` |  | with git bot, GitHub permissions added to every git token the connection mints, beyond contents: write and what the binding's operations need, such as {"workflows": "write"}; each only while the App's installation holds it |
 
 Connection `secret_refs`:
 

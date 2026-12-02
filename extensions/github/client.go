@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -71,12 +72,14 @@ type Client struct {
 }
 
 // signIn is who a client acts as: the reader, the writer (the bot App, or
-// the reader again) and whether git works as the bot.
+// the reader again), whether git works as the bot and what the operator
+// adds to its tokens.
 type signIn struct {
 	read, write tokenSource
 	gitBot      bool
-	writer      string // Writer
-	reader      string // Reader
+	gitPerms    []Permission // GitPermissions
+	writer      string       // Writer
+	reader      string       // Reader
 }
 
 // NewClient builds a client from validated connection config. No secret is
@@ -114,6 +117,10 @@ func NewClient(cfg ConnectionConfig, secrets SecretFunc, o ClientOptions) (*Clie
 
 func (c *Client) signIn(cfg ConnectionConfig, secrets SecretFunc) (*signIn, error) {
 	who := &signIn{gitBot: cfg.Git == GitBot}
+	for name, level := range cfg.GitPermissions {
+		who.gitPerms = append(who.gitPerms, Permission{name, level})
+	}
+	slices.SortFunc(who.gitPerms, func(a, b Permission) int { return strings.Compare(a.Name, b.Name) })
 	switch cfg.Auth {
 	case "token", "":
 		who.read = &staticToken{secrets: secrets, name: SecretToken}
@@ -170,6 +177,10 @@ func (c *Client) Reconfigure(cfg ConnectionConfig, secrets SecretFunc) error {
 	return nil
 }
 
+// GitPermissions are what the connection's config adds to every git token
+// it mints (ConnectionConfig.GitPermissions), sorted by name.
+func (c *Client) GitPermissions() []Permission { return slices.Clone(c.who.Load().gitPerms) }
+
 // Host is the web host (github.com or an Enterprise host).
 func (c *Client) Host() string { return c.host }
 
@@ -179,10 +190,11 @@ var ErrStaticToken = errors.New("github: the connection signs in with a token, n
 
 // GitToken mints a token git can push to repo with: a GitHub App
 // installation token limited to that one repository, which expires within
-// the hour. It has contents: write, and each of also the App's
-// installation holds on repo, read afresh (GitHub refuses to mint a token
-// with more than the installation has, so one it lacks is left out rather
-// than failing every push). It comes from the bot App when there is one
+// the hour. It has contents: write, and each of also and of the
+// connection's own GitPermissions the App's installation holds on repo,
+// read afresh (GitHub refuses to mint a token with more than the
+// installation has, so one it lacks is left out rather than failing every
+// push). It comes from the bot App when there is one
 // (writes are the bot's), else the sign-in App. The caller owns it and
 // revokes it with RevokeToken when it is done.
 func (c *Client) GitToken(ctx context.Context, repo string, also []Permission) (string, time.Time, error) {
@@ -194,6 +206,7 @@ func (c *Client) GitToken(ctx context.Context, repo string, also []Permission) (
 		}
 	}
 	perms := maps.Clone(gitPermissions)
+	also = append(slices.Clone(also), who.gitPerms...)
 	if len(also) > 0 {
 		have, err := app.permissions(ctx, repo)
 		if err != nil {

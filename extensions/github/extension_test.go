@@ -337,6 +337,117 @@ func TestExtensionDoctorBindingPermissions(t *testing.T) {
 	}
 }
 
+// TestExtensionDoctorGitPermissions: a connection's git_permissions are
+// checked against its App's installation (git_permission_missing), and
+// Workflows write through them has doctor name each protection for
+// workflow changes the repository lacks (workflows_unguarded), without
+// requiring any (#1053). Negative controls: the installation holding
+// Workflows write, the protections in place, and a binding without
+// github.git.credential.
+func TestExtensionDoctorGitPermissions(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	t.Cleanup(fake.Close)
+	fake.SetPermissions(map[string]bool{"pull": true, "push": true})
+	fake.RequireRulesetChecks("main", "ci")
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.AddApp("7", &key.PublicKey)
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	settings, err := gh.ParseExtension([]byte(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets","base_branch":"main"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := gh.View{Entries: []gh.ViewEntry{{Name: "github/eng/main", Scope: "eng", Connection: "owner", Settings: settings}}}
+	x := gh.NewExtension(func(context.Context) gh.View { return view })
+	if err := x.Start(context.Background(), inproc.Host{Now: fake.Now, Secrets: func(_ context.Context, _ domain.ID, _ string, names []string) (map[string]string, error) {
+		out := map[string]string{}
+		for _, n := range names {
+			out[n] = map[string]string{gh.SecretToken: "tok", gh.SecretBotPrivateKey: pemText}[n]
+		}
+		return out, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	owner := protocol.ConnectionEntry{ID: "owner", Type: gh.Type, Config: json.RawMessage(`{"api_url":"` + fake.URL + `"}`), Secrets: []string{gh.SecretToken}}
+	pusherCfg := json.RawMessage(`{"api_url":"` + fake.URL + `","bot_app_id":"7","git":"bot","git_permissions":{"workflows":"write"}}`)
+	pusher := protocol.ConnectionEntry{ID: "pusher", Type: gh.Type, Config: pusherCfg, Secrets: []string{gh.SecretToken, gh.SecretBotPrivateKey}}
+	x.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: "eng", Type: gh.Type, Name: "main", Connection: &owner,
+		BindingConnections: []protocol.ConnectionEntry{owner, pusher}}}})
+	var deep func(context.Context, protocol.CheckConfig) inproc.CheckResult
+	for _, c := range x.Checks() {
+		if c.Deep {
+			deep = c.Run
+		}
+	}
+	cfg := protocol.CheckConfig{
+		Connections: []protocol.CheckConnection{{ID: "owner", Type: gh.Type}, {ID: "pusher", Type: gh.Type, Config: pusherCfg}},
+		Scopes: []protocol.CheckScope{{ID: "eng", Bindings: []protocol.CheckBinding{
+			{Name: "coder", Executor: "claude-code", Connection: "pusher", Operations: []string{gh.OpGitCredential}},
+		}}},
+	}
+
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "workflows": "read", "metadata": "read"})
+	c := deep(context.Background(), cfg)
+	items := strings.Join(c.Items, "\n")
+	want := "github/w: binding coder is granted github.git.credential, and its connection's git_permissions add Workflows write to its git token, but bot App 7 has Workflows read on octo/widgets, not write"
+	if c.Status != inproc.CheckWarn || !strings.Contains(items, want) {
+		t.Fatalf("installation without Workflows write: %+v", c)
+	}
+	// Nothing guards workflow changes: no CODEOWNERS, no review rules,
+	// and repository secrets every workflow can read.
+	fake.SetActionsSecrets(2, 1)
+	items = strings.Join(deep(context.Background(), cfg).Items, "\n")
+	for _, gap := range []string{"binding coder can push with Workflows write", "CODEOWNERS names no owner for .github/workflows", "main doesn't require a code owner's review",
+		"main doesn't require approval of the most recent push", "3 Actions secret(s) are open to every workflow"} {
+		if !strings.Contains(items, gap) {
+			t.Errorf("unguarded: no %q in %s", gap, items)
+		}
+	}
+
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "workflows": "write", "metadata": "read"})
+	c = deep(context.Background(), cfg)
+	items = strings.Join(c.Items, "\n")
+	if c.Code != "workflows_unguarded" || strings.Contains(items, "git_permissions add") {
+		t.Fatalf("with Workflows write: %+v", c)
+	}
+
+	// Every protection in place: nothing is said.
+	fake.SetFile(".github/CODEOWNERS", "/.github/workflows/ @octo/ci\n")
+	fake.SetReviewRules("main", githubtest.ReviewRules{CodeOwner: true, LastPush: true})
+	fake.SetActionsSecrets(0, 0)
+	if c := deep(context.Background(), cfg); c.Code == "workflows_unguarded" || strings.Contains(strings.Join(c.Items, "\n"), "Workflows write") {
+		t.Fatalf("guarded: %+v", c)
+	}
+	// The same in branch protection, read with Administration.
+	fake.SetReviewRules("main", githubtest.ReviewRules{CodeOwner: true, LastPush: true, Protection: true})
+	if c := deep(context.Background(), cfg); c.Code == "workflows_unguarded" {
+		t.Fatalf("guarded by branch protection: %+v", c)
+	}
+	// Reads GitHub refuses say nothing: rulesets without the rules while
+	// branch protection (which may hold them) is unreadable, and both
+	// unreadable.
+	fake.SetReviewRules("main", githubtest.ReviewRules{})
+	fake.RefuseRequiredChecks(true, false)
+	if c := deep(context.Background(), cfg); strings.Contains(strings.Join(c.Items, "\n"), "doesn't require") {
+		t.Fatalf("unreadable branch protection reported as a gap: %+v", c)
+	}
+	fake.RefuseRequiredChecks(true, true)
+	if c := deep(context.Background(), cfg); strings.Contains(strings.Join(c.Items, "\n"), "doesn't require") {
+		t.Fatalf("refused reads reported as gaps: %+v", c)
+	}
+	fake.RefuseRequiredChecks(false, false)
+
+	// A binding without github.git.credential: no token, nothing said.
+	fake.SetReviewRules("main", githubtest.ReviewRules{CodeOwner: false})
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "metadata": "read"})
+	cfg.Scopes[0].Bindings[0].Operations = []string{gh.OpIssueView}
+	if c := deep(context.Background(), cfg); strings.Contains(c.Code, "permission_missing") || c.Code == "workflows_unguarded" {
+		t.Fatalf("without %s: %+v", gh.OpGitCredential, c)
+	}
+}
+
 // TestExtensionDoctorAppInstallation: for a connection signing in as a
 // GitHub App, the connection test reads the installation's own
 // permissions, not the user-role permissions GET /repos/<repo> answers an

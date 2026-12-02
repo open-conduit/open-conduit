@@ -72,3 +72,29 @@ func TestProjectionPassRotates(t *testing.T) {
 		}
 	}
 }
+
+// TestOwnsWorkflows: CODEOWNERS patterns as GitHub reads them, the last
+// match deciding, and a match without owners leaving the files unowned.
+func TestOwnsWorkflows(t *testing.T) {
+	for text, want := range map[string]bool{
+		"* @team":                             true,
+		"/.github/workflows/ @ci":             true,
+		".github/ @ci":                        true,
+		"/.github/** @ci":                     true,
+		"**/workflows/*.yml @ci":              true,
+		"workflows/ @ci":                      true,
+		"*.yml @ci":                           true,
+		"":                                    false,
+		"# /.github/ @ci":                     false,
+		"/docs/ @docs":                        false,
+		"/workflows/ @ci":                     false,
+		"* @team\n/.github/workflows/":        false,
+		"/.github/workflows/ @ci\n/src/ @dev": true,
+		".github/workflows/*.json @ci":        false,
+		"/.github/workflows/ci.yml @ci # the one": true,
+	} {
+		if got := ownsWorkflows(text); got != want {
+			t.Errorf("%q: owned %t, want %t", text, got, want)
+		}
+	}
+}

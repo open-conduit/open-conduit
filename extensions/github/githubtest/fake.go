@@ -156,6 +156,13 @@ type Server struct {
 	protection, rulesets map[string][]string
 	// mergeRules are what each base branch demands of a merge.
 	mergeRules map[string]MergeRules
+	// reviewRules are what each branch requires of a PR's reviews
+	// (SetReviewRules); repoFiles are the repository's files by path
+	// (SetFile); secrets are its Actions secrets, repository's and
+	// organisation's, readable once SetActionsSecrets is called.
+	reviewRules map[string]ReviewRules
+	repoFiles   map[string]string
+	secrets     *[2]int
 	// public makes the repository read as public.
 	public                           bool
 	refuseProtection, refuseRulesets bool
@@ -723,6 +730,45 @@ type MergeRules struct {
 	// its merge call succeeds whatever they say, while mergeable_state
 	// still reports them, as GitHub's does.
 	Bypass bool
+}
+
+// ReviewRules are what a branch's rules require of a pull request's
+// reviews: a code owner's review and approval of the most recent push, in
+// a ruleset's pull_request rule or, with Protection, in branch
+// protection's required_pull_request_reviews (whose read needs
+// Administration, refused with RefuseRequiredChecks' protection).
+type ReviewRules struct {
+	CodeOwner, LastPush, Protection bool
+}
+
+// SetReviewRules sets what branch requires of a PR's reviews.
+func (s *Server) SetReviewRules(branch string, r ReviewRules) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reviewRules == nil {
+		s.reviewRules = map[string]ReviewRules{}
+	}
+	s.reviewRules[branch] = r
+}
+
+// SetFile puts a file in the repository, served by GET /contents/<path>
+// (on any ref).
+func (s *Server) SetFile(path, content string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.repoFiles == nil {
+		s.repoFiles = map[string]string{}
+	}
+	s.repoFiles[path] = content
+}
+
+// SetActionsSecrets makes the repository's Actions secrets readable, with
+// repo of its own and org from its organisation. Until it is called both
+// reads are refused, as GitHub refuses an App without Secrets read.
+func (s *Server) SetActionsSecrets(repo, org int) {
+	s.mu.Lock()
+	s.secrets = &[2]int{repo, org}
+	s.mu.Unlock()
 }
 
 // SetMergeRules sets what branch demands of a merge into it.
@@ -1868,6 +1914,31 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusOK, map[string]any{"status": "behind"}
 		}
 		return http.StatusOK, map[string]any{"status": "diverged"}
+	case get && strings.HasPrefix(rest, "/branches/") && strings.HasSuffix(rest, "/protection/required_pull_request_reviews"):
+		name := strings.TrimSuffix(strings.TrimPrefix(rest, "/branches/"), "/protection/required_pull_request_reviews")
+		if s.refuseProtection {
+			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"}
+		}
+		rr, ok := s.reviewRules[name]
+		if !ok || !rr.Protection {
+			return http.StatusNotFound, map[string]any{"message": "Not Found"}
+		}
+		return http.StatusOK, map[string]any{"require_code_owner_reviews": rr.CodeOwner, "require_last_push_approval": rr.LastPush, "required_approving_review_count": 1}
+	case get && strings.HasPrefix(rest, "/contents/"):
+		content, ok := s.repoFiles[strings.TrimPrefix(rest, "/contents/")]
+		if !ok {
+			return http.StatusNotFound, map[string]any{"message": "Not Found"}
+		}
+		return http.StatusOK, map[string]any{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))}
+	case get && (rest == "/actions/secrets" || rest == "/actions/organization-secrets"):
+		if s.secrets == nil {
+			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"}
+		}
+		n := s.secrets[0]
+		if rest == "/actions/organization-secrets" {
+			n = s.secrets[1]
+		}
+		return http.StatusOK, map[string]any{"total_count": n, "secrets": []any{}}
 	case get && strings.HasPrefix(rest, "/branches/"):
 		name := strings.TrimPrefix(rest, "/branches/")
 		if s.branches[name] {
@@ -1898,6 +1969,10 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			}
 			list = append(list, map[string]any{"type": "deletion", "ruleset_id": 1},
 				map[string]any{"type": "required_status_checks", "ruleset_id": 1, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": checks}})
+		}
+		if rr, ok := s.reviewRules[strings.TrimPrefix(rest, "/rules/branches/")]; ok && !rr.Protection {
+			list = append(list, map[string]any{"type": "pull_request", "ruleset_id": 2, "parameters": map[string]any{"required_approving_review_count": 1,
+				"require_code_owner_review": rr.CodeOwner, "require_last_push_approval": rr.LastPush}})
 		}
 		return http.StatusOK, paged(r, list)
 	case r.Method == http.MethodPost && rest == "/git/trees":

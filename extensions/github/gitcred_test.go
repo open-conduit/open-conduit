@@ -614,3 +614,57 @@ func TestRunEnvironmentBinding(t *testing.T) {
 		t.Errorf("credential for a binding connection on another GitHub: %v", err)
 	}
 }
+
+// TestGitCredentialConfiguredPermissions: a connection's git_permissions
+// add to every token it mints (#1053), each only while the App's
+// installation holds it. Negative control: the same binding on a
+// connection without them gets contents: write alone.
+func TestGitCredentialConfiguredPermissions(t *testing.T) {
+	in := `{"protocol":"https","host":"github.com","path":"octo/widgets.git"}`
+	mint := func(fake *githubtest.Server, exec domain.ID, c credCall) map[string]string {
+		t.Helper()
+		out, err := c.do(exec, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope, ok := fake.Scope(credentialOf(t, out).Password)
+		if !ok {
+			t.Fatalf("%s: no valid token", exec)
+		}
+		return scope.Permissions
+	}
+	fake, _, call := gitCredLab(t, `{"auth":"app","app_id":"42","git":"bot","git_permissions":{"workflows":"write","contents":"read"}}`)
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "workflows": "write", "metadata": "read"})
+	if got, want := mint(fake, "x/1", call.granted(gh.OpGitCredential)), map[string]string{"contents": "write", "workflows": "write"}; !maps.Equal(got, want) {
+		t.Errorf("with git_permissions: minted %v, want %v (contents: read never narrows the token)", got, want)
+	}
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "metadata": "read"})
+	if got, want := mint(fake, "x/2", call.granted(gh.OpGitCredential)), map[string]string{"contents": "write"}; !maps.Equal(got, want) {
+		t.Errorf("installation without Workflows: minted %v, want %v", got, want)
+	}
+
+	fake, _, call = gitCredLab(t, `{"auth":"app","app_id":"42","git":"bot"}`)
+	fake.SetInstallationPermissions(map[string]string{"contents": "write", "workflows": "write", "metadata": "read"})
+	if got, want := mint(fake, "x/3", call.granted(gh.OpGitCredential)), map[string]string{"contents": "write"}; !maps.Equal(got, want) {
+		t.Errorf("without git_permissions: minted %v, want %v", got, want)
+	}
+}
+
+// TestParseConnectionGitPermissions: git_permissions take GitHub's
+// permission names and levels, and need git "bot".
+func TestParseConnectionGitPermissions(t *testing.T) {
+	ok := `{"auth":"app","app_id":"42","git":"bot","git_permissions":{"workflows":"write","actions":"read"}}`
+	if c, err := gh.ParseConnection([]byte(ok)); err != nil || c.GitPermissions["workflows"] != "write" {
+		t.Fatalf("valid: %+v %v", c, err)
+	}
+	for name, cfg := range map[string]string{
+		"no git bot":  `{"auth":"app","app_id":"42","git_permissions":{"workflows":"write"}}`,
+		"bad name":    `{"auth":"app","app_id":"42","git":"bot","git_permissions":{"Work Flows":"write"}}`,
+		"bad level":   `{"auth":"app","app_id":"42","git":"bot","git_permissions":{"workflows":"all"}}`,
+		"empty level": `{"auth":"app","app_id":"42","git":"bot","git_permissions":{"workflows":""}}`,
+	} {
+		if _, err := gh.ParseConnection([]byte(cfg)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
