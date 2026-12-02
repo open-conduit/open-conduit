@@ -20,7 +20,8 @@ type CollectResult struct {
 }
 
 // CollectArtifacts deletes the content in artifacts that no attempt
-// references and that was published before before: what an interrupted
+// references, that no execution holds as a toolbelt file (fileNamespace),
+// and that was published before before: what an interrupted
 // publication left, or content published and never attached. Executors
 // attach what they publish in the same result, so a grace far longer than
 // the publish-to-attach window keeps content still on its way to its
@@ -54,8 +55,19 @@ func (s *Scheduler) CollectArtifacts(ctx context.Context, artifacts storage.Arti
 		}
 		var referenced []string
 		if err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (e error) {
-			referenced, e = tx.ReferencedArtifacts(aged)
-			return e
+			if referenced, e = tx.ReferencedArtifacts(aged); e != nil {
+				return e
+			}
+			for _, id := range aged {
+				held, e := toolbeltHeldInTx(tx, id)
+				if e != nil {
+					return e
+				}
+				if held {
+					referenced = append(referenced, id)
+				}
+			}
+			return nil
 		}); err != nil {
 			return result, err
 		}

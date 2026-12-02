@@ -23,9 +23,31 @@ import (
 // fileNamespace holds the files each execution holds (extension.ToolbeltFiles):
 // one it sent, or one an operation it called handed back. A record names
 // its execution, so SweepToolbelt drops it once that execution has
-// finished, and the artifact's content, which no attempt references, is
+// finished. Until then the record is a reference to the file's content
+// that collection respects (fileRefNamespace), however long the execution
+// waits; once it is dropped, the content, which no attempt references, is
 // collected after ArtifactGrace like any other unattached content.
 const fileNamespace = "core.toolbelt.files"
+
+// fileRefNamespace indexes fileNamespace by artifact: one key per record,
+// fileRefKey, so CollectArtifacts and its claim can ask whether any
+// execution still holds an artifact's content (toolbeltHeldInTx).
+const fileRefNamespace = fileNamespace + ".ref"
+
+// fileRefKey is the fileRefNamespace key of execution's hold on artifact.
+// Every hold on artifact shares the prefix fileRefPrefix(artifact).
+func fileRefKey(artifact string, execution domain.ID) string {
+	return fileRefPrefix(artifact) + identity(string(execution))
+}
+
+func fileRefPrefix(artifact string) string { return identity(artifact) + "/" }
+
+// toolbeltHeldInTx reports whether some execution holds artifact's content
+// as a toolbelt file, so collection leaves it.
+func toolbeltHeldInTx(tx storage.Tx, artifact string) (bool, error) {
+	rows, err := tx.List(fileRefNamespace, fileRefPrefix(artifact))
+	return len(rows) > 0, err
+}
 
 // DefaultMaxFileBytes bounds a file an execution sends when
 // ToolbeltOptions.MaxFileBytes is zero: room for a load run's archive or a
@@ -201,7 +223,10 @@ func heldFileInTx(tx storage.Tx, execution domain.ID, id string) (extension.File
 
 // holdFileInTx records that execution holds f.
 func (t *Toolbelt) holdFileInTx(tx storage.Tx, execution domain.ID, f extension.File) error {
-	return putJSON(tx, fileNamespace, fileKey(execution, f.ID), toolbeltFile{Execution: execution, File: f, At: t.now()})
+	if err := putJSON(tx, fileNamespace, fileKey(execution, f.ID), toolbeltFile{Execution: execution, File: f, At: t.now()}); err != nil {
+		return err
+	}
+	return tx.Put(fileRefNamespace, fileRefKey(f.ID, execution), []byte("{}"))
 }
 
 // fileName is name as a label: its last path element, without control

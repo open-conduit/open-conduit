@@ -27,8 +27,9 @@ type ToolbeltSweep struct {
 //     named their execution are kept.
 //   - a record of a file an execution holds (PutFile, or an operation's
 //     file result), older than grace, once its execution has finished. The
-//     file's content, which no attempt references, is collected after
-//     ArtifactGrace (Scheduler.CollectArtifacts).
+//     file's content, which the record kept from collection, is collected
+//     after ArtifactGrace once no attempt references it and no execution
+//     still holds it (Scheduler.CollectArtifacts).
 //
 // The token, replay and file namespaces then hold the live executions' records and
 // those within grace, not every call ever made.
@@ -134,6 +135,9 @@ func (t *Toolbelt) SweepToolbelt(ctx context.Context, grace time.Duration, limit
 				return e
 			}
 			if e = tx.Delete(fileNamespace+".content", contentKey(held.Execution, held.File)); e != nil {
+				return e
+			}
+			if e = tx.Delete(fileRefNamespace, fileRefKey(held.File.ID, held.Execution)); e != nil {
 				return e
 			}
 			result.Files++
