@@ -537,16 +537,15 @@ func ReleaseStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, err
 }
 
 // releaseAt records the release of the latest stop, unless a start or a
-// release has already come since. It writes only to state at the versions
-// this binary writes, so it never raises a store's format, and a store a
-// running daemon holds refuses it (ErrInstanceFenced): a running daemon has
-// nothing to release.
+// release has already come since. With no state or no stop there is nothing
+// to release, which is no error: a start parks only on a stop, so the next
+// start runs either way, and the document says which it was. It writes only
+// to state at the versions this binary writes, so it never raises a store's
+// format, and a store a running daemon holds refuses it (ErrInstanceFenced):
+// a running daemon has nothing to release.
 func releaseAt(ctx context.Context, backend storage.Backend, location string) (cli.LastStop, error) {
 	out, err := lastStopAt(ctx, backend, location)
 	if err != nil || out.Stop == nil || out.StartedAfter != nil || out.ReleasedAt != nil {
-		if err == nil && out.Stop == nil {
-			err = fmt.Errorf("there is no stop while quiescent to release: %w", storage.ErrNotFound)
-		}
 		return out, err
 	}
 	prior, err := backend.OpenPrior(ctx, location)
@@ -614,9 +613,18 @@ func LastStopIn(ctx context.Context, at cli.StoreLocation) (cli.LastStop, error)
 }
 
 // lastStopAt reads the latest stop and any start since from the store at
-// location, changing nothing.
+// location, changing nothing. A location with no state yet (a store no
+// daemon has opened) has no stop, and says so with NoState rather than
+// failing, so a failure to reach the store is the only error.
 func lastStopAt(ctx context.Context, backend storage.Backend, location string) (cli.LastStop, error) {
 	out := cli.LastStop{Schema: LastStopSchema}
+	switch present, err := backend.Present(ctx, location); {
+	case err != nil:
+		return out, err
+	case !present:
+		out.NoState = true
+		return out, nil
+	}
 	store, err := backend.Inspect(ctx, location)
 	if err != nil {
 		return out, err

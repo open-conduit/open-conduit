@@ -480,9 +480,13 @@ func (o *operator) quiescence(args []string) int {
 
 // lastStop reads, offline, the record of the latest stop while quiescent:
 // through the state directory, or with --database-location from the store
-// alone. It exits 0 only when there is one and nothing has started since.
-// With release it releases that stop first, so the next start under
-// --after-stop park runs, and exits 0 once it is released.
+// alone. It exits 0 only when there is one and nothing has started since,
+// and prints the document whenever it could read the store, so a script
+// tells "no stop" (a document, exit 1) from a failure (none, exit 1). With
+// release it releases that stop first, so the next start under
+// --after-stop park runs, and exits 0 unless it failed: once the stop is
+// released, or when there was nothing to release (no state, no stop, or a
+// start since).
 func (o *operator) lastStop(release bool, args []string, usage string) int {
 	if o.env.State == nil || o.env.State.LastStop == nil || o.env.State.LastStopIn == nil || o.env.State.ReleaseStop == nil || o.env.State.ReleaseStopIn == nil {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
@@ -511,10 +515,7 @@ func (o *operator) lastStop(release bool, args []string, usage string) int {
 		r, err = o.env.State.LastStop(cx, o.stateDir())
 	}
 	if release {
-		if code := o.emit(r, err); code != 0 || r.Stop != nil && (r.ReleasedAt != nil || r.StartedAfter != nil) {
-			return code
-		}
-		return 1
+		return o.emit(r, err)
 	}
 	if code := o.emit(r, err); code != 0 || r.Stop != nil && r.StartedAfter == nil {
 		return code

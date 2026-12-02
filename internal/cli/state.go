@@ -319,6 +319,7 @@ type StoreLocation struct {
 // LastStop is `quiescence last-stop`: the latest stop while quiescent (nil
 // when there has been none), and the latest start when one came after it,
 // in which case the record no longer says when the daemon is next due.
+// NoState says the store holds no state at all yet, so there is no stop.
 // Schema names the document's version (open-conduit.last-stop.v1); the
 // state directory is there only when the record was read through one.
 type LastStop struct {
@@ -328,6 +329,7 @@ type LastStop struct {
 	StartedAfter *time.Time                   `json:"started_after,omitempty"`
 	// ReleasedAt is when an operator released the stop, if one has.
 	ReleasedAt *time.Time `json:"released_at,omitempty"`
+	NoState    bool       `json:"no_state,omitempty"`
 }
 
 func offlineCtx() (context.Context, context.CancelFunc) {
