@@ -530,6 +530,25 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if d.stopProbes, err = d.startProbes(); err != nil {
 		return err
 	}
+	// Under AfterStopPark the stop outlives the process that made it: a
+	// start that finds it neither started nor released since writes
+	// nothing, and goes back through the ordinary shutdown into the park.
+	// On shared state the stop is read in place first, so such a start
+	// neither opens the store nor takes the instance lease.
+	if o.AfterStop == AfterStopPark {
+		held, e := stopHeldInPlace(ctx, o.StateDir)
+		if e != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			d.log.Warn("could not read the last stop while quiescent in place; reading it once the state is open", "error", e)
+		}
+		if held != nil {
+			d.lastStop.Store(held)
+			d.log.Info("the last stop while quiescent has not been released; parking", "stopped_at", held.StoppedAt.Format(time.RFC3339))
+			return nil
+		}
+	}
 	// The state directory's storage choice selects the backend.
 	// On state other hosts can reach, a live holder makes this daemon a
 	// standby, here, until it releases the lease or lets it expire.
@@ -544,9 +563,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 	}
 	defer store.Close()
 	d.health.phase.CompareAndSwap(management.PhaseStandby, management.PhaseStarting)
-	// Under AfterStopPark the stop outlives the process that made it: a
-	// start that finds it neither started nor released since writes
-	// nothing, and goes back through the ordinary shutdown into the park.
+	// Read again once the state is open: state that isn't shared is read
+	// only here, and a start that waited as a standby may have taken over
+	// from a holder that stopped while quiescent in the meantime.
 	if o.AfterStop == AfterStopPark {
 		var held *management.QuiescenceStopRecord
 		if err = storage.View(ctx, store, d.now(), func(tx storage.Tx) error {
