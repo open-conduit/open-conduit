@@ -99,8 +99,8 @@ func TestLastStopReadsFromTheStoreAlone(t *testing.T) {
 }
 
 // A stop holds a start under --after-stop park until it is released or a
-// start has come since; a release names the stop it releases, and there is
-// nothing to release without a stop.
+// start has come since; a release names the stop it releases, and with no
+// state or no stop there is nothing to release, which is not a failure.
 func TestAReleaseEndsTheStopAStartKeepsTo(t *testing.T) {
 	ctx := context.Background()
 	state := t.TempDir()
@@ -121,11 +121,22 @@ func TestAReleaseEndsTheStopAStartKeepsTo(t *testing.T) {
 		})
 		return held, err
 	}
+	// With no state yet there is nothing to release, which is no failure;
+	// neither the read nor the release creates the store.
+	for name, read := range map[string]func(context.Context, cli.StoreLocation) (cli.LastStop, error){"last-stop": LastStopIn, "release": ReleaseStopIn} {
+		if out, err := read(ctx, at); err != nil || !out.NoState || out.Stop != nil || out.ReleasedAt != nil {
+			t.Fatalf("%s with no state: %+v, %v", name, out, err)
+		}
+	}
+	if present, err := sqlite.Backend.Present(ctx, at.Location); err != nil || present {
+		t.Fatalf("reading an absent store created it: %v, %v", present, err)
+	}
 	if held, err := stillStopped(); err != nil || held != nil {
 		t.Fatalf("no stop: %+v, %v", held, err)
 	}
-	if _, err := ReleaseStopIn(ctx, at); err == nil {
-		t.Fatal("released with no stop")
+	// With state and no stop, there is still nothing to release.
+	if out, err := ReleaseStopIn(ctx, at); err != nil || out.NoState || out.Stop != nil || out.ReleasedAt != nil {
+		t.Fatalf("release with no stop: %+v, %v", out, err)
 	}
 	db, err := sqlite.Backend.Open(ctx, at.Location)
 	if err != nil {

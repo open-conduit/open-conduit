@@ -153,7 +153,8 @@ quiescence | quiescence stop | quiescence last-stop|release [--database-location
                            stop: stop the daemon only if it is quiescent, recording when it is next due.
                            last-stop: with the daemon stopped, read that record (open-conduit.last-stop.v1);
                            with --database-location, from the store alone, with no state directory.
-                           release: let the next start under serve --after-stop park run instead of parking
+                           release: let the next start under serve --after-stop park run instead of parking;
+                           exits 0 unless it failed, including when there is nothing to release
 ```
 
 ### `open-conduit drain`

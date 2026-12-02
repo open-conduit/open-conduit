@@ -106,8 +106,9 @@ Either way the command prints one JSON document, versioned as `open-conduit.last
 | `stop` | the latest stop while quiescent, or `null` when there has been none: `stopped_at`, `instance`, `until` (T; absent when nothing is due), `next` (the obligation behind T), `obligations` (`duty`, `due`, `latest`) and `package_tasks` (`task`, `every_seconds`) |
 | `started_after` | the time of the latest start, when one came after the stop; absent otherwise |
 | `released_at` | when an operator released the stop (`quiescence release`), if one has; absent otherwise |
+| `no_state` | `true` when the location holds no state at all yet (no daemon has opened it), so `stop` is `null`; absent otherwise |
 
-`last-stop` exits 0 only when there is a stop and no start since. `release` prints the same document, with `released_at` set, and exits 0 once the stop is released or a start has already come since. The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.
+Both commands print the document whenever they could read the store, and print nothing to stdout when they fail (the store unreachable, the password refused), with the reason on stderr and exit 1. `last-stop` exits 0 only when there is a stop and no start since, and 1 with the document otherwise. `release` prints the same document, with `released_at` set when it released the stop, and exits 0 whenever the next start will run: once the stop is released, and when there is nothing to release (no state, no stop, or a start since). So a waker runs `release` before each start and goes ahead on exit 0, and retries or alerts on anything else. A `no_state` it didn't expect usually means the location names the wrong store. The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.
 
 ## Evidence
 
