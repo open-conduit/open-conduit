@@ -32,7 +32,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `github.pr.review` | `number`, `event`, `body`, `comments`? | submit one review: `event` is `approve`, `request_changes` or `comment`, with inline `comments` as `{path, line, side?, body}` on lines of the diff. It is posted as this connection's GitHub account, not the owner's |
 | `github.checks` | `number`? | every check on the PR's head, with links |
 | `github.checks.log` | `check`?, `number`?, `save_to`? | the failing part of a GitHub Actions job's log on the PR's head (`check` may be left out when one job failed); with `save_to`, the whole log saved to that path |
-| `github.attachment.upload` | `file_path` | upload a file (an image, a zip, a document) and get a link to put in a comment |
+| `github.attachment.upload` | `file_path` | upload a file (an image, a zip, a document) of up to 10 MiB and get a link to put in a comment; for anything bigger, attach a summary or the part that matters |
 | `github.attachment.get` | `url`, `save_to`, `project`? | download a file a comment links to into `save_to`, signed in (a private repo's attachments need it); `project` for one posted in another project |
 | `github.wait` | `conditions`?, `until`?, `reason` | park the issue until something happens or a time comes (see Waiting) |
 

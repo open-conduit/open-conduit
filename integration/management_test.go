@@ -26,6 +26,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -479,6 +480,19 @@ func TestManagementOperatorWorkflow(t *testing.T) {
 	exec := h.execClient(token, token)
 	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "read_context"}); err != nil {
 		t.Fatalf("execution token on its own toolbelt socket: %v", err)
+	}
+	// A call's input may carry a file inline, so the toolbelt call takes
+	// more than the 1 MiB other mutations do, up to what a protocol message
+	// carries to the operation (#1046). A padded input past 1 MiB is read
+	// and refused for its unknown field; one past the bound is 413.
+	padded := func(n int) json.RawMessage {
+		return json.RawMessage(`{"pad":"` + strings.Repeat("a", n) + `"}`)
+	}
+	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "read_context", Input: padded(4 << 20)}); !isStatus(err, 400) {
+		t.Fatalf("a 4 MiB toolbelt input: %v", err)
+	}
+	if _, err = exec.ToolbeltCall(ctx, client.ToolCall{Operation: "read_context", Input: padded(protocol.MaxOperationInputBytes)}); !isStatus(err, 413) {
+		t.Fatalf("a toolbelt input over the bound: %v", err)
 	}
 	// Credential classes are separated in both directions.
 	if _, err = h.operatorClient().ToolbeltCall(ctx, client.ToolCall{Operation: "read_context"}); !isStatus(err, 403) {

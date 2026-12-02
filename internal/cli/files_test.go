@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 func TestCallInputWrapsTheOperationInput(t *testing.T) {
@@ -58,5 +60,37 @@ func TestFileOutputSavesDownloads(t *testing.T) {
 	other := &client.Payload{Schema: "x", Data: json.RawMessage(`{}`)}
 	if shown, _ := fileOutput(other); shown != other {
 		t.Fatal("other output changed")
+	}
+}
+
+// A file at the bound is sent, and its call input fits what the host reads
+// of a toolbelt call; one byte over is refused before anything is sent,
+// with the bound named (#1046).
+func TestFileInputBound(t *testing.T) {
+	dir := t.TempDir()
+	at := filepath.Join(dir, "at.tar.gz")
+	if err := os.WriteFile(at, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(at, protocol.MaxOperationFileBytes); err != nil {
+		t.Fatal(err)
+	}
+	got, err := callInput(json.RawMessage(`{"file_path":"` + at + `"}`))
+	if err != nil {
+		t.Fatalf("a file at the bound: %v", err)
+	}
+	call, _ := json.Marshal(client.ToolCall{Operation: "github.attachment.upload", Input: got, RequestID: strings.Repeat("r", 128)})
+	if len(call) > protocol.MaxOperationInputBytes {
+		t.Fatalf("a call carrying a file at the bound is %d bytes, over the host's %d", len(call), protocol.MaxOperationInputBytes)
+	}
+	over := filepath.Join(dir, "over.tar.gz")
+	if err := os.WriteFile(over, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(over, protocol.MaxOperationFileBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = callInput(json.RawMessage(`{"file_path":"` + over + `"}`)); err == nil || !strings.Contains(err.Error(), "10 MiB") {
+		t.Fatalf("a file over the bound: %v", err)
 	}
 }

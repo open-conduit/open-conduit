@@ -295,7 +295,7 @@ Issues, pull requests, comments, reviews and checks of a repository; the enginee
 
 #### `github.attachment.get`
 
-Download a file a comment or link points to on GitHub, signed in, to a path you choose.
+Download a file of up to 10 MiB a comment or link points to on GitHub, signed in, to a path you choose.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -305,11 +305,11 @@ Download a file a comment or link points to on GitHub, signed in, to a path you 
 
 #### `github.attachment.upload`
 
-Upload a file to this Work's issue tracker and get a link to put in a comment.
+Upload a file of up to 10 MiB to this Work's issue tracker and get a link to put in a comment.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `content_base64` | string | yes | the file's content, base64, up to 50 MB; pass file_path instead and the os client reads the file into it |
+| `content_base64` | string | yes | the file's content, base64, up to 10 MiB; pass file_path instead and the os client reads the file into it |
 | `name` | string |  | the file's name, shown in the link; file_path's base name when the os client fills content_base64 |
 
 #### `github.checks`
@@ -330,7 +330,7 @@ Read the failing part of a GitHub Actions job's log on a PR's head, or save the 
 | `check` | string |  | the failed check's name as github.checks shows it; may be left out when exactly one GitHub Actions job failed |
 | `number` | integer |  | the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other |
 | `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
-| `save_to` | string |  | a path the os client saves the whole log to (its last 50 MB), instead of returning the failing part |
+| `save_to` | string |  | a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part |
 
 #### `github.context`
 

@@ -145,7 +145,7 @@ Authentication:
 
 Request handling:
 
-- Mutations require `application/json`, a body of at most 1 MiB, strict fields (no unknown, duplicate or null fields) and no query string.
+- Mutations require `application/json`, a body of at most 1 MiB (14 MiB for `POST /v1/toolbelt/call`, whose input may carry a file of up to 10 MiB inline), strict fields (no unknown, duplicate or null fields) and no query string.
 - Every mutating POST except validate, rotate, operator issue, route trace and toolbelt calls requires `Idempotency-Key`. The key is bound to principal, method, path and canonical body hash, and kept for 30 days. A named operator's key is prefixed with its principal before anything derives an identity from it, so two operators' requests under the same key never meet; the owner's keys are unchanged. A replay returns the original status and body; a changed body is `409 idempotency_conflict`.
 - Operator actions derive durable identities from the key, so retrying a timed-out request completes the same operation.
 - Opaque IDs may contain `/`. Routes match escaped path segments.

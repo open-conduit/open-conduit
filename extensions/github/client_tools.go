@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Client calls used by the agent-facing engineering tools (03-04). Writes
@@ -25,11 +27,16 @@ import (
 // it shares no history with the base branch and runs none of its workflows.
 const AttachBranch = "open-conduit-attachments"
 
-// MaxAttachment keeps an upload well under what the contents API accepts.
-const MaxAttachment = 50 << 20
+// MaxAttachment bounds an upload: the file reaches the extension inline in
+// the operation's input, so it is what one protocol message carries
+// (protocol.MaxOperationFileBytes), well under what the contents API
+// accepts.
+const MaxAttachment = protocol.MaxOperationFileBytes
 
-// MaxFetch bounds an authenticated attachment download.
-const MaxFetch = 50 << 20
+// MaxFetch bounds an authenticated attachment download, and the tail of a
+// job's log saved to a file: either goes back inline in the operation's
+// result, in one protocol message.
+const MaxFetch = protocol.MaxOperationFileBytes
 
 // DefaultBranch is the repository's default branch.
 func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error) {
@@ -301,7 +308,7 @@ func SafeName(name string) string {
 // private repository. A repeated upload to the same path keeps the first.
 func (c *Client) Attach(ctx context.Context, repo, file, message string, data []byte) (string, error) {
 	if len(data) > MaxAttachment {
-		return "", fmt.Errorf("github: attachment exceeds %d MB", MaxAttachment>>20)
+		return "", fmt.Errorf("github: attachment exceeds %d MiB", MaxAttachment>>20)
 	}
 	err := c.attach(ctx, true, repo, file, message, data)
 	if c.hasBot() && (IsStatus(err, http.StatusForbidden) || IsStatus(err, http.StatusNotFound)) {
@@ -514,7 +521,7 @@ func (c *Client) Fetch(ctx context.Context, repos []string, link FetchLink) ([]b
 		return nil, "", errors.New("github: fetch: reading the body failed")
 	}
 	if len(data) > MaxFetch {
-		return nil, "", fmt.Errorf("github: fetch exceeds %d MB", MaxFetch>>20)
+		return nil, "", fmt.Errorf("github: the file is over the %d MiB an operation can return", MaxFetch>>20)
 	}
 	return data, res.Header.Get("Content-Type"), nil
 }

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Generic toolbelt file conventions. Extension operations run in the daemon,
@@ -21,8 +22,9 @@ import (
 // FileSchema is the toolbelt file result schema.
 const FileSchema = "open-conduit.toolbelt.file.v1"
 
-// maxToolbeltFile bounds a file moved through the toolbelt.
-const maxToolbeltFile = 50 << 20
+// maxToolbeltFile bounds a file an operation's input carries: it goes
+// inline as base64, in one message to the operation's extension.
+const maxToolbeltFile = protocol.MaxOperationFileBytes
 
 // fileInput fills content_base64 from file_path in an operation's input
 // object. Anything else passes through unchanged.
@@ -47,7 +49,9 @@ func fileInput(data json.RawMessage) (json.RawMessage, error) {
 		return nil, fmt.Errorf("file_path %s is not a readable file", path)
 	}
 	if info.Size() > maxToolbeltFile {
-		return nil, fmt.Errorf("file_path %s is over %d MB", path, maxToolbeltFile>>20)
+		// Refused before anything is sent, naming the bound, so the caller
+		// can send a smaller file rather than retry this one.
+		return nil, fmt.Errorf("file_path %s is %.1f MiB, over the %d MiB an operation takes as a file: send a smaller file", path, float64(info.Size())/(1<<20), maxToolbeltFile>>20)
 	}
 	content, err := os.ReadFile(path)
 	if err != nil {

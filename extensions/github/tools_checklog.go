@@ -35,7 +35,7 @@ type checksLogInput struct {
 	Check  string `json:"check,omitempty" doc:"the failed check's name as github.checks shows it; may be left out when exactly one GitHub Actions job failed"`
 	Number int    `json:"number,omitempty" doc:"the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
-	SaveTo string `json:"save_to,omitempty" doc:"a path the os client saves the whole log to (its last 50 MB), instead of returning the failing part"`
+	SaveTo string `json:"save_to,omitempty" doc:"a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part"`
 }
 
 // checksLog returns the failing part of an Actions job's log on the PR's
