@@ -80,6 +80,22 @@ func stopStillHeld(tx storage.Tx) (*management.QuiescenceStopRecord, error) {
 	return stop, nil
 }
 
+// stopHeldInPlace is stopStillHeld read from shared state where it stands,
+// before a start opens the store or takes the instance lease: a start that
+// is to park writes nothing, not even the lease, and doesn't wait as a
+// standby for a lapsed holder first. It is nil for state that isn't shared,
+// doesn't exist yet or this binary can't read in place; the start then opens
+// the store and reads the stop under the lease instead.
+func stopHeldInPlace(ctx context.Context, stateDir string) (*management.QuiescenceStopRecord, error) {
+	var held *management.QuiescenceStopRecord
+	err := viewSharedState(ctx, stateDir, func(tx storage.Tx) error {
+		var e error
+		held, e = stopStillHeld(tx)
+		return e
+	})
+	return held, err
+}
+
 // startMarker is the latest start: written before the start can change
 // anything, so a stop record from another instance is known to be out of
 // date even if this start never finished a pass.

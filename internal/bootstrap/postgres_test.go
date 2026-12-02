@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // postgresLocation names an absent schema on the server
@@ -134,6 +137,80 @@ func TestDaemonsShareAPostgresLocation(t *testing.T) {
 	closeEvents()
 	if report, err := CheckState(ctx, withArchive); err != nil || !report.OK {
 		t.Fatalf("state check of the directory restored with an archive: %+v, %v", report, err)
+	}
+}
+
+// A start under --after-stop park on PostgreSQL that finds the last stop
+// unreleased parks without taking the instance lease (#1049): the lease row,
+// the only row such a start used to write, is as the stopped daemon left it.
+func TestAParkedStartOnPostgresTakesNoLease(t *testing.T) {
+	location := postgresLocation(t)
+	root, err := os.MkdirTemp("", "oc-pg-park-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(root) })
+	ctx := context.Background()
+
+	first := serveBackend(t, root, "a", postgres.Name, location, nil)
+	await(t, first, first.ready, "the first daemon serving")
+	first.cancel()
+	if err := <-first.done; err != nil {
+		t.Fatalf("the first daemon's clean stop: %v\n%s", err, first.log.text())
+	}
+	// The first daemon's stop while quiescent, after its own start.
+	db, err := postgres.Backend.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = db.Transact(ctx, storage.Guard{Now: time.Now()}, func(tx storage.Tx) error {
+		raw, err := tx.Get(stopNamespace, startKey)
+		if err != nil {
+			return err
+		}
+		var started startMarker
+		if err := json.Unmarshal(raw, &started); err != nil {
+			return err
+		}
+		if raw, err = json.Marshal(management.QuiescenceStopRecord{StoppedAt: started.At.Add(time.Second), Instance: started.Instance}); err != nil {
+			return err
+		}
+		return tx.Put(stopNamespace, stopKey, raw)
+	})
+	_ = db.Close()
+	if err != nil {
+		t.Fatalf("recording the stop: %v", err)
+	}
+	lease := func() string {
+		t.Helper()
+		conn, err := sql.Open("pgx", location)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		var owner string
+		var epoch int64
+		var expires sql.NullTime
+		if err := conn.QueryRow("SELECT owner, epoch, expires_at FROM instance_lease WHERE id=1").Scan(&owner, &epoch, &expires); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("owner=%s epoch=%d expires=%v", owner, epoch, expires)
+	}
+	before := lease()
+
+	parked := &signalWriter{want: "has not been released; parking", seen: make(chan struct{})}
+	second := serveBackend(t, root, "b", postgres.Name, location, nil, func(o *Options) {
+		o.AfterStop = AfterStopPark
+		o.Log = parked
+	})
+	second.log = parked
+	await(t, second, parked.seen, "the second daemon parking")
+	second.cancel()
+	if err := <-second.done; err != nil {
+		t.Fatalf("the parked daemon's end: %v\n%s", err, parked.text())
+	}
+	if after := lease(); after != before {
+		t.Fatalf("a parked start wrote the instance lease:\nbefore %s\nafter  %s\n%s", before, after, parked.text())
 	}
 }
 
