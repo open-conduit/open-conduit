@@ -538,7 +538,8 @@ const maxBearer = 16 << 10
 // bodyLimit is the most a mutation route reads of a request body: maxBody,
 // except a toolbelt operation call, whose input may carry a file inline
 // (protocol.MaxOperationFileBytes, as base64) and is bounded by what one
-// extension protocol message carries to the operation.
+// extension protocol message carries to the operation. A built-in
+// operation's call is held to maxBody once decoded (toolbeltCall).
 func bodyLimit(rt *route) int {
 	if rt.method == "POST" && slices.Equal(rt.pattern, []string{"toolbelt", "call"}) {
 		return protocol.MaxOperationInputBytes
