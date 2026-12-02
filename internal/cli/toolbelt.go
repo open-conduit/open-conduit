@@ -470,7 +470,7 @@ func (t *toolbelt) call(args []string) int {
 	}
 	var in any
 	if data != nil {
-		if data.Data, err = fileInput(data.Data); err != nil {
+		if data.Data, err = fileInput(data.Data, t.putFile); err != nil {
 			return t.usage(err.Error())
 		}
 		in = data
@@ -482,7 +482,7 @@ func (t *toolbelt) call(args []string) int {
 		if r.Output == nil {
 			return client.Payload{}
 		}
-		shown, err := fileOutput(r.Output)
+		shown, err := fileOutput(r.Output, t.openFile)
 		if err != nil {
 			return map[string]string{"error": err.Error()}
 		}

@@ -1,10 +1,13 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
@@ -25,6 +29,7 @@ type toolbeltHarness struct {
 	f         conformance.RuntimeFixture
 	belt      *runtime.Toolbelt
 	scheduler *runtime.Scheduler
+	files     *artifacts.Store
 	executor  *schedulerExecutor
 	attempt   runtime.Attempt
 	token     string
@@ -84,7 +89,13 @@ func newToolbeltHarnessRouting(t *testing.T, mode string, handler extension.Rout
 	f, executor := schedulerFixture(t, mode, o)
 	base := f.Driver.(*schedulerDriver)
 	h := &toolbeltHarness{f: f, executor: executor, echoes: new(int), served: new(int), deny: new(bool), connection: new(string), mu: &sync.Mutex{}, records: new([]observability.Record)}
+	files, err := artifacts.Open(filepath.Join(t.TempDir(), "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
 	belt, err := runtime.NewToolbelt(f.Store, f.Clock.Now, base.Router, runtime.ToolbeltOptions{
+		Artifacts: files,
 		Grant: func(context.Context, runtime.AttemptState) (runtime.ToolbeltGrant, error) {
 			return runtime.ToolbeltGrant{Operations: append(allToolbeltOperations(), "fixture.serve"), EventTypes: []string{"fixture.changed.v1"}, Connection: "fixture-connection", WorkKinds: fixtureWorkKinds}, nil
 		},
@@ -171,7 +182,7 @@ func newToolbeltHarnessRouting(t *testing.T, mode string, handler extension.Rout
 		t.Fatalf("scheduler accepted a toolbelt without per-execution endpoints: %v", err)
 	}
 	h.scheduler = newTestScheduler(t, f, options)
-	h.belt = belt
+	h.belt, h.files = belt, files
 	executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
 		if r.Context.ToolbeltEndpoint != "unix:///fixture/toolbelt.sock" || r.Context.ToolbeltToken == "" {
 			return nil, errors.New("missing toolbelt credentials")
@@ -282,7 +293,7 @@ func TestProductionToolbeltSharedCases(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			conformance.RunToolbelt(t, func() conformance.ToolbeltFixture {
 				h := newToolbeltHarness(t, mode)
-				return conformance.ToolbeltFixture{Belt: h.belt, Issuer: h.belt, Registrar: h.belt, Token: h.token, Authority: h.authority(), Advance: h.f.Clock.Advance, LoseLease: func() error {
+				return conformance.ToolbeltFixture{Belt: h.belt, Files: h.belt, Issuer: h.belt, Registrar: h.belt, Token: h.token, Authority: h.authority(), Advance: h.f.Clock.Advance, LoseLease: func() error {
 					h.f.Clock.Advance(conformance.RuntimeLease + time.Second)
 					_, err := h.scheduler.Recover(context.Background(), h.attempt.Lease.ExecutionID)
 					return err
@@ -1049,6 +1060,54 @@ func TestProductionToolbeltGateSkipsItsOwnOperations(t *testing.T) {
 	}
 	if _, err = belt.Call(ctx, token, extension.ToolCall{Operation: "fixture.echo", Input: domain.Payload{Schema: "fixture.echo.v1", Data: []byte(`{}`)}}); err != nil || len(asked) != 0 {
 		t.Fatalf("a gate decided on its own operation: %v %v", err, asked)
+	}
+}
+
+// TestProductionToolbeltFileOutlivesArtifactGrace: a file an execution
+// holds is a reference collection respects, so its content stays however
+// long past ArtifactGrace the execution still runs (or waits), and sending
+// it again names the same, still readable file. Once the execution has
+// finished and the sweep drops the record, collection takes the content
+// (the negative control).
+func TestProductionToolbeltFileOutlivesArtifactGrace(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	ctx := context.Background()
+	content := []byte("report archive")
+	sent, err := h.belt.PutFile(ctx, h.token, "report.tgz", "application/gzip", bytes.NewReader(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The artifact store stamps content with wall time, so a cutoff past
+	// now ages every file beyond the grace without the execution's lease
+	// lapsing on the fixture clock.
+	if r, err := h.scheduler.CollectArtifacts(ctx, h.files, time.Now().Add(time.Minute)); err != nil || r.Deleted != 0 {
+		t.Fatalf("collected a live execution's file: %+v %v", r, err)
+	}
+	again, err := h.belt.PutFile(ctx, h.token, "report.tgz", "application/gzip", bytes.NewReader(content))
+	if err != nil || again.ID != sent.ID {
+		t.Fatalf("sent again: %+v %v, want %s", again, err, sent.ID)
+	}
+	_, r, err := h.belt.OpenFile(ctx, h.token, sent.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("read %q %v", got, err)
+	}
+	if err := h.scheduler.Complete(ctx, h.attempt.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := h.scheduler.CollectArtifacts(ctx, h.files, time.Now().Add(time.Minute)); err != nil || r.Deleted != 0 {
+		t.Fatalf("collected a file before the sweep dropped its record: %+v %v", r, err)
+	}
+	h.f.Clock.Advance(2 * time.Hour)
+	if got, err := h.belt.SweepToolbelt(ctx, time.Hour, 100); err != nil || got.Files != 1 {
+		t.Fatalf("sweep: %+v %v", got, err)
+	}
+	if r, err := h.scheduler.CollectArtifacts(ctx, h.files, time.Now().Add(time.Minute)); err != nil || r.Deleted != 1 {
+		t.Fatalf("a finished execution's file kept: %+v %v", r, err)
 	}
 }
 

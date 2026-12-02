@@ -315,10 +315,11 @@ func (r *Remote) Registration() extension.Registration {
 		case protocol.OperationHandler:
 			op.Handler = func(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
 				var out protocol.OperationResult
+				defer r.s.grantReads(extension.CallFiles(ctx))()
 				if err := r.p.Call(ctx, "operation.call", params(ctx, a, in), &out); err != nil {
 					return domain.Payload{}, err
 				}
-				return out.Output.Domain(), nil
+				return r.s.handedFile(out.Output.Domain())
 			}
 		case protocol.OperationWait:
 			op.Wait = func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {

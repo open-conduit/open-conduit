@@ -1,9 +1,11 @@
 package slack
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"time"
 
@@ -29,7 +31,19 @@ type UploadIntent struct {
 	Work, Execution domain.ID
 	Channel, Thread string
 	Name, Title     string
-	Content         []byte
+	// Size is the file's length and Digest names its content, so a retry
+	// with other content is told apart. Open reads it, streamed to Slack
+	// rather than held whole.
+	Size   int64
+	Digest string
+	Open   func(context.Context) (io.ReadCloser, error)
+}
+
+// ContentUpload is in carrying content held in memory.
+func ContentUpload(in UploadIntent, content []byte) UploadIntent {
+	in.Size, in.Digest = int64(len(content)), digest(string(content))
+	in.Open = func(context.Context) (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(content)), nil }
+	return in
 }
 
 type uploadRecord struct {
@@ -74,10 +88,10 @@ func (p *Projector) LookupUpload(ctx context.Context, id string) (UploadState, e
 // attempted while a share's answer is unknown, pending when nothing was
 // shared and the call may be retried, or failed after a definitive refusal.
 func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error) {
-	if in.ID == "" || len(in.Content) == 0 || in.Name == "" || in.Title == "" || !slackIDPattern.MatchString(in.Channel) || !tsPattern.MatchString(in.Thread) {
+	if in.ID == "" || in.Size <= 0 || in.Digest == "" || in.Open == nil || in.Name == "" || in.Title == "" || !slackIDPattern.MatchString(in.Channel) || !tsPattern.MatchString(in.Thread) {
 		return "", storage.ErrInvalid
 	}
-	key, sum := uploadKey(in.ID), digest(string(in.Content))
+	key, sum := uploadKey(in.ID), in.Digest
 	var rec uploadRecord
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		rec = uploadRecord{}
@@ -87,7 +101,7 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 		}
 		if !found {
 			rec = uploadRecord{ID: in.ID, Work: in.Work, Execution: in.Execution, Channel: in.Channel, Thread: in.Thread, Name: in.Name, Title: in.Title,
-				Digest: sum, Size: len(in.Content), State: IntentPending, CreatedAt: p.o.Now().UTC()}
+				Digest: sum, Size: int(in.Size), State: IntentPending, CreatedAt: p.o.Now().UTC()}
 			return p.put(tx, key, rec)
 		}
 		if rec.Digest != sum || rec.Channel != in.Channel || rec.Thread != in.Thread || rec.Name != in.Name || rec.Title != in.Title {
@@ -111,7 +125,7 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 	if p.o.Settings.Projection.DryRun {
 		return rec.State, nil
 	}
-	uploadURL, file, err := p.o.Client.UploadURL(ctx, in.Name, len(in.Content))
+	uploadURL, file, err := p.o.Client.UploadURL(ctx, in.Name, int(in.Size))
 	var refused *APIError
 	switch {
 	case errors.As(err, &refused):
@@ -120,7 +134,13 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 	case err != nil:
 		return rec.State, err
 	}
-	if err := p.o.Client.SendUpload(ctx, uploadURL, in.Content); err != nil {
+	content, err := in.Open(ctx)
+	if err != nil {
+		return rec.State, err
+	}
+	err = p.o.Client.SendUpload(ctx, uploadURL, content, in.Size)
+	content.Close()
+	if err != nil {
 		// The reserved file is never shared; a retry reserves another.
 		return rec.State, err
 	}

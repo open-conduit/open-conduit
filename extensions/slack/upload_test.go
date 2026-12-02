@@ -10,11 +10,12 @@ import (
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
-// TestMaxUploadFitsOneProtocolMessage: the largest upload, as base64 in a
-// call to the out-of-process extension, stays within one protocol message.
-func TestMaxUploadFitsOneProtocolMessage(t *testing.T) {
-	if encoded := (slack.MaxUpload + 2) / 3 * 4; encoded+(64<<10) >= protocol.MaxMessageBytes {
-		t.Fatalf("a %d-byte upload is %d bytes of base64, past the %d-byte protocol message", slack.MaxUpload, encoded, protocol.MaxMessageBytes)
+// TestMaxUploadIsNotTheProtocolBound: a file reaches the extension by
+// reference, so the largest upload is Slack's, not what one protocol
+// message carries inline (#1047).
+func TestMaxUploadIsNotTheProtocolBound(t *testing.T) {
+	if slack.MaxUpload <= protocol.MaxOperationFileBytes {
+		t.Fatalf("uploads are still bounded by the protocol's %d bytes", protocol.MaxOperationFileBytes)
 	}
 }
 
@@ -57,7 +58,7 @@ func TestUploadsConfig(t *testing.T) {
 		`,"uploads":{"media_types":["*/png"]}}`,
 		`,"uploads":{"media_types":["image/png","image/png"]}}`,
 		`,"uploads":{"max_bytes":-1,"media_types":["image/png"]}}`,
-		`,"uploads":{"max_bytes":10485761,"media_types":["image/png"]}}`,
+		`,"uploads":{"max_bytes":1073741825,"media_types":["image/png"]}}`,
 		`,"uploads":{"media_types":["image/png"],"types":["x"]}}`,
 	} {
 		if _, err := slack.ParseExtension([]byte(base+bad), nil); err == nil {

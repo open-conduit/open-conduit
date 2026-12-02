@@ -1,9 +1,12 @@
 package conformance
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strings"
@@ -374,7 +377,9 @@ func RunInjectExecutor(t *testing.T, factory func() InjectFixture) {
 // Factory starts a running execution and issues a token for all five builtins
 // and fixture.echo; fixture.changed.v1 is its declared emitted event family.
 type ToolbeltFixture struct {
-	Belt      extension.Toolbelt
+	Belt extension.Toolbelt
+	// Files moves files for the fixture's execution under its token.
+	Files     extension.ToolbeltFiles
 	Issuer    extension.TokenIssuer
 	Registrar extension.Registrar
 	Token     string
@@ -705,8 +710,103 @@ func ToolbeltCases() []ToolbeltCase {
 			}
 			return nil
 		}},
+		{"files_by_reference", checkFiles},
 	}
 }
+
+// checkFiles is the files_by_reference case: a file moves between an
+// execution and an operation by reference. A call may name only a file its
+// execution sent, the handler is told the file as the host holds it
+// (extension.CallFiles), a file an operation hands back is one the
+// execution may read, the same content sent again is the same file, and
+// nothing moves once the token has lost authority.
+func checkFiles(f ToolbeltFixture) error {
+	ctx := context.Background()
+	if f.Files == nil {
+		return errors.New("the toolbelt moves no files")
+	}
+	var seen []extension.File
+	reg := extension.Registration{Version: extension.ContractVersion, Name: "filer", Operations: []extension.Operation{{Name: "filer.take",
+		Handler: func(ctx context.Context, _ extension.Authority, in domain.Payload) (domain.Payload, error) {
+			seen = extension.CallFiles(ctx)
+			named, _, err := extension.NamedFile(in.Data)
+			if err != nil {
+				return domain.Payload{}, err
+			}
+			out, _ := json.Marshal(map[string]any{"name": named.Name, "file": named})
+			return domain.Payload{Schema: extension.FileSchema, Data: out}, nil
+		}}}}
+	if err := f.Registrar.Register(reg); err != nil {
+		return err
+	}
+	a := f.Authority
+	a.Operations = append(slices.Clone(a.Operations), "filer.take")
+	token, err := f.Issuer.Issue(ctx, a)
+	if err != nil {
+		return err
+	}
+	content := []byte(strings.Repeat("load run ", 4096))
+	sent, err := f.Files.PutFile(ctx, token, "run.tar.gz", "application/gzip", bytes.NewReader(content))
+	if err != nil {
+		return fmt.Errorf("a file refused: %w", err)
+	}
+	if sent.ID == "" || sent.Size != int64(len(content)) || sent.Name != "run.tar.gz" {
+		return fmt.Errorf("the file sent is %+v", sent)
+	}
+	again, err := f.Files.PutFile(ctx, token, "run.tar.gz", "application/gzip", bytes.NewReader(content))
+	if err != nil || again.ID != sent.ID {
+		return fmt.Errorf("the same content sent again is another file (%v), so a retried call names another input", err)
+	}
+	call := func(file extension.File) (extension.ToolResult, error) {
+		seen = nil
+		data, _ := json.Marshal(map[string]any{"file": file})
+		return f.Belt.Call(ctx, token, extension.ToolCall{Operation: "filer.take", Input: domain.Payload{Data: data}})
+	}
+	claimed := sent
+	claimed.Size = 1
+	out, err := call(claimed)
+	if err != nil {
+		return fmt.Errorf("a call naming a file the execution sent refused: %w", err)
+	}
+	if len(seen) != 1 || seen[0].ID != sent.ID || seen[0].Size != sent.Size {
+		return fmt.Errorf("the handler was told %+v, not the file as the host holds it", seen)
+	}
+	handed, ok, err := extension.OutputFile(out.Output)
+	if err != nil || !ok || handed.ID != sent.ID {
+		return fmt.Errorf("the file handed back: %+v %v %v", handed, ok, err)
+	}
+	got, r, err := f.Files.OpenFile(ctx, token, handed.ID)
+	if err != nil {
+		return fmt.Errorf("a file the execution holds unreadable: %w", err)
+	}
+	b, err := io.ReadAll(r)
+	r.Close()
+	if err != nil || !bytes.Equal(b, content) || got.ID != sent.ID {
+		return fmt.Errorf("the file read back differs: %d bytes, %v", len(b), err)
+	}
+	for _, forged := range []extension.File{{ID: "forged", Size: 4}, {ID: sent.ID + "x", Size: sent.Size}} {
+		if _, err := call(forged); !errors.Is(err, extension.ErrUnauthorized) {
+			return fmt.Errorf("a call naming a file the execution didn't send accepted: %v", err)
+		}
+		if seen != nil {
+			return errors.New("a call naming a file the execution didn't send reached its handler")
+		}
+		if _, _, err := f.Files.OpenFile(ctx, token, forged.ID); !errors.Is(err, extension.ErrUnauthorized) {
+			return fmt.Errorf("a file the execution doesn't hold read: %v", err)
+		}
+	}
+	if err := f.Issuer.Revoke(ctx, token); err != nil {
+		return err
+	}
+	if _, err := f.Files.PutFile(ctx, token, "late.txt", "text/plain", strings.NewReader("late")); !errors.Is(err, extension.ErrUnauthorized) {
+		return fmt.Errorf("a revoked token sent a file: %v", err)
+	}
+	if _, _, err := f.Files.OpenFile(ctx, token, sent.ID); !errors.Is(err, extension.ErrUnauthorized) {
+		return fmt.Errorf("a revoked token read a file: %v", err)
+	}
+	return nil
+}
+
 func RunToolbelt(t *testing.T, factory func() ToolbeltFixture) {
 	t.Helper()
 	for _, c := range ToolbeltCases() {

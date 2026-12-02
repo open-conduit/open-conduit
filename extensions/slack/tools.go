@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path"
 	"slices"
@@ -72,6 +73,9 @@ type Source struct {
 // ToolsOptions configure Tools.
 type ToolsOptions struct {
 	Store storage.Store
+	// Artifacts reads the file a call names (extension.ToolbeltFiles): the
+	// host's artifact store. Nil refuses a file by reference.
+	Artifacts storage.Artifacts
 	// Sources returns the registered sources (the host's live registry).
 	Sources func() []Source
 	Now     func() time.Time
@@ -498,9 +502,10 @@ func (t *Tools) post(ctx context.Context, a extension.Authority, data json.RawMe
 
 // uploadInput is slack.upload's input.
 type uploadInput struct {
-	Name          string `json:"name,omitempty" doc:"the file's name in Slack; file_path's base name when the os client fills content_base64"`
-	Title         string `json:"title,omitempty" doc:"the title Slack shows for the file, at most 255 characters; default its name"`
-	ContentBase64 string `json:"content_base64" doc:"the file's content, base64; pass file_path instead and the os client reads the file into it"`
+	Name          string          `json:"name,omitempty" doc:"the file's name in Slack; file_path's base name when the os client sends it"`
+	Title         string          `json:"title,omitempty" doc:"the title Slack shows for the file, at most 255 characters; default its name"`
+	File          *extension.File `json:"file,omitempty" doc:"the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in"`
+	ContentBase64 string          `json:"content_base64,omitempty" doc:"the file's content, base64, up to 10 MiB, instead of file"`
 }
 
 // maxTitle bounds an upload's name and title.
@@ -511,20 +516,20 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	content, err := base64.StdEncoding.DecodeString(in.ContentBase64)
-	if err != nil || len(content) == 0 {
-		return nil, refuse("missing_field", "content_base64 (the file, base64) is required; pass file_path to the os client to fill it")
-	}
 	s := b.src.Settings
 	if !s.Uploads {
 		return nil, refuse("uploads_off", "nothing was uploaded: the Slack entry does not take uploads; its uploads setting turns them on")
 	}
+	file, head, err := t.uploadFile(ctx, in)
+	if err != nil {
+		return nil, err
+	}
 	// The host's limits, checked before anything reaches Slack. The type is
 	// what the content sniffs as, so a name can't pass one file off as another.
-	if len(content) > s.UploadMax {
-		return nil, refuse("too_large", "nothing was uploaded: the file is %d bytes and the Slack entry accepts at most %d", len(content), s.UploadMax)
+	if file.Size > int64(s.UploadMax) {
+		return nil, refuse("too_large", "nothing was uploaded: the file is %d bytes and the Slack entry accepts at most %d", file.Size, s.UploadMax)
 	}
-	mediaType := http.DetectContentType(content)
+	mediaType := http.DetectContentType(head)
 	if !s.UploadsType(mediaType) {
 		return nil, refuse("media_type_not_allowed", "nothing was uploaded: the file is %s and the Slack entry accepts %s", mediaType, strings.Join(s.UploadTypes, ", "))
 	}
@@ -536,8 +541,9 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 	if len([]rune(title)) > maxTitle || strings.ContainsAny(title, "\r\n\t") {
 		return nil, refuse("invalid_title", "the title must be one line of at most %d characters", maxTitle)
 	}
-	intent := UploadIntent{ID: intentID(ctx, b, OpUpload, data), Work: b.work.ID, Execution: b.a.ExecutionID, Channel: b.channel, Thread: b.thread,
-		Name: name, Title: title, Content: content}
+	file.ID, file.Work, file.Execution, file.Channel, file.Thread = intentID(ctx, b, OpUpload, data), b.work.ID, b.a.ExecutionID, b.channel, b.thread
+	file.Name, file.Title = name, title
+	intent := file
 	state, err := b.src.Projector.Upload(ctx, intent)
 	if err != nil && state != IntentAttempted {
 		return nil, err
@@ -559,6 +565,41 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 	// The content was sent and the share's answer was lost or deferred: the
 	// projector finishes it with the same file, so it appears once.
 	return map[string]any{"state": "pending", "note": "the file is being confirmed and will appear once; do not upload it again"}, nil
+}
+
+// uploadFile is the file a call uploads, by reference (read from the host
+// while the call is served) or inline, with its first bytes, which its
+// media type is sniffed from.
+func (t *Tools) uploadFile(ctx context.Context, in uploadInput) (UploadIntent, []byte, error) {
+	switch {
+	case in.File != nil && in.ContentBase64 != "":
+		return UploadIntent{}, nil, refuse("invalid_input", "give file or content_base64, not both")
+	case in.File == nil:
+		content, err := base64.StdEncoding.DecodeString(in.ContentBase64)
+		if err != nil || len(content) == 0 {
+			return UploadIntent{}, nil, refuse("missing_field", "the file is required: pass file_path to the os client, which sends it")
+		}
+		return ContentUpload(UploadIntent{}, content), content[:min(len(content), 512)], nil
+	case in.File.Size <= 0:
+		return UploadIntent{}, nil, refuse("missing_field", "the file is empty")
+	case t.o.Artifacts == nil:
+		return UploadIntent{}, nil, refuse("unsupported", "this host doesn't move files by reference: pass content_base64")
+	}
+	ref := in.File.Ref()
+	open := func(ctx context.Context) (io.ReadCloser, error) { return t.o.Artifacts.Open(ctx, ref) }
+	r, err := open(ctx)
+	if err != nil {
+		return UploadIntent{}, nil, err
+	}
+	head := make([]byte, 512)
+	n, err := io.ReadFull(r, head)
+	r.Close()
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return UploadIntent{}, nil, err
+	}
+	// The host's digest names the content, so a retry with other content
+	// is told apart from the same file sent again.
+	return UploadIntent{Size: in.File.Size, Digest: "sha256:" + in.File.SHA256, Open: open}, head[:n], nil
 }
 
 // uploadName is a file name safe to give Slack: the base name, on one line,

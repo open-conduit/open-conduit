@@ -79,7 +79,7 @@ func TestManifestCoversWhatTheExtensionUses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.client.SendUpload(context.Background(), upload, []byte("png")); err != nil {
+	if err := f.client.SendUpload(context.Background(), upload, strings.NewReader("png"), 3); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.client.CompleteUpload(context.Background(), file, "Shot", chanA, root); err != nil {

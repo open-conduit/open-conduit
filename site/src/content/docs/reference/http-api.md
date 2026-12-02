@@ -144,6 +144,8 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `POST` | `/v1/toolbelt/call` | execution | execution token | optional | – |
 | `GET` | `/v1/toolbelt/guidance` | execution | execution token | – | – |
 | `GET` | `/v1/toolbelt/serving` | execution | execution token | – | – |
+| `POST` | `/v1/toolbelt/files` | execution | execution token | – | – |
+| `GET` | `/v1/toolbelt/files/{id}` | execution | execution token | – | – |
 | `POST` | `/v1/toolbelt/git` | execution | execution token | optional | – |
 | `DELETE` | `/v1/toolbelt/git/{id}` | execution | execution token | optional | – |
 | `GET` | `/v1/toolbelt/git/{id}/{id}` | execution | execution token | – | – |

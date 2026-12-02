@@ -1,10 +1,12 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -12,12 +14,22 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
+	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // slUploadCall is the slack tools' operations bound to one attempt.
 func slUploadCall(t *testing.T, e *slEnv, w domain.Work, attempt domain.ID) func(op, request, input string) (map[string]any, error) {
 	t.Helper()
-	tools, err := sl.NewTools(sl.ToolsOptions{Store: e.store, Now: e.clock.Now, Sources: func() []sl.Source {
+	return slUploadCallWith(t, e, w, attempt, nil)
+}
+
+// slUploadCallWith is slUploadCall with the host's artifact store, which a
+// file by reference is read from.
+func slUploadCallWith(t *testing.T, e *slEnv, w domain.Work, attempt domain.ID, files storage.Artifacts) func(op, request, input string) (map[string]any, error) {
+	t.Helper()
+	tools, err := sl.NewTools(sl.ToolsOptions{Store: e.store, Now: e.clock.Now, Artifacts: files, Sources: func() []sl.Source {
 		return []sl.Source{{Settings: e.settings, Client: e.client, Projector: e.projector}}
 	}})
 	if err != nil {
@@ -161,5 +173,59 @@ func TestSlackUploadNeedsTheEntrysUploadsAndTheScope(t *testing.T) {
 	w, _ = on.workFor(root)
 	if _, err := slUploadCall(t, on, w, on.startAttempt(w.ID))(sl.OpUpload, "u", slFile(slPNG)); !errors.As(err, &op) || op.Code != "upload_scope_missing" {
 		t.Fatalf("scope missing: %v", err)
+	}
+}
+
+// TestSlackUploadTakesAFileByReference: a file over what one protocol
+// message carries inline reaches the extension by reference and is
+// streamed to Slack, within the entry's limits; a retried call with the
+// same file shares it once, and another file under the same request ID is
+// refused (#1047).
+func TestSlackUploadTakesAFileByReference(t *testing.T) {
+	e := newSlackEnv(t, `,"uploads":{"media_types":["image/png"]}`, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "The load run's screenshot")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	files, err := artifacts.Open(filepath.Join(t.TempDir(), "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func(content []byte) string {
+		wr, err := files.Create(context.Background(), "image/png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = wr.Write(content); err != nil {
+			t.Fatal(err)
+		}
+		ref, err := wr.Commit(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := json.Marshal(map[string]any{"name": "shot.png", "file": extension.FileOf(ref, "shot.png")})
+		return string(data)
+	}
+	attempt := e.startAttempt(w.ID)
+	call := slUploadCallWith(t, e, w, attempt, files)
+	big := append([]byte(slPNG), bytes.Repeat([]byte("0"), protocol.MaxOperationFileBytes+(2<<20))...)
+	input := held(big)
+	first, err := call(sl.OpUpload, "u1", input)
+	if err != nil || first["state"] != sl.IntentPosted {
+		t.Fatalf("upload: %v %v", first, err)
+	}
+	if got, ok := e.fake.FileContent(first["file"].(string)); !ok || !bytes.Equal(got, big) {
+		t.Fatalf("content sent: %d bytes of %d", len(got), len(big))
+	}
+	if again, err := call(sl.OpUpload, "u1", input); err != nil || again["file"] != first["file"] || e.fake.Calls("files.getUploadURLExternal") != 1 {
+		t.Fatalf("a retried call uploaded again: %v %v", again, err)
+	}
+	var op *extension.OperationError
+	if _, err := call(sl.OpUpload, "u1", held([]byte(slPNG+"other"))); !errors.As(err, &op) || op.Code != "intent_conflict" {
+		t.Fatalf("a reused request ID with another file: %v", err)
+	}
+	if _, err := slUploadCall(t, e, w, attempt)(sl.OpUpload, "u2", input); !errors.As(err, &op) || op.Code != "unsupported" {
+		t.Fatalf("a file by reference without the host's store: %v", err)
 	}
 }

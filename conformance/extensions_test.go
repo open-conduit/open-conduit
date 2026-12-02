@@ -192,7 +192,7 @@ func toolbeltFixtureGranting(extraKinds ...extension.WorkKind) conformance.Toolb
 	if err != nil {
 		panic(err)
 	}
-	return conformance.ToolbeltFixture{Belt: belt, Issuer: belt, Registrar: belt, Token: token, Authority: a, Advance: clock.Advance, LoseLease: func() error {
+	return conformance.ToolbeltFixture{Belt: belt, Files: belt, Issuer: belt, Registrar: belt, Token: token, Authority: a, Advance: clock.Advance, LoseLease: func() error {
 		return store.Transact(ctx, storage.Guard{Now: clock.Now()}, func(tx storage.Tx) error { return tx.Release(lease) })
 	}}
 }
@@ -302,6 +302,18 @@ type anyCancelBelt struct{ extension.Toolbelt }
 func (b anyCancelBelt) Call(ctx context.Context, token string, c extension.ToolCall) (extension.ToolResult, error) {
 	out, err := b.Toolbelt.Call(ctx, token, c)
 	if c.Operation == extension.CancelWork && errors.Is(err, extension.ErrUnauthorized) {
+		return extension.ToolResult{}, nil
+	}
+	return out, err
+}
+
+// anyFileBelt accepts a call naming a file its toolbelt refuses as
+// unauthorized, as a toolbelt that didn't check who sent the file would.
+type anyFileBelt struct{ extension.Toolbelt }
+
+func (b anyFileBelt) Call(ctx context.Context, token string, c extension.ToolCall) (extension.ToolResult, error) {
+	out, err := b.Toolbelt.Call(ctx, token, c)
+	if _, named, _ := extension.NamedFile(c.Input.Data); named && errors.Is(err, extension.ErrUnauthorized) {
 		return extension.ToolResult{}, nil
 	}
 	return out, err
@@ -437,6 +449,20 @@ func TestWeakenedExtensionContractsAreRejected(t *testing.T) {
 			f.Registrar = unsealingRegistrar{f.Registrar}
 			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "sealed family emitted") {
 				t.Fatalf("an unsealed family undetected: %v", err)
+			}
+		}
+		if c.Name == "files_by_reference" {
+			// A toolbelt that lets a call name any file.
+			f := toolbeltFixture()
+			f.Belt = anyFileBelt{f.Belt}
+			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "didn't send accepted") {
+				t.Fatalf("a file the execution didn't send undetected: %v", err)
+			}
+			// A toolbelt that moves no files.
+			f = toolbeltFixture()
+			f.Files = nil
+			if err := c.Check(f); err == nil || !strings.Contains(err.Error(), "moves no files") {
+				t.Fatalf("a toolbelt without files undetected: %v", err)
 			}
 		}
 		if c.Name == "cross_scope_work_execution" {

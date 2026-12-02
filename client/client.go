@@ -638,14 +638,7 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return transportError(ctx, err)
 	}
 	if resp.StatusCode >= 400 {
-		var env struct {
-			Error Error `json:"error"`
-		}
-		if json.Unmarshal(data, &env) != nil || env.Error.Code == "" {
-			return &Error{Status: resp.StatusCode, Code: "http_error", Message: http.StatusText(resp.StatusCode)}
-		}
-		env.Error.Status = resp.StatusCode
-		return &env.Error
+		return responseError(resp.StatusCode, data)
 	}
 	if out == nil {
 		return nil
@@ -657,6 +650,18 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return err
 	}
 	return json.Unmarshal(env.Data, out)
+}
+
+// responseError is the error of a response with status and body data.
+func responseError(status int, data []byte) error {
+	var env struct {
+		Error Error `json:"error"`
+	}
+	if json.Unmarshal(data, &env) != nil || env.Error.Code == "" {
+		return &Error{Status: status, Code: "http_error", Message: http.StatusText(status)}
+	}
+	env.Error.Status = status
+	return &env.Error
 }
 
 func (c *Client) Health(ctx context.Context) (h Health, err error) {
@@ -1830,6 +1835,82 @@ type ToolResult struct {
 func (c *Client) ToolbeltCall(ctx context.Context, call ToolCall) (out ToolResult, err error) {
 	err = c.Do(ctx, "POST", "toolbelt/call", nil, call, "", &out)
 	return
+}
+
+// ToolbeltFile is a file the host holds for the execution: one it sent
+// (PutToolbeltFile), named in a call's input as `file`, or one an operation
+// handed back in an open-conduit.toolbelt.file.v1 output.
+type ToolbeltFile struct {
+	ID        string `json:"id"`
+	Size      int64  `json:"size"`
+	MediaType string `json:"media_type,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+// PutToolbeltFile sends content to the host as a file the execution holds
+// (POST /v1/toolbelt/files), streamed rather than read whole, and answers
+// the File to name in a call's input. size is the content's length, or -1
+// when it isn't known.
+func (c *Client) PutToolbeltFile(ctx context.Context, name, mediaType string, content io.Reader, size int64) (out ToolbeltFile, err error) {
+	u := c.base + "toolbelt/files?" + url.Values{"name": {name}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, "POST", u, content)
+	if err != nil {
+		return out, err
+	}
+	if size >= 0 {
+		req.ContentLength = size
+	}
+	authorize(req, c.token)
+	if mediaType == "" {
+		mediaType = "application/octet-stream"
+	}
+	req.Header.Set("Content-Type", mediaType)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return out, transportError(ctx, err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return out, transportError(ctx, err)
+	}
+	if resp.StatusCode >= 400 {
+		return out, responseError(resp.StatusCode, data)
+	}
+	var env struct {
+		Data struct {
+			File ToolbeltFile `json:"file"`
+		} `json:"data"`
+	}
+	if err = json.Unmarshal(data, &env); err != nil {
+		return out, err
+	}
+	return env.Data.File, nil
+}
+
+// OpenToolbeltFile streams a file the execution holds (GET
+// /v1/toolbelt/files/{id}). A transfer cut short, or content that fails the
+// host's digest check, ends in an error rather than io.EOF.
+func (c *Client) OpenToolbeltFile(ctx context.Context, id string) (io.ReadCloser, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.base+"toolbelt/files/"+esc(id), nil)
+	if err != nil {
+		return nil, err
+	}
+	authorize(req, c.token)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, transportError(ctx, err)
+	}
+	if resp.StatusCode >= 400 {
+		defer resp.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return nil, transportError(ctx, err)
+		}
+		return nil, responseError(resp.StatusCode, data)
+	}
+	return resp.Body, nil
 }
 
 // ToolbeltGuidance is the agent guidance of the operations the execution's

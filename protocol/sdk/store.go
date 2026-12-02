@@ -671,7 +671,10 @@ var _ storage.Store = (*Store)(nil)
 
 // Artifacts is storage.Artifacts over the host's artifact.* methods: Create
 // writes in acknowledged chunks of at most protocol.MaxChunkBytes and Commit
-// publishes the immutable artifact. Open and Delete are host-only.
+// publishes the immutable artifact. Open reads content the host lets the
+// extension read (artifact.read): a file a toolbelt call it is serving
+// names (extension.CallFiles), while it serves that call; the host refuses
+// any other. Delete is host-only.
 type Artifacts struct{ h *Host }
 
 // NewArtifacts returns the Artifacts of a connection's Host.
@@ -684,8 +687,63 @@ func (a *Artifacts) Create(ctx context.Context, mediaType string) (storage.Artif
 	}
 	return &artifactWriter{h: a.h, ctx: ctx, id: created.Writer}, nil
 }
-func (a *Artifacts) Open(context.Context, storage.ArtifactRef) (io.ReadCloser, error) {
-	return nil, ErrReadOnly
+func (a *Artifacts) Open(ctx context.Context, ref storage.ArtifactRef) (io.ReadCloser, error) {
+	r := &artifactReader{h: a.h, ctx: ctx, ref: protocol.FromArtifact(ref)}
+	// The first chunk is read now, so a refusal is Open's error.
+	if err := r.fill(); err != nil {
+		return nil, err
+	}
+	return r, nil
+}
+
+// artifactReader reads committed content in chunks of at most
+// protocol.MaxChunkBytes. The host checks the content against its digest
+// as it serves it, so a read to io.EOF proves it.
+type artifactReader struct {
+	h      *Host
+	ctx    context.Context
+	ref    protocol.ArtifactRef
+	buf    []byte
+	offset int64
+	eof    bool
+	err    error
+}
+
+func (r *artifactReader) fill() error {
+	var out protocol.ArtifactReadResult
+	if err := r.h.Call(r.ctx, "artifact.read", protocol.ArtifactReadParams{Artifact: r.ref, Offset: r.offset, Length: protocol.MaxChunkBytes}, &out); err != nil {
+		r.err = err
+		return err
+	}
+	if len(out.Chunk) == 0 && !out.EOF {
+		r.err = storage.ErrCorrupt
+		return r.err
+	}
+	r.buf, r.eof = out.Chunk, out.EOF
+	r.offset += int64(len(out.Chunk))
+	return nil
+}
+
+func (r *artifactReader) Read(p []byte) (int, error) {
+	for len(r.buf) == 0 {
+		if r.err != nil {
+			return 0, r.err
+		}
+		if r.eof {
+			return 0, io.EOF
+		}
+		if err := r.fill(); err != nil {
+			return 0, err
+		}
+	}
+	n := copy(p, r.buf)
+	r.buf = r.buf[n:]
+	return n, nil
+}
+
+func (r *artifactReader) Close() error {
+	r.buf, r.eof, r.err = nil, true, nil
+	return nil
 }
 func (a *Artifacts) Delete(context.Context, storage.ArtifactRef) error { return ErrReadOnly }
 

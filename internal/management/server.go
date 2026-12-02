@@ -288,6 +288,8 @@ func mapError(err error) *apiError {
 		return fail(503, "authority_recovering", "this run's lease lapsed (the host slept or stalled) and recovery is restoring its authority; the call did not run: make it again with the run's current credential in a few seconds")
 	case errors.Is(err, extension.ErrUnauthorized), errors.Is(err, storage.ErrLeaseLost):
 		return fail(403, "forbidden", "execution authority rejected")
+	case errors.Is(err, extension.ErrFileTooLarge):
+		return fail(413, "file_too_large", strings.ToValidUTF8(err.Error(), ""))
 	case errors.Is(err, extension.ErrUndeclared):
 		return fail(403, "undeclared", "operation or event family is not declared or allowed")
 	case errors.Is(err, storage.ErrInvalid), errors.Is(err, extension.ErrInvalid), errors.Is(err, extension.ErrUnsupported):
@@ -664,6 +666,9 @@ var routes = []route{
 	{"POST", []string{"toolbelt", "call"}, targetToolbelt, true, false, raw((*Server).toolbeltCall)},
 	{"GET", []string{"toolbelt", "guidance"}, targetToolbelt, false, false, raw((*Server).toolbeltGuidance)},
 	{"GET", []string{"toolbelt", "serving"}, targetToolbelt, false, false, raw((*Server).toolbeltServing)},
+	// A file's content is streamed, never read whole as a mutation's body.
+	{"POST", []string{"toolbelt", "files"}, targetToolbelt, false, false, raw((*Server).toolbeltFilePut, 201)},
+	{"GET", []string{"toolbelt", "files", "*"}, targetToolbelt, false, false, raw((*Server).toolbeltFileGet)},
 	{"POST", []string{"toolbelt", "git"}, targetToolbelt, true, false, raw((*Server).gitSessionOpen)},
 	{"DELETE", []string{"toolbelt", "git", "*"}, targetToolbelt, true, false, raw((*Server).gitSessionEnd)},
 	// A git exchange streams git's own body, not JSON, so it is not read
@@ -815,6 +820,8 @@ func toolbeltPath(parts []string) bool {
 		return len(parts) == 2
 	case "git":
 		return len(parts) <= 4
+	case "files":
+		return len(parts) <= 3
 	}
 	return false
 }

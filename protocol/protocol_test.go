@@ -125,6 +125,7 @@ var useCases = map[string][]string{
 	"artifact.write":              {"shell", "claude-code"},
 	"artifact.commit":             {"shell", "claude-code"},
 	"artifact.abort":              {"shell", "claude-code"},
+	"artifact.read":               {"github", "slack"},
 	"secret.resolve":              {"github", "slack", "linear", "jira", "bitbucket", "schedule", "posthog"},
 	"task.run":                    {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "claude-code"},
 	"task.wake":                   {"github", "slack"},

@@ -14,8 +14,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Client calls used by the agent-facing engineering tools (03-04). Writes
@@ -27,16 +25,17 @@ import (
 // it shares no history with the base branch and runs none of its workflows.
 const AttachBranch = "open-conduit-attachments"
 
-// MaxAttachment bounds an upload: the file reaches the extension inline in
-// the operation's input, so it is what one protocol message carries
-// (protocol.MaxOperationFileBytes), well under what the contents API
-// accepts.
-const MaxAttachment = protocol.MaxOperationFileBytes
+// MaxAttachment bounds an upload: the most GitHub's contents API takes in
+// one file. The file reaches the extension by reference
+// (extension.ToolbeltFiles), so the protocol doesn't bound it.
+const MaxAttachment = 100 << 20
 
-// MaxFetch bounds an authenticated attachment download, and the tail of a
-// job's log saved to a file: either goes back inline in the operation's
-// result, in one protocol message.
-const MaxFetch = protocol.MaxOperationFileBytes
+// MaxFetch bounds an authenticated attachment download, which goes back to
+// the caller by reference: what the extension holds in memory at once.
+const MaxFetch = 100 << 20
+
+// MaxJobLog bounds the tail of a job's log a call reads, excerpts or saves.
+const MaxJobLog = 10 << 20
 
 // DefaultBranch is the repository's default branch.
 func (c *Client) DefaultBranch(ctx context.Context, repo string) (string, error) {
@@ -521,7 +520,7 @@ func (c *Client) Fetch(ctx context.Context, repos []string, link FetchLink) ([]b
 		return nil, "", errors.New("github: fetch: reading the body failed")
 	}
 	if len(data) > MaxFetch {
-		return nil, "", fmt.Errorf("github: the file is over the %d MiB an operation can return", MaxFetch>>20)
+		return nil, "", fmt.Errorf("github: the file is over the %d MiB a download takes", MaxFetch>>20)
 	}
 	return data, res.Header.Get("Content-Type"), nil
 }
@@ -623,7 +622,7 @@ func (c *Client) HeadJobs(ctx context.Context, repo, sha string) ([]ActionsJob, 
 // actionsReadPermissions is what a job log's token is minted with.
 var actionsReadPermissions = map[string]string{"actions": "read"}
 
-// JobLog reads a job's log, its last MaxFetch bytes, and its whole size. An
+// JobLog reads a job's log, its last MaxJobLog bytes, and its whole size. An
 // App's token is minted for this repository with Actions read alone and
 // revoked afterwards; GitHub redirects to a signed storage link, which the
 // token is not sent to.
@@ -637,7 +636,7 @@ func (c *Client) JobLog(ctx context.Context, repo string, job int64) ([]byte, in
 		return nil, 0, err
 	}
 	defer done()
-	log, size, err := readTail(res.Body, MaxFetch)
+	log, size, err := readTail(res.Body, MaxJobLog)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, 0, ctx.Err()
