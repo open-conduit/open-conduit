@@ -3,7 +3,8 @@
 // daemon would, and answers the scoped extension-to-host methods from
 // memory: KV with versions and conflicts, event.accept and ingress.deliver,
 // the state.* reads of seeded scopes, Works and Events, secrets from
-// options, artifacts and telemetry.capture. A test then calls into the
+// options, artifacts (with artifact.read of the files a call names, see
+// File) and telemetry.capture. A test then calls into the
 // extension (Operation, or the typed Call, and Configure, Route, RunTask,
 // Check, Tunnel and Host.Call for any other method) and inspects what it wrote
 // (KV, Events, Commits, Artifacts, Captured).
@@ -198,12 +199,16 @@ type Host struct {
 	kv         map[string]map[string][]byte
 	kvVersion  int
 	// failCommits makes every kv.commit fail (WithCommitFailure).
-	failCommits  bool
-	commits      []protocol.KVCommitParams
-	secrets      map[secretKey]map[string]string
-	sources      map[string]protocol.SourceDecl
-	writers      map[string]*writer
-	artifacts    []Artifact
+	failCommits bool
+	commits     []protocol.KVCommitParams
+	secrets     map[secretKey]map[string]string
+	sources     map[string]protocol.SourceDecl
+	writers     map[string]*writer
+	artifacts   []Artifact
+	// files are the files the caller holds (File), and reading those the
+	// calls in progress name, which artifact.read serves.
+	files        map[string]Artifact
+	reading      map[string]int
 	captured     []protocol.TelemetryEvent
 	authority    extension.Authority
 	calls        int
@@ -232,10 +237,12 @@ type writer struct {
 	data      []byte
 }
 
-// Artifact is one committed artifact.
+// Artifact is one committed artifact, and a file's name when the caller
+// holds it as a file.
 type Artifact struct {
 	Ref  domain.ArtifactRef
 	Data []byte
+	Name string
 }
 
 // New serves ext on an in-memory host and initializes it. The connection
@@ -248,7 +255,7 @@ func New(t testing.TB, ext *sdk.Extension, opts ...Option) *Host {
 	}
 	h := &Host{t: t, ext: ext, clock: fixedClock{Start}, kvVersion: ext.Manifest.KVVersion,
 		causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{},
-		sources: map[string]protocol.SourceDecl{}, writers: map[string]*writer{}, enabled: map[string]bool{}, tunnels: map[string]chan<- string{}}
+		sources: map[string]protocol.SourceDecl{}, writers: map[string]*writer{}, files: map[string]Artifact{}, reading: map[string]int{}, enabled: map[string]bool{}, tunnels: map[string]chan<- string{}}
 	for _, m := range ext.Manifest.Enabled() {
 		h.enabled[m] = true
 	}
@@ -548,11 +555,129 @@ func (h *Host) OperationAs(ctx context.Context, a extension.Authority, name stri
 		}
 		return h.emit(ctx, a, plan)
 	}
+	release, err := h.callFiles(&p)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	defer release()
 	var out protocol.OperationResult
 	if err := h.conn.Call(ctx, "operation.call", p, &out); err != nil {
 		return OperationResult{}, err
 	}
-	return OperationResult{Output: out.Output.Domain()}, nil
+	output, err := h.handedFile(out.Output.Domain())
+	if err != nil {
+		return OperationResult{}, err
+	}
+	return OperationResult{Output: output}, nil
+}
+
+// File holds data as a file the caller sent, as the toolbelt would after
+// the os client sent a file_path: put the File it returns in an
+// operation's input as its `file` (extension.FileField), and the extension
+// may read it (artifact.read) while it serves that call.
+func (h *Host) File(name, mediaType string, data []byte) extension.File {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sum := sha256.Sum256(data)
+	ref := domain.ArtifactRef{ID: "file/" + digest(strconv.Itoa(len(h.files))+"\x00"+string(data)), Size: int64(len(data)), MediaType: mediaType, SHA256: hex.EncodeToString(sum[:])}
+	h.files[ref.ID] = Artifact{Ref: ref, Data: slices.Clone(data), Name: name}
+	return extension.FileOf(ref, name)
+}
+
+// FileData is the content of a file the caller holds: one it sent (File)
+// or one an operation handed back.
+func (h *Host) FileData(f extension.File) ([]byte, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held, ok := h.files[f.ID]
+	return slices.Clone(held.Data), ok
+}
+
+// callFiles checks the file an operation's input names is one the caller
+// holds, gives the extension the host's ref for it, and lets it read the
+// file until the returned func runs.
+func (h *Host) callFiles(p *protocol.OperationParams) (func(), error) {
+	f, ok, err := extension.NamedFile(p.Input.Data)
+	if err != nil {
+		return nil, invalid(err.Error())
+	}
+	if !ok {
+		return func() {}, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held, holds := h.files[f.ID]
+	if !holds {
+		return nil, unauthorized("the input names a file the caller doesn't hold")
+	}
+	name := held.Name
+	if f.Name != "" {
+		name = f.Name
+	}
+	data, err := extension.WithFile(p.Input.Data, extension.FileOf(held.Ref, name))
+	if err != nil {
+		return nil, invalid(err.Error())
+	}
+	p.Input.Data = data
+	h.reading[f.ID]++
+	return func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.reading[f.ID]--; h.reading[f.ID] <= 0 {
+			delete(h.reading, f.ID)
+		}
+	}, nil
+}
+
+// handedFile makes a file an operation hands back one the caller holds,
+// when it is content the extension committed.
+func (h *Host) handedFile(out domain.Payload) (domain.Payload, error) {
+	f, ok, err := extension.OutputFile(out)
+	if err != nil {
+		return domain.Payload{}, invalid(err.Error())
+	}
+	if !ok {
+		return out, nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, a := range h.artifacts {
+		if a.Ref.ID == f.ID {
+			a.Name = f.Name
+			h.files[f.ID] = a
+			data, err := extension.WithFile(out.Data, extension.FileOf(a.Ref, f.Name))
+			if err != nil {
+				return domain.Payload{}, invalid(err.Error())
+			}
+			out.Data = data
+			return out, nil
+		}
+	}
+	return domain.Payload{}, invalid("an operation hands back only a file the extension wrote (artifact.commit)")
+}
+
+func (h *Host) readArtifact(raw json.RawMessage) (any, error) {
+	var p protocol.ArtifactReadParams
+	if err := jsonrpc.Params(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.Offset < 0 || p.Length <= 0 || p.Length > protocol.MaxChunkBytes {
+		return nil, invalid("read 1 to MaxChunkBytes bytes from a non-negative offset")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	held, ok := h.files[p.Artifact.ID]
+	if !ok || h.reading[p.Artifact.ID] == 0 {
+		return nil, unauthorized("artifact.read reads only a file a call the extension is serving names")
+	}
+	if p.Artifact.Size != held.Ref.Size || p.Artifact.MediaType != held.Ref.MediaType || p.Artifact.SHA256 != "" && p.Artifact.SHA256 != held.Ref.SHA256 {
+		return nil, invalid("the artifact reference doesn't match the file the call names")
+	}
+	if p.Offset > held.Ref.Size {
+		return nil, invalid("offset is past the file's end")
+	}
+	end := min(p.Offset+int64(p.Length), held.Ref.Size)
+	return protocol.ArtifactReadResult{Chunk: append([]byte{}, held.Data[p.Offset:end]...), EOF: end == held.Ref.Size}, nil
 }
 
 func (h *Host) emit(ctx context.Context, a extension.Authority, plan protocol.EmitPlan) (OperationResult, error) {
@@ -907,6 +1032,8 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		return out, nil
 	case "artifact.create", "artifact.write", "artifact.commit", "artifact.abort":
 		return h.artifact(method, raw)
+	case "artifact.read":
+		return h.readArtifact(raw)
 	case "tunnel.url":
 		var p protocol.TunnelURLParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

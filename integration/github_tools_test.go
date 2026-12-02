@@ -1,11 +1,13 @@
 package integration_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	gh "github.com/open-conduit/open-conduit/extensions/github"
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
+	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/config"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -43,8 +46,10 @@ type toolsEnv struct {
 	agent     *schedulerExecutor
 	hold      *gh.HoldExecutorImpl
 	tools     *gh.Tools
-	extra     []gh.Source
-	aliasOK   bool
+	// files is the artifact store the toolbelt keeps files in.
+	files   storage.ArtifactStore
+	extra   []gh.Source
+	aliasOK bool
 	// fileOK grants another scope in file_scopes.
 	fileOK bool
 	// jobs resolves job: conditions (05-02); nil refuses them.
@@ -149,8 +154,14 @@ func (e *toolsEnv) compose() {
 		}
 		return nil
 	}
+	if e.files == nil {
+		if e.files, err = artifacts.Open(filepath.Join(t.TempDir(), "artifacts")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var belt *runtime.Toolbelt
 	options := runtime.ToolbeltOptions{
+		Artifacts: e.files,
 		Grant: func(ctx context.Context, s runtime.AttemptState) (runtime.ToolbeltGrant, error) {
 			if s.Binding.Name == "hold" {
 				return runtime.ToolbeltGrant{Operations: []string{extension.Emit, gh.OpHoldStatus, gh.OpHold}, EventTypes: belt.EventTypes()}, nil
@@ -219,7 +230,7 @@ func (e *toolsEnv) compose() {
 		})
 		return out, err
 	}
-	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: e.store, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: pending, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Sources: func() []gh.Source {
+	if e.tools, err = gh.NewTools(gh.ToolsOptions{Store: e.store, Now: e.clock.Now, Jobs: e.jobs, WaitProgress: progress, Pending: pending, Writers: e.writers, MayRead: mayRead, MayFile: mayFile, Own: own, Artifacts: e.files, Sources: func() []gh.Source {
 		return append([]gh.Source{{Settings: e.settings, Connection: "github", Client: e.client, Projector: e.projector}}, e.extra...)
 	}}); err != nil {
 		t.Fatal(err)
@@ -336,6 +347,47 @@ func (e *toolsEnv) must(a runtime.Attempt, op, request string, input any) map[st
 		e.t.Fatalf("%s output: %s", op, out.Output.Data)
 	}
 	return m
+}
+
+// put sends content as a file a's execution holds, as the os client does
+// for a file_path.
+func (e *toolsEnv) put(a runtime.Attempt, name string, content []byte) extension.File {
+	e.t.Helper()
+	e.mu.Lock()
+	token := e.tokens[a.Lease.ExecutionID]
+	e.mu.Unlock()
+	f, err := e.belt.PutFile(context.Background(), token, name, "application/octet-stream", bytes.NewReader(content))
+	if err != nil {
+		e.t.Fatalf("put %s: %v", name, err)
+	}
+	return f
+}
+
+// saved is the content of the file a FileSchema output hands back, read as
+// the os client reads it, and the path it saves it to.
+func (e *toolsEnv) saved(a runtime.Attempt, out domain.Payload) ([]byte, string) {
+	e.t.Helper()
+	var f struct {
+		File   *extension.File `json:"file"`
+		SaveTo string          `json:"save_to"`
+		Base64 string          `json:"base64"`
+	}
+	if out.Schema != gh.FileSchema || json.Unmarshal(out.Data, &f) != nil || f.File == nil || f.Base64 != "" {
+		e.t.Fatalf("not a file by reference: %s %s", out.Schema, out.Data)
+	}
+	e.mu.Lock()
+	token := e.tokens[a.Lease.ExecutionID]
+	e.mu.Unlock()
+	_, r, err := e.belt.OpenFile(context.Background(), token, f.File.ID)
+	if err != nil {
+		e.t.Fatalf("open %s: %v", f.File.ID, err)
+	}
+	defer r.Close()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		e.t.Fatalf("read %s: %v", f.File.ID, err)
+	}
+	return b, f.SaveTo
 }
 
 func refused(t *testing.T, err error, code string) {
@@ -473,21 +525,34 @@ func TestGitHubToolsWorkAnIssue(t *testing.T) {
 		t.Fatalf("upload: %v %v", up, up2)
 	}
 
+	// A file over what one protocol message carries inline goes by
+	// reference: the agent sends it to the host, the call names it, and the
+	// extension reads it from the host (#1047).
+	big := bytes.Repeat([]byte("load"), (protocol.MaxOperationFileBytes+2<<20)/4)
+	held := e.put(a, "load-run.tar.gz", big)
+	upBig := e.must(a, gh.OpUpload, "big", map[string]any{"name": "load-run.tar.gz", "file": held})
+	link, _ := upBig["url"].(string)
+	at := link[strings.Index(link, "/blob/"+gh.AttachBranch+"/")+len("/blob/"+gh.AttachBranch+"/") : strings.Index(link, "?")]
+	if got, ok := e.fake.Content(at); !ok || !bytes.Equal(got, big) {
+		t.Fatalf("the uploaded file isn't the one sent: %d bytes of %d at %s", len(got), len(big), at)
+	}
+	// A file the execution doesn't hold is refused before the operation
+	// runs: one never sent, and one with another file's ID but its own
+	// size.
+	for _, forged := range []extension.File{{ID: "artifact/not-held", Size: 4}, {ID: held.ID + "x", Size: held.Size}} {
+		if _, err := e.call(a, gh.OpUpload, "forged", map[string]any{"name": "x.bin", "file": forged}); !errors.Is(err, extension.ErrUnauthorized) {
+			t.Fatalf("a file the execution doesn't hold: %v", err)
+		}
+	}
+
 	// Authenticated fetch: signed in on this host, the token never leaves it.
 	e.fake.ServeFile("private.png", png, "")
 	out, err := e.call(a, gh.OpFetch, "", map[string]any{"url": e.fake.URL + "/" + ghRepo + "/files/private.png", "save_to": ".local/private.png"})
 	if err != nil || out.Output.Schema != gh.FileSchema {
 		t.Fatalf("fetch: %v %+v", err, out)
 	}
-	var file struct {
-		B64  string `json:"base64"`
-		Save string `json:"save_to"`
-	}
-	if json.Unmarshal(out.Output.Data, &file) != nil || file.Save != ".local/private.png" {
-		t.Fatalf("file result: %s", out.Output.Data)
-	}
-	if got, _ := base64.StdEncoding.DecodeString(file.B64); string(got) != string(png) {
-		t.Fatal("fetched content differs")
+	if got, save := e.saved(a, out.Output); string(got) != string(png) || save != ".local/private.png" {
+		t.Fatalf("fetched content differs: %q to %s", got, save)
 	}
 	var leaked string
 	signed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1209,9 +1274,12 @@ func TestGitHubChecksLog(t *testing.T) {
 	if out["check"] != "test" || out["truncated"] != false || !strings.Contains(fmt.Sprint(out["log"]), "--- FAIL: TestThing") {
 		t.Fatalf("log: %v", out)
 	}
-	saved := e.must(a, gh.OpChecksLog, "", map[string]any{"number": pr, "save_to": "test.log"})
-	if raw, err := base64.StdEncoding.DecodeString(fmt.Sprint(saved["base64"])); err != nil || !strings.HasPrefix(string(raw), "2026-11-21T10:00:00.000Z --- FAIL") || saved["save_to"] != "test.log" {
-		t.Fatalf("saved log: %v %v", saved, err)
+	saved, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "save_to": "test.log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, save := e.saved(a, saved.Output); !strings.HasPrefix(string(raw), "2026-11-21T10:00:00.000Z --- FAIL") || save != "test.log" {
+		t.Fatalf("saved log: %q %s", raw, save)
 	}
 	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": "nope"}); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job") {
 		t.Fatalf("unknown check: %v", err)

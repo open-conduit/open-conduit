@@ -12,7 +12,7 @@ import (
 
 // ToolbeltSweep counts the records one SweepToolbelt pass deleted.
 type ToolbeltSweep struct {
-	Tokens, Replays int
+	Tokens, Replays, Files int
 }
 
 // SweepToolbelt deletes toolbelt records nothing can use any more, at most
@@ -25,8 +25,12 @@ type ToolbeltSweep struct {
 //     (or no longer exists). Only that execution's tokens can replay it, and
 //     they are revoked when it finishes. Replay records written before they
 //     named their execution are kept.
+//   - a record of a file an execution holds (PutFile, or an operation's
+//     file result), older than grace, once its execution has finished. The
+//     file's content, which no attempt references, is collected after
+//     ArtifactGrace (Scheduler.CollectArtifacts).
 //
-// The token and replay namespaces then hold the live executions' records and
+// The token, replay and file namespaces then hold the live executions' records and
 // those within grace, not every call ever made.
 func (t *Toolbelt) SweepToolbelt(ctx context.Context, grace time.Duration, limit int) (result ToolbeltSweep, err error) {
 	if grace < 0 || limit < 1 || limit > 1000 {
@@ -98,6 +102,41 @@ func (t *Toolbelt) SweepToolbelt(ctx context.Context, grace time.Duration, limit
 				return e
 			}
 			result.Replays++
+		}
+		rows, e = tx.List(fileNamespace, "")
+		if e != nil {
+			return e
+		}
+		for _, row := range rows {
+			if result.Files >= limit {
+				break
+			}
+			var held toolbeltFile
+			if e = json.Unmarshal(row.Value, &held); e != nil {
+				return e
+			}
+			if !held.At.Before(cutoff) {
+				continue
+			}
+			done, seen := finished[held.Execution]
+			if !seen {
+				x, e := tx.Execution(held.Execution)
+				if e != nil && !errors.Is(e, storage.ErrNotFound) {
+					return e
+				}
+				done = e != nil || x.State.Terminal()
+				finished[held.Execution] = done
+			}
+			if !done {
+				continue
+			}
+			if e = tx.Delete(fileNamespace, row.Key); e != nil {
+				return e
+			}
+			if e = tx.Delete(fileNamespace+".content", contentKey(held.Execution, held.File)); e != nil {
+				return e
+			}
+			result.Files++
 		}
 		return nil
 	})

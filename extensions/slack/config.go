@@ -21,8 +21,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/open-conduit/open-conduit/protocol"
 )
 
 // Type is the registered connection, extension and route handler name.
@@ -254,11 +252,11 @@ type UploadsConfig struct {
 	MediaTypes []string `json:"media_types"`
 }
 
-// MaxUpload bounds a file slack.upload accepts: what one call to the
-// extension carries once base64 grows it by a third
-// (protocol.MaxOperationFileBytes), since the bundled extension runs out of
-// process.
-const MaxUpload = protocol.MaxOperationFileBytes
+// MaxUpload bounds a file slack.upload accepts: the most Slack takes in
+// one file. The file reaches the extension by reference
+// (extension.ToolbeltFiles) and is streamed to Slack, so neither the
+// protocol nor memory bounds it.
+const MaxUpload = 1 << 30
 
 // FilesScope is the bot scope slack.upload needs.
 const FilesScope = "files:write"

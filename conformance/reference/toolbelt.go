@@ -1,12 +1,15 @@
 package reference
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 	"time"
@@ -29,10 +32,17 @@ type Toolbelt struct {
 	sealed        map[string]bool
 	// entryScopes are the scopes each entry operation may be called from.
 	entryScopes map[string][]domain.ID
+	// files are the files each execution holds, by execution and ID.
+	files map[string]heldFile
+}
+
+type heldFile struct {
+	file extension.File
+	data []byte
 }
 
 func NewToolbelt(s storage.Store, now func() time.Time) *Toolbelt {
-	return &Toolbelt{Store: s, Now: now, tokens: map[string]extension.Authority{}, registrations: map[string]bool{}, operations: map[string]extension.Operation{}, events: map[string]bool{}, sealed: map[string]bool{}, entryScopes: map[string][]domain.ID{}}
+	return &Toolbelt{Store: s, Now: now, tokens: map[string]extension.Authority{}, registrations: map[string]bool{}, operations: map[string]extension.Operation{}, events: map[string]bool{}, sealed: map[string]bool{}, entryScopes: map[string][]domain.ID{}, files: map[string]heldFile{}}
 }
 func builtin(n string) bool {
 	return n == extension.Emit || n == extension.CreateWork || n == extension.CancelWork || n == extension.Wait || n == extension.DeclareOutcome || n == extension.ReadContext
@@ -319,9 +329,85 @@ func (t *Toolbelt) Call(ctx context.Context, token string, c extension.ToolCall)
 	if handle {
 		a.Operations = append([]string(nil), a.Operations...)
 		a.EventTypes = append([]string(nil), a.EventTypes...)
+		// A file the input names must be one the execution holds; the
+		// handler is told it as held.
+		named, ok, err := extension.NamedFile(c.Input.Data)
+		if err != nil {
+			return extension.ToolResult{}, err
+		}
+		if ok {
+			held, holds := t.files[fileKey(a.ExecutionID, named.ID)]
+			if !holds {
+				return extension.ToolResult{}, extension.ErrUnauthorized
+			}
+			if c.Input.Data, err = extension.WithFile(c.Input.Data, held.file); err != nil {
+				return extension.ToolResult{}, err
+			}
+			ctx = extension.WithCallFiles(ctx, []extension.File{held.file})
+		}
 		if out.Output, err = t.operations[c.Operation].Handler(ctx, a, c.Input); err != nil {
 			return extension.ToolResult{}, err
 		}
+		// A file handed back is one the execution then holds. The double
+		// keeps no store of its own, so only a file it holds already can
+		// be handed back.
+		handed, ok, err := extension.OutputFile(out.Output)
+		if err != nil {
+			return extension.ToolResult{}, err
+		}
+		if ok {
+			if _, holds := t.files[fileKey(a.ExecutionID, handed.ID)]; !holds {
+				return extension.ToolResult{}, extension.ErrInvalid
+			}
+		}
 	}
 	return out, nil
+}
+
+var _ extension.ToolbeltFiles = (*Toolbelt)(nil)
+
+func fileKey(execution domain.ID, id string) string { return string(execution) + "\x00" + id }
+
+// authority is token's authority while it may still act.
+func (t *Toolbelt) authority(token string) (extension.Authority, error) {
+	a, ok := t.tokens[token]
+	if !ok || !a.ExpiresAt.After(t.Now()) {
+		return extension.Authority{}, extension.ErrUnauthorized
+	}
+	return a, nil
+}
+
+// PutFile holds content as a file the token's execution holds. The same
+// content under the same name is the same file.
+func (t *Toolbelt) PutFile(_ context.Context, token, name, mediaType string, content io.Reader) (extension.File, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a, err := t.authority(token)
+	if err != nil {
+		return extension.File{}, err
+	}
+	data, err := io.ReadAll(content)
+	if err != nil {
+		return extension.File{}, err
+	}
+	sum := sha256.Sum256(data)
+	id := sha256.Sum256([]byte(string(a.ExecutionID) + "\x00" + mediaType + "\x00" + name + "\x00" + string(data)))
+	f := extension.File{ID: "file/" + hex.EncodeToString(id[:16]), Size: int64(len(data)), MediaType: mediaType, SHA256: hex.EncodeToString(sum[:]), Name: name}
+	t.files[fileKey(a.ExecutionID, f.ID)] = heldFile{file: f, data: data}
+	return f, nil
+}
+
+// OpenFile reads a file the token's execution holds.
+func (t *Toolbelt) OpenFile(_ context.Context, token, id string) (extension.File, io.ReadCloser, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	a, err := t.authority(token)
+	if err != nil {
+		return extension.File{}, nil, err
+	}
+	held, ok := t.files[fileKey(a.ExecutionID, id)]
+	if !ok {
+		return extension.File{}, nil, extension.ErrUnauthorized
+	}
+	return held.file, io.NopCloser(bytes.NewReader(held.data)), nil
 }

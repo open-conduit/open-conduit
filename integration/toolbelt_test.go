@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
@@ -84,7 +86,13 @@ func newToolbeltHarnessRouting(t *testing.T, mode string, handler extension.Rout
 	f, executor := schedulerFixture(t, mode, o)
 	base := f.Driver.(*schedulerDriver)
 	h := &toolbeltHarness{f: f, executor: executor, echoes: new(int), served: new(int), deny: new(bool), connection: new(string), mu: &sync.Mutex{}, records: new([]observability.Record)}
+	files, err := artifacts.Open(filepath.Join(t.TempDir(), "artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
 	belt, err := runtime.NewToolbelt(f.Store, f.Clock.Now, base.Router, runtime.ToolbeltOptions{
+		Artifacts: files,
 		Grant: func(context.Context, runtime.AttemptState) (runtime.ToolbeltGrant, error) {
 			return runtime.ToolbeltGrant{Operations: append(allToolbeltOperations(), "fixture.serve"), EventTypes: []string{"fixture.changed.v1"}, Connection: "fixture-connection", WorkKinds: fixtureWorkKinds}, nil
 		},
@@ -282,7 +290,7 @@ func TestProductionToolbeltSharedCases(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			conformance.RunToolbelt(t, func() conformance.ToolbeltFixture {
 				h := newToolbeltHarness(t, mode)
-				return conformance.ToolbeltFixture{Belt: h.belt, Issuer: h.belt, Registrar: h.belt, Token: h.token, Authority: h.authority(), Advance: h.f.Clock.Advance, LoseLease: func() error {
+				return conformance.ToolbeltFixture{Belt: h.belt, Files: h.belt, Issuer: h.belt, Registrar: h.belt, Token: h.token, Authority: h.authority(), Advance: h.f.Clock.Advance, LoseLease: func() error {
 					h.f.Clock.Advance(conformance.RuntimeLease + time.Second)
 					_, err := h.scheduler.Recover(context.Background(), h.attempt.Lease.ExecutionID)
 					return err

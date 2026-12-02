@@ -108,10 +108,11 @@ func (r *Remote) EntryHandler(entry func(scope domain.ID, name string) (typ stri
 		var out protocol.OperationResult
 		params := protocol.OperationParams{Operation: extension.EntryOperationName(r.m.Name, c.Entry, c.Operation), Authority: protocol.FromAuthority(a), Input: protocol.FromPayload(c.Input), RequestID: extension.CallRequestID(ctx),
 			Entry: &protocol.OperationEntry{Type: typ, Name: c.Entry, Operation: c.Operation, Config: config}}
+		defer r.s.grantReads(extension.CallFiles(ctx))()
 		if err := r.p.Call(ctx, "operation.call", params, &out); err != nil {
 			return domain.Payload{}, err
 		}
-		return out.Output.Domain(), nil
+		return r.s.handedFile(out.Output.Domain())
 	}
 }
 

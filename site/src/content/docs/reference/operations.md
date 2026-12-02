@@ -295,7 +295,7 @@ Issues, pull requests, comments, reviews and checks of a repository; the enginee
 
 #### `github.attachment.get`
 
-Download a file of up to 10 MiB a comment or link points to on GitHub, signed in, to a path you choose.
+Download a file of up to 100 MiB a comment or link points to on GitHub, signed in, to a path you choose.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
@@ -305,12 +305,13 @@ Download a file of up to 10 MiB a comment or link points to on GitHub, signed in
 
 #### `github.attachment.upload`
 
-Upload a file of up to 10 MiB to this Work's issue tracker and get a link to put in a comment.
+Upload a file of up to 100 MiB to this Work's issue tracker and get a link to put in a comment.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `content_base64` | string | yes | the file's content, base64, up to 10 MiB; pass file_path instead and the os client reads the file into it |
-| `name` | string |  | the file's name, shown in the link; file_path's base name when the os client fills content_base64 |
+| `content_base64` | string |  | the file's content, base64, up to 10 MiB, instead of file |
+| `file` | object |  | the file, up to 100 MiB, as the host holds it; pass file_path instead and the os client sends the file and fills this in |
+| `name` | string |  | the file's name, shown in the link; file_path's base name when the os client sends it |
 
 #### `github.checks`
 
@@ -834,8 +835,9 @@ Put a file from your directory (a screenshot, a log) into this Work's Slack thre
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `content_base64` | string | yes | the file's content, base64; pass file_path instead and the os client reads the file into it |
-| `name` | string |  | the file's name in Slack; file_path's base name when the os client fills content_base64 |
+| `content_base64` | string |  | the file's content, base64, up to 10 MiB, instead of file |
+| `file` | object |  | the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in |
+| `name` | string |  | the file's name in Slack; file_path's base name when the os client sends it |
 | `title` | string |  | the title Slack shows for the file, at most 255 characters; default its name |
 
 ### Webhook (`webhook`)
@@ -937,6 +939,7 @@ Put a file from your directory (a screenshot, a log) into this Work's Slack thre
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `content_base64` | string | yes | the file's content, base64; pass file_path instead and the os client reads the file into it |
-| `name` | string |  | the file's name in Slack; file_path's base name when the os client fills content_base64 |
+| `content_base64` | string |  | the file's content, base64, up to 10 MiB, instead of file |
+| `file` | object |  | the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in |
+| `name` | string |  | the file's name in Slack; file_path's base name when the os client sends it |
 | `title` | string |  | the title Slack shows for the file, at most 255 characters; default its name |

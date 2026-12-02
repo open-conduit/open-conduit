@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"sort"
@@ -16,6 +18,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -58,9 +61,10 @@ const (
 	SchemaClaim = "github.claim.v1"
 	// SchemaTool is the engineering tools' input and output.
 	SchemaTool = "github.tool.v1"
-	// FileSchema is the generic toolbelt file result: the `os` client writes
-	// base64 content to save_to in the agent's own directory.
-	FileSchema = "open-conduit.toolbelt.file.v1"
+	// FileSchema is the generic toolbelt file result: the `os` client reads
+	// the file it names from the host and writes it to save_to in the
+	// agent's own directory.
+	FileSchema = extension.FileSchema
 )
 
 // Operation names.
@@ -134,9 +138,9 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[checksInput]()},
 		{Name: OpChecksLog, Summary: "Read the failing part of a GitHub Actions job's log on a PR's head, or save the whole log to a file.",
 			Input: extension.InputSchema[checksLogInput]()},
-		{Name: OpUpload, Summary: "Upload a file of up to 10 MiB to this Work's issue tracker and get a link to put in a comment.",
+		{Name: OpUpload, Summary: "Upload a file of up to 100 MiB to this Work's issue tracker and get a link to put in a comment.",
 			Input: extension.InputSchema[uploadInput]()},
-		{Name: OpFetch, Summary: "Download a file of up to 10 MiB a comment or link points to on GitHub, signed in, to a path you choose.",
+		{Name: OpFetch, Summary: "Download a file of up to 100 MiB a comment or link points to on GitHub, signed in, to a path you choose.",
 			Input: extension.InputSchema[fetchInput]()},
 		{Name: OpWait, Summary: "Park this Work until a PR, issue or job condition is met or a time comes; end the turn after calling it.",
 			Input: extension.InputSchema[waitInput]()},
@@ -162,6 +166,11 @@ type Source struct {
 // ToolsOptions configure Tools.
 type ToolsOptions struct {
 	Store storage.Store
+	// Artifacts reads the file a call names and holds the files operations
+	// hand back (extension.ToolbeltFiles): the host's artifact store. Nil
+	// refuses a file by reference and hands a downloaded file back inline,
+	// up to protocol.MaxOperationFileBytes.
+	Artifacts storage.Artifacts
 	// WakeSweep asks for a token sweep soon, after minting a token.
 	WakeSweep func()
 	// Sources returns the registered sources (the host's live registry).
@@ -1673,8 +1682,9 @@ func nonNil(s []string) []string {
 // ---- attachments ---------------------------------------------------------------
 
 type uploadInput struct {
-	Name          string `json:"name,omitempty" doc:"the file's name, shown in the link; file_path's base name when the os client fills content_base64"`
-	ContentBase64 string `json:"content_base64" doc:"the file's content, base64, up to 10 MiB; pass file_path instead and the os client reads the file into it"`
+	Name          string          `json:"name,omitempty" doc:"the file's name, shown in the link; file_path's base name when the os client sends it"`
+	File          *extension.File `json:"file,omitempty" doc:"the file, up to 100 MiB, as the host holds it; pass file_path instead and the os client sends the file and fills this in"`
+	ContentBase64 string          `json:"content_base64,omitempty" doc:"the file's content, base64, up to 10 MiB, instead of file"`
 }
 
 func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1682,12 +1692,9 @@ func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	content, err := base64.StdEncoding.DecodeString(in.ContentBase64)
-	if err != nil || len(content) == 0 {
-		return nil, refuse("missing_field", "content_base64 (the file, base64) is required; pass file_path to the os client to fill it")
-	}
-	if len(content) > MaxAttachment {
-		return nil, refuse("too_large", "attachments go up to %d MiB", MaxAttachment>>20)
+	content, err := t.inputFile(ctx, in.File, in.ContentBase64, MaxAttachment)
+	if err != nil {
+		return nil, err
 	}
 	name := SafeName(in.Name)
 	if b.issue.Settings.Projection.DryRun {
@@ -1812,6 +1819,79 @@ func (t *Tools) fetch(ctx context.Context, b *bound, data json.RawMessage) (any,
 	if i := strings.IndexAny(name, "?#"); i > 0 {
 		name = name[:i]
 	}
-	file, _ := json.Marshal(map[string]any{"name": name, "content_type": ctype, "size": len(content), "base64": base64.StdEncoding.EncodeToString(content), "save_to": in.SaveTo})
+	return t.fileResult(ctx, name, ctype, content, in.SaveTo)
+}
+
+// inputFile is the content of the file a call names (file, read from the
+// host while the call is served) or carries inline (content_base64), at
+// most limit bytes.
+func (t *Tools) inputFile(ctx context.Context, file *extension.File, inline string, limit int64) ([]byte, error) {
+	if file != nil && inline != "" {
+		return nil, refuse("invalid_input", "give file or content_base64, not both")
+	}
+	if file == nil {
+		content, err := base64.StdEncoding.DecodeString(inline)
+		if err != nil || len(content) == 0 {
+			return nil, refuse("missing_field", "the file is required: pass file_path to the os client, which sends it")
+		}
+		if int64(len(content)) > limit {
+			return nil, refuse("too_large", "the file goes up to %d MiB", limit>>20)
+		}
+		return content, nil
+	}
+	if file.Size > limit {
+		return nil, refuse("too_large", "the file is %.1f MiB, and goes up to %d MiB", float64(file.Size)/(1<<20), limit>>20)
+	}
+	if file.Size == 0 {
+		return nil, refuse("missing_field", "the file is empty")
+	}
+	if t.o.Artifacts == nil {
+		return nil, refuse("unsupported", "this host doesn't move files by reference: pass content_base64")
+	}
+	r, err := t.o.Artifacts.Open(ctx, file.Ref())
+	if err != nil {
+		return nil, err
+	}
+	content, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err = errors.Join(err, r.Close()); err != nil {
+		return nil, err
+	}
+	return content, nil
+}
+
+// fileResult hands content back to the caller as a file (FileSchema),
+// which the os client saves to saveTo: held by the host as an artifact, or
+// without one inline, up to protocol.MaxOperationFileBytes.
+func (t *Tools) fileResult(ctx context.Context, name, ctype string, content []byte, saveTo string) (domain.Payload, error) {
+	out := map[string]any{"name": name, "content_type": ctype, "size": len(content), "save_to": saveTo}
+	if t.o.Artifacts == nil {
+		if len(content) > protocol.MaxOperationFileBytes {
+			return domain.Payload{}, refuse("too_large", "the file is %.1f MiB; this host hands back a file of up to %d MiB", float64(len(content))/(1<<20), protocol.MaxOperationFileBytes>>20)
+		}
+		out["base64"] = base64.StdEncoding.EncodeToString(content)
+	} else {
+		w, err := t.o.Artifacts.Create(ctx, mediaTypeOf(ctype))
+		if err != nil {
+			return domain.Payload{}, err
+		}
+		if _, err = w.Write(content); err != nil {
+			_ = w.Close()
+			return domain.Payload{}, err
+		}
+		ref, err := w.Commit(ctx)
+		if err != nil {
+			return domain.Payload{}, err
+		}
+		out[extension.FileField] = extension.FileOf(ref, name)
+	}
+	file, _ := json.Marshal(out)
 	return domain.Payload{Schema: FileSchema, Data: file}, nil
+}
+
+// mediaTypeOf is a Content-Type's media type, without its parameters.
+func mediaTypeOf(ctype string) string {
+	if mt, _, err := mime.ParseMediaType(ctype); err == nil {
+		return mt
+	}
+	return "application/octet-stream"
 }

@@ -587,6 +587,7 @@ func (p *Process) supervise(exited chan struct{}) {
 		closed := p.closed
 		p.mu.Unlock()
 		p.o.Service.abandonWriters()
+		p.o.Service.endReads()
 		if closed {
 			return
 		}

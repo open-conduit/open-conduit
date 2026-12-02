@@ -163,6 +163,11 @@ type Service struct {
 	// grant (grantProbeConnection).
 	probeGrants map[string]probeGrant
 	refused     int64
+	// reads are the files the calls the extension is serving name, which
+	// it may read (artifact.read), and written the content it committed
+	// lately, which it may hand back as a file (files.go).
+	reads   map[string]*readGrant
+	written map[string]writtenArtifact
 }
 
 // NewService returns the scoped service for a validated manifest.
@@ -407,6 +412,8 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		return protocol.ScopeAuthorizeResult{Allowed: true}, nil
 	case "artifact.create", "artifact.write", "artifact.commit", "artifact.abort":
 		return s.artifact(ctx, method, raw)
+	case "artifact.read":
+		return s.readArtifact(ctx, raw)
 	case "secret.resolve":
 		var p protocol.SecretResolveParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
@@ -1314,6 +1321,7 @@ func (s *Service) artifact(ctx context.Context, method string, raw json.RawMessa
 		if err != nil {
 			return nil, err
 		}
+		s.wrote(ref)
 		return protocol.FromArtifact(ref), nil
 	}
 	return struct{}{}, w.Close()

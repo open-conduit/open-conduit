@@ -735,11 +735,12 @@ func (c *Client) UploadURL(ctx context.Context, filename string, length int) (up
 
 // SendUpload sends a reserved file's content to its upload URL. The URL is
 // already signed, so it is sent no token.
-func (c *Client) SendUpload(ctx context.Context, uploadURL string, content []byte) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, bytes.NewReader(content))
+func (c *Client) SendUpload(ctx context.Context, uploadURL string, content io.Reader, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, content)
 	if err != nil {
 		return err
 	}
+	req.ContentLength = size
 	req.Header.Set("Content-Type", "application/octet-stream")
 	res, err := c.http.Do(req)
 	if err != nil {

@@ -136,7 +136,7 @@ func (*Extension) Render(_ context.Context, e domain.Event) (string, bool) { ret
 
 func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	x.h = h
-	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, Now: x.now})
+	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, Now: x.now, Artifacts: h.Artifacts})
 	if err != nil {
 		return err
 	}

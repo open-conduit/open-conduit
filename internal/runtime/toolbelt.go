@@ -139,6 +139,13 @@ type ToolbeltOptions struct {
 	// call whose credential resolves to an execution authority. State changes
 	// made by a call are reported separately by the instrumented store.
 	Observer observability.Observer
+	// Artifacts holds the files executions send and operations hand back
+	// (extension.ToolbeltFiles). Without it a file is refused: PutFile and
+	// OpenFile fail, and a call naming a file is refused as invalid.
+	Artifacts storage.Artifacts
+	// MaxFileBytes bounds one file an execution sends; zero is
+	// DefaultMaxFileBytes.
+	MaxFileBytes int64
 }
 
 // Toolbelt is the production B03 authority path. Token plaintext is returned
@@ -204,6 +211,12 @@ func NewToolbelt(store storage.Store, now func() time.Time, router *Router, opti
 		return nil, err
 	}
 	options.CausalLimits = limits
+	if options.MaxFileBytes < 0 {
+		return nil, storage.ErrInvalid
+	}
+	if options.MaxFileBytes == 0 {
+		options.MaxFileBytes = DefaultMaxFileBytes
+	}
 	return &Toolbelt{store: store, now: now, router: router, options: options, registrations: map[string]bool{}, operations: map[string]extension.Operation{}, owners: map[string]string{}, filters: map[string]func(domain.Payload, domain.Event) (bool, error){}, gates: map[string]extension.Gate{}, startGates: map[string]extension.StartGate{}, events: map[string]string{}, sealed: map[string]bool{}, entryScopes: map[string][]domain.ID{}}, nil
 }
 
@@ -1083,6 +1096,16 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	ref := a.Lease
 	now := t.now()
 	if !builtinOperation(c.Operation) {
+		// A file the input names must be one this execution holds: one
+		// it sent (PutFile) or an operation it called handed back.
+		named, hasFile, e := extension.NamedFile(c.Input.Data)
+		if e != nil {
+			return out, e
+		}
+		if hasFile && t.options.Artifacts == nil {
+			return out, fmt.Errorf("%w: this host keeps no files", extension.ErrUnsupported)
+		}
+		var held extension.File
 		// Extension handlers run outside storage after a fenced authority check
 		// and replay lookup; their committed result is recorded under the fence.
 		var replay *toolbeltReplay
@@ -1091,7 +1114,14 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return e
 			}
 			var e error
-			replay, e = t.replayInTx(tx, replayKey, hash)
+			if replay, e = t.replayInTx(tx, replayKey, hash); e != nil || replay != nil {
+				return e
+			}
+			if hasFile {
+				if held, e = heldFileInTx(tx, a.ExecutionID, named.ID); errors.Is(e, storage.ErrNotFound) {
+					return unauthorized(RefusalNotGranted)
+				}
+			}
 			return e
 		})
 		if err != nil || replay != nil {
@@ -1108,6 +1138,26 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		handlerAuthority.Operations = append([]string(nil), a.Operations...)
 		handlerAuthority.EventTypes = append([]string(nil), a.EventTypes...)
 		hctx := extension.WithCallRequestID(ctx, requestID)
+		if hasFile {
+			// The handler sees the file as the host holds it (its size,
+			// type and digest are the host's, never the caller's), under
+			// the name the caller gave it, and may read it while it serves
+			// this call.
+			if named.Name != "" {
+				held.Name = fileName(named.Name)
+			}
+			data := c.Input.Data
+			if inlinesFile(op.Input) {
+				data, e = t.inputFileInline(ctx, data, held)
+			} else {
+				data, e = extension.WithFile(data, held)
+				hctx = extension.WithCallFiles(hctx, []extension.File{held})
+			}
+			if e != nil {
+				return out, e
+			}
+			c.Input.Data = data
+		}
 		plan, gate, e := t.gate(hctx, owner, extension.GateCall{Operation: c.Operation, Owner: owner, Input: c.Input, Capability: c.Capability, Wants: op.Wants}, handlerAuthority)
 		gatedBy = gate
 		if e != nil {
@@ -1141,12 +1191,26 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			t.options.Served.Add(a.ExecutionID, values)
 		}
 		out.Output = output
-		if replayKey == "" {
+		// A file the operation hands back becomes one the execution holds,
+		// so it can read it (OpenFile).
+		handed, hands, e := extension.OutputFile(output)
+		if e != nil {
+			return out, e
+		}
+		if replayKey == "" && !hands {
 			return out, nil
 		}
 		err = t.store.Transact(ctx, storage.Guard{Now: t.now(), Lease: &ref}, func(tx storage.Tx) error {
 			if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
 				return e
+			}
+			if hands {
+				if e := t.holdFileInTx(tx, a.ExecutionID, handed); e != nil {
+					return e
+				}
+			}
+			if replayKey == "" {
+				return nil
 			}
 			return putJSON(tx, requestNamespace, replayKey, toolbeltReplay{Hash: hash, Result: out, Execution: a.ExecutionID, At: t.now()})
 		})

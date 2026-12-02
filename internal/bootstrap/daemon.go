@@ -963,7 +963,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		g, err := grant(ctx, state)
 		g.Operations = registeredOnly(g.Operations, belt.Operations())
 		return g, err
-	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal})
+	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, Artifacts: d.toolbeltArtifacts()})
 	if err != nil {
 		return nil, err
 	}
@@ -1168,6 +1168,15 @@ func (d *daemon) pruneReported() {
 
 // eventArchive is the open event archive, a nil interface when there is none
 // (a daemon built by a test), which every reader treats as no archive.
+// toolbeltArtifacts is the store the toolbelt keeps the files executions
+// send and operations hand back in, nil (a nil interface) when there is none.
+func (d *daemon) toolbeltArtifacts() storage.Artifacts {
+	if d.artifacts == nil {
+		return nil
+	}
+	return d.artifacts
+}
+
 func (d *daemon) eventArchive() storage.EventArchive {
 	if d.events == nil {
 		return nil

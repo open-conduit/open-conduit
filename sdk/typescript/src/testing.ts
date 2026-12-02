@@ -54,10 +54,13 @@ import {
 } from "./executortest.ts";
 import { base64, toBytes, type Value } from "./host.ts";
 import { Conn, MaxChunkBytes } from "./jsonrpc.ts";
-import { type Infer, type Type, matches, t } from "./schema.ts";
+import { type Infer, type Type, isRecord, matches, t } from "./schema.ts";
 import {
   type AcceptedEvent,
+  ArtifactReadParams,
   type ArtifactRef,
+  FileSchema,
+  type ToolbeltFile,
   BackupFilesResult,
   BackupListResult,
   BackupReadResult,
@@ -507,6 +510,10 @@ export class TestHost {
     { mediaType: string; chunks: Uint8Array[] }
   >();
   readonly #artifacts: TestArtifact[] = [];
+  // The files the caller holds (file), and how many calls in progress name
+  // each, which artifact.read serves.
+  readonly #files = new Map<string, TestArtifact & { name: string }>();
+  readonly #reading = new Map<string, number>();
   readonly #progress = new Map<string, string>();
   readonly #captured: TelemetryEvent[] = [];
   readonly #config: TestConfigService;
@@ -738,12 +745,74 @@ export class TestHost {
           await this.#conn.call("operation.emit", p),
         ),
       );
-    const out = result(
-      OperationResult,
-      "operation.call",
-      await this.#conn.call("operation.call", p),
-    );
-    return { output: out.output.data };
+    const release = this.#callFiles(p.input);
+    try {
+      const out = result(
+        OperationResult,
+        "operation.call",
+        await this.#conn.call("operation.call", p),
+      );
+      return { output: this.#handedFile(out.output) };
+    } finally {
+      release();
+    }
+  }
+
+  // Checks the file an input names is one the caller holds, gives the
+  // extension the host's ref for it, and lets it read the file until the
+  // returned function runs.
+  #callFiles(input: { data: unknown }): () => void {
+    const data = input.data;
+    if (!isRecord(data) || data.file === undefined || data.file === null)
+      return () => {};
+    const named = data.file;
+    if (!isRecord(named) || typeof named.id !== "string")
+      throw new ProtocolError(
+        Code.Invalid,
+        "file is not a file the host holds",
+      );
+    const held = this.#files.get(named.id);
+    if (held === undefined)
+      throw new ProtocolError(
+        Code.Unauthorized,
+        "the input names a file the caller doesn't hold",
+      );
+    const name =
+      typeof named.name === "string" && named.name !== ""
+        ? named.name
+        : held.name;
+    input.data = { ...data, file: { ...held.ref, name } };
+    const id = named.id;
+    this.#reading.set(id, (this.#reading.get(id) ?? 0) + 1);
+    return () => {
+      const n = (this.#reading.get(id) ?? 1) - 1;
+      if (n <= 0) this.#reading.delete(id);
+      else this.#reading.set(id, n);
+    };
+  }
+
+  // Makes a file an operation hands back one the caller holds, when it is
+  // content the extension committed.
+  #handedFile(output: { schema?: string; data?: unknown }): unknown {
+    const data = output.data;
+    if (
+      output.schema !== FileSchema ||
+      !isRecord(data) ||
+      data.file === undefined
+    )
+      return data;
+    const f = data.file;
+    const committed = isRecord(f)
+      ? this.#artifacts.find((a) => a.ref.id === f.id)
+      : undefined;
+    if (committed === undefined)
+      throw new ProtocolError(
+        Code.Invalid,
+        "an operation hands back only a file the extension wrote (artifact.commit)",
+      );
+    const name = isRecord(f) && typeof f.name === "string" ? f.name : "";
+    this.#files.set(committed.ref.id, { ...committed, name });
+    return { ...data, file: { ...committed.ref, name } };
   }
 
   /** Asks a route handler to match one input; route.config is given as its data. */
@@ -2200,6 +2269,35 @@ export class TestHost {
     return [...this.#artifacts];
   }
 
+  /**
+   * Holds data as a file the caller sent, as the toolbelt would after the
+   * os client sent a file_path: put the file it returns in an operation's
+   * input as `file`, and the extension may read it (Host.readArtifact)
+   * while it serves that call.
+   */
+  file(
+    name: string,
+    mediaType: string,
+    data: Uint8Array | string,
+  ): ToolbeltFile {
+    const content =
+      typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const sha256 = createHash("sha256").update(content).digest("hex");
+    const ref = {
+      id: `file-${this.#files.size + 1}`,
+      size: content.length,
+      media_type: mediaType,
+      sha256,
+    };
+    this.#files.set(ref.id, { ref, mediaType, data: content, name });
+    return { ...ref, name };
+  }
+
+  /** The content of a file the caller holds: one it sent, or one handed back. */
+  fileData(file: { id: string }): Uint8Array | undefined {
+    return this.#files.get(file.id)?.data;
+  }
+
   /** The progress line wait.progress last set for a Work ("" for none). */
   progress(workId: string): string {
     return this.#progress.get(workId) ?? "";
@@ -2739,6 +2837,42 @@ export class TestHost {
         );
         this.#progress.set(p.work_id, p.progress);
         return {};
+      }
+      case "artifact.read": {
+        const p = params(ArtifactReadParams, raw);
+        if (p.offset < 0 || p.length <= 0 || p.length > MaxChunkBytes)
+          throw new ProtocolError(
+            Code.Invalid,
+            "read 1 to MaxChunkBytes bytes from a non-negative offset",
+          );
+        const held = this.#files.get(p.artifact.id);
+        if (held === undefined || !this.#reading.has(p.artifact.id))
+          throw new ProtocolError(
+            Code.Unauthorized,
+            "artifact.read reads only a file a call the extension is serving names",
+          );
+        if (
+          p.artifact.size !== held.ref.size ||
+          (p.artifact.media_type ?? "") !== (held.ref.media_type ?? "") ||
+          (p.artifact.sha256 !== undefined &&
+            p.artifact.sha256 !== held.ref.sha256)
+        )
+          throw new ProtocolError(
+            Code.Invalid,
+            "the artifact reference doesn't match the file the call names",
+          );
+        if (p.offset > held.ref.size)
+          throw new ProtocolError(
+            Code.Invalid,
+            "offset is past the file's end",
+          );
+        const end = Math.min(p.offset + p.length, held.ref.size);
+        return {
+          chunk: Buffer.from(held.data.subarray(p.offset, end)).toString(
+            "base64",
+          ),
+          eof: end === held.ref.size,
+        };
       }
       case "artifact.create": {
         const p = params(

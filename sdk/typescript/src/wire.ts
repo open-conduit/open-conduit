@@ -1015,6 +1015,49 @@ export const ArtifactRef = t.object(
 );
 export type ArtifactRef = Infer<typeof ArtifactRef>;
 
+// artifact.read: up to length bytes (at most MaxChunkBytes) of content the
+// host lets the extension read, a file a toolbelt call it is serving names
+// (its input's `file`), only while it serves that call. The chunk is base64.
+export const ArtifactReadParams = t.object(
+  {
+    artifact: ArtifactRef,
+    offset: t.integer(),
+    length: t.integer(),
+  },
+  open,
+);
+export type ArtifactReadParams = Infer<typeof ArtifactReadParams>;
+
+export const ArtifactReadResult = t.object(
+  {
+    chunk: t.string(),
+    eof: t.boolean(),
+  },
+  open,
+);
+export type ArtifactReadResult = Infer<typeof ArtifactReadResult>;
+
+/**
+ * A toolbelt file (extension.File): content the host holds for a call, by
+ * reference. An operation's input names the file an agent sent as `file`
+ * (the os client sends a file_path and fills it in); an output with
+ * FileSchema hands one back as `file`, written with Host.artifact.
+ */
+export const ToolbeltFile = t.object(
+  {
+    id: t.string(),
+    size: t.integer(),
+    media_type: t.optional(t.string()),
+    sha256: t.optional(t.string()),
+    name: t.optional(t.string()),
+  },
+  open,
+);
+export type ToolbeltFile = Infer<typeof ToolbeltFile>;
+
+/** The schema of an output that hands the caller a file (extension.FileSchema). */
+export const FileSchema = "open-conduit.toolbelt.file.v1";
+
 // backup_destination.* (protocol/surfaces.go): the host stores a backup
 // bundle's files with a package's destination and fetches them back, a
 // file at a time in chunks of at most MaxChunkBytes. Chunks are base64.

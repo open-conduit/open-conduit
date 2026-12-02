@@ -9,6 +9,7 @@ import { type Infer, type Type, matches, t } from "./schema.ts";
 import {
   AcceptedEvent,
   ArtifactCreateResult,
+  ArtifactReadResult,
   ArtifactRef,
   ConfigBaseResult,
   ConfigEditResult,
@@ -40,6 +41,7 @@ import {
   SecretResolveResult,
   TargetResolveResult,
   type Timer,
+  type ToolbeltFile,
   Work,
   WorkCancelResult,
   WorkSettleHoldResult,
@@ -494,6 +496,50 @@ export class Host {
       throw err;
     }
     return this.call("artifact.commit", { writer }, ArtifactRef, signal);
+  }
+
+  /**
+   * Reads committed content the host lets the extension read: a file a
+   * toolbelt call it is serving names (its input's `file`), only while it
+   * serves that call. It yields chunks of at most MaxChunkBytes; the host
+   * checks the content against its digest as it serves the last, so only a
+   * read to the end proves it. Any other content is refused (Unauthorized).
+   */
+  async *readArtifact(
+    ref: ArtifactRef | ToolbeltFile,
+    signal?: AbortSignal,
+  ): AsyncGenerator<Uint8Array> {
+    const artifact: ArtifactRef = {
+      id: ref.id,
+      size: ref.size,
+      ...(ref.media_type !== undefined ? { media_type: ref.media_type } : {}),
+      ...(ref.sha256 !== undefined ? { sha256: ref.sha256 } : {}),
+    };
+    for (let offset = 0; ;) {
+      const out = await this.call(
+        "artifact.read",
+        { artifact, offset, length: MaxChunkBytes },
+        ArtifactReadResult,
+        signal,
+      );
+      const chunk = new Uint8Array(Buffer.from(out.chunk, "base64"));
+      if (chunk.length === 0 && !out.eof)
+        throw new ProtocolError(Code.Invalid, "artifact.read made no progress");
+      offset += chunk.length;
+      if (chunk.length > 0) yield chunk;
+      if (out.eof) return;
+    }
+  }
+
+  /** Reads the whole of a file a call names (readArtifact), into memory. */
+  async readFile(
+    file: ArtifactRef | ToolbeltFile,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of this.readArtifact(file, signal))
+      chunks.push(chunk);
+    return new Uint8Array(Buffer.concat(chunks));
   }
 
   /** Sets the progress line of a Work's active Wait ("" clears it). */

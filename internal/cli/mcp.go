@@ -82,7 +82,7 @@ var mcpTools = []mcpTool{
 		"summary": map[string]any{"type": "string"},
 		"data":    payloadSchema,
 	}, "kind")},
-	{Name: "call", Description: "Call an operation an extension registered on the toolbelt (for example github.issue.comment). A file_path in the input is read and sent as content_base64; a downloaded file is written to the input's save_to.", InputSchema: object(map[string]any{
+	{Name: "call", Description: "Call an operation an extension registered on the toolbelt (for example github.issue.comment). A file_path in the input is sent to the host and named as the input's file; a downloaded file is written to the input's save_to.", InputSchema: object(map[string]any{
 		"operation": map[string]any{"type": "string"},
 		"input":     map[string]any{"type": "object", "description": "The operation's input object, for example {\"body\": \"…\"}."},
 	}, "operation")},
@@ -306,7 +306,7 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 			return fail("call requires an operation")
 		}
 		if input, ok := args["input"]; ok && string(input) != "null" {
-			wrapped, err := callInput(input)
+			wrapped, err := callInput(input, t.putFile)
 			if err != nil {
 				return fail(err.Error())
 			}
@@ -347,7 +347,7 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 		shown = result.Output
 		if shown == (*client.Payload)(nil) {
 			shown = client.Payload{}
-		} else if shown, err = fileOutput(result.Output); err != nil {
+		} else if shown, err = fileOutput(result.Output, t.openFile); err != nil {
 			return fail(err.Error())
 		}
 	}
@@ -392,13 +392,13 @@ func builtinArguments(args map[string]json.RawMessage) (json.RawMessage, error) 
 // callInput is a `call` tool input as the toolbelt wire expects it: the
 // operation's input object becomes the payload's data (an explicit
 // {schema, data} payload passes through), with file_path filled in.
-func callInput(input json.RawMessage) (json.RawMessage, error) {
+func callInput(input json.RawMessage, put putFunc) (json.RawMessage, error) {
 	var probe map[string]json.RawMessage
 	if json.Unmarshal(input, &probe) == nil {
 		_, hasData := probe["data"]
 		_, hasSchema := probe["schema"]
 		if hasData && len(probe) <= 2 && (len(probe) == 1 || hasSchema) {
-			data, err := fileInput(probe["data"])
+			data, err := fileInput(probe["data"], put)
 			if err != nil {
 				return nil, err
 			}
@@ -406,7 +406,7 @@ func callInput(input json.RawMessage) (json.RawMessage, error) {
 			return json.Marshal(probe)
 		}
 	}
-	data, err := fileInput(input)
+	data, err := fileInput(input, put)
 	if err != nil {
 		return nil, err
 	}

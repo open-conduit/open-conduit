@@ -749,6 +749,27 @@ type ArtifactTarget struct {
 	Writer string `json:"writer"`
 }
 
+// ArtifactReadParams reads up to Length bytes (at most MaxChunkBytes) of
+// committed content from Offset. The host serves content the extension may
+// read and refuses any other as unauthorized: a file a toolbelt call it is
+// serving names (extension.CallFiles), only while it serves that call.
+// Artifact is the ref as the call gave it; one that doesn't match the
+// stored content is refused as invalid.
+type ArtifactReadParams struct {
+	Artifact ArtifactRef `json:"artifact"`
+	Offset   int64       `json:"offset"`
+	Length   int         `json:"length"`
+}
+
+// ArtifactReadResult is the content read and whether it reaches the end.
+// The host checks the content against its digest as it reads, so a read
+// that reaches the end proves everything read before it; content that
+// doesn't match is refused rather than answered.
+type ArtifactReadResult struct {
+	Chunk []byte `json:"chunk"`
+	EOF   bool   `json:"eof"`
+}
+
 // SecretResolveParams resolves secret names bound to one of the
 // extension's entries in a configured scope: the entry's selected secret
 // names, or, with Connection set, the secret names of that connection when

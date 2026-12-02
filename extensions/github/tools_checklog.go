@@ -3,7 +3,6 @@ package github
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,8 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-
-	"github.com/open-conduit/open-conduit/domain"
 )
 
 // OpChecksLog reads a failed GitHub Actions job's log on a PR's head.
@@ -72,9 +69,7 @@ func (t *Tools) checksLog(ctx context.Context, b *bound, data json.RawMessage) (
 		return nil, actionsRefusal(repo, err)
 	}
 	if in.SaveTo != "" {
-		file, _ := json.Marshal(map[string]any{"name": SafeName(job.Name) + ".log", "content_type": "text/plain; charset=utf-8", "size": len(log),
-			"base64": base64.StdEncoding.EncodeToString(log), "save_to": in.SaveTo})
-		return domain.Payload{Schema: FileSchema, Data: file}, nil
+		return t.fileResult(ctx, SafeName(job.Name)+".log", "text/plain; charset=utf-8", log, in.SaveTo)
 	}
 	excerpt, cut := logExcerpt(log, maxLogExcerpt)
 	out := map[string]any{"pr": p.Number, "sha": p.Head.SHA, "check": job.Name, "conclusion": job.Conclusion, "url": job.HTMLURL, "size": size, "truncated": cut, "log": excerpt}
