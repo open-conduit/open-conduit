@@ -265,21 +265,27 @@ type DestinationBundles struct {
 }
 
 // PruneOptions are `backup prune`'s choices: keep the newest Keep scheduled
-// bundles, and any made within KeepWithin.
+// bundles, and any made within KeepWithin, counting only bundles that pass
+// the trust keys (settings.backup.trust_keys and TrustKeys) or, with
+// AcceptUnsigned, carry no signature.
 type PruneOptions struct {
-	ConfigPath string
-	Keep       int
-	KeepWithin time.Duration
+	ConfigPath     string
+	Keep           int
+	KeepWithin     time.Duration
+	TrustKeys      []string
+	AcceptUnsigned bool
 }
 
 // DestinationPrune is what a prune did: the complete bundles kept, the
-// bundles removed (cut-short ones included), how many shared parts went,
-// and how many unneeded names it left because something was stored under
-// them recently (a shipment may be in flight).
+// bundles removed (cut-short ones included), the complete bundles left in
+// place because they failed the trust check (each with why), how many
+// shared parts went, and how many unneeded names it left because something
+// was stored under them recently (a shipment may be in flight).
 type DestinationPrune struct {
 	Destination string   `json:"destination"`
 	Kept        []string `json:"kept"`
 	Removed     []string `json:"removed"`
+	Untrusted   []string `json:"untrusted,omitempty"`
 	Parts       int      `json:"parts_removed"`
 	Recent      int      `json:"left_recent"`
 }
@@ -365,7 +371,7 @@ func (o *operator) backup(args []string) int {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
 	if len(args) < 2 {
-		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned] | backup prune DESTINATION --keep N [--keep-within DURATION]")
+		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned] | backup prune DESTINATION --keep N [--keep-within DURATION] [--trust-key KEYS] [--accept-unsigned]")
 	}
 	f := newFlags("backup", "to", "database-backend", "database-location", "database-password-command", "database-password-file", "artifacts", "artifacts-location", "archive", "archive-location", "archive-password-command", "archive-password-file", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
 	artifactArgs := f.repeated("artifacts-arg")
@@ -407,7 +413,7 @@ func (o *operator) backup(args []string) int {
 		if *keep < 1 || *keepWithin < 0 {
 			return usageError(o.errOut, "backup prune DESTINATION needs --keep N (1 or more), and takes --keep-within DURATION to keep bundles newer than that too")
 		}
-		return o.emit(o.env.State.PruneDestination(cx, pos[0], PruneOptions{ConfigPath: o.configPath(f.get("config")), Keep: *keep, KeepWithin: *keepWithin}))
+		return o.emit(o.env.State.PruneDestination(cx, pos[0], PruneOptions{ConfigPath: o.configPath(f.get("config")), Keep: *keep, KeepWithin: *keepWithin, TrustKeys: trust, AcceptUnsigned: *acceptUnsigned}))
 	case "list":
 		return o.emit(o.env.State.ListDestination(cx, pos[0], RestoreOptions{ConfigPath: o.configPath(f.get("config"))}))
 	case "fetch":

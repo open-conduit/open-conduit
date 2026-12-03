@@ -64,11 +64,11 @@ func SharedParts(bundle string) ([]SharedPart, error) {
 	return sharedParts(m)
 }
 
-// ManifestParts reads a manifest's bytes, as a destination holds them: when
+// manifestParts reads a manifest's bytes, as a destination holds them: when
 // the bundle was made and the stored parts it needs, each named once. A
 // manifest this binary can't fully read is an error, since the bundle might
 // need anything.
-func ManifestParts(raw []byte) (time.Time, []SharedPart, error) {
+func manifestParts(raw []byte) (time.Time, []SharedPart, error) {
 	m, err := parseManifest(raw)
 	if err != nil {
 		return time.Time{}, nil, err

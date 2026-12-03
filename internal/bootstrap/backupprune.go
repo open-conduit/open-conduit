@@ -22,8 +22,16 @@ import (
 // names, so only it can say which may go: a prune keeps the newest
 // scheduled bundles the operator asks for, removes the rest manifest first
 // (so a bundle is never listed whole while its files go), and then removes
-// every part no remaining bundle names. The destination only lists and
-// deletes (extension.BackupPruner).
+// every part no kept bundle names. The destination only lists and deletes
+// (extension.BackupPruner).
+//
+// Whoever can write to a destination can put a bundle there, and the prune
+// may run with an identity that can delete what that writer can't. So, as
+// for a fetch, a bundle counts only once its manifest passes the operator's
+// trust keys (or, with --accept-unsigned, carries no signature): only such
+// a bundle is kept, dated (by its manifest, not its name) and has its parts
+// protected. One that fails is left where it is and reported, and protects
+// nothing, since a fetch would refuse it too.
 //
 // A daemon may be shipping to the destination while it runs. A shipment
 // puts a bundle's parts before its manifest, so what it has put so far is
@@ -40,6 +48,13 @@ func PruneDestination(ctx context.Context, name string, o cli.PruneOptions) (cli
 	if o.Keep < 1 {
 		return cli.DestinationPrune{}, errors.New("backup prune keeps at least the newest bundle (--keep 1 or more)")
 	}
+	trust, err := restoreTrust(cli.RestoreOptions{ConfigPath: o.ConfigPath, TrustKeys: o.TrustKeys, AcceptUnsigned: o.AcceptUnsigned})
+	if err != nil {
+		return cli.DestinationPrune{}, err
+	}
+	if len(trust.Keys) == 0 && !o.AcceptUnsigned {
+		return cli.DestinationPrune{}, fmt.Errorf("%w: a prune decides what to delete from the bundles at the destination, so it needs a trust key (settings.backup.trust_keys or --trust-key), or --accept-unsigned to take them unauthenticated", backup.ErrNotAuthentic)
+	}
 	v, t, closePackages, err := offlineDestination(o.ConfigPath, name)
 	if err != nil {
 		return cli.DestinationPrune{}, err
@@ -49,84 +64,106 @@ func PruneDestination(ctx context.Context, name string, o cli.PruneOptions) (cli
 	if !ok {
 		return cli.DestinationPrune{}, fmt.Errorf("the package serving backup destination %s doesn't prune: its type isn't declared with prune", name)
 	}
-	out, err := pruneDestination(ctx, v, p, t, o, time.Now(), pruneGrace)
+	out, err := pruneDestination(ctx, v, p, t, trust, o, time.Now(), pruneGrace)
 	out.Destination = name
 	return out, err
 }
 
-// pruneDestination keeps the newest o.Keep scheduled bundles, and any made
-// within o.KeepWithin of now, and every complete bundle that isn't a
-// scheduled one (not the host's to judge). It reads every kept bundle's
-// manifest before deleting anything: one it can't read might need any part,
-// so the prune stops there.
-func pruneDestination(ctx context.Context, d extension.BackupDestination, p extension.BackupPruner, t extension.BackupTarget, o cli.PruneOptions, now time.Time, grace time.Duration) (cli.DestinationPrune, error) {
+// trustedBundle is a complete bundle whose manifest passed the trust check.
+type trustedBundle struct {
+	name    string
+	created time.Time
+	parts   []backup.SharedPart
+}
+
+// pruneDestination keeps the newest o.Keep trusted scheduled bundles, and any
+// made within o.KeepWithin of now, and every trusted complete bundle that
+// isn't a scheduled one (not the host's to judge). It checks every complete
+// bundle before deleting anything. A manifest that passes the trust check but
+// can't be read might need any part, so the prune stops there.
+func pruneDestination(ctx context.Context, d extension.BackupDestination, p extension.BackupPruner, t extension.BackupTarget, trust backup.Trust, o cli.PruneOptions, now time.Time, grace time.Duration) (cli.DestinationPrune, error) {
 	out := cli.DestinationPrune{Kept: []string{}, Removed: []string{}}
-	complete, err := completeBundles(ctx, d, t)
-	if err != nil {
-		return out, err
-	}
-	type dated struct {
-		name string
-		at   time.Time
-	}
-	var scheduled []dated
-	for name := range complete {
-		if at, ok := scheduledStamp(name); ok {
-			scheduled = append(scheduled, dated{name, at})
-		}
-	}
-	sort.Slice(scheduled, func(a, b int) bool { return scheduled[a].at.Before(scheduled[b].at) })
-	// A prune runs once, offline: these are ages it compares against, not a
-	// pace the daemon keeps.
-	keepAfter, settled := now.Add(-o.KeepWithin), now.Add(-grace)
-	var drop []string
-	for i, b := range scheduled {
-		newest := i >= len(scheduled)-o.Keep
-		recent := o.KeepWithin > 0 && b.at.After(keepAfter)
-		if !newest && !recent {
-			drop = append(drop, b.name)
-		}
-	}
-	needed := map[string]bool{}
-	read := map[string]bool{}
-	// needs reads the manifest of every complete bundle not being dropped
-	// and not read yet.
-	needs := func(complete map[string]bool) error {
+	checked := map[string]bool{}
+	var trusted []trustedBundle
+	// check authenticates each complete bundle not checked yet.
+	check := func(complete map[string]bool) error {
+		names := make([]string, 0, len(complete))
 		for name := range complete {
-			if read[name] || slices.Contains(drop, name) {
-				continue
+			if !checked[name] {
+				names = append(names, name)
 			}
-			parts, err := destinationParts(ctx, d, t, name)
-			if err != nil {
-				return fmt.Errorf("reading bundle %s, which is kept: %w; nothing it might need is removed", name, err)
-			}
-			read[name] = true
-			for _, s := range parts {
-				needed[s.Name] = true
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			checked[name] = true
+			b, problem, err := trustBundle(ctx, d, t, trust, name, now)
+			switch {
+			case err != nil:
+				return fmt.Errorf("reading bundle %s: %w; nothing it might need is removed", name, err)
+			case problem != "":
+				out.Untrusted = append(out.Untrusted, name+": "+problem)
+			default:
+				trusted = append(trusted, b)
 			}
 		}
 		return nil
 	}
-	if err := needs(complete); err != nil {
+	complete, err := completeBundles(ctx, d, t)
+	if err != nil {
 		return out, err
 	}
-	for name := range read {
-		out.Kept = append(out.Kept, name)
+	if err := check(complete); err != nil {
+		return out, err
+	}
+	var scheduled []trustedBundle
+	for _, b := range trusted {
+		if _, ok := scheduledStamp(b.name); ok {
+			scheduled = append(scheduled, b)
+		}
+	}
+	sort.SliceStable(scheduled, func(a, b int) bool { return scheduled[a].created.Before(scheduled[b].created) })
+	// A prune runs once, offline: these are ages it compares against, not a
+	// pace the daemon keeps.
+	keepAfter, settled := now.Add(-o.KeepWithin), now.Add(-grace)
+	drop := map[string]bool{}
+	for i, b := range scheduled {
+		newest := i >= len(scheduled)-o.Keep
+		recent := o.KeepWithin > 0 && b.created.After(keepAfter)
+		if !newest && !recent {
+			drop[b.name] = true
+		}
+	}
+	for _, b := range trusted {
+		if !drop[b.name] {
+			out.Kept = append(out.Kept, b.name)
+		}
 	}
 	sort.Strings(out.Kept)
-	for _, name := range drop {
-		if err := deleteBundle(ctx, d, p, t, name); err != nil {
-			return out, fmt.Errorf("removing bundle %s: %w", name, err)
+	for _, b := range scheduled {
+		if !drop[b.name] {
+			continue
 		}
-		out.Removed = append(out.Removed, name)
+		if err := deleteBundle(ctx, d, p, t, b.name); err != nil {
+			return out, fmt.Errorf("removing bundle %s: %w", b.name, err)
+		}
+		out.Removed = append(out.Removed, b.name)
 	}
 	// A shipment may have completed a bundle meanwhile; what it names stays.
 	complete, err = completeBundles(ctx, d, t)
 	if err != nil {
 		return out, err
 	}
-	if err := needs(complete); err != nil {
+	if err := check(complete); err != nil {
 		return out, err
+	}
+	needed := map[string]bool{}
+	for _, b := range trusted {
+		if drop[b.name] {
+			continue
+		}
+		for _, s := range b.parts {
+			needed[s.Name] = true
+		}
 	}
 	stored, err := p.Stored(ctx, t)
 	if err != nil {
@@ -137,7 +174,7 @@ func pruneDestination(ctx context.Context, d extension.BackupDestination, p exte
 		_, isBundle := scheduledStamp(s.Name)
 		part := backup.IsSharedPart(s.Name)
 		switch {
-		case complete[s.Name] || needed[s.Name] || slices.Contains(out.Removed, s.Name):
+		case complete[s.Name] || needed[s.Name] || drop[s.Name]:
 			continue
 		case !part && !isBundle:
 			// Not something the host puts there.
@@ -183,27 +220,57 @@ func scheduledStamp(name string) (time.Time, bool) {
 	return at, err == nil
 }
 
-// destinationParts are the shared parts a stored bundle's manifest names.
-func destinationParts(ctx context.Context, d extension.BackupDestination, t extension.BackupTarget, bundle string) ([]backup.SharedPart, error) {
+// trustBundle authenticates a complete bundle's manifest against trust: the
+// bundle as the prune may count it, or why it can't. A file the destination
+// fails to give back is an error, which stops the prune; a manifest that
+// passes the trust check but can't be read is too. A manifest dated after
+// latest (the prune's start) doesn't count.
+func trustBundle(ctx context.Context, d extension.BackupDestination, t extension.BackupTarget, trust backup.Trust, name string, latest time.Time) (trustedBundle, string, error) {
+	files, err := d.Files(ctx, t, name)
+	if err != nil {
+		return trustedBundle{}, "", err
+	}
+	manifest, err := destinationFile(ctx, d, t, name, extension.BackupManifest, backup.MaxManifest)
+	if err != nil {
+		return trustedBundle{}, "", err
+	}
+	var signature []byte
+	if slices.ContainsFunc(files, func(f extension.BackupFile) bool { return f.Path == backup.SignatureFile }) {
+		if signature, err = destinationFile(ctx, d, t, name, backup.SignatureFile, 64<<10); err != nil {
+			return trustedBundle{}, "", err
+		}
+	}
+	_, created, parts, err := backup.AuthenticateManifest(manifest, signature, trust)
+	switch {
+	case errors.Is(err, backup.ErrNotAuthentic):
+		return trustedBundle{}, err.Error(), nil
+	case err != nil:
+		return trustedBundle{}, "", err
+	case created.After(latest):
+		return trustedBundle{}, "its manifest is dated in the future", nil
+	}
+	return trustedBundle{name: name, created: created, parts: parts}, "", nil
+}
+
+// destinationFile reads a whole stored file of at most limit bytes.
+func destinationFile(ctx context.Context, d extension.BackupDestination, t extension.BackupTarget, bundle, path string, limit int) ([]byte, error) {
 	var raw []byte
 	for {
-		chunk, eof, err := d.Read(ctx, t, bundle, extension.BackupManifest, int64(len(raw)), protocol.MaxChunkBytes)
+		chunk, eof, err := d.Read(ctx, t, bundle, path, int64(len(raw)), protocol.MaxChunkBytes)
 		if err != nil {
 			return nil, err
 		}
 		raw = append(raw, chunk...)
-		if len(raw) > backup.MaxManifest {
-			return nil, errors.New("the manifest is too large")
+		if len(raw) > limit {
+			return nil, fmt.Errorf("%s is too large", path)
 		}
 		if eof {
-			break
+			return raw, nil
 		}
 		if len(chunk) == 0 {
-			return nil, errors.New("the manifest stopped before its end")
+			return nil, fmt.Errorf("%s stopped before its end", path)
 		}
 	}
-	_, parts, err := backup.ManifestParts(raw)
-	return parts, err
 }
 
 // deleteBundle removes a stored name's files, its manifest first, so a

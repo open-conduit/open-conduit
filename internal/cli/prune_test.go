@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// backup prune names a destination and takes --keep (1 or more) and
-// --keep-within; the keep flags go with prune alone.
+// backup prune names a destination and takes --keep (1 or more),
+// --keep-within and the trust flags; the keep flags go with prune alone.
 func TestBackupPruneCommand(t *testing.T) {
 	var got []PruneOptions
 	var names []string
@@ -22,8 +22,8 @@ func TestBackupPruneCommand(t *testing.T) {
 		code := RunOperator("test", "abc", args, e, &out, &errOut)
 		return out.String(), errOut.String(), code
 	}
-	out, msg, code := run("backup", "prune", "offsite", "--keep", "7", "--keep-within", "72h")
-	if code != 0 || len(got) != 1 || names[0] != "offsite" || got[0].Keep != 7 || got[0].KeepWithin != 72*time.Hour {
+	out, msg, code := run("backup", "prune", "offsite", "--keep", "7", "--keep-within", "72h", "--trust-key", "ed25519:abc", "--accept-unsigned")
+	if code != 0 || len(got) != 1 || names[0] != "offsite" || got[0].Keep != 7 || got[0].KeepWithin != 72*time.Hour || len(got[0].TrustKeys) != 1 || !got[0].AcceptUnsigned {
 		t.Fatalf("code %d, %q, calls %v %+v", code, msg, names, got)
 	}
 	if !strings.Contains(out, `"parts_removed": 3`) || !strings.Contains(out, `"removed": [`) {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // A bundle's manifest holds the digest of its database and of every
@@ -152,6 +153,14 @@ func readSignature(bundle string) (*signatureFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseSignature(data)
+}
+
+// parseSignature reads a signature file's bytes.
+func parseSignature(data []byte) (*signatureFile, error) {
+	if len(data) > maxSignatureSize {
+		return nil, fmt.Errorf("%w: invalid signature size or type", ErrNotAuthentic)
+	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
 	var s signatureFile
@@ -174,6 +183,12 @@ func (t Trust) check(bundle string, manifest []byte) (Authenticity, error) {
 	if err != nil {
 		return Authenticity{}, err
 	}
+	return t.verify(s, manifest)
+}
+
+// verify applies the policy to a manifest's bytes and its signature, nil
+// when the bundle has none.
+func (t Trust) verify(s *signatureFile, manifest []byte) (Authenticity, error) {
 	if s == nil {
 		if len(t.Keys) > 0 && !t.AcceptUnsigned {
 			return Authenticity{}, fmt.Errorf("%w: it is unsigned and trust keys are configured (accept it explicitly with --accept-unsigned)", ErrNotAuthentic)
@@ -193,6 +208,29 @@ func (t Trust) check(bundle string, manifest []byte) (Authenticity, error) {
 		return Authenticity{Status: Verified, KeyID: s.KeyID}, nil
 	}
 	return Authenticity{}, fmt.Errorf("%w: signed by key %s, which is not trusted", ErrNotAuthentic, s.KeyID)
+}
+
+// SignatureFile is the name of a bundle's signature, beside its manifest.
+const SignatureFile = signatureName
+
+// AuthenticateManifest checks a manifest's bytes and its signature's (nil
+// when the bundle has none), as a destination holds them, against trust.
+// Only when they pass does it read when the bundle was made and the stored
+// parts it needs.
+func AuthenticateManifest(manifest, signature []byte, trust Trust) (Authenticity, time.Time, []SharedPart, error) {
+	var s *signatureFile
+	if signature != nil {
+		var err error
+		if s, err = parseSignature(signature); err != nil {
+			return Authenticity{}, time.Time{}, nil, err
+		}
+	}
+	a, err := trust.verify(s, manifest)
+	if err != nil {
+		return a, time.Time{}, nil, err
+	}
+	created, parts, err := manifestParts(manifest)
+	return a, created, parts, err
 }
 
 // Authenticate checks a bundle's manifest against trust without reading the

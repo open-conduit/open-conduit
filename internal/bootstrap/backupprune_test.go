@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
+	"errors"
 	"io"
 	"path/filepath"
 	"slices"
@@ -18,11 +20,23 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// prunedDestination ships three scheduled bundles, each naming the
-// artifacts there were when it was made, to a destination in memory, all
-// stored two days before now.
-func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []string) {
+// prunedDestination ships three scheduled bundles, signed and each naming
+// the artifacts there were when it was made, to a destination in memory, all
+// stored two days before now, and returns the trust that accepts them.
+func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []string, backup.Trust) {
 	t.Helper()
+	private, public, err := backup.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := backup.ParsePrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := backup.ParsePublicKey(public)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	f := newInPlaceFixture(t)
 	c, store, err := openState(ctx, f.state)
@@ -69,9 +83,10 @@ func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []strin
 		}); err != nil {
 			t.Fatal(err)
 		}
-		name := bundlePrefix + time.Date(2026, 11, 1+i, 9, 0, 0, 0, time.UTC).Format(bundleLayout)
+		made := time.Date(2026, 11, 1+i, 9, 0, 0, 0, time.UTC)
+		name := bundlePrefix + made.Format(bundleLayout)
 		bundle := filepath.Join(parent, name)
-		if err := backup.CreateScheduled(ctx, bundle, nil, c.name, store, files, nil, "test", retention(time.Now)); err != nil {
+		if err := backup.CreateScheduled(ctx, bundle, key, c.name, store, files, nil, "test", retention(func() time.Time { return made })); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := putBundle(ctx, target, bundle, name, shipStallLimit); err != nil {
@@ -79,7 +94,7 @@ func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []strin
 		}
 		names = append(names, name)
 	}
-	return m, names
+	return m, names, backup.Trust{Keys: []ed25519.PublicKey{trusted}}
 }
 
 // A prune keeps the newest bundles whole, removes the others manifest
@@ -88,7 +103,7 @@ func prunedDestination(t *testing.T, now time.Time) (*memoryDestination, []strin
 func TestPruneKeepsTheNewestBundlesWhole(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
-	m, names := prunedDestination(t, now)
+	m, names, trust := prunedDestination(t, now)
 	old, young := "artifact-object-"+strings.Repeat("a", 64), "artifact-object-"+strings.Repeat("b", 64)
 	cutShort := bundlePrefix + "20261031T090000Z"
 	put := func(name, path string, at time.Time) {
@@ -102,7 +117,7 @@ func TestPruneKeepsTheNewestBundlesWhole(t *testing.T) {
 	put(young, backup.ObjectFile, now.Add(-time.Hour))
 	put("someone-else", "notes.txt", now.Add(-72*time.Hour))
 
-	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, cli.PruneOptions{Keep: 2}, now, pruneGrace)
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 2}, now, pruneGrace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,7 +141,7 @@ func TestPruneKeepsTheNewestBundlesWhole(t *testing.T) {
 		}
 	}
 	// Run again, it has nothing left to do.
-	again, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, cli.PruneOptions{Keep: 2}, now, pruneGrace)
+	again, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 2}, now, pruneGrace)
 	if err != nil || len(again.Removed) != 0 || again.Parts != 0 {
 		t.Fatalf("again = %+v, %v", again, err)
 	}
@@ -136,24 +151,82 @@ func TestPruneKeepsTheNewestBundlesWhole(t *testing.T) {
 func TestPruneKeepsBundlesWithinADuration(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 3, 21, 0, 0, 0, time.UTC)
-	m, names := prunedDestination(t, now)
-	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, cli.PruneOptions{Keep: 1, KeepWithin: 48 * time.Hour}, now, pruneGrace)
+	m, names, trust := prunedDestination(t, now)
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 1, KeepWithin: 48 * time.Hour}, now, pruneGrace)
 	if err != nil || !slices.Equal(out.Kept, names[1:]) || !slices.Equal(out.Removed, names[:1]) {
 		t.Fatalf("prune = %+v, %v", out, err)
 	}
 }
 
-// A kept bundle whose manifest can't be read might need anything, so the
-// prune removes nothing.
-func TestPruneStopsAtAnUnreadableKeptManifest(t *testing.T) {
+// A trusted bundle whose manifest this binary can't read might need
+// anything, so the prune removes nothing.
+func TestPruneStopsAtAnUnreadableTrustedManifest(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
-	m, names := prunedDestination(t, now)
+	m, names, _ := prunedDestination(t, now)
 	m.files[names[2]+"/"+extension.BackupManifest] = []byte(`{"Version":1,"FromTheFuture":true}`)
-	if _, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, cli.PruneOptions{Keep: 1}, now, pruneGrace); err == nil {
-		t.Fatal("the prune went on past a kept bundle it couldn't read")
+	delete(m.files, names[2]+"/"+backup.SignatureFile)
+	if _, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, backup.Trust{AcceptUnsigned: true}, cli.PruneOptions{Keep: 1}, now, pruneGrace); err == nil {
+		t.Fatal("the prune went on past a bundle it couldn't read")
 	}
 	if len(m.deleted) != 0 {
 		t.Fatalf("removed %v", m.deleted)
+	}
+}
+
+// Whoever can write to the destination can't steer what the prune deletes:
+// bundles planted under later names, and a kept bundle's manifest rewritten
+// to name nothing, fail the trust check, so they neither count towards
+// --keep nor decide which parts go.
+func TestPruneCountsOnlyTrustedBundles(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	m, names, trust := prunedDestination(t, now)
+	forged := []byte(`{"Version":1,"Schema":1,"Build":"x","CreatedAt":"2026-11-09T09:00:00Z","DatabaseSHA256":"` + strings.Repeat("0", 64) + `"}`)
+	m.clock = now
+	var planted []string
+	for i := range 2 {
+		name := bundlePrefix + time.Date(2099, 12, 30+i, 0, 0, 0, 0, time.UTC).Format(bundleLayout)
+		planted = append(planted, name)
+		m.files[name+"/"+extension.BackupManifest] = forged
+	}
+	// The newest genuine bundle rewritten to name no parts, signature kept.
+	m.files[names[2]+"/"+extension.BackupManifest] = forged
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 2}, now, pruneGrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(out.Kept, names[:2]) || len(out.Removed) != 0 || len(out.Untrusted) != 3 {
+		t.Fatalf("prune = %+v", out)
+	}
+	for _, name := range append(planted, names[2]) {
+		if files, _ := m.Files(ctx, extension.BackupTarget{}, name); len(files) == 0 {
+			t.Fatalf("an untrusted bundle %s was removed", name)
+		}
+	}
+	options := cli.RestoreOptions{ConfigPath: filepath.Join(t.TempDir(), "absent.json"), AcceptUnsigned: true}
+	for _, name := range names[:2] {
+		if _, err := fetchBundle(ctx, m, extension.BackupTarget{}, name, filepath.Join(t.TempDir(), "fetched"), options); err != nil {
+			t.Fatalf("fetching kept bundle %s: %v", name, err)
+		}
+	}
+}
+
+// A trusted manifest dated after now doesn't count either.
+func TestPruneSkipsBundlesDatedInTheFuture(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	m, names, trust := prunedDestination(t, now)
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 1}, now, pruneGrace)
+	if err != nil || !slices.Equal(out.Kept, names[1:2]) || !slices.Equal(out.Removed, names[:1]) || len(out.Untrusted) != 1 || !strings.Contains(out.Untrusted[0], "future") {
+		t.Fatalf("prune = %+v, %v", out, err)
+	}
+}
+
+// Without a trust key or --accept-unsigned the prune refuses to start.
+func TestPruneNeedsTrust(t *testing.T) {
+	_, err := PruneDestination(context.Background(), "offsite", cli.PruneOptions{ConfigPath: filepath.Join(t.TempDir(), "absent.json"), Keep: 1})
+	if !errors.Is(err, backup.ErrNotAuthentic) {
+		t.Fatalf("err = %v", err)
 	}
 }
