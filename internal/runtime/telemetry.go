@@ -132,6 +132,8 @@ type recorder struct {
 	dropped      []string
 
 	traces map[domain.ID]string
+	// callers caches traceParentOf by Event.
+	callers map[domain.ID]string
 }
 
 func (r *recorder) touchWork(id domain.ID) {
@@ -349,6 +351,9 @@ func (r *recorder) emit(out *[]observability.Record, diagnostic func(string), re
 	rec.At = r.at
 	if rec.Attributes == nil {
 		rec.Attributes = map[string]string{}
+	}
+	if rec.Correlation.EventID != "" && rec.Correlation.TraceParent == "" {
+		rec.Correlation.TraceParent = r.traceParentOf(rec.Correlation.EventID)
 	}
 	if err := observability.Validate(rec); err != nil {
 		diagnostic("uncorrelated_record")
@@ -986,6 +991,34 @@ func (r *recorder) traceOf(id domain.ID) string {
 	}
 	r.traces[id] = trace
 	return trace
+}
+
+// traceParentOf returns the W3C traceparent of the request that started an
+// Event's causal chain: the nearest Event on the chain, the Event itself
+// first, that kept one (domain.Event.TraceParent). A run a traced request
+// started thereby links every one of its records to the caller's span.
+func (r *recorder) traceParentOf(id domain.ID) string {
+	if r.callers == nil {
+		r.callers = map[domain.ID]string{}
+	}
+	if t, ok := r.callers[id]; ok {
+		return t
+	}
+	found := ""
+	current := id
+	for depth := 0; depth < 4096 && current != ""; depth++ {
+		a, err := r.Tx.Event(current)
+		if err != nil {
+			break
+		}
+		if a.Event.TraceParent != "" {
+			found = a.Event.TraceParent
+			break
+		}
+		current = a.Event.CausationID
+	}
+	r.callers[id] = found
+	return found
 }
 
 func timeAttr(t time.Time) string {

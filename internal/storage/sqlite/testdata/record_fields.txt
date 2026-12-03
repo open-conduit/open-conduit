@@ -1,4 +1,4 @@
-format 10
+format 11
 AcceptedEvent.Disposition string
 AcceptedEvent.Event struct
 AcceptedEvent.Event.Actor string
@@ -15,6 +15,7 @@ AcceptedEvent.Event.ID string
 AcceptedEvent.Event.OccurredAt struct
 AcceptedEvent.Event.ReceivedAt struct
 AcceptedEvent.Event.Source string
+AcceptedEvent.Event.TraceParent string
 AcceptedEvent.Event.Type string
 AcceptedEvent.Event.Via string
 AcceptedEvent.Event.WorkID string
@@ -112,6 +113,7 @@ Timer.Event.ID string
 Timer.Event.OccurredAt struct
 Timer.Event.ReceivedAt struct
 Timer.Event.Source string
+Timer.Event.TraceParent string
 Timer.Event.Type string
 Timer.Event.Via string
 Timer.Event.WorkID string

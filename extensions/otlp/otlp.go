@@ -1,11 +1,15 @@
-// Package otlp is the OTLP metrics exporter package (#692). It receives each
-// collection of the daemon's meter (telemetry.metrics, a declared permission) and
-// sends it over OTLP/HTTP to the collector each otlp entry names: the
-// lifecycle metrics (execution duration, start latency, tokens, cost) and
-// the host's own (pass and phase durations, capacity, the unrouted backlog,
-// reconcile lag, held leases, the telemetry pipeline's counts). It is an
-// ordinary package on the public protocol, so any other exporter (a
-// Prometheus scrape endpoint, a vendor's API) can be built the same way.
+// Package otlp is the OTLP exporter package (#692, #1056). It receives each
+// collection of the daemon's meter (telemetry.metrics, a declared
+// permission) and each batch of its finished spans (telemetry.traces,
+// another), and sends them over OTLP/HTTP to the collector each otlp entry
+// names. The metrics are the lifecycle ones (execution duration, start
+// latency, tokens, cost) and the host's own (pass and phase durations,
+// capacity, the unrouted backlog, reconcile lag, held leases, the telemetry
+// pipeline's counts); the spans are one for each lifecycle transition, in
+// the run's trace, linked to the trace of the request that started it when
+// that request carried a traceparent. It is an ordinary package on the
+// public protocol, so any other exporter (a Prometheus scrape endpoint, a
+// vendor's API) can be built the same way.
 // open-conduit serves it as `open-conduit extension-run otlp`.
 package otlp
 
@@ -22,10 +26,16 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -40,8 +50,20 @@ const Name = "otlp"
 // Version is this package build's own version.
 const Version = "0.1.0"
 
-// metricsPath is OTLP/HTTP's path for metrics.
-const metricsPath = "/v1/metrics"
+// OTLP/HTTP's paths for metrics and traces.
+const (
+	metricsPath = "/v1/metrics"
+	tracesPath  = "/v1/traces"
+)
+
+// signal is what one kind of export resolves its endpoint by: OTLP/HTTP's
+// path for it and the standard variable that names its whole URL.
+type signal struct{ path, env string }
+
+var (
+	metricsSignal = signal{metricsPath, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"}
+	tracesSignal  = signal{tracesPath, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"}
+)
 
 // errEndpointRefused is an export refused before anything was sent or any
 // secret read, because its endpoint fails checkEndpoint.
@@ -50,11 +72,17 @@ var errEndpointRefused = errors.New("endpoint refused")
 // Settings is an otlp entry's config.
 type Settings struct {
 	// Endpoint is the collector's OTLP/HTTP base URL, such as
-	// https://collector.example.com:4318; /v1/metrics is added when it has
-	// no path. Empty takes the standard OTEL_EXPORTER_OTLP_METRICS_ENDPOINT
+	// https://collector.example.com:4318; /v1/metrics and /v1/traces are
+	// added when it has no path. With a path, it is the metrics URL, and
+	// spans go to the same URL with /v1/traces in place of a trailing
+	// /v1/metrics, else to /v1/traces on its host. Empty takes the standard
+	// OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
 	// or OTEL_EXPORTER_OTLP_ENDPOINT from the package's environment
 	// (settings.extensions.otlp.pass_env), else http://localhost:4318.
 	Endpoint string `json:"endpoint,omitempty"`
+	// TracesEndpoint is the whole URL spans go to, when it is not the one
+	// Endpoint gives; /v1/traces is added when it has no path.
+	TracesEndpoint string `json:"traces_endpoint,omitempty"`
 	// Headers are sent with each export, by header name, each the name of
 	// one of the entry's secrets (secret_names), such as
 	// {"Authorization": "otlp-token"} for a secret holding "Bearer …".
@@ -72,12 +100,14 @@ func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&s); err != nil {
-			return s, errors.New("an otlp entry's config takes endpoint, headers and insecure")
+			return s, errors.New("an otlp entry's config takes endpoint, traces_endpoint, headers and insecure")
 		}
 	}
-	if s.Endpoint != "" {
-		if _, err := checkEndpoint(s.Endpoint, s.Insecure); err != nil {
-			return s, err
+	for _, e := range []string{s.Endpoint, s.TracesEndpoint} {
+		if e != "" {
+			if _, err := checkEndpoint(e, s.Insecure); err != nil {
+				return s, err
+			}
 		}
 	}
 	for header, secret := range s.Headers {
@@ -105,23 +135,39 @@ func checkEndpoint(raw string, insecure bool) (*url.URL, error) {
 	return u, nil
 }
 
-// resolveEndpoint is the URL an entry exports to. The package resolves the
-// standard variables itself, rather than leaving them to the OTLP exporter,
-// so that an endpoint from the environment passes checkEndpoint too. As the
-// OpenTelemetry specification has it, the metrics variable is the whole URL
-// and the general one is a base that /v1/metrics is added to.
-func resolveEndpoint(s Settings) (*url.URL, error) {
+// resolveEndpoint is the URL an entry exports a signal to. The package
+// resolves the standard variables itself, rather than leaving them to the
+// OTLP exporter, so that an endpoint from the environment passes
+// checkEndpoint too. As the OpenTelemetry specification has it, a signal's
+// own variable is the whole URL and the general one is a base that the
+// signal's path is added to.
+func resolveEndpoint(s Settings, sig signal) (*url.URL, error) {
+	if sig == tracesSignal && s.TracesEndpoint != "" {
+		u, err := checkEndpoint(s.TracesEndpoint, s.Insecure)
+		if err != nil {
+			return nil, err
+		}
+		if u.Path == "" || u.Path == "/" {
+			u.Path = tracesPath
+		}
+		return u, nil
+	}
 	if s.Endpoint != "" {
 		u, err := checkEndpoint(s.Endpoint, s.Insecure)
 		if err != nil {
 			return nil, err
 		}
-		if u.Path == "" || u.Path == "/" {
-			u.Path = metricsPath
+		switch {
+		case u.Path == "" || u.Path == "/":
+			u.Path = sig.path
+		case sig == tracesSignal && strings.HasSuffix(u.Path, metricsPath):
+			u.Path = strings.TrimSuffix(u.Path, metricsPath) + tracesPath
+		case sig == tracesSignal:
+			u.Path = tracesPath
 		}
 		return u, nil
 	}
-	if e := strings.TrimSpace(os.Getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")); e != "" {
+	if e := strings.TrimSpace(os.Getenv(sig.env)); e != "" {
 		u, err := checkEndpoint(e, s.Insecure)
 		if err != nil {
 			return nil, err
@@ -139,7 +185,7 @@ func resolveEndpoint(s Settings) (*url.URL, error) {
 	if err != nil {
 		return nil, err
 	}
-	u.Path = strings.TrimRight(u.Path, "/") + metricsPath
+	u.Path = strings.TrimRight(u.Path, "/") + sig.path
 	return u, nil
 }
 
@@ -184,6 +230,15 @@ type dest struct {
 	last     time.Time
 	metrics  int
 	err      string
+
+	// The trace exporter and its last export, under traceMu so a batch of
+	// spans never waits on a metrics export.
+	traceMu       sync.Mutex
+	traceHeaders  string
+	traceExporter *otlptrace.Exporter
+	traceLast     time.Time
+	spans         int
+	traceErr      string
 }
 
 // Build returns the served extension.
@@ -198,15 +253,17 @@ func Build(o Options) *sdk.Extension {
 	}
 	st := &state{o: o, dests: map[string]*dest{}}
 	ext := sdk.New(Name, sdk.Version(Version), sdk.Command(protocol.HostRunCommand(Name)...),
-		sdk.Summary("Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings) to an OpenTelemetry collector over OTLP/HTTP."))
+		sdk.Summary("Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings) and its trace spans (one for each lifecycle transition) to an OpenTelemetry collector over OTLP/HTTP."))
 	ext.Manifest.Title = "OpenTelemetry (OTLP)"
-	ext.Manifest.Permissions = []string{protocol.PermissionTelemetryMetrics}
+	ext.Manifest.Permissions = []string{protocol.PermissionTelemetryMetrics, protocol.PermissionTelemetryTraces}
 	ext.Manifest.Provides.Extensions = []protocol.ExtensionDecl{{Type: Name, Fields: []protocol.FieldDecl{
-		{Name: "endpoint", Help: "the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics is added when it has no path); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318"},
+		{Name: "endpoint", Help: "the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics and /v1/traces are added when it has no path; with a path it is the metrics URL, and spans go to its /v1/traces); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318"},
+		{Name: "traces_endpoint", Help: "the whole URL spans go to, when it isn't the one endpoint gives (/v1/traces is added when it has no path)"},
 		{Name: "headers", Help: `{"Authorization": "otlp-token"}: headers sent with each export, each value the name of one of the entry's secret_names`},
 		{Name: "insecure", Help: "allow a plain http:// endpoint other than a loopback one, whether from endpoint or the environment", Default: "false"},
 	}}}
 	ext.Metrics = st
+	ext.Traces = st
 	ext.Check(Name, st.check)
 	ext.Validate = func(_ context.Context, p protocol.ValidateParams) error {
 		if p.Kind != protocol.ValidateExtension {
@@ -237,6 +294,9 @@ func (st *state) configure(ctx context.Context, h *sdk.Host, p protocol.Configur
 			return protocol.ConfigureResult{}, protocol.Errorf(protocol.CodeInvalid, "invalid otlp entry")
 		}
 		key := s.Endpoint
+		if s.TracesEndpoint != "" {
+			key += "\x00traces=" + s.TracesEndpoint
+		}
 		if len(s.Headers) > 0 {
 			// Header secrets resolve in the entry's scope.
 			b, _ := json.Marshal(s.Headers)
@@ -321,27 +381,13 @@ func (d *dest) export(ctx context.Context, st *state, h *sdk.Host, rm *metricdat
 }
 
 func (d *dest) exportLocked(ctx context.Context, st *state, h *sdk.Host, rm *metricdata.ResourceMetrics) error {
-	endpoint, err := resolveEndpoint(d.settings)
+	endpoint, err := resolveEndpoint(d.settings, metricsSignal)
 	if err != nil {
 		return errEndpointRefused
 	}
-	headers := map[string]string{}
-	if len(d.settings.Headers) > 0 {
-		names := make([]string, 0, len(d.settings.Headers))
-		for _, secret := range d.settings.Headers {
-			names = append(names, secret)
-		}
-		values, err := st.o.Secrets(ctx, h, d.scope, names...)
-		if err != nil {
-			return err
-		}
-		for header, secret := range d.settings.Headers {
-			v, ok := values[secret]
-			if !ok || v == "" {
-				return errors.New("a header secret did not resolve")
-			}
-			headers[header] = v
-		}
+	headers, err := d.resolveHeaders(ctx, st, h)
+	if err != nil {
+		return err
 	}
 	digest, _ := json.Marshal(headers)
 	if d.exporter == nil || d.headers != string(digest) {
@@ -361,13 +407,117 @@ func (d *dest) exportLocked(ctx context.Context, st *state, h *sdk.Host, rm *met
 	return d.exporter.Export(ctx, rm)
 }
 
+// resolveHeaders reads the entry's header secrets, each export, so a
+// rotated secret takes effect on the next.
+func (d *dest) resolveHeaders(ctx context.Context, st *state, h *sdk.Host) (map[string]string, error) {
+	headers := map[string]string{}
+	if len(d.settings.Headers) == 0 {
+		return headers, nil
+	}
+	names := make([]string, 0, len(d.settings.Headers))
+	for _, secret := range d.settings.Headers {
+		names = append(names, secret)
+	}
+	values, err := st.o.Secrets(ctx, h, d.scope, names...)
+	if err != nil {
+		return nil, err
+	}
+	for header, secret := range d.settings.Headers {
+		v, ok := values[secret]
+		if !ok || v == "" {
+			return nil, errors.New("a header secret did not resolve")
+		}
+		headers[header] = v
+	}
+	return headers, nil
+}
+
+// ExportSpans sends one batch of the host's spans to every configured
+// collector at once.
+func (st *state) ExportSpans(ctx context.Context, spans []observability.Span) error {
+	st.mu.Lock()
+	dests := make([]*dest, 0, len(st.dests))
+	for _, d := range st.dests {
+		dests = append(dests, d)
+	}
+	h := st.host
+	st.mu.Unlock()
+	if len(dests) == 0 || len(spans) == 0 {
+		return nil
+	}
+	snapshots, err := readOnlySpans(ctx, spans)
+	if err != nil {
+		return err
+	}
+	errs := make([]error, len(dests))
+	var wg sync.WaitGroup
+	for i, d := range dests {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = d.exportSpans(ctx, st, h, snapshots)
+		}()
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+func (d *dest) exportSpans(ctx context.Context, st *state, h *sdk.Host, spans []sdktrace.ReadOnlySpan) error {
+	d.traceMu.Lock()
+	defer d.traceMu.Unlock()
+	err := d.exportSpansLocked(ctx, st, h, spans)
+	d.traceLast, d.spans, d.traceErr = st.o.Now(), len(spans), ""
+	if errors.Is(err, errEndpointRefused) {
+		d.traceErr = "traces endpoint refused (plain http to another host needs insecure, and it must be an http or https URL with no credentials)"
+		return errors.New("otlp: span export to " + d.label + " refused")
+	}
+	if err != nil {
+		d.traceErr = "span export failed"
+		return errors.New("otlp: span export to " + d.label + " failed")
+	}
+	return nil
+}
+
+func (d *dest) exportSpansLocked(ctx context.Context, st *state, h *sdk.Host, spans []sdktrace.ReadOnlySpan) error {
+	endpoint, err := resolveEndpoint(d.settings, tracesSignal)
+	if err != nil {
+		return errEndpointRefused
+	}
+	headers, err := d.resolveHeaders(ctx, st, h)
+	if err != nil {
+		return err
+	}
+	digest, _ := json.Marshal(headers)
+	if d.traceExporter == nil || d.traceHeaders != string(digest) {
+		if d.traceExporter != nil {
+			_ = d.traceExporter.Shutdown(ctx)
+		}
+		opts := []otlptracehttp.Option{otlptracehttp.WithHeaders(headers), otlptracehttp.WithEndpointURL(endpoint.String())}
+		if endpoint.Scheme == "http" {
+			opts = append(opts, otlptracehttp.WithInsecure())
+		}
+		x, err := otlptracehttp.New(ctx, opts...)
+		if err != nil {
+			return err
+		}
+		d.traceExporter, d.traceHeaders = x, string(digest)
+	}
+	return d.traceExporter.ExportSpans(ctx, spans)
+}
+
 func (d *dest) close(ctx context.Context) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.exporter != nil {
 		_ = d.exporter.Shutdown(ctx)
 		d.exporter = nil
 	}
+	d.mu.Unlock()
+	d.traceMu.Lock()
+	if d.traceExporter != nil {
+		_ = d.traceExporter.Shutdown(ctx)
+		d.traceExporter = nil
+	}
+	d.traceMu.Unlock()
 }
 
 // check lists each collector and how its last export went.
@@ -386,16 +536,28 @@ func (st *state) check(context.Context, *sdk.Host, bool) (string, error) {
 	var failed bool
 	for _, d := range dests {
 		d.mu.Lock()
+		item := ""
 		switch {
 		case d.last.IsZero():
-			items = append(items, d.label+": no export yet")
+			item = d.label + ": no export yet"
 		case d.err != "":
 			failed = true
-			items = append(items, fmt.Sprintf("%s: %s at %s", d.label, d.err, d.last.UTC().Format(time.RFC3339)))
+			item = fmt.Sprintf("%s: %s at %s", d.label, d.err, d.last.UTC().Format(time.RFC3339))
 		default:
-			items = append(items, fmt.Sprintf("%s: %d metric(s) at %s", d.label, d.metrics, d.last.UTC().Format(time.RFC3339)))
+			item = fmt.Sprintf("%s: %d metric(s) at %s", d.label, d.metrics, d.last.UTC().Format(time.RFC3339))
 		}
 		d.mu.Unlock()
+		d.traceMu.Lock()
+		switch {
+		case d.traceLast.IsZero():
+		case d.traceErr != "":
+			failed = true
+			item += fmt.Sprintf(", %s at %s", d.traceErr, d.traceLast.UTC().Format(time.RFC3339))
+		default:
+			item += fmt.Sprintf(", %d span(s) at %s", d.spans, d.traceLast.UTC().Format(time.RFC3339))
+		}
+		d.traceMu.Unlock()
+		items = append(items, item)
 	}
 	if failed {
 		return "", errors.New(strings.Join(items, "; "))
@@ -403,16 +565,125 @@ func (st *state) check(context.Context, *sdk.Host, bool) (string, error) {
 	return strings.Join(items, "; "), nil
 }
 
-// resourceMetrics maps a collection back onto the OpenTelemetry data
-// model, under a resource naming the daemon (service.name open-conduit,
-// which OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES from the package's
-// environment override).
-func resourceMetrics(ctx context.Context, metrics []observability.Metric) (*metricdata.ResourceMetrics, error) {
+// daemonResource names the daemon: service.name open-conduit, which
+// OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES from the package's
+// environment override and add to. Metrics and spans share it.
+func daemonResource(ctx context.Context) (*resource.Resource, error) {
 	res, err := resource.New(ctx, resource.WithAttributes(attribute.String("service.name", "open-conduit")), resource.WithFromEnv())
 	if err != nil && res == nil {
 		return nil, err
 	}
-	sm := metricdata.ScopeMetrics{Scope: instrumentation.Scope{Name: "github.com/open-conduit/open-conduit"}}
+	return res, nil
+}
+
+// scope is the instrumentation scope the daemon's metrics and spans come
+// from.
+var scope = instrumentation.Scope{Name: "github.com/open-conduit/open-conduit"}
+
+// readOnlySpans maps a batch of spans back onto the OpenTelemetry data
+// model, under the daemon's resource. A span or link with an ID that isn't
+// hex of the right length is left out.
+func readOnlySpans(ctx context.Context, spans []observability.Span) ([]sdktrace.ReadOnlySpan, error) {
+	res, err := daemonResource(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sdktrace.ReadOnlySpan, 0, len(spans))
+	for _, s := range spans {
+		traceID, err := trace.TraceIDFromHex(s.TraceID)
+		if err != nil {
+			continue
+		}
+		spanID, err := trace.SpanIDFromHex(s.SpanID)
+		if err != nil {
+			continue
+		}
+		stub := tracetest.SpanStub{
+			Name:                 s.Name,
+			SpanContext:          trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: spanID, TraceFlags: trace.FlagsSampled}),
+			SpanKind:             spanKind(s.Kind),
+			StartTime:            s.Start,
+			EndTime:              s.End,
+			Attributes:           attributes(s.Attributes),
+			Resource:             res,
+			InstrumentationScope: scope,
+		}
+		if parent, err := trace.SpanIDFromHex(s.ParentSpanID); err == nil {
+			stub.Parent = trace.NewSpanContext(trace.SpanContextConfig{TraceID: traceID, SpanID: parent, TraceFlags: trace.FlagsSampled, Remote: true})
+		}
+		switch s.Status {
+		case "error":
+			stub.Status = sdktrace.Status{Code: codes.Error, Description: s.StatusMessage}
+		case "ok":
+			stub.Status = sdktrace.Status{Code: codes.Ok}
+		}
+		for _, l := range s.Links {
+			lt, err := trace.TraceIDFromHex(l.TraceID)
+			if err != nil {
+				continue
+			}
+			ls, err := trace.SpanIDFromHex(l.SpanID)
+			if err != nil {
+				continue
+			}
+			cfg := trace.SpanContextConfig{TraceID: lt, SpanID: ls, Remote: true}
+			if l.Sampled {
+				cfg.TraceFlags = trace.FlagsSampled
+			}
+			if ts, err := trace.ParseTraceState(l.TraceState); err == nil {
+				cfg.TraceState = ts
+			}
+			stub.Links = append(stub.Links, sdktrace.Link{SpanContext: trace.NewSpanContext(cfg)})
+		}
+		out = append(out, stub.Snapshot())
+	}
+	return out, nil
+}
+
+func spanKind(k string) trace.SpanKind {
+	switch k {
+	case "server":
+		return trace.SpanKindServer
+	case "client":
+		return trace.SpanKindClient
+	case "producer":
+		return trace.SpanKindProducer
+	case "consumer":
+		return trace.SpanKindConsumer
+	}
+	return trace.SpanKindInternal
+}
+
+func attributes(values map[string]observability.AttributeValue) []attribute.KeyValue {
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]attribute.KeyValue, 0, len(keys))
+	for _, k := range keys {
+		switch v := values[k]; {
+		case v.String != nil:
+			out = append(out, attribute.String(k, *v.String))
+		case v.Int != nil:
+			out = append(out, attribute.Int64(k, *v.Int))
+		case v.Double != nil:
+			out = append(out, attribute.Float64(k, *v.Double))
+		case v.Bool != nil:
+			out = append(out, attribute.Bool(k, *v.Bool))
+		}
+	}
+	return out
+}
+
+// resourceMetrics maps a collection back onto the OpenTelemetry data
+// model, under the daemon's resource.
+func resourceMetrics(ctx context.Context, metrics []observability.Metric) (*metricdata.ResourceMetrics, error) {
+	res, err := daemonResource(ctx)
+	if err != nil {
+		return nil, err
+	}
+	sm := metricdata.ScopeMetrics{Scope: scope}
 	for _, m := range metrics {
 		x := metricdata.Metrics{Name: m.Name, Description: m.Description, Unit: m.Unit}
 		switch m.Kind {

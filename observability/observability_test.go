@@ -44,3 +44,30 @@ func TestValidateOperatorRecord(t *testing.T) {
 		t.Fatal("a scope-less provider record accepted")
 	}
 }
+
+func TestParseTraceParent(t *testing.T) {
+	valid := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	for in, want := range map[string]string{
+		valid:             valid,
+		" " + valid + " ": valid,
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-later": "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+	} {
+		if got, ok := ParseTraceParent(in); !ok || got != want {
+			t.Errorf("ParseTraceParent(%q) = %q, %v; want %q", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{
+		"",
+		valid + "-extra",
+		"ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+		"00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+		"00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+		"00_4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+		"01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01x",
+	} {
+		if got, ok := ParseTraceParent(in); ok {
+			t.Errorf("ParseTraceParent(%q) accepted as %q", in, got)
+		}
+	}
+}

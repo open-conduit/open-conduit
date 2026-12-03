@@ -654,7 +654,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 	for _, r := range o.MetricReaders {
 		readers = append(readers, sdkmetric.WithReader(r))
 	}
-	tracer, meter, logger := sdktrace.NewTracerProvider(), sdkmetric.NewMeterProvider(readers...), sdklog.NewLoggerProvider()
+	// The tracer's spans go to the span exporter packages
+	// (telemetry.traces), batched so a slow one never holds up the
+	// telemetry pipeline.
+	tracer, meter, logger := sdktrace.NewTracerProvider(sdktrace.WithBatcher(spanFanout{d})), sdkmetric.NewMeterProvider(readers...), sdklog.NewLoggerProvider()
 	otel, err := telemetry.NewOTel(telemetry.OTelOptions{Tracer: tracer, Meter: meter, Logger: logger})
 	if err != nil {
 		return err

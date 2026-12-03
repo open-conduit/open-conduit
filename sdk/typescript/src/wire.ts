@@ -53,6 +53,9 @@ export const Event = t.object(
     // The client the actor acted through, as kind:id, when a client
     // credential acted for the actor (a person signed in to it).
     via: t.optional(t.string()),
+    // The W3C traceparent of the request that caused the Event, when the
+    // host accepted one with it.
+    trace_parent: t.optional(t.string()),
   },
   open,
 );
@@ -1746,7 +1749,8 @@ export const Usage = t.object(
 );
 export type Usage = Infer<typeof Usage>;
 
-// Telemetry: exporters (telemetry.export), metrics (telemetry.metrics) and
+// Telemetry: exporters (telemetry.export), metrics (telemetry.metrics),
+// traces (telemetry.traces) and
 // the named telemetry events log (telemetry.capture, telemetry.sink).
 
 /** What a lifecycle record is about: its Work, Event, Execution, scope, binding and trace (observability.Correlation). */
@@ -1758,6 +1762,8 @@ export const Correlation = t.object(
     scope_id: t.optional(t.string()),
     executor_binding: t.optional(t.string()),
     trace_id: t.optional(t.string()),
+    // The W3C traceparent of the request that caused the causal chain.
+    trace_parent: t.optional(t.string()),
   },
   open,
 );
@@ -1839,6 +1845,65 @@ export const TelemetryMetricsParams = t.object(
   open,
 );
 export type TelemetryMetricsParams = Infer<typeof TelemetryMetricsParams>;
+
+/** One attribute's value, typed: exactly one field is set (observability.AttributeValue). */
+export const AttributeValue = t.object(
+  {
+    string: t.optional(t.string()),
+    int: t.optional(t.integer()),
+    double: t.optional(t.number()),
+    bool: t.optional(t.boolean()),
+  },
+  open,
+);
+export type AttributeValue = Infer<typeof AttributeValue>;
+
+/** A span a Span links to, by its hex trace and span IDs (observability.SpanLink). */
+export const SpanLink = t.object(
+  {
+    trace_id: t.string(),
+    span_id: t.string(),
+    trace_state: t.optional(t.string()),
+    sampled: t.optional(t.boolean()),
+  },
+  open,
+);
+export type SpanLink = Infer<typeof SpanLink>;
+
+/**
+ * One finished span of the host's tracer (observability.Span). IDs are
+ * lower-case hex (32, 16 and 16 characters); start and end are RFC 3339
+ * times. Attributes carry the record's correlation and attributes, so a
+ * span can carry an identifier.
+ */
+export const Span = t.object(
+  {
+    trace_id: t.string(),
+    span_id: t.string(),
+    parent_span_id: t.optional(t.string()),
+    name: t.string(),
+    // "internal", "server", "client", "producer" or "consumer"; empty is internal.
+    kind: t.optional(t.string()),
+    start: t.string(),
+    end: t.string(),
+    attributes: t.optional(t.record(AttributeValue)),
+    links: t.optional(t.array(SpanLink)),
+    // "error" for a failed transition, "ok" or empty otherwise.
+    status: t.optional(t.string()),
+    status_message: t.optional(t.string()),
+  },
+  open,
+);
+export type Span = Infer<typeof Span>;
+
+/** One batch of the host's finished spans (telemetry.traces). */
+export const TelemetryTracesParams = t.object(
+  {
+    spans: t.nullable(t.array(Span)),
+  },
+  open,
+);
+export type TelemetryTracesParams = Infer<typeof TelemetryTracesParams>;
 
 /**
  * One named event of the host's telemetry events log: telemetry.capture

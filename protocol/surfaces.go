@@ -516,6 +516,9 @@ type Correlation struct {
 	ScopeID         string `json:"scope_id,omitempty"`
 	ExecutorBinding string `json:"executor_binding,omitempty"`
 	TraceID         string `json:"trace_id,omitempty"`
+	// TraceParent is the W3C traceparent of the request that caused the
+	// record's causal chain, when one came with it.
+	TraceParent string `json:"trace_parent,omitempty"`
 }
 type TelemetryRecord struct {
 	Name        string            `json:"name"`
@@ -531,7 +534,7 @@ func FromRecords(rs []observability.Record) []TelemetryRecord {
 	out := make([]TelemetryRecord, len(rs))
 	for i, r := range rs {
 		c := r.Correlation
-		out[i] = TelemetryRecord{Name: r.Name, At: r.At, From: r.From, To: r.To, Attributes: r.Attributes, Correlation: Correlation{WorkID: string(c.WorkID), EventID: string(c.EventID), ExecutionID: string(c.ExecutionID), ScopeID: string(c.ScopeID), ExecutorBinding: c.ExecutorBinding, TraceID: c.TraceID}}
+		out[i] = TelemetryRecord{Name: r.Name, At: r.At, From: r.From, To: r.To, Attributes: r.Attributes, Correlation: Correlation{WorkID: string(c.WorkID), EventID: string(c.EventID), ExecutionID: string(c.ExecutionID), ScopeID: string(c.ScopeID), ExecutorBinding: c.ExecutorBinding, TraceID: c.TraceID, TraceParent: c.TraceParent}}
 		if u := r.Usage; u != nil {
 			out[i].Usage = &Usage{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens, Cost: u.Cost, Currency: u.Currency, Units: u.Units}
 		}
@@ -542,7 +545,7 @@ func ToRecords(rs []TelemetryRecord) []observability.Record {
 	out := make([]observability.Record, len(rs))
 	for i, r := range rs {
 		c := r.Correlation
-		out[i] = observability.Record{Name: r.Name, At: r.At, From: r.From, To: r.To, Attributes: r.Attributes, Correlation: observability.Correlation{WorkID: domain.ID(c.WorkID), EventID: domain.ID(c.EventID), ExecutionID: domain.ID(c.ExecutionID), ScopeID: domain.ID(c.ScopeID), ExecutorBinding: c.ExecutorBinding, TraceID: c.TraceID}}
+		out[i] = observability.Record{Name: r.Name, At: r.At, From: r.From, To: r.To, Attributes: r.Attributes, Correlation: observability.Correlation{WorkID: domain.ID(c.WorkID), EventID: domain.ID(c.EventID), ExecutionID: domain.ID(c.ExecutionID), ScopeID: domain.ID(c.ScopeID), ExecutorBinding: c.ExecutorBinding, TraceID: c.TraceID, TraceParent: c.TraceParent}}
 		if u := r.Usage; u != nil {
 			out[i].Usage = &observability.Measurement{InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, CachedTokens: u.CachedTokens, Cost: u.Cost, Currency: u.Currency, Units: u.Units}
 		}
@@ -558,6 +561,12 @@ type TelemetryExportParams struct {
 // (telemetry.metrics), for a package with that permission.
 type TelemetryMetricsParams struct {
 	Metrics []observability.Metric `json:"metrics"`
+}
+
+// TelemetryTracesParams is one batch of the host's finished spans
+// (telemetry.traces), for a package with that permission.
+type TelemetryTracesParams struct {
+	Spans []observability.Span `json:"spans"`
 }
 
 // TelemetryEvent is one named telemetry event of the host's telemetry

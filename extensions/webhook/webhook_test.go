@@ -714,3 +714,33 @@ func TestNotAcceptedNamesTheHostsCode(t *testing.T) {
 		}
 	}
 }
+
+// A delivery sent with a valid W3C traceparent keeps it on its Event, so
+// the run it starts links to the sender's trace; a malformed one is left
+// out.
+func TestDeliveryKeepsTheSendersTraceParent(t *testing.T) {
+	settings, err := webhook.ParseSettings(webhook.FixtureConfig(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &webhook.Ingress{Namespace: webhook.FixtureSource, Settings: settings, Now: func() time.Time { return sdktest.Start }}
+	valid := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	for sent, want := range map[string]string{valid: valid, "00-garbage": ""} {
+		var got extension.PushResult
+		push := func(ctx context.Context, d extension.Delivery) (webhook.Receipt, error) {
+			got, err = in.Push(ctx, extension.Source{Namespace: webhook.FixtureSource, ScopeID: webhook.FixtureScope}, d)
+			return webhook.Receipt{}, err
+		}
+		h := webhook.WebhookHandler(webhook.FixtureSource, settings, func(context.Context, string) (string, error) { return "s", nil }, push, func() time.Time { return sdktest.Start })
+		req := httptest.NewRequest(http.MethodPost, "/deploys/"+webhook.Token("s", webhook.FixtureSource, "deploys", 0), strings.NewReader(`{"service":"checkout"}`))
+		req.Header = http.Header{"Content-Type": {"application/json"}, "X-Delivery-Id": {"d-1"}, "Traceparent": {sent}}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusAccepted || len(got.Events) != 1 {
+			t.Fatalf("%q: %d %q, %d events", sent, w.Code, w.Body.String(), len(got.Events))
+		}
+		if got.Events[0].TraceParent != want {
+			t.Fatalf("%q: event traceparent %q, want %q", sent, got.Events[0].TraceParent, want)
+		}
+	}
+}

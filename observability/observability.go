@@ -14,6 +14,11 @@ import (
 type Correlation struct {
 	WorkID, EventID, ExecutionID, ScopeID domain.ID
 	ExecutorBinding, TraceID              string
+	// TraceParent is the W3C traceparent of the request that caused the
+	// record's causal chain, when the host accepted one with an Event
+	// (domain.Event.TraceParent): the caller's own trace, which a span of
+	// the record links to. TraceID stays the run's own deterministic trace.
+	TraceParent string
 }
 
 // Record is a transition, not an artifact/log stream. Before an attempt exists,
@@ -87,6 +92,84 @@ type MetricPoint struct {
 // next, since sums and histograms are cumulative.
 type MetricExporter interface {
 	ExportMetrics(context.Context, []Metric) error
+}
+
+// Span is one finished span of the host's tracer, which maps each
+// lifecycle record onto a span (a terminal attempt record's spans the
+// attempt). TraceID, SpanID and ParentSpanID are lower-case hex, 32, 16 and
+// 16 characters. Attributes carry the record's correlation and attributes
+// as the host's lifecycle log does, so a span can carry an identifier.
+type Span struct {
+	TraceID      string `json:"trace_id"`
+	SpanID       string `json:"span_id"`
+	ParentSpanID string `json:"parent_span_id,omitempty"`
+	Name         string `json:"name"`
+	// Kind is the span kind as OpenTelemetry names it ("internal",
+	// "server", "client", "producer", "consumer"); empty is internal.
+	Kind       string                    `json:"kind,omitempty"`
+	Start      time.Time                 `json:"start"`
+	End        time.Time                 `json:"end"`
+	Attributes map[string]AttributeValue `json:"attributes,omitempty"`
+	// Links are the spans this one relates to outside its own parent: the
+	// caller's span (Correlation.TraceParent) for a run a traced request
+	// started.
+	Links []SpanLink `json:"links,omitempty"`
+	// Status is "error" for a failed transition, "ok" or empty otherwise;
+	// StatusMessage says why it failed.
+	Status        string `json:"status,omitempty"`
+	StatusMessage string `json:"status_message,omitempty"`
+}
+
+// SpanLink is a span a Span links to, by its trace and span IDs (hex, as
+// in Span) and the W3C tracestate that came with it, if any.
+type SpanLink struct {
+	TraceID    string `json:"trace_id"`
+	SpanID     string `json:"span_id"`
+	TraceState string `json:"trace_state,omitempty"`
+	// Sampled is the caller's sampled flag.
+	Sampled bool `json:"sampled,omitempty"`
+}
+
+// AttributeValue is one attribute's value, typed: exactly one field is set.
+type AttributeValue struct {
+	String *string  `json:"string,omitempty"`
+	Int    *int64   `json:"int,omitempty"`
+	Double *float64 `json:"double,omitempty"`
+	Bool   *bool    `json:"bool,omitempty"`
+}
+
+// SpanExporter receives the host's finished spans, in batches. The host
+// bounds each call; a failed or slow export loses that batch only.
+type SpanExporter interface {
+	ExportSpans(context.Context, []Span) error
+}
+
+// ParseTraceParent checks a W3C traceparent header value
+// (https://www.w3.org/TR/trace-context/#traceparent-header) and returns it
+// in the form the host keeps: lower case, without anything a later version
+// adds after the flags. It reports false for anything else, including an
+// all-zero trace or parent ID and version ff.
+func ParseTraceParent(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if len(s) < 55 || len(s) > 55 && (s[:2] == "00" || s[55] != '-') || len(s) > 512 {
+		return "", false
+	}
+	s = s[:55]
+	if s[2] != '-' || s[35] != '-' || s[52] != '-' {
+		return "", false
+	}
+	version, traceID, parentID, flags := s[:2], s[3:35], s[36:52], s[53:55]
+	for _, part := range []string{version, traceID, parentID, flags} {
+		for _, c := range part {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return "", false
+			}
+		}
+	}
+	if version == "ff" || strings.Trim(traceID, "0") == "" || strings.Trim(parentID, "0") == "" {
+		return "", false
+	}
+	return s, true
 }
 
 // Validate requires name, trusted time, scope, causal Event and trace. An

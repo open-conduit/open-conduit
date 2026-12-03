@@ -636,13 +636,14 @@ Verifies the signed tokens an OpenID Connect identity provider issues, so the co
 
 ### OpenTelemetry (OTLP) (`otlp`)
 
-Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings) to an OpenTelemetry collector over OTLP/HTTP. Registers: extension.
+Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings) and its trace spans (one for each lifecycle transition) to an OpenTelemetry collector over OTLP/HTTP. Registers: extension.
 
 Extension entry `config`:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `endpoint` |  | the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics is added when it has no path); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318 |
+| `endpoint` |  | the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics and /v1/traces are added when it has no path; with a path it is the metrics URL, and spans go to its /v1/traces); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318 |
+| `traces_endpoint` |  | the whole URL spans go to, when it isn't the one endpoint gives (/v1/traces is added when it has no path) |
 | `headers` |  | {"Authorization": "otlp-token"}: headers sent with each export, each value the name of one of the entry's secret_names |
 | `insecure` | `false` | allow a plain http:// endpoint other than a loopback one, whether from endpoint or the environment |
 

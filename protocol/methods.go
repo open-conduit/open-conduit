@@ -204,6 +204,7 @@ var Methods = []Method{
 	{Name: "task.wake", Direction: ExtensionToHost, Provides: "tasks", Contract: []string{"inproc.Host.WakeTask"}},
 	{Name: "telemetry.export", Direction: HostToExtension, Provides: "exporters", Contract: []string{"observability.Exporter.Export"}},
 	{Name: "telemetry.metrics", Direction: HostToExtension, Permission: PermissionTelemetryMetrics, Contract: []string{"observability.MetricExporter.ExportMetrics"}},
+	{Name: "telemetry.traces", Direction: HostToExtension, Permission: PermissionTelemetryTraces, Contract: []string{"observability.SpanExporter.ExportSpans"}},
 	{Name: "telemetry.sink", Direction: HostToExtension, Permission: PermissionTelemetrySink, Contract: []string{"inproc.Sink.Capture"}},
 	{Name: "telemetry.capture", Direction: ExtensionToHost, Permission: PermissionTelemetryCapture, Contract: []string{"inproc.Host.Capture"}},
 	{Name: "action.list", Direction: ExtensionToHost, Permission: PermissionActionSubmit, Contract: []string{"inproc.Host.Actions", "extension.ActionOffer"}},

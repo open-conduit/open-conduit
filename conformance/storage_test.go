@@ -607,6 +607,19 @@ func (b brokenViaTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, er
 	return b.Tx.AcceptEvent(e)
 }
 
+// brokenTraceParent stores Events without the traceparent of their
+// request, as a store might that kept Via and missed the newer field.
+type brokenTraceParent struct{ storage.Store }
+type brokenTraceParentTx struct{ storage.Tx }
+
+func (b brokenTraceParent) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenTraceParentTx{tx}) })
+}
+func (b brokenTraceParentTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
+	e.TraceParent = ""
+	return b.Tx.AcceptEvent(e)
+}
+
 // identityColumn allocates sequences as an identity column does under
 // concurrent writers: an Event takes its sequence when accepted and becomes
 // visible when its transaction ends, and other transactions run meanwhile,
@@ -854,6 +867,7 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"retired_event_keeps_identity_and_sequence", "wait woken by a retired event", func() storage.Store { return liveOnlyReferences{reference.New(), "wake"} }},
 		{"event_actor_round_trip", "event actor lost", func() storage.Store { return brokenActor{reference.New()} }},
 		{"event_actor_round_trip", "event via lost", func() storage.Store { return brokenVia{reference.New()} }},
+		{"event_actor_round_trip", "event traceparent lost", func() storage.Store { return brokenTraceParent{reference.New()} }},
 		{"atomic_route_work_kv_timer", "event leaked", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"timer_fire_rearm_rollback", "rollback was not atomic", func() storage.Store { return brokenAtomic{reference.New()} }},
 		{"lease_renew_survives_clock_step_back", "renewal after clock step back", func() storage.Store { return brokenStepBack{reference.New()} }},

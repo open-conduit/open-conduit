@@ -19,6 +19,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -85,6 +86,10 @@ type envelope struct {
 	Correlation string `json:"correlation,omitempty"`
 	ContentType string `json:"content_type,omitempty"`
 	Body        []byte `json:"body,omitempty"`
+	// TraceParent is the delivery's W3C traceparent, when the sender sent
+	// a valid one: each of its Events keeps it, so the run it starts links
+	// to the sender's trace.
+	TraceParent string `json:"trace_parent,omitempty"`
 }
 
 // Ingress is an entry's push ingress. Its only family is one-shot, so
@@ -145,7 +150,7 @@ func (in *Ingress) Push(_ context.Context, src extension.Source, d extension.Del
 		out.Events = append(out.Events, domain.Event{ID: domain.ID("webhook-" + id[:40]), Type: TypeDelivery, Source: in.Namespace,
 			DeliveryID: lane + "/" + d.ID, OccurredAt: received, ReceivedAt: received,
 			CorrelationKey: &domain.CorrelationKey{Source: in.Namespace, ExternalID: Thread(hook.Name, target, env.Correlation, d.ID)},
-			Data:           domain.Payload{Schema: SchemaDelivery, Data: data}})
+			Data:           domain.Payload{Schema: SchemaDelivery, Data: data}, TraceParent: env.TraceParent})
 	}
 	return out, nil
 }
@@ -412,6 +417,7 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 		}
 		dk, ck := hook.Keys()
 		env := envelope{Hook: hook.Name, ContentType: r.Header.Get("Content-Type"), Body: body}
+		env.TraceParent, _ = observability.ParseTraceParent(r.Header.Get("traceparent"))
 		// Without a delivery key, the forwarder's ID for the delivery is
 		// the same on each of its retries; straight from a sender, each
 		// POST is its own delivery.

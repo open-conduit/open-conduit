@@ -1007,6 +1007,22 @@ func (e remoteMetrics) ExportMetrics(ctx context.Context, metrics []observabilit
 	return e.r.p.Call(ctx, "telemetry.metrics", protocol.TelemetryMetricsParams{Metrics: metrics}, nil)
 }
 
+// SpanExporter returns the span exporter adapter (permission
+// telemetry.traces): each batch of the host's finished spans goes to the
+// package, bounded by the caller's context.
+func (r *Remote) SpanExporter() (observability.SpanExporter, bool) {
+	if !r.m.Allows(protocol.PermissionTelemetryTraces) {
+		return nil, false
+	}
+	return remoteSpans{r}, true
+}
+
+type remoteSpans struct{ r *Remote }
+
+func (e remoteSpans) ExportSpans(ctx context.Context, spans []observability.Span) error {
+	return e.r.p.Call(ctx, "telemetry.traces", protocol.TelemetryTracesParams{Spans: spans}, nil)
+}
+
 // Sinks reports whether the package receives the host's telemetry events
 // (permission telemetry.sink).
 func (r *Remote) Sinks() bool { return r.m.Allows(protocol.PermissionTelemetrySink) }
