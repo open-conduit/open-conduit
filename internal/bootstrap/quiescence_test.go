@@ -303,6 +303,106 @@ func TestOverdueBackupWaitsForTheFirstRequest(t *testing.T) {
 	}
 }
 
+// A daemon whose backup directory starts empty on every start (a container
+// on ephemeral disk) keeps the stored schedule: a short wake takes no
+// bundle, and an overdue one still waits for the first request.
+func TestBackupScheduleSurvivesAnEmptyBackupDirectory(t *testing.T) {
+	ctx := context.Background()
+	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
+	now := start
+	d := backupDaemon(t, now)
+	d.now = func() time.Time { return now }
+	d.coord = d.backups.db.(storage.Store)
+	d.scheduleBackup(ctx)
+	d.wg.Wait()
+	if len(bundleNames(t, d.o.BackupDir)) != 1 {
+		t.Fatal("first backup not taken")
+	}
+	restart := func() *daemon {
+		o := d.o
+		o.BackupDir = filepath.Join(t.TempDir(), "backups")
+		r := &daemon{o: o, log: d.log, now: func() time.Time { return now }, artifacts: d.artifacts, reported: map[string]string{}, reportedAt: map[string]time.Time{}, coord: d.coord}
+		if err := r.startBackups(d.backups.name, d.backups.db); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	now = start.Add(10 * time.Minute)
+	r := restart()
+	if want := start.Add(time.Hour); !r.backups.next.Equal(want) {
+		t.Fatalf("next backup on an empty disk %v, want the stored %v", r.backups.next, want)
+	}
+	r.scheduleBackup(ctx)
+	r.wg.Wait()
+	if n := len(bundleNames(t, r.o.BackupDir)); n != 0 {
+		t.Fatalf("a short wake on an empty disk took %d bundles", n)
+	}
+
+	now = start.Add(48 * time.Hour)
+	r = restart()
+	r.scheduleBackup(ctx)
+	r.wg.Wait()
+	if n := len(bundleNames(t, r.o.BackupDir)); n != 0 {
+		t.Fatalf("an overdue backup on an empty disk didn't wait for the first request: %d bundles", n)
+	}
+	r.requestServed()
+	r.scheduleBackup(ctx)
+	r.wg.Wait()
+	if n := len(bundleNames(t, r.o.BackupDir)); n != 1 {
+		t.Fatalf("%d bundles after the first request, want 1", n)
+	}
+}
+
+// A shipment owed for a bundle the backup directory no longer holds is
+// dropped and said so, not owed for ever.
+func TestShipmentOwedForALostBundleIsDropped(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	start := func(dir string) *daemon {
+		d := quietDaemon(f)
+		d.o.BackupInterval, d.o.BackupDir = 24*time.Hour, dir
+		if err := d.startBackups("test", fakeDatabase{}); err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, bundlePrefix+f.Clock.Now().UTC().Format(bundleLayout)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := start(dir)
+	owed := f.Clock.Now()
+	if !d.backups.shipDue.Equal(owed) || !d.backups.lostShipment.IsZero() {
+		t.Fatalf("with the bundle: due %v, lost %v", d.backups.shipDue, d.backups.lostShipment)
+	}
+	f.Clock.Advance(time.Minute)
+	d = start(t.TempDir())
+	if !d.backups.shipDue.IsZero() || !d.backups.lostShipment.Equal(owed) {
+		t.Fatalf("on an empty disk: due %v, lost %v, want nothing due and lost since %v", d.backups.shipDue, d.backups.lostShipment, owed)
+	}
+	q, err := d.quiescence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(q.Obligations, func(o management.QuiescenceObligation) bool { return o.Duty == dutyShipment }) {
+		t.Fatalf("a lost bundle is still owed: %+v", q.Obligations)
+	}
+	// The loss outlives the next wake, which is the operator's only sign
+	// that the destinations are behind.
+	f.Clock.Advance(time.Minute)
+	d = start(t.TempDir())
+	if !d.backups.lostShipment.Equal(owed) {
+		t.Fatalf("after another restart: lost %v, want %v", d.backups.lostShipment, owed)
+	}
+	// A shipment that lands everywhere clears it, across a restart too.
+	d.backups.targets = func() []shipTarget { return nil }
+	d.shipBundle(ctx, "conduit-none")
+	d = start(t.TempDir())
+	if !d.backups.lostShipment.IsZero() {
+		t.Fatalf("a landed shipment left the loss: %v", d.backups.lostShipment)
+	}
+}
+
 // A failed upload's retry is in the answer and survives a restart, so a
 // waker can't hold the off-site copy back until the next backup.
 func TestShipmentRetryIsAnObligation(t *testing.T) {
