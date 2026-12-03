@@ -121,6 +121,17 @@ type run struct {
 	seen     map[domain.ID]bool
 	folded   int // inbox events folded into the conversation
 	accepted int
+	// system and messages are the conversation as last saved, which Live
+	// shows while the attempt runs.
+	system   string
+	messages []Message
+}
+
+// show records the conversation as saved, for Live.
+func (rn *run) show(system string, messages []Message) {
+	rn.mu.Lock()
+	rn.system, rn.messages = system, slices.Clone(messages)
+	rn.mu.Unlock()
 }
 
 type handle struct{ rn *run }
@@ -499,6 +510,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	}
 	save := func() error {
 		th.At = e.o.Now().UTC()
+		rn.show(ts.system, th.Messages)
 		return e.saveThread(r.Work.ID, th)
 	}
 	s.publish = func() *domain.ArtifactRef { return e.transcript(ts.system, th.Messages) }
@@ -866,6 +878,30 @@ func (e *Executor) transcript(system string, messages []Message) *domain.Artifac
 	if e.o.Artifacts == nil || len(messages) == 0 {
 		return nil
 	}
+	b := encodeTranscript(system, messages)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	w, err := e.o.Artifacts.Create(ctx, TranscriptMediaType)
+	if err != nil {
+		return nil
+	}
+	if _, err := w.Write(b); err != nil {
+		_ = w.Close()
+		return nil
+	}
+	ref, err := w.Commit(ctx)
+	if err != nil {
+		return nil
+	}
+	return &ref
+}
+
+// encodeTranscript is the conversation in the transcript's form: one
+// message per line, the system message first.
+func encodeTranscript(system string, messages []Message) []byte {
+	if len(messages) == 0 {
+		return nil
+	}
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
@@ -875,21 +911,35 @@ func (e *Executor) transcript(system string, messages []Message) *domain.Artifac
 	for _, m := range messages {
 		_ = enc.Encode(m)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	w, err := e.o.Artifacts.Create(ctx, TranscriptMediaType)
-	if err != nil {
-		return nil
+	return b.Bytes()
+}
+
+// Live implements extension.LiveExecutor: the conversation so far, as
+// last saved, in the form of the transcript artifact the attempt's result
+// will publish. An attempt this instance doesn't hold, or one that has
+// ended, is not live: its conversation is in its transcript.
+func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	if _, err := w.Write(b.Bytes()); err != nil {
-		_ = w.Close()
-		return nil
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, extension.ErrNotLive
 	}
-	ref, err := w.Commit(ctx)
-	if err != nil {
-		return nil
+	rn.mu.Lock()
+	finished, system, messages := rn.finished, rn.system, rn.messages
+	rn.mu.Unlock()
+	if finished {
+		return nil, extension.ErrNotLive
 	}
-	return &ref
+	b := encodeTranscript(system, messages)
+	size := int64(len(b))
+	if tail > 0 && size > tail {
+		b = b[size-tail:]
+	}
+	return []extension.LiveOutput{{Name: "transcript", MediaType: TranscriptMediaType, Size: size, Content: b}}, nil
 }
 
 func firstNonEmpty(s ...string) string {
