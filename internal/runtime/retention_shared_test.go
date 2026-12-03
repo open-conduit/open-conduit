@@ -15,6 +15,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -411,5 +412,97 @@ func TestProductionRetriedDeleteKeepsItsClaim(t *testing.T) {
 	}
 	if got := claimRows(t, f, "core.retention.released.queue"); got > 3 {
 		t.Fatalf("retries left %d queue entries", got)
+	}
+}
+
+// forgetting is the fixture executor with a Forget that answers err, as a
+// package that leaves out the forget control (ErrUnsupported) or one whose
+// forget fails does.
+type forgetting struct {
+	*runtimetest.WaitExecutor
+	err   error
+	calls atomic.Int32
+}
+
+func (f *forgetting) Forget(context.Context, domain.ID) error {
+	f.calls.Add(1)
+	return f.err
+}
+
+// forgetSweep expires one attempt and sweeps it twice with an executor whose
+// Forget answers err, then reports the doctor's retention check and the
+// attempt's recorded forget failures.
+func forgetSweep(t *testing.T, err error) (executor *forgetting, released [][]domain.ID, check runtime.Check, failures int) {
+	t.Helper()
+	ctx := context.Background()
+	f := waitFixture(t, "reopen", waitOptions(true))
+	d := f.Driver.(*waitDriver)
+	id := finishedWithArtifacts(t, f, d, "forget", nil)
+	executor = &forgetting{WaitExecutor: d.ExecutorWithResume, err: err}
+	options := d.Options
+	options.Executors = map[string]extension.Executor{"fixture": executor}
+	options.KeptFinished = time.Hour
+	s, e := runtime.NewScheduler(f.Store, f.Clock.Now, d.Router, options)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.Clock.Advance(2 * time.Hour)
+	for range 2 {
+		r, e := s.SweepRetention(ctx, 10)
+		if e != nil {
+			t.Fatal(e)
+		}
+		released = append(released, r.Released)
+	}
+	for _, c := range runtime.Diagnose(ctx, f.Store, f.Clock.Now(), runtime.DoctorOptions{}) {
+		if c.Name == "retention" {
+			check = c
+		}
+	}
+	routingRead(t, f, func(tx storage.Tx) error {
+		rows, e := tx.List("core.retention", "")
+		for _, row := range rows {
+			var r struct {
+				ExecutionID domain.ID
+				ForgetError int
+			}
+			if e := json.Unmarshal(row.Value, &r); e == nil && r.ExecutionID == id {
+				failures = r.ForgetError
+			}
+		}
+		return e
+	})
+	return
+}
+
+// An executor that doesn't support Forget keeps no private state for the
+// attempt, so the sweep releases it at once and never asks again (#1069).
+func TestRetentionReleasesAnAttemptWhoseExecutorCannotForget(t *testing.T) {
+	executor, released, check, failures := forgetSweep(t, extension.ErrUnsupported)
+	if len(released[0]) != 1 || len(released[1]) != 0 {
+		t.Fatalf("released %v, want the attempt on the first sweep only", released)
+	}
+	if n := executor.calls.Load(); n != 1 {
+		t.Fatalf("Forget called %d times, want once", n)
+	}
+	if failures != 0 {
+		t.Fatalf("recorded %d forget failures, want none", failures)
+	}
+	if check.Status != runtime.CheckOK || check.Code != "current" {
+		t.Fatalf("retention check %+v, want current", check)
+	}
+}
+
+// Any other Forget error leaves the attempt pending and counts each failure.
+func TestRetentionRetriesAFailedForget(t *testing.T) {
+	executor, released, check, failures := forgetSweep(t, errors.New("state unavailable"))
+	if len(released[0]) != 0 || len(released[1]) != 0 {
+		t.Fatalf("released %v while Forget fails", released)
+	}
+	if n := executor.calls.Load(); n != 2 || failures != 2 {
+		t.Fatalf("Forget called %d times with %d failures recorded, want 2 and 2", n, failures)
+	}
+	if check.Code != "release_pending" {
+		t.Fatalf("retention check %+v, want release_pending", check)
 	}
 }

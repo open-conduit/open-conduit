@@ -842,7 +842,9 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 			forgotten = true
 			if executor, e := s.executorFor(AttemptState{Generation: r.Generation, Executor: r.Executor}); e == nil {
 				if f, ok := executor.(extension.ForgetExecutor); ok {
-					if e = f.Forget(ctx, r.ExecutionID); e != nil {
+					// ErrUnsupported is an executor that keeps no private
+					// state for the attempt, so there is nothing to forget.
+					if e = f.Forget(ctx, r.ExecutionID); e != nil && !errors.Is(e, extension.ErrUnsupported) {
 						forgotten = false
 					}
 				}
