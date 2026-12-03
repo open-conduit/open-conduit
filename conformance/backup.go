@@ -15,10 +15,12 @@ import (
 // The backup destination cases hold an extension.BackupDestination to its
 // contract whatever it stores bundles in: a file it puts reads back as the
 // same bytes, from any offset, in parts no longer than asked; a bundle is
-// listed only once it holds its manifest; putting a path again replaces
-// it; a put that fails, or whose reader ends early, leaves nothing of the
-// file behind; names that could escape the bundle are refused; and two
-// targets don't share contents. The host authenticates what it fetches, so
+// listed only once it holds its manifest; putting the same file again
+// succeeds, and putting a different one replaces it whole or fails and
+// keeps the first, so a destination may be write-once; a put that fails,
+// or whose reader ends early, leaves nothing of the file behind; names
+// that could escape the bundle are refused; and two targets don't share
+// contents. The host authenticates what it fetches, so
 // the cases never ask a destination to vouch for a bundle's integrity.
 //
 // A destination that also prunes (extension.BackupPruner) is held to the
@@ -127,7 +129,7 @@ func BackupCases() []BackupCase {
 		{"read_answers_from_the_offset_and_says_where_the_file_ends", backupReadRange},
 		{"only_bundles_holding_their_manifest_are_listed", backupListComplete},
 		{"an_unknown_bundle_has_no_files", backupUnknownBundle},
-		{"putting_a_path_again_replaces_it", backupReplace},
+		{"putting_a_path_again_keeps_one_whole_file", backupPutAgain},
 		{"a_failed_or_short_put_leaves_nothing", backupFailedPut},
 		{"names_that_leave_the_bundle_are_refused", backupUnsafeNames},
 		{"targets_share_nothing", backupTargetsApart},
@@ -417,16 +419,33 @@ func backupUnknownBundle(t testing.TB, f BackupFactory) error {
 	return nil
 }
 
-func backupReplace(t testing.TB, f BackupFactory) error {
+// A stored file isn't meant to change, so a destination may be write-once,
+// but the host retries a put whose outcome it never learned. Putting the
+// same file again succeeds and leaves it; putting a different one either
+// replaces it whole or fails and leaves the first. A put that succeeds
+// leaves a file of its size, and a path never holds a mix of the two.
+func backupPutAgain(t testing.TB, f BackupFactory) error {
 	h := f(t)
 	target := h.Target(t)
-	if err := putBackupFile(h.Destination, target, "b", "conduit.db", []byte("the first, longer content")); err != nil {
-		return err
-	}
-	if err := putBackupFile(h.Destination, target, "b", "conduit.db", []byte("second")); err != nil {
-		return err
+	first, second := []byte("the first, longer content"), []byte("second")
+	for range 2 {
+		if err := putBackupFile(h.Destination, target, "b", "conduit.db", first); err != nil {
+			return fmt.Errorf("putting the same file again: %w", err)
+		}
 	}
 	got, err := readBackupFile(h.Destination, target, "b", "conduit.db")
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(got, first) {
+		return fmt.Errorf("after putting the same file again it reads %q; want %q", got, first)
+	}
+	putErr := putBackupFile(h.Destination, target, "b", "conduit.db", second)
+	want := second
+	if putErr != nil {
+		want = first
+	}
+	got, err = readBackupFile(h.Destination, target, "b", "conduit.db")
 	if err != nil {
 		return err
 	}
@@ -434,8 +453,8 @@ func backupReplace(t testing.TB, f BackupFactory) error {
 	if err != nil {
 		return err
 	}
-	if string(got) != "second" || stored["conduit.db"] != 6 {
-		return fmt.Errorf("after putting it again the file reads %q and is listed as %d bytes; want %q, 6", got, stored["conduit.db"], "second")
+	if !bytes.Equal(got, want) || stored["conduit.db"] != int64(len(want)) {
+		return fmt.Errorf("after putting a different file (err %v) the path reads %q and is listed as %d bytes; want %q, %d", putErr, got, stored["conduit.db"], want, len(want))
 	}
 	return nil
 }

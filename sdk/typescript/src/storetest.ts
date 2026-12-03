@@ -201,16 +201,30 @@ export const backupCases: BackupCase[] = [
     },
   },
   {
-    name: "putting_a_path_again_replaces_it",
+    // A stored file isn't meant to change, so a destination may be
+    // write-once, but the host retries a put whose outcome it never
+    // learned. The same file again succeeds; a different one replaces it
+    // whole or fails and leaves the first.
+    name: "putting_a_path_again_keeps_one_whole_file",
     check: async (target) => {
       const d = await target();
-      await put(d, "b", "conduit.db", bytesOf("the first, longer content"));
-      await put(d, "b", "conduit.db", bytesOf("second"));
+      const first = "the first, longer content";
+      for (let i = 0; i < 2; i++)
+        await put(d, "b", "conduit.db", bytesOf(first));
+      const again = text(await readWhole(d, "b", "conduit.db"));
+      if (again !== first)
+        fail(
+          `after putting the same file again it reads ${show(again)}; want ${show(first)}`,
+        );
+      const refused = await rejects(
+        d.put("b", { path: "conduit.db", size: 6 }, bytesOf("second")),
+      );
+      const want = refused ? first : "second";
       const got = text(await readWhole(d, "b", "conduit.db"));
       const size = (await paths(d, "b")).get("conduit.db");
-      if (got !== "second" || size !== 6)
+      if (got !== want || size !== want.length)
         fail(
-          `after putting it again the file reads ${show(got)} and is listed as ${size} bytes; want "second", 6`,
+          `after putting a different file (refused ${refused}) the path reads ${show(got)} and is listed as ${size} bytes; want ${show(want)}, ${want.length}`,
         );
     },
   },

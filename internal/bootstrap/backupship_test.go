@@ -39,6 +39,9 @@ type memoryDestination struct {
 	clock    time.Time
 	modified map[string]time.Time
 	deleted  []string
+	// writeOnce refuses a put to a path it holds, as a bucket that
+	// requires conditional writes does.
+	writeOnce bool
 }
 
 func newMemoryDestination() *memoryDestination {
@@ -57,6 +60,9 @@ func (m *memoryDestination) Put(_ context.Context, _ extension.BackupTarget, bun
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, held := m.files[bundle+"/"+f.Path]; held && m.writeOnce {
+		return errors.New("write-once: the path is already held")
+	}
 	m.files[bundle+"/"+f.Path] = data
 	m.order = append(m.order, f.Path)
 	if m.modified == nil {
@@ -170,12 +176,14 @@ func TestScheduledBundleIsShippedManifestLast(t *testing.T) {
 }
 
 // A failed upload doesn't fail the backup, is reported with how far it got,
-// isn't listed, and is tried again until it lands.
+// isn't listed, and is tried again until it lands. The retry puts only what
+// didn't land, so it succeeds at a write-once destination.
 func TestFailedShipmentIsReportedAndRetried(t *testing.T) {
 	ctx := context.Background()
 	start := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)
 	d := backupDaemon(t, start)
 	m := newMemoryDestination()
+	m.writeOnce = true
 	m.failPut = func(p string) error {
 		if p == extension.BackupManifest {
 			return errors.New("bucket refused")
@@ -200,9 +208,13 @@ func TestFailedShipmentIsReportedAndRetried(t *testing.T) {
 		t.Fatalf("retry at %v, want %v", d.backups.shipDue, want)
 	}
 	m.failPut = nil
+	before := len(m.order)
 	shipOwed(ctx, d, start.Add(backupRetry))
 	if got, _ := m.List(ctx, extension.BackupTarget{}); len(got) != 1 {
-		t.Fatalf("after the retry: %v", got)
+		t.Fatalf("after the retry: %v (%s)", got, d.backups.shipped["offsite"].problem)
+	}
+	if retried := m.order[before:]; !slices.Equal(retried, []string{extension.BackupManifest}) {
+		t.Fatalf("the retry put %v; want only the manifest that didn't land", retried)
 	}
 	if got := d.reportedCode("backup_destination", "offsite"); got != "" || !d.backups.shipDue.IsZero() {
 		t.Fatalf("still reported after landing: %q, due %v", got, d.backups.shipDue)
@@ -218,6 +230,7 @@ func TestFailedShipmentIsReportedAndRetried(t *testing.T) {
 		t.Fatal("checking one bundle listed the whole destination")
 	}
 	// A held file at the wrong size is not held, so it is put again.
+	m.writeOnce = false
 	m.mu.Lock()
 	m.files["conduit-20261102T090000Z/"+extension.BackupManifest] = []byte("x")
 	m.mu.Unlock()

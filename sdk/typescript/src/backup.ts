@@ -106,8 +106,12 @@ export interface BackupDestinationSpec<S extends Type<unknown>> {
    * Stores one file, reading body to its end: exactly file.size bytes,
    * after which the loop over body finishes. The file must become visible
    * only once all of it is stored, so if body throws (the host's reader
-   * failed, or it aborted the upload) nothing of it may show. Putting a
-   * path again replaces it. Refuse a bundle or path that isn't
+   * failed, or it aborted the upload) nothing of it may show. A stored
+   * file isn't meant to change, so a destination may be write-once: the
+   * host puts a path it holds only to retry a put whose outcome it never
+   * learned. Putting a held path then succeeds for the same file and
+   * throws for another, keeping what it holds; a destination that replaces
+   * a path replaces it whole. Refuse a bundle or path that isn't
    * validBackupBundle or validBackupPath. ctx.signal aborts when the
    * upload is abandoned.
    */

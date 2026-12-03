@@ -308,7 +308,6 @@ func storedFiles(ctx context.Context, t shipTarget, name string, limit time.Dura
 type bundlePart struct {
 	name, dir string
 	files     []extension.BackupFile
-	shared    bool
 }
 
 // bundleParts are what a destination needs to restore a bundle: its shared
@@ -331,15 +330,17 @@ func bundleParts(dir, name string) ([]bundlePart, error) {
 		if err != nil {
 			return nil, fmt.Errorf("backup: bundle %s needs %s: %w", name, s.Name, err)
 		}
-		parts = append(parts, bundlePart{name: s.Name, dir: partDir, shared: true, files: []extension.BackupFile{{Path: s.File, Size: info.Size()}}})
+		parts = append(parts, bundlePart{name: s.Name, dir: partDir, files: []extension.BackupFile{{Path: s.File, Size: info.Size()}}})
 	}
 	return append(parts, bundlePart{name: name, dir: dir, files: files}), nil
 }
 
 // putBundle stores a bundle and the shared parts it needs, and checks that the
-// destination holds every file at its size before calling it shipped. A shared
-// part is immutable, so one already there isn't sent again, and what it asked
-// about and found there isn't asked about a second time.
+// destination holds every file at its size before calling it shipped. A
+// stored file never changes, so one already there at its size isn't sent
+// again: a retry puts only what an earlier attempt didn't land, and a
+// write-once destination never sees a put it must refuse. What it asked
+// about and found whole isn't asked about a second time.
 func putBundle(ctx context.Context, t shipTarget, dir, name string, limit time.Duration) (int, int64, error) {
 	parts, err := bundleParts(dir, name)
 	if err != nil {
@@ -354,18 +355,20 @@ func putBundle(ctx context.Context, t shipTarget, dir, name string, limit time.D
 	done, sent := 0, 0
 	var written []bundlePart
 	for _, p := range parts {
-		if p.shared {
-			stored, err := storedFiles(ctx, t, p.name, limit)
-			if err != nil {
-				return 0, 0, &shipFailure{done, count, fmt.Errorf("checking %s: %w", p.name, err)}
-			}
-			if firstMissing(p.files, stored) < 0 {
-				done += len(p.files)
-				continue
-			}
+		stored, err := storedFiles(ctx, t, p.name, limit)
+		if err != nil {
+			return 0, 0, &shipFailure{done, count, fmt.Errorf("checking %s: %w", p.name, err)}
+		}
+		if firstMissing(p.files, stored) < 0 {
+			done += len(p.files)
+			continue
 		}
 		written = append(written, p)
 		for _, f := range p.files {
+			if firstMissing([]extension.BackupFile{f}, stored) < 0 {
+				done++
+				continue
+			}
 			r, err := os.Open(filepath.Join(p.dir, filepath.FromSlash(f.Path)))
 			if err != nil {
 				return 0, 0, &shipFailure{done, count, err}

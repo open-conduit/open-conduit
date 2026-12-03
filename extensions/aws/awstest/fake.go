@@ -64,6 +64,10 @@ type Server struct {
 	next     int                       // the last upload ID's number
 	// FailS3 refuses a PUT of a bucket/key it returns true for.
 	FailS3 func(key string) bool
+	// RequireConditionalWrites denies a PUT or multipart completion
+	// without If-None-Match: *, as a policy requiring s3:if-none-match
+	// does: a write-once bucket.
+	RequireConditionalWrites bool
 	// S3PageSize bounds a listing's page; zero is 1000.
 	S3PageSize int
 	// S3Listed, when set, is told the prefix of every object listing.

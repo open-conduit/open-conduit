@@ -42,7 +42,17 @@ type BackupFile struct {
 // server-side encryption are the destination owner's policy.
 type BackupDestination interface {
 	// Put stores one file, reading r to its end. A file must become visible
-	// only once all of it is stored, and putting a path again replaces it.
+	// only once all of it is stored.
+	//
+	// A stored file is never meant to change: the host doesn't put a path
+	// the destination already holds at the file's size, except to retry a
+	// put whose outcome it never learned. So a destination may be
+	// write-once. Putting a path it already holds then either succeeds,
+	// when what it holds is the same file, or fails and leaves what it
+	// holds; one that can't compare contents may take a file of the same
+	// size as the same file. A destination that does replace a path
+	// replaces it whole. Either way a path never holds a mix of two puts,
+	// and a put that succeeds leaves a file of its size there.
 	Put(ctx context.Context, t BackupTarget, bundle string, f BackupFile, r io.Reader) error
 	// List names the complete bundles: those holding BackupManifest.
 	List(ctx context.Context, t BackupTarget) ([]string, error)
