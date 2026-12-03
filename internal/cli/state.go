@@ -264,6 +264,26 @@ type DestinationBundles struct {
 	Bundles     []string `json:"bundles"`
 }
 
+// PruneOptions are `backup prune`'s choices: keep the newest Keep scheduled
+// bundles, and any made within KeepWithin.
+type PruneOptions struct {
+	ConfigPath string
+	Keep       int
+	KeepWithin time.Duration
+}
+
+// DestinationPrune is what a prune did: the complete bundles kept, the
+// bundles removed (cut-short ones included), how many shared parts went,
+// and how many unneeded names it left because something was stored under
+// them recently (a shipment may be in flight).
+type DestinationPrune struct {
+	Destination string   `json:"destination"`
+	Kept        []string `json:"kept"`
+	Removed     []string `json:"removed"`
+	Parts       int      `json:"parts_removed"`
+	Recent      int      `json:"left_recent"`
+}
+
 // KeyPair is a new signing key: the private half went to Path.
 type KeyPair struct {
 	Path      string `json:"path"`
@@ -293,8 +313,11 @@ type StateOps struct {
 	// authenticating it.
 	ListDestination func(ctx context.Context, name string, o RestoreOptions) (DestinationBundles, error)
 	FetchBundle     func(ctx context.Context, name, bundle, destination string, o RestoreOptions) (BackupInfo, error)
-	Check           func(ctx context.Context, stateDir string) (StateReport, error)
-	RecoverOperator func(ctx context.Context, stateDir, tokenPath string) error
+	// PruneDestination removes a destination's bundles beyond those kept,
+	// and the shared parts no remaining bundle names.
+	PruneDestination func(ctx context.Context, name string, o PruneOptions) (DestinationPrune, error)
+	Check            func(ctx context.Context, stateDir string) (StateReport, error)
+	RecoverOperator  func(ctx context.Context, stateDir, tokenPath string) error
 	// LastStop reads a stopped daemon's record of its latest stop while
 	// quiescent.
 	LastStop func(ctx context.Context, stateDir string) (LastStop, error)
@@ -342,7 +365,7 @@ func (o *operator) backup(args []string) int {
 		return usageError(o.errOut, "offline state commands are not available in this binary")
 	}
 	if len(args) < 2 {
-		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned]")
+		return usageError(o.errOut, "expected backup keygen FILE | backup create DEST [--unsigned] | backup verify BUNDLE | backup restore BUNDLE (--to DIR | --in-place) [--start-config FILE] [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned] [--take-over-storage] [--config FILE] | backup restore-replica DATABASE --to DIR [--artifacts-from DIR | --artifacts NAME --artifacts-location LOC] [--archive-from DIR] [--start-config FILE] | backup list DESTINATION | backup fetch DESTINATION BUNDLE DIR [--trust-key KEYS] [--accept-unsigned] | backup prune DESTINATION --keep N [--keep-within DURATION]")
 	}
 	f := newFlags("backup", "to", "database-backend", "database-location", "database-password-command", "database-password-file", "artifacts", "artifacts-location", "archive", "archive-location", "archive-password-command", "archive-password-file", "artifacts-command", "artifacts-from", "archive-from", "config", "start-config", "trust-key")
 	artifactArgs := f.repeated("artifacts-arg")
@@ -352,6 +375,8 @@ func (o *operator) backup(args []string) int {
 	unsigned := f.fs.Bool("unsigned", false, "")
 	acceptUnsigned := f.fs.Bool("accept-unsigned", false, "")
 	takeOver := f.fs.Bool("take-over-storage", false, "")
+	keep := f.fs.Int("keep", 0, "")
+	keepWithin := f.fs.Duration("keep-within", 0, "")
 	pos, err := f.parse(args[1:])
 	want := 1
 	if args[0] == "fetch" {
@@ -374,7 +399,15 @@ func (o *operator) backup(args []string) int {
 	if args[0] != "restore" && f.get("database-backend") != "" {
 		return usageError(o.errOut, "--database-backend goes with backup restore BUNDLE, to restore its state into another storage backend")
 	}
+	if args[0] != "prune" && (*keep != 0 || *keepWithin != 0) {
+		return usageError(o.errOut, "--keep and --keep-within go with backup prune DESTINATION")
+	}
 	switch args[0] {
+	case "prune":
+		if *keep < 1 || *keepWithin < 0 {
+			return usageError(o.errOut, "backup prune DESTINATION needs --keep N (1 or more), and takes --keep-within DURATION to keep bundles newer than that too")
+		}
+		return o.emit(o.env.State.PruneDestination(cx, pos[0], PruneOptions{ConfigPath: o.configPath(f.get("config")), Keep: *keep, KeepWithin: *keepWithin}))
 	case "list":
 		return o.emit(o.env.State.ListDestination(cx, pos[0], RestoreOptions{ConfigPath: o.configPath(f.get("config"))}))
 	case "fetch":

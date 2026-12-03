@@ -35,6 +35,10 @@ type memoryDestination struct {
 	failPut func(path string) error
 	extra   []extension.BackupFile
 	lists   int
+	// clock dates each put, and modified holds the dates, for a prune.
+	clock    time.Time
+	modified map[string]time.Time
+	deleted  []string
 }
 
 func newMemoryDestination() *memoryDestination {
@@ -55,6 +59,35 @@ func (m *memoryDestination) Put(_ context.Context, _ extension.BackupTarget, bun
 	defer m.mu.Unlock()
 	m.files[bundle+"/"+f.Path] = data
 	m.order = append(m.order, f.Path)
+	if m.modified == nil {
+		m.modified = map[string]time.Time{}
+	}
+	m.modified[bundle+"/"+f.Path] = m.clock
+	return nil
+}
+
+func (m *memoryDestination) Stored(context.Context, extension.BackupTarget) ([]extension.BackupStored, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	newest := map[string]time.Time{}
+	for k := range m.files {
+		name, _, _ := strings.Cut(k, "/")
+		if at, ok := newest[name]; !ok || m.modified[k].After(at) {
+			newest[name] = m.modified[k]
+		}
+	}
+	var out []extension.BackupStored
+	for name, at := range newest {
+		out = append(out, extension.BackupStored{Name: name, Modified: at})
+	}
+	return out, nil
+}
+
+func (m *memoryDestination) Delete(_ context.Context, _ extension.BackupTarget, bundle, path string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.files, bundle+"/"+path)
+	m.deleted = append(m.deleted, bundle+"/"+path)
 	return nil
 }
 

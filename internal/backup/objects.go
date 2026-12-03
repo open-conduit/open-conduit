@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -60,6 +61,30 @@ func SharedParts(bundle string) ([]SharedPart, error) {
 	if err != nil {
 		return nil, err
 	}
+	return sharedParts(m)
+}
+
+// ManifestParts reads a manifest's bytes, as a destination holds them: when
+// the bundle was made and the stored parts it needs, each named once. A
+// manifest this binary can't fully read is an error, since the bundle might
+// need anything.
+func ManifestParts(raw []byte) (time.Time, []SharedPart, error) {
+	m, err := parseManifest(raw)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	parts, err := sharedParts(m)
+	return m.CreatedAt, parts, err
+}
+
+// IsSharedPart says whether name is a stored part's: a segment's or an
+// object's.
+func IsSharedPart(name string) bool {
+	_, _, ok := partFile(name)
+	return ok
+}
+
+func sharedParts(m manifest) ([]SharedPart, error) {
 	if err := checkObjects(m.SharedArtifacts); err != nil {
 		return nil, err
 	}

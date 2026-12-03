@@ -32,7 +32,7 @@ import (
 
 // StateOps are the offline state operations for the operator CLI.
 func StateOps() *cli.StateOps {
-	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn, ReleaseStop: ReleaseStop, ReleaseStopIn: ReleaseStopIn}
+	return &cli.StateOps{ListDestination: ListDestination, FetchBundle: FetchBundle, PruneDestination: PruneDestination, Keygen: backup.GenerateKey, Backup: BackupState, Verify: VerifyBundle, Restore: RestoreState, RestoreInPlace: RestoreInPlace, RestoreReplica: RestoreReplica, RestoreReplicaInPlace: RestoreReplicaInPlace, Check: CheckState, RecoverOperator: RecoverOperator, LastStop: LastStop, LastStopIn: LastStopIn, ReleaseStop: ReleaseStop, ReleaseStopIn: ReleaseStopIn}
 }
 
 // locked opens a stopped instance's state directory under its daemon lock.
