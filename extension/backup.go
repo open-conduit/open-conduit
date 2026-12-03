@@ -5,6 +5,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -52,6 +53,27 @@ type BackupDestination interface {
 	// Read returns up to length bytes of a file from offset, and whether
 	// they reach its end.
 	Read(ctx context.Context, t BackupTarget, bundle, path string, offset int64, length int) ([]byte, bool, error)
+}
+
+// BackupStored is a name a target holds files under (a bundle, whole or cut
+// short, or a part bundles share) and when the newest of them was stored.
+type BackupStored struct {
+	Name     string
+	Modified time.Time
+}
+
+// BackupPruner is the optional delete side of a BackupDestination, for a
+// type declared with prune (protocol.BackupDestinationDecl.Prune). With it
+// the host prunes a destination to the bundles an operator keeps: it alone
+// knows which shared parts a bundle names, so which may go is its call, not
+// the destination's.
+type BackupPruner interface {
+	// Stored names everything the target holds a file under, complete or
+	// not, each once, with the time the newest of its files was stored.
+	Stored(ctx context.Context, t BackupTarget) ([]BackupStored, error)
+	// Delete removes one file. Deleting a file the target doesn't hold is
+	// not an error, so a prune cut short can run again.
+	Delete(ctx context.Context, t BackupTarget, bundle, path string) error
 }
 
 var (

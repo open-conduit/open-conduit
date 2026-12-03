@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"sync"
 
 	"github.com/open-conduit/open-conduit/extension"
@@ -55,6 +56,21 @@ func (s *Server) backupTarget(p protocol.BackupTargetParams) (extension.BackupDe
 	return d, extension.BackupTarget{Name: p.Name, Config: p.Config.Domain()}, nil
 }
 
+// backupPruner is a destination's delete side, which only a type declared
+// with prune serves.
+func (s *Server) backupPruner(method string, p protocol.BackupTargetParams) (extension.BackupPruner, extension.BackupTarget, error) {
+	d, t, err := s.backupTarget(p)
+	if err != nil {
+		return nil, t, err
+	}
+	pruner, ok := d.(extension.BackupPruner)
+	declared := slices.ContainsFunc(s.ext.Manifest.Provides.BackupDestinations, func(x protocol.BackupDestinationDecl) bool { return x.Type == p.Type && x.Prune })
+	if !ok || !declared {
+		return nil, t, notFound(method)
+	}
+	return pruner, t, nil
+}
+
 func (s *Server) backupDestination(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	switch method {
 	case "backup_destination.write":
@@ -104,6 +120,34 @@ func (s *Server) backupDestination(ctx context.Context, method string, raw json.
 			out.Files = append(out.Files, protocol.BackupFileEntry{Path: f.Path, Size: f.Size})
 		}
 		return out, nil
+	case "backup_destination.stored":
+		var p protocol.BackupStoredParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		d, t, err := s.backupPruner(method, p.Target)
+		if err != nil {
+			return nil, err
+		}
+		stored, err := d.Stored(ctx, t)
+		if err != nil {
+			return nil, err
+		}
+		out := protocol.BackupStoredResult{Stored: make([]protocol.BackupStoredEntry, 0, len(stored))}
+		for _, x := range stored {
+			out.Stored = append(out.Stored, protocol.BackupStoredEntry{Name: x.Name, Modified: x.Modified})
+		}
+		return out, nil
+	case "backup_destination.delete":
+		var p protocol.BackupDeleteParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		d, t, err := s.backupPruner(method, p.Target)
+		if err != nil {
+			return nil, err
+		}
+		return struct{}{}, d.Delete(ctx, t, p.Bundle, p.Path)
 	}
 	var p protocol.BackupReadParams
 	if err := jsonrpc.Params(raw, &p); err != nil {

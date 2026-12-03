@@ -162,6 +162,8 @@ var Methods = []Method{
 	{Name: "backup_destination.list", Direction: HostToExtension, Provides: "backup_destinations", Contract: []string{"extension.BackupDestination.List"}},
 	{Name: "backup_destination.files", Direction: HostToExtension, Provides: "backup_destinations", Contract: []string{"extension.BackupDestination.Files"}},
 	{Name: "backup_destination.read", Direction: HostToExtension, Provides: "backup_destinations", Contract: []string{"extension.BackupDestination.Read"}},
+	{Name: "backup_destination.stored", Direction: HostToExtension, Provides: "backup_destinations.prune", Contract: []string{"extension.BackupPruner.Stored", "extension.BackupStored"}},
+	{Name: "backup_destination.delete", Direction: HostToExtension, Provides: "backup_destinations.prune", Contract: []string{"extension.BackupPruner.Delete"}},
 	{Name: "credential.verify", Direction: HostToExtension, Provides: "verifiers", Contract: []string{"extension.CredentialVerifier.Verify", "extension.CredentialCheck", "extension.VerifiedCredential", "extension.IssuerConfigSchema"}},
 
 	// Namespaced KV (mandatory, never negotiated) and read-only state.

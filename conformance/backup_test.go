@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/extension"
@@ -18,14 +19,17 @@ import (
 // backupDefects are the negative controls' defects.
 type backupDefects struct {
 	corrupting, listingPartial, eager, trusting, shared bool
+	// The prune side's defects.
+	storingComplete, deletingBundle, strictDelete, deletingUnsafe bool
 }
 
 // refDestination is a reference backup destination in memory, keyed by
 // target name.
 type refDestination struct {
 	backupDefects
-	mu    sync.Mutex
-	files map[string][]byte
+	mu       sync.Mutex
+	files    map[string][]byte
+	modified map[string]time.Time
 }
 
 func (d *refDestination) target(t extension.BackupTarget) string {
@@ -56,6 +60,48 @@ func (d *refDestination) Put(_ context.Context, t extension.BackupTarget, bundle
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.files[d.key(t, bundle, f.Path)] = body
+	d.modified[d.key(t, bundle, f.Path)] = time.Now()
+	return nil
+}
+
+func (d *refDestination) Stored(_ context.Context, t extension.BackupTarget) ([]extension.BackupStored, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	newest := map[string]time.Time{}
+	for k := range d.files {
+		rest, ok := strings.CutPrefix(k, d.target(t)+"\x00")
+		if !ok {
+			continue
+		}
+		bundle, path, _ := strings.Cut(rest, "\x00")
+		if d.storingComplete && path != extension.BackupManifest {
+			continue
+		}
+		if at := d.modified[k]; at.After(newest[bundle]) {
+			newest[bundle] = at
+		}
+	}
+	out := make([]extension.BackupStored, 0, len(newest))
+	for name, at := range newest {
+		out = append(out, extension.BackupStored{Name: name, Modified: at})
+	}
+	return out, nil
+}
+
+func (d *refDestination) Delete(_ context.Context, t extension.BackupTarget, bundle, path string) error {
+	if !d.deletingUnsafe && (!extension.ValidBackupBundle(bundle) || !extension.ValidBackupPath(path)) {
+		return errors.New("unsafe name")
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.files[d.key(t, bundle, path)]; !ok && d.strictDelete {
+		return errors.New("not found")
+	}
+	for k := range d.files {
+		if k == d.key(t, bundle, path) || (d.deletingBundle && strings.HasPrefix(k, d.key(t, bundle, ""))) {
+			delete(d.files, k)
+		}
+	}
 	return nil
 }
 
@@ -114,7 +160,7 @@ func (d *refDestination) Read(_ context.Context, t extension.BackupTarget, bundl
 
 func refBackup(defects backupDefects) conformance.BackupFactory {
 	return func(t testing.TB) conformance.BackupHarness {
-		d := &refDestination{backupDefects: defects, files: map[string][]byte{}}
+		d := &refDestination{backupDefects: defects, files: map[string][]byte{}, modified: map[string]time.Time{}}
 		var n atomic.Int64
 		return conformance.BackupHarness{Destination: d, Target: func(testing.TB) extension.BackupTarget {
 			return extension.BackupTarget{Name: fmt.Sprintf("target-%d", n.Add(1))}
@@ -138,15 +184,24 @@ func TestWeakenedBackupDestinationsAreRejected(t *testing.T) {
 		{"eager", backupDefects{eager: true}, "a_failed_or_short_put_leaves_nothing"},
 		{"trusting", backupDefects{trusting: true}, "names_that_leave_the_bundle_are_refused"},
 		{"shared", backupDefects{shared: true}, "targets_share_nothing"},
+		{"storing_complete", backupDefects{storingComplete: true}, "stored_names_every_bundle_and_part_once"},
+		{"deleting_bundle", backupDefects{deletingBundle: true}, "delete_removes_one_file_and_a_bundle_without_its_manifest_is_not_listed"},
+		{"strict_delete", backupDefects{strictDelete: true}, "deleting_what_is_not_there_is_no_error"},
+		{"deleting_unsafe", backupDefects{deletingUnsafe: true}, "delete_refuses_names_that_leave_the_bundle"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			for _, bc := range conformance.BackupCases() {
+			matched := false
+			for _, bc := range append(conformance.BackupCases(), conformance.BackupPruneCases()...) {
 				if bc.Name != c.fails {
 					continue
 				}
+				matched = true
 				if err := bc.Check(t, refBackup(c.d)); err == nil {
 					t.Errorf("the %s destination passed %s", c.name, c.fails)
 				}
+			}
+			if !matched {
+				t.Errorf("no case is named %s", c.fails)
 			}
 		})
 	}

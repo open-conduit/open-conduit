@@ -897,10 +897,14 @@ type TunnelDecl struct {
 
 // BackupDestinationDecl declares a backup destination type
 // (settings.backup.destinations). Fields describe its config's fields
-// (FieldDecl).
+// (FieldDecl). Prune says the package also lists everything a target holds
+// and deletes files (extension.BackupPruner), through
+// backup_destination.stored and backup_destination.delete, so the host can
+// prune a destination to the bundles an operator keeps.
 type BackupDestinationDecl struct {
 	Type   string      `json:"type"`
 	Fields []FieldDecl `json:"fields,omitempty"`
+	Prune  bool        `json:"prune,omitempty"`
 }
 
 // VerifierDecl declares a credential verifier type (a trusted issuer's
@@ -1494,6 +1498,9 @@ func (m Manifest) Enabled() []string {
 	}
 	set("tunnels", len(p.Tunnels) > 0)
 	set("backup_destinations", len(p.BackupDestinations) > 0)
+	for _, x := range p.BackupDestinations {
+		set("backup_destinations.prune", x.Prune)
+	}
 	set("verifiers", len(p.Verifiers) > 0)
 	set("secret_schemes", len(p.SecretSchemes) > 0)
 	for _, x := range p.SecretSchemes {

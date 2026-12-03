@@ -92,9 +92,11 @@ import {
   type AcceptedEvent,
   type Authority,
   BackupAbortParams,
+  BackupDeleteParams,
   BackupFilesParams,
   BackupListParams,
   BackupReadParams,
+  BackupStoredParams,
   BackupWriteParams,
   type CertificationFile,
   CheckRunParams,
@@ -1470,7 +1472,8 @@ export class Extension {
    * backup_destinations): settings.backup.destinations may then name the
    * type, whose config validate (kind backup_destination) checks against
    * spec.config and spec.validate, and the host stores bundles with it
-   * through backup_destination.*.
+   * through backup_destination.*. With spec.stored and spec.delete it is
+   * declared prunable (manifest prune).
    */
   backupDestination<S extends Type<unknown> = Type<Record<string, unknown>>>(
     type: string,
@@ -1480,10 +1483,16 @@ export class Extension {
       throw new Error(
         `sdk: backup destination type ${type} is registered twice`,
       );
+    const prune = spec.stored !== undefined;
+    if (prune !== (spec.delete !== undefined))
+      throw new Error(
+        `sdk: backup destination type ${type} needs both stored and delete to prune`,
+      );
     this.#backups.set(type, backupHandler(spec, validateConfig));
     (this.manifest.provides.backup_destinations ??= []).push({
       type,
       ...(spec.fields && spec.fields.length > 0 ? { fields: spec.fields } : {}),
+      ...(prune ? { prune: true } : {}),
     });
     return this;
   }
@@ -2603,6 +2612,16 @@ export class Server {
         });
       case "backup_destination.read":
         return this.#uploads.read(params(BackupReadParams, raw), {
+          host: this.host,
+          signal,
+        });
+      case "backup_destination.stored":
+        return this.#uploads.stored(params(BackupStoredParams, raw), {
+          host: this.host,
+          signal,
+        });
+      case "backup_destination.delete":
+        return this.#uploads.delete(params(BackupDeleteParams, raw), {
           host: this.host,
           signal,
         });

@@ -140,7 +140,7 @@ func Build(o Options) *sdk.Extension {
 		{Name: "region", Help: "the bucket's region, such as eu-west-2", Required: true},
 		{Name: "prefix", Help: "a key prefix to put bundles under"},
 		{Name: "endpoint", Help: "an endpoint to call instead of S3's regional one (a VPC endpoint, an emulator, an S3-compatible store), addressed path-style"},
-	}}}
+	}, Prune: true}}
 	ext.BackupDestinations = map[string]extension.BackupDestination{S3Destination: &s3Store{o: o, keys: keys}}
 	tools{st}.register(ext)
 	ext.Check(Name, st.check)

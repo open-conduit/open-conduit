@@ -619,10 +619,15 @@ func (r *Remote) Tunnel(typ string) (extension.TunnelProvider, bool) {
 }
 
 // BackupDestination returns the backup destination adapter of a declared
-// type.
+// type. A type declared with prune gets an adapter that is also an
+// extension.BackupPruner, each Stored and Delete one backup_destination.stored
+// or backup_destination.delete call.
 func (r *Remote) BackupDestination(typ string) (extension.BackupDestination, bool) {
 	for _, d := range r.m.Provides.BackupDestinations {
 		if d.Type == typ {
+			if d.Prune {
+				return &remoteBackupPruner{remoteBackupDestination{r: r, typ: typ}}, true
+			}
 			return &remoteBackupDestination{r: r, typ: typ}, true
 		}
 	}
@@ -1378,6 +1383,24 @@ func (d *remoteBackupDestination) Files(ctx context.Context, t extension.BackupT
 		files = append(files, extension.BackupFile{Path: f.Path, Size: f.Size})
 	}
 	return files, nil
+}
+
+type remoteBackupPruner struct{ remoteBackupDestination }
+
+func (d *remoteBackupPruner) Stored(ctx context.Context, t extension.BackupTarget) ([]extension.BackupStored, error) {
+	var out protocol.BackupStoredResult
+	if err := d.r.p.Call(ctx, "backup_destination.stored", protocol.BackupStoredParams{Target: d.target(t)}, &out); err != nil {
+		return nil, err
+	}
+	stored := make([]extension.BackupStored, 0, len(out.Stored))
+	for _, x := range out.Stored {
+		stored = append(stored, extension.BackupStored{Name: x.Name, Modified: x.Modified})
+	}
+	return stored, nil
+}
+
+func (d *remoteBackupPruner) Delete(ctx context.Context, t extension.BackupTarget, bundle, path string) error {
+	return d.r.p.Call(ctx, "backup_destination.delete", protocol.BackupDeleteParams{Target: d.target(t), Bundle: bundle, Path: path}, nil)
 }
 
 func (d *remoteBackupDestination) Read(ctx context.Context, t extension.BackupTarget, bundle, path string, offset int64, length int) ([]byte, bool, error) {

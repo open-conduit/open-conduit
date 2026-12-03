@@ -290,11 +290,102 @@ export const backupCases: BackupCase[] = [
   },
 ];
 
-/** Runs every backup destination case, rejecting with the first a destination breaks (conformance.RunBackup). */
+/** The shared cases a destination declared prunable passes as well (conformance.BackupPruneCases). */
+export const backupPruneCases: BackupCase[] = [
+  {
+    name: "stored_names_every_bundle_and_part_once",
+    check: async (target) => {
+      const d = await target();
+      const other = await target();
+      for (const [b, p] of [
+        ["conduit-1", "conduit.db"],
+        ["conduit-1", "artifacts/ab/cd"],
+        ["conduit-1", BackupManifest],
+        ["conduit-2", "conduit.db"],
+        ["artifact-object-ab", "content"],
+      ] as const)
+        await put(d, b, p, bytesOf("x"));
+      await put(other, "elsewhere", "conduit.db", bytesOf("x"));
+      const stored = await d.stored();
+      for (const s of stored)
+        if (Number.isNaN(s.modified.getTime()) || s.modified.getTime() <= 0)
+          fail(`stored names ${s.name} with no time`);
+      const names = stored.map((s) => s.name).sort();
+      const want = ["artifact-object-ab", "conduit-1", "conduit-2"];
+      if (show(names) !== show(want))
+        fail(`stored names ${show(names)}; want ${show(want)}`);
+    },
+  },
+  {
+    name: "delete_removes_one_file_and_a_bundle_without_its_manifest_is_not_listed",
+    check: async (target) => {
+      const d = await target();
+      for (const b of ["conduit-1", "conduit-2"])
+        for (const p of ["conduit.db", BackupManifest])
+          await put(d, b, p, bytesOf("x"));
+      await d.delete("conduit-1", BackupManifest);
+      const names = await d.list();
+      if (show(names) !== show(["conduit-2"]))
+        fail(
+          `with conduit-1's manifest deleted, list = ${show(names)}; want ["conduit-2"]`,
+        );
+      let held = await paths(d, "conduit-1");
+      if (held.size !== 1 || held.get("conduit.db") !== 1)
+        fail(
+          `with its manifest deleted, conduit-1 holds ${show([...held])}; want only conduit.db`,
+        );
+      await d.delete("conduit-1", "conduit.db");
+      held = await paths(d, "conduit-1");
+      if (held.size !== 0)
+        fail(`with every file deleted, conduit-1 holds ${show([...held])}`);
+      const all = (await d.stored()).map((s) => s.name);
+      if (show(all) !== show(["conduit-2"]))
+        fail(
+          `with conduit-1 deleted, stored = ${show(all)}; want only conduit-2`,
+        );
+    },
+  },
+  {
+    name: "deleting_what_is_not_there_is_no_error",
+    check: async (target) => {
+      const d = await target();
+      await put(d, "conduit-1", "conduit.db", bytesOf("x"));
+      await d.delete("conduit-1", "conduit.db");
+      await d.delete("conduit-1", "conduit.db");
+      await d.delete("never-put", BackupManifest);
+    },
+  },
+  {
+    name: "delete_refuses_names_that_leave_the_bundle",
+    check: async (target) => {
+      const d = await target();
+      await put(d, "b", "conduit.db", bytesOf("x"));
+      for (const [b, p] of [
+        ["..", "conduit.db"],
+        ["b/c", "conduit.db"],
+        ["", "conduit.db"],
+        ["b", "../b/conduit.db"],
+        ["b", "/abs"],
+        ["b", "a//b"],
+        ["b", "a/./b"],
+        ["b", ""],
+      ] as const)
+        if (!(await rejects(d.delete(b, p))))
+          fail(`a delete of bundle ${show(b)}, path ${show(p)} was accepted`);
+      if ((await paths(d, "b")).size !== 1)
+        fail("refused deletes left bundle b without conduit.db");
+    },
+  },
+];
+
+/** Runs every backup destination case, and the prune cases for a destination declared prunable, rejecting with the first a destination breaks (conformance.RunBackup). */
 export async function checkBackupDestination(
   target: BackupTargets,
 ): Promise<void> {
-  for (const c of backupCases) {
+  const prunes = (await target()).prunes;
+  for (const c of prunes
+    ? [...backupCases, ...backupPruneCases]
+    : backupCases) {
     try {
       await c.check(target);
     } catch (err) {

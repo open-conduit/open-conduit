@@ -1146,6 +1146,42 @@ export const BackupFilesResult = t.object(
 );
 export type BackupFilesResult = Infer<typeof BackupFilesResult>;
 
+export const BackupStoredParams = t.object(
+  {
+    target: BackupTargetParams,
+  },
+  open,
+);
+export type BackupStoredParams = Infer<typeof BackupStoredParams>;
+
+export const BackupStoredEntry = t.object(
+  {
+    name: t.string(),
+    // When the newest of its files was stored, RFC 3339.
+    modified: t.string(),
+  },
+  open,
+);
+export type BackupStoredEntry = Infer<typeof BackupStoredEntry>;
+
+export const BackupStoredResult = t.object(
+  {
+    stored: t.nullable(t.array(BackupStoredEntry)),
+  },
+  open,
+);
+export type BackupStoredResult = Infer<typeof BackupStoredResult>;
+
+export const BackupDeleteParams = t.object(
+  {
+    target: BackupTargetParams,
+    bundle: t.string(),
+    path: t.string(),
+  },
+  open,
+);
+export type BackupDeleteParams = Infer<typeof BackupDeleteParams>;
+
 export const BackupReadParams = t.object(
   {
     target: BackupTargetParams,
@@ -2979,6 +3015,8 @@ export const BackupDestinationDecl = t.object(
     type: t.string(),
     // The destination config's fields.
     fields: t.optional(t.array(FieldDecl)),
+    // It serves backup_destination.stored and backup_destination.delete.
+    prune: t.optional(t.boolean()),
   },
   open,
 );
