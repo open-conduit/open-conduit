@@ -95,6 +95,12 @@ type Event struct {
 	// (a person signed in to it), which the host checked it may. Empty
 	// when the Actor acted for itself, and whenever Actor is.
 	Via string `json:",omitempty"`
+	// TraceParent is the W3C traceparent of the request the Event came
+	// with, when it carried a valid one: a management call's, or a
+	// delivery's its ingress kept. It joins the caller's trace to the run's
+	// own (a span link); it grants nothing, and the host drops one that
+	// isn't valid (observability.ParseTraceParent).
+	TraceParent string `json:",omitempty"`
 }
 
 // AcceptedEvent adds storage metadata without changing the immutable envelope.

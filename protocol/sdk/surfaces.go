@@ -476,6 +476,15 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, notFound(method)
 		}
 		return struct{}{}, s.ext.Metrics.ExportMetrics(ctx, p.Metrics)
+	case "telemetry.traces":
+		var p protocol.TelemetryTracesParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if s.ext.Traces == nil {
+			return nil, notFound(method)
+		}
+		return struct{}{}, s.ext.Traces.ExportSpans(ctx, p.Spans)
 	case "run.environment":
 		var p protocol.RunEnvironmentParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

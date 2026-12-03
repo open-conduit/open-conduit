@@ -35,3 +35,19 @@ func ViaFrom(ctx context.Context) string {
 	v, _ := ctx.Value(viaKey{}).(string)
 	return v
 }
+
+type traceParentKey struct{}
+
+// WithTraceParent returns ctx carrying the W3C traceparent a host-served
+// request came with, which every Event a Control call accepts under ctx
+// keeps (domain.Event.TraceParent), so the run it starts links to the
+// caller's trace. It grants nothing; one that isn't valid is dropped.
+func WithTraceParent(ctx context.Context, traceparent string) context.Context {
+	return context.WithValue(ctx, traceParentKey{}, traceparent)
+}
+
+// TraceParentFrom is the traceparent WithTraceParent put on ctx, or "".
+func TraceParentFrom(ctx context.Context) string {
+	v, _ := ctx.Value(traceParentKey{}).(string)
+	return v
+}

@@ -49,6 +49,7 @@ import {
   type MetricsFn,
   type RunEnvironmentFn,
   type SinkFn,
+  type TracesFn,
 } from "./telemetry.ts";
 import {
   type TunnelHandler,
@@ -163,6 +164,7 @@ import {
   TelemetryEvent,
   TelemetryExportParams,
   TelemetryMetricsParams,
+  TelemetryTracesParams,
   ValidateParams,
   ViewRenderParams,
   type WaitRequest,
@@ -921,6 +923,7 @@ export class Extension {
   #annotate: AnnotateFn | undefined;
   #exporter: ExporterSpec | undefined;
   #metrics: MetricsFn | undefined;
+  #traces: TracesFn | undefined;
   #sink: SinkFn | undefined;
   #runEnvironment: RunEnvironmentFn | undefined;
   #configCandidate: ConfigCandidateFn | undefined;
@@ -1582,6 +1585,18 @@ export class Extension {
   }
 
   /**
+   * Registers what receives each batch of the host's finished spans, and
+   * asks for the permission that sends them (telemetry.traces).
+   */
+  traces(fn: TracesFn): this {
+    if (this.#traces !== undefined)
+      throw new Error("sdk: traces are registered twice");
+    this.#traces = fn;
+    this.#permit("telemetry.traces");
+    return this;
+  }
+
+  /**
    * Registers the extension's telemetry sink, and asks for the permission
    * that sends it every named telemetry event the host records
    * (telemetry.sink). Capturing one is host.capture, under the
@@ -1901,6 +1916,7 @@ export class Extension {
     annotate: AnnotateFn | undefined;
     exporter: ExporterSpec | undefined;
     metrics: MetricsFn | undefined;
+    traces: TracesFn | undefined;
     sink: SinkFn | undefined;
     runEnvironment: RunEnvironmentFn | undefined;
     configCandidate: ConfigCandidateFn | undefined;
@@ -1934,6 +1950,7 @@ export class Extension {
       annotate: this.#annotate,
       exporter: this.#exporter,
       metrics: this.#metrics,
+      traces: this.#traces,
       sink: this.#sink,
       runEnvironment: this.#runEnvironment,
       configCandidate: this.#configCandidate,
@@ -2721,6 +2738,13 @@ export class Server {
         const metrics = served.metrics;
         if (metrics === undefined) throw notFound(method);
         await metrics(p.metrics ?? [], { host: this.host, signal });
+        return {};
+      }
+      case "telemetry.traces": {
+        const p = params(TelemetryTracesParams, raw);
+        const traces = served.traces;
+        if (traces === undefined) throw notFound(method);
+        await traces(p.spans ?? [], { host: this.host, signal });
         return {};
       }
       case "telemetry.sink": {

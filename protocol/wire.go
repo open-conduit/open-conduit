@@ -79,10 +79,14 @@ type Event struct {
 	// client credential acted for the Actor (a person signed in to it).
 	// The host sets it, as it sets Actor.
 	Via string `json:"via,omitempty"`
+	// TraceParent is the W3C traceparent of the request the Event came
+	// with: an ingress may keep a delivery's, so the run links to the
+	// sender's trace. The host drops one that isn't valid.
+	TraceParent string `json:"trace_parent,omitempty"`
 }
 
 func FromEvent(e domain.Event) Event {
-	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via}
+	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent}
 	if e.CorrelationKey != nil {
 		k := fromKey(*e.CorrelationKey)
 		out.CorrelationKey = &k
@@ -90,7 +94,7 @@ func FromEvent(e domain.Event) Event {
 	return out
 }
 func (e Event) Domain() domain.Event {
-	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via}
+	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent}
 	if e.CorrelationKey != nil {
 		k := e.CorrelationKey.domain()
 		out.CorrelationKey = &k

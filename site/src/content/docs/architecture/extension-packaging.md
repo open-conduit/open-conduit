@@ -192,6 +192,7 @@ Schemas are built with `t` (`string`, `enum`, `literal`, `integer`, `number`, `b
 | `annotate(fn)` | `annotate`, served through `work.annotate`: `fn` returns a Work's name/value lines |
 | `exporter({ export, shutdown })` | `exporters`, served through `telemetry.export`; `shutdown` runs when the host shuts the extension down |
 | `metrics(fn)` | the `telemetry.metrics` permission, served through `telemetry.metrics` |
+| `traces(fn)` | the `telemetry.traces` permission, served through `telemetry.traces`: each batch of the host's finished spans (`Span`) |
 | `sink(fn)` | the `telemetry.sink` permission, served through `telemetry.sink` |
 | `runEnvironment(fn)` | `run_environment`, served through `run.environment`: `fn` returns a run's layer of `env` and `files` |
 | `page(id, { title, summary, entry, workKind, start, compose, route })` | `pages[]`: a page of the operator's web view, checked as `extension.Page` is when it is declared |

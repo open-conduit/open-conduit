@@ -1,5 +1,5 @@
-// Telemetry exporters, metric exporters and sinks (telemetry.export,
-// telemetry.metrics, telemetry.sink) and run environments
+// Telemetry exporters, metric and span exporters and sinks (telemetry.export,
+// telemetry.metrics, telemetry.traces, telemetry.sink) and run environments
 // (run.environment), as protocol/sdk serves sdk.Extension's Exporter,
 // Metrics, Sink and RunLayer (protocol/sdk/sdk.go and surfaces.go). The
 // host owns the telemetry pipeline and each run's environment: it decides
@@ -10,6 +10,7 @@ import type { Context } from "./extension.ts";
 import type {
   Metric,
   ResourceOwner,
+  Span,
   TelemetryEvent,
   TelemetryRecord,
 } from "./wire.ts";
@@ -41,6 +42,14 @@ export type MetricsFn = (
   metrics: Metric[],
   ctx: Context,
 ) => void | Promise<void>;
+
+/**
+ * Receives each batch of the host's finished spans (observability.
+ * SpanExporter, permission telemetry.traces). The host bounds each call; a
+ * failed or slow one loses that batch only, never a later one. A span's
+ * attributes can carry identifiers, as the host's lifecycle log does.
+ */
+export type TracesFn = (spans: Span[], ctx: Context) => void | Promise<void>;
 
 /**
  * Receives every named telemetry event the host records, from every scope

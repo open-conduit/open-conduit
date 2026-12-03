@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -207,10 +207,14 @@ drill-replication:
 # server: a container on a free port docker picks, removed afterwards whether
 # the tests pass or not. A PgBouncer in front of the same server, with a
 # database in each pool mode, shows which poolers the store refuses. Needs
-# docker. Not part of check.
+# docker. Not part of check. The upgrade drill runs the previous release
+# (the latest release tag, PREVIOUS_RELEASE, built into bin/ with the
+# faultinject tag as the drills build this one) beside this binary, so it
+# fetches the history and tags it needs when the checkout is shallow.
 POSTGRES_IMAGE ?= postgres:17
 PGBOUNCER_IMAGE ?= edoburu/pgbouncer:v1.26.1-p0
-test-postgres:
+PREVIOUS_RELEASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/null)
+test-postgres: previous-release
 	@set -eu; \
 	name="open-conduit-test-postgres-$$$$"; \
 	trap 'docker rm -f "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
@@ -226,10 +230,30 @@ test-postgres:
 	if [ "$$ready" != 1 ]; then echo "test-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
 	bouncer=$$(docker port "$$name-pgbouncer" 6432/tcp | head -n 1 | sed 's/.*://'); \
+	export OPEN_CONDUIT_PREVIOUS_RELEASE='$(CURDIR)/bin/previous-$(PREVIOUS_RELEASE)/open-conduit'; \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OPEN_CONDUIT_TEST_PGBOUNCER="postgres://postgres@127.0.0.1:$$bouncer/?sslmode=disable"; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap; \
 	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration
+
+# previous-release builds the latest release tag's daemon and toolbelt into
+# bin/previous-<tag>, laid out as the drills lay out this binary, for the
+# upgrade drill. It builds once per tag.
+previous-release:
+	@set -eu; \
+	tag='$(PREVIOUS_RELEASE)'; \
+	if [ -z "$$tag" ] && [ "$$(git rev-parse --is-shallow-repository)" = true ]; then \
+		git fetch --quiet --unshallow --tags origin; \
+		tag=$$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true); \
+	fi; \
+	if [ -z "$$tag" ]; then echo "previous-release: no release tag here: fetch tags (git fetch --tags) or set PREVIOUS_RELEASE" >&2; exit 1; fi; \
+	out="$(CURDIR)/bin/previous-$$tag"; \
+	if [ -x "$$out/open-conduit" ]; then exit 0; fi; \
+	src=$$(mktemp -d); trap 'rm -rf "$$src"' EXIT; \
+	git archive "$$tag" | tar -x -C "$$src"; \
+	mkdir -p "$$out"; \
+	(cd "$$src" && $(GO) build -tags faultinject -o "$$out/open-conduit" ./cmd/open-conduit && $(GO) build -o "$$out/os" ./cmd/os); \
+	"$$out/open-conduit" extension-run --bundle "$$out/extensions"
 
 # #36 history growth: routing, the idle routing pass, Poll and the Work list
 # against 1k, 10k and 50k retained events on real SQLite. Not part of check.
@@ -284,6 +308,7 @@ define load_postgres_run
 	done; \
 	if [ "$$ready" != 1 ]; then echo "load-postgres: PostgreSQL did not become ready" >&2; docker logs "$$name" >&2; exit 1; fi; \
 	port=$$(docker port "$$name" 5432/tcp | head -n 1 | sed 's/.*://'); \
+	export OPEN_CONDUIT_PREVIOUS_RELEASE='$(CURDIR)/bin/previous-$(PREVIOUS_RELEASE)/open-conduit'; \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OC_LOAD_PG_CONTAINER="$$name"; \
 	$(2) $(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^($(1))$$' ./integration
 endef

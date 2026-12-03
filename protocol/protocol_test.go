@@ -131,6 +131,7 @@ var useCases = map[string][]string{
 	"task.wake":                   {"github", "slack"},
 	"telemetry.export":            {"posthog", "introspection"},
 	"telemetry.metrics":           {"otlp"},
+	"telemetry.traces":            {"otlp"},
 	"telemetry.sink":              {"posthog"},
 	"telemetry.capture":           {"introspection", "posthog"},
 	"action.list":                 {"slack"},

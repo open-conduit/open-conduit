@@ -95,6 +95,7 @@ import {
   SetupRunResult,
   type TelemetryEvent,
   type Metric,
+  type Span,
   type TelemetryRecord,
   type ResourceUnsaved,
   SandboxPlan,
@@ -1810,6 +1811,19 @@ export class TestHost {
         "sdk: the extension lacks the telemetry.metrics permission",
       );
     await this.#conn.call("telemetry.metrics", { metrics });
+  }
+
+  /**
+   * Sends the extension one batch of the host's finished spans
+   * (telemetry.traces), as the host does only for an extension with the
+   * telemetry.traces permission.
+   */
+  async exportSpans(spans: Span[]): Promise<void> {
+    if (!this.#allows("telemetry.traces"))
+      throw new Error(
+        "sdk: the extension lacks the telemetry.traces permission",
+      );
+    await this.#conn.call("telemetry.traces", { spans });
   }
 
   /**

@@ -57,7 +57,7 @@ func (c *Control) SubmitAction(ctx context.Context, a ActionEvent) (accepted dom
 			}
 		}
 		now := c.now()
-		e := domain.Event{ID: domain.ID("action/" + identity(delivery)), Type: a.Event.Type, Source: extension.ActionSource, DeliveryID: delivery, OccurredAt: now, ReceivedAt: now, CorrelationKey: a.Event.CorrelationKey, WorkID: a.WorkID, Data: a.Event.Data, Actor: a.Actor, Via: a.Via}
+		e := domain.Event{ID: domain.ID("action/" + identity(delivery)), Type: a.Event.Type, Source: extension.ActionSource, DeliveryID: delivery, OccurredAt: now, ReceivedAt: now, CorrelationKey: a.Event.CorrelationKey, WorkID: a.WorkID, Data: a.Event.Data, Actor: a.Actor, Via: a.Via, TraceParent: TraceParentFrom(ctx)}
 		var err error
 		accepted, added, err = AcceptInTx(tx, a.ScopeID, e)
 		if errors.Is(err, ErrCausalRejected) {

@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/storage/postgres"
 )
 
 // The takeover drills over a real PostgreSQL server (make test-postgres runs
@@ -355,4 +357,104 @@ func TestPostgresPartitionedHolderIsFenced(t *testing.T) {
 	f.holderPath.partition()
 	f.awaitTakeover(t)
 	f.superseded(t, f.holderPath.heal)
+}
+
+// previousRelease is the previous release's daemon, built with the
+// faultinject tag and laid out as buildDaemonDir lays out this one's (make
+// test-postgres builds it from the latest release tag).
+func previousRelease(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("OPEN_CONDUIT_PREVIOUS_RELEASE")
+	if bin == "" {
+		t.Skip("set OPEN_CONDUIT_PREVIOUS_RELEASE to the previous release's daemon to run the upgrade drill (make test-postgres builds it)")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// A rolling upgrade on shared PostgreSQL: the previous release holds the
+// state at its record format, with an attempt running, and this binary
+// waits as its standby, since it won't raise the format under a live
+// holder. Once the holder dies and its lease expires, this binary takes
+// over and raises the format, and the previous release is then refused
+// the state rather than dropping fields it doesn't know. When no raise has
+// come since the previous release, the takeover keeps the format and the
+// previous release stands by on it.
+func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
+	previous := previousRelease(t)
+	dsn := pgDSN(t)
+	schema := pgSchema(t, dsn)
+	d := newDrill(t)
+	paths := map[string]*pgProxy{"a": newPGProxy(t, dsn.Host), "b": newPGProxy(t, dsn.Host), "c": newPGProxy(t, dsn.Host)}
+	location := func(name string) string { return pgLocation(dsn, paths[name].addr(), schema, "drill-"+name) }
+	f := newTakeoverWith(t, d, func(name string) *instanceDaemon {
+		if name == "a" {
+			return startInstanceOf(t, previous, d, name, "postgres", location(name))
+		}
+		return startInstanceOn(t, d, name, "postgres", location(name))
+	}, func() (*sql.DB, string) {
+		db, err := sql.Open("pgx", pgLocation(dsn, dsn.Host, schema, "drill-reader"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, pgTenure
+	})
+	format := func() string {
+		var v string
+		if err := f.db.QueryRow(`SELECT value FROM metadata WHERE key='record_format'`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := format()
+	if !strings.Contains(f.standby.log(), "another instance holds this state") {
+		t.Fatalf("this binary did not wait for the previous release's live lease:\n%s", f.standby.log())
+	}
+	if err := f.holder.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-f.holder.exited
+	f.awaitTakeover(t)
+	after := format()
+	// The previous release wrote either an older record format, which this
+	// binary raises and the previous release is then refused, or the same
+	// one (no raise since that release), which a takeover keeps and the
+	// previous release can then stand by on, as in any rolling upgrade.
+	raised := before != strconv.FormatUint(uint64(postgres.RecordFormat), 10)
+	switch {
+	case raised && after != strconv.FormatUint(uint64(postgres.RecordFormat), 10):
+		t.Fatalf("the takeover left the record format at %s, want %d", after, postgres.RecordFormat)
+	case !raised && after != before:
+		t.Fatalf("the takeover changed the record format from %s to %s at the same format", before, after)
+	}
+	// The attempt the previous release was running is fenced and retried.
+	waitFor(t, "the attempt retrying under this binary", func() bool {
+		page, err := f.standby.c.Executions(context.Background(), url.Values{"work_id": {f.work.ID}})
+		return err == nil && len(page.Items) >= 2
+	})
+	old := startInstanceOf(t, previous, d, "c", "postgres", location("c"))
+	if raised {
+		// The previous release is refused the newer state, and changes
+		// nothing.
+		select {
+		case <-old.exited:
+		case <-time.After(60 * time.Second):
+			t.Fatal("the previous release kept running on state at a newer record format")
+		}
+		if !strings.Contains(old.log(), "stored records are newer than this binary writes") {
+			t.Fatalf("the previous release did not refuse the newer records:\n%s", old.log())
+		}
+	} else {
+		// At the same format the previous release waits as this binary's
+		// standby.
+		waitFor(t, "the previous release standing by", func() bool {
+			return strings.Contains(old.log(), "another instance holds this state")
+		})
+	}
+	if format() != after {
+		t.Fatal("the previous release changed the record format")
+	}
+	waitFor(t, "this binary serving on", f.standby.serving)
 }

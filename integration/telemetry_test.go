@@ -22,6 +22,8 @@ import (
 	"github.com/open-conduit/open-conduit/internal/telemetry"
 	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func (h *shellHost) records() []observability.Record {
@@ -570,5 +572,55 @@ func TestUnmatchedEventRecordsEachRefusal(t *testing.T) {
 	}
 	if plain, err := c.Event(ctx, ignored.ID); err != nil || plain.Route != nil {
 		t.Fatalf("plain event: %+v %v", plain, err)
+	}
+}
+
+// A run started by a management call that carried a W3C traceparent links
+// to the caller's span: the accepted Event keeps the traceparent, every
+// record of the run carries it, and the run's spans link to it while its
+// trace stays its own. A call without one links to nothing.
+func TestRunLinksToTheCallersTrace(t *testing.T) {
+	ctx := context.Background()
+	state, bin := shellState(t, shellConfig(t, map[string]any{"command": toolbeltScript}))
+	h := newShellHostWith(t, state, bin, conformance.NewClock(), "daemon", false, shellHostOptions{telemetry: true})
+	caller := "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	traced, err := h.operator().SubmitEvent(client.WithTraceParent(ctx, caller), client.EventRequest{ScopeID: "ops", Type: "operator.requested", DeliveryID: "traced", CorrelationKey: &client.Key{Source: "ops", ExternalID: "thread-traced"}}, "submit-traced")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := h.submit("operator.requested", "plain", "thread-plain")
+	run, err := h.scheduler.Start(ctx, domain.ID(traced.RoutedWorkID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.observe(run)
+
+	rs := recordSet(h.records())
+	accepted := rs.one(t, "event.accepted", func(r observability.Record) bool { return r.Correlation.EventID == domain.ID(traced.ID) })
+	if accepted.Correlation.TraceParent != caller {
+		t.Fatalf("the traced Event's record: %+v", accepted.Correlation)
+	}
+	if r := rs.one(t, "event.accepted", func(r observability.Record) bool { return r.Correlation.EventID == domain.ID(plain.ID) }); r.Correlation.TraceParent != "" {
+		t.Fatalf("an untraced Event links to %q", r.Correlation.TraceParent)
+	}
+	started := rs.one(t, "execution.started", forExecution(run.Lease.ExecutionID))
+	if started.Correlation.TraceParent != caller {
+		t.Fatalf("the run's start does not carry the caller's trace: %+v", started.Correlation)
+	}
+
+	spans := tracetest.NewInMemoryExporter()
+	x, err := telemetry.NewOTel(telemetry.OTelOptions{Tracer: sdktrace.NewTracerProvider(sdktrace.WithSyncer(spans))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := x.Export(ctx, []observability.Record{started}); err != nil {
+		t.Fatal(err)
+	}
+	got := telemetry.Spans(spans.GetSpans().Snapshots())
+	if len(got) != 1 || got[0].TraceID != telemetry.TraceID(started.Correlation.TraceID).String() {
+		t.Fatalf("the run's span is not in its own trace: %+v", got)
+	}
+	if l := got[0].Links; len(l) != 1 || l[0].TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" || l[0].SpanID != "00f067aa0ba902b7" {
+		t.Fatalf("the run's span links to %+v, want the caller's span", l)
 	}
 }

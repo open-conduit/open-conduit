@@ -399,6 +399,12 @@ func (s *Server) Handler(addr string) http.Handler {
 			w = &secureCookies{ResponseWriter: w}
 			r = r.WithContext(context.WithValue(r.Context(), secureKey{}, true))
 		}
+		// A traced request (a platform in front of the view, say) passes
+		// its traceparent on to every call the page makes, so a run it
+		// starts links to the caller's trace.
+		if tp := r.Header.Get("traceparent"); tp != "" {
+			r = r.WithContext(client.WithTraceParent(r.Context(), tp))
+		}
 		mux.ServeHTTP(w, r)
 	})
 }

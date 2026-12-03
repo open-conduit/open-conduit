@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/observability"
 )
 
 type Payload struct {
@@ -580,10 +581,27 @@ func SubjectFrom(ctx context.Context) (name, token string) {
 	return s.name, s.token
 }
 
-// authorize sets req's bearer credential, and the subject its context
-// acts for, if any.
+type traceParentKey struct{}
+
+// WithTraceParent returns ctx under which every request this client makes
+// carries traceparent, a W3C traceparent (such as the one a request the
+// caller is serving came with), so an Event the daemon accepts for it
+// keeps it and the run it starts links to that trace. An invalid one is
+// left out.
+func WithTraceParent(ctx context.Context, traceparent string) context.Context {
+	if tp, ok := observability.ParseTraceParent(traceparent); ok {
+		return context.WithValue(ctx, traceParentKey{}, tp)
+	}
+	return ctx
+}
+
+// authorize sets req's bearer credential, the subject its context acts
+// for, if any, and the traceparent it carries (WithTraceParent).
 func authorize(req *http.Request, token string) {
 	req.Header.Set("Authorization", "Bearer "+token)
+	if tp, ok := req.Context().Value(traceParentKey{}).(string); ok {
+		req.Header.Set("traceparent", tp)
+	}
 	if s, ok := req.Context().Value(subjectKey{}).(actingFor); ok {
 		if s.name != "" {
 			req.Header.Set(SubjectHeader, s.name)

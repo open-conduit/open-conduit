@@ -12,7 +12,7 @@ import { extension } from "./extension.ts";
 import { t } from "./schema.ts";
 import { appliedEnv, checkRunFiles, MaxRunFiles } from "./telemetry.ts";
 import { testHost, testStart } from "./testing.ts";
-import type { Metric, TelemetryEvent, TelemetryRecord } from "./wire.ts";
+import type { Metric, Span, TelemetryEvent, TelemetryRecord } from "./wire.ts";
 
 const owner = { scope_id: "s1", work_id: "w1", execution_id: "e1" };
 
@@ -35,6 +35,22 @@ const metric: Metric = {
   kind: "sum",
   monotonic: true,
   points: [{ time: testStart, value: 2, attributes: { pool: "default" } }],
+};
+
+const span: Span = {
+  trace_id: "0af7651916cd43dd8448eb211c80319c",
+  span_id: "b7ad6b7169203331",
+  name: "execution.started",
+  kind: "internal",
+  start: testStart,
+  end: testStart,
+  attributes: { work_id: { string: "w1" }, attempt: { int: 2 } },
+  links: [
+    {
+      trace_id: "4bf92f3577b34da6a3ce929d0e0e4736",
+      span_id: "00f067aa0ba902b7",
+    },
+  ],
 };
 
 function refusedWith(code: string) {
@@ -104,6 +120,24 @@ test("metrics ask for telemetry.metrics and get each collection", async () => {
   // The negative control: without the permission the host sends nothing.
   const bare = await testHost(extension("bare", { version: "0.1.0" }));
   await assert.rejects(bare.exportMetrics([metric]), /telemetry\.metrics/);
+  bare.close();
+});
+
+test("traces ask for telemetry.traces and get each batch", async () => {
+  const got: Span[][] = [];
+  const ext = extension("acme", { version: "0.1.0" }).traces((s) => {
+    got.push(s);
+  });
+  assert.deepEqual(ext.manifest.permissions, ["telemetry.traces"]);
+  const h = await testHost(ext);
+  await h.exportSpans([span]);
+  await h.call("telemetry.traces", { spans: null });
+  assert.deepEqual(got, [[span], []]);
+  h.close();
+
+  // The negative control: without the permission the host sends nothing.
+  const bare = await testHost(extension("bare", { version: "0.1.0" }));
+  await assert.rejects(bare.exportSpans([span]), /telemetry\.traces/);
   bare.close();
 });
 

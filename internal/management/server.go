@@ -903,6 +903,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) (err error) {
 	// Everything an operator does is recorded as theirs: the host stamps the
 	// credential's principal, never anything the request says. Acting for a
 	// subject, it is the subject's, through the client: both checked above.
+	// A request in a caller's trace says so with a W3C traceparent: every
+	// Event it makes keeps it, so the run it starts links to that trace.
+	// It grants nothing, so any authenticated caller's is kept.
+	if tp, ok := observability.ParseTraceParent(r.Header.Get("traceparent")); ok {
+		ctx = runtime.WithTraceParent(ctx, tp)
+	}
 	if who.operator {
 		ctx = runtime.WithActor(ctx, who.actor())
 		if via := who.via(); via != "" {

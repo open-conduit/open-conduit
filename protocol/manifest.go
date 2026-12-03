@@ -99,6 +99,10 @@ const (
 	// PermissionTelemetryMetrics receives each collection of the host's
 	// meter (telemetry.metrics), whose numbers cover every scope.
 	PermissionTelemetryMetrics = "telemetry.metrics"
+	// PermissionTelemetryTraces receives the host's finished spans
+	// (telemetry.traces): one for each lifecycle record, from every scope,
+	// carrying the record's identifiers.
+	PermissionTelemetryTraces = "telemetry.traces"
 	// PermissionTelemetryCapture writes named telemetry events to the
 	// host's telemetry events log, which every sink receives
 	// (telemetry.capture).
@@ -142,6 +146,7 @@ type PermissionInfo struct {
 var KnownPermissions = []PermissionInfo{
 	{PermissionTelemetrySink, "receives every telemetry event the host records, from every scope"},
 	{PermissionTelemetryMetrics, "receives the host's operational metrics, which cover every scope"},
+	{PermissionTelemetryTraces, "receives the host's trace spans, one for each lifecycle transition in every scope, with its identifiers"},
 	{PermissionTelemetryCapture, "records telemetry events, which every telemetry sink receives"},
 	{PermissionProbes, "runs the read-only setup probes of the host, its extensions and executors"},
 	{PermissionConfigRead, "reads the whole configuration, references redacted, and proposes edits it never applies"},

@@ -150,6 +150,7 @@ export type {
   RunEnvironmentRequest,
   RunLayer,
   SinkFn,
+  TracesFn,
 } from "./telemetry.ts";
 export type {
   PublishFn,

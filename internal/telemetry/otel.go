@@ -40,7 +40,10 @@ type OTelOptions struct {
 // so spans emitted before and after a restart join the same trace. Each record
 // is a span under a deterministic virtual parent: the execution for attempt
 // records, otherwise the causal Event. Terminal execution records span the
-// attempt duration. High-cardinality identifiers are span/log attributes only;
+// attempt duration. A record whose causal chain a request carrying a W3C
+// traceparent started (Correlation.TraceParent) links to the caller's span,
+// so the caller's trace leads to the run without the run's trace ID
+// depending on it. High-cardinality identifiers are span/log attributes only;
 // metric attributes are limited to record names, generic states, executor
 // binding names, outcome kinds and currencies.
 type OTel struct {
@@ -196,7 +199,13 @@ func (x *OTel) one(ctx context.Context, r observability.Record) {
 		seconds = float64(ms) / 1000
 		start = r.At.Add(-time.Duration(ms) * time.Millisecond)
 	}
-	spanCtx, span := x.tracer.Start(ctx, r.Name, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...))
+	opts := []trace.SpanStartOption{trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindInternal), trace.WithAttributes(attrs...)}
+	// A record whose causal chain a traced request started links to the
+	// caller's span, so the caller's trace reaches the run's own.
+	if caller := CallerContext(c.TraceParent); caller.IsValid() {
+		opts = append(opts, trace.WithLinks(trace.Link{SpanContext: caller}))
+	}
+	spanCtx, span := x.tracer.Start(ctx, r.Name, opts...)
 	if failed(r) {
 		span.SetStatus(codes.Error, r.Name)
 	}

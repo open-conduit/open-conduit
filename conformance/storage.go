@@ -614,19 +614,23 @@ func artifactHolders(s storage.Store) error {
 	})
 }
 
-// eventActor checks that an Event's Actor and the client it acted through
-// (Via), part of its immutable envelope, survive acceptance and every read,
-// in the accepting transaction and after.
+// eventActor checks that an Event's Actor, the client it acted through
+// (Via) and the traceparent of its request, part of its immutable envelope,
+// survive acceptance and every read, in the accepting transaction and after.
 func eventActor(s storage.Store) error {
 	c := NewClock()
 	e := event("acted", c.Now())
 	e.Actor, e.Via = "operator:alice", "operator:acme-ui"
+	e.TraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 	check := func(where string, got domain.AcceptedEvent) error {
 		if got.Event.Actor != e.Actor {
 			return fmt.Errorf("event actor lost %s: got %q, want %q", where, got.Event.Actor, e.Actor)
 		}
 		if got.Event.Via != e.Via {
 			return fmt.Errorf("event via lost %s: got %q, want %q", where, got.Event.Via, e.Via)
+		}
+		if got.Event.TraceParent != e.TraceParent {
+			return fmt.Errorf("event traceparent lost %s: got %q, want %q", where, got.Event.TraceParent, e.TraceParent)
 		}
 		return nil
 	}

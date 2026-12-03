@@ -50,8 +50,8 @@ const SchemaVersion uint32 = 1
 //
 // Format 1 is the store from before it was a registered backend, which
 // recorded no format and had no instance lease. Format 2 is the first
-// written under the instance lease.
-const RecordFormat uint32 = 2
+// written under the instance lease. Format 3 adds an Event's TraceParent.
+const RecordFormat uint32 = 3
 
 // minServerVersion is the oldest PostgreSQL the store runs on (13). It uses
 // nothing newer, and refuses an older server rather than run on one it was

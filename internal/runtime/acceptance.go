@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/observability"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -58,6 +59,9 @@ func AcceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.Ac
 	if event.Source != ManualSource && event.Source != extension.ActionSource || event.Actor == "" {
 		event.Actor, event.Via = "", ""
 	}
+	// Any source may say which trace the Event's request was in, since it
+	// grants nothing; the host keeps only a valid traceparent, in one form.
+	event.TraceParent, _ = observability.ParseTraceParent(event.TraceParent)
 	accepted, added, err := tx.AcceptEvent(event)
 	if err != nil {
 		return fail(err)
