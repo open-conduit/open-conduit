@@ -13,6 +13,7 @@ import (
 	scpkg "github.com/open-conduit/open-conduit/extensions/schedule/pkg"
 	slpkg "github.com/open-conduit/open-conduit/extensions/slack/pkg"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk/inprocsdk"
@@ -340,17 +341,22 @@ func TestScheduleTasksLeaveADaemonQuiescentUntilItsSlot(t *testing.T) {
 
 // A task that asks for a time beyond the bound still runs by the bound while
 // the daemon is up, but a stopped daemon owes it only the time it asked for;
-// one that waits only on what wakes it owes nothing.
+// one that waits only on what wakes it owes nothing, except the run again it
+// needs at once when its run had no baseline.
 func TestQuiescenceReadsTheTimeATaskAskedFor(t *testing.T) {
+	wake := func(time.Time) protocol.TaskRunResult {
+		return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
+	}
 	for _, tc := range []struct {
 		name   string
 		result func(far time.Time) protocol.TaskRunResult
-		owed   bool
+		passes int
+		// owed is when the task is owed: the far time, now, or never.
+		owed string
 	}{
-		{"a far time", func(far time.Time) protocol.TaskRunResult { return protocol.TaskRunResult{NextRunAt: &far} }, true},
-		{"only a wake", func(time.Time) protocol.TaskRunResult {
-			return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
-		}, false},
+		{"a far time", func(far time.Time) protocol.TaskRunResult { return protocol.TaskRunResult{NextRunAt: &far} }, 2, "far"},
+		{"only a wake", wake, 2, ""},
+		{"a wake without a baseline", wake, 1, "now"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := quietFixture(t)
@@ -360,24 +366,32 @@ func TestQuiescenceReadsTheTimeATaskAskedFor(t *testing.T) {
 			far := f.Clock.Now().Add(7 * 24 * time.Hour).UTC()
 			var calls atomic.Int64
 			tasks := countingTask(&calls, func() protocol.TaskRunResult { return tc.result(far) })
-			taskPass(d, x, tasks)
-			taskPass(d, x, tasks)
+			for range tc.passes {
+				taskPass(d, x, tasks)
+			}
 			q, err := d.quiescence(context.Background())
 			if err != nil {
 				t.Fatal(err)
 			}
-			var found bool
-			for _, o := range q.Obligations {
-				if o.Duty != "task:"+clockTask {
-					continue
-				}
-				found = true
-				if !o.Latest.Equal(far) || !o.Due.Before(far) {
-					t.Fatalf("obligation %+v, want due by the bound and latest %v", o, far)
+			var got *management.QuiescenceObligation
+			for i, o := range q.Obligations {
+				if o.Duty == "task:"+clockTask {
+					got = &q.Obligations[i]
 				}
 			}
-			if found != tc.owed {
-				t.Fatalf("owed %t, want %t: %+v", found, tc.owed, q.Obligations)
+			switch tc.owed {
+			case "":
+				if got != nil {
+					t.Fatalf("owed %+v, want nothing", *got)
+				}
+			case "far":
+				if got == nil || !got.Latest.Equal(far) || !got.Due.Before(far) {
+					t.Fatalf("obligation %+v, want due by the bound and latest %v", got, far)
+				}
+			case "now":
+				if got == nil || got.Latest.After(f.Clock.Now()) || q.Quiescent {
+					t.Fatalf("obligation %+v, quiescent %t: want owed now and not quiescent", got, q.Quiescent)
+				}
 			}
 			if len(q.PackageTasks) != 1 || !q.PackageTasks[0].Sleeping {
 				t.Fatalf("package tasks %+v, want the task sleeping", q.PackageTasks)

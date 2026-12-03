@@ -468,7 +468,9 @@ func (d *daemon) settleTask(ctx context.Context, key string, res protocol.TaskRu
 		r.Families, r.Work = slices.Clone(res.Wake.Families), res.Wake.Work
 		slices.Sort(r.Families)
 		if base == nil {
-			r.NextDue = now
+			// Run again at once, with a baseline: that run is owed now,
+			// stopped or not, or what committed during this one waits.
+			r.NextDue, r.Asked, r.Untimed = now, now, false
 			c.watching[key] = true
 		} else {
 			r.After, r.WorkSince, r.WorkDigest = base.sequence, base.since, base.digest
