@@ -40,8 +40,8 @@ const Name = chatcompletions.Name
 const Version = "0.1.0"
 
 // Manifest declares the executor's capabilities (interrupt, inject,
-// resume and the toolbelt it calls itself), its stop and forget controls,
-// and that it says which playbook a binding starts on.
+// resume and the toolbelt it calls itself), its stop, forget and live
+// controls, and that it says which playbook a binding starts on.
 func Manifest() protocol.Manifest {
 	c := chatcompletions.Capabilities()
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Name, Version: Version, Title: "Chat Completions",
@@ -49,7 +49,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, NoProcess: c.NoProcess},
-			Controls:     protocol.Controls{Stop: true, Forget: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
 			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
 }
@@ -141,6 +141,13 @@ func (x *executor) Forget(ctx context.Context, id domain.ID) error {
 		return err
 	}
 	return e.Forget(ctx, id)
+}
+func (x *executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	e, err := x.get()
+	if err != nil {
+		return nil, err
+	}
+	return e.Live(ctx, id, tail)
 }
 
 // Build returns the served extension. stateDir returns the private state

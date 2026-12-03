@@ -118,6 +118,7 @@ The attempt's loop lives in the extension's process. Before its first request, `
 - **Stop** cancels the attempt at that epoch and returns once its loop has returned. An attempt this instance doesn't hold has nothing running. A newer epoch refuses an older stop.
 - **Forget** removes an attempt's recorded result and keeps the Work's conversation.
 - **Interrupt** cancels the request in flight. The attempt fails as `interrupted` and its turn stays open.
+- **Live** (`extension.LiveExecutor`) shows a running attempt's conversation as last saved (after each reply and each tool result) as one output, `transcript`, in the transcript artifact's own form (`application/x-ndjson`, the system message first), tailed to the requested bytes. The host scrubs served secrets from it as from any live output. An attempt that has ended, or one this instance doesn't hold, answers `ErrNotLive`, so `GET /v1/runs/{id}/live` sends the caller to the transcript artifact.
 - **Doctor.** With `check_secrets=true`, the deep `chat-completions-auth` check lists `<base_url>/models` (OpenRouter's public list aside: it asks `<base_url>/key`) once per binding, with its `api_key_secret` (resolved through `sdk.Host.BindingSecrets`) and `headers`, and reports a safe code by the answer's status alone; a key a model list accepts is `ok` only if a made-up one is refused, and `not_checked` otherwise ([doctor](../observability-history/#doctor)).
 
 ## Binding config

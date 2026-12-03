@@ -768,3 +768,50 @@ func TestConfig(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 }
+
+// TestLive shows the conversation so far while the attempt runs, in the
+// transcript's form and tailed, and nothing once it has ended.
+func TestLive(t *testing.T) {
+	gate := make(chan struct{})
+	h := newHarness(t,
+		calls([3]string{"c1", "notes_lookup", `{"id":"a"}`}),
+		answer{body: calls([3]string{"c2", "declare_outcome", `{"kind":"completed","summary":"done"}`}).body, gate: gate})
+	r := h.request(nil)
+	if _, err := h.e.Live(context.Background(), r.Execution.ID, 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live before the attempt: %v", err)
+	}
+	handle, err := h.e.Run(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-h.ep.seen
+	<-h.ep.seen // the second request waits on the gate, after the tool result was saved
+	out, err := h.e.Live(context.Background(), r.Execution.ID, 0)
+	if err != nil || len(out) != 1 || out[0].Name != "transcript" || out[0].MediaType != chatcompletions.TranscriptMediaType {
+		t.Fatalf("live: %+v %v", out, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(out[0].Content), "\n"), "\n")
+	var roles []string
+	for _, l := range lines {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("line %q: %v", l, err)
+		}
+		roles = append(roles, fmt.Sprint(m["role"]))
+	}
+	if !slices.Equal(roles, []string{"system", "user", "assistant", "tool"}) || !strings.Contains(lines[3], "note a") || out[0].Size != int64(len(out[0].Content)) {
+		t.Fatalf("live transcript: %v\n%s", roles, out[0].Content)
+	}
+	tailed, err := h.e.Live(context.Background(), r.Execution.ID, 10)
+	if err != nil || len(tailed[0].Content) != 10 || tailed[0].Size != out[0].Size || !strings.HasSuffix(string(out[0].Content), string(tailed[0].Content)) {
+		t.Fatalf("tailed: %+v %v", tailed, err)
+	}
+	close(gate)
+	res, err := handle.Wait(context.Background())
+	if err != nil || res.Outcome.Kind != domain.OutcomeCompleted {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if _, err := h.e.Live(context.Background(), r.Execution.ID, 0); !errors.Is(err, extension.ErrNotLive) {
+		t.Fatalf("live after the attempt: %v", err)
+	}
+}
