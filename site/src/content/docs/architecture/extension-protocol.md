@@ -260,7 +260,7 @@ A task's `task.run` result can hand its waiting back to the host. An empty resul
 | `wake.work` | Run when Work the package may read, or one of its attempts, changes. |
 
 - **The host keeps the wait.** It is stored in `core.host.tasks` with the position the run started from, so a restart keeps the time, and anything accepted during the run or while the daemon was stopped still wakes the task.
-- **A task can't starve itself.** The host runs it within `protocol.MaxTaskSleep` (one hour) whatever it asked for, and no sooner than a second after its last run unless something wakes it. A failed run, or a result the host can't honour, returns the task to its interval.
+- **A task can't starve itself.** The host runs it within `protocol.MaxTaskSleep` (one hour) whatever it asked for, and no sooner than a second after its last run unless something wakes it. A failed run, or a result the host can't honour, returns the task to its interval. The bound only keeps a running daemon live: [quiescence](../timers-waits/#when-the-daemon-next-needs-to-be-awake) owes a stopped daemon the time the task asked for, and nothing for a task that asked only for a wake.
 - **`task.wake`** runs one of the package's own tasks on the next pass, for work it made that no Event or Work change shows (a queued delivery, a credential to revoke). A package holding state in memory calls it from `configure`, since a daemon restart keeps the wait but not the process.
 - **The host also wakes sleeping tasks** when the configuration or tunnel URL changes, and when the package's process restarts within a running daemon.
 - **Authority.** A wake only watches what the package may already read: its configured scopes and its own Work kinds.

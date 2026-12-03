@@ -32,7 +32,14 @@ const taskPageSize = 200
 // the task had already seen when its last run started, so anything that
 // commits during the run, or while the daemon is stopped, still wakes it.
 type taskSleep struct {
-	NextDue    time.Time `json:"next_due"`
+	NextDue time.Time `json:"next_due"`
+	// Asked is the time the task asked for, which may be later than NextDue
+	// (the host runs it by MaxTaskSleep), and Untimed that it asked for none,
+	// only for what wakes it. The bound keeps a running daemon live; it is
+	// no obligation of a stopped one, so quiescence reads these instead. A
+	// record from before them has neither, and NextDue stands for both.
+	Asked      time.Time `json:"asked,omitzero"`
+	Untimed    bool      `json:"untimed,omitempty"`
 	Families   []string  `json:"families,omitempty"`
 	Work       bool      `json:"work,omitempty"`
 	After      uint64    `json:"after,omitempty"`
@@ -450,7 +457,13 @@ func (d *daemon) settleTask(ctx context.Context, key string, res protocol.TaskRu
 	if earliest := now.Add(time.Second); next.Before(earliest) {
 		next = earliest
 	}
-	r := taskSleep{NextDue: next.UTC()}
+	r := taskSleep{NextDue: next.UTC(), Untimed: res.NextRunAt == nil}
+	if res.NextRunAt != nil {
+		r.Asked = res.NextRunAt.UTC()
+		if r.Asked.Before(r.NextDue) {
+			r.Asked = r.NextDue
+		}
+	}
 	if res.Wake != nil {
 		r.Families, r.Work = slices.Clone(res.Wake.Families), res.Wake.Work
 		slices.Sort(r.Families)
