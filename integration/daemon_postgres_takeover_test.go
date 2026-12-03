@@ -356,3 +356,84 @@ func TestPostgresPartitionedHolderIsFenced(t *testing.T) {
 	f.awaitTakeover(t)
 	f.superseded(t, f.holderPath.heal)
 }
+
+// previousRelease is the previous release's daemon, built with the
+// faultinject tag and laid out as buildDaemonDir lays out this one's (make
+// test-postgres builds it from the latest release tag).
+func previousRelease(t *testing.T) string {
+	t.Helper()
+	bin := os.Getenv("OPEN_CONDUIT_PREVIOUS_RELEASE")
+	if bin == "" {
+		t.Skip("set OPEN_CONDUIT_PREVIOUS_RELEASE to the previous release's daemon to run the upgrade drill (make test-postgres builds it)")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// A rolling upgrade on shared PostgreSQL: the previous release holds the
+// state at its record format, with an attempt running, and this binary
+// waits as its standby, since it won't raise the format under a live
+// holder. Once the holder dies and its lease expires, this binary takes
+// over and raises the format, and the previous release is then refused
+// the state rather than dropping fields it doesn't know.
+func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
+	previous := previousRelease(t)
+	dsn := pgDSN(t)
+	schema := pgSchema(t, dsn)
+	d := newDrill(t)
+	paths := map[string]*pgProxy{"a": newPGProxy(t, dsn.Host), "b": newPGProxy(t, dsn.Host), "c": newPGProxy(t, dsn.Host)}
+	location := func(name string) string { return pgLocation(dsn, paths[name].addr(), schema, "drill-"+name) }
+	f := newTakeoverWith(t, d, func(name string) *instanceDaemon {
+		if name == "a" {
+			return startInstanceOf(t, previous, d, name, "postgres", location(name))
+		}
+		return startInstanceOn(t, d, name, "postgres", location(name))
+	}, func() (*sql.DB, string) {
+		db, err := sql.Open("pgx", pgLocation(dsn, dsn.Host, schema, "drill-reader"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db, pgTenure
+	})
+	format := func() string {
+		var v string
+		if err := f.db.QueryRow(`SELECT value FROM metadata WHERE key='record_format'`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	before := format()
+	if !strings.Contains(f.standby.log(), "another instance holds this state") {
+		t.Fatalf("this binary did not wait for the previous release's live lease:\n%s", f.standby.log())
+	}
+	if err := f.holder.cmd.Process.Signal(syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	<-f.holder.exited
+	f.awaitTakeover(t)
+	after := format()
+	if after == before {
+		t.Fatalf("the takeover left the record format at %s", before)
+	}
+	// The attempt the previous release was running is fenced and retried.
+	waitFor(t, "the attempt retrying under this binary", func() bool {
+		page, err := f.standby.c.Executions(context.Background(), url.Values{"work_id": {f.work.ID}})
+		return err == nil && len(page.Items) >= 2
+	})
+	// The previous release is now refused the state, and changes nothing.
+	old := startInstanceOf(t, previous, d, "c", "postgres", location("c"))
+	select {
+	case <-old.exited:
+	case <-time.After(60 * time.Second):
+		t.Fatal("the previous release kept running on state at a newer record format")
+	}
+	if !strings.Contains(old.log(), "stored records are newer than this binary writes") {
+		t.Fatalf("the previous release did not refuse the newer records:\n%s", old.log())
+	}
+	if format() != after {
+		t.Fatal("the previous release changed the record format")
+	}
+	waitFor(t, "this binary serving on", f.standby.serving)
+}

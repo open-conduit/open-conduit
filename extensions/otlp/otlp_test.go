@@ -52,6 +52,13 @@ func (c *collector) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func configured(t *testing.T, url string, secrets map[string]string) *state {
 	t.Helper()
+	return configuredWith(t, Settings{Endpoint: url}, secrets)
+}
+
+// configuredWith is configured for an entry with settings s, whose
+// Authorization header is the otlp-token secret.
+func configuredWith(t *testing.T, s Settings, secrets map[string]string) *state {
+	t.Helper()
 	ext := Build(Options{
 		Now: func() time.Time { return time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC) },
 		Secrets: func(_ context.Context, _ *sdk.Host, _ domain.ID, names ...string) (map[string]string, error) {
@@ -65,7 +72,8 @@ func configured(t *testing.T, url string, secrets map[string]string) *state {
 		},
 	})
 	st := ext.Metrics.(*state)
-	cfg, _ := json.Marshal(Settings{Endpoint: url, Headers: map[string]string{"Authorization": "otlp-token"}})
+	s.Headers = map[string]string{"Authorization": "otlp-token"}
+	cfg, _ := json.Marshal(s)
 	if _, err := st.configure(context.Background(), nil, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: "s", Type: Name, Config: cfg, Secrets: []string{"otlp-token"}}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +350,7 @@ func TestExportSpans(t *testing.T) {
 	srv := httptest.NewServer(c)
 	defer srv.Close()
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "tenant=t1,cell=c1")
-	st := configured(t, srv.URL, map[string]string{"otlp-token": "Bearer abc"})
+	st := configuredWith(t, Settings{Endpoint: srv.URL, Traces: true}, map[string]string{"otlp-token": "Bearer abc"})
 	at := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
 	work, tokens := "work/w", int64(7)
 	spans := []observability.Span{{
@@ -385,5 +393,54 @@ func TestExportSpans(t *testing.T) {
 	}
 	if out, err := st.check(context.Background(), nil, false); err != nil || !strings.Contains(out, "1 span(s)") {
 		t.Fatalf("check = %q, %v", out, err)
+	}
+}
+
+// An entry sends spans only when the operator asked for them. One set up
+// for metrics alone, here through the metrics variable as the docs had it,
+// sends none after an upgrade and its check stays healthy; traces,
+// traces_endpoint or the traces variable each turn them on.
+func TestSpansAreOptIn(t *testing.T) {
+	span := []observability.Span{{TraceID: "d5a9c4abca38a17bfdca8596df774e6f", SpanID: "0102030405060708", Name: "execution.started", Start: time.Unix(1, 0), End: time.Unix(2, 0)}}
+	c := &traceCollector{}
+	srv := httptest.NewServer(c)
+	defer srv.Close()
+	t.Run("metrics only", func(t *testing.T) {
+		t.Setenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://127.0.0.1:1/v1/metrics")
+		t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")
+		st := configured(t, "", map[string]string{"otlp-token": "Bearer abc"})
+		if err := st.ExportSpans(context.Background(), span); err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range st.dests {
+			if d.traceExporter != nil || !d.traceLast.IsZero() {
+				t.Fatal("a metrics-only entry exported spans")
+			}
+		}
+		if out, err := st.check(context.Background(), nil, false); err != nil || strings.Contains(out, "span") {
+			t.Fatalf("check = %q, %v", out, err)
+		}
+	})
+	for name, tc := range map[string]struct {
+		settings Settings
+		env      string
+	}{
+		"traces":          {settings: Settings{Endpoint: srv.URL, Traces: true}},
+		"traces_endpoint": {settings: Settings{TracesEndpoint: srv.URL}},
+		"traces variable": {env: srv.URL + "/v1/traces"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", tc.env)
+			c.mu.Lock()
+			c.requests = nil
+			c.mu.Unlock()
+			st := configuredWith(t, tc.settings, map[string]string{"otlp-token": "Bearer abc"})
+			if err := st.ExportSpans(context.Background(), span); err != nil {
+				t.Fatal(err)
+			}
+			if len(c.requests) != 1 || c.path != "/v1/traces" {
+				t.Fatalf("requests %d to %q", len(c.requests), c.path)
+			}
+		})
 	}
 }

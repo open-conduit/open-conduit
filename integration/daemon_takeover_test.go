@@ -49,6 +49,13 @@ func startInstance(t *testing.T, d *drill, name, shared string, flags ...string)
 // startInstanceOn is startInstance on the shared backend and location named.
 func startInstanceOn(t *testing.T, d *drill, name, backend, shared string, flags ...string) *instanceDaemon {
 	t.Helper()
+	return startInstanceOf(t, daemonBinary(t), d, name, backend, shared, flags...)
+}
+
+// startInstanceOf is startInstanceOn with the daemon binary bin: the
+// previous release's, say.
+func startInstanceOf(t *testing.T, bin string, d *drill, name, backend, shared string, flags ...string) *instanceDaemon {
+	t.Helper()
 	state := filepath.Join(d.root, name)
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
@@ -63,7 +70,7 @@ func startInstanceOn(t *testing.T, d *drill, name, backend, shared string, flags
 		t.Fatal(err)
 	}
 	args := append([]string{"--data-dir", state, "serve", "--config", d.config, "--poll-interval", "50ms", "--lease-duration", drillLease.String(), "--probe-addr", "127.0.0.1:0", "--webhook-addr", "127.0.0.1:0"}, flags...)
-	cmd := exec.Command(daemonBinary(t), args...)
+	cmd := exec.Command(bin, args...)
 	passes := filepath.Join(d.root, name+".passes")
 	cmd.Env = append(os.Environ(), "OPEN_CONDUIT_INSTANCE_TTL="+takeoverTTL.String(), "OPEN_CONDUIT_PASS_FILE="+passes)
 	cmd.Stdout, cmd.Stderr = out, out

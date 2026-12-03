@@ -80,6 +80,11 @@ type Settings struct {
 	// or OTEL_EXPORTER_OTLP_ENDPOINT from the package's environment
 	// (settings.extensions.otlp.pass_env), else http://localhost:4318.
 	Endpoint string `json:"endpoint,omitempty"`
+	// Traces sends the daemon's spans as well as its metrics. Spans carry
+	// every scope's identifiers, so an entry sends them only when the
+	// operator asks: with Traces, TracesEndpoint, or
+	// OTEL_EXPORTER_OTLP_TRACES_ENDPOINT in the package's environment.
+	Traces bool `json:"traces,omitempty"`
 	// TracesEndpoint is the whole URL spans go to, when it is not the one
 	// Endpoint gives; /v1/traces is added when it has no path.
 	TracesEndpoint string `json:"traces_endpoint,omitempty"`
@@ -100,7 +105,7 @@ func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 		dec := json.NewDecoder(strings.NewReader(string(raw)))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&s); err != nil {
-			return s, errors.New("an otlp entry's config takes endpoint, traces_endpoint, headers and insecure")
+			return s, errors.New("an otlp entry's config takes endpoint, traces, traces_endpoint, headers and insecure")
 		}
 	}
 	for _, e := range []string{s.Endpoint, s.TracesEndpoint} {
@@ -133,6 +138,14 @@ func checkEndpoint(raw string, insecure bool) (*url.URL, error) {
 		return nil, errors.New("endpoint is plain http to another host: use https, or set insecure")
 	}
 	return u, nil
+}
+
+// sendsTraces reports whether the operator asked the entry for spans:
+// Traces, a TracesEndpoint, or the traces variable in the package's
+// environment. Neither the metrics variable nor the general one does,
+// since a deployment set up for metrics alone may name either.
+func (s Settings) sendsTraces() bool {
+	return s.Traces || s.TracesEndpoint != "" || strings.TrimSpace(os.Getenv(tracesSignal.env)) != ""
 }
 
 // resolveEndpoint is the URL an entry exports a signal to. The package
@@ -253,12 +266,13 @@ func Build(o Options) *sdk.Extension {
 	}
 	st := &state{o: o, dests: map[string]*dest{}}
 	ext := sdk.New(Name, sdk.Version(Version), sdk.Command(protocol.HostRunCommand(Name)...),
-		sdk.Summary("Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings) and its trace spans (one for each lifecycle transition) to an OpenTelemetry collector over OTLP/HTTP."))
+		sdk.Summary("Sends the daemon's metrics (lifecycle, capacity, backlog, reconcile lag, loop timings), and its trace spans (one for each lifecycle transition) when an entry asks, to an OpenTelemetry collector over OTLP/HTTP."))
 	ext.Manifest.Title = "OpenTelemetry (OTLP)"
 	ext.Manifest.Permissions = []string{protocol.PermissionTelemetryMetrics, protocol.PermissionTelemetryTraces}
 	ext.Manifest.Provides.Extensions = []protocol.ExtensionDecl{{Type: Name, Fields: []protocol.FieldDecl{
-		{Name: "endpoint", Help: "the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics and /v1/traces are added when it has no path; with a path it is the metrics URL, and spans go to its /v1/traces); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318"},
-		{Name: "traces_endpoint", Help: "the whole URL spans go to, when it isn't the one endpoint gives (/v1/traces is added when it has no path)"},
+		{Name: "endpoint", Help: "the collector's OTLP/HTTP base URL, such as https://collector:4318 (/v1/metrics, and /v1/traces when spans are on, are added when it has no path; with a path it is the metrics URL, and spans go to its /v1/traces); empty takes OTEL_EXPORTER_OTLP_METRICS_ENDPOINT, OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT from the package's pass_env, else http://localhost:4318"},
+		{Name: "traces", Help: "also send the daemon's trace spans, one for each lifecycle transition, which carry every scope's identifiers; traces_endpoint or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT in pass_env turns them on too", Default: "false"},
+		{Name: "traces_endpoint", Help: "the whole URL spans go to, when it isn't the one endpoint gives (/v1/traces is added when it has no path); setting it sends spans"},
 		{Name: "headers", Help: `{"Authorization": "otlp-token"}: headers sent with each export, each value the name of one of the entry's secret_names`},
 		{Name: "insecure", Help: "allow a plain http:// endpoint other than a loopback one, whether from endpoint or the environment", Default: "false"},
 	}}}
@@ -294,7 +308,7 @@ func (st *state) configure(ctx context.Context, h *sdk.Host, p protocol.Configur
 			return protocol.ConfigureResult{}, protocol.Errorf(protocol.CodeInvalid, "invalid otlp entry")
 		}
 		key := s.Endpoint
-		if s.TracesEndpoint != "" {
+		if s.Traces || s.TracesEndpoint != "" {
 			key += "\x00traces=" + s.TracesEndpoint
 		}
 		if len(s.Headers) > 0 {
@@ -438,7 +452,9 @@ func (st *state) ExportSpans(ctx context.Context, spans []observability.Span) er
 	st.mu.Lock()
 	dests := make([]*dest, 0, len(st.dests))
 	for _, d := range st.dests {
-		dests = append(dests, d)
+		if d.settings.sendsTraces() {
+			dests = append(dests, d)
+		}
 	}
 	h := st.host
 	st.mu.Unlock()
