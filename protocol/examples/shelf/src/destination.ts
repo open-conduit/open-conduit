@@ -3,7 +3,9 @@
 // bundle is a directory of its files under it. A file is written beside
 // the bundles first and renamed into place only once all of it is stored,
 // so a put cut short leaves nothing, and a bundle is complete once it
-// holds its manifest, which the host puts last.
+// holds its manifest, which the host puts last. It prunes too: stored
+// names every directory holding a file and delete removes one, so
+// `backup prune` can keep the newest bundles.
 //
 //   settings.backup.destinations: [{ "name": "nas", "type": "shelf", "config": { "dir": "/mnt/nas/open-conduit" } }]
 
@@ -52,8 +54,11 @@ function filePath(dir: string, bundle: string, path: string): string {
   return join(bundleDir(dir, bundle), ...path.split("/"));
 }
 
-/** The files under root, as slash-separated paths below it. */
-async function walk(root: string, prefix = ""): Promise<BackupFile[]> {
+/** The files under root, as slash-separated paths below it, with when each was last written. */
+async function walk(
+  root: string,
+  prefix = "",
+): Promise<(BackupFile & { modified: Date })[]> {
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -61,12 +66,14 @@ async function walk(root: string, prefix = ""): Promise<BackupFile[]> {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw err;
   }
-  const out: BackupFile[] = [];
+  const out: (BackupFile & { modified: Date })[] = [];
   for (const e of entries) {
     const path = prefix === "" ? e.name : `${prefix}/${e.name}`;
     if (e.isDirectory()) out.push(...(await walk(join(root, e.name), path)));
-    else if (e.isFile())
-      out.push({ path, size: (await stat(join(root, e.name))).size });
+    else if (e.isFile()) {
+      const s = await stat(join(root, e.name));
+      out.push({ path, size: s.size, modified: s.mtime });
+    }
   }
   return out;
 }
@@ -131,7 +138,11 @@ export function addDestination(
       }
       return out.sort();
     },
-    files: async ({ config }, bundle) => walk(bundleDir(config.dir, bundle)),
+    files: async ({ config }, bundle) =>
+      (await walk(bundleDir(config.dir, bundle))).map(({ path, size }) => ({
+        path,
+        size,
+      })),
     read: async ({ config }, bundle, path, offset, length) => {
       const p = filePath(config.dir, bundle, path);
       const size = await stat(p).then(
@@ -153,6 +164,27 @@ export function addDestination(
       const chunk = new Uint8Array(Buffer.concat(parts));
       if (defects.corrupting && chunk.length > 0) chunk[0]! ^= 0xff;
       return { chunk, eof: end === size };
+    },
+    stored: async ({ config }) => {
+      let entries;
+      try {
+        entries = await readdir(config.dir, { withFileTypes: true });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw err;
+      }
+      const out = [];
+      for (const e of entries) {
+        if (!e.isDirectory() || !validBackupBundle(e.name)) continue;
+        const files = await walk(join(config.dir, e.name));
+        if (files.length === 0) continue;
+        const newest = Math.max(...files.map((f) => f.modified.getTime()));
+        out.push({ name: e.name, modified: new Date(newest) });
+      }
+      return out;
+    },
+    delete: async ({ config }, bundle, path) => {
+      await rm(filePath(config.dir, bundle, path), { force: true });
     },
   });
 }

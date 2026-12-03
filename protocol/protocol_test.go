@@ -98,6 +98,8 @@ var useCases = map[string][]string{
 	"backup_destination.list":     {"aws"},
 	"backup_destination.files":    {"aws"},
 	"backup_destination.read":     {"aws"},
+	"backup_destination.stored":   {"aws"},
+	"backup_destination.delete":   {"aws"},
 	"tunnel.url":                  {"ngrok", "cloudflared"},
 	"credential.verify":           {"oidc"},
 	"secret.serve":                {"aws"},
@@ -378,7 +380,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Tunnels = []protocol.TunnelDecl{{Type: "chat-tunnel"}}
 	m.Provides.Verifiers = []protocol.VerifierDecl{{Type: "chat-idp"}}
 	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault", Writable: true}}
-	m.Provides.BackupDestinations = []protocol.BackupDestinationDecl{{Type: "chat-bucket"}}
+	m.Provides.BackupDestinations = []protocol.BackupDestinationDecl{{Type: "chat-bucket", Prune: true}}
 	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Sites = true, true, true
 	m.Provides.Probes = []protocol.ProbeInfo{{Name: "accounts", Summary: "the signed-in accounts"}}
 	for _, p := range protocol.KnownPermissions {

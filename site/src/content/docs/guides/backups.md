@@ -75,7 +75,17 @@ Name a destination in the config, and the daemon uploads each scheduled bundle t
 } }
 ```
 
-Bundles hold private Work and config, so turn on default encryption for the bucket, and set its lifecycle rules: Open Conduit never deletes anything there. `open-conduit doctor` shows whether the latest bundle landed. To restore on a new host:
+Bundles hold private Work and config, so turn on default encryption for the bucket. `open-conduit doctor` shows whether the latest bundle landed.
+
+The daemon never deletes anything at a destination, so prune it yourself, with an identity that may delete (`s3:ListBucket` and `s3:DeleteObject` on the prefix for `aws-s3`):
+
+```sh
+open-conduit backup prune offsite --keep 14 --keep-within 720h --trust-key ed25519:...
+```
+
+This keeps the newest 14 bundles, and any from the last 30 days, and removes the rest along with the artifacts and archived Events no kept bundle needs. Like a fetch, it needs your trust keys (from the config or `--trust-key`), or `--accept-unsigned` if you don't sign bundles: anyone who can write to the bucket could otherwise plant bundles that decide what the prune deletes. A bundle that fails the check is left in place and listed as `untrusted`. Don't expire objects with an age-based lifecycle rule instead: bundles share those artifacts and archived Events, so expiring an old one can break every newer bundle that still needs it. In a versioned bucket a prune leaves noncurrent versions, which the bucket's own noncurrent-version rules can expire. It is safe to run while the daemon ships, since anything stored in the last 24 hours that no complete bundle names yet is left for the next prune.
+
+To restore on a new host:
 
 ```sh
 open-conduit backup list offsite

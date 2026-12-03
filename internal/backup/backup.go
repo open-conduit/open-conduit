@@ -871,26 +871,43 @@ func readManifestBytes(path string) (manifest, []byte, error) {
 	if err != nil {
 		return m, nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > 16<<20 {
+	if !info.Mode().IsRegular() || info.Size() > MaxManifest {
 		return m, nil, fmt.Errorf("backup: invalid manifest size or type")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, 16<<20))
+	raw, err := io.ReadAll(io.LimitReader(f, MaxManifest+1))
 	if err != nil {
 		return m, nil, err
+	}
+	m, err = parseManifest(raw)
+	if err != nil {
+		return m, nil, err
+	}
+	return m, raw, nil
+}
+
+// MaxManifest is the largest manifest a bundle may hold.
+const MaxManifest = 16 << 20
+
+// parseManifest reads a manifest's bytes, refusing one this binary can't
+// fully understand.
+func parseManifest(raw []byte) (manifest, error) {
+	var m manifest
+	if len(raw) > MaxManifest {
+		return m, fmt.Errorf("backup: invalid manifest size or type")
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&m); err != nil {
-		return m, nil, err
+		return m, err
 	}
 	var extra any
 	if err := d.Decode(&extra); !errors.Is(err, io.EOF) {
-		return m, nil, fmt.Errorf("backup: trailing manifest data")
+		return m, fmt.Errorf("backup: trailing manifest data")
 	}
 	if m.Version != 1 || m.Schema != 1 || m.CreatedAt.IsZero() || len(m.DatabaseSHA256) != 64 {
-		return m, nil, fmt.Errorf("backup: unsupported or incomplete manifest")
+		return m, fmt.Errorf("backup: unsupported or incomplete manifest")
 	}
-	return m, raw, nil
+	return m, nil
 }
 
 func publish(ctx context.Context, destination string, create func(string) error) (published bool, err error) {

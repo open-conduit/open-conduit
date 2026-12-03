@@ -26,7 +26,7 @@
 // TestClock the test moves, fixed at testStart until it does.
 
 import { createHash, randomBytes } from "node:crypto";
-import type { BackupChunk, BackupFile } from "./backup.ts";
+import type { BackupChunk, BackupFile, BackupStored } from "./backup.ts";
 import { PassThrough } from "node:stream";
 import {
   Code,
@@ -62,6 +62,7 @@ import {
   FileSchema,
   type ToolbeltFile,
   BackupFilesResult,
+  BackupStoredResult,
   BackupListResult,
   BackupReadResult,
   type Authority,
@@ -403,6 +404,12 @@ export interface TestBackupDestination {
     offset: number,
     length: number,
   ): Promise<BackupChunk>;
+  /** Whether the type is declared prunable (manifest prune), so stored and delete reach it. */
+  readonly prunes: boolean;
+  /** backup_destination.stored: every name the target holds files under. */
+  stored(): Promise<BackupStored[]>;
+  /** backup_destination.delete: removes one file. */
+  delete(bundle: string, path: string): Promise<void>;
 }
 
 /** Reads exactly n bytes from it, or fewer at its end. */
@@ -1712,6 +1719,29 @@ export class TestHost {
           }),
         );
         return { chunk: bytes(out.chunk), eof: out.eof === true };
+      },
+      prunes:
+        this.#ext.manifest.provides.backup_destinations?.some(
+          (x) => x.type === type && x.prune === true,
+        ) ?? false,
+      stored: async () =>
+        (
+          result(
+            BackupStoredResult,
+            "backup_destination.stored",
+            await this.#conn.call("backup_destination.stored", { target }),
+          ).stored ?? []
+        ).map((s) => ({ name: s.name, modified: new Date(s.modified) })),
+      delete: async (bundle, path) => {
+        result(
+          done,
+          "backup_destination.delete",
+          await this.#conn.call("backup_destination.delete", {
+            target,
+            bundle,
+            path,
+          }),
+        );
       },
     };
   }
@@ -3582,6 +3612,7 @@ export {
   type TestArtifactWriter,
   artifactCases,
   backupCases,
+  backupPruneCases,
   checkArtifactStore,
   checkBackupDestination,
   testArtifactProvider,

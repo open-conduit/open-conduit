@@ -360,7 +360,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.FromSiteResult(res), nil
-	case "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read":
+	case "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "backup_destination.stored", "backup_destination.delete":
 		return s.backupDestination(ctx, method, raw)
 	case "tunnel.run":
 		var p protocol.TunnelRunParams

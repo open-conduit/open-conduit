@@ -19,6 +19,7 @@ import { MaxChunkBytes } from "./jsonrpc.ts";
 import { t } from "./schema.ts";
 import {
   backupCases,
+  backupPruneCases,
   checkBackupDestination,
   testHost,
   type TestHost,
@@ -32,11 +33,16 @@ interface Defects {
   listingPartial?: boolean;
   trusting?: boolean;
   shared?: boolean;
+  storingComplete?: boolean;
+  deletingBundle?: boolean;
+  strictDelete?: boolean;
+  deletingUnsafe?: boolean;
 }
 
 /** A reference destination in memory, by target name and the config's bucket. */
 function reference(d: Defects = {}) {
   const files = new Map<string, Uint8Array>();
+  const modified = new Map<string, Date>();
   const where = (name: string, bucket: string) =>
     d.shared ? "" : `${bucket}/${name}`;
   const key = (w: string, bundle: string, path: string) =>
@@ -65,6 +71,7 @@ function reference(d: Defects = {}) {
       const all = Buffer.concat(parts);
       if (all.length !== file.size) throw new Error("short");
       files.set(k, new Uint8Array(all));
+      modified.set(k, new Date());
     },
     list: ({ name, config }) => {
       const prefix = `${where(name, config.bucket)}\0`;
@@ -90,6 +97,35 @@ function reference(d: Defects = {}) {
       const chunk = new Uint8Array(b.subarray(offset, offset + length));
       if (d.corrupting && chunk.length > 0) chunk[0]! ^= 0xff;
       return { chunk, eof: offset + chunk.length >= b.length };
+    },
+    stored: ({ name, config }) => {
+      const prefix = `${where(name, config.bucket)}\0`;
+      const newest = new Map<string, Date>();
+      for (const k of files.keys()) {
+        if (!k.startsWith(prefix)) continue;
+        const [bundle, path] = k.slice(prefix.length).split("\0");
+        if (d.storingComplete && path !== "manifest.json") continue;
+        const at = modified.get(k)!;
+        if (!(newest.get(bundle!)! >= at)) newest.set(bundle!, at);
+      }
+      return [...newest].map(([name, modified]) => ({ name, modified }));
+    },
+    delete: ({ name, config }, bundle, path) => {
+      if (
+        !d.deletingUnsafe &&
+        (!validBackupBundle(bundle) || !validBackupPath(path))
+      )
+        throw new ProtocolError("invalid", "unsafe name");
+      const k = key(where(name, config.bucket), bundle, path);
+      if (!files.has(k) && d.strictDelete)
+        throw new ProtocolError("not_found", "no such file");
+      for (const f of [...files.keys()])
+        if (
+          f === k ||
+          (d.deletingBundle &&
+            f.startsWith(key(where(name, config.bucket), bundle, "")))
+        )
+          files.delete(f);
     },
   });
   return { ext, files };
@@ -120,11 +156,46 @@ test("the manifest declares the destination type and its fields", () => {
     {
       type,
       fields: [{ name: "bucket", help: "the bucket", required: true }],
+      prune: true,
     },
   ]);
   assert.throws(
     () => ext.backupDestination(type, reference().ext as never),
     /registered twice/,
+  );
+});
+
+test("a destination prunes with both stored and delete, or neither", () => {
+  const spec = reference().ext.manifest;
+  assert.equal(spec.provides.backup_destinations?.[0]?.prune, true);
+  assert.throws(
+    () =>
+      extension("acme", { version: "0.1.0" }).backupDestination(type, {
+        put: () => {},
+        list: () => [],
+        files: () => [],
+        read: () => ({ chunk: new Uint8Array(), eof: true }),
+        stored: () => [],
+      }),
+    /needs both stored and delete/,
+  );
+});
+
+test("a destination not declared prunable has no stored or delete", async (tc) => {
+  const host = await testHost(
+    extension("acme", { version: "0.1.0" }).backupDestination(type, {
+      put: () => {},
+      list: () => [],
+      files: () => [],
+      read: () => ({ chunk: new Uint8Array(), eof: true }),
+    }),
+  );
+  tc.after(() => host.close());
+  const d = host.backupDestination(type);
+  assert.equal(d.prunes, false);
+  await assert.rejects(
+    d.stored(),
+    (e) => e instanceof ProtocolError && e.code === "method_not_found",
   );
 });
 
@@ -154,10 +225,19 @@ for (const [defect, fails] of [
   ["listingPartial", "only_bundles_holding_their_manifest_are_listed"],
   ["trusting", "names_that_leave_the_bundle_are_refused"],
   ["shared", "targets_share_nothing"],
+  ["storingComplete", "stored_names_every_bundle_and_part_once"],
+  [
+    "deletingBundle",
+    "delete_removes_one_file_and_a_bundle_without_its_manifest_is_not_listed",
+  ],
+  ["strictDelete", "deleting_what_is_not_there_is_no_error"],
+  ["deletingUnsafe", "delete_refuses_names_that_leave_the_bundle"],
 ] as const) {
   test(`the ${defect} destination fails ${fails}`, async (tc) => {
     const { host } = await served(tc, { [defect]: true });
-    const c = backupCases.find((c) => c.name === fails)!;
+    const c = [...backupCases, ...backupPruneCases].find(
+      (c) => c.name === fails,
+    )!;
     await assert.rejects(c.check(targets(host)));
   });
 }

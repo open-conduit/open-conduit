@@ -20,6 +20,13 @@ import (
 // file behind; names that could escape the bundle are refused; and two
 // targets don't share contents. The host authenticates what it fetches, so
 // the cases never ask a destination to vouch for a bundle's integrity.
+//
+// A destination that also prunes (extension.BackupPruner) is held to the
+// prune cases as well: Stored names every bundle and part a target holds,
+// whole or cut short, each once and dated; Delete removes one file, so a
+// bundle whose manifest goes is no longer listed while its other files
+// stay; deleting what isn't there is no error; and names that could escape
+// the bundle are refused.
 
 // BackupHarness is one destination and a way to name its targets.
 type BackupHarness struct {
@@ -127,16 +134,174 @@ func BackupCases() []BackupCase {
 	}
 }
 
-// RunBackup runs BackupCases against harnesses factory makes.
+// BackupPruneCases are the shared cases a backup destination that prunes
+// (extension.BackupPruner) must pass as well.
+func BackupPruneCases() []BackupCase {
+	return []BackupCase{
+		{"stored_names_every_bundle_and_part_once", backupStored},
+		{"delete_removes_one_file_and_a_bundle_without_its_manifest_is_not_listed", backupDelete},
+		{"deleting_what_is_not_there_is_no_error", backupDeleteAbsent},
+		{"delete_refuses_names_that_leave_the_bundle", backupDeleteUnsafe},
+	}
+}
+
+// RunBackup runs BackupCases against harnesses factory makes, and
+// BackupPruneCases when its destination is an extension.BackupPruner.
 func RunBackup(t *testing.T, factory BackupFactory) {
 	t.Helper()
-	for _, c := range BackupCases() {
+	cases := BackupCases()
+	if _, ok := factory(t).Destination.(extension.BackupPruner); ok {
+		cases = append(cases, BackupPruneCases()...)
+	}
+	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			if err := c.Check(t, factory); err != nil {
 				t.Fatal(err)
 			}
 		})
 	}
+}
+
+func pruner(h BackupHarness) (extension.BackupPruner, error) {
+	p, ok := h.Destination.(extension.BackupPruner)
+	if !ok {
+		return nil, errors.New("the destination doesn't prune (extension.BackupPruner)")
+	}
+	return p, nil
+}
+
+// Stored names a complete bundle, one cut short and a shared part alike,
+// each once however many files it holds, with the time its files were
+// stored; another target's are not among them.
+func backupStored(t testing.TB, f BackupFactory) error {
+	h := f(t)
+	p, err := pruner(h)
+	if err != nil {
+		return err
+	}
+	target, other := h.Target(t), h.Target(t)
+	for _, put := range [][2]string{{"conduit-1", "conduit.db"}, {"conduit-1", "artifacts/ab/cd"}, {"conduit-1", extension.BackupManifest}, {"conduit-2", "conduit.db"}, {"artifact-object-ab", "content"}} {
+		if err := putBackupFile(h.Destination, target, put[0], put[1], []byte("x")); err != nil {
+			return err
+		}
+	}
+	if err := putBackupFile(h.Destination, other, "elsewhere", "conduit.db", []byte("x")); err != nil {
+		return err
+	}
+	stored, err := p.Stored(backupCtx, target)
+	if err != nil {
+		return fmt.Errorf("stored: %w", err)
+	}
+	var names []string
+	for _, s := range stored {
+		if s.Modified.IsZero() {
+			return fmt.Errorf("stored names %s with no time", s.Name)
+		}
+		names = append(names, s.Name)
+	}
+	slices.Sort(names)
+	if want := []string{"artifact-object-ab", "conduit-1", "conduit-2"}; !slices.Equal(names, want) {
+		return fmt.Errorf("stored names %v; want %v", names, want)
+	}
+	return nil
+}
+
+// Deleting a bundle's manifest takes it out of the list and leaves its
+// other files; once they go too it holds nothing and isn't stored.
+func backupDelete(t testing.TB, f BackupFactory) error {
+	h := f(t)
+	p, err := pruner(h)
+	if err != nil {
+		return err
+	}
+	target := h.Target(t)
+	for _, b := range []string{"conduit-1", "conduit-2"} {
+		for _, path := range []string{"conduit.db", extension.BackupManifest} {
+			if err := putBackupFile(h.Destination, target, b, path, []byte("x")); err != nil {
+				return err
+			}
+		}
+	}
+	if err := p.Delete(backupCtx, target, "conduit-1", extension.BackupManifest); err != nil {
+		return fmt.Errorf("delete conduit-1/%s: %w", extension.BackupManifest, err)
+	}
+	names, err := h.Destination.List(backupCtx, target)
+	if err != nil {
+		return fmt.Errorf("list: %w", err)
+	}
+	if !slices.Equal(names, []string{"conduit-2"}) {
+		return fmt.Errorf("with conduit-1's manifest deleted, list = %v; want [conduit-2]", names)
+	}
+	stored, err := backupPaths(h.Destination, target, "conduit-1")
+	if err != nil {
+		return err
+	}
+	if len(stored) != 1 || stored["conduit.db"] != 1 {
+		return fmt.Errorf("with its manifest deleted, conduit-1 holds %v; want only conduit.db", stored)
+	}
+	if err := p.Delete(backupCtx, target, "conduit-1", "conduit.db"); err != nil {
+		return fmt.Errorf("delete conduit-1/conduit.db: %w", err)
+	}
+	if stored, err = backupPaths(h.Destination, target, "conduit-1"); err != nil || len(stored) != 0 {
+		return fmt.Errorf("with every file deleted, conduit-1 holds %v (%v); want nothing", stored, err)
+	}
+	all, err := p.Stored(backupCtx, target)
+	if err != nil {
+		return fmt.Errorf("stored: %w", err)
+	}
+	if len(all) != 1 || all[0].Name != "conduit-2" {
+		return fmt.Errorf("with conduit-1 deleted, stored = %v; want only conduit-2", all)
+	}
+	return nil
+}
+
+// A prune cut short runs again, so a file already gone, or one never put,
+// deletes without error.
+func backupDeleteAbsent(t testing.TB, f BackupFactory) error {
+	h := f(t)
+	p, err := pruner(h)
+	if err != nil {
+		return err
+	}
+	target := h.Target(t)
+	if err := putBackupFile(h.Destination, target, "conduit-1", "conduit.db", []byte("x")); err != nil {
+		return err
+	}
+	for range 2 {
+		if err := p.Delete(backupCtx, target, "conduit-1", "conduit.db"); err != nil {
+			return fmt.Errorf("delete conduit-1/conduit.db: %w", err)
+		}
+	}
+	if err := p.Delete(backupCtx, target, "never-put", extension.BackupManifest); err != nil {
+		return fmt.Errorf("delete a file never put: %w; want no error", err)
+	}
+	return nil
+}
+
+// A destination never deletes outside the bundle and path it was given.
+func backupDeleteUnsafe(t testing.TB, f BackupFactory) error {
+	h := f(t)
+	p, err := pruner(h)
+	if err != nil {
+		return err
+	}
+	target := h.Target(t)
+	if err := putBackupFile(h.Destination, target, "b", "conduit.db", []byte("x")); err != nil {
+		return err
+	}
+	for _, c := range [][2]string{{"..", "conduit.db"}, {"b/c", "conduit.db"}, {"", "conduit.db"}, {"b", "../b/conduit.db"}, {"b", "/abs"}, {"b", "a//b"}, {"b", "a/./b"}, {"b", ""}} {
+		if err := p.Delete(backupCtx, target, c[0], c[1]); err == nil {
+			return fmt.Errorf("a delete of bundle %q, path %q was accepted", c[0], c[1])
+		}
+	}
+	stored, err := backupPaths(h.Destination, target, "b")
+	if err != nil {
+		return err
+	}
+	if len(stored) != 1 {
+		return fmt.Errorf("refused deletes left bundle b holding %v; want conduit.db", stored)
+	}
+	return nil
 }
 
 // A bundle's files, a large one across several chunks and an empty one

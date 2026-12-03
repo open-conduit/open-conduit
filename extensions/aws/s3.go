@@ -26,7 +26,9 @@ import (
 // S3Destination is the backup destination type this package provides: a
 // bucket and key prefix, reached with the daemon's own AWS identity, as the
 // aws-sm scheme is. Lifecycle rules, versioning, object lock and server-side
-// encryption are the bucket's own configuration.
+// encryption are the bucket's own configuration. It also prunes
+// (extension.BackupPruner), with s3:ListBucket and s3:DeleteObject, for an
+// operator who runs `backup prune` with an identity that may delete.
 const S3Destination = Name + "-s3"
 
 const (
@@ -401,6 +403,59 @@ func (s *s3Store) Files(ctx context.Context, t extension.BackupTarget, bundle st
 		}
 	})
 	return out, err
+}
+
+// Stored names every bundle and shared part with an object under the
+// prefix, from one listing of it, each with its newest object's time.
+func (s *s3Store) Stored(ctx context.Context, t extension.BackupTarget) ([]extension.BackupStored, error) {
+	c, err := s.config(t)
+	if err != nil {
+		return nil, err
+	}
+	newest := map[string]time.Time{}
+	err = s.list(ctx, c, c.root(), "", func(p s3Listing) {
+		for _, x := range p.Contents {
+			name, _, ok := strings.Cut(strings.TrimPrefix(x.Key, c.root()), "/")
+			if !ok || !extension.ValidBackupBundle(name) {
+				continue
+			}
+			if at, seen := newest[name]; !seen || x.LastModified.After(at) {
+				newest[name] = x.LastModified
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]extension.BackupStored, 0, len(newest))
+	for name, at := range newest {
+		out = append(out, extension.BackupStored{Name: name, Modified: at})
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].Name < out[b].Name })
+	return out, nil
+}
+
+// Delete removes one object (s3:DeleteObject). S3 answers a key it doesn't
+// hold as it answers one it removed; in a versioned bucket the delete leaves
+// the bucket's own noncurrent versions to its lifecycle rules.
+func (s *s3Store) Delete(ctx context.Context, t extension.BackupTarget, bundle, path string) error {
+	c, err := s.config(t)
+	if err != nil {
+		return err
+	}
+	key, err := c.object(bundle, path)
+	if err != nil {
+		return err
+	}
+	resp, err := s.do(ctx, c, http.MethodDelete, key, nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 && resp.StatusCode != http.StatusNotFound {
+		return s3Refusal(resp)
+	}
+	return nil
 }
 
 // Read serves part of an object from a window fetched with one ranged GET.

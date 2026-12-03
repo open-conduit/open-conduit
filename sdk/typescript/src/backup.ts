@@ -13,12 +13,15 @@ import { MaxChunkBytes } from "./jsonrpc.ts";
 import { type Infer, type Type, matches } from "./schema.ts";
 import type {
   BackupAbortParams,
+  BackupDeleteParams,
   BackupFilesParams,
   BackupFilesResult,
   BackupListParams,
   BackupListResult,
   BackupReadParams,
   BackupReadResult,
+  BackupStoredParams,
+  BackupStoredResult,
   BackupTargetParams,
   BackupWriteParams,
   FieldDecl,
@@ -62,6 +65,12 @@ export interface BackupTarget<C = unknown> {
 export interface BackupFile {
   path: string;
   size: number;
+}
+
+/** A name a target holds files under, and when the newest of them was stored (extension.BackupStored). */
+export interface BackupStored {
+  name: string;
+  modified: Date;
 }
 
 /** Part of a stored file, and whether it reaches the file's end. */
@@ -133,6 +142,28 @@ export interface BackupDestinationSpec<S extends Type<unknown>> {
     length: number,
     ctx: Context,
   ) => BackupChunk | Promise<BackupChunk>;
+  /**
+   * Everything the target holds a file under: complete bundles, bundles
+   * cut short and the parts bundles share, each once, with when the newest
+   * of its files was stored. With delete, it declares the type prunable
+   * (extension.BackupPruner), so the host can prune a destination to the
+   * bundles an operator keeps; give both or neither.
+   */
+  stored?: (
+    t: BackupTarget<Infer<S>>,
+    ctx: Context,
+  ) => BackupStored[] | Promise<BackupStored[]>;
+  /**
+   * Removes one file. Deleting a file the target doesn't hold is not an
+   * error, so a prune cut short can run again. Refuse a bundle or path that
+   * isn't validBackupBundle or validBackupPath.
+   */
+  delete?: (
+    t: BackupTarget<Infer<S>>,
+    bundle: string,
+    path: string,
+    ctx: Context,
+  ) => void | Promise<void>;
 }
 
 /** One put in progress, by the host's upload ID. */
@@ -321,6 +352,36 @@ export class BackupUploads {
     const h = this.#handler(p.target.type);
     const files = await h.spec.files(h.target(p.target), p.bundle, ctx);
     return { files: files.map((f) => ({ path: f.path, size: f.size })) };
+  }
+
+  async stored(
+    p: BackupStoredParams,
+    ctx: Context,
+  ): Promise<BackupStoredResult> {
+    const h = this.#handler(p.target.type);
+    if (h.spec.stored === undefined)
+      throw new ProtocolError(
+        Code.MethodNotFound,
+        "no such method backup_destination.stored",
+      );
+    const stored = await h.spec.stored(h.target(p.target), ctx);
+    return {
+      stored: stored.map((s) => ({
+        name: s.name,
+        modified: s.modified.toISOString(),
+      })),
+    };
+  }
+
+  async delete(p: BackupDeleteParams, ctx: Context): Promise<object> {
+    const h = this.#handler(p.target.type);
+    if (h.spec.delete === undefined)
+      throw new ProtocolError(
+        Code.MethodNotFound,
+        "no such method backup_destination.delete",
+      );
+    await h.spec.delete(h.target(p.target), p.bundle, p.path, ctx);
+    return {};
   }
 
   async read(p: BackupReadParams, ctx: Context): Promise<BackupReadResult> {

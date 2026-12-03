@@ -1298,6 +1298,34 @@ type BackupReadResult struct {
 	EOF   bool   `json:"eof,omitempty"`
 }
 
+// BackupStoredParams asks for everything a target holds
+// (backup_destination.stored; extension.BackupPruner.Stored), for a type
+// declared with prune.
+type BackupStoredParams struct {
+	Target BackupTargetParams `json:"target"`
+}
+
+// BackupStoredEntry is one name a target holds files under, and when the
+// newest of them was stored.
+type BackupStoredEntry struct {
+	Name     string    `json:"name"`
+	Modified time.Time `json:"modified"`
+}
+
+// BackupStoredResult lists them.
+type BackupStoredResult struct {
+	Stored []BackupStoredEntry `json:"stored"`
+}
+
+// BackupDeleteParams removes one file (backup_destination.delete;
+// extension.BackupPruner.Delete). A file the target doesn't hold is
+// already gone, not an error.
+type BackupDeleteParams struct {
+	Target BackupTargetParams `json:"target"`
+	Bundle string             `json:"bundle"`
+	Path   string             `json:"path"`
+}
+
 // CredentialVerifyParams asks a verifier about one bearer credential
 // (credential.verify; extension.CredentialVerifier.Verify): Issuer is the
 // host's ID for the trusted issuer, Config its config (schema
