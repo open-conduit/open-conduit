@@ -55,6 +55,10 @@ type backupState struct {
 	shipping string
 	// shipStall replaces shipStallLimit (tests).
 	shipStall time.Duration
+	// lostShipment is when a shipment was owed for a bundle the backup
+	// directory no longer had at the start; zero when none was lost. Doctor
+	// says so for each destination until the next shipment reaches it.
+	lostShipment time.Time
 	// shipped is each destination's latest outcome since the daemon started.
 	shipped map[string]shipResult
 	// targets replaces the configured destinations (tests).
@@ -85,10 +89,12 @@ func scheduledBundles(dir string) ([]string, []time.Time, error) {
 	return names, times, nil
 }
 
-// startBackups schedules the first backup one interval after the newest
-// scheduled bundle (now, when there is none) and removes the staging
-// directories an interrupted backup left: the state lock is held, so no
-// backup is running.
+// startBackups plans the first backup from the stored schedule, or one
+// interval after the newest scheduled bundle when that is later (now, when
+// there is neither), and removes the staging directories an interrupted
+// backup left: the state lock is held, so no backup is running. The stored
+// schedule is what survives a host whose backup directory starts empty, such
+// as a container on ephemeral disk with its store elsewhere.
 func (d *daemon) startBackups(name string, db storage.Database) error {
 	d.backups.name, d.backups.db = name, db
 	if d.o.BackupInterval < 0 {
@@ -106,23 +112,57 @@ func (d *daemon) startBackups(name string, db storage.Database) error {
 	if err != nil {
 		return err
 	}
-	d.backups.next = d.now()
-	if len(times) > 0 {
-		d.backups.next = times[len(times)-1].Add(d.o.BackupInterval)
-		// A daemon that stopped mid-upload owes its newest bundle. A retry
-		// still backing off keeps its time.
-		d.backups.shipDue = d.now()
-		r, err := d.loadDuty(context.Background(), dutyShipment, d.now(), min(backupRetry, d.o.BackupInterval))
-		if err != nil {
-			return err
-		}
-		//duty:backup_shipment
-		if r.NextDue.After(d.now()) {
-			d.backups.shipDue = r.NextDue
-		}
-		d.storeShipDue(context.Background())
+	ctx := context.Background()
+	r, err := d.loadDuty(ctx, dutyBackup, time.Time{}, d.o.BackupInterval)
+	if err != nil {
+		return err
 	}
-	return d.planBackup(context.Background(), len(times) > 0)
+	next := r.NextDue
+	if next.IsZero() && !r.LastRun.IsZero() {
+		next = r.LastRun.Add(d.o.BackupInterval)
+	}
+	if len(times) > 0 {
+		if local := times[len(times)-1].Add(d.o.BackupInterval); local.After(next) {
+			next = local
+		}
+	}
+	scheduled := !next.IsZero()
+	if !scheduled {
+		next = d.now()
+	}
+	d.backups.next = next
+	if err = d.planShipment(ctx, len(times) > 0); err != nil {
+		return err
+	}
+	return d.planBackup(ctx, r, scheduled)
+}
+
+// planShipment restores a shipment owed when the daemon stopped. A daemon
+// that stopped mid-upload owes its newest bundle, and a retry still backing
+// off keeps its time. One whose backup directory was lost meanwhile has no
+// bundle to ship: it says so and owes nothing, and the next scheduled bundle
+// goes to the destinations instead.
+func (d *daemon) planShipment(ctx context.Context, hasBundle bool) error {
+	r, err := d.loadDuty(ctx, dutyShipment, time.Time{}, min(backupRetry, d.o.BackupInterval))
+	if err != nil {
+		return err
+	}
+	if !hasBundle {
+		//duty:backup_shipment
+		if !r.NextDue.IsZero() {
+			d.log.Warn("owed backup shipment dropped: its bundle is gone from the backup directory", "backup_dir", d.o.BackupDir, "owed_since", r.NextDue)
+			d.backups.lostShipment = r.NextDue
+			d.storeShipDue(ctx)
+		}
+		return nil
+	}
+	d.backups.shipDue = d.now()
+	//duty:backup_shipment
+	if r.NextDue.After(d.now()) {
+		d.backups.shipDue = r.NextDue
+	}
+	d.storeShipDue(ctx)
+	return nil
 }
 
 // storeShipDue records when a shipment is next owed (zero: none is), so a
@@ -135,18 +175,16 @@ func (d *daemon) storeShipDue(ctx context.Context) {
 }
 
 // planBackup records the backup's due time. One already overdue at a start
-// is put off until the first request or backupStartGrace, whichever is
-// first; once that has passed it runs at once, and the log says why.
-func (d *daemon) planBackup(ctx context.Context, hasBundle bool) error {
+// (its stored or local schedule has passed) is put off until the first
+// request or backupStartGrace, whichever is first; once that has passed it
+// runs at once, and the log says why. A daemon that never scheduled one takes
+// its first at once.
+func (d *daemon) planBackup(ctx context.Context, r dutyRecord, scheduled bool) error {
 	b := &d.backups
-	r, err := d.loadDuty(ctx, dutyBackup, b.next, 0)
-	if err != nil {
-		return err
-	}
 	now := d.now()
 	r.NextDue = b.next
 	//duty:backup
-	if !hasBundle || now.Before(b.next) {
+	if !scheduled || now.Before(b.next) {
 		r.Deferred = time.Time{}
 		d.setDuty(ctx, dutyBackup, r)
 		return nil
