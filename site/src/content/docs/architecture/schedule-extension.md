@@ -76,7 +76,7 @@ The schedule policy (`schedule.Recurrence`) decides catch-up:
 - **Clock changes.** A wall-clock time the clocks skip (01:30 London on the last Sunday in March) has no slot. A repeated time (01:30 on the last Sunday in October) has two instants and one name, so a daily job runs once. A schedule within the hour, such as `*/30`, still runs at repeated times whose name differs from the one just run. Slot identity is the instant, which is stable across restarts; the name is the wall-clock slot.
 - **Every N minutes.** A firing publishes its own occurrence and rearms N minutes after it, or N minutes after now when that is already past, so an outage yields one run rather than a burst. The durable timer runs an interval job only when due, not at each daemon start.
 
-`schedule.Ensure` reconciles timers with each committed generation: at startup, on every apply, and every minute as a repair pass:
+`schedule.Ensure` reconciles timers with each committed generation: at startup, on every apply, and as a repair pass when a slot fires (every minute while a pass fails). Timers are durable and change outside an apply only when one fires, so the repair pass asks for no time of its own, and a daemon with nothing else to do is quiescent until its next slot:
 
 - A new timed job waits for its next slot rather than run one someone may already have run. A new interval job runs at once.
 - An edited timing rearms. An interval job runs at once. A timed job runs its latest slot within six hours if that slot is not the one that ran last, else it waits. Editing a job's other triggers does not rearm it.

@@ -275,14 +275,10 @@ func (x *Extension) now() time.Time {
 	return time.Now()
 }
 
-// timerRepairGap is how long the timers go without a repair pass while
-// nothing asks for one. Each configure makes its own.
-const timerRepairGap = 15 * time.Minute
-
 // Tasks: deliveries become job triggers when one is accepted, finished runs
-// are announced when Work changes, and the timers get a periodic repair pass
-// besides the one each configure makes. A task with a backlog or a failure
-// keeps its pace until it clears.
+// are announced when Work changes, and the timers get a repair pass when a
+// slot fires, besides the one each configure makes. A task with a backlog or
+// a failure keeps its pace until it clears.
 func (x *Extension) Tasks() []inproc.Task {
 	return []inproc.Task{
 		{Name: "deliveries", Plan: x.planDeliveries},
@@ -316,7 +312,10 @@ func (x *Extension) planTimers(ctx context.Context) (inproc.TaskPlan, error) {
 	if x.code("timers") != "" {
 		return inproc.TaskPlan{}, nil
 	}
-	return inproc.TaskPlan{Next: x.now().Add(timerRepairGap)}, nil
+	// The timers are durable and change outside a configure only when one
+	// fires, so that is when the pass looks again. It asks for no time: a
+	// daemon stopped until its next slot owes the pass nothing before then.
+	return inproc.TaskPlan{Families: []string{TypeSlot}}, nil
 }
 
 // report records one task's code and reports them all, so one task's
@@ -352,8 +351,9 @@ func (x *Extension) snapshot() []Entry {
 	return append([]Entry(nil), x.entries...)
 }
 
-// ensure reconciles the schedule timers with the generation (each
-// configure, and every minute as a repair pass). A dry run arms nothing.
+// ensure reconciles the schedule timers with the generation: each configure,
+// and a repair pass when a slot fires (every minute while one fails). A dry
+// run arms nothing.
 func (x *Extension) ensure(ctx context.Context, force bool) {
 	if x.h.DryRun || x.h.Timers == nil {
 		return

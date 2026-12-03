@@ -294,7 +294,17 @@ func (d *daemon) quiescence(ctx context.Context) (management.Quiescence, error) 
 			if r, ok := sleeps[key]; ok {
 				due := r.NextDue
 				entry.NextDue, entry.Sleeping = &due, true
-				q.Obligations = append(q.Obligations, management.QuiescenceObligation{Duty: "task:" + key, Due: due, Latest: due})
+				// A task waiting only on Events or Work owes a stopped daemon
+				// nothing: neither changes until something else starts it.
+				// One that asked for a time is owed by then, however much
+				// sooner the host's bound runs it while awake.
+				if !r.Untimed {
+					latest := r.Asked
+					if latest.IsZero() {
+						latest = due
+					}
+					q.Obligations = append(q.Obligations, management.QuiescenceObligation{Duty: "task:" + key, Due: due, Latest: latest})
+				}
 			}
 			q.PackageTasks = append(q.PackageTasks, entry)
 		}

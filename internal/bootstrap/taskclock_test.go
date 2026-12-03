@@ -13,6 +13,7 @@ import (
 	scpkg "github.com/open-conduit/open-conduit/extensions/schedule/pkg"
 	slpkg "github.com/open-conduit/open-conduit/extensions/slack/pkg"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk/inprocsdk"
@@ -279,5 +280,122 @@ func TestIdleComposedTasksMakeNoCalls(t *testing.T) {
 		} else if !r.NextDue.After(f.Clock.Now()) {
 			t.Errorf("%s next due %v isn't after now %v", key, r.NextDue, f.Clock.Now())
 		}
+	}
+}
+
+// A daemon whose only job is due in two hours is quiescent until that slot:
+// the schedule package's tasks wait on Events and Work, not on a time, so
+// the host's bound on how long they sleep is no obligation of a stopped
+// daemon (#1063).
+func TestScheduleTasksLeaveADaemonQuiescentUntilItsSlot(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	start := f.Clock.Now().Truncate(time.Minute).Add(time.Minute)
+	f.Clock.Advance(start.Sub(f.Clock.Now()))
+	slot := start.Add(2 * time.Hour)
+	armJob(t, f, slot)
+	d := clockDaemon(t, f)
+	d.dutyRan(ctx, dutyRetention, f.Clock.Now().Add(d.o.RetentionInterval))
+	b, err := scpkg.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const scope = "eng"
+	h := sdktest.New(t, b.Extension(), sdktest.WithScopes(domain.Scope{ID: scope, Name: scope}))
+	b.Attach(h.Server())
+	if _, err := h.Configure(ctx, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: scope, Type: "schedule", Name: "jobs",
+		Config: json.RawMessage(`{"namespace":"schedule/eng","scope":"eng","jobs":[{"name":"report","cron":"0 3 * * *"}]}`)}}}); err != nil {
+		t.Fatal(err)
+	}
+	x := &installed{m: protocol.Manifest{Name: "schedule", Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: "acme"}}}}}
+	tasks := map[string]task{}
+	for _, decl := range h.Manifest().Provides.Tasks {
+		x.m.Provides.Tasks = append(x.m.Provides.Tasks, protocol.TaskDecl{Name: decl.Name, IntervalSeconds: decl.IntervalSeconds})
+		tasks["schedule/"+decl.Name] = task{Name: decl.Name, Pace: time.Duration(decl.IntervalSeconds) * time.Second, Run: func(ctx context.Context) (protocol.TaskRunResult, error) {
+			res, err := h.RunPlannedTask(ctx, decl.Name)
+			if res.NextRunAt != nil {
+				at := f.Clock.Now().Add(time.Until(*res.NextRunAt))
+				res.NextRunAt = &at
+			}
+			return res, err
+		}}
+	}
+	d.external.packages = []*installed{x}
+	for range 3 {
+		f.Clock.Advance(time.Second)
+		taskPass(d, x, tasks)
+	}
+	q, err := d.quiescence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !q.Quiescent || q.Until == nil || !q.Until.Equal(slot) || q.Next != "timer" {
+		t.Fatalf("answer until %v next %q (%+v), want quiescent until the slot %v", q.Until, q.Next, q.Obligations, slot)
+	}
+	for _, task := range q.PackageTasks {
+		if !task.Sleeping {
+			t.Errorf("%s isn't sleeping", task.Task)
+		}
+	}
+}
+
+// A task that asks for a time beyond the bound still runs by the bound while
+// the daemon is up, but a stopped daemon owes it only the time it asked for;
+// one that waits only on what wakes it owes nothing, except the run again it
+// needs at once when its run had no baseline.
+func TestQuiescenceReadsTheTimeATaskAskedFor(t *testing.T) {
+	wake := func(time.Time) protocol.TaskRunResult {
+		return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
+	}
+	for _, tc := range []struct {
+		name   string
+		result func(far time.Time) protocol.TaskRunResult
+		passes int
+		// owed is when the task is owed: the far time, now, or never.
+		owed string
+	}{
+		{"a far time", func(far time.Time) protocol.TaskRunResult { return protocol.TaskRunResult{NextRunAt: &far} }, 2, "far"},
+		{"only a wake", wake, 2, ""},
+		{"a wake without a baseline", wake, 1, "now"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := quietFixture(t)
+			x := clockPackage()
+			d := clockDaemon(t, f)
+			d.external.packages = []*installed{x}
+			far := f.Clock.Now().Add(7 * 24 * time.Hour).UTC()
+			var calls atomic.Int64
+			tasks := countingTask(&calls, func() protocol.TaskRunResult { return tc.result(far) })
+			for range tc.passes {
+				taskPass(d, x, tasks)
+			}
+			q, err := d.quiescence(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got *management.QuiescenceObligation
+			for i, o := range q.Obligations {
+				if o.Duty == "task:"+clockTask {
+					got = &q.Obligations[i]
+				}
+			}
+			switch tc.owed {
+			case "":
+				if got != nil {
+					t.Fatalf("owed %+v, want nothing", *got)
+				}
+			case "far":
+				if got == nil || !got.Latest.Equal(far) || !got.Due.Before(far) {
+					t.Fatalf("obligation %+v, want due by the bound and latest %v", got, far)
+				}
+			case "now":
+				if got == nil || got.Latest.After(f.Clock.Now()) || q.Quiescent {
+					t.Fatalf("obligation %+v, quiescent %t: want owed now and not quiescent", got, q.Quiescent)
+				}
+			}
+			if len(q.PackageTasks) != 1 || !q.PackageTasks[0].Sleeping {
+				t.Fatalf("package tasks %+v, want the task sleeping", q.PackageTasks)
+			}
+		})
 	}
 }
