@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/storage/postgres"
 )
 
 // The takeover drills over a real PostgreSQL server (make test-postgres runs
@@ -377,7 +379,9 @@ func previousRelease(t *testing.T) string {
 // waits as its standby, since it won't raise the format under a live
 // holder. Once the holder dies and its lease expires, this binary takes
 // over and raises the format, and the previous release is then refused
-// the state rather than dropping fields it doesn't know.
+// the state rather than dropping fields it doesn't know. When no raise has
+// come since the previous release, the takeover keeps the format and the
+// previous release stands by on it.
 func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
 	previous := previousRelease(t)
 	dsn := pgDSN(t)
@@ -414,23 +418,40 @@ func TestPostgresUpgradeFromPreviousRelease(t *testing.T) {
 	<-f.holder.exited
 	f.awaitTakeover(t)
 	after := format()
-	if after == before {
-		t.Fatalf("the takeover left the record format at %s", before)
+	// The previous release wrote either an older record format, which this
+	// binary raises and the previous release is then refused, or the same
+	// one (no raise since that release), which a takeover keeps and the
+	// previous release can then stand by on, as in any rolling upgrade.
+	raised := before != strconv.FormatUint(uint64(postgres.RecordFormat), 10)
+	switch {
+	case raised && after != strconv.FormatUint(uint64(postgres.RecordFormat), 10):
+		t.Fatalf("the takeover left the record format at %s, want %d", after, postgres.RecordFormat)
+	case !raised && after != before:
+		t.Fatalf("the takeover changed the record format from %s to %s at the same format", before, after)
 	}
 	// The attempt the previous release was running is fenced and retried.
 	waitFor(t, "the attempt retrying under this binary", func() bool {
 		page, err := f.standby.c.Executions(context.Background(), url.Values{"work_id": {f.work.ID}})
 		return err == nil && len(page.Items) >= 2
 	})
-	// The previous release is now refused the state, and changes nothing.
 	old := startInstanceOf(t, previous, d, "c", "postgres", location("c"))
-	select {
-	case <-old.exited:
-	case <-time.After(60 * time.Second):
-		t.Fatal("the previous release kept running on state at a newer record format")
-	}
-	if !strings.Contains(old.log(), "stored records are newer than this binary writes") {
-		t.Fatalf("the previous release did not refuse the newer records:\n%s", old.log())
+	if raised {
+		// The previous release is refused the newer state, and changes
+		// nothing.
+		select {
+		case <-old.exited:
+		case <-time.After(60 * time.Second):
+			t.Fatal("the previous release kept running on state at a newer record format")
+		}
+		if !strings.Contains(old.log(), "stored records are newer than this binary writes") {
+			t.Fatalf("the previous release did not refuse the newer records:\n%s", old.log())
+		}
+	} else {
+		// At the same format the previous release waits as this binary's
+		// standby.
+		waitFor(t, "the previous release standing by", func() bool {
+			return strings.Contains(old.log(), "another instance holds this state")
+		})
 	}
 	if format() != after {
 		t.Fatal("the previous release changed the record format")
