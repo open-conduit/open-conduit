@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -275,5 +276,25 @@ func TestEntryProjectsLimitAlertsAndReads(t *testing.T) {
 	var refused *extension.OperationError
 	if !errors.As(err, &refused) || refused.Code != "unknown_issue" {
 		t.Fatalf("read outside the entry's projects: %v", err)
+	}
+}
+
+// An entry without interval_seconds declares no interval, so the host paces
+// it at settings.reconcile_seconds; one with its own declares that.
+func TestEntryIntervalDefaultsToTheHostsPace(t *testing.T) {
+	h := sdktest.New(t, sentry.Build(sentry.Options{}))
+	conn := &protocol.ConnectionEntry{ID: "sentry", Type: sentry.Name, Config: json.RawMessage(`{}`), Secrets: []string{sentry.SecretToken}}
+	out, err := h.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{
+		{ScopeID: scope, Type: sentry.Name, Name: "unset", Config: json.RawMessage(`{"scope":"` + scope + `","org":"acme"}`), Connection: conn},
+		{ScopeID: scope, Type: sentry.Name, Name: "paced", Config: json.RawMessage(`{"scope":"` + scope + `","org":"acme","namespace":"sentry/paced","interval_seconds":120}`), Connection: conn}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, s := range out.Sources {
+		got[s.Name] = s.IntervalSeconds
+	}
+	if want := map[string]int{sentry.Name + "/" + scope + "/unset": 0, sentry.Name + "/" + scope + "/paced": 120}; !maps.Equal(got, want) {
+		t.Fatalf("source intervals %v, want %v", got, want)
 	}
 }

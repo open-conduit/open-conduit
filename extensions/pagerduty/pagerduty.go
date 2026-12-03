@@ -39,9 +39,6 @@ const WorkKind = "pagerduty.incident"
 // SecretToken is the connection secret holding a PagerDuty REST API key.
 const SecretToken = "api_token"
 
-// DefaultInterval is the reconcile interval when an entry sets none.
-const DefaultInterval = 300
-
 // Connection is a pagerduty connection's config.
 type Connection struct {
 	APIURL string `json:"api_url,omitempty"`
@@ -61,7 +58,8 @@ type Settings struct {
 	// WebhookSecret names the entry secret holding the webhook
 	// subscription's signing secret. Without it the entry is reconcile only.
 	WebhookSecret string `json:"webhook_secret,omitempty"`
-	// IntervalSeconds is how often reconcile runs.
+	// IntervalSeconds is how often reconcile runs. Zero leaves the pace to
+	// the host, which uses settings.reconcile_seconds.
 	IntervalSeconds int `json:"interval_seconds,omitempty"`
 	// AllowAcknowledge lets agents acknowledge their incident with
 	// pagerduty.incident.acknowledge. Acknowledging stops escalation to the
@@ -88,10 +86,7 @@ func ParseSettings(raw json.RawMessage, secrets []string) (Settings, error) {
 	if s.WebhookSecret != "" && secrets != nil && !contains(secrets, s.WebhookSecret) {
 		return s, errors.New("webhook_secret must be one of the entry's secret_names")
 	}
-	if s.IntervalSeconds == 0 {
-		s.IntervalSeconds = DefaultInterval
-	}
-	if s.IntervalSeconds < 60 {
+	if s.IntervalSeconds != 0 && s.IntervalSeconds < 60 {
 		return s, errors.New("interval_seconds must be at least 60")
 	}
 	return s, nil

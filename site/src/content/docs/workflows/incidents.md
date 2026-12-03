@@ -43,7 +43,7 @@ open-conduit extension install dist/packages/sentry
 2. Give it a webhook URL, your webhook address followed by `/sentry/<scope>/<entry>` (here `/sentry/prod/errors`), and turn on the `issue` webhook. To have alert rules open Work, turn on **Alert Rule Action** and add the integration as an action on the rules you want.
 3. Keep its client secret: it signs the webhooks.
 
-Webhooks need a public address: see [webhooks](../../guides/configuration/#webhooks). Without one, leave out `webhook_secret` and the entries only reconcile, on `interval_seconds` (300 by default).
+Webhooks need a public address: see [webhooks](../../guides/configuration/#webhooks). Without one, leave out `webhook_secret` and the entries only reconcile, on `interval_seconds` (by default `settings.reconcile_seconds`, 900 unless the operator changes it).
 
 ## Example config
 
@@ -114,7 +114,7 @@ Then a scope for production incidents:
 | `sentry`: `projects` | all | Only issues in these project slugs. |
 | `sentry`: `namespace` | `sentry/<org>` | The source's namespace. |
 | both: `webhook_secret` | none | The secret name holding the webhook signing secret (reconcile only without it). |
-| both: `interval_seconds` | `300` | How often to reconcile, at least 60. |
+| both: `interval_seconds` | `settings.reconcile_seconds` | How often to reconcile, at least 60. |
 
 The connections take `api_url` for an EU PagerDuty account (`https://api.eu.pagerduty.com`) or a self-hosted Sentry.
 
