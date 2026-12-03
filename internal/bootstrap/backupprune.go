@@ -1,7 +1,9 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -69,11 +71,25 @@ func PruneDestination(ctx context.Context, name string, o cli.PruneOptions) (cli
 	return out, err
 }
 
-// trustedBundle is a complete bundle whose manifest passed the trust check.
+// trustedBundle is a complete bundle whose manifest passed the trust check,
+// and its manifest's digest.
 type trustedBundle struct {
 	name    string
+	digest  [sha256.Size]byte
 	created time.Time
 	parts   []backup.SharedPart
+}
+
+// bundleGroup is the names holding one manifest. A signature covers a
+// manifest's bytes, not the name it is stored under, so whoever can write to
+// the destination can copy a genuine manifest under more names; the prune
+// counts a manifest once and keeps or removes all its names together, so a
+// copy can add names but never displace another bundle.
+type bundleGroup struct {
+	names     []string
+	created   time.Time
+	digest    [sha256.Size]byte
+	scheduled bool
 }
 
 // pruneDestination keeps the newest o.Keep trusted scheduled bundles, and any
@@ -115,38 +131,58 @@ func pruneDestination(ctx context.Context, d extension.BackupDestination, p exte
 	if err := check(complete); err != nil {
 		return out, err
 	}
-	var scheduled []trustedBundle
+	groups := map[[sha256.Size]byte]*bundleGroup{}
 	for _, b := range trusted {
-		if _, ok := scheduledStamp(b.name); ok {
-			scheduled = append(scheduled, b)
+		g := groups[b.digest]
+		if g == nil {
+			g = &bundleGroup{created: b.created, digest: b.digest, scheduled: true}
+			groups[b.digest] = g
+		}
+		g.names = append(g.names, b.name)
+		if _, ok := scheduledStamp(b.name); !ok {
+			// Not the host's to judge, nor any name sharing its manifest.
+			g.scheduled = false
 		}
 	}
-	sort.SliceStable(scheduled, func(a, b int) bool { return scheduled[a].created.Before(scheduled[b].created) })
+	var scheduled []*bundleGroup
+	for _, g := range groups {
+		if g.scheduled {
+			scheduled = append(scheduled, g)
+		}
+	}
+	sort.Slice(scheduled, func(a, b int) bool {
+		if !scheduled[a].created.Equal(scheduled[b].created) {
+			return scheduled[a].created.Before(scheduled[b].created)
+		}
+		return bytes.Compare(scheduled[a].digest[:], scheduled[b].digest[:]) < 0
+	})
 	// A prune runs once, offline: these are ages it compares against, not a
 	// pace the daemon keeps.
 	keepAfter, settled := now.Add(-o.KeepWithin), now.Add(-grace)
 	drop := map[string]bool{}
-	for i, b := range scheduled {
+	var dropped []string
+	for i, g := range scheduled {
 		newest := i >= len(scheduled)-o.Keep
-		recent := o.KeepWithin > 0 && b.created.After(keepAfter)
+		recent := o.KeepWithin > 0 && g.created.After(keepAfter)
 		if !newest && !recent {
-			drop[b.name] = true
+			for _, name := range g.names {
+				drop[name] = true
+				dropped = append(dropped, name)
+			}
 		}
 	}
+	sort.Strings(dropped)
 	for _, b := range trusted {
 		if !drop[b.name] {
 			out.Kept = append(out.Kept, b.name)
 		}
 	}
 	sort.Strings(out.Kept)
-	for _, b := range scheduled {
-		if !drop[b.name] {
-			continue
+	for _, name := range dropped {
+		if err := deleteBundle(ctx, d, p, t, name); err != nil {
+			return out, fmt.Errorf("removing bundle %s: %w", name, err)
 		}
-		if err := deleteBundle(ctx, d, p, t, b.name); err != nil {
-			return out, fmt.Errorf("removing bundle %s: %w", b.name, err)
-		}
-		out.Removed = append(out.Removed, b.name)
+		out.Removed = append(out.Removed, name)
 	}
 	// A shipment may have completed a bundle meanwhile; what it names stays.
 	complete, err = completeBundles(ctx, d, t)
@@ -249,7 +285,7 @@ func trustBundle(ctx context.Context, d extension.BackupDestination, t extension
 	case created.After(latest):
 		return trustedBundle{}, "its manifest is dated in the future", nil
 	}
-	return trustedBundle{name: name, created: created, parts: parts}, "", nil
+	return trustedBundle{name: name, digest: sha256.Sum256(manifest), created: created, parts: parts}, "", nil
 }
 
 // destinationFile reads a whole stored file of at most limit bytes.

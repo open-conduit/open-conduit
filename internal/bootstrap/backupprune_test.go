@@ -230,3 +230,35 @@ func TestPruneNeedsTrust(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// A genuine manifest and signature copied under later names count once with
+// the bundle they came from: the copies can't take its place in --keep, and
+// they are kept or removed with it.
+func TestPruneCountsAReplayedManifestOnce(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	m, names, trust := prunedDestination(t, now)
+	var copies []string
+	for i, from := range []string{names[2], names[2], names[1]} {
+		name := bundlePrefix + time.Date(2026, 11, 4+i, 9, 0, 0, 0, time.UTC).Format(bundleLayout)
+		copies = append(copies, name)
+		for _, path := range []string{extension.BackupManifest, backup.SignatureFile} {
+			m.files[name+"/"+path] = m.files[from+"/"+path]
+		}
+	}
+	out, err := pruneDestination(ctx, m, m, extension.BackupTarget{}, trust, cli.PruneOptions{Keep: 1}, now, pruneGrace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKept := []string{copies[0], copies[1], names[2]}
+	slices.Sort(wantKept)
+	wantRemoved := []string{names[0], names[1], copies[2]}
+	slices.Sort(wantRemoved)
+	if !slices.Equal(out.Kept, wantKept) || !slices.Equal(out.Removed, wantRemoved) {
+		t.Fatalf("prune = %+v", out)
+	}
+	options := cli.RestoreOptions{ConfigPath: filepath.Join(t.TempDir(), "absent.json"), AcceptUnsigned: true}
+	if _, err := fetchBundle(ctx, m, extension.BackupTarget{}, names[2], filepath.Join(t.TempDir(), "fetched"), options); err != nil {
+		t.Fatalf("fetching the genuine newest bundle: %v", err)
+	}
+}
