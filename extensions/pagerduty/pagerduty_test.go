@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"testing"
 
@@ -249,5 +250,25 @@ func TestConfigValidation(t *testing.T) {
 	}
 	if s, err := pagerduty.ParseSettings(json.RawMessage(`{"scope":"prod"}`), nil); err != nil || s.AllowAcknowledge {
 		t.Errorf("default settings %+v %v", s, err)
+	}
+}
+
+// An entry without interval_seconds declares no interval, so the host paces
+// it at settings.reconcile_seconds; one with its own declares that.
+func TestEntryIntervalDefaultsToTheHostsPace(t *testing.T) {
+	h := sdktest.New(t, pagerduty.Build(pagerduty.Options{}))
+	conn := &protocol.ConnectionEntry{ID: "pagerduty", Type: pagerduty.Name, Config: json.RawMessage(`{}`), Secrets: []string{pagerduty.SecretToken}}
+	out, err := h.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{
+		{ScopeID: scope, Type: pagerduty.Name, Name: "unset", Config: json.RawMessage(`{"scope":"` + scope + `"}`), Connection: conn},
+		{ScopeID: scope, Type: pagerduty.Name, Name: "paced", Config: json.RawMessage(`{"scope":"` + scope + `","namespace":"pagerduty/paced","interval_seconds":120}`), Connection: conn}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, s := range out.Sources {
+		got[s.Name] = s.IntervalSeconds
+	}
+	if want := map[string]int{pagerduty.Name + "/" + scope + "/unset": 0, pagerduty.Name + "/" + scope + "/paced": 120}; !maps.Equal(got, want) {
+		t.Fatalf("source intervals %v, want %v", got, want)
 	}
 }

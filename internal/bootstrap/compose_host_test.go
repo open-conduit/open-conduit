@@ -111,3 +111,44 @@ func TestKnownPool(t *testing.T) {
 		}
 	}
 }
+
+// A source that declares no interval reconciles at settings.reconcile_seconds,
+// as a host that sleeps idle daemons relies on; one that declares its own
+// keeps it.
+func TestUndeclaredSourceIntervalFollowsSettings(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := func() time.Time { return time.Unix(1700000000, 0).UTC() }
+	ingress, err := runtime.NewIngress(store, now, runtime.IngressOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+		return tx.PutScope(domain.Scope{ID: "eng", Name: "eng"}, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	x := &installed{m: protocol.Manifest{Name: "acme"}}
+	d := &daemon{coord: store, now: now, log: slog.New(slog.DiscardHandler), ingress: ingress, external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
+		reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+	d.publishGeneration(&config.Snapshot{Settings: config.Settings{ReconcileSeconds: 21600}}, 1)
+	src := func(name string, interval time.Duration) ingressSource {
+		return ingressSource{Name: name, Source: extension.Source{Namespace: name, ScopeID: "eng"}, Ingress: ownFamilyIngress{families: []string{"acme.hook"}}, Interval: interval}
+	}
+	d.registerSources(x, []ingressSource{src("acme/unset", 0), src("acme/own", 2*time.Minute)})
+	statuses, err := ingress.Inspect(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Duration{}
+	for _, s := range statuses {
+		got[s.Name] = s.Interval
+	}
+	if got["acme/unset"] != 6*time.Hour || got["acme/own"] != 2*time.Minute {
+		t.Fatalf("intervals %v, want acme/unset 6h and acme/own 2m", got)
+	}
+}
