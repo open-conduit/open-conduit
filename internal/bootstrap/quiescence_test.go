@@ -387,6 +387,20 @@ func TestShipmentOwedForALostBundleIsDropped(t *testing.T) {
 	if slices.ContainsFunc(q.Obligations, func(o management.QuiescenceObligation) bool { return o.Duty == dutyShipment }) {
 		t.Fatalf("a lost bundle is still owed: %+v", q.Obligations)
 	}
+	// The loss outlives the next wake, which is the operator's only sign
+	// that the destinations are behind.
+	f.Clock.Advance(time.Minute)
+	d = start(t.TempDir())
+	if !d.backups.lostShipment.Equal(owed) {
+		t.Fatalf("after another restart: lost %v, want %v", d.backups.lostShipment, owed)
+	}
+	// A shipment that lands everywhere clears it, across a restart too.
+	d.backups.targets = func() []shipTarget { return nil }
+	d.shipBundle(ctx, "conduit-none")
+	d = start(t.TempDir())
+	if !d.backups.lostShipment.IsZero() {
+		t.Fatalf("a landed shipment left the loss: %v", d.backups.lostShipment)
+	}
 }
 
 // A failed upload's retry is in the answer and survives a restart, so a

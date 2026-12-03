@@ -495,6 +495,9 @@ func (d *daemon) shipBundle(ctx context.Context, name string) {
 	now := d.now()
 	names, _, _ := scheduledBundles(d.o.BackupDir)
 	b.mu.Lock()
+	if !failed {
+		b.lostShipment = time.Time{}
+	}
 	switch {
 	case failed:
 		b.shipDue = now.Add(min(backupRetry, d.o.BackupInterval))

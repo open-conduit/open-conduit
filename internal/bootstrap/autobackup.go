@@ -56,8 +56,9 @@ type backupState struct {
 	// shipStall replaces shipStallLimit (tests).
 	shipStall time.Duration
 	// lostShipment is when a shipment was owed for a bundle the backup
-	// directory no longer had at the start; zero when none was lost. Doctor
-	// says so for each destination until the next shipment reaches it.
+	// directory no longer had at a start; zero when none was lost. It is
+	// stored with the shipment's schedule, so doctor says so for each
+	// destination, across restarts, until a shipment lands everywhere.
 	lostShipment time.Time
 	// shipped is each destination's latest outcome since the daemon started.
 	shipped map[string]shipResult
@@ -147,11 +148,14 @@ func (d *daemon) planShipment(ctx context.Context, hasBundle bool) error {
 	if err != nil {
 		return err
 	}
+	d.backups.lostShipment = r.Lost
 	if !hasBundle {
 		//duty:backup_shipment
 		if !r.NextDue.IsZero() {
 			d.log.Warn("owed backup shipment dropped: its bundle is gone from the backup directory", "backup_dir", d.o.BackupDir, "owed_since", r.NextDue)
-			d.backups.lostShipment = r.NextDue
+			if d.backups.lostShipment.IsZero() {
+				d.backups.lostShipment = r.NextDue
+			}
 			d.storeShipDue(ctx)
 		}
 		return nil
@@ -166,12 +170,14 @@ func (d *daemon) planShipment(ctx context.Context, hasBundle bool) error {
 }
 
 // storeShipDue records when a shipment is next owed (zero: none is), so a
-// failed upload's retry survives a restart and shows in the quiescence answer.
+// failed upload's retry survives a restart and shows in the quiescence answer,
+// and when a shipment was lost with the backup directory, which owes nothing
+// but stays in doctor's answer until a shipment lands.
 func (d *daemon) storeShipDue(ctx context.Context) {
 	d.backups.mu.Lock()
-	due := d.backups.shipDue
+	due, lost := d.backups.shipDue, d.backups.lostShipment
 	d.backups.mu.Unlock()
-	d.setDuty(ctx, dutyShipment, dutyRecord{NextDue: due})
+	d.setDuty(ctx, dutyShipment, dutyRecord{NextDue: due, Lost: lost})
 }
 
 // planBackup records the backup's due time. One already overdue at a start
