@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -50,10 +51,12 @@ type AuthOptions struct {
 }
 
 // CheckAuth is chat-completions-auth, run only when doctor checks secrets:
-// for each binding, one free request listing <base_url>/models with the
-// binding's api_key_secret as the bearer token (none without one) and its
-// headers, the endpoint and credential its turns use. An endpoint that
-// lists its models without a key reports ok for any key.
+// for each binding, one free request with the binding's api_key_secret as
+// the bearer token (none without one) and its headers, the endpoint and
+// credential its turns use. The request lists <base_url>/models, or asks a
+// provider whose list is public for its authenticated equivalent
+// (authProbes). A key accepted by a model list that also answers a made-up
+// one went unchecked: not_checked, never ok.
 func CheckAuth(ctx context.Context, cfg protocol.CheckConfig, o AuthOptions) protocol.CheckRunResult {
 	res := protocol.CheckRunResult{OK: true, Status: "ok", Code: credOK}
 	// Every binding is tried at once, each within its own budget, so one
@@ -124,9 +127,53 @@ func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c
 		}
 		key, detail = v[c.APIKeySecret], host+", api_key_secret"
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/models", nil)
-	if err != nil {
+	path := probePath(host)
+	code, status := probe(ctx, c, path, key, o)
+	switch {
+	case code == "":
 		return credUnreachable, detail
+	case code == credUnexpected:
+		return credUnexpected, fmt.Sprintf("%s, HTTP %d", detail, status)
+	case code != credOK || key == "" || path != modelsPath:
+		return code, detail
+	}
+	// The key was accepted, but a provider whose model list is public
+	// accepts any key there: ask again with one that can't be valid, and if
+	// that is answered too, the key went unchecked rather than passed.
+	if again, _ := probe(ctx, c, path, bogusKey, o); again == credOK {
+		return credNotChecked, detail + ", the model list takes any key"
+	}
+	return credOK, detail
+}
+
+// modelsPath is the probe for an endpoint with no authenticated one known:
+// listing its models, free and usually behind the key.
+const modelsPath = "/models"
+
+// bogusKey is the made-up key sent to tell an endpoint that checks keys
+// from one that answers any.
+const bogusKey = "open-conduit-doctor-not-a-key"
+
+// authProbes are the providers whose model list is public, with a free
+// request under <base_url> that needs the key instead: OpenRouter's
+// GET /key describes the key it is sent and refuses an unknown one.
+var authProbes = map[string]string{"openrouter.ai": "/key"}
+
+func probePath(host string) string {
+	if p, ok := authProbes[strings.ToLower(host)]; ok {
+		return p
+	}
+	return modelsPath
+}
+
+// probe sends one GET to <base_url><path> with the binding's headers and,
+// when given, the key as the bearer token, and classifies the answer by its
+// status alone: "" when nothing answered, else a credential code and the
+// HTTP status.
+func probe(ctx context.Context, c Config, path, key string, o AuthOptions) (string, int) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+path, nil)
+	if err != nil {
+		return "", 0
 	}
 	for name, value := range c.Headers {
 		req.Header.Set(name, value)
@@ -141,18 +188,18 @@ func credential(ctx context.Context, scope domain.ID, b protocol.CheckBinding, c
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return credUnreachable, detail
+		return "", 0
 	}
 	_ = resp.Body.Close()
 	switch s := resp.StatusCode; {
 	case s >= 200 && s < 300:
-		return credOK, detail
+		return credOK, s
 	case s == http.StatusUnauthorized || s == http.StatusForbidden:
-		return credUnauthorised, detail
+		return credUnauthorised, s
 	case s == http.StatusTooManyRequests:
-		return credRateLimited, detail
+		return credRateLimited, s
 	default:
-		return credUnexpected, fmt.Sprintf("%s, HTTP %d", detail, s)
+		return credUnexpected, s
 	}
 }
 

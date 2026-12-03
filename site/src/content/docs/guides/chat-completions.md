@@ -85,7 +85,7 @@ The [Chat Completions executor](/open-conduit/architecture/chat-completions-exec
 
 ## Check the key
 
-`open-conduit doctor --check-secrets` lists `<base_url>/models` once for each binding, with its `api_key_secret` and `headers`, and says whether the key works: `ok`, `unauthorised` or `unreachable` (`chat-completions-auth`). A provider that lists its models without a key, as OpenRouter does, shows `ok` whatever the key. Plain `open-conduit doctor` sends nothing.
+`open-conduit doctor --check-secrets` lists `<base_url>/models` once for each binding, with its `api_key_secret` and `headers`, and says whether the key works: `ok`, `unauthorised` or `unreachable` (`chat-completions-auth`). OpenRouter lists its models to anyone, so for it doctor asks `<base_url>/key`, which refuses a wrong key. Another provider whose model list takes any key shows `not_checked`, since a wrong key would pass there too. Plain `open-conduit doctor` sends nothing.
 
 ## When the provider says no
 

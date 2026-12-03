@@ -19,7 +19,8 @@ import (
 // TestAuthCheck: chat-completions-auth, which only doctor --check-secrets
 // runs, lists <base_url>/models with each binding's api_key_secret and
 // headers. A wrong key is unauthorised with no value or provider text; a
-// binding with no key is sent none.
+// binding with no key is sent none; an accepted key is ok only once a
+// made-up one is refused.
 func TestAuthCheck(t *testing.T) {
 	var mu sync.Mutex
 	var seen []string
@@ -62,7 +63,7 @@ func TestAuthCheck(t *testing.T) {
 			t.Errorf("item %q carries a value or the provider's text", item)
 		}
 	}
-	if want := []string{"/v1/models Bearer sk-good oc", "/v1/models Bearer sk-wrong oc", "/v1/models  "}; !slices.Equal(sorted(seen), sorted(want)) {
+	if want := []string{"/v1/models Bearer sk-good oc", "/v1/models Bearer sk-wrong oc", "/v1/models  ", "/v1/models Bearer open-conduit-doctor-not-a-key oc"}; !slices.Equal(sorted(seen), sorted(want)) {
 		t.Errorf("requests %q, want %q", seen, want)
 	}
 }
