@@ -226,6 +226,13 @@ func (s *s3Store) call(ctx context.Context, c S3Config, method, key string, quer
 // Put stores a file: in one PUT when it fits a part, otherwise as a
 // multipart upload, which S3 shows only once it is completed. Each request
 // carries its body's SHA-256, which S3 checks.
+//
+// It never replaces an object. The PUT, or the upload's completion, is a
+// conditional write (If-None-Match: *), so a bucket or role policy can
+// require one with s3:if-none-match and make the destination write-once.
+// When S3 answers that the object is already there, the put succeeds if it
+// is the size being put (a retry of a put whose answer was lost) and fails
+// otherwise, leaving the stored object as it was.
 func (s *s3Store) Put(ctx context.Context, t extension.BackupTarget, bundle string, f extension.BackupFile, r io.Reader) error {
 	c, err := s.config(t)
 	if err != nil {
@@ -235,6 +242,40 @@ func (s *s3Store) Put(ctx context.Context, t extension.BackupTarget, bundle stri
 	if err != nil {
 		return err
 	}
+	err = s.put(ctx, c, key, f, r)
+	var refused *s3Error
+	if !errors.As(err, &refused) || refused.Status != http.StatusPreconditionFailed {
+		return err
+	}
+	size, err := s.size(ctx, c, key)
+	if err != nil {
+		return err
+	}
+	if size != f.Size {
+		return fmt.Errorf("s3: a different object (%d bytes, not %d) is already stored at this path, and is kept", size, f.Size)
+	}
+	return nil
+}
+
+// size is a stored object's size.
+func (s *s3Store) size(ctx context.Context, c S3Config, key string) (int64, error) {
+	resp, err := s.do(ctx, c, http.MethodHead, key, nil, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return 0, &s3Error{Status: resp.StatusCode}
+	}
+	size, err := strconv.ParseInt(resp.Header.Get("Content-Length"), 10, 64)
+	if err != nil || size < 0 {
+		return 0, errors.New("s3: answer unreadable")
+	}
+	return size, nil
+}
+
+// put writes key unless it is already there.
+func (s *s3Store) put(ctx context.Context, c S3Config, key string, f extension.BackupFile, r io.Reader) error {
 	if f.Size > s3MaxObject {
 		return errors.New("s3: the file is larger than S3's largest object")
 	}
@@ -244,7 +285,7 @@ func (s *s3Store) Put(ctx context.Context, t extension.BackupTarget, bundle stri
 		if _, err := io.ReadFull(r, body); err != nil {
 			return err
 		}
-		_, _, err := s.call(ctx, c, http.MethodPut, key, nil, map[string]string{"Content-Type": "application/octet-stream"}, body)
+		_, _, err := s.call(ctx, c, http.MethodPut, key, nil, map[string]string{"Content-Type": "application/octet-stream", "If-None-Match": "*"}, body)
 		return err
 	}
 	_, raw, err := s.call(ctx, c, http.MethodPost, key, url.Values{"uploads": {""}}, map[string]string{"Content-Type": "application/octet-stream"}, nil)
@@ -290,7 +331,7 @@ func (s *s3Store) Put(ctx context.Context, t extension.BackupTarget, bundle stri
 		abort()
 		return err
 	}
-	_, raw, err = s.call(ctx, c, http.MethodPost, key, url.Values{"uploadId": {started.UploadID}}, map[string]string{"Content-Type": "application/xml"}, body)
+	_, raw, err = s.call(ctx, c, http.MethodPost, key, url.Values{"uploadId": {started.UploadID}}, map[string]string{"Content-Type": "application/xml", "If-None-Match": "*"}, body)
 	if err != nil {
 		abort()
 		return err

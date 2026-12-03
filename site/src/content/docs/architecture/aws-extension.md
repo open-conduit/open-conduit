@@ -177,7 +177,18 @@ Each source of the daemon's own identity is tested against a fake (`identity_tes
 
 ## Backup destination
 
-The package also provides the `aws-s3` [backup destination](../backup-bundles/#backup-destinations): a `bucket`, `region`, optional key `prefix` and optional `endpoint` (a VPC endpoint, an emulator or an S3-compatible store, addressed path-style). It calls S3 with the daemon's own AWS identity, the one the `aws-sm` scheme uses, never a connection's. A file that fits one 16 MiB part is a single `PUT`, and a larger one a multipart upload, aborted on failure, which S3 shows only once completed. Every request carries its body's SHA-256, which S3 checks. The bucket's lifecycle rules, versioning, object lock and encryption stay its owner's configuration. The identity needs `s3:PutObject`, `s3:GetObject`, `s3:ListBucket` and `s3:AbortMultipartUpload`.
+The package also provides the `aws-s3` [backup destination](../backup-bundles/#backup-destinations): a `bucket`, `region`, optional key `prefix` and optional `endpoint` (a VPC endpoint, an emulator or an S3-compatible store, addressed path-style). It calls S3 with the daemon's own AWS identity, the one the `aws-sm` scheme uses, never a connection's. A file that fits one 16 MiB part is a single `PUT`, and a larger one a multipart upload, aborted on failure, which S3 shows only once completed. Every request carries its body's SHA-256, which S3 checks. It never replaces an object: each `PUT`, and each multipart upload's completion, is a conditional write (`If-None-Match: *`). When S3 answers `412 Precondition Failed`, the object is already there: the put succeeds if it is the size being put (a retry whose answer was lost) and otherwise fails, leaving the stored object. The bucket's lifecycle rules, versioning, object lock and encryption stay its owner's configuration. The identity needs `s3:PutObject`, `s3:GetObject`, `s3:ListBucket` and `s3:AbortMultipartUpload`.
+
+To make the destination write-once, so that nothing signing with that identity can replace a part earlier bundles need, deny object creation without the condition, in the bucket policy or the identity's own. `s3:ObjectCreationOperation` limits the denial to the calls that create an object, so uploading a part still works:
+
+```json
+{"Effect": "Deny", "Action": "s3:PutObject",
+ "Resource": "arn:aws:s3:::my-backups/oc/prod/*",
+ "Condition": {"Null": {"s3:if-none-match": "true"},
+               "Bool": {"s3:ObjectCreationOperation": "true"}}}
+```
+
+`TestS3PutsAreWriteOnce` runs it against a fake bucket that denies an unconditional write: a retried put succeeds, and a different file at a stored path fails and leaves the object.
 
 ## S3-compatible artifact store
 

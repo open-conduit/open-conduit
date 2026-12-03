@@ -1,6 +1,7 @@
 package conformance_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,11 @@ type backupDefects struct {
 	corrupting, listingPartial, eager, trusting, shared bool
 	// The prune side's defects.
 	storingComplete, deletingBundle, strictDelete, deletingUnsafe bool
+	// writeOnce keeps a path it holds: no defect, the other way the
+	// contract allows. refusingRetry is write-once but refuses the same
+	// file again; keepingSilently keeps what it holds and reports a
+	// different file stored.
+	writeOnce, refusingRetry, keepingSilently bool
 }
 
 // refDestination is a reference backup destination in memory, keyed by
@@ -59,8 +65,15 @@ func (d *refDestination) Put(_ context.Context, t extension.BackupTarget, bundle
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.files[d.key(t, bundle, f.Path)] = body
-	d.modified[d.key(t, bundle, f.Path)] = time.Now()
+	k := d.key(t, bundle, f.Path)
+	if held, ok := d.files[k]; ok && (d.writeOnce || d.refusingRetry || d.keepingSilently) {
+		if d.keepingSilently || (d.writeOnce && bytes.Equal(held, body)) {
+			return nil
+		}
+		return errors.New("a different file is held there")
+	}
+	d.files[k] = body
+	d.modified[k] = time.Now()
 	return nil
 }
 
@@ -172,6 +185,11 @@ func TestBackupReference(t *testing.T) {
 	conformance.RunBackup(t, refBackup(backupDefects{}))
 }
 
+// A write-once destination keeps the contract too.
+func TestBackupReferenceWriteOnce(t *testing.T) {
+	conformance.RunBackup(t, refBackup(backupDefects{writeOnce: true}))
+}
+
 // Each weakened destination fails the case its defect breaks.
 func TestWeakenedBackupDestinationsAreRejected(t *testing.T) {
 	for _, c := range []struct {
@@ -188,6 +206,8 @@ func TestWeakenedBackupDestinationsAreRejected(t *testing.T) {
 		{"deleting_bundle", backupDefects{deletingBundle: true}, "delete_removes_one_file_and_a_bundle_without_its_manifest_is_not_listed"},
 		{"strict_delete", backupDefects{strictDelete: true}, "deleting_what_is_not_there_is_no_error"},
 		{"deleting_unsafe", backupDefects{deletingUnsafe: true}, "delete_refuses_names_that_leave_the_bundle"},
+		{"refusing_retry", backupDefects{refusingRetry: true}, "putting_a_path_again_keeps_one_whole_file"},
+		{"keeping_silently", backupDefects{keepingSilently: true}, "putting_a_path_again_keeps_one_whole_file"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			matched := false

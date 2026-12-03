@@ -144,3 +144,35 @@ func TestS3BackupConformance(t *testing.T) {
 		}}
 	})
 }
+
+// Every put is a conditional write, so a bucket that requires one
+// (s3:if-none-match) takes bundles, a retried put of a file already there
+// succeeds, and a different file never replaces what is stored.
+func TestS3PutsAreWriteOnce(t *testing.T) {
+	ctx := context.Background()
+	s, target, fake := s3Harness(t)
+	fake.RequireConditionalWrites = true
+	large := make([]byte, s3PartSize+1)
+	if _, err := rand.Read(large); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string][]byte{"conduit.db": large, "artifacts/ab": []byte("artifact")}
+	for range 2 {
+		for p, body := range files {
+			if err := s.Put(ctx, target, "b", extension.BackupFile{Path: p, Size: int64(len(body))}, bytes.NewReader(body)); err != nil {
+				t.Fatalf("%s: %v", p, err)
+			}
+		}
+	}
+	for p, other := range map[string][]byte{"conduit.db": large[:s3PartSize+1-7], "artifacts/ab": []byte("changed!!")} {
+		if err := s.Put(ctx, target, "b", extension.BackupFile{Path: p, Size: int64(len(other))}, bytes.NewReader(other)); err == nil {
+			t.Errorf("%s: a different file replaced the stored one", p)
+		}
+		if got, _ := fake.Object("backups/oc/prod/b/" + p); !bytes.Equal(got, files[p]) {
+			t.Errorf("%s: the stored object changed", p)
+		}
+	}
+	if fake.OpenUploads() != 0 {
+		t.Fatalf("%d multipart uploads left open", fake.OpenUploads())
+	}
+}

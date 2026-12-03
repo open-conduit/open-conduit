@@ -134,6 +134,9 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 			s3Fail(w, 400, "InvalidPart")
 			return
 		}
+		if !s.conditional(w, r, key) {
+			return
+		}
 		joined := make([][]byte, len(parts))
 		for n, part := range parts {
 			if n > len(parts) {
@@ -166,22 +169,40 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 			s3Fail(w, 503, "SlowDown")
 			return
 		}
-		// A conditional write (If-None-Match: *) creates the object only
-		// when it is absent, as S3 does.
-		if _, held := s.objects[key]; held && r.Header.Get("If-None-Match") == "*" {
-			s3Fail(w, 412, "PreconditionFailed")
+		if !s.conditional(w, r, key) {
 			return
 		}
 		s.put(key, bytes.Clone(body))
 	case r.Method == http.MethodHead:
-		if _, ok := s.objects[key]; !ok {
+		data, ok := s.objects[key]
+		if !ok {
 			w.WriteHeader(http.StatusNotFound)
+			return
 		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	case r.Method == http.MethodGet:
 		s.s3Get(w, r, key)
 	default:
 		s3Fail(w, 405, "MethodNotAllowed")
 	}
+}
+
+// conditional applies a write's If-None-Match, answering and returning
+// false when it refuses the write. A conditional write (If-None-Match: *)
+// creates the object only when it is absent, as S3 does, and with
+// RequireConditionalWrites one without it is denied, as a policy
+// requiring s3:if-none-match on object creation denies it.
+func (s *Server) conditional(w http.ResponseWriter, r *http.Request, key string) bool {
+	conditional := r.Header.Get("If-None-Match") == "*"
+	if s.RequireConditionalWrites && !conditional {
+		s3Fail(w, 403, "AccessDenied")
+		return false
+	}
+	if _, held := s.objects[key]; held && conditional {
+		s3Fail(w, 412, "PreconditionFailed")
+		return false
+	}
+	return true
 }
 
 // copySource is the object an x-amz-copy-source header names, /bucket/key
