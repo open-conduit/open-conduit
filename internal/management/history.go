@@ -3,6 +3,7 @@ package management
 import (
 	"context"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -205,6 +206,16 @@ func (s *Server) listRuns(c *call) (int, *wireList[wireRun], error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	// sort is created (oldest first, the default) or -created (newest
+	// first, so limit=1 is a Work's latest run).
+	newest := false
+	switch q.filters["sort"] {
+	case "", "created":
+	case "-created":
+		newest = true
+	default:
+		return 0, nil, fail(400, "invalid_filter", "sort takes created, -created")
+	}
 	// Filter on what the execution and its Work record say, then build the
 	// full history record only for the runs the page returns: building one
 	// reads its attempt state, trigger, retry and retention records, which
@@ -234,7 +245,11 @@ func (s *Server) listRuns(c *call) (int, *wireList[wireRun], error) {
 			if !c.sees(w.ScopeID) || !match(q, "scope_id", string(w.ScopeID)) || !match(q, "state", string(x.State)) || !match(q, "executor_binding", x.ExecutorBinding) || !match(q, "work_kind", w.Kind) || !match(q, "outcome", outcome) || !match(q, "work_id", string(x.WorkID)) {
 				continue
 			}
-			items = append(items, lazyKeyed[wireRun]{key: createdKey(x.CreatedAt, x.ID), build: func() (wireRun, bool, error) {
+			key := createdKey(x.CreatedAt, x.ID)
+			if newest {
+				key = fmt.Sprintf("%020d/%s", math.MaxInt64-x.CreatedAt.UnixNano(), x.ID)
+			}
+			items = append(items, lazyKeyed[wireRun]{key: key, build: func() (wireRun, bool, error) {
 				r, e := runtime.RunOfInTx(tx, x, works)
 				if e != nil {
 					return wireRun{}, false, e
@@ -242,7 +257,13 @@ func (s *Server) listRuns(c *call) (int, *wireList[wireRun], error) {
 				return toRun(r), match(q, "executor", r.Executor), nil
 			}})
 		}
-		out, e = lazyPage(s, "runs", q, s.nowBound(), items)
+		// Newest first has no "now" bound: an inverted key puts a run
+		// created after the first page before the cursor, so it is left out.
+		bound := s.nowBound()
+		if newest {
+			bound = "\xff"
+		}
+		out, e = lazyPage(s, "runs", q, bound, items)
 		return e
 	})
 	if err != nil {

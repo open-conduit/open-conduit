@@ -98,7 +98,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/executions/{id}` | view | execution | – | – |
 | `GET` | `/v1/waits` | view | list | – | `scope_id`, `work_id`, `execution_id`, `state` |
 | `GET` | `/v1/waits/{id}` | view | wait | – | – |
-| `GET` | `/v1/runs` | view | list | – | `scope_id`, `work_id`, `state`, `executor_binding`, `executor`, `work_kind`, `outcome` |
+| `GET` | `/v1/runs` | view | list | – | `scope_id`, `work_id`, `state`, `executor_binding`, `executor`, `work_kind`, `outcome`, `sort` |
 | `GET` | `/v1/runs/{id}` | view | execution | – | – |
 | `GET` | `/v1/runs/{id}/live` | view | execution | – | – |
 | `GET` | `/v1/doctor` | view | daemon | – | – |
