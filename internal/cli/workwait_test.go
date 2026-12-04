@@ -1,0 +1,213 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/client"
+)
+
+// waitDaemon answers GET /v1/work/w1 and GET /v1/runs from a script of
+// states, one step per poll, and records creates and cancels.
+type waitDaemon struct {
+	t       *testing.T
+	steps   []waitStep
+	polls   int
+	status  int // answer every request with this status, when set
+	creates []string
+	cancels int
+}
+
+type waitStep struct {
+	work string
+	run  *client.Run
+}
+
+func (d *waitDaemon) serve() string {
+	dir, err := os.MkdirTemp("/tmp", "oc-sock")
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	d.t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "d.sock"))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	reply := func(w http.ResponseWriter, v any) { _ = json.NewEncoder(w).Encode(map[string]any{"data": v}) }
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d.status != 0 {
+			w.WriteHeader(d.status)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "x", "message": "scripted"}})
+			return
+		}
+		step := d.steps[min(d.polls, len(d.steps)-1)]
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/work":
+			d.creates = append(d.creates, r.Header.Get("Idempotency-Key"))
+			reply(w, map[string]any{"work": client.Work{ID: "w1", State: "ready", Revision: "1"}, "event_id": "e1"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/work/w1":
+			reply(w, client.Work{ID: "w1", State: step.work, Revision: "1"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs":
+			d.polls++
+			items := []client.Run{}
+			if step.run != nil {
+				items = append(items, client.Run{Execution: client.Execution{ID: "x0", State: "failed"}}, *step.run)
+			}
+			reply(w, client.Page[client.Run]{Items: items})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/work/w1/cancel":
+			d.cancels++
+			reply(w, map[string]any{})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	srv.Listener = l
+	srv.Start()
+	d.t.Cleanup(srv.Close)
+	return "unix://" + l.Addr().String()
+}
+
+// runWait runs the CLI against d with a fake clock that each sleep moves on.
+func runWait(t *testing.T, d *waitDaemon, args ...string) (string, string, int, time.Duration) {
+	t.Helper()
+	root := t.TempDir()
+	token := filepath.Join(root, "operator.token")
+	if err := os.WriteFile(token, []byte(`{"token_id":"otok_x","token":"secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HOME": root, "OPEN_CONDUIT_TOKEN_FILE": token, "OPEN_CONDUIT_ENDPOINT": "unix:///nonexistent-open-conduit/none.sock"}
+	if d != nil {
+		env["OPEN_CONDUIT_ENDPOINT"] = d.serve()
+	}
+	start := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
+	now := start
+	var out, errOut bytes.Buffer
+	e := Env{Getenv: func(k string) string { return env[k] }, Cwd: root,
+		Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}
+	code := RunOperator("test", "abc", args, e, &out, &errOut)
+	return out.String(), errOut.String(), code, now.Sub(start)
+}
+
+func failedRun(retry *client.RetryStatus) *client.Run {
+	return &client.Run{Execution: client.Execution{ID: "x1", State: "failed", Outcome: &client.Outcome{Kind: "failed"}}, Retry: retry}
+}
+
+func TestWorkWaitExitCodes(t *testing.T) {
+	running := waitStep{work: "running", run: &client.Run{Execution: client.Execution{ID: "x1", State: "running"}}}
+	retryDue := waitStep{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-12-04T09:01:00Z"})}
+	waitingOnEvent := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "waiting"}}}}
+	handoff := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "handoff"}}}}
+	cases := []struct {
+		name   string
+		steps  []waitStep
+		args   []string
+		code   int
+		polls  int
+		result string
+	}{
+		{"completed after running", []waitStep{{work: "ready"}, running, {work: "completed"}}, nil, 0, 3, "completed"},
+		{"failed work", []waitStep{{work: "failed"}}, nil, 1, 1, "failed"},
+		{"cancelled", []waitStep{running, {work: "cancelled"}}, nil, 2, 2, "cancelled"},
+		{"retry due keeps waiting", []waitStep{retryDue, running, {work: "completed"}}, nil, 0, 3, "completed"},
+		{"retries exhausted", []waitStep{retryDue, {work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true})}}, nil, 1, 2, "failed"},
+		{"retry blocked with none due", []waitStep{{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, BlockedReason: "operator_cancelled"})}}, nil, 1, 1, "failed"},
+		{"fail fast", []waitStep{running, retryDue}, []string{"--fail-fast"}, 1, 2, "failed"},
+		{"waiting on an event keeps waiting", []waitStep{waitingOnEvent, {work: "completed"}}, nil, 0, 2, "completed"},
+		{"handed back", []waitStep{running, handoff}, nil, 4, 2, "handed_back"},
+		{"handoff accepted", []waitStep{handoff}, []string{"--accept-handoff"}, 0, 1, "handed_back"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			d := &waitDaemon{t: t, steps: c.steps}
+			out, errOut, code, _ := runWait(t, d, append([]string{"work", "wait", "w1"}, c.args...)...)
+			if code != c.code || d.polls != c.polls {
+				t.Fatalf("exit %d after %d polls, want %d after %d: %s%s", code, d.polls, c.code, c.polls, out, errOut)
+			}
+			var r waitResult
+			if err := json.Unmarshal([]byte(out), &r); err != nil || r.Result != c.result || r.Work.ID != "w1" {
+				t.Fatalf("result %+v (%v), want %s: %s", r, err, c.result, out)
+			}
+		})
+	}
+}
+
+func TestWorkWaitTimeout(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		d := &waitDaemon{t: t, steps: []waitStep{{work: "running", run: &client.Run{Execution: client.Execution{ID: "x1", State: "running"}}}}}
+		args := []string{"work", "wait", "w1", "--timeout", "5s"}
+		if cancel {
+			args = append(args, "--cancel-on-timeout")
+		}
+		out, errOut, code, took := runWait(t, d, args...)
+		if code != exitTimedOut || took != 5*time.Second {
+			t.Fatalf("exit %d after %s, want 3 after 5s: %s%s", code, took, out, errOut)
+		}
+		var r waitResult
+		if err := json.Unmarshal([]byte(out), &r); err != nil || r.Result != "timed_out" || r.Cancelled != cancel || d.cancels != map[bool]int{true: 1}[cancel] {
+			t.Fatalf("cancel %v: result %+v, %d cancels: %s", cancel, r, d.cancels, out)
+		}
+	}
+}
+
+func TestWorkWaitErrors(t *testing.T) {
+	cases := []struct {
+		status int
+		code   int
+	}{{404, exitNotFound}, {401, exitRefused}, {403, exitRefused}, {409, exitConflict}, {422, exitInvalid}, {500, exitError}}
+	for _, c := range cases {
+		d := &waitDaemon{t: t, status: c.status, steps: []waitStep{{work: "ready"}}}
+		if _, errOut, code, _ := runWait(t, d, "work", "wait", "w1"); code != c.code {
+			t.Fatalf("status %d exited %d, want %d: %s", c.status, code, c.code, errOut)
+		}
+	}
+	// A daemon that stays unavailable is ridden out for the grace, then 7.
+	d := &waitDaemon{t: t, status: 503, steps: []waitStep{{work: "ready"}}}
+	if _, errOut, code, took := runWait(t, d, "work", "wait", "w1"); code != exitUnavailable || took < waitUnavailableGrace {
+		t.Fatalf("unavailable exited %d after %s: %s", code, took, errOut)
+	}
+	// So is one that isn't running at all, unless --timeout ends it first.
+	if _, errOut, code, took := runWait(t, nil, "work", "wait", "w1"); code != exitUnavailable || took < waitUnavailableGrace {
+		t.Fatalf("no daemon exited %d after %s: %s", code, took, errOut)
+	}
+	if _, errOut, code, _ := runWait(t, nil, "work", "wait", "w1", "--timeout", "10s"); code != exitTimedOut {
+		t.Fatalf("no daemon with --timeout exited %d: %s", code, errOut)
+	}
+	for _, args := range [][]string{{"work", "wait"}, {"work", "wait", "w1", "--timeout", "soon"}, {"work", "wait", "w1", "--cancel-on-timeout"}, {"work", "create", "--wait", "--bogus"}, {"work", "create", "--scope", "s", "--wait", "--timeout", "0s"}} {
+		if _, errOut, code, _ := runWait(t, nil, args...); code != exitUsage {
+			t.Fatalf("%v exited %d, want 64: %s", args, code, errOut)
+		}
+	}
+	// Without --wait, work create keeps its own codes, and the wait flags
+	// need --wait.
+	if _, errOut, code, _ := runWait(t, nil, "work", "create", "--timeout", "1m"); code != 2 || !strings.Contains(errOut, "need --wait") {
+		t.Fatalf("create --timeout without --wait exited %d: %s", code, errOut)
+	}
+}
+
+// work create --wait creates once under the idempotency key, then waits.
+func TestWorkCreateWait(t *testing.T) {
+	d := &waitDaemon{t: t, steps: []waitStep{{work: "running"}, {work: "completed"}}}
+	out, errOut, code, _ := runWait(t, d, "work", "create", "--scope", "s", "--kind", "k", "--binding", "b", "--idempotency-key", "ci-run-7", "--wait")
+	if code != 0 || len(d.creates) != 1 || d.creates[0] != "ci-run-7" || !strings.Contains(out, `"completed"`) {
+		t.Fatalf("exit %d, creates %v: %s%s", code, d.creates, out, errOut)
+	}
+}
+
+// The exit codes are a contract with CI scripts: never renumber one.
+func TestWaitExitCodesNeverRenumbered(t *testing.T) {
+	got := []int{exitCompleted, exitFailed, exitCancelled, exitTimedOut, exitHandedBack, exitInvalid, exitConflict, exitUnavailable, exitRefused, exitNotFound, exitError, exitUsage}
+	want := []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 64}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("exit code %d is %d, documented as %d", i, got[i], want[i])
+		}
+	}
+}

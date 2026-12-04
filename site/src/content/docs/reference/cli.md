@@ -187,7 +187,18 @@ scopes reconcile ID [--revision N]
 
 ```text
 work list [--scope S --state --kind --parent-id] [--json] | work get ID
-work create --scope S --kind K --binding B [--schema S --data JSON] [--key K]
+work create --scope S --kind K --binding B [--schema S --data JSON] [--key K | --idempotency-key K]
+      [--wait [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]]
+                               with --wait, wait for the Work to end as work wait does (--timeout counts creation)
+work wait ID [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast]
+                               wait for the Work to end; prints {result, work, latest_run} and exits:
+                               0 completed, 1 failed, 2 cancelled, 3 timed out, 4 handed back, 5 invalid request or config,
+                               6 conflict, 7 daemon unavailable, 8 credential refused, 9 not found, 10 other error, 64 usage
+                               (never renumbered). A retry that is due, or a wait on an event, is still in progress; a
+                               failed attempt ends it with 1 once its retries are exhausted or blocked, or at once with
+                               --fail-fast. Handed back is the latest run's outcome handoff with the Work waiting;
+                               --accept-handoff exits 0 for it. --timeout (e.g. 30m) exits 3, and --cancel-on-timeout
+                               cancels the Work first. An unreachable daemon is ridden out for 2m before exiting 7
 work cancel|retry|hold|release ID [--revision N] [--reason TEXT] [--key K]
 work interrupt ID [--revision N] [--reason TEXT] [--key K]   stop the running turn; the Work and its queued input stay for the next
 work rebind ID --binding B [--revision N] [--reason TEXT] [--key K]
