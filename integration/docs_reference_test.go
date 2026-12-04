@@ -176,17 +176,22 @@ func cliReference(t *testing.T) string {
 	var b strings.Builder
 	b.WriteString(frontmatter("Command line", "Every open-conduit command and flag, as the CLI's own help prints them."))
 	fmt.Fprintf(&b, generatedNote, "the CLI's help (`open-conduit --help` and `open-conduit COMMAND --help`)")
-	usage, footer := "", ""
+	usage, connection, footer := "", "", ""
 	full := run(t, "--help")
 	for _, line := range strings.Split(full, "\n") {
 		if strings.HasPrefix(line, "Usage:") {
 			usage = line
 		}
 	}
-	if i := strings.Index(full, "\nLists print"); i >= 0 {
+	i := strings.Index(full, "\nLists print")
+	if i >= 0 {
 		footer = strings.TrimSpace(full[i:])
 	}
+	if j := strings.Index(full, "\nConnection:"); j >= 0 && i > j {
+		connection = strings.TrimSpace(full[j:i])
+	}
 	b.WriteString("\nEvery command takes the global flags before it, and `--help` after it:\n\n```text\n" + usage + "\n```\n\n")
+	b.WriteString("Each global flag falls back to the environment:\n\n```text\n" + connection + "\n```\n\n")
 	b.WriteString("```text\n" + footer + "\n```\n")
 	for _, g := range cli.HelpGroups() {
 		fmt.Fprintf(&b, "\n## %s\n", g.Title)

@@ -531,18 +531,40 @@ func ReadTokenFile(path string) (TokenFile, error) {
 	if err != nil {
 		return f, fmt.Errorf("operator token file unreadable")
 	}
-	if raw := bytes.TrimSpace(b); len(raw) > 0 && raw[0] != '{' {
+	if f, ok := parseToken(b); ok {
+		return f, nil
+	}
+	return TokenFile{}, fmt.Errorf("operator token file is malformed")
+}
+
+// ParseToken reads an operator credential handed over as a value rather
+// than a file (an environment variable a CI system sets, say): the token
+// file's JSON or a bearer credential on its own, as ReadTokenFile takes.
+// Its error never carries the value.
+func ParseToken(value string) (TokenFile, error) {
+	if f, ok := parseToken([]byte(value)); ok {
+		return f, nil
+	}
+	return TokenFile{}, fmt.Errorf("operator token is malformed")
+}
+
+func parseToken(b []byte) (f TokenFile, ok bool) {
+	raw := bytes.TrimSpace(b)
+	if len(raw) == 0 {
+		return TokenFile{}, false
+	}
+	if raw[0] != '{' {
 		if bytes.ContainsAny(raw, " \t\r\n") {
-			return TokenFile{}, fmt.Errorf("operator token file is malformed")
+			return TokenFile{}, false
 		}
-		return TokenFile{Token: string(raw)}, nil
+		return TokenFile{Token: string(raw)}, true
 	}
-	d := json.NewDecoder(bytes.NewReader(b))
+	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if err = d.Decode(&f); err != nil || f.Token == "" || f.TokenID == "" {
-		return TokenFile{}, fmt.Errorf("operator token file is malformed")
+	if err := d.Decode(&f); err != nil || f.Token == "" || f.TokenID == "" {
+		return TokenFile{}, false
 	}
-	return f, nil
+	return f, true
 }
 
 // SubjectHeader and SubjectTokenHeader name the subject a request acts

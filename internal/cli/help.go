@@ -163,6 +163,18 @@ Mutations accept --key to retry safely with the same Idempotency-Key.
 Run open-conduit COMMAND --help for one command.
 `
 
+// helpConnection is how the global flags fall back to the environment,
+// told once in `open-conduit --help`.
+const helpConnection = `
+Connection:
+  endpoint   --endpoint, then OPEN_CONDUIT_ENDPOINT, then the socket (--socket, OPEN_CONDUIT_SOCKET, DATA_DIR/management.sock)
+  token      --token-file, then OPEN_CONDUIT_TOKEN (the token itself, as CI hands over a secret), then
+             OPEN_CONDUIT_TOKEN_FILE, then DATA_DIR/private/operator.token; a token file must be a private 0600 file.
+             There is no flag for the token itself, and it is never printed.
+  data dir   --data-dir, then OPEN_CONDUIT_DATA_DIR, then $XDG_STATE_HOME/open-conduit or ~/.local/state/open-conduit
+  https      --ca-file, --client-cert, --client-key, or OPEN_CONDUIT_CA_FILE, OPEN_CONDUIT_CLIENT_CERT, OPEN_CONDUIT_CLIENT_KEY
+`
+
 // operatorHelp is `open-conduit --help`: every command, grouped.
 var operatorHelp = func() string {
 	var b strings.Builder
@@ -176,6 +188,7 @@ var operatorHelp = func() string {
 			b.WriteString("\n")
 		}
 	}
+	b.WriteString(helpConnection)
 	b.WriteString(helpFooter)
 	return b.String()
 }()

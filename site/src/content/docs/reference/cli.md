@@ -11,6 +11,18 @@ Every command takes the global flags before it, and `--help` after it:
 Usage: open-conduit [--endpoint unix:///path | https://host:port] [--token-file PATH] [--socket PATH] [--data-dir DIR]
 ```
 
+Each global flag falls back to the environment:
+
+```text
+Connection:
+  endpoint   --endpoint, then OPEN_CONDUIT_ENDPOINT, then the socket (--socket, OPEN_CONDUIT_SOCKET, DATA_DIR/management.sock)
+  token      --token-file, then OPEN_CONDUIT_TOKEN (the token itself, as CI hands over a secret), then
+             OPEN_CONDUIT_TOKEN_FILE, then DATA_DIR/private/operator.token; a token file must be a private 0600 file.
+             There is no flag for the token itself, and it is never printed.
+  data dir   --data-dir, then OPEN_CONDUIT_DATA_DIR, then $XDG_STATE_HOME/open-conduit or ~/.local/state/open-conduit
+  https      --ca-file, --client-cert, --client-key, or OPEN_CONDUIT_CA_FILE, OPEN_CONDUIT_CLIENT_CERT, OPEN_CONDUIT_CLIENT_KEY
+```
+
 ```text
 Lists print a table; --json prints the records as JSON. Lists accept --limit and --cursor.
 Controls without --revision act on the current revision; pass --revision N to act only if it is still N.
