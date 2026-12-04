@@ -205,10 +205,33 @@ func (o *operator) tokenPath() string {
 	}
 	return filepath.Join(o.stateDir(), "private", "operator.token")
 }
+
+// tokenFromEnv reports whether the operator credential comes from
+// OPEN_CONDUIT_TOKEN, as a CI system hands a job its secrets: it does
+// unless --token-file names a file. There is no flag for the token itself,
+// which would show in the process list and in logged command lines.
+func (o *operator) tokenFromEnv() bool {
+	return o.tokenFile == "" && o.env.Getenv("OPEN_CONDUIT_TOKEN") != ""
+}
+
+// credential is the operator credential: --token-file, then
+// OPEN_CONDUIT_TOKEN, then OPEN_CONDUIT_TOKEN_FILE, then the state
+// directory's file. No error names the token's value.
+func (o *operator) credential() (client.TokenFile, error) {
+	if o.tokenFromEnv() {
+		f, err := client.ParseToken(o.env.Getenv("OPEN_CONDUIT_TOKEN"))
+		if err != nil {
+			return f, fmt.Errorf("OPEN_CONDUIT_TOKEN is malformed: set it to an operator token, or the contents of a token file")
+		}
+		return f, nil
+	}
+	return client.ReadTokenFile(o.tokenPath())
+}
+
 func (o *operator) client() (*client.Client, client.TokenFile, error) {
 	endpoint := client.DiscoverEndpoint(o.endpoint, o.abs(o.socket), o.stateDir(), o.env.Getenv)
-	file, err := client.ReadTokenFile(o.tokenPath())
-	if err != nil {
+	file, err := o.credential()
+	if err != nil && !o.tokenFromEnv() {
 		// The first serve writes the token: with none and nothing listening,
 		// say the daemon has never run rather than that a file is missing.
 		if _, statErr := os.Lstat(o.tokenPath()); errors.Is(statErr, os.ErrNotExist) {
@@ -217,6 +240,8 @@ func (o *operator) client() (*client.Client, client.TokenFile, error) {
 			}
 			return nil, file, fmt.Errorf("operator token file unavailable: %s does not exist, but a daemon is running at %s; pass that daemon's token with --token-file or OPEN_CONDUIT_TOKEN_FILE", o.tokenPath(), endpoint)
 		}
+	}
+	if err != nil {
 		return nil, file, err
 	}
 	c, err := client.NewWithOptions(endpoint, file.Token, o.tlsOptions(endpoint))
@@ -930,6 +955,11 @@ func (o *operator) auth(args []string) int {
 	case "rotate":
 		if len(args) != 1 {
 			return usageError(o.errOut, "auth rotate takes no arguments")
+		}
+		if o.tokenFromEnv() {
+			// The replacement could only be printed or written to a file,
+			// and the old token, still in the secret store, would stop working.
+			return o.emit(nil, fmt.Errorf("auth rotate replaces the credential in a token file, but this one came from OPEN_CONDUIT_TOKEN; unset it and pass the token file with --token-file or OPEN_CONDUIT_TOKEN_FILE"))
 		}
 		c, file, err := o.client()
 		if err != nil {

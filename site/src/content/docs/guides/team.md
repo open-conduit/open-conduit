@@ -86,6 +86,8 @@ export OPEN_CONDUIT_CLIENT_CERT="$HOME/alice.crt" OPEN_CONDUIT_CLIENT_KEY="$HOME
 open-conduit work list
 ```
 
+A CI job, which gets its secrets as environment variables, can set `OPEN_CONDUIT_TOKEN` to the token (or to a token file's contents) instead of writing it to a file first. It comes after `--token-file` and ahead of `OPEN_CONDUIT_TOKEN_FILE`, there is no flag for it, so it never shows in the process list, and the CLI never prints it. Give the job an operator of its own (`auth add ci --out ci.token`, then store the file's contents as the secret), so its calls are recorded under its name and it can be revoked alone. `auth rotate` refuses a token from the environment, since there is no file to write the replacement to.
+
 Every call still needs her credential, and her role and grants decide what it may do, exactly as on the socket. Once a client has failed to authenticate 10 times in a minute, its further failures are refused for the rest of that minute and logged; a good credential from the same address is still served. `work attach` and `container attach` run on the daemon's machine, so over the network they say what to run there instead.
 
 ### Or relay the socket over SSH
