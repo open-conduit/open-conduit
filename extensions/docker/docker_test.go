@@ -252,7 +252,7 @@ func stubDocker(t *testing.T, script string, timeout time.Duration) *Provider {
 
 // TestDockerQueriesHaveADeadline: a docker that never answers (a wedged
 // Docker Desktop) fails List and Inspect at the query deadline instead of
-// holding the caller (issue #342). The control: the same stub answering
+// holding the caller (issue #342), and says it was the deadline. The control: the same stub answering
 // at once lists.
 func TestDockerQueriesHaveADeadline(t *testing.T) {
 	answering := stubDocker(t, `case "$3" in info) echo 'daemon-1|28.0.0|linux';; ps) ;; esac`, time.Second)
@@ -271,6 +271,11 @@ func TestDockerQueriesHaveADeadline(t *testing.T) {
 		case err := <-done:
 			if err == nil {
 				t.Fatal("a docker that never answered succeeded")
+			}
+			// The failure names the deadline it hit (issue #1074), not
+			// just "signal: killed".
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no answer within the 50ms query deadline (killed after ") {
+				t.Errorf("a query killed at its deadline doesn't say so: %v", err)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("a query to a docker that never answers is not bounded")
