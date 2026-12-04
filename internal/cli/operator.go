@@ -117,6 +117,9 @@ type operator struct {
 	tokenFile   string
 	socket      string
 	dataDir     string
+	// profile is --profile: the named profile in the CLI's own config
+	// (selectedProfile) its daemon calls use.
+	profile string
 	// caFile, clientCert and clientKey reach an https endpoint (tlsOptions).
 	caFile, clientCert, clientKey string
 	build                         string
@@ -153,6 +156,7 @@ func RunOperator(version, commit string, args []string, env Env, out, errOut io.
 	global.StringVar(&o.caFile, "ca-file", "", "")
 	global.StringVar(&o.clientCert, "client-cert", "", "")
 	global.StringVar(&o.clientKey, "client-key", "", "")
+	global.StringVar(&o.profile, "profile", "", "")
 	showVersion := global.Bool("version", false, "")
 	if err := global.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprint(out, operatorHelp)
@@ -172,7 +176,7 @@ func RunOperator(version, commit string, args []string, env Env, out, errOut io.
 		fmt.Fprintf(out, "open-conduit %s (%s)\n", version, commit)
 		return 0
 	}
-	commands := map[string]func([]string) int{"health": o.health, "quiescence": o.quiescence, "drain": o.drain, "portability": o.portability, "scopes": o.scopes, "work": o.work, "events": o.events, "executions": o.executions, "waits": o.waits, "artifacts": o.artifacts, "config": o.config, "auth": o.auth, "runs": o.runs, "doctor": o.doctor, "tui": o.tui, "web": o.web, "serve": o.serve, "claim": o.claim, "actions": o.actions, "init": o.init, "secret": o.secret, "adapters": o.adapters, "route": o.route, "backup": o.backup, "state": o.state, "extension": o.extension, "dev": o.dev, "service": o.service, "container": o.container, "upgrade": o.selfUpgrade}
+	commands := map[string]func([]string) int{"health": o.health, "quiescence": o.quiescence, "drain": o.drain, "portability": o.portability, "scopes": o.scopes, "work": o.work, "events": o.events, "executions": o.executions, "waits": o.waits, "artifacts": o.artifacts, "config": o.config, "auth": o.auth, "runs": o.runs, "doctor": o.doctor, "tui": o.tui, "web": o.web, "serve": o.serve, "claim": o.claim, "actions": o.actions, "init": o.init, "secret": o.secret, "adapters": o.adapters, "route": o.route, "backup": o.backup, "state": o.state, "extension": o.extension, "dev": o.dev, "service": o.service, "container": o.container, "upgrade": o.selfUpgrade, "profile": o.profileCmd}
 	cmd, ok := commands[rest[0]]
 	if !ok {
 		// Do not echo arguments: a mistaken invocation could contain credentials.
@@ -210,65 +214,60 @@ func (o *operator) tokenPath() string {
 	return filepath.Join(o.stateDir(), "private", "operator.token")
 }
 
-// tokenFromEnv reports whether the operator credential comes from
-// OPEN_CONDUIT_TOKEN, as a CI system hands a job its secrets: it does
-// unless --token-file names a file. There is no flag for the token itself,
-// which would show in the process list and in logged command lines.
-func (o *operator) tokenFromEnv() bool {
-	return o.tokenFile == "" && o.env.Getenv("OPEN_CONDUIT_TOKEN") != ""
-}
-
-// credential is the operator credential: --token-file, then
-// OPEN_CONDUIT_TOKEN, then OPEN_CONDUIT_TOKEN_FILE, then the state
-// directory's file. No error names the token's value.
-func (o *operator) credential() (client.TokenFile, error) {
-	if o.tokenFromEnv() {
-		f, err := client.ParseToken(o.env.Getenv("OPEN_CONDUIT_TOKEN"))
-		if err != nil {
-			return f, fmt.Errorf("OPEN_CONDUIT_TOKEN is malformed: set it to an operator token, or the contents of a token file")
-		}
-		return f, nil
-	}
-	return client.ReadTokenFile(o.tokenPath())
-}
-
 func (o *operator) client() (*client.Client, client.TokenFile, error) {
-	endpoint := client.DiscoverEndpoint(o.endpoint, o.abs(o.socket), o.stateDir(), o.env.Getenv)
-	file, err := o.credential()
-	if err != nil && !o.tokenFromEnv() {
+	conn, err := o.connection()
+	if err != nil {
+		return nil, client.TokenFile{}, err
+	}
+	endpoint := conn.endpoint
+	file, err := conn.token(o.env.Getenv)
+	if err != nil {
+		if conn.tokenEnv != "" {
+			return nil, file, err
+		}
+		// A profile's token file is its daemon's, which may be remote:
+		// name the profile, not the local daemon.
+		if conn.tokenProfile != "" {
+			return nil, file, fmt.Errorf("profile %s's token_file %s: %w", conn.tokenProfile, conn.tokenPath, err)
+		}
 		// The first serve writes the token: with none and nothing listening,
 		// say the daemon has never run rather than that a file is missing.
-		if _, statErr := os.Lstat(o.tokenPath()); errors.Is(statErr, os.ErrNotExist) {
+		if _, statErr := os.Lstat(conn.tokenPath); errors.Is(statErr, os.ErrNotExist) {
 			if !listening(endpoint) {
 				return nil, file, &notRunningError{neverStarted: true}
 			}
-			return nil, file, fmt.Errorf("operator token file unavailable: %s does not exist, but a daemon is running at %s; pass that daemon's token with --token-file or OPEN_CONDUIT_TOKEN_FILE", o.tokenPath(), endpoint)
+			return nil, file, fmt.Errorf("operator token file unavailable: %s does not exist, but a daemon is running at %s; pass that daemon's token with --token-file or OPEN_CONDUIT_TOKEN_FILE", conn.tokenPath, endpoint)
 		}
-	}
-	if err != nil {
 		return nil, file, err
 	}
-	c, err := client.NewWithOptions(endpoint, file.Token, o.tlsOptions(endpoint))
+	c, err := client.NewWithOptions(endpoint, file.Token, conn.tls)
 	return c, file, err
 }
 
 // tlsOptions are how the CLI reaches an https endpoint: --ca-file (or
-// OPEN_CONDUIT_CA_FILE) pins the CA its certificate must chain to, and
-// --client-cert and --client-key (OPEN_CONDUIT_CLIENT_CERT and
-// OPEN_CONDUIT_CLIENT_KEY) present a client certificate for mutual TLS.
-// A Unix socket takes none: environment values are ignored for one, and
-// the client refuses flags given for one.
-func (o *operator) tlsOptions(endpoint string) client.Options {
-	pick := func(flag, env string) string {
+// OPEN_CONDUIT_CA_FILE, then the profile's ca_file) pins the CA its
+// certificate must chain to, and --client-cert and --client-key
+// (OPEN_CONDUIT_CLIENT_CERT and OPEN_CONDUIT_CLIENT_KEY, then the
+// profile's client_cert and client_key) present a client certificate for
+// mutual TLS. A Unix socket takes none: environment and profile values are
+// ignored for one, and the client refuses flags given for one.
+func (o *operator) tlsOptions(endpoint string, p *profile) client.Options {
+	if p == nil {
+		p = &profile{}
+	}
+	pick := func(flag, env, fromProfile string) string {
 		if flag != "" {
 			return o.abs(flag)
 		}
 		if !strings.HasPrefix(endpoint, "https://") {
 			return ""
 		}
-		return o.abs(o.env.Getenv(env))
+		if v := o.env.Getenv(env); v != "" {
+			return o.abs(v)
+		}
+		return fromProfile
 	}
-	return client.Options{CAFile: pick(o.caFile, "OPEN_CONDUIT_CA_FILE"), ClientCertFile: pick(o.clientCert, "OPEN_CONDUIT_CLIENT_CERT"), ClientKeyFile: pick(o.clientKey, "OPEN_CONDUIT_CLIENT_KEY")}
+	return client.Options{CAFile: pick(o.caFile, "OPEN_CONDUIT_CA_FILE", p.CAFile), ClientCertFile: pick(o.clientCert, "OPEN_CONDUIT_CLIENT_CERT", p.ClientCert), ClientKeyFile: pick(o.clientKey, "OPEN_CONDUIT_CLIENT_KEY", p.ClientKey)}
 }
 
 // notRunningError reports that no daemon answers on the management endpoint.
@@ -985,10 +984,17 @@ func (o *operator) auth(args []string) int {
 		if len(args) != 1 {
 			return usageError(o.errOut, "auth rotate takes no arguments")
 		}
-		if o.tokenFromEnv() {
+		conn, err := o.connection()
+		if err != nil {
+			return o.emit(nil, err)
+		}
+		if conn.tokenEnv == "OPEN_CONDUIT_TOKEN" {
 			// The replacement could only be printed or written to a file,
 			// and the old token, still in the secret store, would stop working.
 			return o.emit(nil, fmt.Errorf("auth rotate replaces the credential in a token file, but this one came from OPEN_CONDUIT_TOKEN; unset it and pass the token file with --token-file or OPEN_CONDUIT_TOKEN_FILE"))
+		}
+		if conn.tokenEnv != "" {
+			return o.emit(nil, fmt.Errorf("the profile's token comes from %s, which auth rotate cannot rewrite; rotate it where it is issued, or use a token_file", conn.tokenEnv))
 		}
 		c, file, err := o.client()
 		if err != nil {
@@ -1000,7 +1006,7 @@ func (o *operator) auth(args []string) int {
 		if err != nil {
 			return o.emit(nil, err)
 		}
-		if err = writePrivateJSON(o.tokenPath(), replacement); err != nil {
+		if err = writePrivateJSON(conn.tokenPath, replacement); err != nil {
 			return o.emit(nil, fmt.Errorf("rotation committed but the credential file could not be saved; stop the daemon and run open-conduit auth recover"))
 		}
 		return o.emit(map[string]string{"token_id": replacement.TokenID}, nil)
@@ -1161,6 +1167,11 @@ func writePrivateJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	return writePrivateFile(path, append(b, '\n'))
+}
+
+// writePrivateFile replaces path with b, mode 0600, atomically and durably.
+func writePrivateFile(path string, b []byte) error {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, ".token-*")
 	if err != nil {
@@ -1168,7 +1179,7 @@ func writePrivateJSON(path string, v any) error {
 	}
 	defer os.Remove(tmp.Name())
 	if err = tmp.Chmod(0o600); err == nil {
-		if _, err = tmp.Write(append(b, '\n')); err == nil {
+		if _, err = tmp.Write(b); err == nil {
 			err = tmp.Sync()
 		}
 	}

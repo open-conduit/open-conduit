@@ -88,6 +88,24 @@ open-conduit work list
 
 A CI job, which gets its secrets as environment variables, can set `OPEN_CONDUIT_TOKEN` to the token (or to a token file's contents) instead of writing it to a file first. It comes after `--token-file` and ahead of `OPEN_CONDUIT_TOKEN_FILE`, there is no flag for it, so it never shows in the process list, and the CLI never prints it. Give the job an operator of its own (`auth add ci --out ci.token`, then store the file's contents as the secret), so its calls are recorded under its name and it can be revoked alone. `auth rotate` refuses a token from the environment, since there is no file to write the replacement to.
 
+To keep that beside her own local daemon rather than in her shell, she can name it as a profile in `~/.config/open-conduit/cli.json` (`open-conduit profile path` prints where):
+
+```json
+{
+  "profiles": {
+    "team": {
+      "endpoint": "https://conduit.example.com:8443",
+      "token_file": "~/alice.token",
+      "ca_file": "~/conduit-ca.pem",
+      "client_cert": "~/alice.crt",
+      "client_key": "~/alice.key"
+    }
+  }
+}
+```
+
+`open-conduit --profile team work list` uses it for one command, `OPEN_CONDUIT_PROFILE=team` for a shell, and `open-conduit profile use team` for every command until `profile use --none` goes back to the local daemon. In CI, `"token_env": "CONDUIT_TOKEN"` in place of `token_file` reads the token from that variable; the file names where a token is, never the token. `open-conduit profile list` and `profile show` say which profile is in use and why. Flags and environment variables still win, and an endpoint given either way sets the profile aside.
+
 Every call still needs her credential, and her role and grants decide what it may do, exactly as on the socket. Once a client has failed to authenticate 10 times in a minute, its further failures are refused for the rest of that minute and logged; a good credential from the same address is still served. `work attach` and `container attach` run on the daemon's machine, so over the network they say what to run there instead.
 
 ### Or relay the socket over SSH
