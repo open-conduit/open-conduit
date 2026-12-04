@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -104,6 +105,9 @@ type Env struct {
 	OpenURL    func(string) error
 	LookPath   func(string) (string, bool)
 	RunCommand func(ctx context.Context, dir, name string, args ...string) error
+	// Now and Sleep replace the clock `work wait` polls by (tests).
+	Now   func() time.Time
+	Sleep func(time.Duration)
 }
 
 type operator struct {
@@ -682,22 +686,47 @@ func (o *operator) work(args []string) int {
 	}
 	switch args[0] {
 	case "create":
+		start := o.now()
 		f := newFlags("create", "scope-id", "kind", "binding", "parent-id", "schema", "data", "key")
+		f.fs.StringVar(f.values["key"], "idempotency-key", "", "")
+		wait := f.fs.Bool("wait", false, "")
+		w := addWaitFlags(f)
 		pos, err := f.parse(args[1:])
+		// With --wait, the command ends with the wait's exit codes, usage
+		// included.
+		usage := usageError
+		if *wait || slices.Contains(args[1:], "--wait") {
+			usage = func(_ io.Writer, msg string) int { return o.waitUsage(msg) }
+		}
 		if err != nil || len(pos) != 0 {
-			return usageError(o.errOut, "invalid work create flags")
+			return usage(o.errOut, "invalid work create flags")
+		}
+		if msg := w.check(); msg != "" || !*wait && (w.limit > 0 || *w.cancelOnTimeout || *w.acceptHandoff || *w.fails) {
+			if msg == "" {
+				msg = "--timeout, --cancel-on-timeout, --accept-handoff and --fail-fast need --wait"
+			}
+			return usage(o.errOut, msg)
 		}
 		p, err := f.payload()
 		if err != nil {
-			return usageError(o.errOut, err.Error())
+			return usage(o.errOut, err.Error())
 		}
 		c, _, err := o.client()
 		if err != nil {
+			if *wait {
+				return o.waitFailed(clientError(err))
+			}
 			return o.emit(nil, err)
+		}
+		req := client.WorkRequest{ScopeID: f.get("scope-id"), Kind: f.get("kind"), Binding: f.get("binding"), ParentID: f.get("parent-id"), Context: p}
+		if *wait {
+			return o.workCreateWait(c, req, f.key(), w, start)
 		}
 		cx, cancel := ctx()
 		defer cancel()
-		return o.emit(c.CreateWork(cx, client.WorkRequest{ScopeID: f.get("scope-id"), Kind: f.get("kind"), Binding: f.get("binding"), ParentID: f.get("parent-id"), Context: p}, f.key()))
+		return o.emit(c.CreateWork(cx, req, f.key()))
+	case "wait":
+		return o.workWait(args[1:])
 	case "cancel":
 		return o.control(args[1:], workRevision, func(c *client.Client, id, rev, reason, key string) (any, error) {
 			cx, cancel := ctx()

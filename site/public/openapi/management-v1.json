@@ -6373,6 +6373,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "The order of the list.",
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {

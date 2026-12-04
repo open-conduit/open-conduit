@@ -687,7 +687,7 @@ var listFilters = map[string][]string{
 	"executions":  {"scope_id", "work_id", "state"},
 	"waits":       {"scope_id", "work_id", "execution_id", "state"},
 	"artifacts":   {"work_id", "execution_id", "kind"},
-	"runs":        {"scope_id", "work_id", "state", "executor_binding", "executor", "work_kind", "outcome"},
+	"runs":        {"scope_id", "work_id", "state", "executor_binding", "executor", "work_kind", "outcome", "sort"},
 	"audit":       {"after"},
 }
 

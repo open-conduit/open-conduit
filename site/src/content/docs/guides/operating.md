@@ -102,6 +102,34 @@ open-conduit events reroute ID                       # route a failed or skipped
 - An Event whose route keeps failing is retried with a growing backoff and, after five failures over at least 15 minutes (or at once when retrying can't help, such as a route whose extension is gone), routed as `failed`. Doctor's `routing` check lists Events still unrouted after ten minutes. `events skip` lets the Work behind one move on; `events reroute` tries an unrouted one now, or accepts a failed or skipped one again as a copy.
 - `doctor --check-secrets` checks connections, credentials, webhooks, bindings and the executors' CLIs.
 
+## Wait for Work in CI
+
+A CI step can pass or fail with the Work it ran, without parsing output:
+
+```sh
+open-conduit work create --scope eng --kind review --binding claude --idempotency-key "ci-$RUN_ID" --wait --timeout 30m --cancel-on-timeout
+open-conduit work wait ID --timeout 30m      # the same, for Work that already exists
+```
+
+`--idempotency-key` (or `--key`) makes a retried step create the Work once. `work wait` prints `{result, work, latest_run}` when it ends, and its exit code says how:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | completed (or handed back, with `--accept-handoff`) |
+| 1 | failed: the Work failed, or its latest attempt failed and its retries are exhausted or blocked with none due (`--fail-fast`: the first failed attempt) |
+| 2 | cancelled |
+| 3 | `--timeout` passed first (`--cancel-on-timeout` cancels the Work before exiting) |
+| 4 | handed back: the latest run's outcome is `handoff` and the Work is waiting |
+| 5 | the daemon refused the request or config as invalid |
+| 6 | conflict (a stale revision, an idempotency key reused for another request) |
+| 7 | daemon unavailable (an unreachable daemon is ridden out for two minutes first) |
+| 8 | credential missing or refused |
+| 9 | not found |
+| 10 | any other error |
+| 64 | usage |
+
+The codes are never renumbered. A Work that is ready with a retry due, or waiting on an event, is still in progress, so the wait goes on.
+
 ## Archive old Events
 
 Every Event stays in the live database until you choose otherwise. To move finished history out of it, set a horizon and apply the config:

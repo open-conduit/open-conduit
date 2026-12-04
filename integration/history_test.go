@@ -242,6 +242,22 @@ func TestUnifiedHistoryMixedExecutors(t *testing.T) {
 		}
 	}
 
+	// Newest first, one run is a Work's latest; a page of the default order
+	// is its oldest. An unknown sort is refused.
+	for sortBy, want := range map[string]string{"-created": string(jobRun2), "created": string(jobRun1)} {
+		got, err := c.Runs(ctx, url.Values{"work_id": {string(jobWork)}, "sort": {sortBy}, "limit": {"1"}})
+		if err != nil || len(got.Items) != 1 || got.Items[0].ID != want || got.NextCursor == "" {
+			t.Fatalf("sort %s: %+v %v", sortBy, got.Items, err)
+		}
+		next, err := c.Runs(ctx, url.Values{"work_id": {string(jobWork)}, "sort": {sortBy}, "limit": {"1"}, "cursor": {got.NextCursor}})
+		if err != nil || len(next.Items) != 1 || next.Items[0].ID == want {
+			t.Fatalf("sort %s second page: %+v %v", sortBy, next.Items, err)
+		}
+	}
+	if _, err := c.Runs(ctx, url.Values{"sort": {"updated"}}); err == nil {
+		t.Fatal("runs took sort=updated")
+	}
+
 	// The same row/detail code renders every executor's attempt.
 	now := time.Now()
 	for _, r := range page.Items {

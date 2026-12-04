@@ -2277,7 +2277,9 @@ type Doctor struct {
 }
 
 // Runs lists the unified history. Filters: scope_id, work_id, state,
-// executor_binding, executor, work_kind, outcome, limit, cursor.
+// executor_binding, executor, work_kind, outcome, limit, cursor; sort is
+// created (oldest first, the default) or -created (newest first, so
+// work_id=W&sort=-created&limit=1 is W's latest run).
 func (c *Client) Runs(ctx context.Context, q url.Values) (Page[Run], error) {
 	return list[Run](c, ctx, "runs", q)
 }

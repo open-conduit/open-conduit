@@ -3625,6 +3625,8 @@ export interface operations {
         executor?: string;
         work_kind?: string;
         outcome?: string;
+        /** @description The order of the list. */
+        sort?: string;
       };
       header?: {
         /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
