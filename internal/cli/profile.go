@@ -43,8 +43,10 @@ func (p *profile) validate() error {
 	if !strings.HasPrefix(p.Endpoint, "unix://") && !strings.HasPrefix(p.Endpoint, "https://") {
 		return errors.New("endpoint must be unix:///path or https://host:port")
 	}
-	if p.TokenFile != "" && p.TokenEnv != "" {
-		return errors.New("give token_file or token_env, not both")
+	// Exactly one: with neither, the local daemon's token would go to
+	// this profile's endpoint.
+	if (p.TokenFile == "") == (p.TokenEnv == "") {
+		return errors.New("give one of token_file or token_env (where this daemon's token is)")
 	}
 	if p.TokenEnv != "" && !envName.MatchString(p.TokenEnv) {
 		return errors.New("token_env must name an environment variable (it holds the token; the token never goes in this file)")
@@ -155,11 +157,14 @@ type connection struct {
 	// tokenPath is the token file; tokenEnv, when set instead, names the
 	// environment variable holding the token.
 	tokenPath, tokenEnv string
-	tls                 client.Options
+	// tokenProfile names the profile the token source came from, so an
+	// error about it points at the profile rather than the local daemon.
+	tokenProfile string
+	tls          client.Options
 }
 
 func (o *operator) connection() (connection, error) {
-	_, _, p, err := o.selectedProfile()
+	name, _, p, err := o.selectedProfile()
 	if err != nil {
 		return connection{}, err
 	}
@@ -179,12 +184,12 @@ func (o *operator) connection() (connection, error) {
 	switch {
 	case o.tokenFile == "" && o.env.Getenv("OPEN_CONDUIT_TOKEN") != "":
 		c.tokenEnv = "OPEN_CONDUIT_TOKEN"
-	case o.tokenFile != "" || o.env.Getenv("OPEN_CONDUIT_TOKEN_FILE") != "" || p == nil || p.TokenFile == "" && p.TokenEnv == "":
+	case o.tokenFile != "" || o.env.Getenv("OPEN_CONDUIT_TOKEN_FILE") != "" || p == nil:
 		c.tokenPath = o.tokenPath()
 	case p.TokenEnv != "":
-		c.tokenEnv = p.TokenEnv
+		c.tokenEnv, c.tokenProfile = p.TokenEnv, name
 	default:
-		c.tokenPath = p.TokenFile
+		c.tokenPath, c.tokenProfile = p.TokenFile, name
 	}
 	c.tls = o.tlsOptions(c.endpoint, p)
 	return c, nil

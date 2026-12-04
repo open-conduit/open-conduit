@@ -176,6 +176,12 @@ func TestProfileTokenEnv(t *testing.T) {
 	if _, err := c.token(func(k string) string { return f.env[k] }); err == nil {
 		t.Fatal("malformed token accepted")
 	}
+	// A profile's missing token file is reported as the profile's, not as
+	// the local daemon never having started.
+	f.env["HOME"] = filepath.Join(f.root, "nohome")
+	if _, errOut, code := f.run("--profile", "prod", "work", "list"); code != 1 || !strings.Contains(errOut, "profile prod's token_file "+filepath.Join(f.root, "nohome", "prod.token")) || strings.Contains(errOut, "serve") {
+		t.Fatalf("missing profile token file: %d %s", code, errOut)
+	}
 	// auth rotate can't rewrite a variable, so it refuses before calling.
 	if _, errOut, code := f.run("--profile", "ci", "auth", "rotate"); code != 1 || !strings.Contains(errOut, "cannot rewrite") {
 		t.Fatalf("rotate: %d %s", code, errOut)
@@ -188,12 +194,13 @@ func TestProfileConfigRefused(t *testing.T) {
 	for name, doc := range map[string]string{
 		"token in file":    `{"profiles":{"p":{"endpoint":"https://h","token":"secret"}}}`,
 		"both sources":     `{"profiles":{"p":{"endpoint":"https://h","token_file":"a","token_env":"B"}}}`,
-		"http":             `{"profiles":{"p":{"endpoint":"http://h"}}}`,
-		"half a cert":      `{"profiles":{"p":{"endpoint":"https://h","client_cert":"a"}}}`,
-		"tls on a socket":  `{"profiles":{"p":{"endpoint":"unix:///s","ca_file":"a"}}}`,
+		"http":             `{"profiles":{"p":{"endpoint":"http://h","token_env":"T"}}}`,
+		"no token source":  `{"profiles":{"p":{"endpoint":"https://h"}}}`,
+		"half a cert":      `{"profiles":{"p":{"endpoint":"https://h","client_cert":"a","token_env":"T"}}}`,
+		"tls on a socket":  `{"profiles":{"p":{"endpoint":"unix:///s","ca_file":"a","token_env":"T"}}}`,
 		"env not a name":   `{"profiles":{"p":{"endpoint":"https://h","token_env":"$TOKEN"}}}`,
 		"current missing":  `{"current":"gone","profiles":{}}`,
-		"bad profile name": `{"profiles":{"a b":{"endpoint":"https://h"}}}`,
+		"bad profile name": `{"profiles":{"a b":{"endpoint":"https://h","token_env":"T"}}}`,
 	} {
 		f := newProfileFixture(t, doc)
 		if _, err := f.operator().connection(); err == nil || !strings.Contains(err.Error(), f.cliPath()) {

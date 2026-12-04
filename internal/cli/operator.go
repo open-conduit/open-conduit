@@ -221,6 +221,11 @@ func (o *operator) client() (*client.Client, client.TokenFile, error) {
 		if conn.tokenEnv != "" {
 			return nil, file, err
 		}
+		// A profile's token file is its daemon's, which may be remote:
+		// name the profile, not the local daemon.
+		if conn.tokenProfile != "" {
+			return nil, file, fmt.Errorf("profile %s's token_file %s: %w", conn.tokenProfile, conn.tokenPath, err)
+		}
 		// The first serve writes the token: with none and nothing listening,
 		// say the daemon has never run rather than that a file is missing.
 		if _, statErr := os.Lstat(conn.tokenPath); errors.Is(statErr, os.ErrNotExist) {
