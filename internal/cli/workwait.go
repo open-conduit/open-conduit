@@ -117,9 +117,18 @@ func (o *operator) workWait(args []string) int {
 // it as `work wait` does. --timeout counts from the start, creation
 // included.
 func (o *operator) workCreateWait(c *client.Client, r client.WorkRequest, key string, w *waitOptions, start time.Time) int {
-	cx, cancel := ctx()
+	var deadline time.Time
+	if w.limit > 0 {
+		deadline = start.Add(w.limit)
+	}
+	cx, cancel := o.waitCtx(deadline)
 	created, err := c.CreateWork(cx, r, key)
 	cancel()
+	if err != nil && !deadline.IsZero() && errors.Is(err, context.DeadlineExceeded) {
+		// Whether the Work was made is unknown: the same key finds it.
+		fmt.Fprintf(o.errOut, "open-conduit: timed out after %s creating the Work\n", w.limit)
+		return exitTimedOut
+	}
 	if err != nil {
 		return o.waitFailed(err)
 	}
@@ -141,7 +150,7 @@ func (o *operator) waitFor(c *client.Client, id string, w *waitOptions, start ti
 	var down time.Time
 	var last waitResult
 	for {
-		work, run, err := latest(c, id)
+		work, run, err := o.latest(c, id, deadline)
 		now := o.now()
 		switch {
 		case err == nil:
@@ -210,32 +219,33 @@ func (o *operator) waitFailed(err error) int {
 	return waitExit(err)
 }
 
-// latest is the Work and its latest run (nil before the first).
-func latest(c *client.Client, id string) (client.Work, *client.Run, error) {
-	cx, cancel := ctx()
+// latest is the Work and its latest run (nil before the first). Each
+// request ends by the deadline (zero for none) or after 60 s, whichever
+// is first, so a hung daemon can't hold the wait past --timeout.
+func (o *operator) latest(c *client.Client, id string, deadline time.Time) (client.Work, *client.Run, error) {
+	cx, cancel := o.waitCtx(deadline)
+	defer cancel()
 	work, err := c.Work(cx, id)
-	cancel()
 	if err != nil {
 		return work, nil, err
 	}
-	// Runs list oldest first: the latest is the last item of the last page.
-	q := url.Values{"work_id": {id}, "limit": {"200"}}
-	var run *client.Run
-	for {
-		cx, cancel := ctx()
-		page, err := c.Runs(cx, q)
-		cancel()
-		if err != nil {
-			return work, nil, err
-		}
-		if n := len(page.Items); n > 0 {
-			run = &page.Items[n-1]
-		}
-		if page.NextCursor == "" {
-			return work, run, nil
-		}
-		q.Set("cursor", page.NextCursor)
+	// Newest first, so one run is the latest whatever the history's length.
+	page, err := c.Runs(cx, url.Values{"work_id": {id}, "sort": {"-created"}, "limit": {"1"}})
+	if err != nil || len(page.Items) == 0 {
+		return work, nil, err
 	}
+	return work, &page.Items[0], nil
+}
+
+// waitCtx is a request's context in a wait: ctx's, cut off when what is
+// left until deadline (on o's clock) has passed.
+func (o *operator) waitCtx(deadline time.Time) (context.Context, context.CancelFunc) {
+	cx, cancel := ctx()
+	if deadline.IsZero() {
+		return cx, cancel
+	}
+	dcx, dcancel := context.WithTimeout(cx, deadline.Sub(o.now()))
+	return dcx, func() { dcancel(); cancel() }
 }
 
 // waitVerdict is how the Work has ended, from its state and its latest

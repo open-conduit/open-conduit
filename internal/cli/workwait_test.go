@@ -21,7 +21,8 @@ type waitDaemon struct {
 	t       *testing.T
 	steps   []waitStep
 	polls   int
-	status  int // answer every request with this status, when set
+	status  int  // answer every request with this status, when set
+	hang    bool // never answer GET /v1/runs
 	creates []string
 	cancels int
 }
@@ -53,13 +54,18 @@ func (d *waitDaemon) serve() string {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/work":
 			d.creates = append(d.creates, r.Header.Get("Idempotency-Key"))
 			reply(w, map[string]any{"work": client.Work{ID: "w1", State: "ready", Revision: "1"}, "event_id": "e1"})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs" && d.hang:
+			<-r.Context().Done()
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/work/w1":
 			reply(w, client.Work{ID: "w1", State: step.work, Revision: "1"})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/runs":
 			d.polls++
+			if q := r.URL.Query(); q.Get("sort") != "-created" || q.Get("limit") != "1" || q.Get("work_id") != "w1" {
+				d.t.Errorf("runs asked %s, want the latest only", r.URL.RawQuery)
+			}
 			items := []client.Run{}
 			if step.run != nil {
-				items = append(items, client.Run{Execution: client.Execution{ID: "x0", State: "failed"}}, *step.run)
+				items = append(items, *step.run)
 			}
 			reply(w, client.Page[client.Run]{Items: items})
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/work/w1/cancel":
@@ -154,6 +160,17 @@ func TestWorkWaitTimeout(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &r); err != nil || r.Result != "timed_out" || r.Cancelled != cancel || d.cancels != map[bool]int{true: 1}[cancel] {
 			t.Fatalf("cancel %v: result %+v, %d cancels: %s", cancel, r, d.cancels, out)
 		}
+	}
+}
+
+// A daemon that hangs can't hold the wait past --timeout: each request is
+// cut off at the deadline, and the cancel still goes out.
+func TestWorkWaitTimeoutBoundsRequests(t *testing.T) {
+	d := &waitDaemon{t: t, hang: true, steps: []waitStep{{work: "running"}}}
+	began := time.Now()
+	_, errOut, code, _ := runWait(t, d, "work", "wait", "w1", "--timeout", "200ms", "--cancel-on-timeout")
+	if code != exitTimedOut || d.cancels != 1 || time.Since(began) > 30*time.Second {
+		t.Fatalf("exit %d, %d cancels, after %s: %s", code, d.cancels, time.Since(began), errOut)
 	}
 }
 
