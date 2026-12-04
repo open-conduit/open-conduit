@@ -69,6 +69,17 @@ config export [FILE]       write the running generation as a config file, secret
                            never replaces a file)
 ```
 
+### `open-conduit profile`
+
+```text
+profile list [--json] | profile show [NAME] | profile use NAME | profile use --none | profile path
+                           named daemons in the CLI's own config (cli.json beside config.json): each has an endpoint,
+                           a token_file or token_env (the variable holding the token, never the token) and, for https,
+                           ca_file, client_cert and client_key; --profile NAME or OPEN_CONDUIT_PROFILE picks one for a
+                           command, profile use for every command, and --none goes back to the local daemon. Flags and
+                           environment variables still win, and an endpoint from either sets the profile aside
+```
+
 ### `open-conduit secret`
 
 ```text

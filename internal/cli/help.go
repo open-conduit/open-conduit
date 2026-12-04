@@ -40,6 +40,12 @@ var helpGroups = []helpGroup{
   config export [FILE]       write the running generation as a config file, secret references as references
                              (needs the daemon and the admin role; FILE defaults to the daemon's config file, - prints it;
                              never replaces a file)`},
+		{"profile", `  profile list [--json] | profile show [NAME] | profile use NAME | profile use --none | profile path
+                             named daemons in the CLI's own config (cli.json beside config.json): each has an endpoint,
+                             a token_file or token_env (the variable holding the token, never the token) and, for https,
+                             ca_file, client_cert and client_key; --profile NAME or OPEN_CONDUIT_PROFILE picks one for a
+                             command, profile use for every command, and --none goes back to the local daemon. Flags and
+                             environment variables still win, and an endpoint from either sets the profile aside`},
 		{"secret", `  secret set NAME [--store keyring|file|SCHEME] | secret path   (value read from stdin, never an argument)`},
 		{"adapters", `  adapters [TYPE] [--json]   the registered integrations and the fields each takes`},
 		{"serve", `  serve [--config PATH] [--toolbelt-dir DIR] [--lifecycle-log PATH] [--poll-interval 1s] [--lease-duration 1m] [--retention-interval 10m] [--sweep-interval 6h] [--call-timeout 5s]
@@ -180,7 +186,7 @@ var operatorHelp = func() string {
 	var b strings.Builder
 	b.WriteString("open-conduit — Open Conduit operator client\n\n")
 	b.WriteString("Usage: open-conduit [--endpoint unix:///path | https://host:port] [--token-file PATH] [--socket PATH] [--data-dir DIR]\n")
-	b.WriteString("                    [--ca-file PEM] [--client-cert PEM --client-key PEM] COMMAND\n")
+	b.WriteString("                    [--ca-file PEM] [--client-cert PEM --client-key PEM] [--profile NAME] COMMAND\n")
 	for _, g := range helpGroups {
 		fmt.Fprintf(&b, "\n%s:\n", g.title)
 		for _, e := range g.entries {
@@ -213,7 +219,7 @@ func commandHelp(cmd string) string {
 
 // needsSubcommand are the commands that do nothing alone, so a bare one
 // prints its help.
-var needsSubcommand = map[string]bool{"scopes": true, "work": true, "events": true, "executions": true, "waits": true, "artifacts": true, "config": true, "auth": true, "runs": true, "secret": true, "actions": true, "backup": true, "state": true, "container": true}
+var needsSubcommand = map[string]bool{"scopes": true, "work": true, "events": true, "executions": true, "waits": true, "artifacts": true, "config": true, "auth": true, "runs": true, "secret": true, "actions": true, "backup": true, "state": true, "container": true, "profile": true}
 
 // helpRequested reports whether args ask for help: --help, -h or -help
 // anywhere before a "--", or a leading "help".
