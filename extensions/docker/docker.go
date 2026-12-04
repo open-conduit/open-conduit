@@ -131,14 +131,18 @@ type Options struct {
 	Log func(msg string)
 	Now func() time.Time
 	// QueryTimeout bounds each read of the daemon's state (info, ps,
-	// inspect, a network or volume listing), so a wedged Docker can't hold the caller (default 5s).
-	// Creating, stopping and removing containers keep the caller's
-	// context.
+	// inspect, a network or volume listing), so a wedged Docker can't hold
+	// the caller (default DefaultQueryTimeout). Creating, stopping and
+	// removing containers keep the caller's context.
 	QueryTimeout time.Duration
 }
 
-// DefaultQueryTimeout bounds a docker info, ps or inspect.
-const DefaultQueryTimeout = 5 * time.Second
+// DefaultQueryTimeout bounds a docker info, ps or inspect. It tells a
+// wedged daemon from a slow one: a daemon busy with other containers (a
+// shared CI runner, a laptop under load) can take several seconds to
+// answer, and a read cut short refuses the launch that asked (issue #1074).
+// No caller waits on it from the host loop.
+const DefaultQueryTimeout = 30 * time.Second
 
 // DefaultPullTimeout bounds one pull of the gateway image.
 const DefaultPullTimeout = 10 * time.Minute
@@ -1221,14 +1225,29 @@ type dockerError struct {
 	args   []string
 	stderr string
 	err    error
+	// timeout is the read's deadline when the read was killed at it, and
+	// elapsed how long it had run, so a slow daemon reads as one rather
+	// than as "signal: killed".
+	timeout, elapsed time.Duration
 }
 
 func (e *dockerError) Error() string {
+	cmd := "docker " + strings.Join(e.args[:min(len(e.args), 2)], " ")
+	if e.timeout > 0 {
+		return fmt.Sprintf("%s: no answer within the %s query deadline (killed after %s)", cmd, e.timeout, e.elapsed.Round(time.Millisecond))
+	}
 	msg := strings.TrimSpace(e.stderr)
 	if msg == "" {
 		msg = e.err.Error()
 	}
-	return "docker " + strings.Join(e.args[:min(len(e.args), 2)], " ") + ": " + msg
+	return cmd + ": " + msg
+}
+
+func (e *dockerError) Unwrap() error {
+	if e.timeout > 0 {
+		return errors.Join(context.DeadlineExceeded, e.err)
+	}
+	return e.err
 }
 
 func notFound(err error) bool {
@@ -1244,8 +1263,10 @@ func notFound(err error) bool {
 func (p *Provider) docker(ctx context.Context, dctx string, args ...string) ([]byte, error) {
 	read := len(args) > 0 && (args[0] == "info" || args[0] == "ps" || args[0] == "inspect") ||
 		len(args) > 1 && (args[0] == "network" || args[0] == "volume") && (args[1] == "ls" || args[1] == "inspect")
+	parent := ctx
+	var timeout time.Duration
 	if read {
-		timeout := p.o.QueryTimeout
+		timeout = p.o.QueryTimeout
 		if timeout <= 0 {
 			timeout = DefaultQueryTimeout
 		}
@@ -1253,6 +1274,7 @@ func (p *Provider) docker(ctx context.Context, dctx string, args ...string) ([]b
 		ctx, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, p.o.Docker, append([]string{"--context", dctx}, args...)...)
 	// A docker that leaves a child holding its output must not hold the
 	// call past its context either.
@@ -1262,7 +1284,12 @@ func (p *Provider) docker(ctx context.Context, dctx string, args ...string) ([]b
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return out, &dockerError{args: args, stderr: stderr.String(), err: err}
+		e := &dockerError{args: args, stderr: stderr.String(), err: err}
+		// Killed at the read's own deadline, not the caller's.
+		if read && errors.Is(ctx.Err(), context.DeadlineExceeded) && parent.Err() == nil {
+			e.timeout, e.elapsed = timeout, time.Since(start)
+		}
+		return out, e
 	}
 	return out, nil
 }
