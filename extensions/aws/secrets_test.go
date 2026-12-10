@@ -193,6 +193,25 @@ func TestSecretsManagerStore(t *testing.T) {
 			t.Errorf("%s: %+v, %v; want %s", name, got, err, c.code)
 		}
 	}
+	// A CreateSecret Secrets Manager finds malformed is refused as such, not
+	// as whatever describing a secret that isn't there answers, even where
+	// the describe is denied.
+	fake.InvalidRequest = func(target, id string) bool { return target == "CreateSecret" }
+	fake.AddSecret("open-conduit/describe-denied", "x", true)
+	for _, name := range []string{"malformed", "describe-denied", "github-token"} {
+		got, err := store(name, "s3cr3t", nil)
+		want := "invalid_request"
+		if name == "github-token" {
+			// One that exists, isn't scheduled for deletion and is
+			// another store's is still refused as unowned.
+			got, err = h.StoreSecret(ctx, other)
+			want = "exists_unowned"
+		}
+		if err != nil || got.Code != want || got.Reference != "" {
+			t.Errorf("%s: %+v, %v; want %s", name, got, err, want)
+		}
+	}
+	fake.InvalidRequest = nil
 	h, _ = secretsHarness(t, false, nil)
 	if got, err := h.StoreSecret(ctx, protocol.SecretStoreParams{Scheme: aws.SecretScheme, Name: "a", Value: "b", Owner: "store-a"}); err != nil || got.Code != "no_identity" {
 		t.Fatalf("%+v, %v", got, err)
