@@ -3,8 +3,10 @@ package aws
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -130,20 +132,27 @@ func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, e
 		return "", &extension.SecretRefusal{Code: "invalid_name"}
 	}
 	create := map[string]any{"Name": id, "SecretString": w.Value, "Description": "Stored by Open Conduit",
-		"Tags": []map[string]string{{"Key": OwnerTag, "Value": w.Owner}}}
+		"Tags": []map[string]string{{"Key": OwnerTag, "Value": w.Owner}}, "ClientRequestToken": requestToken()}
 	if c.KMSKeyID != "" {
 		create["KmsKeyId"] = c.KMSKeyID
 	}
-	_, err := s.call(ctx, id, "CreateSecret", create)
-	if code := secretRefusal(err); code != "exists" && code != "unavailable" {
-		if err != nil {
-			return "", err
+	_, createErr := s.call(ctx, id, "CreateSecret", create)
+	code := secretRefusal(createErr)
+	if code != "exists" && code != "unavailable" {
+		if createErr != nil {
+			return "", createErr
 		}
 		return id, nil
 	}
-	// A secret of that name exists (or is scheduled for deletion): replace
-	// it only if this store made it.
+	// A secret of that name exists (ResourceExistsException), or the
+	// request was refused (InvalidRequestException), as it is when one is
+	// scheduled for deletion: replace it only if this store made it.
 	deleting, err := s.owned(ctx, id, w.Owner)
+	if code == "unavailable" && secretRefusal(err) != extension.SecretUnowned && (err != nil || !deleting) {
+		// Not a secret of this store's awaiting deletion, so the request
+		// itself was refused: answer that, not what describing it said.
+		return "", &extension.SecretRefusal{Code: "invalid_request"}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -152,7 +161,7 @@ func (s *secrets) Store(ctx context.Context, w extension.SecretWrite) (string, e
 			return "", err
 		}
 	}
-	if _, err = s.call(ctx, id, "PutSecretValue", map[string]any{"SecretId": id, "SecretString": w.Value}); err != nil {
+	if _, err = s.call(ctx, id, "PutSecretValue", map[string]any{"SecretId": id, "SecretString": w.Value, "ClientRequestToken": requestToken()}); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -208,6 +217,19 @@ func (s *secrets) Delete(ctx context.Context, d extension.SecretDelete) error {
 		return nil
 	}
 	return err
+}
+
+// requestToken is a fresh ClientRequestToken, a random (version 4) UUID.
+// Secrets Manager refuses a CreateSecret or PutSecretValue without one
+// from a caller, like this package, that isn't an AWS SDK (which fills one
+// in). Each write takes a new one: reusing a token with a different value
+// is refused.
+func requestToken() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:])
 }
 
 func secretRefusal(err error) string {

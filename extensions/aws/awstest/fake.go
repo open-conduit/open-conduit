@@ -72,6 +72,11 @@ type Server struct {
 	S3PageSize int
 	// S3Listed, when set, is told the prefix of every object listing.
 	S3Listed func(prefix string)
+	// InvalidRequest answers a Secrets Manager call it returns true for
+	// (by the call's name and the secret's ID) with an
+	// InvalidRequestException, as Secrets Manager does a request it finds
+	// malformed.
+	InvalidRequest func(target, id string) bool
 }
 
 type key struct {
@@ -289,13 +294,15 @@ func jsonFail(w http.ResponseWriter, status int, code string) {
 // secret answers one Secrets Manager call: GetSecretValue, DescribeSecret,
 // CreateSecret, PutSecretValue, DeleteSecret or RestoreSecret. A secret
 // scheduled for deletion is an InvalidRequestException to all but
-// RestoreSecret and DescribeSecret.
+// RestoreSecret and DescribeSecret, as is a CreateSecret or PutSecretValue
+// without a ClientRequestToken.
 func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 	var in struct {
 		SecretID     string  `json:"SecretId"`
 		Name         string  `json:"Name"`
 		SecretString *string `json:"SecretString"`
 		KmsKeyID     string  `json:"KmsKeyId"`
+		Token        string  `json:"ClientRequestToken"`
 		Recovery     int     `json:"RecoveryWindowInDays"`
 		Tags         []struct {
 			Key, Value string
@@ -311,6 +318,17 @@ func (s *Server) secret(w http.ResponseWriter, target string, body []byte) {
 	}
 	if id == "" {
 		jsonFail(w, 400, "InvalidParameterException")
+		return
+	}
+	// A raw caller must send CreateSecret and PutSecretValue a
+	// ClientRequestToken of 32 to 64 characters (the SDKs fill one in), or
+	// Secrets Manager refuses the request.
+	if (target == "CreateSecret" || target == "PutSecretValue") && (len(in.Token) < 32 || len(in.Token) > 64) {
+		jsonFail(w, 400, "InvalidRequestException")
+		return
+	}
+	if s.InvalidRequest != nil && s.InvalidRequest(target, id) {
+		jsonFail(w, 400, "InvalidRequestException")
 		return
 	}
 	s.mu.Lock()
