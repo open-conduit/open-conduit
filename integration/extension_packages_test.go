@@ -895,14 +895,15 @@ func TestPermissionsOverProtocol(t *testing.T) {
 		if _, err := host.Probe(ctx, notes.ProbeName, nil); !errors.Is(err, extension.ErrInvalid) {
 			t.Fatalf("a probe without its required argument: %v", err)
 		}
-		if _, err := host.Probe(ctx, notes.ProbeName, map[string]string{"say": "x", "cmd": "rm"}); !errors.Is(err, extension.ErrInvalid) {
+		// The refusal says what the probe does take.
+		if _, err := host.Probe(ctx, notes.ProbeName, map[string]string{"say": "x", "cmd": "rm"}); !errors.Is(err, extension.ErrInvalid) || !strings.Contains(err.Error(), "its arguments, each a string, are say (required)") {
 			t.Fatalf("a probe with an undeclared argument: %v", err)
 		}
 		if _, err := host.Probe(ctx, "host.missing", nil); !errors.Is(err, storage.ErrNotFound) {
 			t.Fatalf("an unknown probe: %v", err)
 		}
 		res, err := host.Probe(ctx, "host.broken", nil)
-		if err != nil || res.Error != "gh is not signed in" || res.Command != "false" {
+		if err != nil || res.Error != "gh is not signed in" || res.Code != extension.ProbeFailed || res.Command != "false" {
 			t.Fatalf("a failing probe answers its reason: %+v %v", res, err)
 		}
 	})
@@ -1277,5 +1278,39 @@ func TestSDKStoreWorkEventsFollowTheWork(t *testing.T) {
 	host := pipeHost(t, svc)
 	if list, err := host.WorkEvents(ctx, "", 0, 0); err != nil || len(list) != 0 {
 		t.Fatalf("WorkEvents of no Work: %v %v", list, err)
+	}
+}
+
+// noInputHost is a SetupHost with no operator, as the setup session's
+// init probe is: it can ask nothing.
+type noInputHost struct{ setupHostFake }
+
+func (*noInputHost) Prompt(string, extension.Prompt) (string, error) {
+	return "", extension.ErrSetupNoInput
+}
+func (*noInputHost) DryRun() bool { return true }
+
+// TestPackageSetupRefusalsCross runs the real Slack package's init flow
+// through its process, as the init probe and `init slack` do. A usage
+// error comes back as one, with the flow's text, and a question it can't
+// ask as ErrSetupNoInput, so the probe can say what to pass; before, both
+// came back as a bare internal error.
+func TestPackageSetupRefusalsCross(t *testing.T) {
+	useHostBinary(t)
+	e := newExtEnv(t)
+	m := slackext.Manifest()
+	r := e.load(e.install(m, daemonBinary(t)), e.deps(), e.options(m.Name))
+	setup, ok := r.Setup()
+	if !ok {
+		t.Fatal("the slack package declares no setup")
+	}
+	ctx := context.Background()
+	_, err := setup.Setup(ctx, &noInputHost{}, []string{"--receiver", "carrier-pigeon"})
+	if !errors.Is(err, extension.ErrSetupUsage) || !strings.Contains(err.Error(), "--receiver is socket or http") {
+		t.Fatalf("a usage error: %v", err)
+	}
+	_, err = setup.Setup(ctx, &noInputHost{}, nil)
+	if !errors.Is(err, extension.ErrSetupNoInput) || strings.Contains(err.Error(), "internal") {
+		t.Fatalf("a question with no one to ask: %v", err)
 	}
 }

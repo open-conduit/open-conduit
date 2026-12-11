@@ -1234,12 +1234,39 @@ func (s remoteSetup) Setup(ctx context.Context, host extension.SetupHost, args [
 	var out protocol.SetupRunResult
 	p := protocol.SetupRunParams{Run: id, Type: s.info.Type, Args: args, Config: host.Config(), Cwd: host.Cwd(), StateDir: host.StateDir(), DryRun: host.DryRun()}
 	if err := s.r.p.Call(ctx, "setup.run", p, &out); err != nil {
-		if errors.Is(err, extension.ErrInvalid) {
-			return extension.SetupResult{}, errors.Join(extension.ErrSetupUsage, err)
-		}
-		return extension.SetupResult{}, err
+		return extension.SetupResult{}, setupError(err)
 	}
 	return extension.SetupResult{Connections: out.Connections, Scope: out.Scope, Summary: out.Summary, Next: out.Next}, nil
+}
+
+// setupError is a setup.run refusal as the flow's own error: invalid as
+// extension.ErrSetupUsage and unsupported as extension.ErrSetupNoInput,
+// each with the text the flow wrote for the operator, as an in-process
+// flow returns them.
+func setupError(err error) error {
+	var pe *protocol.Error
+	if !errors.As(err, &pe) {
+		return err
+	}
+	switch pe.Code {
+	case protocol.CodeInvalid:
+		return fmt.Errorf("%w: %s", extension.ErrSetupUsage, pe.Message)
+	case protocol.CodeUnsupported:
+		if pe.Message == "" || pe.Message == extension.ErrSetupNoInput.Error() {
+			return extension.ErrSetupNoInput
+		}
+		return fmt.Errorf("%w: %s", extension.ErrSetupNoInput, pe.Message)
+	}
+	return err
+}
+
+// noInput answers a SetupHost's extension.ErrSetupNoInput as unsupported,
+// which the SDKs turn back into it.
+func noInput(err error) error {
+	if errors.Is(err, extension.ErrSetupNoInput) {
+		return protocol.Errorf(protocol.CodeUnsupported, "no interactive input")
+	}
+	return err
 }
 
 // setup serves one setup.* callback through the run's SetupHost.
@@ -1270,11 +1297,8 @@ func (s *Service) setup(ctx context.Context, method string, raw json.RawMessage)
 			return nil, err
 		}
 		v, err := host.Prompt(p.Question, extension.Prompt{Default: p.Default, Secret: p.Secret})
-		if errors.Is(err, extension.ErrSetupNoInput) {
-			return nil, protocol.Errorf(protocol.CodeUnsupported, "no interactive input")
-		}
 		if err != nil {
-			return nil, err
+			return nil, noInput(err)
 		}
 		return protocol.SetupAnswer{Value: v}, nil
 	case "setup.choose":
@@ -1283,11 +1307,8 @@ func (s *Service) setup(ctx context.Context, method string, raw json.RawMessage)
 			return nil, err
 		}
 		i, err := host.Choose(p.Question, p.Options)
-		if errors.Is(err, extension.ErrSetupNoInput) {
-			return nil, protocol.Errorf(protocol.CodeUnsupported, "no interactive input")
-		}
 		if err != nil {
-			return nil, err
+			return nil, noInput(err)
 		}
 		return protocol.SetupAnswer{Index: i}, nil
 	case "setup.open_url":
@@ -1295,7 +1316,7 @@ func (s *Service) setup(ctx context.Context, method string, raw json.RawMessage)
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
 		}
-		return struct{}{}, host.OpenURL(p.URL)
+		return struct{}{}, noInput(host.OpenURL(p.URL))
 	case "setup.store_secret":
 		var p protocol.SetupSecretParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
@@ -1318,7 +1339,7 @@ func (s *Service) setup(ctx context.Context, method string, raw json.RawMessage)
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
 		}
-		return struct{}{}, host.Run(ctx, p.Dir, p.Name, p.Args...)
+		return struct{}{}, noInput(host.Run(ctx, p.Dir, p.Name, p.Args...))
 	}
 }
 

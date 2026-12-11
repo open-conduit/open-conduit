@@ -127,6 +127,26 @@ func (s *Service) probeList() (protocol.ProbeListResult, error) {
 	return out, nil
 }
 
+// probeTakes says what arguments a probe takes, each a string, for a
+// refusal of the ones it was given.
+func probeTakes(probe extension.SetupProbe) string {
+	if len(probe.Args) == 0 {
+		return "it takes no arguments"
+	}
+	parts := make([]string, 0, len(probe.Args))
+	for _, a := range probe.Args {
+		part := a.Name
+		if a.Required {
+			part += " (required)"
+		}
+		if a.Summary != "" {
+			part += ": " + a.Summary
+		}
+		parts = append(parts, part)
+	}
+	return "its arguments, each a string, are " + strings.Join(parts, "; ")
+}
+
 // probeRun runs one probe with arguments it declares. A probe that fails
 // answers its reason, bounded, as a setup session shows it.
 func (s *Service) probeRun(ctx context.Context, p protocol.ProbeRunParams) (protocol.ProbeRunResult, error) {
@@ -141,12 +161,12 @@ func (s *Service) probeRun(ctx context.Context, p protocol.ProbeRunParams) (prot
 	for _, a := range probe.Args {
 		declared[a.Name] = true
 		if a.Required && p.Args[a.Name] == "" {
-			return protocol.ProbeRunResult{}, protocol.Errorf(protocol.CodeInvalid, "argument "+a.Name+" is required")
+			return protocol.ProbeRunResult{}, protocol.Errorf(protocol.CodeInvalid, "argument "+a.Name+" is required; "+probeTakes(probe))
 		}
 	}
 	for name := range p.Args {
 		if !declared[name] {
-			return protocol.ProbeRunResult{}, protocol.Errorf(protocol.CodeInvalid, "the probe takes no argument "+name)
+			return protocol.ProbeRunResult{}, protocol.Errorf(protocol.CodeInvalid, "the probe takes no argument "+name+"; "+probeTakes(probe))
 		}
 	}
 	for _, a := range probe.Args {
@@ -174,7 +194,7 @@ func (s *Service) probeRun(ctx context.Context, p protocol.ProbeRunParams) (prot
 		if len(msg) > maxProbeError {
 			msg = msg[:maxProbeError]
 		}
-		return protocol.ProbeRunResult{Command: res.Command, Error: msg}, nil
+		return protocol.ProbeRunResult{Command: res.Command, Error: msg, Code: extension.ProbeCode(err)}, nil
 	}
 	out := protocol.ProbeRunResult{Command: res.Command}
 	if res.Output != nil {
@@ -278,7 +298,11 @@ func (r *Remote) Probes() []extension.SetupProbe {
 				return extension.ProbeResult{}, err
 			}
 			if res.Error != "" {
-				return extension.ProbeResult{}, errors.New(res.Error)
+				code := res.Code
+				if code == "" {
+					code = extension.ProbeFailed
+				}
+				return extension.ProbeResult{Command: res.Command}, &extension.ProbeError{Code: code, Reason: res.Error}
 			}
 			var output any
 			if len(res.Output) > 0 {

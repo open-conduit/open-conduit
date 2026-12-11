@@ -35,7 +35,24 @@ func (d *daemon) setupProbes() map[string]extension.SetupProbe {
 	}
 	out[HostProbeOwner+".init"] = d.initProbe()
 	out[HostProbeOwner+".doctor"] = d.doctorProbe()
+	for name, p := range out {
+		out[name] = d.loggedProbe(name, p)
+	}
 	return out
+}
+
+// loggedProbe is p with each failure in the daemon's log, with its code,
+// so the reason a session's agent was given can be found from the host.
+func (d *daemon) loggedProbe(name string, p extension.SetupProbe) extension.SetupProbe {
+	run := p.Run
+	p.Run = func(ctx context.Context, args map[string]string) (extension.ProbeResult, error) {
+		res, err := run(ctx, args)
+		if err != nil {
+			d.log.Warn("setup probe failed", "probe", name, "code", extension.ProbeCode(err), "error", err)
+		}
+		return res, err
+	}
+	return p
 }
 
 // hostProbeNames are the full names of setupProbes, offline: the host's
@@ -81,13 +98,9 @@ func (d *daemon) initProbe() extension.SetupProbe {
 			if b, err := d.configHost().Base(ctx); err == nil {
 				text = []byte(b.Text)
 			}
-			r, err := s.Setup(ctx, probeSetupHost{config: text, state: d.o.StateDir}, flags)
+			r, err := probeSetup(ctx, s, text, d.o.StateDir, flags)
 			if err != nil {
-				msg := err.Error()
-				if len(msg) > 300 {
-					msg = msg[:300]
-				}
-				return extension.ProbeResult{}, errors.New(msg)
+				return extension.ProbeResult{}, err
 			}
 			var conns []json.RawMessage
 			for _, c := range r.Connections {
@@ -96,6 +109,54 @@ func (d *daemon) initProbe() extension.SetupProbe {
 			return extension.ProbeResult{Command: "open-conduit init " + args["type"] + " --dry-run " + strings.Join(flags, " "),
 				Output: map[string]any{"connections": conns, "scope": redactRefs(r.Scope), "next": r.Next}}, nil
 		}}
+}
+
+// probeSetup runs an init flow for the init probe, on a host that asks
+// nothing, stores nothing and runs nothing, and answers its failure as
+// initProbeError does.
+func probeSetup(ctx context.Context, s extension.Setup, config []byte, stateDir string, flags []string) (extension.SetupResult, error) {
+	host := &probeSetupHost{config: config, state: stateDir}
+	r, err := s.Setup(ctx, host, flags)
+	if err != nil {
+		return r, initProbeError(s.SetupInfo(), host.asked, err)
+	}
+	return r, nil
+}
+
+// initProbeError is an init flow's failure as the init probe answers it:
+// a usage error as invalid_input with init's usage, a question the probe
+// couldn't answer as needs_input naming it, and anything else as failed,
+// with a reason cut to fit.
+func initProbeError(info extension.SetupInfo, asked string, err error) error {
+	usage := "init " + info.Type + " " + info.Usage
+	reason := func(s string) string {
+		if len(s) > 300 {
+			s = s[:300]
+		}
+		return s
+	}
+	switch {
+	case errors.Is(err, extension.ErrSetupUsage):
+		msg := strings.TrimPrefix(err.Error(), extension.ErrSetupUsage.Error()+": ")
+		if !strings.HasPrefix(msg, "init "+info.Type+" ") {
+			msg += "; usage: " + usage
+		}
+		return &extension.ProbeError{Code: extension.ProbeInvalidInput, Reason: reason(msg)}
+	case errors.Is(err, extension.ErrSetupNoInput):
+		msg := "init " + info.Type + " needs an answer the probe can't ask for"
+		if asked != "" {
+			msg = "init " + info.Type + " asked " + quoted(asked) + ", which the probe can't answer"
+		}
+		return &extension.ProbeError{Code: extension.ProbeNeedsInput, Reason: reason(msg + ": give it in flags, as in " + usage)}
+	}
+	return &extension.ProbeError{Code: extension.ProbeFailed, Reason: reason("init " + info.Type + " failed: " + err.Error())}
+}
+
+func quoted(s string) string {
+	if len(s) > 80 {
+		s = s[:80] + "…"
+	}
+	return `"` + strings.TrimSpace(s) + `"`
 }
 
 // redactRefs replaces every secret_refs value in a JSON document.
@@ -149,35 +210,50 @@ func (d *daemon) doctorProbe() extension.SetupProbe {
 }
 
 // probeSetupHost hosts an extension.Setup for the init probe: it never
-// prompts, stores nothing, opens nothing and runs nothing.
+// prompts, stores nothing, opens nothing and runs nothing. asked is the
+// first question the flow asked, which the probe's failure names.
 type probeSetupHost struct {
 	config []byte
 	state  string
+	asked  string
 }
 
-var errProbeNoRun = errors.New("the init probe runs nothing: pass what it would ask for as flags")
+// errProbeNoRun is a command the flow would run: there is no operator's
+// terminal to run it in, so it is input the probe can't give.
+var errProbeNoRun = fmt.Errorf("%w: the init probe runs nothing", extension.ErrSetupNoInput)
 
-func (probeSetupHost) Printf(string, ...any) {}
-func (probeSetupHost) Prompt(string, extension.Prompt) (string, error) {
+func (*probeSetupHost) Printf(string, ...any) {}
+func (h *probeSetupHost) Prompt(question string, _ extension.Prompt) (string, error) {
+	h.ask(question)
 	return "", extension.ErrSetupNoInput
 }
-func (probeSetupHost) Choose(string, []string) (int, error) { return 0, extension.ErrSetupNoInput }
-func (probeSetupHost) OpenURL(string) error                 { return errProbeNoRun }
-func (probeSetupHost) StoreSecret(name, _ string) (string, error) {
+func (h *probeSetupHost) Choose(question string, _ []string) (int, error) {
+	h.ask(question)
+	return 0, extension.ErrSetupNoInput
+}
+func (h *probeSetupHost) ask(question string) {
+	if h.asked == "" {
+		h.asked = question
+	}
+}
+
+// OpenURL shows nothing, as a host with no browser prints the URL.
+func (*probeSetupHost) OpenURL(string) error { return nil }
+func (*probeSetupHost) StoreSecret(name, _ string) (string, error) {
 	return "keyring:" + name, nil
 }
-func (probeSetupHost) LookPath(name string) (string, bool) {
+func (*probeSetupHost) LookPath(name string) (string, bool) {
 	p, err := exec.LookPath(name)
 	return p, err == nil
 }
-func (probeSetupHost) Run(context.Context, string, string, ...string) error { return errProbeNoRun }
-func (h probeSetupHost) Config() []byte                                     { return h.config }
-func (probeSetupHost) Cwd() string {
+func (*probeSetupHost) Run(context.Context, string, string, ...string) error { return errProbeNoRun }
+func (h *probeSetupHost) Config() []byte                                     { return h.config }
+func (*probeSetupHost) Cwd() string {
 	home, _ := os.UserHomeDir()
 	return home
 }
-func (h probeSetupHost) StateDir() string { return h.state }
-func (probeSetupHost) DryRun() bool       { return true }
+func (h *probeSetupHost) StateDir() string { return h.state }
+func (*probeSetupHost) DryRun() bool       { return true }
 
 // setups are the catalogued packages' setup flows: a running package's
 // through its process, and one that isn't running started for the flow

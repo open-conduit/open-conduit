@@ -86,6 +86,7 @@ export type {
   ProbeArgSpec,
   ProbeConnection,
   ProbeContext,
+  ProbeFailureCode,
   ProbeOutput,
   ProbeSpec,
 } from "./probe.ts";

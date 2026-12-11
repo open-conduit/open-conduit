@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -619,7 +620,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			if err != nil {
 				// A probe that ran and failed answers its reason, which
 				// must be fixed and secret-free (extension.SetupProbe).
-				return protocol.ProbeRunResult{Error: err.Error()}, nil
+				return protocol.ProbeRunResult{Error: err.Error(), Code: extension.ProbeCode(err)}, nil
 			}
 			out, err := json.Marshal(res.Output)
 			if err != nil {
@@ -639,7 +640,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		}
 		res, err := setup.Setup(ctx, &setupHost{conn: s.conn, p: p, ctx: ctx}, p.Args)
 		if err != nil {
-			return nil, err
+			return nil, setupRefusal(err)
 		}
 		return protocol.SetupRunResult{Connections: res.Connections, Scope: res.Scope, Summary: res.Summary, Next: res.Next}, nil
 	}
@@ -647,6 +648,25 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 }
 
 func isSetup(err error) bool { return errors.Is(err, extension.ErrResourceSetup) }
+
+// setupRefusal is a setup flow's error as it crosses, as the TypeScript
+// SDK's SetupUsageError and SetupNoInput cross: a usage error
+// (extension.ErrSetupUsage) as invalid, and a question the host can't ask
+// (extension.ErrSetupNoInput) as unsupported, each with the flow's text,
+// which it writes for the operator. An authored error crosses as itself,
+// and anything else as Encode makes it.
+func setupRefusal(err error) error {
+	if protocol.ErrorCode(err) != "" {
+		return err
+	}
+	switch {
+	case errors.Is(err, extension.ErrSetupUsage):
+		return protocol.Errorf(protocol.CodeInvalid, strings.TrimPrefix(err.Error(), extension.ErrSetupUsage.Error()+": "))
+	case errors.Is(err, extension.ErrSetupNoInput):
+		return protocol.Errorf(protocol.CodeUnsupported, err.Error())
+	}
+	return err
+}
 
 // recorder is the minimal http.ResponseWriter a webhook handler writes to.
 type recorder struct {
@@ -721,7 +741,21 @@ func (h *setupHost) Choose(question string, options []string) (int, error) {
 	return out.Index, nil
 }
 func (h *setupHost) OpenURL(u string) error {
-	return h.conn.Call(h.ctx, "setup.open_url", protocol.SetupURLParams{Run: h.p.Run, URL: u}, nil)
+	return noInput(h.conn.Call(h.ctx, "setup.open_url", protocol.SetupURLParams{Run: h.p.Run, URL: u}, nil))
+}
+
+// noInput is a setup.* callback's answer with the host's unsupported (no
+// interactive operator to open or run anything for) as
+// extension.ErrSetupNoInput, as the Prompt and Choose answers have it.
+func noInput(err error) error {
+	var pe *protocol.Error
+	if !errors.As(err, &pe) || pe.Code != protocol.CodeUnsupported {
+		return err
+	}
+	if pe.Message == "" || pe.Message == extension.ErrSetupNoInput.Error() {
+		return extension.ErrSetupNoInput
+	}
+	return fmt.Errorf("%w: %s", extension.ErrSetupNoInput, pe.Message)
 }
 func (h *setupHost) StoreSecret(name, value string) (string, error) {
 	var out protocol.SetupAnswer
@@ -736,7 +770,7 @@ func (h *setupHost) LookPath(name string) (string, bool) {
 	return out.Value, out.Found
 }
 func (h *setupHost) Run(ctx context.Context, dir, name string, args ...string) error {
-	return h.conn.Call(ctx, "setup.run_command", protocol.SetupCommandParams{Run: h.p.Run, Dir: dir, Name: name, Args: args}, nil)
+	return noInput(h.conn.Call(ctx, "setup.run_command", protocol.SetupCommandParams{Run: h.p.Run, Dir: dir, Name: name, Args: args}, nil))
 }
 func (h *setupHost) Config() []byte   { return h.p.Config }
 func (h *setupHost) Cwd() string      { return h.p.Cwd }
