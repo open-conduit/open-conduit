@@ -46,8 +46,8 @@ type installed struct {
 	// daemon (offlineExternal).
 	offline *offlinePackage
 
-	// mu guards what the package's configure results declared: its ingress
-	// sources (by name, the first declaration kept) and webhook paths.
+	// mu guards what the package's configure results declared: the ingress
+	// sources its latest one declares (by name) and webhook paths.
 	mu      sync.Mutex
 	sources []protocol.SourceDecl
 	hooks   map[string]bool
@@ -442,10 +442,13 @@ func (x *installed) Configure(ctx context.Context) {
 }
 
 // configured records the ingress sources and webhook paths a configure
-// result declares (extproc has checked they are the package's own).
+// result declares (extproc has checked they are the package's own). The
+// sources are the generation's: one an earlier result declared and this
+// one doesn't is no longer the package's (registerSources unregisters it).
 func (x *installed) configured(res protocol.ConfigureResult) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.sources = x.sources[:0:0]
 	for _, s := range res.Sources {
 		if !slices.ContainsFunc(x.sources, func(o protocol.SourceDecl) bool { return o.Name == s.Name }) {
 			x.sources = append(x.sources, s)
@@ -459,7 +462,7 @@ func (x *installed) configured(res protocol.ConfigureResult) {
 	}
 }
 
-// Sources are the ingress sources the package's configure results
+// Sources are the ingress sources the package's latest configure result
 // declared, each pushing through ingress.push. Without an interval, the
 // host's reconcile setting applies.
 func (x *installed) Sources() []ingressSource {
@@ -473,6 +476,14 @@ func (x *installed) Sources() []ingressSource {
 		out = append(out, ingressSource{Name: s.Name, Source: s.Source.Extension(), Ingress: x.r.Ingress(s), Interval: time.Duration(s.IntervalSeconds) * time.Second})
 	}
 	return out
+}
+
+// declares reports whether the package's latest configure result declares
+// the source name.
+func (x *installed) declares(name string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return slices.ContainsFunc(x.sources, func(s protocol.SourceDecl) bool { return s.Name == name })
 }
 
 // Webhook is the handler of a path under /<name>/ that a configure result

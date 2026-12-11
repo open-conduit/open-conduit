@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -150,5 +151,87 @@ func TestUndeclaredSourceIntervalFollowsSettings(t *testing.T) {
 	}
 	if got["acme/unset"] != 6*time.Hour || got["acme/own"] != 2*time.Minute {
 		t.Fatalf("intervals %v, want acme/unset 6h and acme/own 2m", got)
+	}
+}
+
+// An apply that moves an entry to another scope, keeping its namespace,
+// hands the namespace to the moved entry at that generation: the source
+// the package no longer declares is unregistered, and its stored source and
+// checkpoint pass to the new name and scope (#1090). Negative control: while
+// the package still declares the old entry, the new one is refused, and
+// doctor fails with the code and the fix rather than leaving it to the log.
+func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	now := func() time.Time { return time.Unix(1700000000, 0).UTC() }
+	if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+		for _, id := range []domain.ID{"workspace", "repo"} {
+			if err := tx.PutScope(domain.Scope{ID: id, Name: string(id)}, 0); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	x := &installed{m: protocol.Manifest{Name: "acme"}}
+	d := &daemon{coord: store, now: now, log: slog.New(slog.DiscardHandler), external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
+		reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+	if d.ingress, err = runtime.NewIngress(store, now, runtime.IngressOptions{Declared: d.sourceDeclared, Moved: d.sourceMoved}); err != nil {
+		t.Fatal(err)
+	}
+	decl := func(name, scope string) protocol.SourceDecl {
+		return protocol.SourceDecl{Name: name, Source: protocol.Source{Namespace: "acme/github.com/o/r", ScopeID: scope}}
+	}
+	src := func(s protocol.SourceDecl) ingressSource {
+		return ingressSource{Name: s.Name, Source: s.Source.Extension(), Ingress: ownFamilyIngress{families: []string{"acme.hook"}}}
+	}
+	configure := func(decls ...protocol.SourceDecl) {
+		x.configured(protocol.ConfigureResult{Sources: decls})
+		var sources []ingressSource
+		for _, s := range decls {
+			sources = append(sources, src(s))
+		}
+		d.registerSources(x, sources)
+	}
+	old, moved := decl("acme/workspace/r", "workspace"), decl("acme/repo/r", "repo")
+	configure(old)
+	if !d.external.sources[old.Name] {
+		t.Fatalf("first generation's source not registered: %v", d.reported)
+	}
+
+	configure(old, moved)
+	if code := d.reportedCode("extension_ingress", moved.Name); code != "ingress_namespace_owned" {
+		t.Fatalf("a second entry took a declared entry's namespace: %q", code)
+	}
+	refusals := d.ingressRefusals()
+	if len(refusals) != 1 || refusals[0].code != "ingress_namespace_owned" || !strings.Contains(refusals[0].text, "give one of them its own namespace") {
+		t.Fatalf("doctor refusals = %+v", refusals)
+	}
+
+	// An entry dropped while refused leaves no refusal behind.
+	configure(old)
+	if refusals := d.ingressRefusals(); len(refusals) != 0 {
+		t.Fatalf("doctor refusals once the refused entry is gone = %+v", refusals)
+	}
+	configure(old, moved)
+
+	configure(moved)
+	if d.external.sources[old.Name] || !d.external.sources[moved.Name] {
+		t.Fatalf("registered after the move: %v (%v)", d.external.sources, d.reported)
+	}
+	if code := d.reportedCode("extension_ingress", moved.Name); code != "" {
+		t.Fatalf("moved entry still refused: %q", code)
+	}
+	if refusals := d.ingressRefusals(); len(refusals) != 0 {
+		t.Fatalf("doctor refusals after the move = %+v", refusals)
+	}
+	statuses, err := d.ingress.Inspect(ctx)
+	if err != nil || len(statuses) != 1 || statuses[0].Name != moved.Name || statuses[0].Source.ScopeID != "repo" {
+		t.Fatalf("ingress after the move = %+v, %v", statuses, err)
 	}
 }
