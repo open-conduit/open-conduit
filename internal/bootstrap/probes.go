@@ -125,7 +125,8 @@ func probeSetup(ctx context.Context, s extension.Setup, config []byte, stateDir 
 
 // initProbeError is an init flow's failure as the init probe answers it:
 // a usage error as invalid_input with init's usage, a question the probe
-// couldn't answer as needs_input naming it, and anything else as failed,
+// couldn't answer as needs_input naming it, running out of the probe's
+// time as timeout, and anything else as failed,
 // with a reason cut to fit.
 func initProbeError(info extension.SetupInfo, asked string, err error) error {
 	usage := "init " + info.Type + " " + info.Usage
@@ -148,6 +149,8 @@ func initProbeError(info extension.SetupInfo, asked string, err error) error {
 			msg = "init " + info.Type + " asked " + quoted(asked) + ", which the probe can't answer"
 		}
 		return &extension.ProbeError{Code: extension.ProbeNeedsInput, Reason: reason(msg + ": give it in flags, as in " + usage)}
+	case errors.Is(err, context.DeadlineExceeded):
+		return &extension.ProbeError{Code: extension.ProbeTimeout, Reason: "the probe timed out: init " + info.Type + " didn't finish in time"}
 	}
 	return &extension.ProbeError{Code: extension.ProbeFailed, Reason: reason("init " + info.Type + " failed: " + err.Error())}
 }

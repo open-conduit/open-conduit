@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
 )
@@ -29,6 +30,9 @@ func (askingSetup) Setup(ctx context.Context, host extension.SetupHost, args []s
 		if err := host.Run(ctx, "/", "chat", "login"); err != nil {
 			return extension.SetupResult{}, fmt.Errorf("chat login: %w", err)
 		}
+	case args[0] == "--slow":
+		<-ctx.Done()
+		return extension.SetupResult{}, fmt.Errorf("chat: %w", ctx.Err())
 	case args[0] == "--team":
 		return extension.SetupResult{Scope: []byte(`{"id":"chat"}`)}, nil
 	}
@@ -38,11 +42,18 @@ func (askingSetup) Setup(ctx context.Context, host extension.SetupHost, args []s
 // TestInitProbeSaysWhatTheFlowNeeds: the init probe answers each way an
 // init flow fails with a code and a reason the agent can act on: the
 // question it couldn't answer, named, with init's usage (needs_input), a
-// usage error with that usage (invalid_input), and anything else as
+// usage error with that usage (invalid_input), running out of time
+// (timeout), and anything else as
 // failed with the flow's reason. The control: a flow given what it needs
 // answers its scope.
 func TestInitProbeSaysWhatTheFlowNeeds(t *testing.T) {
 	ctx := context.Background()
+	expired, cancel := context.WithDeadline(ctx, time.Unix(0, 0))
+	defer cancel()
+	_, err := probeSetup(expired, askingSetup{}, nil, t.TempDir(), []string{"--slow"})
+	if extension.ProbeCode(err) != extension.ProbeTimeout || !strings.HasPrefix(err.Error(), "the probe timed out") {
+		t.Errorf("a flow out of time: %s %v", extension.ProbeCode(err), err)
+	}
 	for _, c := range []struct {
 		flags      []string
 		code, want string
