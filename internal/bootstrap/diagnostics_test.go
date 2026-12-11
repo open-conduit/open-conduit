@@ -151,3 +151,49 @@ func TestIngressConflictErrorMatches(t *testing.T) {
 		t.Fatal("should match extension.ErrConflict")
 	}
 }
+
+// flakyStore fails every transaction while fail is set.
+type flakyStore struct {
+	storage.Store
+	fail bool
+}
+
+func (s *flakyStore) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	if s.fail {
+		return storage.ErrConflict
+	}
+	return s.Store.Transact(ctx, g, fn)
+}
+
+// TestDiagnosticsCheckClearsOnRecovery: a daemon-wide diagnostic (the start
+// pass couldn't read storage) leaves runtime_diagnostics once the pass
+// succeeds, so the check shows what is still failing, not what once did.
+// The control: while storage still fails, it stays. A telemetry diagnostic,
+// which nothing clears, is never listed.
+func TestDiagnosticsCheckClearsOnRecovery(t *testing.T) {
+	ctx := context.Background()
+	inner, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inner.Close()
+	clock := conformance.NewClock()
+	var log bytes.Buffer
+	d := diagnosticsDaemon(clock, &log)
+	store := &flakyStore{Store: inner, fail: true}
+	d.coord = store
+	d.report("telemetry", "", "record_failed")
+	d.startReady(ctx)
+	if c := d.diagnosticsCheck(ctx); len(c.Items) != 1 || !strings.HasPrefix(c.Items[0], "kind=start id=- code=conflict") {
+		t.Fatalf("a failing start pass should show: %+v", c)
+	}
+	d.startReady(ctx)
+	if c := d.diagnosticsCheck(ctx); c.Status != runtime.CheckWarn {
+		t.Fatalf("control: still failing, still shown: %+v", c)
+	}
+	store.fail = false
+	d.startReady(ctx)
+	if c := d.diagnosticsCheck(ctx); c.Status != runtime.CheckOK || len(c.Items) != 0 {
+		t.Fatalf("a recovered start pass should leave the check: %+v", c)
+	}
+}

@@ -118,7 +118,7 @@ func (d *daemon) loop(ctx context.Context) error {
 // timers are routed in the same pass. Budgets are settled after it.
 func (d *daemon) pollPass(ctx context.Context, c *components) {
 	poll, err := c.scheduler.PollClaims(ctx, c.timers, passLimit)
-	if err != nil && ctx.Err() == nil {
+	if ctx.Err() == nil {
 		d.report("poll", "", errorCode(err))
 	}
 	for _, a := range poll.Recovered {
@@ -136,7 +136,7 @@ func (d *daemon) pollPass(ctx context.Context, c *components) {
 	if len(poll.Timers) > 0 {
 		d.routePending(ctx, c)
 	}
-	if err = c.scheduler.SettleBudgets(ctx); err != nil && ctx.Err() == nil {
+	if err = c.scheduler.SettleBudgets(ctx); ctx.Err() == nil {
 		d.report("budgets", "", errorCode(err))
 	}
 }
@@ -156,6 +156,7 @@ func (d *daemon) retentionPass(ctx context.Context, c *components) bool {
 	if _, err := c.scheduler.SweepRetention(ctx, passLimit); err != nil && ctx.Err() == nil {
 		d.report("retention", "", errorCode(err))
 	} else {
+		d.clear("retention", "")
 		d.dutyRan(ctx, dutyRetention, d.now().Add(d.o.RetentionInterval))
 	}
 	d.archiveEvents(ctx, c)
@@ -163,12 +164,12 @@ func (d *daemon) retentionPass(ctx context.Context, c *components) bool {
 	d.collectArtifacts(ctx, c)
 	d.pruneReported()
 	if c.toolbelt != nil {
-		if _, err := c.toolbelt.SweepToolbelt(ctx, toolbeltGrace, passLimit); err != nil && ctx.Err() == nil {
+		if _, err := c.toolbelt.SweepToolbelt(ctx, toolbeltGrace, passLimit); ctx.Err() == nil {
 			d.report("toolbelt_sweep", "", errorCode(err))
 		}
 	}
 	if c.server != nil {
-		if _, err := c.server.SweepOperators(ctx, toolbeltGrace, passLimit); err != nil && ctx.Err() == nil {
+		if _, err := c.server.SweepOperators(ctx, toolbeltGrace, passLimit); ctx.Err() == nil {
 			d.report("operator_sweep", "", errorCode(err))
 		}
 	}
@@ -585,6 +586,7 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 			d.report("route", "", errorCode(err))
 			return
 		}
+		d.clear("route", "")
 		for _, p := range page.Items {
 			if p.Diagnostic != "" {
 				d.report("route", p.Event.Event.ID, p.Diagnostic)
@@ -675,9 +677,12 @@ func (d *daemon) startReady(ctx context.Context) {
 		return nil
 	})
 	if err != nil {
-		d.report("start", "", errorCode(err))
+		if ctx.Err() == nil {
+			d.report("start", "", errorCode(err))
+		}
 		return
 	}
+	d.clear("start", "")
 	// Idle Work is not waiting for a slot: drop any held-back marker its
 	// last start left, so capacity stops counting it.
 	for _, id := range idle {

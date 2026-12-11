@@ -42,6 +42,12 @@ func holdCode(code string) bool {
 	return false
 }
 
+// unlistedKinds are diagnostic kinds runtime_diagnostics leaves out:
+// telemetry's is one record that couldn't be made, with nothing that later
+// succeeds to clear it, and the telemetry check reports the pipeline's
+// health; audit's is cleared as soon as it is logged.
+var unlistedKinds = map[string]bool{"telemetry": true, "audit": true}
+
 // activeDiagnostic is one diagnostic runtime_diagnostics lists.
 type activeDiagnostic struct {
 	kind, id, code string
@@ -101,6 +107,9 @@ func (d *daemon) activeDiagnostics() []activeDiagnostic {
 			continue
 		}
 		kind, id, _ := strings.Cut(key, "\x00")
+		if unlistedKinds[kind] {
+			continue
+		}
 		about := d.diagnosed[key]
 		if about.since.IsZero() {
 			about.since = d.reportedAt[key]
