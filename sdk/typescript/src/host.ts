@@ -39,6 +39,8 @@ import {
   type SandboxPlan,
   ScopeAuthorizeResult,
   SecretResolveResult,
+  SecretUnresolvedResult,
+  type UnresolvedSecret,
   TargetResolveResult,
   type Timer,
   type ToolbeltFile,
@@ -466,6 +468,28 @@ export class Host {
       signal,
     );
     return out.values ?? {};
+  }
+
+  /**
+   * Reports the secrets a binding in the scope selects for its runs, with
+   * the named grants it offers applied, that don't resolve now, when one of
+   * the extension's own route handlers serves a route of the scope that
+   * binds it: names and safe codes only, never values. The host refuses any
+   * other binding, or a grant the binding doesn't offer.
+   */
+  async unresolvedBindingSecrets(
+    scopeId: string,
+    binding: string,
+    grants: string[] = [],
+    signal?: AbortSignal,
+  ): Promise<UnresolvedSecret[]> {
+    const out = await this.call(
+      "secret.unresolved",
+      { scope_id: scopeId, binding, grants },
+      SecretUnresolvedResult,
+      signal,
+    );
+    return out.secrets ?? [];
   }
 
   /** Writes an immutable artifact in chunks, each acknowledged before the next. */

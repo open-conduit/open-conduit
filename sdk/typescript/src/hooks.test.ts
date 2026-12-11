@@ -673,6 +673,33 @@ test("bindingSecrets reads only a binding the host says is the extension's", asy
   h.close();
 });
 
+test("unresolvedBindingSecrets reports only a binding the host says the extension's routes bind", async () => {
+  const ext = base()
+    .task("check", 60, async ({ host }) => {
+      const v = await host.unresolvedBindingSecrets("s1", "session", ["model"]);
+      if (
+        JSON.stringify(v) !== '[{"name":"openrouter","code":"unknown_secret"}]'
+      )
+        throw new Error("wrong secrets");
+    })
+    .task("check-other", 60, async ({ host }) => {
+      await host.unresolvedBindingSecrets("s1", "other");
+    });
+  const h = await testHost(ext, {
+    scopes: ["s1"],
+    unresolvedBindingSecrets: [
+      {
+        scopeId: "s1",
+        binding: "session",
+        secrets: [{ name: "openrouter", code: "unknown_secret" }],
+      },
+    ],
+  });
+  await h.task("check");
+  await assert.rejects(h.task("check-other"), refusedWith(Code.Unauthorized));
+  h.close();
+});
+
 test("the host's state and config directories reach every handler", async () => {
   let seen = "";
   const ext = base().task("dirs", 60, ({ host }) => {

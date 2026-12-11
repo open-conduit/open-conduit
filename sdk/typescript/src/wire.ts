@@ -529,6 +529,34 @@ export const SecretResolveResult = t.object(
 );
 export type SecretResolveResult = Infer<typeof SecretResolveResult>;
 
+// secret.unresolved: which secrets a binding one of the extension's routes binds selects for its runs, with the named grants applied, don't resolve now. Names and safe codes, never values.
+export const SecretUnresolvedParams = t.object(
+  {
+    scope_id: t.string(),
+    binding: t.string(),
+    grants: t.optional(t.array(t.string())),
+  },
+  open,
+);
+export type SecretUnresolvedParams = Infer<typeof SecretUnresolvedParams>;
+
+export const UnresolvedSecret = t.object(
+  {
+    name: t.string(),
+    code: t.string(),
+  },
+  open,
+);
+export type UnresolvedSecret = Infer<typeof UnresolvedSecret>;
+
+export const SecretUnresolvedResult = t.object(
+  {
+    secrets: t.nullable(t.array(UnresolvedSecret)),
+  },
+  open,
+);
+export type SecretUnresolvedResult = Infer<typeof SecretUnresolvedResult>;
+
 // credential.verify (protocol/surfaces.go): the host asks a credential
 // verifier package about one bearer credential it didn't issue itself,
 // offered to one trusted issuer. The package answers who it names, or

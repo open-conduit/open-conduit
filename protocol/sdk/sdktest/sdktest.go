@@ -132,6 +132,17 @@ func WithBindingSecrets(scope domain.ID, binding string, values map[string]strin
 	}
 }
 
+// WithUnresolvedBindingSecrets makes a binding in scope one a route of the
+// extension's binds, with these secrets of its runs unresolved
+// (Host.UnresolvedBindingSecrets); nil for none. A binding no option names
+// is refused, as the host refuses one none of the extension's routes binds.
+func WithUnresolvedBindingSecrets(scope domain.ID, binding string, unresolved ...extension.UnresolvedSecret) Option {
+	return func(h *Host) {
+		h.addScope(domain.Scope{ID: scope, Name: string(scope)})
+		h.unresolved[secretKey{scope: scope, binding: binding}] = unresolved
+	}
+}
+
 // WithConnectionSecrets sets the secret values of a connection in scope
 // (Host.ConnectionSecrets, or an operation acting as its binding's
 // connection).
@@ -202,6 +213,7 @@ type Host struct {
 	failCommits bool
 	commits     []protocol.KVCommitParams
 	secrets     map[secretKey]map[string]string
+	unresolved  map[secretKey][]extension.UnresolvedSecret
 	sources     map[string]protocol.SourceDecl
 	writers     map[string]*writer
 	artifacts   []Artifact
@@ -254,7 +266,7 @@ func New(t testing.TB, ext *sdk.Extension, opts ...Option) *Host {
 		t.Fatalf("sdktest: manifest: %v", err)
 	}
 	h := &Host{t: t, ext: ext, clock: fixedClock{Start}, kvVersion: ext.Manifest.KVVersion,
-		causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{},
+		causal: map[domain.ID]causal{}, kv: map[string]map[string][]byte{}, secrets: map[secretKey]map[string]string{}, unresolved: map[secretKey][]extension.UnresolvedSecret{},
 		sources: map[string]protocol.SourceDecl{}, writers: map[string]*writer{}, files: map[string]Artifact{}, reading: map[string]int{}, enabled: map[string]bool{}, tunnels: map[string]chan<- string{}}
 	for _, m := range ext.Manifest.Enabled() {
 		h.enabled[m] = true
@@ -1030,6 +1042,21 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			}
 		}
 		return out, nil
+	case "secret.unresolved":
+		var p protocol.SecretUnresolvedParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if !h.allowedLocked(domain.ID(p.ScopeID)) {
+			return nil, unauthorized("scope is not configured for this extension")
+		}
+		unresolved, ok := h.unresolved[secretKey{scope: domain.ID(p.ScopeID), binding: p.Binding}]
+		if !ok {
+			return nil, unauthorized("no route of the extension's binds the binding in the scope")
+		}
+		return protocol.SecretUnresolvedResult{Secrets: protocol.FromUnresolvedSecrets(unresolved)}, nil
 	case "artifact.create", "artifact.write", "artifact.commit", "artifact.abort":
 		return h.artifact(method, raw)
 	case "artifact.read":

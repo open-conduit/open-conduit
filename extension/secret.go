@@ -98,3 +98,12 @@ type SecretWriter interface {
 	Store(ctx context.Context, w SecretWrite) (reference string, err error)
 	Delete(ctx context.Context, d SecretDelete) error
 }
+
+// UnresolvedSecret is one secret a binding's runs would be given that
+// doesn't resolve now: its name in the scope and the safe failure code
+// (unknown_secret when the scope names no reference for it, or the code its
+// resolution failed with). It never carries a value or reference text.
+type UnresolvedSecret struct {
+	Name string
+	Code string
+}

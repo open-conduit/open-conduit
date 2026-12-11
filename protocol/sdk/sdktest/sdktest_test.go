@@ -11,6 +11,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/protocol/sdk/sdktest"
@@ -138,6 +139,30 @@ func TestStateIsScoped(t *testing.T) {
 	}
 	if protocol.ErrorCode(outside) != protocol.CodeUnauthorized {
 		t.Fatalf("unconfigured scope: %v", outside)
+	}
+}
+
+// A binding the host says one of the extension's routes binds reports its
+// unresolved secrets by name and code; any other binding is refused.
+func TestUnresolvedBindingSecrets(t *testing.T) {
+	var got []extension.UnresolvedSecret
+	var other error
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		var err error
+		if got, err = h.UnresolvedBindingSecrets(ctx, "s1", "session", "model"); err != nil {
+			return err
+		}
+		_, other = h.UnresolvedBindingSecrets(ctx, "s1", "other")
+		return nil
+	}), sdktest.WithUnresolvedBindingSecrets("s1", "session", extension.UnresolvedSecret{Name: "openrouter", Code: "unknown_secret"}))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != (extension.UnresolvedSecret{Name: "openrouter", Code: "unknown_secret"}) {
+		t.Fatalf("unresolved %+v", got)
+	}
+	if protocol.ErrorCode(other) != protocol.CodeUnauthorized {
+		t.Fatalf("another binding: %v", other)
 	}
 }
 

@@ -129,6 +129,7 @@ import {
   CredentialVerifyResult,
   SecretDeleteResult,
   SecretResolveParams,
+  SecretUnresolvedParams,
   SecretServeResult,
   SecretStoreResult,
   SiteResult,
@@ -221,6 +222,12 @@ export interface TestHostOptions {
     scopeId: string;
     binding: string;
     values: Record<string, string>;
+  }[];
+  /** Bindings one of the extension's routes binds in a scope, with the secrets of their runs that don't resolve (secret.unresolved); any other binding is refused. */
+  unresolvedBindingSecrets?: {
+    scopeId: string;
+    binding: string;
+    secrets: { name: string; code: string }[];
   }[];
   /** Seeded KV values. */
   kv?: { namespace: string; key: string; value: Value }[];
@@ -2511,6 +2518,19 @@ export class TestHost {
             p.names.filter((n) => n in values).map((n) => [n, values[n]]),
           ),
         };
+      }
+      case "secret.unresolved": {
+        const p = params(SecretUnresolvedParams, raw);
+        if (!this.#scopes.has(p.scope_id))
+          throw unauthorized("scope is not configured for this extension");
+        const b = this.#o.unresolvedBindingSecrets?.find(
+          (u) => u.scopeId === p.scope_id && u.binding === p.binding,
+        );
+        if (b === undefined)
+          throw unauthorized(
+            "no route of the extension's binds the binding in the scope",
+          );
+        return { secrets: b.secrets };
       }
       case "state.events":
       case "state.work_events": {
