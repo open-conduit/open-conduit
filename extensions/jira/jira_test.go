@@ -257,6 +257,16 @@ func TestParseHookAndEnsureWebhook(t *testing.T) {
 	if again, err := c.EnsureWebhook(context.Background(), "https://example.test/new", "s3cret", id); err != nil || again != id {
 		t.Fatal(again, err)
 	}
+	// A restart knows no id: the hook already at the URL is adopted, not doubled.
+	if restarted, err := c.EnsureWebhook(context.Background(), "https://example.test/new", "s3cret", ""); err != nil || restarted != id || len(f.Webhooks) != 1 {
+		t.Fatalf("restart: %s %v %d hooks", restarted, err, len(f.Webhooks))
+	}
+	if gone, err := c.EnsureWebhook(context.Background(), "https://example.test/new", "s3cret", "999"); err != nil || gone != id || len(f.Webhooks) != 1 {
+		t.Fatalf("a gone hook gives way to the one at the URL: %s %v", gone, err)
+	}
+	if other, err := c.EnsureWebhook(context.Background(), "https://example.test/other", "s3cret", ""); err != nil || other == id || len(f.Webhooks) != 2 {
+		t.Fatalf("none at the URL is made: %s %v", other, err)
+	}
 	f.NotAdmin = true
 	if _, err := c.EnsureWebhook(context.Background(), "https://example.test/new", "s3cret", ""); !errors.Is(err, jira.ErrHookPermission) {
 		t.Fatalf("needs admin: %v", err)

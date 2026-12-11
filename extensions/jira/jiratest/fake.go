@@ -440,6 +440,21 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			out["changelog"] = map[string]any{"histories": hs}
 		}
 		f.write(w, 200, out)
+	case p == "/rest/webhooks/1.0/webhook" && r.Method == http.MethodGet:
+		if f.NotAdmin {
+			f.write(w, 403, nil)
+			return
+		}
+		ids := make([]string, 0, len(f.Webhooks))
+		for id := range f.Webhooks {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		out := []any{}
+		for _, id := range ids {
+			out = append(out, map[string]any{"self": f.Server.URL + "/rest/webhooks/1.0/webhook/" + id, "url": f.Webhooks[id]["url"], "name": f.Webhooks[id]["name"]})
+		}
+		f.write(w, 200, out)
 	case p == "/rest/webhooks/1.0/webhook" && r.Method == http.MethodPost:
 		if f.NotAdmin {
 			f.write(w, 403, nil)

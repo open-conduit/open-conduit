@@ -333,13 +333,46 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		if _, ok := f.Webhooks[id]; !ok {
 			return nil, "Webhook not found"
 		}
-		f.Webhooks[id], _ = v["input"].(map[string]any)
+		// The teams are set only when a hook is made, as in Linear.
+		input, _ := v["input"].(map[string]any)
+		for _, k := range []string{"teamId", "allPublicTeams"} {
+			if was, ok := f.Webhooks[id][k]; ok {
+				input[k] = was
+			}
+		}
+		f.Webhooks[id] = input
 		return map[string]any{"webhookUpdate": map[string]any{"success": true}}, ""
+	case root("webhookDelete("):
+		f.Calls["webhookDelete"]++
+		id := str(v["id"])
+		if _, ok := f.Webhooks[id]; !ok {
+			return nil, "Webhook not found"
+		}
+		delete(f.Webhooks, id)
+		return map[string]any{"webhookDelete": map[string]any{"success": true}}, ""
 	case root("webhookCreate("):
 		f.Calls["webhookCreate"]++
 		id := f.next("hook")
 		f.Webhooks[id], _ = v["input"].(map[string]any)
 		return map[string]any{"webhookCreate": map[string]any{"success": true, "webhook": map[string]any{"id": id}}}, ""
+	case root("webhooks("):
+		f.Calls["webhooks"]++
+		ids := make([]string, 0, len(f.Webhooks))
+		for id := range f.Webhooks {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		nodes := []any{}
+		for _, id := range ids {
+			h := f.Webhooks[id]
+			var team any
+			if key, _ := h["teamId"].(string); key != "" {
+				team = map[string]any{"key": key}
+			}
+			all, _ := h["allPublicTeams"].(bool)
+			nodes = append(nodes, map[string]any{"id": id, "url": h["url"], "allPublicTeams": all, "team": team})
+		}
+		return map[string]any{"webhooks": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}}, ""
 	case root("viewer"):
 		f.Calls["viewer"]++
 		return map[string]any{"viewer": map[string]any{"name": "Fake Owner", "email": "owner@example.com"}}, ""
