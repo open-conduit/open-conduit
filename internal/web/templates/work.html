@@ -28,6 +28,7 @@
   <section class="repair" aria-label="Needs repair">
     <div class="repair-head">{{mark "repair" 13 ""}}<b>{{.Label}}</b></div>
     <p>{{.Text}}</p>
+    {{with .Failure}}{{template "failure-more" .}}{{end}}
     {{with .Retry}}{{if or .Exhausted .Blocked}}<p class="repair-next">{{if .Exhausted}}Retry policy has stopped trying after {{plural .FailureCount "failure"}}{{else}}Retries are blocked{{end}}{{with .BlockedReason}} (<code>{{.}}</code>){{end}}.</p>{{end}}{{end}}
     <div class="row-gap">
       <a class="btn btn-primary" href="{{confirmHref "retry" $w $.Page.Back}}" data-action-dialog>Run again…</a>
@@ -106,6 +107,7 @@
     {{with .Outcome}}
     <div class="turn-result o-{{.Kind}}">
       {{with .Summary}}{{prose .}}{{end}}
+      {{with $.TurnPanel.Failure}}{{template "failure-more" .}}{{end}}
       <p class="t-meta">{{$.TurnPanel.OutcomeNote}}</p>
     </div>
     {{end}}

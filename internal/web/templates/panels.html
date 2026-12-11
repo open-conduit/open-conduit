@@ -64,3 +64,7 @@ action's Event cannot be taken back. */}}
 </form>
 {{- end}}
 {{end}}
+
+{{- /* What a failed turn's executor said beyond its summary: what happened
+and what to do next (failureNote). */}}
+{{define "failure-more"}}{{with .Detail}}<p class="fail-detail"><code>{{.}}</code></p>{{end}}{{with .Remedy}}<p class="fail-remedy">{{.}}</p>{{end}}{{end}}

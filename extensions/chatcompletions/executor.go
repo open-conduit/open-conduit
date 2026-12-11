@@ -397,6 +397,7 @@ type data struct {
 	Result        json.RawMessage `json:"result,omitempty"`
 	Reason        string          `json:"reason"`
 	Detail        string          `json:"detail,omitempty"`
+	Remedy        string          `json:"remedy,omitempty"`
 	Kind          string          `json:"kind,omitempty"`
 	HandoffReason string          `json:"handoff_reason,omitempty"`
 	Model         string          `json:"model,omitempty"`
@@ -422,7 +423,10 @@ type injected struct {
 
 // attemptState is what one attempt accumulates for its result.
 type attemptState struct {
-	d        data
+	d data
+	// status is the HTTP status of the request that failed the attempt,
+	// when one did.
+	status   int
 	consumed []domain.ID
 	// publish writes the conversation as the attempt's transcript, once
 	// there is one.
@@ -580,6 +584,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			if re.Limited {
 				hint = &extension.RetryHint{ResetAt: re.ResetAt}
 			}
+			s.status = re.Status
 			return s.fail(rn, re.Reason, re.Error(), hint, re.Reason == failAuth || re.Reason == failNotFound)
 		}
 		for _, ev := range folded {
@@ -835,9 +840,14 @@ func (s *attemptState) cancelled(rn *run, cause error) extension.Result {
 	return s.fail(rn, reason, "the attempt was "+reason, nil, false)
 }
 
+// fail ends the attempt as failed: its reason the stable code, its detail
+// what happened with anything credential-shaped hidden, and its summary
+// and remedy the reason in plain words and what to do about it.
 func (s *attemptState) fail(rn *run, reason, detail string, hint *extension.RetryHint, permanent bool) extension.Result {
-	s.d.Reason, s.d.Detail = reason, truncate(detail, 1000)
-	return s.result(rn, domain.Outcome{Kind: domain.OutcomeFailed, Summary: reason}, hint, permanent && hint == nil)
+	detail = truncate(redact(detail), 1000)
+	summary, remedy := explain(reason, s.status, detail)
+	s.d.Reason, s.d.Detail, s.d.Remedy = reason, detail, remedy
+	return s.result(rn, domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, hint, permanent && hint == nil)
 }
 
 func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHint, permanent bool) extension.Result {

@@ -86,7 +86,9 @@ type turnPanel struct {
 	OutcomeNote string
 	// Report is the write-up the turn left for the operator: a string
 	// `report` in the outcome's data, when there is one.
-	Report      string
+	Report string
+	// Failure is why a failed turn failed, in the executor's words.
+	Failure     *failureNote
 	Active      time.Duration
 	Segments    int
 	Model       string
@@ -119,8 +121,10 @@ type launchPhaseRow struct {
 
 // repairNote says what failed in the runtime's words.
 type repairNote struct {
-	Label    string
-	Text     string
+	Label string
+	Text  string
+	// Failure is why the failed turn failed, when the executor said.
+	Failure  *failureNote
 	Retry    *client.RetryStatus
 	Inspect  int
 	Rebind   bool
@@ -460,6 +464,7 @@ func repairOf(v workView) *repairNote {
 		if t.State == "failed" || t.State == "cancelled" {
 			n.Turn, n.Inspect = &v.Turns[i], t.Number
 			n.Retry = t.Retry
+			n.Failure = failureOf(&v.Turns[i])
 			break
 		}
 	}
@@ -556,6 +561,42 @@ func effectWord(e client.Event) string {
 	return strings.ReplaceAll(d, "_", " ")
 }
 
+// failureNote is why a turn failed, as its executor put it: the outcome's
+// summary, and the `detail` (what happened) and `remedy` (what to do
+// next) its data carries. The web view shows them as given and never
+// interprets an executor's reason codes.
+type failureNote struct {
+	Summary, Detail, Remedy string
+}
+
+// failureOf is the failed turn's failure note, or nil for a turn that
+// didn't fail.
+func failureOf(t *turnInfo) *failureNote {
+	if t == nil || t.State != "failed" {
+		return nil
+	}
+	n := &failureNote{Summary: t.outcomeText()}
+	if o := t.Outcome; o != nil && o.Data != nil {
+		var d struct {
+			Detail any `json:"detail"`
+			Remedy any `json:"remedy"`
+		}
+		if json.Unmarshal(o.Data.Data, &d) == nil {
+			n.Detail, n.Remedy = stringOf(d.Detail), stringOf(d.Remedy)
+		}
+	}
+	if n.Detail == n.Summary {
+		n.Detail = ""
+	}
+	return n
+}
+
+// stringOf is a JSON value that is a string, trimmed, else "".
+func stringOf(v any) string {
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
+}
+
 // outcomeReport is the `report` an outcome's data carries, if any.
 func outcomeReport(o *client.Outcome) string {
 	if o.Data == nil {
@@ -596,7 +637,7 @@ func turnPanelOf(v workView, t turnInfo, c chat, now time.Time) turnPanel {
 		p.OutcomeNote = "Stopped partway through; the next turn carries on in this session"
 	}
 	if t.Outcome != nil && !t.Live() {
-		p.Outcome, p.Report = t.Outcome, outcomeReport(t.Outcome)
+		p.Outcome, p.Report, p.Failure = t.Outcome, outcomeReport(t.Outcome), failureOf(&t)
 		switch t.Outcome.Kind {
 		case "handoff":
 			p.OutcomeNote = "Turn ended; the next event continues the work"

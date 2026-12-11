@@ -215,3 +215,36 @@ func TestTurnShowsItsLaunchPhases(t *testing.T) {
 		t.Fatal("a turn without launch phases shows a launch")
 	}
 }
+
+// TestFailedTurnSaysWhyAndWhatToDo (#1085): a failed turn shows the
+// executor's summary with the detail and remedy its outcome carries, on
+// the turn and in the repair, without the web view knowing its codes.
+func TestFailedTurnSaysWhyAndWhatToDo(t *testing.T) {
+	f, s, h := setup(t)
+	f.work["wrk_1"] = client.Work{ID: "wrk_1", ScopeID: "scope_a", State: "ready", Revision: "7"}
+	failed := run("exe_2", "wrk_1", "failed", "2026-10-28T01:00:00Z")
+	failed.Attempt, failed.FinishedAt = 2, "2026-10-28T01:01:00Z"
+	failed.Outcome = &client.Outcome{Kind: "failed", Summary: "The model provider refused the API key",
+		Data: &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"reason":"auth","detail":"auth (HTTP 401): Incorrect API key provided: [redacted]","remedy":"Set the key again, then run the turn again."}`)}}
+	failed.Retry = &client.RetryStatus{FailureCount: 1, Exhausted: true}
+	f.runs = []client.Run{f.runs[0], failed}
+	body := do(h, "GET", "/work?id=wrk_1&turn=2", nil, s).Body.String()
+	repair, turn := strings.Index(body, `class="repair"`), strings.Index(body, `class="turn-result o-failed"`)
+	if repair < 0 || turn < 0 {
+		t.Fatalf("no repair or failed turn:\n%s", body)
+	}
+	for _, at := range []int{repair, turn} {
+		part := body[at:]
+		for _, want := range []string{"The model provider refused the API key", "Incorrect API key provided: [redacted]", "Set the key again, then run the turn again."} {
+			if !strings.Contains(part, want) {
+				t.Fatalf("missing %q after %d:\n%s", want, at, body)
+			}
+		}
+	}
+	// An outcome with no detail or remedy shows just its summary.
+	failed.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"detail":7}`)}
+	f.runs[1] = failed
+	if body = do(h, "GET", "/work?id=wrk_1&turn=2", nil, s).Body.String(); strings.Contains(body, `class="fail-detail"`) || strings.Contains(body, `class="fail-remedy"`) {
+		t.Fatalf("a failure without a detail or remedy shows one:\n%s", body)
+	}
+}

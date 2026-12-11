@@ -86,9 +86,25 @@ func (s *extSession) Busy() string {
 	case "running":
 		return "The agent is working"
 	case "queued":
+		if s.Failure() != nil {
+			return "Trying the turn again"
+		}
 		return "Waiting for an agent slot"
 	}
 	return ""
+}
+
+// Failure is why the session's last turn failed while the session is still
+// open and no turn runs: shown in place, whether the runtime tries the turn
+// again on its own (queued) or waits for the operator to (repair).
+func (s *extSession) Failure() *failureNote {
+	if g := s.W.Disp.Group; g == "closed" || g == "running" {
+		return nil
+	}
+	if s.W.Disp.Kind != "repair" && s.W.Disp.Kind != "queued" {
+		return nil
+	}
+	return failureOf(s.W.Last())
 }
 
 // changeReview is a session's change set: every change, the ones still

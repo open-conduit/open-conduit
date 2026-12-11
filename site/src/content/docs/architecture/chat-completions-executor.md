@@ -83,11 +83,13 @@ A request that gets no usable reply ends the attempt as failed, and the loop nev
 
 A provider outage that says nothing about when to come back is an ordinary failure rather than a limit: core waits 30 minutes for a limit with no reset time, which is right for a usage limit and wrong for a moment's 503.
 
+A failed attempt's outcome says why in plain words. Its summary is the reason as a person would put it ("The model provider refused the API key", "No API key resolved for the model provider", "The model provider's account is out of credit", "The conversation is too long for the model"). Its data keeps the `reason` code, with `detail` (what happened, such as the provider's status and message) and `remedy` (what to do next, such as setting the key again). A refusal that says the account has no credit (a `402`, or a message naming the quota, credit balance or billing) is explained as out of credit, whatever its reason. The web view's Work page and an extension's page show the summary, detail and remedy as given, so they never need this executor's codes. Before the detail is stored, anything credential-shaped in it is replaced with `[redacted]`: text after "API key …:", a bearer or basic credential, a token with a known key prefix (`sk-`, `gsk_`, `AIza`, …) and any run of 32 or more letters and digits. A provider that quotes back the key it was given ("Incorrect API key provided: sk-…") therefore never has it kept, masked or not; the host already scrubs the exact secret values the run was served.
+
 ## Trail
 
 Each result's data (`open-conduit.chat-completions.result.v1`, or `core.turn.v1` with the same fields when the turn declared a status or result) records:
 
-- `reason`, `detail`, `kind` (`start`, `events`, `handoff` or `continue`) and `handoff_reason`
+- `reason`, `detail`, `remedy` (on a failure), `kind` (`start`, `events`, `handoff` or `continue`) and `handoff_reason`
 - `rounds`: each request's model, prompt and completion tokens, cached tokens and, when the provider reports it (OpenRouter's `usage.cost`), its cost
 - `model`, `tokens` (summed) and `cost`, which also map to `extension.Usage` (cost in `USD`), so budgets count them
 - `tool_calls`, `injected: {accepted, consumed}` and `context_tokens`

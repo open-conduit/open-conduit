@@ -489,7 +489,51 @@ func TestFailuresClassified(t *testing.T) {
 			if strings.Contains(string(res.Outcome.Data.Data), "sk-secret") {
 				t.Fatal("the result holds the key")
 			}
+			if res.Outcome.Summary == c.reason || res.Outcome.Summary == "" || d["remedy"] == nil || d["remedy"] == "" {
+				t.Fatalf("not explained: summary %q, remedy %v", res.Outcome.Summary, d["remedy"])
+			}
 		})
+	}
+}
+
+// TestFailureExplained says why a turn failed in plain words, with what to
+// do, and keeps a key the provider quotes back out of the result.
+func TestFailureExplained(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		a       answer
+		reason  string
+		summary string
+	}{
+		{"refused key", answer{status: 401, body: `{"error":{"message":"Incorrect API key provided: sk-proj-abcd****************wxyz. You can find your API key at https://platform.openai.com/account/api-keys."}}`}, "auth", "The model provider refused the API key"},
+		{"no credit", answer{status: 402, body: `{"error":{"message":"Insufficient credits"}}`}, "auth", "The model provider's account is out of credit"},
+		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}`}, "rate_limit", "The model provider's account is out of credit"},
+		{"too long", answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}, "context_limit", "The conversation is too long for the model"},
+		{"bearer echoed", answer{status: 400, body: `{"error":{"message":"bad header Authorization: Bearer abcdefghijklmnop1234 and token 0123456789abcdefABCDEF0123456789abcd"}}`}, "request_refused", "The model provider refused the request"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t, c.a)
+			res := h.run(h.request(nil))
+			d := resultData(t, res)
+			if d["reason"] != c.reason || res.Outcome.Summary != c.summary {
+				t.Fatalf("reason %v, summary %q", d["reason"], res.Outcome.Summary)
+			}
+			if r, _ := d["remedy"].(string); r == "" {
+				t.Fatal("no remedy")
+			}
+			raw := string(res.Outcome.Data.Data)
+			for _, leak := range []string{"sk-proj", "abcd****", "abcdefghijklmnop1234", "0123456789abcdefABCDEF"} {
+				if strings.Contains(raw, leak) {
+					t.Fatalf("the detail holds %q: %v", leak, d["detail"])
+				}
+			}
+		})
+	}
+	// An unresolved key is named as such.
+	h := newHarness(t)
+	res := h.run(h.request(map[string]any{"api_key_secret": "missing"}))
+	if res.Outcome.Summary != "No API key resolved for the model provider" {
+		t.Fatalf("%+v %s", res.Outcome, res.Outcome.Data.Data)
 	}
 }
 
