@@ -118,8 +118,23 @@ func (d *daemon) poolMap() map[string]string {
 func (d *daemon) publishRunning() {
 	pkgs := d.extensionPackages()
 	executors, pools := map[string]extension.Executor{}, map[string]string{}
-	for _, refused := range packageExecutors(pkgs, executors, pools) {
-		d.report("executor_pool", domain.ID(refused), "unknown_pool")
+	refused := map[domain.ID]bool{}
+	for _, name := range packageExecutors(pkgs, executors, pools) {
+		refused[domain.ID(name)] = true
+		d.report("executor_pool", domain.ID(name), "unknown_pool")
+	}
+	// An executor no longer refused (its package now declares the pool, or
+	// is gone) leaves the diagnostic.
+	var cleared []domain.ID
+	d.mu.Lock()
+	for key := range d.reported {
+		if name, ok := strings.CutPrefix(key, "executor_pool\x00"); ok && !refused[domain.ID(name)] {
+			cleared = append(cleared, domain.ID(name))
+		}
+	}
+	d.mu.Unlock()
+	for _, name := range cleared {
+		d.clear("executor_pool", name)
 	}
 	resources := map[string]extension.ResourceProvider{}
 	sandboxes := map[string]extension.SandboxProvider{}

@@ -28,6 +28,27 @@ var (
 	ErrIngressNameTaken      = errors.New("ingress name belongs to another source")
 )
 
+// IngressConflictError is a registration Register refused because what it
+// names is stored for another source: Err is ErrIngressNamespaceOwned or
+// ErrIngressNameTaken. Namespace, Name and ScopeID are the stored source's,
+// configuration identifiers only, so a host may show them to an operator
+// ("its namespace belongs to scope ScopeID").
+type IngressConflictError struct {
+	Err       error
+	Namespace string
+	Name      string
+	ScopeID   domain.ID
+}
+
+func (e *IngressConflictError) Error() string {
+	if e.Err == ErrIngressNameTaken {
+		return fmt.Sprintf("%v: %v: %s is stored for namespace %s in scope %s", e.Err, extension.ErrConflict, e.Name, e.Namespace, e.ScopeID)
+	}
+	return fmt.Sprintf("%v: %v: %s is stored for scope %s as %s", e.Err, extension.ErrConflict, e.Namespace, e.ScopeID, e.Name)
+}
+
+func (e *IngressConflictError) Unwrap() []error { return []error{e.Err, extension.ErrConflict} }
+
 type IngressOptions struct {
 	ScanLease, PageTimeout                   time.Duration
 	MaxPageItems, MaxScanItems, MaxScanPages int
@@ -140,7 +161,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		var registeredSource extension.Source
 		nameErr := getJSON(tx, "core.ingress.registration", identity(name), &registeredSource)
 		if nameErr == nil && registeredSource != source {
-			return fmt.Errorf("%w: %w: %s is stored for namespace %s in scope %s", ErrIngressNameTaken, extension.ErrConflict, name, registeredSource.Namespace, registeredSource.ScopeID)
+			return &IngressConflictError{Err: ErrIngressNameTaken, Namespace: registeredSource.Namespace, Name: name, ScopeID: registeredSource.ScopeID}
 		}
 		if nameErr != nil && !errors.Is(nameErr, storage.ErrNotFound) {
 			return nameErr
@@ -154,7 +175,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		err := getJSON(tx, sourceNamespace(source), "state", &state)
 		if err == nil {
 			if state.Source != source {
-				return fmt.Errorf("%w: %w: %s is stored for scope %s as %s", ErrIngressNamespaceOwned, extension.ErrConflict, source.Namespace, state.Source.ScopeID, state.Name)
+				return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: state.Name, ScopeID: state.Source.ScopeID}
 			}
 			// A shortened interval takes effect now, not after a wait the
 			// longer one scheduled.
