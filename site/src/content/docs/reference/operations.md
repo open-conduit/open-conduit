@@ -756,39 +756,82 @@ The web setup assistant: a Claude Code session that looks at this machine and pr
 
 #### `setup.ask`
 
-It declares no input schema.
+Ask the operator a question on the Setup page, then end your turn: their answer resumes you.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `choices` | array of string |  | Between 2 and 20 likely answers, each one line; the operator may still answer in their own words. Leave out for a free answer. |
+| `context` | string |  | Why you ask, or what the answer changes, shown with the question. |
+| `question` | string | yes | The question to ask the operator. Required. |
 
 #### `setup.ask_secret`
 
-It declares no input schema.
+Ask the operator to store a named secret in the page, then end your turn; you get back only that it is stored.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `name` | string | yes | The secret's name: lower-case letters, digits, - and _, starting with a letter (github-token). Propose stored:NAME once it is stored. |
+| `why` | string | yes | What the secret is for and where to find it, shown to the operator with the field that takes it. |
 
 #### `setup.probe`
 
-It declares no input schema.
+Run a read-only probe on the operator's machine. args is an object of strings; setup.read lists every probe and the args it takes.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `args` | object |  | The probe's arguments by name, as an object whose values are all strings, never a list: {"type": "github", "flags": "--repo OWNER/NAME --scope ID"}. Leave out for a probe that takes none. |
+| `probe` | string | yes | The probe's full name, such as setup.tools or open-conduit.init. setup.read lists every probe under probes, with its arguments. |
+| `why` | string | yes | Why you run it, in one line the operator reads. |
 
 #### `setup.propose`
 
-It declares no input schema.
+Propose one config change (add, replace or remove at a JSON pointer) for the operator to approve or reject.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `op` | string | yes | add, replace or remove. |
+| `pointer` | string | yes | A JSON pointer into the config document, such as /scopes/- or /scopes/1/bindings/0/config/model. |
+| `value` | any |  | The JSON value to add or replace with; leave out for remove. |
+| `why` | string | yes | What the change does and why, for the operator who approves or rejects it. |
 
 #### `setup.read`
 
-It declares no input schema.
+Read the configuration with the approved changes, this session's executor and credentials, and every probe with its args. Takes no arguments.
+
+Takes no input.
 
 #### `setup.say`
 
-It declares no input schema.
+Show the operator a message on the Setup page: the only way they see what you write.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `text` | string | yes | The message to show the operator, in Markdown. Required. |
 
 #### `setup.trace`
 
-It declares no input schema.
+Trace one of a scope's samples against the config with the approved changes; with no sample, list the scope's samples.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `sample` | string |  | The ID of one of the scope's samples; leave out to list them. |
+| `scope` | string | yes | The ID of the scope to trace. |
+| `why` | string | yes | Why you trace it, in one line the operator reads. |
 
 #### `setup.validate`
 
-It declares no input schema.
+Validate the approved changes together and record the result on the session. Takes no arguments.
+
+Takes no input.
 
 #### `setup.withdraw`
 
-It declares no input schema.
+Take back a change you proposed that the operator hasn't decided yet.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `change` | string | yes | The ID of a change you proposed that the operator hasn't decided yet. |
+| `reason` | string |  | Why you take it back. |
 
 ### Slack (`slack`)
 
