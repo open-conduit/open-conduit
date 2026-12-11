@@ -102,6 +102,31 @@ func TestPageWithoutAScopeSaysWhatItNeeds(t *testing.T) {
 	}
 }
 
+// With no session open, the entry's panels on its scope say what to do
+// before one can start (#1084), and another provider's are not the page's.
+func TestPageDrawsTheEntrysScopePanelsWhenNoSessionIsOpen(t *testing.T) {
+	f, s := pageFake(t)
+	f.panels["desk"] = []client.Panel{
+		{Provider: "desk/jot", ID: "secrets", Title: "Before a notes session", Sections: []client.PanelSection{{Text: "Store `openrouter` on the Secrets page first."}}},
+		{Provider: "desk/other", ID: "foreign", Title: "Someone else's", Sections: []client.PanelSection{{Text: "not on this page"}}},
+	}
+	body := get(t, s, notesHref)
+	for _, want := range []string{"Before a notes session", "Store `openrouter` on the Secrets page first.", "but no new session is offered now"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "not on this page") {
+		t.Fatal("another provider's scope panel is drawn")
+	}
+	f, s = pageFake(t)
+	f.panels["desk"] = []client.Panel{{Provider: "desk/jot", ID: "secrets", Title: "Before a notes session"}}
+	session(f)
+	if body := get(t, s, notesHref); strings.Contains(body, "Before a notes session") {
+		t.Fatal("the scope's panels are drawn over an open session")
+	}
+}
+
 // session is an open session waiting on a question, drawn as the
 // extension's conversation panel and one more panel.
 func session(f *fake) {
