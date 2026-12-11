@@ -157,6 +157,14 @@ type Host struct {
 	// its runs is given, for a doctor check that the binding's credential
 	// works. The host refuses any other binding or name.
 	BindingSecrets func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error)
+	// UnresolvedBindingSecrets reports the secrets a binding in scope
+	// selects for its runs, with the named grants it offers applied, that
+	// don't resolve now, when one of the extension's own route handlers
+	// serves a route of the scope that binds it: so an extension can tell
+	// a person a Work it would start there can't run yet, and which secret
+	// to store. Names and safe codes only, never values. The host refuses
+	// any other binding, or a grant the binding doesn't offer.
+	UnresolvedBindingSecrets func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error)
 	// Report records a safe diagnostic code for the extension (logged once
 	// per change; "" clears it).
 	Report func(code string)

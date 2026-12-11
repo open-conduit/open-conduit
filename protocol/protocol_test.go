@@ -129,6 +129,7 @@ var useCases = map[string][]string{
 	"artifact.abort":              {"shell", "claude-code"},
 	"artifact.read":               {"github", "slack"},
 	"secret.resolve":              {"github", "slack", "linear", "jira", "bitbucket", "schedule", "posthog"},
+	"secret.unresolved":           {"setup"},
 	"task.run":                    {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection", "claude-code"},
 	"task.wake":                   {"github", "slack"},
 	"telemetry.export":            {"posthog", "introspection"},

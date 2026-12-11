@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -790,6 +791,40 @@ type SecretResolveParams struct {
 }
 type SecretResolveResult struct {
 	Values map[string]string `json:"values"`
+}
+
+// SecretUnresolvedParams asks which secrets a binding in a configured scope
+// selects for its runs, with the named grants it offers applied, don't
+// resolve now, when one of the extension's own route handlers serves a route
+// of the scope that binds it: whether a Work the extension starts on that
+// binding could run. Only names and safe codes come back, never values.
+type SecretUnresolvedParams struct {
+	ScopeID string   `json:"scope_id"`
+	Binding string   `json:"binding"`
+	Grants  []string `json:"grants,omitempty"`
+}
+type UnresolvedSecret struct {
+	Name string `json:"name"`
+	Code string `json:"code"`
+}
+type SecretUnresolvedResult struct {
+	Secrets []UnresolvedSecret `json:"secrets"`
+}
+
+func FromUnresolvedSecrets(in []extension.UnresolvedSecret) []UnresolvedSecret {
+	out := make([]UnresolvedSecret, 0, len(in))
+	for _, s := range in {
+		out = append(out, UnresolvedSecret{Name: s.Name, Code: s.Code})
+	}
+	return out
+}
+
+func (r SecretUnresolvedResult) Extension() []extension.UnresolvedSecret {
+	out := make([]extension.UnresolvedSecret, 0, len(r.Secrets))
+	for _, s := range r.Secrets {
+		out = append(out, extension.UnresolvedSecret{Name: s.Name, Code: s.Code})
+	}
+	return out
 }
 
 // Background tasks and checks.

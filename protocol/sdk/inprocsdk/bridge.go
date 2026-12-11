@@ -674,6 +674,9 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 		BindingSecrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {
 			return h.BindingSecrets(ctx, scope, binding, names...)
 		},
+		UnresolvedBindingSecrets: func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
+			return h.UnresolvedBindingSecrets(ctx, scope, binding, grants...)
+		},
 		Report: func(code string) {
 			if code != "" {
 				slog.New(slog.NewJSONHandler(os.Stderr, nil)).Warn("extension report", "extension", b.x.Name(), "code", code)

@@ -687,11 +687,12 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 			}
 			return runtime.CausalLimits{}
 		},
-		Scopes:          func() []domain.ID { return d.packageScopes(m) },
-		Secrets:         d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes),
-		BindingSecrets:  d.bindingSecrets(m),
-		ProbeConnection: d.probeConnection(m),
-		ProbeSecrets:    d.probeSecrets(m),
+		Scopes:                   func() []domain.ID { return d.packageScopes(m) },
+		Secrets:                  d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes),
+		BindingSecrets:           d.bindingSecrets(m),
+		UnresolvedBindingSecrets: d.unresolvedBindingSecrets(m),
+		ProbeConnection:          d.probeConnection(m),
+		ProbeSecrets:             d.probeSecrets(m),
 		Deliver: func(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
 			accepted, added, err := d.ingress.Deliver(ctx, name, delivery)
 			if errors.Is(err, runtime.ErrScopeInactive) {
@@ -900,6 +901,52 @@ func (d *daemon) bindingSecrets(m protocol.Manifest) func(ctx context.Context, i
 			return map[string]string{}, nil
 		}
 		return d.resolver.For(m.Name).ResolveNames(ctx, scope, names)
+	}
+}
+
+// unresolvedBindingSecrets reports which secrets a binding in an enabled
+// scope selects for its runs, with the named grants it offers applied,
+// don't resolve now, for a package one of whose route handlers serves a
+// route of that scope binding it: whether a Work it starts there could run.
+// It answers names and safe codes, never values, and resolves as an
+// attempt's start would, so a stored reference whose value is gone is
+// reported as well as a name with no reference. Any other binding, or a
+// grant the binding doesn't offer, is refused.
+func (d *daemon) unresolvedBindingSecrets(m protocol.Manifest) func(ctx context.Context, id domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
+	handlers := map[string]bool{}
+	for _, r := range m.Provides.Routes {
+		handlers[r.Handler] = true
+	}
+	return func(ctx context.Context, id domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error) {
+		s, _ := d.extensionSnapshot()
+		if s == nil || s.Scopes[id] == nil || !s.Scopes[id].Enabled {
+			return nil, extension.ErrUnauthorized
+		}
+		scope := s.Scopes[id]
+		if !slices.ContainsFunc(scope.Routes, func(r config.Route) bool { return r.Binding == binding && handlers[r.Handler] }) {
+			return nil, extension.ErrUnauthorized
+		}
+		b, ok := scope.Binding(binding)
+		if !ok {
+			return nil, extension.ErrUnauthorized
+		}
+		for _, g := range grants {
+			if !slices.ContainsFunc(b.Grants, func(o config.Grant) bool { return o.Name == g }) {
+				return nil, extension.ErrUnauthorized
+			}
+		}
+		resolver := d.resolver.For(m.Name)
+		out := []extension.UnresolvedSecret{}
+		for _, name := range b.SecretNamesWith(grants) {
+			if _, err := resolver.ResolveNames(ctx, scope, []string{name}); err != nil {
+				code := config.SecretCode(err)
+				if code == "" {
+					code = "unresolved"
+				}
+				out = append(out, extension.UnresolvedSecret{Name: name, Code: code})
+			}
+		}
+		return out, nil
 	}
 }
 

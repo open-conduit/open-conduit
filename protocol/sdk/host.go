@@ -375,6 +375,19 @@ func (h *Host) BindingSecrets(ctx context.Context, scope domain.ID, binding stri
 	return out.Values, err
 }
 
+// UnresolvedBindingSecrets reports the secrets a binding in scope selects
+// for its runs, with the named grants it offers applied, that don't resolve
+// now, when one of the extension's own route handlers serves a route of the
+// scope that binds it: names and safe codes only, never values. The host
+// refuses any other binding, or a grant the binding doesn't offer.
+func (h *Host) UnresolvedBindingSecrets(ctx context.Context, scope domain.ID, binding string, grants ...string) ([]extension.UnresolvedSecret, error) {
+	var out protocol.SecretUnresolvedResult
+	if err := h.conn.Call(ctx, "secret.unresolved", protocol.SecretUnresolvedParams{ScopeID: string(scope), Binding: binding, Grants: grants}, &out); err != nil {
+		return nil, err
+	}
+	return out.Extension(), nil
+}
+
 // Artifact writes an immutable artifact in acknowledged chunks.
 func (h *Host) Artifact(ctx context.Context, mediaType string, data []byte) (domain.ArtifactRef, error) {
 	var created protocol.ArtifactCreateResult

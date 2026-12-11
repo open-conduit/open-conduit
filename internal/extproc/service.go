@@ -53,6 +53,11 @@ type Deps struct {
 	// binding's executor is one of the extension's own (secret.resolve with
 	// a binding). The host refuses any other binding or name.
 	BindingSecrets func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error)
+	// UnresolvedBindingSecrets reports which secrets a binding in scope
+	// selects for its runs, with the named grants applied, don't resolve
+	// now, when one of the extension's route handlers serves a route of the
+	// scope that binds it (secret.unresolved). Names and codes only.
+	UnresolvedBindingSecrets func(ctx context.Context, scope domain.ID, binding string, grants []string) ([]extension.UnresolvedSecret, error)
 	// ProbeConnection is connection as probe.serve carries it, when scope
 	// is enabled, its authorization grants the connection and the
 	// connection is of a type this package declares. ProbeSecrets resolves
@@ -448,6 +453,25 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.SecretResolveResult{Values: values}, nil
+	case "secret.unresolved":
+		var p protocol.SecretUnresolvedParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if !s.allowedScopes()[domain.ID(p.ScopeID)] {
+			return nil, unauthorized("scope is not configured for this extension")
+		}
+		if p.Binding == "" {
+			return nil, invalid("binding is required")
+		}
+		if s.deps.UnresolvedBindingSecrets == nil {
+			return nil, protocol.Errorf(protocol.CodeUnsupported, "unresolved binding secrets")
+		}
+		unresolved, err := s.deps.UnresolvedBindingSecrets(ctx, domain.ID(p.ScopeID), p.Binding, p.Grants)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.SecretUnresolvedResult{Secrets: protocol.FromUnresolvedSecrets(unresolved)}, nil
 	case "ingress.deliver":
 		var p protocol.IngressDeliverParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
