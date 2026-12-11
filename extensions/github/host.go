@@ -755,8 +755,11 @@ func (x *Extension) project(ctx context.Context) error {
 		}
 		res, err := converge(ctx, passLimit)
 		code := strings.Join(res.Codes, ",")
-		if err != nil && code == "" {
-			code = CallCode(err)
+		if err != nil && code == "" && ctx.Err() == nil {
+			code = projectionCode(err)
+			if h := x.svc(); h.Log != nil {
+				h.Log.Warn("github projection failed", "name", e.name, "code", code, "error", err.Error())
+			}
 		}
 		x.own.mu.Lock()
 		if ctx.Err() == nil {
@@ -776,6 +779,22 @@ func (x *Extension) project(ctx context.Context) error {
 	x.own.mu.Unlock()
 	x.report("projection", strings.Join(codes, ","))
 	return nil
+}
+
+// projectionCode is the code of a projection pass that failed outside any
+// one GitHub write: every write's failure is a code of its own (stage:code),
+// so what is left is a GitHub read (CallCode's codes, http_<status> for
+// another status) or the host's store (store_failed). Neither is a webhook.
+func projectionCode(err error) string {
+	var limit *RateLimitError
+	var status *StatusError
+	switch {
+	case errors.Is(err, ErrCredential), errors.As(err, &limit):
+		return CallCode(err)
+	case errors.As(err, &status):
+		return errorCode(err)
+	}
+	return "store_failed"
 }
 
 // manageHooks points each manage_webhook entry's repository webhook at the
