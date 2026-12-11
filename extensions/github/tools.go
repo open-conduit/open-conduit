@@ -479,19 +479,19 @@ func (t *Tools) bindWork(ctx context.Context, a extension.Authority) (*bound, er
 	return &bound{a: a, work: w}, nil
 }
 
-// pullSource is the registered repository a PR operation acts on: the one
-// the call names, else the Work's own code repository (its issue's, or the
-// PR's it is for), else the scope's
-// only one. The PR need not belong to this Work, and its key is never
-// attached to it: PRs are keyed to their tracker issue and may be another
-// Work's (B04).
+// pullSource is the repository a PR operation acts on: the one the call
+// names, else the Work's own code repository (its issue's, or the PR's it
+// is for), else the scope's only registered one, else the one the
+// binding grants (granted) when the scope registers none. A named
+// repository must be one the scope registers or the binding grants. The PR
+// need not belong to this Work, and its key is never attached to it: PRs
+// are keyed to their tracker issue and may be another Work's (B04).
 func (t *Tools) pullSource(b *bound, repo string) (Source, error) {
 	repo = strings.TrimSpace(repo)
 	if (b.number > 0 || b.pull > 0) && (repo == "" || strings.EqualFold(repo, b.code.Settings.Repo)) {
 		return b.code, nil
 	}
 	var registered []Source
-	seen := map[string]bool{}
 	for _, s := range t.o.Sources() {
 		if s.Settings.Scope != string(b.work.ScopeID) {
 			continue
@@ -499,22 +499,36 @@ func (t *Tools) pullSource(b *bound, repo string) (Source, error) {
 		if repo != "" && strings.EqualFold(s.Settings.Repo, repo) {
 			return s, nil
 		}
-		if r := strings.ToLower(s.Settings.Repo); !seen[r] {
-			seen[r] = true
+		if !registers(registered, s.Settings.Repo) {
 			registered = append(registered, s)
+		}
+	}
+	// The binding's repository is looked at only when no entry answers.
+	var grant *Source
+	if repo != "" || len(registered) != 1 {
+		if g, ok := t.granted(b.work.ScopeID, b.a); ok && !registers(registered, g.Settings.Repo) {
+			if repo != "" && strings.EqualFold(g.Settings.Repo, repo) {
+				return g, nil
+			}
+			grant = &g
 		}
 	}
 	switch {
 	case repo != "":
-		return Source{}, refuse("unregistered_repo", "%s isn't a repository this Work's scope registers", repo)
+		return Source{}, refuse("unregistered_repo", "%s isn't a repository this Work's scope registers or its binding grants", repo)
 	case len(registered) == 1:
 		return registered[0], nil
+	case len(registered) == 0 && grant != nil:
+		return *grant, nil
 	case len(registered) == 0:
-		return Source{}, refuse("no_repository", "this Work's scope registers no GitHub repository")
+		return Source{}, refuse("no_repository", "this Work's scope registers no GitHub repository, and its binding grants none")
 	}
-	names := make([]string, len(registered))
-	for i, s := range registered {
-		names[i] = s.Settings.Repo
+	names := make([]string, 0, len(registered)+1)
+	for _, s := range registered {
+		names = append(names, s.Settings.Repo)
+	}
+	if grant != nil {
+		names = append(names, grant.Settings.Repo)
 	}
 	return Source{}, refuse("repo_required", "this Work's scope registers several repositories (%s): name one with repo", strings.Join(names, ", "))
 }
@@ -843,14 +857,18 @@ func notIssue(b *bound) string {
 // ownTracker is the tracker and code repository of the Work's own scope:
 // its issue's (or its PR's) when it has one, else the scope's first
 // registered tracker, so a Work without an issue (a triage, a scheduled
-// job, a Slack thread) still files and reads in its own project.
+// job, a Slack thread) still files and reads in its own project; else the
+// repository its binding grants (granted).
 func (t *Tools) ownTracker(b *bound) (issue, code Source, err error) {
 	if b.number > 0 || b.pull > 0 {
 		return b.issue, b.code, nil
 	}
 	issue, code, found := t.trackerIn(b.work.ScopeID)
 	if !found {
-		return Source{}, Source{}, refuse("no_repository", "project %s has no GitHub issue tracker registered; name another project with project", b.work.ScopeID)
+		if g, ok := t.granted(b.work.ScopeID, b.a); ok {
+			return g, g, nil
+		}
+		return Source{}, Source{}, refuse("no_repository", "project %s has no GitHub issue tracker registered, and this Work's binding grants no repository; name another project with project", b.work.ScopeID)
 	}
 	return issue, code, nil
 }
@@ -1725,6 +1743,9 @@ func (t *Tools) fetchSource(b *bound, host, repo string) (Source, error) {
 			return s, nil
 		}
 	}
+	if g, ok := t.granted(b.work.ScopeID, b.a); ok && g.Client.Host() == host && strings.EqualFold(g.Settings.Repo, repo) {
+		return g, nil
+	}
 	for _, s := range t.o.Sources() {
 		if s.Client == nil || s.Client.Host() != host || !strings.EqualFold(s.Settings.Repo, repo) {
 			continue
@@ -1767,7 +1788,11 @@ func (t *Tools) fetch(ctx context.Context, b *bound, data json.RawMessage) (any,
 	var src Source
 	var link FetchLink
 	err := ErrForeignLink
-	for _, s := range append([]Source{issue, code}, t.o.Sources()...) {
+	sources := append([]Source{issue, code}, t.o.Sources()...)
+	if g, ok := t.granted(b.work.ScopeID, b.a); ok {
+		sources = append(sources, g)
+	}
+	for _, s := range sources {
 		if s.Client == nil {
 			continue
 		}

@@ -18,7 +18,7 @@ import (
 // scheduler has served the execution's endpoint by then, so the token
 // directory they go in exists.
 func (d *daemon) runEnvironment(ctx context.Context, state runtime.AttemptState) (map[string]string, error) {
-	req := extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}, Connection: d.configs.Connection(state), Binding: state.Binding.Name}
+	req := extension.RunEnvironmentRequest{Owner: extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}, Connection: d.configs.Connection(state), Binding: state.Binding.Name, Resource: d.configs.BindingResource(state)}
 	env := map[string]string{}
 	for _, x := range d.extensionPackages() {
 		req.FilesDir = ""
@@ -52,7 +52,7 @@ func (x *installed) RunEnvironment(ctx context.Context, r extension.RunEnvironme
 // RunLayer is RunEnvironment with the layer's files.
 func (x *installed) RunLayer(ctx context.Context, r extension.RunEnvironmentRequest) (extension.RunLayer, error) {
 	s, _ := x.d.extensionSnapshot()
-	if s == nil || s.Scopes[r.Owner.ScopeID] == nil || !s.Scopes[r.Owner.ScopeID].Enabled || !usesExtension(s.Scopes[r.Owner.ScopeID], x.m) {
+	if s == nil || s.Scopes[r.Owner.ScopeID] == nil || !s.Scopes[r.Owner.ScopeID].Enabled || !usesExtension(s, s.Scopes[r.Owner.ScopeID], x.m) {
 		return extension.RunLayer{}, nil
 	}
 	return x.r.RunLayer(ctx, r)

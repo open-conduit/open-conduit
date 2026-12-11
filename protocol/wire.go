@@ -674,6 +674,32 @@ type Authority struct {
 	Connection string `json:"connection,omitempty"`
 	// WorkKinds are the kinds of child Work the execution may ask for.
 	WorkKinds []WorkKind `json:"work_kinds,omitempty"`
+	// Resource is the workspace resource the Execution's binding declares,
+	// or absent (extension.BindingResource).
+	Resource *BindingResource `json:"resource,omitempty"`
+}
+
+// BindingResource is a binding's workspace resource: its provider and that
+// provider's config, passed on unread (extension.BindingResource).
+type BindingResource struct {
+	Provider string          `json:"provider"`
+	Config   json.RawMessage `json:"config,omitempty"`
+}
+
+// FromBindingResource is r on the wire, nil for nil.
+func FromBindingResource(r *extension.BindingResource) *BindingResource {
+	if r == nil {
+		return nil
+	}
+	return &BindingResource{Provider: r.Provider, Config: r.Config}
+}
+
+// Extension is r as the extension contract has it, nil for nil.
+func (r *BindingResource) Extension() *extension.BindingResource {
+	if r == nil {
+		return nil
+	}
+	return &extension.BindingResource{Provider: r.Provider, Config: r.Config}
 }
 
 // WorkKind is one kind of child Work an execution may ask for, and what to
@@ -684,14 +710,14 @@ type WorkKind struct {
 }
 
 func FromAuthority(a extension.Authority) Authority {
-	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection}
+	out := Authority{ScopeID: string(a.ScopeID), WorkID: string(a.WorkID), ExecutionID: string(a.ExecutionID), Lease: FromLeaseRef(a.Lease), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: string(a.TriggerID), Connection: a.Connection, Resource: FromBindingResource(a.Resource)}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, WorkKind{Kind: k.Kind, Description: k.Description})
 	}
 	return out
 }
 func (a Authority) Extension() extension.Authority {
-	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection}
+	out := extension.Authority{ScopeID: domain.ID(a.ScopeID), WorkID: domain.ID(a.WorkID), ExecutionID: domain.ID(a.ExecutionID), Lease: a.Lease.Domain(), ExpiresAt: a.ExpiresAt, Operations: a.Operations, EventTypes: a.EventTypes, TriggerID: domain.ID(a.TriggerID), Connection: a.Connection, Resource: a.Resource.Extension()}
 	for _, k := range a.WorkKinds {
 		out.WorkKinds = append(out.WorkKinds, extension.WorkKind{Kind: k.Kind, Description: k.Description})
 	}

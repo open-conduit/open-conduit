@@ -154,6 +154,11 @@ func (r resolvedCond) deps() []extension.Dependency {
 func (t *Tools) target(ctx context.Context, b *bound, c Cond) (issue, code Source, scope domain.ID, err error) {
 	if c.Project == "" || c.Project == string(b.work.ScopeID) {
 		issue, code, err = t.ownTracker(b)
+		if err == nil && (issue.Settings.Namespace == "" || code.Settings.Namespace == "") {
+			// Only the binding grants the repository (granted.go): no
+			// entry here brings its events, so nothing could wake the wait.
+			err = refuse("not_registered", "%s: %s is a repository this Work's binding grants, but no entry in this project takes its events, so its news can't wake you; name another project with <project>/, or wait until a time", c, code.Settings.Repo)
+		}
 		return issue, code, b.work.ScopeID, err
 	}
 	if scope, err = t.scopeNamed(ctx, c.Project); err != nil {

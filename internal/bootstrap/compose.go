@@ -619,7 +619,7 @@ func checkConfig(s *config.Snapshot, x *installed, executors map[string]extensio
 		ownContainers[c.Type] = true
 	}
 	uses := func(scope *config.EffectiveScope) bool {
-		if usesExtension(scope, x.m) {
+		if usesExtension(s, scope, x.m) {
 			return true
 		}
 		for _, e := range scope.Extensions {
@@ -802,7 +802,7 @@ func usedBy(s *config.Snapshot, m protocol.Manifest) bool {
 		return false
 	}
 	for _, scope := range s.Scopes {
-		if scope != nil && scope.Enabled && usesExtension(scope, m) {
+		if scope != nil && scope.Enabled && usesExtension(s, scope, m) {
 			return true
 		}
 	}

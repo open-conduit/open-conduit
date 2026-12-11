@@ -19,6 +19,9 @@ type RunEnvironmentRequest struct {
 	// Binding is the name of the executor binding the run is on, as the
 	// host stored it.
 	Binding string
+	// Resource is the workspace resource the run's binding declares, or
+	// nil (Authority.Resource).
+	Resource *BindingResource
 	// FilesDir is the directory the host writes the layer's files to
 	// (RunLayer.Files), so an environment variable can name one: a
 	// host-kept directory of the run's own that the run reads at the

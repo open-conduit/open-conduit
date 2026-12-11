@@ -8,6 +8,7 @@
 
 import type { Context } from "./extension.ts";
 import type {
+  BindingResource,
   Metric,
   ResourceOwner,
   Span,
@@ -69,6 +70,8 @@ export interface RunEnvironmentRequest {
   connection: string;
   /** The run's executor binding, as the host stored it. */
   binding: string;
+  /** The workspace resource the run's binding declares (provider and config), if any. */
+  resource?: BindingResource;
   /**
    * The directory the host writes the layer's files to, which the run
    * reads at the same path on the host, in a process sandbox and in a

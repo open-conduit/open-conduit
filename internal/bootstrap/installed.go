@@ -593,7 +593,7 @@ func (x *installed) Actions(scope domain.ID) map[string]extension.ActionProvider
 		return nil
 	}
 	p, ok := x.r.Actions()
-	if !ok || !usesExtension(s.Scopes[scope], x.m) {
+	if !ok || !usesExtension(s, s.Scopes[scope], x.m) {
 		return nil
 	}
 	return map[string]extension.ActionProvider{x.nameIn(s.Scopes[scope]): p}

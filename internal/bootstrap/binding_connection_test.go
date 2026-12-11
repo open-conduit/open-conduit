@@ -76,11 +76,13 @@ func bindingConnectionDaemon(t *testing.T) *daemon {
 // extensions and installed packages share, lets the extension owning a
 // connection's type resolve the secrets of a connection a binding in the
 // scope names, as well as its entries' own, and refuses a connection that
-// isn't granted, that no binding or entry names, of another type, or in a
-// scope without one of the extension's entries.
+// isn't granted, that no binding or entry names, or of another type. In a
+// scope without one of its entries, a binding's connection is its only
+// when it serves toolbelt operations, which act as the connection there
+// (#1101).
 func TestBindingConnectionSecrets(t *testing.T) {
 	d := bindingConnectionDaemon(t)
-	acme := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil)
+	acme := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, true)
 	ctx := context.Background()
 	for conn, want := range map[string]string{"acme-main": "main-token", "acme-reviewer": "reviewer-token"} {
 		got, err := acme(ctx, "work", conn, []string{"token"})
@@ -95,7 +97,6 @@ func TestBindingConnectionSecrets(t *testing.T) {
 		{"not granted or named", "work", "acme-spare", []string{"token"}},
 		{"of another type", "work", "other-bot", []string{"token"}},
 		{"granted but named by no binding", "unbound", "acme-reviewer", []string{"token"}},
-		{"named by a binding where the extension has no entry", "bare", "acme-reviewer", []string{"token"}},
 		{"a name the connection does not have", "work", "acme-reviewer", []string{"password"}},
 		{"an unknown connection", "work", "nope", []string{"token"}},
 	}
@@ -104,8 +105,20 @@ func TestBindingConnectionSecrets(t *testing.T) {
 			t.Errorf("%s: %v %v", c.name, got, err)
 		}
 	}
+	// Where the extension has no entry, the binding's connection is its
+	// for its operations; without operations it isn't.
+	if got, err := acme(ctx, "bare", "acme-reviewer", []string{"token"}); err != nil || got["token"] != "reviewer-token" {
+		t.Fatalf("named by a binding where the extension has no entry: %v %v", got, err)
+	}
+	quiet := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, false)
+	if got, err := quiet(ctx, "bare", "acme-reviewer", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
+		t.Errorf("no entry and no operations: %v %v", got, err)
+	}
+	if got, err := quiet(ctx, "work", "acme-reviewer", []string{"token"}); err != nil || got["token"] != "reviewer-token" {
+		t.Errorf("an entry and no operations: %v %v", got, err)
+	}
 	// The other type's owner gets its connection; acme's are refused to it.
-	other := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"other": true}, nil)
+	other := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"other": true}, nil, true)
 	if got, err := other(ctx, "work", "other-bot", []string{"token"}); err != nil || got["token"] != "other-token" {
 		t.Fatalf("other-bot to its owner: %v %v", got, err)
 	}
@@ -138,6 +151,18 @@ func TestBindingConnectionConfigure(t *testing.T) {
 	}
 	if _, ok := got["bare"]; ok {
 		t.Fatal("a scope without the extension's entry was configured")
+	}
+	// Every scope's binding connections, entry or not, so an operation can
+	// act as one in a scope that takes no events from the extension.
+	scoped := map[string][]protocol.ConnectionEntry{}
+	for _, sc := range params.BindingConnections {
+		scoped[sc.ScopeID] = sc.Connections
+	}
+	if !reflect.DeepEqual(scoped["bare"], want) || !reflect.DeepEqual(scoped["work"], want) {
+		t.Fatalf("scope binding connections: %+v", params.BindingConnections)
+	}
+	if _, ok := scoped["unbound"]; ok {
+		t.Fatalf("a scope whose bindings name no connection: %+v", scoped["unbound"])
 	}
 	other := d.configureParams(map[string]bool{"acme": true}, map[string]bool{"other": true})
 	for _, e := range other.Entries {
@@ -215,7 +240,7 @@ func (containerTestExecutor) Capabilities() domain.Capabilities {
 // connection (that is the executor's).
 func TestContainerConnectionSecrets(t *testing.T) {
 	d := containerConnectionDaemon(t)
-	cloud := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, map[string]bool{"pod": true})
+	cloud := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, map[string]bool{"pod": true}, false)
 	ctx := context.Background()
 	for conn, want := range map[string]string{"cloud-a": "account-a-token", "cloud-b": "account-b-token"} {
 		got, err := cloud(ctx, "pods", conn, []string{"token"})
@@ -230,7 +255,7 @@ func TestContainerConnectionSecrets(t *testing.T) {
 	}
 	// Negative control: without its container types the package is
 	// refused even where its containers name the connection, as before.
-	if _, err := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, nil)(ctx, "pods", "cloud-a", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
+	if _, err := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, nil, false)(ctx, "pods", "cloud-a", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
 		t.Fatalf("without container types: %v", err)
 	}
 }

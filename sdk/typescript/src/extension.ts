@@ -2785,6 +2785,7 @@ export class Server {
             owner: p.owner,
             connection: p.connection ?? "",
             binding: p.binding ?? "",
+            ...(p.resource !== undefined ? { resource: p.resource } : {}),
             filesDir: p.files_dir ?? "",
           },
           { host: this.host, signal },

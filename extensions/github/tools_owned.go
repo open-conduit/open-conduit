@@ -18,13 +18,14 @@ import (
 
 // Code work for Work that owns no GitHub issue: a Slack thread, a job, a
 // webhook delivery, an operator's Work or child Work, in a scope that
-// registers the repository. Such Work opens PRs from a branch it names in a
+// registers the repository or with a binding that grants it (granted.go). Such Work opens PRs from a branch it names in a
 // repository its scope registers (the PR operations' repo rule), lists and
 // edits the PRs it opened, and hears their news. A PR it opens becomes its
 // own through TypePullOwned, which the tools accept for it once the PR is
 // open and the `github` route turns into the PR's key (PullKey) on the
 // Work: the key the PR's observations carry when no tracker issue claims
-// the PR. Nothing here reads the prompt to choose the repository or the
+// the PR. A PR in a repository only the binding grants is opened but not
+// owned: no entry brings its news. Nothing here reads the prompt to choose the repository or the
 // owner: the scope's registrations and the Work's durable keys decide.
 
 // PullOwned is the SchemaPullOwned payload: the entry (by namespace), its
@@ -133,8 +134,8 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
 		out["repo"], out["base"] = src.Settings.Repo, base
 	case errors.As(err, &op) && op.Code == "repo_required":
 		var repos []string
-		for _, s := range t.o.Sources() {
-			if s.Settings.Scope == string(b.work.ScopeID) && !slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, s.Settings.Repo) }) {
+		for _, s := range t.scopeSources(b) {
+			if !slices.ContainsFunc(repos, func(r string) bool { return strings.EqualFold(r, s.Settings.Repo) }) {
 				repos = append(repos, s.Settings.Repo)
 			}
 		}
@@ -216,6 +217,12 @@ func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (an
 	out := map[string]any{"state": "open", "number": p.Number, "url": p.HTMLURL, "repo": repo}
 	if note != "" {
 		out["note"] = note
+	}
+	if src.Settings.Namespace == "" {
+		// Only the binding grants the repository: no entry brings its
+		// events to the scope, so there is nothing to give the PR to.
+		out["note"] = "the PR is open; no entry in this project takes " + repo + "'s events, so its checks and reviews won't reach you"
+		return out, nil
 	}
 	if err := t.own(ctx, b, src, p); err != nil {
 		if !errors.Is(err, inproc.ErrCausalLimit) && !errors.Is(err, errNoOwner) {

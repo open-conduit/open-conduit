@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/url"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -207,4 +209,93 @@ func gitBotCheck(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResu
 	}
 	sort.Strings(check.Items)
 	return check
+}
+
+// accessCheck says, for each binding that can reach GitHub (it names a
+// `github` connection or is granted a GitHub operation), which
+// repositories its runs may use and where each comes from: an entry of its
+// scope, or its own git resource on its `github` connection (granted.go).
+// It warns about a binding whose git resource names a GitHub repository it
+// can't use: one on another host than its connection's, or one with no
+// `github` connection to act as and no entry registering it.
+func accessCheck(_ context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
+	check := inproc.CheckResult{Name: "github_access", Status: inproc.CheckOK, Code: "ok"}
+	warn := func(code, item string) {
+		if check.Status == inproc.CheckOK {
+			check.Status, check.Code = inproc.CheckWarn, code
+		}
+		check.Items = append(check.Items, item)
+	}
+	hosts := map[string]string{}
+	for _, c := range cfg.Connections {
+		if c.Type != Type {
+			continue
+		}
+		if conn, err := ParseConnection(c.Config); err == nil {
+			hosts[c.ID] = webHost(conn.APIURL)
+		}
+	}
+	n := 0
+	for _, scope := range cfg.Scopes {
+		var entries []string
+		for _, x := range scope.Entries {
+			if s, err := ParseExtension(x.Config, x.SecretNames); x.Type == Type && err == nil && !slices.Contains(entries, s.Repo+" (entry "+x.Name+")") {
+				entries = append(entries, s.Repo+" (entry "+x.Name+")")
+			}
+		}
+		for _, b := range scope.Bindings {
+			host, own := hosts[b.Connection]
+			reaches := own || slices.ContainsFunc(b.Operations, func(op string) bool {
+				return strings.HasPrefix(op, Type+".") || strings.HasPrefix(op, "@"+Type+".")
+			})
+			var resHost, resRepo string
+			var cloned bool
+			if b.Resource != nil {
+				resHost, resRepo, cloned = ResourceRepository(b.Resource.Provider, b.Resource.Config)
+			}
+			if !reaches && !cloned {
+				continue
+			}
+			name := scope.ID + "/" + b.Name
+			repos := slices.Clone(entries)
+			registered := slices.ContainsFunc(entries, func(e string) bool { return strings.HasPrefix(strings.ToLower(e), strings.ToLower(resRepo)+" ") })
+			switch {
+			case !cloned || registered:
+			case own && strings.EqualFold(host, resHost):
+				repos = append(repos, resRepo+" (binding resource, as "+b.Connection+")")
+			case own:
+				warn("resource_other_host", fmt.Sprintf("%s: its git resource %s is on %s, but its connection %s reaches %s, so it gets no GitHub access to it", name, resRepo, resHost, b.Connection, host))
+			case resHost == "github.com" || slices.Contains(slices.Collect(maps.Values(hosts)), resHost):
+				warn("resource_no_connection", fmt.Sprintf("%s: clones %s but names no github connection and no entry registers it, so it gets no GitHub access to it (a private repository won't clone); set the binding's connection", name, resRepo))
+			}
+			if !reaches {
+				continue
+			}
+			n++
+			if len(repos) == 0 {
+				check.Items = append(check.Items, name+": may use no GitHub repository")
+				continue
+			}
+			sort.Strings(repos)
+			check.Items = append(check.Items, name+": may use "+strings.Join(repos, ", "))
+		}
+	}
+	if n == 0 && check.Status == inproc.CheckOK {
+		check.Status, check.Code = inproc.CheckInfo, "not_configured"
+	}
+	sort.Strings(check.Items)
+	return check
+}
+
+// webHost is the web host of a GitHub API URL: github.com for
+// api.github.com, else the URL's own host (an Enterprise server).
+func webHost(api string) string {
+	u, err := url.Parse(api)
+	if err != nil {
+		return ""
+	}
+	if u.Host == "api.github.com" {
+		return "github.com"
+	}
+	return strings.ToLower(u.Hostname())
 }

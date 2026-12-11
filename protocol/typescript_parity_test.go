@@ -36,6 +36,8 @@ var typescriptWire = map[string]any{
 	"InitializeResult":                      protocol.InitializeResult{},
 	"ConnectionEntry":                       protocol.ConnectionEntry{},
 	"ConfigEntry":                           protocol.ConfigEntry{},
+	"ScopeConnections":                      protocol.ScopeConnections{},
+	"BindingResource":                       protocol.BindingResource{},
 	"KVState":                               protocol.KVState{},
 	"ConfigureParams":                       protocol.ConfigureParams{},
 	"ConfigureResult":                       protocol.ConfigureResult{},
@@ -347,7 +349,7 @@ var typescriptWire = map[string]any{
 // Messages the SDK decodes (the host sends them); the rest it only sends.
 var typescriptInbound = map[string]bool{
 	"Payload": true, "Key": true, "Event": true, "AcceptedEvent": true, "DisplayLink": true, "Display": true, "Work": true, "PendingInput": true,
-	"LeaseRef": true, "Authority": true, "HostInfo": true, "InitializeParams": true, "ConnectionEntry": true, "ConfigEntry": true,
+	"LeaseRef": true, "Authority": true, "HostInfo": true, "InitializeParams": true, "ConnectionEntry": true, "ConfigEntry": true, "ScopeConnections": true, "BindingResource": true,
 	"KVState": true, "ConfigureParams": true, "ValidateParams": true, "OperationParams": true, "TaskRunParams": true,
 	"CheckRunParams": true, "KVEntry": true, "KVGetResult": true, "KVListResult": true, "EventAcceptResult": true,
 	"SecretResolveResult": true, "UnresolvedSecret": true, "SecretUnresolvedResult": true, "ArtifactCreateResult": true, "ArtifactRef": true,

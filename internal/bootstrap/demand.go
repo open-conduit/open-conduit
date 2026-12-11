@@ -394,7 +394,7 @@ func packageUsed(s *config.Snapshot, m protocol.Manifest) bool {
 		if scope == nil {
 			continue
 		}
-		if serves(scope.SecretRefs) || usesExtension(scope, m) {
+		if serves(scope.SecretRefs) || usesExtension(s, scope, m) {
 			return true
 		}
 		// An entry that runs its processes in a sandbox uses the sandbox's

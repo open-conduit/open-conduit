@@ -754,6 +754,7 @@ func (c *ConfigService) Grant(events func() []string, describe func(config.Effec
 			return grant, nil
 		}
 		grant.Connection = binding.Connection
+		grant.Resource = binding.Resource.Declared()
 		for _, kind := range binding.WorkKinds {
 			if c.Authorize(ctx, runtime.AuthorityCheck{ScopeID: state.ScopeID, Binding: state.Binding.Name, Operation: extension.CreateWork, WorkKind: kind}) == nil {
 				k := extension.WorkKind{Kind: kind}
@@ -868,6 +869,21 @@ func (c *ConfigService) Isolation(_ context.Context, state runtime.AttemptState)
 		return "", nil
 	}
 	return cs.IsolationScope, nil
+}
+
+// BindingResource is the workspace resource the attempt's pinned binding
+// declares (nil for none), as Grant pins it into the toolbelt's authority.
+func (c *ConfigService) BindingResource(state runtime.AttemptState) *extension.BindingResource {
+	pinned := c.snapshotFor(state.Generation)
+	if pinned == nil {
+		pinned, _ = c.Current()
+	}
+	if s, ok := pinned.Scope(state.ScopeID); ok {
+		if b, ok := s.Binding(state.Binding.Name); ok {
+			return b.Resource.Declared()
+		}
+	}
+	return nil
 }
 
 // Connection is the connection the attempt's pinned binding names ("" for

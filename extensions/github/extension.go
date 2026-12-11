@@ -32,6 +32,9 @@ type Extension struct {
 	host    inproc.Host
 	started bool
 	entries []protocol.ConfigEntry
+	// bound are the connections each scope's bindings name, entry or not
+	// (protocol.ConfigureParams.BindingConnections).
+	bound   []protocol.ScopeConnections
 	clients *Writers
 
 	// own is the entries the extension registers itself (New); nil when
@@ -117,7 +120,7 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 // and those its scope's bindings name.
 func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 	x.mu.Lock()
-	x.entries = p.Entries
+	x.entries, x.bound = p.Entries, p.BindingConnections
 	x.mu.Unlock()
 	if x.own != nil {
 		x.register(p)
@@ -136,8 +139,8 @@ func (x *Extension) now() time.Time {
 }
 
 // connection resolves a connection the extension may act as in scope (an
-// entry's own, or one a binding there names) from the configured entries,
-// with its secrets through the host's scoped resolver.
+// entry's own, or one a binding there names, entry or not) from what
+// configure sent, with its secrets through the host's scoped resolver.
 func (x *Extension) connection(scope domain.ID, id string) (json.RawMessage, SecretFunc, bool) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -145,24 +148,30 @@ func (x *Extension) connection(scope domain.ID, id string) (json.RawMessage, Sec
 		return nil, nil, false
 	}
 	resolve := x.host.Secrets
+	var conns []protocol.ConnectionEntry
 	for _, e := range x.entries {
 		if e.ScopeID != string(scope) {
 			continue
 		}
-		conns := append([]protocol.ConnectionEntry(nil), e.BindingConnections...)
+		conns = append(conns, e.BindingConnections...)
 		if e.Connection != nil {
 			conns = append(conns, *e.Connection)
 		}
-		for _, c := range conns {
-			if c.ID == id && c.Type == Type {
-				return c.Config, func(ctx context.Context, name string) (string, error) {
-					v, err := resolve(ctx, scope, id, []string{name})
-					if err != nil {
-						return "", ErrCredential
-					}
-					return v[name], nil
-				}, true
-			}
+	}
+	for _, sc := range x.bound {
+		if sc.ScopeID == string(scope) {
+			conns = append(conns, sc.Connections...)
+		}
+	}
+	for _, c := range conns {
+		if c.ID == id && c.Type == Type {
+			return c.Config, func(ctx context.Context, name string) (string, error) {
+				v, err := resolve(ctx, scope, id, []string{name})
+				if err != nil {
+					return "", ErrCredential
+				}
+				return v[name], nil
+			}, true
 		}
 	}
 	return nil, nil, false
@@ -208,11 +217,12 @@ func (x *Extension) registrations(ctx context.Context) View {
 
 // Checks are `github` (registration, rate-limit, reconcile and projection
 // state per entry, with no service calls), the configuration checks
-// `github_capability` and `git_bot` (doctor.go, offline too) and, under
+// `github_capability`, `git_bot` and `github_access` (doctor.go, offline
+// too) and, under
 // check_secrets, `github_auth` (each entry's credentials and those of the
 // connections its scope's bindings name, by reading its repository).
 func (x *Extension) Checks() []inproc.Check {
-	return []inproc.Check{{Run: x.check}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Deep: true, Run: x.authCheck}}
+	return []inproc.Check{{Run: x.check}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, {Deep: true, Run: x.authCheck}}
 }
 
 func rank(status string) int {

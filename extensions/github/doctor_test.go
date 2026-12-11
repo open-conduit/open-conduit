@@ -115,3 +115,51 @@ func TestGitBotCheck(t *testing.T) {
 		t.Errorf("not granted github.git.credential: %+v", c)
 	}
 }
+
+// TestAccessCheck: the check lists, for each binding that reaches GitHub,
+// the repositories it may use and where each comes from (an entry, or its
+// own git resource on its github connection), and warns about a git
+// resource on GitHub the binding can't use: on another host than its
+// connection's, or with no github connection and no entry for it (#1101).
+func TestAccessCheck(t *testing.T) {
+	git := func(url string) *protocol.CheckResource {
+		return &protocol.CheckResource{Provider: "git", Config: json.RawMessage(`{"repository":"` + url + `","mode":"clone"}`)}
+	}
+	conns := []protocol.CheckConnection{
+		{ID: "github", Type: Type, Config: json.RawMessage(`{"auth":"app","app_id":"42"}`)},
+		{ID: "ghe", Type: Type, Config: json.RawMessage(`{"api_url":"https://ghe.example/api/v3","auth":"app","app_id":"42"}`)},
+	}
+	entry := protocol.CheckEntry{Name: "widgets", Type: Type, Config: json.RawMessage(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets"}`)}
+	cfg := protocol.CheckConfig{Connections: conns, Scopes: []protocol.CheckScope{
+		{ID: "eng", Entries: []protocol.CheckEntry{entry}, Bindings: []protocol.CheckBinding{
+			{Name: "agent", Operations: []string{OpContext}},
+			{Name: "both", Connection: "github", Resource: git("https://github.com/octo/gadgets.git")},
+		}},
+		{ID: "chat", Bindings: []protocol.CheckBinding{
+			{Name: "answerer", Connection: "github", Resource: git("https://github.com/octo/web.git")},
+			{Name: "elsewhere", Connection: "ghe", Resource: git("https://github.com/octo/web.git")},
+			{Name: "plain", Resource: git("https://gitlab.com/octo/web.git")},
+		}},
+	}}
+	c := accessCheck(context.Background(), cfg)
+	want := []string{
+		"chat/answerer: may use octo/web (binding resource, as github)",
+		"chat/elsewhere: its git resource octo/web is on github.com, but its connection ghe reaches ghe.example, so it gets no GitHub access to it",
+		"chat/elsewhere: may use no GitHub repository",
+		"eng/agent: may use octo/widgets (entry widgets)",
+		"eng/both: may use octo/gadgets (binding resource, as github), octo/widgets (entry widgets)",
+	}
+	if c.Name != "github_access" || c.Status != inproc.CheckWarn || c.Code != "resource_other_host" || strings.Join(c.Items, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%s %s %s:\n%s", c.Name, c.Status, c.Code, strings.Join(c.Items, "\n"))
+	}
+	// A git resource on GitHub with no github connection to act as.
+	cfg.Scopes = []protocol.CheckScope{{ID: "chat", Bindings: []protocol.CheckBinding{{Name: "cloner", Resource: git("git@github.com:octo/web.git")}}}}
+	if c := accessCheck(context.Background(), cfg); c.Code != "resource_no_connection" || len(c.Items) != 1 || !strings.Contains(c.Items[0], "chat/cloner: clones octo/web") {
+		t.Fatalf("no connection: %+v", c)
+	}
+	// Nothing reaches GitHub.
+	cfg.Scopes = []protocol.CheckScope{{ID: "chat", Bindings: []protocol.CheckBinding{{Name: "plain", Resource: git("https://gitlab.com/octo/web.git")}}}}
+	if c := accessCheck(context.Background(), cfg); c.Status != inproc.CheckInfo || c.Code != "not_configured" || len(c.Items) != 0 {
+		t.Fatalf("no GitHub binding: %+v", c)
+	}
+}

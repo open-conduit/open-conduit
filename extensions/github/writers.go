@@ -3,6 +3,7 @@ package github
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,9 @@ type Writers struct {
 
 	mu      sync.Mutex
 	clients map[string]writerClient
+	// http is what a client goes out over when no entry's client is given
+	// (UseHTTP).
+	http *http.Client
 }
 
 type writerClient struct {
@@ -48,8 +52,18 @@ func NewWriters(conn ConnectionFunc, now func() time.Time) *Writers {
 	return &Writers{conn: conn, now: now, clients: map[string]writerClient{}}
 }
 
+// UseHTTP sets the HTTP client a connection's client goes out over when
+// Client is given no entry's client to share (a binding's connection in a
+// scope with no entry of this extension's); nil is a default client.
+func (w *Writers) UseHTTP(h *http.Client) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.http = h
+}
+
 // Client is the client of connection id in scope, which must reach the same
-// GitHub as the entry's client, and goes out over the entry's HTTP client.
+// GitHub as the entry's client, and goes out over the entry's HTTP client;
+// with no entry's client (nil), it reaches the connection's own GitHub.
 // It returns errNotWriter when the extension may not act as id, and
 // ErrWriter when id can't be used.
 func (w *Writers) Client(scope domain.ID, id string, entry *Client) (*Client, error) {
@@ -62,7 +76,14 @@ func (w *Writers) Client(scope domain.ID, id string, entry *Client) (*Client, er
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	key := string(scope) + "\x00" + id
+	// A client made to share an entry's HTTP client and budgets, after the
+	// API check against it, is kept apart from one made without an entry
+	// (a binding's repository in a scope with none), so neither is handed
+	// out in the other's place.
+	key := string(scope) + "\x00" + id + "\x00"
+	if entry != nil {
+		key += entry.api
+	}
 	if c, ok := w.clients[key]; ok && c.config == string(raw) {
 		return c.client, nil
 	}
@@ -73,7 +94,7 @@ func (w *Writers) Client(scope domain.ID, id string, entry *Client) (*Client, er
 	if entry != nil && !strings.EqualFold(cfg.APIURL, entry.api) {
 		return nil, ErrWriter
 	}
-	opts := ClientOptions{Now: w.now}
+	opts := ClientOptions{Now: w.now, HTTP: w.http}
 	if entry != nil {
 		opts.HTTP, opts.Budgets = entry.base, entry.tr.budgets
 	}

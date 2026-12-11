@@ -358,6 +358,15 @@ type Resource struct {
 	PassEnv []string `json:"pass_env,omitempty"`
 }
 
+// Declared is the resource as an extension sees it on a call's authority
+// (extension.BindingResource), nil for nil.
+func (r *Resource) Declared() *extension.BindingResource {
+	if r == nil {
+		return nil
+	}
+	return &extension.BindingResource{Provider: r.Provider, Config: slices.Clone(r.Config)}
+}
+
 // Sandbox is a binding's process sandbox (B09): the provider and its
 // opaque policy, checked by the provider.
 type Sandbox struct {
