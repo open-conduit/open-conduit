@@ -205,6 +205,48 @@ func (probeExecutor) VersionProbe(raw json.RawMessage) ([]string, []string) {
 	return []string{"tool", "--version", string(raw)}, []string{"PATH=/bin"}
 }
 
+// needingExecutor needs the host its binding config names.
+type needingExecutor struct{ extension.Executor }
+
+func (needingExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{string(raw)}}
+}
+
+// TestExecutorNeeds: validate's executor_needs kind answers with what every
+// confined launch of a binding config needs (extension.LaunchNeeder) and
+// never reaches Validate. An executor without the interface answers none
+// (the negative control).
+func TestExecutorNeeds(t *testing.T) {
+	validated := false
+	ext := &sdk.Extension{Manifest: manifest(),
+		Executors: map[string]extension.Executor{"needing": needingExecutor{}, "plain": struct{ extension.Executor }{}},
+		Validate: func(context.Context, protocol.ValidateParams) error {
+			validated = true
+			return errors.New("not for this kind")
+		},
+	}
+	host, _, _ := serve(t, ext)
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	needs := func(typ string) (*protocol.SandboxNeeds, error) {
+		t.Helper()
+		var out protocol.ValidateResult
+		err := host.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: typ, Config: json.RawMessage(`"api.example.com"`)}, &out)
+		return out.Needs, err
+	}
+	if n, err := needs("needing"); err != nil || n == nil || !slices.Equal(n.Hosts, []string{`"api.example.com"`}) || !slices.Equal(n.Write, []string{"{workspace}"}) {
+		t.Fatalf("needs %+v: %v", n, err)
+	}
+	if n, err := needs("plain"); err != nil || n != nil {
+		t.Fatalf("an executor without LaunchNeeder needs %+v: %v", n, err)
+	}
+	if validated {
+		t.Fatal("executor_needs reached Validate")
+	}
+}
+
 // TestExecutorProbe: validate's executor_probe kind answers with the
 // executor's version probe (extension.VersionProber) and never reaches
 // Validate. An executor without the interface answers none (the negative

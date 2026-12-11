@@ -153,6 +153,17 @@ func (c Config) apiHost() string {
 	return openaiHost
 }
 
+// LaunchNeeds is what every confined launch of a binding config needs
+// (extension.LaunchNeeder): to write its working directory and to reach its
+// model's API; none for a config the executor refuses.
+func LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	c, err := ParseConfig(raw)
+	if err != nil {
+		return extension.SandboxNeeds{}
+	}
+	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{c.apiHost()}}
+}
+
 // VersionProbe is `<binary> --version` with the PATH a container launch
 // runs it with (extension.VersionProber), so a container binding's codex
 // is checked in its image; none for a config the executor refuses.

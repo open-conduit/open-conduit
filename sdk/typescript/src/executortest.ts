@@ -155,6 +155,8 @@ export interface TestExecutor {
   versionProbe(
     config: unknown,
   ): Promise<{ argv: string[]; env: string[] } | undefined>;
+  /** What every confined launch of a binding config needs (validate executor_needs), undefined when undeclared, none or the call fails. */
+  launchNeeds(config: unknown): Promise<SandboxNeeds | undefined>;
   /** A binding config adapted to its included folder (validate executor_folder), unchanged when undeclared; a refusal throws, as the host refuses the binding. */
   folderConfig(
     config: unknown,
@@ -183,6 +185,7 @@ export interface ExecutorWiring {
         resource_mode?: boolean;
         playbook?: boolean;
         version_probe?: boolean;
+        launch_needs?: boolean;
         folder_config?: boolean;
       }
     | undefined;
@@ -398,6 +401,14 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
       );
       if (!probe?.argv?.length) return undefined;
       return { argv: probe.argv, env: probe.env ?? [] };
+    },
+    launchNeeds: async (config) => {
+      if (!decl.launch_needs) return undefined;
+      return quietly(
+        async () =>
+          (await validate("executor_needs", { config: config ?? {} })).needs,
+        undefined,
+      );
     },
     folderConfig: async (config, folder, resource) => {
       if (!decl.folder_config) return config;

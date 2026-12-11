@@ -28,7 +28,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		switch p.Kind {
-		case protocol.ValidateResourceMode, protocol.ValidateResourceSandbox, protocol.ValidateResourceSite, protocol.ValidateExecutorMode, protocol.ValidateExecutorPlaybook, protocol.ValidateExecutorProbe, protocol.ValidateExecutorFolder:
+		case protocol.ValidateResourceMode, protocol.ValidateResourceSandbox, protocol.ValidateResourceSite, protocol.ValidateExecutorMode, protocol.ValidateExecutorPlaybook, protocol.ValidateExecutorProbe, protocol.ValidateExecutorNeeds, protocol.ValidateExecutorFolder:
 			return s.workspaceCheck(p)
 		}
 		if s.ext.Validate != nil {
@@ -785,7 +785,8 @@ var _ extension.SetupHost = (*setupHost)(nil)
 // (extension.ResourceSandboxChecker) and the mode a binding config makes an
 // executor request (extension.ResourceModer), and the playbook a binding
 // config starts its turns on (extension.PlaybookNamer), the command that
-// shows the executor is installed (extension.VersionProber), and a binding config
+// shows the executor is installed (extension.VersionProber), what every
+// confined launch of a binding config needs (extension.LaunchNeeder), and a binding config
 // adapted to the included folder it comes from (extension.FolderConfigurer).
 // A type that doesn't implement the interface names no mode, passes the
 // sandbox check and keeps its config, as a first-party registration without
@@ -819,6 +820,12 @@ func (s *Server) workspaceCheck(p protocol.ValidateParams) (any, error) {
 		if v, ok := s.ext.Executors[p.Type].(extension.VersionProber); ok {
 			if argv, env := v.VersionProbe(p.Config); len(argv) > 0 {
 				return protocol.ValidateResult{Probe: &protocol.Probe{Argv: argv, Env: env}}, nil
+			}
+		}
+	case protocol.ValidateExecutorNeeds:
+		if n, ok := s.ext.Executors[p.Type].(extension.LaunchNeeder); ok {
+			if needs := protocol.FromSandboxNeeds(n.LaunchNeeds(p.Config)); !needs.Empty() {
+				return protocol.ValidateResult{Needs: &needs}, nil
 			}
 		}
 	case protocol.ValidateExecutorFolder:

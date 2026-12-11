@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -652,6 +653,31 @@ func TestGuardLaunchAtSiteUnderALink(t *testing.T) {
 	guard.Needs.Write = append(guard.Needs.Write, filepath.Join(link, "private"))
 	if _, err := extension.GuardLaunch(guard); !errors.Is(err, extension.ErrSandboxDenied) {
 		t.Fatalf("a need beside the site's workspace in the state: %v, want ErrSandboxDenied", err)
+	}
+}
+
+// TestContainerShortfall: the needs a grant can be seen never to satisfy
+// before any launch, and none where only the attempt's paths could tell.
+func TestContainerShortfall(t *testing.T) {
+	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}, Read: []string{"{run}/mcp.json", "~/.config/tool"}, Hosts: []string{"api.anthropic.com"}}
+	for _, tc := range []struct {
+		name string
+		cfg  extension.ContainerConfig
+		want []string
+	}{
+		{"empty", extension.ContainerConfig{}, []string{"host api.anthropic.com", "read ~/.config/tool", "write {workspace}"}},
+		{"covered", func() extension.ContainerConfig {
+			c := extension.ContainerConfig{Write: []string{"{workspace}"}, Read: []string{"~/.config"}}
+			c.Network.Allow = []string{"*.anthropic.com"}
+			return c
+		}(), nil},
+		{"only {workspace} beneath", extension.ContainerConfig{Write: []string{"{workspace}/src"}}, []string{"host api.anthropic.com", "write {workspace}"}},
+		{"an absolute entry might hold either", extension.ContainerConfig{Write: []string{"/srv"}}, []string{"host api.anthropic.com"}},
+		{"{run} entries hold neither", extension.ContainerConfig{Write: []string{"{run}/x"}}, []string{"host api.anthropic.com", "read ~/.config/tool", "write {workspace}"}},
+	} {
+		if got := extension.ContainerShortfall(tc.cfg, needs); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 

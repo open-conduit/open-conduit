@@ -1,6 +1,7 @@
 // An executor's brokers and its remaining answers: the sandbox and
 // container brokers a run reaches through the host, the validate kinds
-// executor_mode, executor_playbook, executor_probe and executor_folder,
+// executor_mode, executor_playbook, executor_probe, executor_needs and
+// executor_folder,
 // and the container_attach and interactive_launch controls, each through
 // the test host as the host reaches them, with a negative control for each.
 
@@ -319,6 +320,31 @@ describe("executor answers", () => {
     );
     after(() => empty.close());
     assert.equal(await empty.executor("hooks").versionProbe({}), undefined);
+  });
+
+  it("names what every launch of a binding config needs", async () => {
+    const h = await testHost(
+      only({
+        config: Config,
+        launchNeeds: (c) =>
+          c.program
+            ? { write: ["{workspace}"], hosts: [`${c.program}.example.com`] }
+            : undefined,
+      }),
+    );
+    after(() => h.close());
+    const x = h.executor("hooks");
+    assert.deepEqual(await x.launchNeeds({ program: "steps" }), {
+      write: ["{workspace}"],
+      hosts: ["steps.example.com"],
+    });
+    // Negative control: no program, no needs, rather than an empty set.
+    assert.equal(await x.launchNeeds({}), undefined);
+    const empty = await testHost(
+      only({ config: Config, launchNeeds: () => ({ hosts: [] }) }),
+    );
+    after(() => empty.close());
+    assert.equal(await empty.executor("hooks").launchNeeds({}), undefined);
   });
 
   it("adapts a binding config to its included folder, refusing what it can't", async () => {

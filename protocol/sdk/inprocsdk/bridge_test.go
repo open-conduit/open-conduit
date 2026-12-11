@@ -500,6 +500,9 @@ func (*liveExecutor) Playbook(json.RawMessage) string     { return "operate" }
 func (*liveExecutor) VersionProbe(json.RawMessage) ([]string, []string) {
 	return []string{"agent", "--version"}, nil
 }
+func (*liveExecutor) LaunchNeeds(json.RawMessage) extension.SandboxNeeds {
+	return extension.SandboxNeeds{Hosts: []string{"api.example.com"}}
+}
 func (e *liveExecutor) Live(_ context.Context, execution domain.ID, tail int64) ([]extension.LiveOutput, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -525,8 +528,8 @@ func TestLiveAndContainerAttachAreCarried(t *testing.T) {
 		t.Fatal(err)
 	}
 	decl := b.Extension().Manifest.Provides.Executors
-	if len(decl) != 1 || !decl[0].Controls.Live || !decl[0].Controls.ContainerAttach || !decl[0].ResourceMode || !decl[0].Playbook || !decl[0].VersionProbe {
-		t.Fatalf("executors %+v, want live and container_attach controls, resource_mode, playbook and version_probe", decl)
+	if len(decl) != 1 || !decl[0].Controls.Live || !decl[0].Controls.ContainerAttach || !decl[0].ResourceMode || !decl[0].Playbook || !decl[0].VersionProbe || !decl[0].LaunchNeeds {
+		t.Fatalf("executors %+v, want live and container_attach controls, resource_mode, playbook, version_probe and launch_needs", decl)
 	}
 	h := sdktest.New(t, b.Extension())
 	ctx := context.Background()

@@ -70,6 +70,12 @@ const (
 	// binding's executor config; the answer is a ValidateResult whose
 	// Probe is the command, nil for none.
 	ValidateExecutorProbe = "executor_probe"
+	// ValidateExecutorNeeds asks an executor declared with launch_needs
+	// what every confined launch of a binding config needs
+	// (extension.LaunchNeeder). Type is the executor, Config the binding's
+	// executor config; the answer is a ValidateResult whose Needs are the
+	// needs, nil for none.
+	ValidateExecutorNeeds = "executor_needs"
 	// ValidateExecutorFolder adapts a binding from an included folder's
 	// config, for an executor declared with folder_config. Type is the
 	// executor, Config the binding's executor config, Folder the included
@@ -128,7 +134,8 @@ type ValidateParams struct {
 
 // ValidateResult is the answer to validate: empty for a check, the mode
 // for kinds resource_mode and executor_mode, the playbook for kind
-// executor_playbook, the probe for kind executor_probe, the adapted config for kind executor_folder, and for
+// executor_playbook, the probe for kind executor_probe, the needs for kind
+// executor_needs, the adapted config for kind executor_folder, and for
 // kind executor the
 // warnings config check shows about a valid binding config
 // (extension.ConfigWarner): fixed sentences that never echo config values.
@@ -164,9 +171,11 @@ type ValidateParams struct {
 // operation.wait rather than served through operation.call. The host keeps
 // them with the describe lines.
 type ValidateResult struct {
-	Mode      string          `json:"mode,omitempty"`
-	Playbook  string          `json:"playbook,omitempty"`
-	Probe     *Probe          `json:"probe,omitempty"`
+	Mode     string `json:"mode,omitempty"`
+	Playbook string `json:"playbook,omitempty"`
+	Probe    *Probe `json:"probe,omitempty"`
+	// Needs answers ValidateExecutorNeeds.
+	Needs     *SandboxNeeds   `json:"needs,omitempty"`
 	Config    json.RawMessage `json:"config,omitempty"`
 	Warnings  []string        `json:"warnings,omitempty"`
 	Describe  []DescribeLine  `json:"describe,omitempty"`
@@ -1121,6 +1130,12 @@ type SandboxNeeds struct {
 func FromSandboxNeeds(n extension.SandboxNeeds) SandboxNeeds {
 	return SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets}
 }
+
+// Empty reports whether n names no need.
+func (n SandboxNeeds) Empty() bool {
+	return len(n.Read)+len(n.Write)+len(n.ReadOnly)+len(n.Deny)+len(n.Hosts)+len(n.Sockets) == 0
+}
+
 func (n SandboxNeeds) Extension() extension.SandboxNeeds {
 	return extension.SandboxNeeds{Read: n.Read, Write: n.Write, ReadOnly: n.ReadOnly, Deny: n.Deny, Hosts: n.Hosts, Sockets: n.Sockets}
 }

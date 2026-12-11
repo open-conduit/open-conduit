@@ -243,6 +243,21 @@ func TestCodexContainerProvider(t *testing.T) {
 	}
 }
 
+// TestCodexLaunchNeeds: every confined launch writes its working directory
+// and reaches the model's API, the provider's when the binding names one; a
+// refused config needs nothing.
+func TestCodexLaunchNeeds(t *testing.T) {
+	if n := codex.LaunchNeeds(json.RawMessage(`{}`)); !slices.Equal(n.Write, []string{"{workspace}"}) || !slices.Equal(n.Hosts, []string{"api.openai.com"}) {
+		t.Fatalf("default needs %+v", n)
+	}
+	if n := codex.LaunchNeeds(json.RawMessage(`{"provider":{"id":"router","base_url":"https://openrouter.ai/api/v1","api_key_secret":"router"}}`)); !slices.Equal(n.Hosts, []string{"openrouter.ai"}) {
+		t.Fatalf("provider needs %+v", n)
+	}
+	if n := codex.LaunchNeeds(json.RawMessage(`{"sandbox":"nope"}`)); len(n.Write)+len(n.Hosts) != 0 {
+		t.Fatalf("a refused config needs %+v", n)
+	}
+}
+
 // TestCodexVersionProbe: the probe doctor runs in a container's image is
 // the binding's codex with a container's PATH.
 func TestCodexVersionProbe(t *testing.T) {

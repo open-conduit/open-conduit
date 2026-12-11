@@ -917,6 +917,78 @@ func TestContainerBinding(t *testing.T) {
 	}
 }
 
+// TestContainerGrant: a container grant that could never satisfy what its
+// executor says every launch needs (extension.LaunchNeeder) is refused at
+// the field to change, with the binding's config alone and with a grant
+// applied; one that covers the needs, and any grant for an executor that
+// says nothing, passes.
+func TestContainerGrant(t *testing.T) {
+	const image = "ghcr.io/acme/agent@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	caps := domain.Capabilities{Toolbelt: "mcp", Interrupt: true, Workspace: true, Container: true}
+	reg := registry()
+	reg.Containers = map[string]func(json.RawMessage) error{"docker": nil}
+	reg.Executors["coding_agent"] = needingExecutor{interruptExecutor{fakeExecutor{caps}}}
+	build := func(grant map[string]any, grants ...any) map[string]any {
+		m := generic(t, example(t, "sandboxed"))
+		b := entry(m, 0, "bindings", 0)
+		delete(b, "sandbox")
+		b["container"] = map[string]any{"provider": "docker", "config": grant}
+		b["config"] = map[string]any{"host": "api.example.com"}
+		if len(grants) > 0 {
+			b["grants"] = grants
+		}
+		return m
+	}
+	codes := func(m map[string]any) []string {
+		_, err := Validate(encode(t, m), reg)
+		if err == nil {
+			return nil
+		}
+		var out []string
+		for _, d := range diagnostics(t, err) {
+			if d.Code == "container_grant" {
+				out = append(out, d.Path+" "+d.Message)
+			}
+		}
+		return out
+	}
+	full := map[string]any{"image": image, "write": []any{"{workspace}"}, "network": map[string]any{"allow": []any{"*.example.com"}}}
+	if got := codes(build(full)); len(got) != 0 {
+		t.Fatalf("a grant that covers the needs was refused: %v", got)
+	}
+	// An absolute write entry might hold the workspace: only a launch can tell.
+	if got := codes(build(map[string]any{"image": image, "write": []any{"/srv/work"}, "network": map[string]any{"allow": []any{"api.example.com"}}})); len(got) != 0 {
+		t.Fatalf("an absolute write entry was refused: %v", got)
+	}
+	got := codes(build(map[string]any{"image": image}))
+	if len(got) != 2 || !strings.HasPrefix(got[0], "scopes/0/bindings/0/container/config/network/allow ") || !strings.Contains(got[0], "api.example.com") || !strings.Contains(got[0], "sandbox_denied") ||
+		!strings.HasPrefix(got[1], "scopes/0/bindings/0/container/config/write ") || !strings.Contains(got[1], "{workspace}") {
+		t.Fatalf("an empty grant: %v", got)
+	}
+	got = codes(build(full, map[string]any{"name": "routed", "config": map[string]any{"host": "openrouter.ai"}}))
+	if len(got) != 1 || !strings.Contains(got[0], "openrouter.ai") || !strings.Contains(got[0], "with grant routed applied") {
+		t.Fatalf("a grant's host: %v", got)
+	}
+	// Negative control: an executor that says nothing about its launches
+	// is never refused here.
+	reg.Executors["coding_agent"] = interruptExecutor{fakeExecutor{caps}}
+	if got := codes(build(map[string]any{"image": image})); len(got) != 0 {
+		t.Fatalf("an executor without launch needs was refused: %v", got)
+	}
+}
+
+// needingExecutor needs to write its workspace and reach the host its
+// config names (extension.LaunchNeeder).
+type needingExecutor struct{ interruptExecutor }
+
+func (needingExecutor) LaunchNeeds(c json.RawMessage) extension.SandboxNeeds {
+	var cfg struct{ Host string }
+	if json.Unmarshal(c, &cfg) != nil || cfg.Host == "" {
+		return extension.SandboxNeeds{}
+	}
+	return extension.SandboxNeeds{Write: []string{"{workspace}"}, Hosts: []string{cfg.Host}}
+}
+
 // TestContainerConnection: a binding's container config may name a
 // connection for its provider (extension.ContainerConfig.Connection) when
 // the provider's package declares the connection's type and the scope

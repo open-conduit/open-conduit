@@ -253,6 +253,21 @@ func (r *Remote) ExecutorVersionProbe(name string) func(json.RawMessage) ([]stri
 	}
 }
 
+// ExecutorLaunchNeeds returns what every confined launch of a binding
+// config needs, for an executor declared with launch_needs: validate with
+// kind executor_needs, none for none or a failed call.
+func (r *Remote) ExecutorLaunchNeeds(name string) func(json.RawMessage) extension.SandboxNeeds {
+	return func(config json.RawMessage) extension.SandboxNeeds {
+		ctx, cancel := context.WithTimeout(context.Background(), ValidateTimeout)
+		defer cancel()
+		var out protocol.ValidateResult
+		if err := r.p.Call(ctx, "validate", protocol.ValidateParams{Kind: protocol.ValidateExecutorNeeds, Type: name, Config: config}, &out); err != nil || out.Needs == nil {
+			return extension.SandboxNeeds{}
+		}
+		return out.Needs.Extension()
+	}
+}
+
 // ExecutorFolderConfig returns the folder hook of an executor declared with
 // folder_config: validate with kind executor_folder, whose answer is the
 // binding config adapted to the included folder it comes from. A refusal

@@ -568,6 +568,16 @@ func (e *remoteExecutor) FolderConfig(raw json.RawMessage, folder string, resour
 	return e.r.ExecutorFolderConfig(e.decl.Name)(raw, folder, resource)
 }
 
+// LaunchNeeds is what every confined launch of a binding config needs
+// (extension.LaunchNeeder), asked through validate when the manifest
+// declares launch_needs; none otherwise.
+func (e *remoteExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	if !e.decl.LaunchNeeds {
+		return extension.SandboxNeeds{}
+	}
+	return e.r.ExecutorLaunchNeeds(e.decl.Name)(raw)
+}
+
 // VersionProbe is the command that shows the executor is installed where a
 // binding config runs it (extension.VersionProber), asked through validate
 // when the manifest declares version_probe; none otherwise.

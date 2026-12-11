@@ -728,6 +728,56 @@ func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, ne
 	return nil
 }
 
+// ContainerShortfall is what a container grant can be seen, before any
+// launch, never to satisfy among an executor's launch needs
+// (LaunchNeeder): each host it doesn't allow ("host api.example.com") and
+// each path need no entry of the grant covers ("write {workspace}"), as
+// containerGrant would refuse them at every launch. Paths are compared as
+// written. A path that only this attempt's paths could decide (a
+// {workspace} need beside an absolute entry, which might hold the
+// workspace, or a ~ need beside an absolute entry) is not a shortfall;
+// {run} is always granted.
+func ContainerShortfall(cfg ContainerConfig, needs SandboxNeeds) []string {
+	root := func(p string) string {
+		for _, r := range []string{"{workspace}", "{run}", "~"} {
+			if p == r || strings.HasPrefix(p, r+"/") {
+				return r
+			}
+		}
+		return "/"
+	}
+	covered := func(p string, grant []string) bool {
+		if root(p) == "{run}" || Within(p, grant) {
+			return true
+		}
+		for _, g := range grant {
+			if r := root(g); r != "{run}" && r != root(p) {
+				return true // only this attempt's paths could tell
+			}
+		}
+		return false
+	}
+	read := append(append([]string{}, cfg.Write...), cfg.Read...)
+	var out []string
+	for _, w := range needs.Write {
+		if !covered(w, cfg.Write) {
+			out = append(out, "write "+w)
+		}
+	}
+	for _, r := range append(append([]string{}, needs.Read...), needs.ReadOnly...) {
+		if !covered(r, read) {
+			out = append(out, "read "+r)
+		}
+	}
+	for _, h := range needs.Hosts {
+		if !HostAllowed(h, cfg.Network.Allow) {
+			out = append(out, "host "+h)
+		}
+	}
+	sort.Strings(out)
+	return slices.Compact(out)
+}
+
 // HostAllowed reports whether host (host or host:port) is in allow: the
 // same host, or beneath a *.domain entry. An entry with a port allows only
 // that port.

@@ -12,7 +12,8 @@
 // whose binding names a sandbox or container reaches it through the run's
 // brokers (sandbox.plan and sandbox.adopt, container.launch, adopt and
 // reattach), and the validate kinds executor_mode, executor_playbook,
-// executor_probe and executor_folder are answered by the hooks given.
+// executor_probe, executor_needs and executor_folder are answered by the
+// hooks given.
 
 import { Code, ConfigError, ProtocolError } from "./errors.ts";
 import type { Context } from "./extension.ts";
@@ -360,6 +361,15 @@ export interface ExecutorSpec<S extends Type<unknown>> {
     config: Infer<S>,
   ) => { argv: string[]; env?: string[] } | undefined;
   /**
+   * What every confined launch of a binding config needs, known without
+   * launching: the hosts it reaches and the paths it writes or reads,
+   * written as a container grant writes them ({workspace}, {run}, ~ or
+   * absolute), or undefined for none; validate kind executor_needs,
+   * manifest launch_needs. Config check refuses a container grant that
+   * could never satisfy them.
+   */
+  launchNeeds?: (config: Infer<S>) => SandboxNeeds | undefined;
+  /**
    * Adapts a binding from an included folder's config, before it is
    * validated and stored: resolves relative paths against folder, and may
    * default the folder a binding without a resource runs in; validate
@@ -442,7 +452,7 @@ export interface ExecutorSpec<S extends Type<unknown>> {
 export interface ExecutorHandler {
   decl: ExecutorDecl;
   validate: (config: unknown) => Promise<void>;
-  /** The validate kinds executor_mode, executor_playbook, executor_probe and executor_folder. */
+  /** The validate kinds executor_mode, executor_playbook, executor_probe, executor_needs and executor_folder. */
   answer: (p: ValidateParams) => ValidateResult;
   serve: (
     method: string,
@@ -800,6 +810,7 @@ export function executorHandler<S extends Type<unknown>>(
   if (spec.resourceMode) decl.resource_mode = true;
   if (spec.playbook) decl.playbook = true;
   if (spec.versionProbe) decl.version_probe = true;
+  if (spec.launchNeeds) decl.launch_needs = true;
   if (spec.folderConfig) decl.folder_config = true;
   if (spec.pool) decl.pool = spec.pool;
   if (launchNames.length) decl.launch_names = [...launchNames];
@@ -886,6 +897,24 @@ export function executorHandler<S extends Type<unknown>>(
             ...(probe.env?.length ? { env: [...probe.env] } : {}),
           },
         };
+      }
+      case "executor_needs": {
+        const config = readable(p.config);
+        const needs =
+          config === undefined ? undefined : spec.launchNeeds?.(config);
+        if (needs === undefined) return {};
+        const out: SandboxNeeds = {};
+        for (const k of [
+          "read",
+          "write",
+          "read_only",
+          "deny",
+          "hosts",
+          "sockets",
+        ] as const) {
+          if (needs[k]?.length) out[k] = [...needs[k]];
+        }
+        return Object.keys(out).length ? { needs: out } : {};
       }
       case "executor_folder": {
         const config = p.config ?? {};
