@@ -734,9 +734,12 @@ func containerGrant(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, ne
 // each path need no entry of the grant covers ("write {workspace}"), as
 // containerGrant would refuse them at every launch. Paths are compared as
 // written. A path that only this attempt's paths could decide (a
-// {workspace} need beside an absolute entry, which might hold the
-// workspace, or a ~ need beside an absolute entry) is not a shortfall;
-// {run} is always granted.
+// {workspace} need beside an absolute or ~ entry, which might hold the
+// workspace, or an absolute need beside a {workspace} entry) is not a
+// shortfall; {run} is always granted. A need that is neither absolute nor
+// beneath {workspace} or {run} (a ~ path, which a grant reads as the
+// daemon's home but a container's HOME is the Work's own, always granted)
+// is outside the vocabulary and never a shortfall.
 func ContainerShortfall(cfg ContainerConfig, needs SandboxNeeds) []string {
 	root := func(p string) string {
 		for _, r := range []string{"{workspace}", "{run}", "~"} {
@@ -744,10 +747,13 @@ func ContainerShortfall(cfg ContainerConfig, needs SandboxNeeds) []string {
 				return r
 			}
 		}
-		return "/"
+		if filepath.IsAbs(p) {
+			return "/"
+		}
+		return ""
 	}
 	covered := func(p string, grant []string) bool {
-		if root(p) == "{run}" || Within(p, grant) {
+		if r := root(p); r == "{run}" || r == "~" || r == "" || Within(p, grant) {
 			return true
 		}
 		for _, g := range grant {

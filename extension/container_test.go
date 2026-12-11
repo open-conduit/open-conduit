@@ -659,21 +659,24 @@ func TestGuardLaunchAtSiteUnderALink(t *testing.T) {
 // TestContainerShortfall: the needs a grant can be seen never to satisfy
 // before any launch, and none where only the attempt's paths could tell.
 func TestContainerShortfall(t *testing.T) {
-	needs := extension.SandboxNeeds{Write: []string{"{workspace}"}, Read: []string{"{run}/mcp.json", "~/.config/tool"}, Hosts: []string{"api.anthropic.com"}}
+	needs := extension.SandboxNeeds{Write: []string{"{workspace}", "~/.config/tool", "relative"}, Read: []string{"{run}/mcp.json", "/opt/tool"}, Hosts: []string{"api.anthropic.com"}}
 	for _, tc := range []struct {
 		name string
 		cfg  extension.ContainerConfig
 		want []string
 	}{
-		{"empty", extension.ContainerConfig{}, []string{"host api.anthropic.com", "read ~/.config/tool", "write {workspace}"}},
+		// ~ and relative needs are outside the vocabulary: the Work's home
+		// is always granted, and ~ in a grant is the daemon's own.
+		{"empty", extension.ContainerConfig{}, []string{"host api.anthropic.com", "read /opt/tool", "write {workspace}"}},
 		{"covered", func() extension.ContainerConfig {
-			c := extension.ContainerConfig{Write: []string{"{workspace}"}, Read: []string{"~/.config"}}
+			c := extension.ContainerConfig{Write: []string{"{workspace}"}, Read: []string{"/opt"}}
 			c.Network.Allow = []string{"*.anthropic.com"}
 			return c
 		}(), nil},
 		{"only {workspace} beneath", extension.ContainerConfig{Write: []string{"{workspace}/src"}}, []string{"host api.anthropic.com", "write {workspace}"}},
-		{"an absolute entry might hold either", extension.ContainerConfig{Write: []string{"/srv"}}, []string{"host api.anthropic.com"}},
-		{"{run} entries hold neither", extension.ContainerConfig{Write: []string{"{run}/x"}}, []string{"host api.anthropic.com", "read ~/.config/tool", "write {workspace}"}},
+		{"an absolute entry might hold the workspace", extension.ContainerConfig{Write: []string{"/srv"}}, []string{"host api.anthropic.com", "read /opt/tool"}},
+		{"a ~ entry might hold either", extension.ContainerConfig{Write: []string{"~/work"}}, []string{"host api.anthropic.com"}},
+		{"{run} entries hold neither", extension.ContainerConfig{Write: []string{"{run}/x"}}, []string{"host api.anthropic.com", "read /opt/tool", "write {workspace}"}},
 	} {
 		if got := extension.ContainerShortfall(tc.cfg, needs); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)

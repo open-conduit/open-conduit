@@ -756,7 +756,7 @@ type ExecutorDecl struct {
 	VersionProbe bool `json:"version_probe,omitempty"`
 	// LaunchNeeds marks an executor that says, through validate with kind
 	// executor_needs, what every confined launch of a binding config needs
-	// (hosts, and paths written as a grant writes them), so config check
+	// (hosts, and paths beneath {workspace} or {run}, or absolute), so config check
 	// can refuse a container grant that could never satisfy it
 	// (extension.LaunchNeeder).
 	LaunchNeeds bool `json:"launch_needs,omitempty"`

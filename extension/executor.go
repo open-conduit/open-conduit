@@ -413,9 +413,12 @@ type VersionProber interface {
 
 // LaunchNeeder is optional, for an executor that can tell from a binding
 // config alone some of what every confined launch of it needs: the hosts it
-// reaches (its model's API) and the paths it writes or reads, written as a
-// container grant writes them ({workspace} for the launch's working
-// directory, {run}, ~ or an absolute path). Config check compares them with
+// reaches (its model's API) and the paths it writes or reads: beneath
+// {workspace} (the launch's working directory) or {run}, or absolute. The
+// Work's home, which is HOME in a container, is always granted, so it is
+// left out; a ~ path is ignored, since ~ in a grant is the daemon's own
+// home on the host, which the executor never writes in a container.
+// Config check compares them with
 // a binding's container grant (ContainerShortfall), so a binding whose
 // grant could never satisfy its executor is refused at validate rather than
 // at its first launch with sandbox_denied. It reports only what holds for

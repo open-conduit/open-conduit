@@ -363,8 +363,9 @@ export interface ExecutorSpec<S extends Type<unknown>> {
   /**
    * What every confined launch of a binding config needs, known without
    * launching: the hosts it reaches and the paths it writes or reads,
-   * written as a container grant writes them ({workspace}, {run}, ~ or
-   * absolute), or undefined for none; validate kind executor_needs,
+   * beneath {workspace} or {run}, or absolute (the Work's home, HOME in a
+   * container, is always granted, and a ~ path is ignored), or undefined
+   * for none; validate kind executor_needs,
    * manifest launch_needs. Config check refuses a container grant that
    * could never satisfy them.
    */
