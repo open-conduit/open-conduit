@@ -754,6 +754,12 @@ type ExecutorDecl struct {
 	// binding config runs it, so a container provider's doctor check can
 	// run it in the binding's image (extension.VersionProber).
 	VersionProbe bool `json:"version_probe,omitempty"`
+	// LaunchNeeds marks an executor that says, through validate with kind
+	// executor_needs, what every confined launch of a binding config needs
+	// (hosts, and paths beneath {workspace} or {run}, or absolute), so config check
+	// can refuse a container grant that could never satisfy it
+	// (extension.LaunchNeeder).
+	LaunchNeeds bool `json:"launch_needs,omitempty"`
 	// FolderConfig marks an executor whose binding config names folders,
 	// so a binding from an included folder is adapted to that folder
 	// through validate with kind executor_folder before it is validated

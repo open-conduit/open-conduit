@@ -126,6 +126,22 @@ func TestCheckContainerBindings(t *testing.T) {
 	}
 }
 
+// TestLaunchNeeds: every confined launch writes its working directory and
+// reaches the model's API, the provider's when the binding names one; a
+// refused config needs nothing.
+func TestLaunchNeeds(t *testing.T) {
+	e := claudecode.Offline()
+	if n := e.LaunchNeeds(json.RawMessage(`{}`)); !slices.Equal(n.Write, []string{"{workspace}"}) || !slices.Equal(n.Hosts, []string{"api.anthropic.com"}) {
+		t.Errorf("default needs %+v", n)
+	}
+	if n := e.LaunchNeeds(json.RawMessage(`{"provider":{"base_url":"https://openrouter.ai/api","auth_token_secret":"router"}}`)); !slices.Equal(n.Hosts, []string{"openrouter.ai"}) {
+		t.Errorf("provider needs %+v", n)
+	}
+	if n := e.LaunchNeeds(json.RawMessage(`{"model":`)); len(n.Write)+len(n.Hosts) != 0 {
+		t.Errorf("a refused config needs %+v", n)
+	}
+}
+
 // TestVersionProbe: the probe is the binding's binary with --version and
 // the PATH a container launch gives it, the binding's own when it sets one.
 func TestVersionProbe(t *testing.T) {

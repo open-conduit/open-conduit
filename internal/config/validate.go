@@ -1029,8 +1029,10 @@ func (v *validator) placed(p string, b Binding) {
 // (an image pinned by digest, the grant), a registered provider that
 // accepts its part, and the executor and workspace checks a sandbox gets.
 func (v *validator) contained(p string, b Binding) {
-	if _, err := extension.ParseContainerConfig(b.Container.Config); err != nil {
+	if cfg, err := extension.ParseContainerConfig(b.Container.Config); err != nil {
 		v.fail(p+"/container/config", "invalid_config", err.Error())
+	} else {
+		v.containerGrant(p, b, cfg)
 	}
 	check, ok := v.reg.Containers[b.Container.Provider]
 	if !ok {
@@ -1043,6 +1045,45 @@ func (v *validator) contained(p string, b Binding) {
 	v.containerConnection(p, b)
 	if b.Sandbox == nil {
 		v.sandboxed(p, b)
+	}
+}
+
+// containerGrant refuses a container grant that could never satisfy what
+// the binding's executor says every launch needs (extension.LaunchNeeder),
+// with its config alone and with each grant applied: such a binding would
+// fail every run with sandbox_denied before its executor started.
+func (v *validator) containerGrant(p string, b Binding, cfg extension.ContainerConfig) {
+	owner, ok := v.reg.Executors[b.Executor].(extension.LaunchNeeder)
+	if !ok {
+		return
+	}
+	seen := map[string]bool{}
+	report := func(config json.RawMessage, grant string) {
+		for _, need := range extension.ContainerShortfall(cfg, owner.LaunchNeeds(config)) {
+			if seen[need] {
+				continue
+			}
+			seen[need] = true
+			with := ""
+			if grant != "" {
+				with = " with grant " + grant + " applied"
+			}
+			kind, what, _ := strings.Cut(need, " ")
+			switch kind {
+			case "host":
+				v.fail(p+"/container/config/network/allow", "container_grant", fmt.Sprintf("this binding's container doesn't allow %s, which executor %s reaches at every launch%s, so every run would fail with sandbox_denied; add it to network.allow", what, b.Executor, with))
+			case "write":
+				v.fail(p+"/container/config/write", "container_grant", fmt.Sprintf("this binding's container doesn't grant write to %s, which executor %s writes at every launch%s, so every run would fail with sandbox_denied; add it to write", what, b.Executor, with))
+			default:
+				v.fail(p+"/container/config/read", "container_grant", fmt.Sprintf("this binding's container doesn't grant read of %s, which executor %s reads at every launch%s, so every run would fail with sandbox_denied; add it to read or write", what, b.Executor, with))
+			}
+		}
+	}
+	report(b.Config, "")
+	base := domain.Binding{Config: domain.Payload{Data: b.Config}, Grants: b.domainGrants()}
+	for _, g := range b.Grants {
+		granted, _ := base.Granted([]string{g.Name})
+		report(granted.Config.Data, g.Name)
 	}
 }
 

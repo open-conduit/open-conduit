@@ -2674,7 +2674,8 @@ export type VersionProbe = Infer<typeof VersionProbe>;
  * The answer to validate for the kinds that answer more than a refusal:
  * the mode (resource_mode, executor_mode), whether a config can only be
  * made at a site (resource_site), the playbook (executor_playbook), the
- * version probe (executor_probe) and the adapted config (executor_folder).
+ * version probe (executor_probe), the launch needs (executor_needs) and the
+ * adapted config (executor_folder).
  */
 export const ValidateResult = t.object(
   {
@@ -2682,6 +2683,7 @@ export const ValidateResult = t.object(
     site: t.optional(t.boolean()),
     playbook: t.optional(t.string()),
     probe: t.optional(VersionProbe),
+    needs: t.optional(SandboxNeeds),
     config: t.optional(t.any()),
   },
   open,
@@ -3164,11 +3166,13 @@ export const ExecutorDecl = t.object(
     // It names, through validate, the resource mode a binding config
     // requests (executor_mode), the playbook it starts its turns on
     // (executor_playbook), the command that shows it is installed
-    // (executor_probe), and a binding config adapted to the included
+    // (executor_probe), what every confined launch of a binding config
+    // needs (executor_needs), and a binding config adapted to the included
     // folder it comes from (executor_folder).
     resource_mode: t.optional(t.boolean()),
     playbook: t.optional(t.boolean()),
     version_probe: t.optional(t.boolean()),
+    launch_needs: t.optional(t.boolean()),
     folder_config: t.optional(t.boolean()),
     // Its runs count against settings.job_concurrency ("jobs") rather than settings.concurrency.
     pool: t.optional(t.string()),

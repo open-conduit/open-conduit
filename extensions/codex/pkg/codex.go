@@ -51,7 +51,7 @@ func Manifest() protocol.Manifest {
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.FromCapabilities(c),
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true},
-			ResourceMode: true, Playbook: true, VersionProbe: true, Fields: codex.BindingFields()}},
+			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, Fields: codex.BindingFields()}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
 }
 
@@ -147,6 +147,12 @@ func (x *executor) Playbook(raw json.RawMessage) string { return codex.Playbook(
 // the container provider's doctor check runs in the binding's image.
 func (x *executor) VersionProbe(raw json.RawMessage) ([]string, []string) {
 	return codex.VersionProbe(raw)
+}
+
+// LaunchNeeds is what every confined launch of a binding config needs, so
+// config check refuses a container grant that could never satisfy it.
+func (x *executor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	return codex.LaunchNeeds(raw)
 }
 func (x *executor) ConfigWarnings(raw json.RawMessage) []string {
 	return codex.ConfigWarnings(raw)
@@ -247,4 +253,5 @@ var _ interface {
 	extension.ResourceModer
 	extension.ConfigWarner
 	extension.VersionProber
+	extension.LaunchNeeder
 } = (*executor)(nil)

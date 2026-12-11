@@ -1502,7 +1502,8 @@ export class Extension {
    * Registers an executor and declares it (manifest executors), with the
    * capabilities spec.capabilities names and the controls (stop, forget,
    * sweep, live, attach, container_attach, interactive_launch) and
-   * answers (resource_mode, playbook, version_probe, folder_config) its
+   * answers (resource_mode, playbook, version_probe, launch_needs,
+   * folder_config) its
    * handlers give: a binding may then name it, its config checked through
    * validate (kind executor) against spec.config and spec.validate, and
    * the host runs, recovers, resumes, observes and drives its attempts
@@ -2369,12 +2370,13 @@ export class Server {
           p.kind === "executor_mode" ||
           p.kind === "executor_playbook" ||
           p.kind === "executor_probe" ||
+          p.kind === "executor_needs" ||
           p.kind === "executor_folder"
         ) {
           const x = served.executors.get(p.type);
           if (x !== undefined) return x.answer(p);
-          // As a type without the hook answers: no mode, playbook or
-          // probe, and the folder's config unchanged.
+          // As a type without the hook answers: no mode, playbook, probe
+          // or needs, and the folder's config unchanged.
           return p.kind === "executor_folder" ? { config: p.config ?? {} } : {};
         }
         return {};

@@ -259,6 +259,20 @@ func (e manifestExecutor) Playbook(raw json.RawMessage) string {
 	return r.ExecutorPlaybook(e.decl.Name)(raw)
 }
 
+// LaunchNeeds asks the package what every confined launch of a binding
+// config needs, when the manifest declares launch_needs
+// (extension.LaunchNeeder); none otherwise.
+func (e manifestExecutor) LaunchNeeds(raw json.RawMessage) extension.SandboxNeeds {
+	if !e.decl.LaunchNeeds || e.x == nil {
+		return extension.SandboxNeeds{}
+	}
+	r, err := e.x.remote()
+	if err != nil {
+		return extension.SandboxNeeds{}
+	}
+	return r.ExecutorLaunchNeeds(e.decl.Name)(raw)
+}
+
 // VersionProbe asks the package for the command that shows its executor
 // is installed where a binding config runs it, when the manifest declares
 // version_probe (extension.VersionProber); none otherwise.

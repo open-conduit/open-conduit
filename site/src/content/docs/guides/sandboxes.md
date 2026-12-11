@@ -281,6 +281,7 @@ A sandbox that can't be enforced runs nothing. The run fails with a reason, and 
 | `sandbox_unavailable` | The sandbox couldn't be set up. srt is missing or too old. The kernel won't isolate. Docker is unreachable. The gateway image is missing. A doctor check is failing. | Run `open-conduit doctor` and follow its fix. |
 | `container_running` | A container from an earlier attempt of the same run is still running. | Open Conduit stops it before a retry. If it doesn't, stop the run from the terminal UI. |
 | `sandbox_config`, `sandbox_workspace`, `sandbox_conflict` | `config check` refused the binding: no config directory of its own for sandboxed Claude Code, a workspace that isn't a `clone` or uses `setup`, or both `sandbox` and `container`. | The diagnostic names the field. |
+| `container_grant` | `config check` refused the binding: its container's grant leaves out something its executor needs at every launch, such as the model's API host in `network.allow` or `{workspace}` in `write`. Every run would fail with `sandbox_denied`. | Add what the diagnostic names to the field it points at. |
 | `attach_sandboxed` | You tried to attach to Work that ran in a process sandbox, or ran a host command for Work that ran in a container. | Attach with `open-conduit work attach`, which uses a container when the Work ran in one. |
 
 Every run's history records the exact policy it ran under: for a container, its image, plan and Docker daemon. A policy you change applies from the next run, never to one that is already running.
