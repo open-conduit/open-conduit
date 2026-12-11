@@ -72,16 +72,28 @@ func TestUnresolvedBindingSecrets(t *testing.T) {
 			"bindings":      []any{binding("session", "key", "gone"), binding("other", "key")},
 			"routes":        []any{map[string]any{"name": "setup", "handler": "setup", "binding": "session", "active_policy": "drop"}, map[string]any{"name": "issues", "handler": "issues", "binding": "other", "active_policy": "drop"}},
 			"extensions":    []any{},
-			"secret_refs":   map[string]any{"key": "env:KEY", "gone": "env:GONE", "model-key": "env:MODEL"}}
+			"secret_refs":   map[string]any{"key": "env:KEY", "gone": "env:GONE", "model-key": "setup:model"}}
 	}
 	doc := map[string]any{"version": 1, "settings": map[string]any{}, "connections": []any{}, "scopes": []any{scope("work", true), scope("off", false)}}
 	raw, _ := json.Marshal(doc)
-	s, err := config.Validate(raw, config.Registry{Executors: map[string]extension.Executor{"agent": connTestExecutor{}}, Handlers: map[string]bool{"setup": true, "issues": true}})
+	s, err := config.Validate(raw, config.Registry{Executors: map[string]extension.Executor{"agent": connTestExecutor{}}, Handlers: map[string]bool{"setup": true, "issues": true}, SecretSchemes: map[string]string{"setup": "setup"}})
 	if err != nil {
 		t.Fatalf("validate: %v", err)
 	}
 	env := map[string]string{"KEY": "the-key"}
-	d := &daemon{resolver: &config.Resolver{LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}}
+	// The asking package serves the grant's secret through its own scheme.
+	// A run resolves it as the host, so the check must too: resolving for
+	// the package would report provider_cycle for a secret a run gets.
+	served := servedSecrets(func(_ context.Context, r extension.SecretRequest) (string, error) {
+		if v := env["SERVED_"+r.Reference]; v != "" {
+			return v, nil
+		}
+		return "", &extension.SecretRefusal{Code: "not_found"}
+	})
+	d := &daemon{resolver: &config.Resolver{LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok },
+		Providers: func(scheme string) (extension.SecretProvider, string, bool) {
+			return served, "setup", scheme == "setup"
+		}}}
 	d.external.current.Store(&generationSnapshot{s: s, gen: 1})
 	unresolved := d.unresolvedBindingSecrets(protocol.Manifest{Name: "setup", Provides: protocol.Provides{Routes: []protocol.RouteDecl{{Handler: "setup"}}}})
 	ctx := context.Background()
@@ -90,10 +102,10 @@ func TestUnresolvedBindingSecrets(t *testing.T) {
 		t.Fatalf("own route's binding: %+v %v", got, err)
 	}
 	got, err = unresolved(ctx, "work", "session", []string{"model"})
-	if err != nil || len(got) != 2 || got[1].Name != "model-key" {
+	if err != nil || len(got) != 2 || got[1] != (extension.UnresolvedSecret{Name: "model-key", Code: "not_found"}) {
 		t.Fatalf("with a grant: %+v %v", got, err)
 	}
-	env["GONE"], env["MODEL"] = "back", "m"
+	env["GONE"], env["SERVED_model"] = "back", "m"
 	if got, err := unresolved(ctx, "work", "session", []string{"model"}); err != nil || len(got) != 0 {
 		t.Fatalf("all stored: %+v %v", got, err)
 	}
@@ -111,4 +123,10 @@ func TestUnresolvedBindingSecrets(t *testing.T) {
 			t.Errorf("%s: %+v %v, want refused", c.name, got, err)
 		}
 	}
+}
+
+type servedSecrets func(context.Context, extension.SecretRequest) (string, error)
+
+func (f servedSecrets) Serve(ctx context.Context, r extension.SecretRequest) (string, error) {
+	return f(ctx, r)
 }

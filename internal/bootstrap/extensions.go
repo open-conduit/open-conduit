@@ -935,7 +935,11 @@ func (d *daemon) unresolvedBindingSecrets(m protocol.Manifest) func(ctx context.
 				return nil, extension.ErrUnauthorized
 			}
 		}
-		resolver := d.resolver.For(m.Name)
+		// As the host, the consumer an attempt's start resolves for, so the
+		// answer is what a run would get: a package that also serves the
+		// secret's scheme would otherwise see provider_cycle. No value
+		// reaches the package.
+		resolver := d.resolver
 		out := []extension.UnresolvedSecret{}
 		for _, name := range b.SecretNamesWith(grants) {
 			if _, err := resolver.ResolveNames(ctx, scope, []string{name}); err != nil {
