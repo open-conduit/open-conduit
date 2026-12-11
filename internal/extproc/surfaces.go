@@ -1098,7 +1098,7 @@ func (r *Remote) RunLayer(ctx context.Context, req extension.RunEnvironmentReque
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	var out protocol.RunEnvironmentResult
-	if err := r.p.Call(ctx, "run.environment", protocol.RunEnvironmentParams{Owner: protocol.FromOwner(req.Owner), Connection: req.Connection, Binding: req.Binding, FilesDir: req.FilesDir}, &out); err != nil {
+	if err := r.p.Call(ctx, "run.environment", protocol.RunEnvironmentParams{Owner: protocol.FromOwner(req.Owner), Connection: req.Connection, Binding: req.Binding, Resource: protocol.FromBindingResource(req.Resource), FilesDir: req.FilesDir}, &out); err != nil {
 		return extension.RunLayer{}, err
 	}
 	if req.FilesDir == "" {

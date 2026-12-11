@@ -88,6 +88,13 @@ type ConfigEntry struct {
 	BindingConnections []ConnectionEntry `json:"binding_connections,omitempty"`
 }
 
+// ScopeConnections are the connections one scope's bindings name
+// (ConfigureParams.BindingConnections).
+type ScopeConnections struct {
+	ScopeID     string            `json:"scope_id"`
+	Connections []ConnectionEntry `json:"connections"`
+}
+
 // KVState tells the extension which KV layout the host has recorded for it
 // (Stored) and which its manifest declares (Declared). Stored < Declared asks
 // the extension to migrate its own namespaces before answering configure.
@@ -105,6 +112,13 @@ type ConfigureParams struct {
 	PublicURL string        `json:"public_url,omitempty"`
 	DryRun    bool          `json:"dry_run,omitempty"`
 	KV        KVState       `json:"kv"`
+	// BindingConnections are, for each enabled scope whose bindings name
+	// connections of the extension's declared connection types that the
+	// scope authorization grants, those connections, whether or not the
+	// scope has an entry of the extension's types: an operation acts as one
+	// when its authority's connection names it, in a scope that takes no
+	// events from the extension as much as in one that does.
+	BindingConnections []ScopeConnections `json:"binding_connections,omitempty"`
 	// Containers are the enabled scopes' bindings whose container provider
 	// is one the extension declares (manifest containers), in config order:
 	// the contexts or remotes a provider lists and reaches containers on

@@ -51,6 +51,9 @@ type ToolbeltGrant struct {
 	Connection             string
 	// WorkKinds are the kinds of child Work the binding may ask for.
 	WorkKinds []extension.WorkKind
+	// Resource is the workspace resource the binding declares, or nil
+	// (extension.Authority.Resource).
+	Resource *extension.BindingResource
 }
 
 // RefusalConfigDrift classifies a refused call whose operation the
@@ -745,7 +748,7 @@ func (t *Toolbelt) issueForAttempt(ctx context.Context, ref domain.LeaseRef, sta
 			expires = candidate
 		}
 	}
-	return t.Issue(ctx, extension.Authority{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID, Lease: ref, ExpiresAt: expires, Operations: grant.Operations, EventTypes: grant.EventTypes, Connection: grant.Connection, WorkKinds: grant.WorkKinds})
+	return t.Issue(ctx, extension.Authority{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID, Lease: ref, ExpiresAt: expires, Operations: grant.Operations, EventTypes: grant.EventTypes, Connection: grant.Connection, WorkKinds: grant.WorkKinds, Resource: grant.Resource})
 }
 
 // Revoke is idempotent; unknown tokens are already unusable.

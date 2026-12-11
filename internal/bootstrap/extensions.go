@@ -616,8 +616,11 @@ func (d *daemon) extensionPackages() []*installed {
 
 // usesExtension reports whether a scope's configuration uses one of the
 // package's declared types, handlers, executors or resource, sandbox or
-// container providers.
-func usesExtension(scope *config.EffectiveScope, m protocol.Manifest) bool {
+// container providers, or, for a package that serves toolbelt operations,
+// a binding there names a connection of one of its connection types that
+// the scope grants (an agent started from elsewhere that acts on the
+// package's service as its binding's connection).
+func usesExtension(s *config.Snapshot, scope *config.EffectiveScope, m protocol.Manifest) bool {
 	p := m.Provides
 	types := map[string]bool{}
 	for _, x := range p.Extensions {
@@ -658,7 +661,14 @@ func usesExtension(scope *config.EffectiveScope, m protocol.Manifest) bool {
 			return true
 		}
 	}
-	return false
+	if s == nil || len(p.Connections) == 0 || len(p.Operations) == 0 {
+		return false
+	}
+	connTypes := map[string]bool{}
+	for _, c := range p.Connections {
+		connTypes[c.Type] = true
+	}
+	return len(s.BindingConnections(scope.ID, connTypes)) > 0
 }
 
 // packageScopes are the enabled scopes that use the package: what it may read.
@@ -669,7 +679,7 @@ func (d *daemon) packageScopes(m protocol.Manifest) []domain.ID {
 	}
 	var out []domain.ID
 	for _, id := range s.Order {
-		if scope := s.Scopes[id]; scope != nil && scope.Enabled && usesExtension(scope, m) {
+		if scope := s.Scopes[id]; scope != nil && scope.Enabled && usesExtension(s, scope, m) {
 			out = append(out, id)
 		}
 	}
@@ -702,7 +712,7 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 			return runtime.CausalLimits{}
 		},
 		Scopes:                   func() []domain.ID { return d.packageScopes(m) },
-		Secrets:                  d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes),
+		Secrets:                  d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes, len(m.Provides.Operations) > 0),
 		BindingSecrets:           d.bindingSecrets(m),
 		UnresolvedBindingSecrets: d.unresolvedBindingSecrets(m),
 		ProbeConnection:          d.probeConnection(m),
@@ -779,14 +789,15 @@ func (d *daemon) waitProgress(owner string) func(ctx context.Context, work domai
 // container provider types are extTypes, connTypes and containerTypes,
 // only names bound to it in the scope: its entries' selected secret names,
 // or the secret names of a connection of one of its types that one of its
-// entries or one of the scope's bindings names, or that the container
+// entries names, or one of the scope's bindings names where it has an
+// entry or serves toolbelt operations (operations), or that the container
 // config of a binding using one of its container providers names (B05,
 // config.Snapshot.ExtensionConnection). It is the one host resolver for
 // every package, and resolves for pkg, so a provider package is never
 // asked for a credential of its own through a scheme it serves. A
 // container's connection is also resolved at each launch, for the check
 // that the launch doesn't carry it (containerCredentials).
-func (d *daemon) scopedSecrets(pkg string, extTypes, connTypes, containerTypes map[string]bool) func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
+func (d *daemon) scopedSecrets(pkg string, extTypes, connTypes, containerTypes map[string]bool, operations bool) func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
 	return func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
 		resolver := d.resolver.For(pkg)
 		s, _ := d.extensionSnapshot()
@@ -810,7 +821,7 @@ func (d *daemon) scopedSecrets(pkg string, extTypes, connTypes, containerTypes m
 			}
 			return resolver.ResolveNames(ctx, scope, names)
 		}
-		c, ok := s.ExtensionConnection(id, connection, extTypes, connTypes, containerTypes)
+		c, ok := s.ExtensionConnection(id, connection, extTypes, connTypes, containerTypes, operations)
 		if !ok {
 			return nil, extension.ErrUnauthorized
 		}
@@ -1107,7 +1118,8 @@ func (d *daemon) containerUses(m protocol.Manifest) []protocol.ContainerUse {
 // configureParams are an extension's configure params: every enabled
 // scope's entries of its entry types, with the connection each names and
 // the connections the scope's bindings name, when they are of one of its
-// connection types.
+// connection types; and, for every enabled scope, entry or not, the
+// connections of those types its bindings name.
 func (d *daemon) configureParams(types, connTypes map[string]bool) protocol.ConfigureParams {
 	params := protocol.ConfigureParams{DryRun: d.o.DryRun}
 	d.hooks.mu.Lock()
@@ -1134,6 +1146,9 @@ func (d *daemon) configureParams(types, connTypes map[string]bool) protocol.Conf
 		var bound []protocol.ConnectionEntry
 		for _, c := range s.BindingConnections(id, connTypes) {
 			bound = append(bound, connectionEntry(c))
+		}
+		if len(bound) > 0 {
+			params.BindingConnections = append(params.BindingConnections, protocol.ScopeConnections{ScopeID: string(id), Connections: bound})
 		}
 		for _, x := range scope.Extensions {
 			if !types[x.Type] {

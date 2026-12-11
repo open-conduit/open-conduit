@@ -1577,28 +1577,26 @@ func (s *Snapshot) BindingConnections(scope domain.ID, connTypes map[string]bool
 // ExtensionConnection returns connection id when an extension whose entry
 // types are entryTypes, connection types connTypes and container provider
 // types containerTypes may act as it in scope (B05): the connection is of
-// one of connTypes and granted by the scope authorization, and either the
-// scope has an entry of one of entryTypes and one of those entries or one
-// of the scope's bindings names it, or one of the scope's bindings runs in
-// a container of one of containerTypes whose config names it
-// (extension.ContainerConfig.Connection).
-func (s *Snapshot) ExtensionConnection(scope domain.ID, id string, entryTypes, connTypes, containerTypes map[string]bool) (Connection, bool) {
+// one of connTypes and granted by the scope authorization, and one of the
+// scope's entries of entryTypes names it; or one of its bindings names it
+// and the extension has an entry in the scope or serves toolbelt
+// operations (operations), which act as the binding's connection wherever
+// its Work came from; or one of its bindings runs in a container of one of
+// containerTypes whose config names it (extension.ContainerConfig.
+// Connection). A package that only provides containers so resolves only
+// what its containers name.
+func (s *Snapshot) ExtensionConnection(scope domain.ID, id string, entryTypes, connTypes, containerTypes map[string]bool, operations bool) (Connection, bool) {
 	e, ok := s.Scopes[scope]
 	if !ok || id == "" || !slices.Contains(e.Authorization.Connections, id) {
 		return Connection{}, false
 	}
-	entry, named := false, false
-	for _, x := range e.Extensions {
-		if entryTypes[x.Type] {
-			entry = true
-			named = named || x.Connection == id
-		}
-	}
-	named = named || slices.ContainsFunc(e.Bindings, func(b Binding) bool { return b.Connection == id })
+	entry := slices.ContainsFunc(e.Extensions, func(x Extension) bool { return entryTypes[x.Type] })
+	named := slices.ContainsFunc(e.Extensions, func(x Extension) bool { return entryTypes[x.Type] && x.Connection == id })
+	named = named || (entry || operations) && slices.ContainsFunc(e.Bindings, func(b Binding) bool { return b.Connection == id })
 	contained := slices.ContainsFunc(e.Bindings, func(b Binding) bool {
 		return b.Container != nil && containerTypes[b.Container.Provider] && b.Container.ConnectionID() == id
 	})
-	if !(entry && named) && !contained {
+	if !named && !contained {
 		return Connection{}, false
 	}
 	for _, c := range s.Connections {

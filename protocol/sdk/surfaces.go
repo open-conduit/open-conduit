@@ -491,7 +491,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
 		}
-		req := extension.RunEnvironmentRequest{Owner: p.Owner.Extension(), Connection: p.Connection, Binding: p.Binding, FilesDir: p.FilesDir}
+		req := extension.RunEnvironmentRequest{Owner: p.Owner.Extension(), Connection: p.Connection, Binding: p.Binding, Resource: p.Resource.Extension(), FilesDir: p.FilesDir}
 		if s.ext.RunLayer != nil {
 			layer, err := s.ext.RunLayer(ctx, s.host, req)
 			if err != nil {

@@ -163,7 +163,8 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 }
 
 // RunEnvironment is the run environment layer (extension.RunEnvironment)
-// for a Work in a scope with a repository this extension knows. The
+// for a Work in a scope with a repository this extension knows, or whose
+// binding grants it one (granted). The
 // connection is the binding's own `github` connection (r.Connection) when
 // it names one, else the entry's, so its git setting and its App decide.
 //
@@ -182,9 +183,9 @@ func (t *Tools) gitCredential(ctx context.Context, b *bound, data json.RawMessag
 // how git reaches the repository with that token.
 //
 // Every other run gets nothing, and so does a Work whose scope has no
-// single repository this extension knows.
+// single repository this extension knows and whose binding grants none.
 func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRequest) (map[string]string, error) {
-	b, err := t.bindWork(ctx, extension.Authority{ScopeID: r.Owner.ScopeID, WorkID: r.Owner.WorkID, ExecutionID: r.Owner.ExecutionID, Connection: r.Connection})
+	b, err := t.bindWork(ctx, extension.Authority{ScopeID: r.Owner.ScopeID, WorkID: r.Owner.WorkID, ExecutionID: r.Owner.ExecutionID, Connection: r.Connection, Resource: r.Resource})
 	if err != nil {
 		return nil, nil
 	}

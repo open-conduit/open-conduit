@@ -743,6 +743,9 @@ type RunEnvironmentParams struct {
 	Connection string `json:"connection,omitempty"`
 	// Binding is the run's executor binding.
 	Binding string `json:"binding,omitempty"`
+	// Resource is the workspace resource the run's binding declares, or
+	// absent (extension.RunEnvironmentRequest.Resource).
+	Resource *BindingResource `json:"resource,omitempty"`
 	// FilesDir is where the host writes the result's files, or empty when
 	// the run has no directory for them (extension.RunEnvironmentRequest).
 	FilesDir string `json:"files_dir,omitempty"`

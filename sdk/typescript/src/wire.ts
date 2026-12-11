@@ -140,6 +140,16 @@ export const LeaseRef = t.object(
 );
 export type LeaseRef = Infer<typeof LeaseRef>;
 
+/** A binding's workspace resource: its provider and that provider's config, as the operator wrote them. */
+export const BindingResource = t.object(
+  {
+    provider: t.string(),
+    config: t.optional(t.any()),
+  },
+  open,
+);
+export type BindingResource = Infer<typeof BindingResource>;
+
 /** The authority an operation call runs under: its scope, Work and grant. */
 export const Authority = t.object(
   {
@@ -153,6 +163,8 @@ export const Authority = t.object(
     trigger_id: t.optional(t.string()),
     // The connection the execution's binding names, whose secrets the operation may resolve.
     connection: t.optional(t.string()),
+    // The workspace resource the execution's binding declares: its provider and that provider's config, passed on unread.
+    resource: t.optional(BindingResource),
     // The kinds of child Work the execution may ask for, each with what to ask it for.
     work_kinds: t.optional(
       t.array(
@@ -240,6 +252,16 @@ export const ConfigEntry = t.object(
 );
 export type ConfigEntry = Infer<typeof ConfigEntry>;
 
+/** The connections one scope's bindings name, of the extension's connection types, whether or not the scope has one of its entries. */
+export const ScopeConnections = t.object(
+  {
+    scope_id: t.string(),
+    connections: t.nullable(t.array(ConnectionEntry)),
+  },
+  open,
+);
+export type ScopeConnections = Infer<typeof ScopeConnections>;
+
 export const KVState = t.object(
   {
     stored: t.integer(),
@@ -272,6 +294,9 @@ export const ConfigureParams = t.object(
     // The enabled scopes' bindings whose container provider is one the
     // extension declares, in config order.
     containers: t.optional(t.array(ContainerUse)),
+    // For each enabled scope, entry or not, the connections of the
+    // extension's connection types its bindings name.
+    binding_connections: t.optional(t.array(ScopeConnections)),
   },
   open,
 );
@@ -1999,6 +2024,8 @@ export const RunEnvironmentParams = t.object(
     connection: t.optional(t.string()),
     // The run's executor binding.
     binding: t.optional(t.string()),
+    // The workspace resource the run's binding declares.
+    resource: t.optional(BindingResource),
     // Where the host writes the result's files; absent when the run has no directory for them.
     files_dir: t.optional(t.string()),
   },

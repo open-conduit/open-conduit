@@ -73,6 +73,20 @@ type Authority struct {
 	// create_work, each with what to ask it for; the host refuses any
 	// other kind. Empty grants none.
 	WorkKinds []WorkKind `json:",omitempty"`
+	// Resource is the workspace resource the Execution's binding declares,
+	// or nil when it declares none (BindingResource).
+	Resource *BindingResource `json:",omitempty"`
+}
+
+// BindingResource is the workspace resource a binding declares: its
+// provider and that provider's config, as the operator wrote them and the
+// attempt pinned them. The host passes it on without reading it. An
+// extension that knows the provider may read from it what the binding
+// works on (a repository, say): the operator chose that in config, as much
+// as an entry's settings, and the prompt never does.
+type BindingResource struct {
+	Provider string
+	Config   json.RawMessage `json:",omitempty"`
 }
 
 // WorkKind is one kind of child Work an execution may ask for, and the
