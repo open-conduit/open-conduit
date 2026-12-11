@@ -609,11 +609,13 @@ type Task struct {
 
 // TaskPlan is a task's next run (protocol.TaskRunResult). The zero value
 // keeps the task's Pace. Next is when it next has something to do; Families
-// and Work are what run it sooner.
+// and Work are what run it sooner. Idle, without a Next, says it has nothing
+// to do until the package or the host wakes it.
 type TaskPlan struct {
 	Next     time.Time
 	Families []string
 	Work     bool
+	Idle     bool
 }
 
 // Tasker extensions have background tasks.

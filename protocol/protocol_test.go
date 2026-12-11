@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -675,5 +676,30 @@ func TestOperationInputBounds(t *testing.T) {
 	msg, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "operation.call", "params": params})
 	if err != nil || len(msg) >= protocol.MaxMessageBytes {
 		t.Fatalf("an operation.call of a full input is %d bytes, not under the %d-byte message: %v", len(msg), protocol.MaxMessageBytes, err)
+	}
+}
+
+// An idle result hands the waiting back with no time asked for; naming a time
+// as well contradicts it, and an empty wake still names nothing.
+func TestTaskRunResultIdle(t *testing.T) {
+	at := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name   string
+		r      protocol.TaskRunResult
+		sleeps bool
+		ok     bool
+	}{
+		{"empty", protocol.TaskRunResult{}, false, true},
+		{"idle", protocol.TaskRunResult{Idle: true}, true, true},
+		{"idle with a wake", protocol.TaskRunResult{Idle: true, Wake: &protocol.TaskWake{Work: true}}, true, true},
+		{"idle with a time", protocol.TaskRunResult{Idle: true, NextRunAt: &at}, true, false},
+		{"a wake naming nothing", protocol.TaskRunResult{Wake: &protocol.TaskWake{}}, true, false},
+	} {
+		if got := tc.r.Sleeps(); got != tc.sleeps {
+			t.Errorf("%s: sleeps %t, want %t", tc.name, got, tc.sleeps)
+		}
+		if err := tc.r.Validate(); (err == nil) != tc.ok {
+			t.Errorf("%s: validate %v, want ok %t", tc.name, err, tc.ok)
+		}
 	}
 }

@@ -762,6 +762,7 @@ func taskResult(p inproc.TaskPlan) protocol.TaskRunResult {
 	if len(p.Families) > 0 || p.Work {
 		out.Wake = &protocol.TaskWake{Families: slices.Clone(p.Families), Work: p.Work}
 	}
+	out.Idle = p.Idle && out.NextRunAt == nil
 	return out
 }
 

@@ -783,13 +783,13 @@ func (x *Extension) Tasks() []inproc.Task {
 	}
 }
 
-// planSockets has nothing to do once each socket is started: each keeps
-// itself connected, and configure wakes the task for a new one.
+// planSockets is idle once each socket is started: each keeps itself
+// connected, and configure wakes the task for a new one.
 func (x *Extension) planSockets(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.startSockets(ctx); err != nil {
 		return inproc.TaskPlan{}, err
 	}
-	return inproc.TaskPlan{Next: x.now().Add(protocol.MaxTaskSleep)}, nil
+	return inproc.TaskPlan{Idle: true}, nil
 }
 
 // planProjection sleeps until Work changes once every entry is quiet. A pass
