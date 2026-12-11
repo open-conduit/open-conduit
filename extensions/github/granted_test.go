@@ -180,6 +180,14 @@ func TestBindingGrantsRepository(t *testing.T) {
 			t.Errorf("%s: run environment %v %v, want none", name, env, err)
 		}
 	}
+	// Nothing brings the granted repository's events, so a wait on its PRs
+	// or issues is refused with why, not parked on news that can't come.
+	for _, cond := range []string{"pr:1:merged", "issue:2:closed"} {
+		in := `{"conditions":["` + cond + `"],"reason":"r"}`
+		if _, err := l.ops[gh.OpWait].Wait(context.Background(), web.authority(l.work.ID, "x/1"), domain.Payload{Data: json.RawMessage(in)}); !refusedWith(err, "not_registered") {
+			t.Errorf("wait on %s: %v, want not_registered", cond, err)
+		}
+	}
 	if out, err := l.call(t, binding{"github", "https://github.com/octo/private.git"}, gh.OpGitCredential, `{"protocol":"https","host":"github.com"}`); err == nil {
 		t.Errorf("a repository the App isn't installed on got %v", out)
 	}

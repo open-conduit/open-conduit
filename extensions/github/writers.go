@@ -76,7 +76,14 @@ func (w *Writers) Client(scope domain.ID, id string, entry *Client) (*Client, er
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	key := string(scope) + "\x00" + id
+	// A client made to share an entry's HTTP client and budgets, after the
+	// API check against it, is kept apart from one made without an entry
+	// (a binding's repository in a scope with none), so neither is handed
+	// out in the other's place.
+	key := string(scope) + "\x00" + id + "\x00"
+	if entry != nil {
+		key += entry.api
+	}
 	if c, ok := w.clients[key]; ok && c.config == string(raw) {
 		return c.client, nil
 	}

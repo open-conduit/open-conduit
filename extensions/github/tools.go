@@ -492,17 +492,25 @@ func (t *Tools) pullSource(b *bound, repo string) (Source, error) {
 		return b.code, nil
 	}
 	var registered []Source
-	var grant *Source
-	for _, s := range t.scopeSources(b) {
+	for _, s := range t.o.Sources() {
+		if s.Settings.Scope != string(b.work.ScopeID) {
+			continue
+		}
 		if repo != "" && strings.EqualFold(s.Settings.Repo, repo) {
 			return s, nil
 		}
-		if s.Settings.Namespace == "" {
-			grant = &s
-			continue
-		}
 		if !registers(registered, s.Settings.Repo) {
 			registered = append(registered, s)
+		}
+	}
+	// The binding's repository is looked at only when no entry answers.
+	var grant *Source
+	if repo != "" || len(registered) != 1 {
+		if g, ok := t.granted(b.work.ScopeID, b.a); ok && !registers(registered, g.Settings.Repo) {
+			if repo != "" && strings.EqualFold(g.Settings.Repo, repo) {
+				return g, nil
+			}
+			grant = &g
 		}
 	}
 	switch {

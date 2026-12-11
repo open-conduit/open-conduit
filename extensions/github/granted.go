@@ -82,7 +82,17 @@ func (t *Tools) granted(scope domain.ID, a extension.Authority) (Source, bool) {
 	if !ok {
 		return Source{}, false
 	}
-	client, err := t.o.Writers.Client(scope, a.Connection, nil)
+	// Share an entry's client on the same GitHub, when the scope has one,
+	// so writes as the binding count against the same budgets they would
+	// for the entry's repository.
+	var entry *Client
+	for _, s := range t.o.Sources() {
+		if s.Settings.Scope == string(scope) && s.Client != nil && strings.EqualFold(s.Client.Host(), host) {
+			entry = s.Client
+			break
+		}
+	}
+	client, err := t.o.Writers.Client(scope, a.Connection, entry)
 	if err != nil || !strings.EqualFold(client.Host(), host) {
 		return Source{}, false
 	}

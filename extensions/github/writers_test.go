@@ -44,6 +44,18 @@ func TestWritersClient(t *testing.T) {
 			t.Fatalf("%s: %v", id, err)
 		}
 	}
+	// A client made without an entry (a binding's repository in a scope
+	// with none) is never handed out for one: the entry's API check and
+	// its budgets still apply (#1101).
+	if c, err := w.Client("work", "ghe", nil); err != nil || c == nil {
+		t.Fatalf("ghe with no entry: %v", err)
+	}
+	if _, err := w.Client("work", "ghe", entry); !errors.Is(err, ErrWriter) {
+		t.Fatalf("ghe for an entry on github.com, after a client made without one: %v", err)
+	}
+	if alone, _ := w.Client("work", "reviewer", nil); alone == first {
+		t.Fatal("the client made to share the entry's was handed out without one")
+	}
 	if _, err := (*Writers)(nil).Client("work", "reviewer", entry); !errors.Is(err, errNotWriter) {
 		t.Fatalf("no resolver: %v", err)
 	}
