@@ -266,7 +266,7 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 	name := x.Name()
 	for _, s := range sources {
 		if !protocol.SourceNamespace(name, s.Name) || s.Ingress == nil || !ownFamilies(x, s.Ingress.Spec()) {
-			d.report("extension_ingress", domain.ID(s.Name), "not_own")
+			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID}, "not_own")
 			continue
 		}
 		d.external.mu.Lock()
@@ -290,9 +290,10 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 			d.external.mu.Lock()
 			delete(d.external.sources, s.Name)
 			d.external.mu.Unlock()
-			d.report("extension_ingress", domain.ID(s.Name), errorCode(err))
+			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID, detail: ingressConflict(err)}, errorCode(err), err.Error())
 			continue
 		}
+		d.clear("extension_ingress", domain.ID(s.Name))
 		d.log.Info("extension ingress registered", "extension", name, "name", s.Name, "namespace", s.Source.Namespace)
 	}
 }

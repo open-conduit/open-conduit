@@ -250,8 +250,11 @@ type daemon struct {
 	// reportedAt is when each reported key was last reported, so
 	// pruneReported can drop per-record keys nobody reports any more.
 	reportedAt map[string]time.Time
-	wg         sync.WaitGroup
-	nudge      chan struct{}
+	// diagnosed is what each reported key carries beyond its code, for the
+	// runtime_diagnostics doctor check (diagnostics.go).
+	diagnosed map[string]diagnosis
+	wg        sync.WaitGroup
+	nudge     chan struct{}
 	// idle is whether the loop's next pass needs storage (idle.go).
 	idle idleGate
 	// workers are the sources and Work the pass's workers are busy with.
@@ -458,7 +461,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err = o.defaults(); err != nil {
 		return err
 	}
-	d := &daemon{o: o, log: slog.New(slog.NewTextHandler(o.Log, nil)), now: daemonClock(), inflight: map[attemptKey]domain.LeaseRef{}, reported: map[string]string{}, reportedAt: map[string]time.Time{}, nudge: make(chan struct{}, 1), resolver: &config.Resolver{SecretsFile: config.SecretsPath(o.ConfigPath)}}
+	d := &daemon{o: o, log: slog.New(slog.NewTextHandler(o.Log, nil)), now: daemonClock(), inflight: map[attemptKey]domain.LeaseRef{}, reported: map[string]string{}, reportedAt: map[string]time.Time{}, diagnosed: map[string]diagnosis{}, nudge: make(chan struct{}, 1), resolver: &config.Resolver{SecretsFile: config.SecretsPath(o.ConfigPath)}}
 	if d.policy, err = config.LoadPolicy(o.PolicyPath); err != nil {
 		return fmt.Errorf("policy %s: %w", o.PolicyPath, err)
 	}
@@ -1042,7 +1045,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}
@@ -1115,25 +1118,53 @@ func (d *daemon) retryPolicy() storage.RetryPolicy {
 // report logs a diagnostic once per subject until its code changes, so a
 // persistently ineligible item does not flood the log on every pass. A
 // cause (runtime.FailureCause: a refusal's code and message) is logged with
-// it, so the log says what went wrong, not only that something did.
+// it, so the log says what went wrong, not only that something did. The
+// cause stays in the log: it may quote anything an error carried, so the
+// management API never shows it (see reportIn for what it does show).
 func (d *daemon) report(kind string, subject domain.ID, code string, cause ...string) {
+	d.reportIn(kind, subject, diagnosis{}, code, cause...)
+}
+
+// reportIn is report with what the reporter knows of the subject beyond its
+// ID: the Scope it belongs to and a detail safe to show an operator
+// (diagnosis). A diagnostic that isn't an ordinary hold (holdCode) is
+// logged at WARN: it is why Work doesn't start or Events don't arrive.
+func (d *daemon) reportIn(kind string, subject domain.ID, about diagnosis, code string, cause ...string) {
 	key := kind + "\x00" + string(subject)
 	d.mu.Lock()
 	same := d.reported[key] == code
 	if code == "" {
 		delete(d.reported, key)
 		delete(d.reportedAt, key)
+		delete(d.diagnosed, key)
 	} else {
+		now := d.now()
 		d.reported[key] = code
-		d.reportedAt[key] = d.now()
+		d.reportedAt[key] = now
+		if d.diagnosed == nil {
+			d.diagnosed = map[string]diagnosis{}
+		}
+		if prior, ok := d.diagnosed[key]; same && ok {
+			about.since = prior.since
+		} else {
+			about.since = now
+		}
+		d.diagnosed[key] = about
 	}
 	d.mu.Unlock()
 	if !same && code != "" {
 		attrs := []any{"kind", kind, "id", string(subject), "code", code}
+		if about.scope != "" {
+			attrs = append(attrs, "scope", string(about.scope))
+		}
 		if len(cause) > 0 && cause[0] != "" {
 			attrs = append(attrs, "cause", cause[0])
 		}
-		d.log.Info("runtime diagnostic", attrs...)
+		if holdCode(code) {
+			d.log.Info("runtime diagnostic", attrs...)
+		} else {
+			d.log.Warn("runtime diagnostic", attrs...)
+		}
 	}
 }
 
@@ -1158,6 +1189,7 @@ func (d *daemon) clear(kind string, subject domain.ID) {
 	d.mu.Lock()
 	delete(d.reported, kind+"\x00"+string(subject))
 	delete(d.reportedAt, kind+"\x00"+string(subject))
+	delete(d.diagnosed, kind+"\x00"+string(subject))
 	d.mu.Unlock()
 }
 
@@ -1184,6 +1216,7 @@ func (d *daemon) pruneReported() {
 		if subject != "" && reportedPerRecord[kind] && at.Before(cutoff) {
 			delete(d.reported, key)
 			delete(d.reportedAt, key)
+			delete(d.diagnosed, key)
 		}
 	}
 }
