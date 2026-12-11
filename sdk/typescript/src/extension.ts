@@ -39,6 +39,7 @@ import {
 } from "./sandbox.ts";
 import {
   type ConfigCandidateFn,
+  SetupNoInput,
   type SetupSpec,
   candidateResult,
   setupHost,
@@ -2818,13 +2819,21 @@ export class Server {
         if (setup === undefined || setup.type !== p.type)
           throw notFound(method);
         const ctx = { host: this.host, signal };
-        return setupResult(
-          await setup.run(
-            [...(p.args ?? [])],
-            setupHost(this.host, p, signal),
-            ctx,
-          ),
-        );
+        try {
+          return setupResult(
+            await setup.run(
+              [...(p.args ?? [])],
+              setupHost(this.host, p, signal),
+              ctx,
+            ),
+          );
+        } catch (err) {
+          // A question the host couldn't ask crosses with the flow's text,
+          // as the Go SDK's ErrSetupNoInput does.
+          if (err instanceof SetupNoInput)
+            throw new ProtocolError(Code.Unsupported, err.message);
+          throw err;
+        }
       }
       case "probe.serve": {
         const p = params(ProbeRunParams, raw);

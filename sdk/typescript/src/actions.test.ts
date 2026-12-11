@@ -587,7 +587,8 @@ function probes(
       ],
       run: async (_args, ctx) => {
         const c = ctx.connection;
-        if (c === undefined) throw new ProbeFailure("no connection");
+        if (c === undefined)
+          throw new ProbeFailure("no connection", "invalid_input");
         kept.secret = c.secret;
         const token = await c.secret("token");
         return {
@@ -645,6 +646,7 @@ test("a probe runs through the connection it is granted, for that run only", asy
   // Without the grant, the probe has no connection and says so.
   assert.deepEqual(await h.probe("token", { connection: "desk-prod" }), {
     error: "no connection",
+    code: "invalid_input",
   });
   // The grant ended with the run: a later read under it is refused.
   await assert.rejects(
@@ -658,7 +660,10 @@ test("a probe runs through the connection it is granted, for that run only", asy
 
 test("a failing probe answers a fixed reason, never a thrown error's text", async () => {
   const h = await testHost(probes(), {});
-  assert.deepEqual(await h.probe("broken"), { error: "the probe failed" });
+  assert.deepEqual(await h.probe("broken"), {
+    error: "the probe failed",
+    code: "failed",
+  });
   await assert.rejects(h.probe("token"), /argument connection is required/);
   await assert.rejects(h.probe("version", { x: "1" }), /no argument x/);
   await assert.rejects(

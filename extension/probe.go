@@ -75,3 +75,47 @@ type SetupProbes interface {
 // ErrProbeInput refuses a probe's arguments; its text says why and is shown
 // to the agent, so it must be fixed and secret-free.
 var ErrProbeInput = errors.New("invalid probe input")
+
+// The codes a failed probe answers with its reason (ProbeCode), so the
+// agent that ran it knows what to do next.
+const (
+	// ProbeInvalidInput: the arguments are wrong; the reason says how.
+	ProbeInvalidInput = "invalid_input"
+	// ProbeNeedsInput: the probe needed an answer it can't ask for; give
+	// it as an argument.
+	ProbeNeedsInput = "needs_input"
+	// ProbeTimeout: the probe ran out of time.
+	ProbeTimeout = "timeout"
+	// ProbeFailed: anything else; the reason is all there is.
+	ProbeFailed = "failed"
+)
+
+// ProbeError is a probe's failure with its code (ProbeInvalidInput and the
+// rest) and a reason, which the agent sees, so it must be fixed and
+// secret-free. One coded ProbeInvalidInput is ErrProbeInput.
+type ProbeError struct {
+	Code, Reason string
+}
+
+func (e *ProbeError) Error() string { return e.Reason }
+
+// Is makes an invalid_input ProbeError match ErrProbeInput.
+func (e *ProbeError) Is(target error) bool {
+	return target == ErrProbeInput && e.Code == ProbeInvalidInput
+}
+
+// ProbeCode is the code a failed probe answers: a ProbeError's own,
+// ProbeInvalidInput for ErrProbeInput, ProbeTimeout for a deadline, and
+// ProbeFailed for anything else.
+func ProbeCode(err error) string {
+	var pe *ProbeError
+	switch {
+	case errors.As(err, &pe) && pe.Code != "":
+		return pe.Code
+	case errors.Is(err, ErrProbeInput):
+		return ProbeInvalidInput
+	case errors.Is(err, context.DeadlineExceeded):
+		return ProbeTimeout
+	}
+	return ProbeFailed
+}

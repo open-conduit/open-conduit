@@ -623,6 +623,10 @@ type ProbeRunResult struct {
 	Command string          `json:"command,omitempty"`
 	Output  json.RawMessage `json:"output,omitempty"`
 	Error   string          `json:"error,omitempty"`
+	// Code says what kind of failure Error is (extension.ProbeCode):
+	// invalid_input, needs_input, timeout or failed. A peer that sends no
+	// code with an error means failed.
+	Code string `json:"code,omitempty"`
 }
 
 // The host's config service (permission config.read). The host keeps

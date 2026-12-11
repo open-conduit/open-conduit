@@ -73,8 +73,10 @@ func TestCheck(t *testing.T) {
 // TestCheckContainerBindings: a binding whose container provider runs its
 // version probe (Probed) is not looked for on the host, so with no host
 // claude and only such bindings the check is info, not claude_missing; a
-// host binding beside it is still run. The controls: the same binding on
-// the host, or in a container whose provider runs no probe (as ssh), fails
+// host binding beside it is still run. A binding in a container whose
+// provider runs no probe (ssh, a runner) is never looked for on the host
+// either, since the host's claude says nothing about that machine: it is
+// named as not checked. The control: the same binding on the host fails
 // as missing.
 func TestCheckContainerBindings(t *testing.T) {
 	x := claudecode.NewExtension()
@@ -114,9 +116,13 @@ func TestCheckContainerBindings(t *testing.T) {
 	}
 	unprobed := binding("remote", protocol.IsolationContainer, map[string]any{"binary": "/opt/missing"})
 	unprobed.Probed = false
+	ran = nil
 	got = check.Run(context.Background(), cfg(unprobed))
-	if got.Status != inproc.CheckFail || got.Code != "claude_missing" {
-		t.Errorf("control: a container binding no provider probes is %+v, want claude_missing", got)
+	if got.Status != inproc.CheckInfo || got.Code != "in_container" || len(ran) != 0 {
+		t.Errorf("a container binding no provider probes is %+v, ran %q; want in_container without a host run", got, ran)
+	}
+	if !slices.Equal(got.Items, []string{"not checked: in containers whose provider tests no version, not on the host: eng/remote"}) {
+		t.Errorf("unprobed items %q", got.Items)
 	}
 }
 

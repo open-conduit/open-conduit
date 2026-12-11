@@ -132,7 +132,7 @@ func firstRunConfig(setups []extension.Setup) []byte {
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		r, err := s.Setup(ctx, firstRunHost{}, nil)
+		r, err := s.Setup(ctx, &firstRunHost{}, nil)
 		cancel()
 		if err != nil {
 			return nil
@@ -150,7 +150,7 @@ func firstRunConfig(setups []extension.Setup) []byte {
 // configuration with: no operator, no config, no secrets and nothing run.
 type firstRunHost struct{ probeSetupHost }
 
-func (firstRunHost) LookPath(string) (string, bool) { return "", false }
+func (*firstRunHost) LookPath(string) (string, bool) { return "", false }
 
 // SetupOptions start a coding agent with the setup guide.
 type SetupOptions struct {

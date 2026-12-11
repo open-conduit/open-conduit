@@ -287,6 +287,12 @@ function setupFlow(o: { leak?: boolean } = {}) {
       if (args.includes("--bad"))
         throw new SetupUsageError("unknown flag --bad");
       if (args.includes("--crash")) throw new Error("secret detail");
+      if (args.includes("--region-prompt"))
+        await host.prompt("Acme region?").catch((err: unknown) => {
+          if (err instanceof SetupNoInput)
+            throw new SetupNoInput("acme needs --region");
+          throw err;
+        });
       await host.print(`setting up in ${host.cwd}`);
       let scope = "acme";
       try {
@@ -370,7 +376,7 @@ test("without interactive input a flow sees SetupNoInput and falls back", async 
   h.close();
 });
 
-test("a setup's usage error crosses as invalid, anything else as internal", async () => {
+test("a setup's usage error crosses as invalid, no input as unsupported, anything else as internal", async () => {
   const h = await testHost(setupFlow());
   await assert.rejects(
     h.setup("acme", { args: ["--bad"] }),
@@ -386,6 +392,14 @@ test("a setup's usage error crosses as invalid, anything else as internal", asyn
       err.code === Code.Internal &&
       !err.message.includes("secret detail") &&
       !err.detail.includes("secret detail"),
+  );
+  // A question it couldn't ask crosses as unsupported, with its text.
+  await assert.rejects(
+    h.setup("acme", { args: ["--region-prompt"], noInput: true }),
+    (err: unknown) =>
+      err instanceof ProtocolError &&
+      err.code === Code.Unsupported &&
+      err.detail === "acme needs --region",
   );
   await assert.rejects(h.setup("other"), /declares no setup other/);
   await assert.rejects(

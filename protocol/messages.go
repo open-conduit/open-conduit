@@ -986,8 +986,9 @@ type CheckBinding struct {
 	Probe *Probe `json:"probe,omitempty"`
 	// Probed says, in every extension's view, that the binding's container
 	// provider runs its executor's version probe where the binding runs
-	// (containers[].probe), so the executor's own check need not look for
-	// its program on the host. Without it the executor checks as before.
+	// (containers[].probe), so the executor's own check can leave it to
+	// that provider. A container binding without it is one nothing tests
+	// where it runs; its program still isn't the host's.
 	Probed bool `json:"probed,omitempty"`
 	// Grants are the binding grants that select secrets, for an extension that
 	// owns the executor: each with the config and secrets of a run that took

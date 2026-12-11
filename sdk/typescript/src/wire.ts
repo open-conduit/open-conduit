@@ -3473,6 +3473,9 @@ export const ProbeRunResult = t.object(
     output: t.optional(t.any()),
     // A probe that ran and failed: its fixed, secret-free reason.
     error: t.optional(t.string()),
+    // What kind of failure error is (extension.ProbeCode): invalid_input,
+    // needs_input, timeout or failed; none with an error means failed.
+    code: t.optional(t.string()),
   },
   open,
 );

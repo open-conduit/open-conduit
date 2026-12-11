@@ -67,14 +67,25 @@ export interface ProbeSpec {
 }
 
 /**
- * A probe that ran and failed (extension.ErrProbeInput, or any reason it
+ * What kind of failure a probe answers (extension.ProbeCode), so the agent
+ * knows what to do next: invalid_input (the arguments are wrong),
+ * needs_input (it needed an answer it can't ask for: give it as an
+ * argument), timeout, or failed (anything else).
+ */
+export type ProbeFailureCode =
+  "invalid_input" | "needs_input" | "timeout" | "failed";
+
+/**
+ * A probe that ran and failed (extension.ProbeError, or any reason it
  * found): the message is shown to the agent, so it must be fixed and
- * secret-free.
+ * secret-free. code says what kind of failure it is; failed by default.
  */
 export class ProbeFailure extends Error {
-  constructor(reason: string) {
+  readonly code: ProbeFailureCode;
+  constructor(reason: string, code: ProbeFailureCode = "failed") {
     super(reason);
     this.name = "ProbeFailure";
+    this.code = code;
   }
 }
 
@@ -157,9 +168,12 @@ export function probeHandler(name: string, spec: ProbeSpec): ProbeHandler {
       try {
         got = await spec.run({ ...(p.args ?? {}) }, probeCtx);
       } catch (err) {
-        const reason =
-          err instanceof ProbeFailure ? err.message : "the probe failed";
-        return { error: reason.slice(0, maxReason) || "the probe failed" };
+        const failure = err instanceof ProbeFailure ? err : undefined;
+        const reason = failure?.message ?? "the probe failed";
+        return {
+          error: reason.slice(0, maxReason) || "the probe failed",
+          code: failure?.code ?? "failed",
+        };
       }
       return {
         ...(got?.command ? { command: got.command } : {}),

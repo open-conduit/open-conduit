@@ -147,8 +147,8 @@ export function candidateOf(r: ConfigCandidateResult): Candidate | undefined {
  * alone, say. Fall back to a default or ask for a flag.
  */
 export class SetupNoInput extends Error {
-  constructor() {
-    super("setup: no interactive input");
+  constructor(message = "setup: no interactive input") {
+    super(message);
     this.name = "SetupNoInput";
   }
 }
@@ -224,7 +224,10 @@ export interface SetupResult {
  * firstRun marks the setup whose result, with no flags, is the
  * configuration a daemon with no config file and no stored generation
  * runs on. run gets the flow's arguments and the SetupHost of the run.
- * Throw SetupUsageError for arguments that don't make sense; any other
+ * Throw SetupUsageError for arguments that don't make sense. A
+ * SetupNoInput (a question the host can't ask, an open or a command it
+ * can't run) crosses as unsupported with its message, which the operator
+ * reads, so it must be fixed text with no secret in it. Any other
  * ProtocolError crosses with its code and message, and anything else
  * thrown as a fixed internal error.
  */
@@ -249,6 +252,13 @@ export function setupHost(
   signal: AbortSignal,
 ): SetupHost {
   const run = p.run;
+  // A host with no operator to ask, open for or run for answers
+  // unsupported, which the flow sees as SetupNoInput.
+  const noInput = (err: unknown): never => {
+    if (err instanceof ProtocolError && err.code === Code.Unsupported)
+      throw new SetupNoInput();
+    throw err;
+  };
   const ask = async (
     method: string,
     params: Record<string, unknown>,
@@ -256,9 +266,7 @@ export function setupHost(
     try {
       return await host.call(method, { run, ...params }, SetupAnswer, signal);
     } catch (err) {
-      if (err instanceof ProtocolError && err.code === Code.Unsupported)
-        throw new SetupNoInput();
-      throw err;
+      return noInput(err);
     }
   };
   return {
@@ -289,7 +297,9 @@ export function setupHost(
       return out.index ?? 0;
     },
     async openURL(url) {
-      await host.call("setup.open_url", { run, url }, Empty, signal);
+      await host
+        .call("setup.open_url", { run, url }, Empty, signal)
+        .catch(noInput);
     },
     async storeSecret(name, value) {
       const out = await host.call(
@@ -315,12 +325,14 @@ export function setupHost(
       }
     },
     async run(dir, name, args = [], s = signal) {
-      await host.call(
-        "setup.run_command",
-        { run, dir, name, ...(args.length > 0 ? { args } : {}) },
-        Empty,
-        s,
-      );
+      await host
+        .call(
+          "setup.run_command",
+          { run, dir, name, ...(args.length > 0 ? { args } : {}) },
+          Empty,
+          s,
+        )
+        .catch(noInput);
     },
   };
 }
