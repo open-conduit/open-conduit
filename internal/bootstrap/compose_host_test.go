@@ -234,4 +234,17 @@ func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
 	if err != nil || len(statuses) != 1 || statuses[0].Name != moved.Name || statuses[0].Source.ScopeID != "repo" {
 		t.Fatalf("ingress after the move = %+v, %v", statuses, err)
 	}
+
+	// A package that stops leaves no refusal behind, though no configure of
+	// it runs again.
+	configure(old, moved)
+	configure(moved, decl("acme/other/r", "other"))
+	if refusals := d.ingressRefusals(); len(refusals) != 1 {
+		t.Fatalf("refusals before the package stops = %+v", refusals)
+	}
+	d.external.byName = map[string]*installed{"acme": x}
+	d.detachPackages([]string{"acme"})
+	if refusals := d.ingressRefusals(); len(refusals) != 0 {
+		t.Fatalf("refusals once the package stopped = %+v", refusals)
+	}
 }

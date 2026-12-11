@@ -285,17 +285,7 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 		d.log.Info("extension ingress unregistered: the generation no longer declares it", "extension", name, "name", s)
 	}
 	// A refusal of a source no longer declared is over too.
-	d.mu.Lock()
-	var stale []domain.ID
-	for key := range d.reported {
-		if s, ok := strings.CutPrefix(key, "extension_ingress\x00"); ok && protocol.SourceNamespace(name, s) && !declared[s] {
-			stale = append(stale, domain.ID(s))
-		}
-	}
-	d.mu.Unlock()
-	for _, s := range stale {
-		d.clear("extension_ingress", s)
-	}
+	d.clearIngressRefusals(name, declared)
 	for _, s := range sources {
 		if !protocol.SourceNamespace(name, s.Name) || s.Ingress == nil || !ownFamilies(x, s.Ingress.Spec()) {
 			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID}, "not_own")
@@ -327,6 +317,23 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 		}
 		d.clear("extension_ingress", domain.ID(s.Name))
 		d.log.Info("extension ingress registered", "extension", name, "name", s.Name, "namespace", s.Source.Namespace)
+	}
+}
+
+// clearIngressRefusals clears the ingress refusals reported for a
+// package's source names, except those in keep: sources the package no
+// longer declares, or all of them once it stops.
+func (d *daemon) clearIngressRefusals(pkg string, keep map[string]bool) {
+	d.mu.Lock()
+	var stale []domain.ID
+	for key := range d.reported {
+		if s, ok := strings.CutPrefix(key, "extension_ingress\x00"); ok && protocol.SourceNamespace(pkg, s) && !keep[s] {
+			stale = append(stale, domain.ID(s))
+		}
+	}
+	d.mu.Unlock()
+	for _, s := range stale {
+		d.clear("extension_ingress", s)
 	}
 }
 
