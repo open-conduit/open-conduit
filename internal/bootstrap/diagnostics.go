@@ -45,8 +45,9 @@ func holdCode(code string) bool {
 // unlistedKinds are diagnostic kinds runtime_diagnostics leaves out:
 // telemetry's is one record that couldn't be made, with nothing that later
 // succeeds to clear it, and the telemetry check reports the pipeline's
-// health; audit's is cleared as soon as it is logged.
-var unlistedKinds = map[string]bool{"telemetry": true, "audit": true}
+// health; audit's is cleared as soon as it is logged; an extension ingress
+// refusal fails the extensions check, with its scope, owner and fix.
+var unlistedKinds = map[string]bool{"telemetry": true, "audit": true, "extension_ingress": true}
 
 // activeDiagnostic is one diagnostic runtime_diagnostics lists.
 type activeDiagnostic struct {

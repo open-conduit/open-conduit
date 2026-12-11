@@ -21,16 +21,18 @@ var (
 	ErrIngressBusy     = errors.New("ingress scan already running")
 	ErrScanLeaseLost   = errors.New("ingress scan lease expired or superseded")
 	ErrIngressProvider = errors.New("ingress provider failed")
-	// ErrIngressNamespaceOwned is a source namespace already stored for
-	// another Scope; ErrIngressNameTaken is a registration name already
-	// stored for another source. Both also match extension.ErrConflict.
+	// ErrIngressNamespaceOwned is a source namespace another registration
+	// holds: one in this runtime, or one stored for another Scope that the
+	// active generation still declares. ErrIngressNameTaken is a
+	// registration name already stored for another namespace. Both also
+	// match extension.ErrConflict.
 	ErrIngressNamespaceOwned = errors.New("ingress namespace belongs to another scope")
 	ErrIngressNameTaken      = errors.New("ingress name belongs to another source")
 )
 
 // IngressConflictError is a registration Register refused because what it
-// names is stored for another source: Err is ErrIngressNamespaceOwned or
-// ErrIngressNameTaken. Namespace, Name and ScopeID are the stored source's,
+// names is held by another source: Err is ErrIngressNamespaceOwned or
+// ErrIngressNameTaken. Namespace, Name and ScopeID are the holding source's,
 // configuration identifiers only, so a host may show them to an operator
 // ("its namespace belongs to scope ScopeID").
 type IngressConflictError struct {
@@ -53,6 +55,25 @@ type IngressOptions struct {
 	ScanLease, PageTimeout                   time.Duration
 	MaxPageItems, MaxScanItems, MaxScanPages int
 	MaxPageBytes, MaxScanBytes               int
+	// Declared reports whether the active generation still declares a
+	// registration name. Register moves a namespace stored for another
+	// Scope only to an entry when the generation no longer declares the
+	// one the store names; without Declared it never does.
+	Declared func(name string) bool
+	// Moved, when set, hears of each registration that took over a
+	// namespace another entry held in the store: a configuration entry
+	// renamed or moved to another Scope (Register). It is called after the
+	// move commits.
+	Moved func(IngressMove)
+}
+
+// IngressMove is a namespace that passed, with its stored source,
+// checkpoint and history, from the entry the store named to a new one.
+type IngressMove struct {
+	Namespace string
+	From, To  string    // the registration names
+	FromScope domain.ID // the Scope its Events went to until now
+	ToScope   domain.ID
 }
 type ingressRegistration struct {
 	name     string
@@ -151,61 +172,78 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 	}
 	for _, r := range i.registrations {
 		if r.source.Namespace == source.Namespace {
-			return extension.ErrConflict
+			return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: r.name, ScopeID: r.source.ScopeID}
 		}
 	}
+	var move *IngressMove
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+		move = nil
 		if _, err := tx.Scope(source.ScopeID); err != nil {
 			return err
 		}
 		var registeredSource extension.Source
 		nameErr := getJSON(tx, "core.ingress.registration", identity(name), &registeredSource)
-		if nameErr == nil && registeredSource != source {
+		if nameErr == nil && registeredSource.Namespace != source.Namespace {
 			return &IngressConflictError{Err: ErrIngressNameTaken, Namespace: registeredSource.Namespace, Name: name, ScopeID: registeredSource.ScopeID}
 		}
 		if nameErr != nil && !errors.Is(nameErr, storage.ErrNotFound) {
 			return nameErr
 		}
-		if errors.Is(nameErr, storage.ErrNotFound) {
+		if nameErr != nil || registeredSource != source {
 			if err := putJSON(tx, "core.ingress.registration", identity(name), source); err != nil {
 				return err
 			}
 		}
 		var state ingressState
 		err := getJSON(tx, sourceNamespace(source), "state", &state)
-		if err == nil {
-			if state.Source != source {
-				return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: state.Name, ScopeID: state.Source.ScopeID}
-			}
-			// A shortened interval takes effect now, not after a wait the
-			// longer one scheduled.
-			if latest := i.now().Add(interval); state.ScanID == "" && state.NextDue.After(latest) {
-				state.NextDue = latest
-				if state.Name == name {
-					return putJSON(tx, sourceNamespace(source), "state", state)
-				}
-			}
-			if state.Name == name {
-				return nil
-			}
-			// The same namespace and Scope under a new name is a renamed
-			// configuration entry: the stored source, checkpoint and history
-			// move to the new name, and the old name is released.
-			if err := tx.Delete("core.ingress.registration", identity(state.Name)); err != nil && !errors.Is(err, storage.ErrNotFound) {
-				return err
-			}
-			state.Name = name
-			return putJSON(tx, sourceNamespace(source), "state", state)
+		if errors.Is(err, storage.ErrNotFound) {
+			return putJSON(tx, sourceNamespace(source), "state", ingressState{Name: name, Source: source, NextDue: i.now()})
 		}
-		if !errors.Is(err, storage.ErrNotFound) {
+		if err != nil {
 			return err
 		}
-		return putJSON(tx, sourceNamespace(source), "state", ingressState{Name: name, Source: source, NextDue: i.now()})
+		if state.Source != source && (i.options.Declared == nil || i.options.Declared(state.Name)) {
+			return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: state.Name, ScopeID: state.Source.ScopeID}
+		}
+		changed := false
+		if state.Name != name || state.Source != source {
+			// The same namespace under a new name is a renamed entry, and
+			// under another Scope one the active generation moved there: the
+			// entry the store names is no longer declared. The namespace
+			// passes to this registration with its stored source,
+			// checkpoint and history, and the old name is released. A scan
+			// the old entry had in flight loses its lease, so no page of it
+			// is accepted into the old Scope after the move.
+			move = &IngressMove{Namespace: source.Namespace, From: state.Name, To: name, FromScope: state.Source.ScopeID, ToScope: source.ScopeID}
+			if state.Name != name {
+				if err := tx.Delete("core.ingress.registration", identity(state.Name)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+					return err
+				}
+			}
+			if state.Source != source {
+				state.LeaseToken, state.LeaseUntil = "", time.Time{}
+			}
+			state.Name, state.Source = name, source
+			changed = true
+		}
+		// A shortened interval takes effect now, not after a wait the
+		// longer one scheduled.
+		if latest := i.now().Add(interval); state.ScanID == "" && state.NextDue.After(latest) {
+			state.NextDue = latest
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+		return putJSON(tx, sourceNamespace(source), "state", state)
 	})
 	if err != nil {
 		return err
 	}
 	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, interval: interval, families: families}
+	if move != nil && i.options.Moved != nil {
+		i.options.Moved(*move)
+	}
 	return nil
 }
 func validType(s string) bool {

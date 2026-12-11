@@ -812,7 +812,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if a := d.configs.Adopted; a != nil {
 		d.log.Warn("stored configuration generation no longer validates; adopted the config file", "stored_generation", a.Stored, "path", o.ConfigPath, "cause", a.Cause.Error())
 	}
-	if d.ingress, err = runtime.NewIngress(d.coord, d.now, runtime.IngressOptions{}); err != nil {
+	if d.ingress, err = runtime.NewIngress(d.coord, d.now, runtime.IngressOptions{Declared: d.sourceDeclared, Moved: d.sourceMoved}); err != nil {
 		return err
 	}
 	snapshot, generation := d.configs.Current()

@@ -3,6 +3,7 @@ package github
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -69,6 +70,28 @@ func TestProjectionPassRotates(t *testing.T) {
 	for _, e := range x.own.entries {
 		if e.projection != "old" {
 			t.Fatalf("%s: an interrupted pass replaced the code with %q", e.name, e.projection)
+		}
+	}
+}
+
+// A projection pass that fails outside any GitHub write says where: a store
+// error is store_failed, not hook_update_failed, which names a webhook the
+// projection never touches (#1090).
+func TestProjectionFailureNamesItsCause(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{errors.New("kv: unavailable"), "store_failed"},
+		{&StatusError{Status: 502}, "http_502"},
+		{ErrCredential, "credential_unavailable"},
+	} {
+		x := New()
+		x.own.entries["a"] = &entry{name: "github/eng/a"}
+		x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, c.err }
+		_ = x.project(context.Background())
+		if got := x.own.entries["a"].projection; got != c.want {
+			t.Errorf("%v: projection %q, want %q", c.err, got, c.want)
 		}
 	}
 }

@@ -1263,8 +1263,54 @@ func (d *daemon) extensionCheck(context.Context) runtime.Check {
 		check.Items = append(check.Items, item)
 	}
 	check.Items = append(check.Items, idle...)
+	for _, item := range d.ingressRefusals() {
+		raise(runtime.CheckFail, item.code)
+		check.Items = append(check.Items, item.text)
+	}
 	sort.Strings(check.Items)
 	return check
+}
+
+type ingressRefusal struct{ code, text string }
+
+// ingressRefusals are the ingress sources a package declared that the
+// runtime refused to register, each with its code, its scope, the source
+// that holds what it names (when one does) and what fixes it: such
+// a source takes no Events, so its scope never hears of its repository.
+func (d *daemon) ingressRefusals() []ingressRefusal {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []ingressRefusal
+	for key, code := range d.reported {
+		name, ok := strings.CutPrefix(key, "extension_ingress\x00")
+		if !ok || code == "" {
+			continue
+		}
+		text := name + ": ingress not registered (" + code + ")"
+		if about := d.diagnosed[key]; about.scope != "" || about.detail != "" {
+			if about.scope != "" {
+				text += " in scope " + string(about.scope)
+			}
+			if about.detail != "" {
+				text += "; " + about.detail
+			}
+		}
+		out = append(out, ingressRefusal{code: code, text: text + ": " + ingressFix(code)})
+	}
+	return out
+}
+
+// ingressFix says what to do about an ingress source the runtime refused.
+func ingressFix(code string) string {
+	switch code {
+	case "ingress_namespace_owned":
+		return "another entry the configuration declares holds its namespace; give one of them its own namespace or remove the other"
+	case "ingress_name_taken":
+		return "its name is stored for another namespace; give the entry another name"
+	case "not_own":
+		return "the package declared a source outside its own names or Event families; report it to the package's author"
+	}
+	return "see the daemon log for the runtime diagnostic"
 }
 
 // grantItem describes a package's environment grant for doctor, names only:

@@ -41,6 +41,8 @@ type fixtureIngress struct {
 	pages   map[string]extension.Snapshot
 	failure error
 	calls   []extension.Scan
+	// during, when set, runs inside a reconcile call, before it answers.
+	during func()
 }
 
 func newFixtureIngress() *fixtureIngress {
@@ -59,6 +61,9 @@ func (f *fixtureIngress) Push(ctx context.Context, _ extension.Source, _ extensi
 	return f.pushed, f.failure
 }
 func (f *fixtureIngress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
+	if f.during != nil {
+		f.during()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, scan)
@@ -830,14 +835,113 @@ func TestIngressRenamedEntryKeepsStoredSource(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// The old name is released: it may now name another source, and the
-	// namespace still refuses another Scope with a specific error.
+	// The old name is released: it may now name another source.
 	_, again := openIngress(t, path, clock)
 	registerIngress(t, again, "slack/scope_a/support", extension.Source{Namespace: "fixture/other", ScopeID: "scope_a"}, newFixtureIngress())
+}
+
+// An entry moved to another Scope keeps its namespace: once the entry the
+// store names is gone from the generation, the namespace, its checkpoint
+// and history pass to the moved entry, and its Events go to the new Scope
+// (#1090). A registration that still holds the namespace refuses another.
+func TestIngressMovedEntryTakesItsNamespaceToTheNewScope(t *testing.T) {
+	ctx := context.Background()
+	clock := &ingressClock{at: ingressTime}
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	db, r := openIngress(t, path, clock)
+	source := extension.Source{Namespace: "fixture/moved", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "github/scope_a/repo", source, f)
+	f.pages[""] = extension.Snapshot{ScanID: "baseline", Complete: true, Checkpoint: "before_move", Observations: []extension.Observation{fixtureObservation(source, "a", "v1")}}
+	if result := reconcilePage(t, r, "github/scope_a/repo"); !result.Complete || len(result.Accepted) != 1 {
+		t.Fatalf("baseline: %+v", result)
+	}
 	moved := source
 	moved.ScopeID = "scope_b"
-	if err := again.Register(ctx, "slack/scope_b/slack", moved, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNamespaceOwned) || !errors.Is(err, extension.ErrConflict) {
-		t.Fatalf("namespace moved scope: %v", err)
+	// Negative control: while the old entry is registered, the namespace
+	// stays its own.
+	if err := r.Register(ctx, "github/scope_b/repo", moved, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNamespaceOwned) || !errors.Is(err, extension.ErrConflict) {
+		t.Fatalf("namespace taken from a live registration: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = openIngress(t, path, clock)
+	var moves []runtime.IngressMove
+	// Negative control: a generation that still declares the old entry
+	// keeps the namespace its own.
+	held, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func(string) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Register(ctx, "github/scope_b/repo", moved, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNamespaceOwned) {
+		t.Fatalf("namespace taken from a declared entry: %v", err)
+	}
+	declared := func(name string) bool { return name == "github/scope_b/repo" }
+	after, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: declared, Moved: func(m runtime.IngressMove) { moves = append(moves, m) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := newFixtureIngress()
+	registerIngress(t, after, "github/scope_b/repo", moved, g)
+	want := runtime.IngressMove{Namespace: "fixture/moved", From: "github/scope_a/repo", To: "github/scope_b/repo", FromScope: "scope_a", ToScope: "scope_b"}
+	if len(moves) != 1 || moves[0] != want {
+		t.Fatalf("moves = %+v", moves)
+	}
+	status := ingressStatus(t, after, "github/scope_b/repo")
+	if status.Source != moved || status.Checkpoint != "before_move" {
+		t.Fatalf("moved source = %+v", status)
+	}
+	g.pushed = extension.PushResult{Observations: []extension.Observation{fixtureObservation(moved, "a", "v2")}}
+	accepted, err := after.Push(ctx, "github/scope_b/repo", extension.Delivery{ID: "after_move", ReceivedAt: ingressTime})
+	if err != nil || len(accepted) != 1 || accepted[0].ScopeID != "scope_b" {
+		t.Fatalf("delivery after the move = %+v, %v", accepted, err)
+	}
+	// The old name is released, and registering the moved entry again is
+	// no further move.
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, _ = openIngress(t, path, clock)
+	again, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: declared, Moved: func(m runtime.IngressMove) { moves = append(moves, m) }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerIngress(t, again, "github/scope_b/repo", moved, newFixtureIngress())
+	registerIngress(t, again, "github/scope_a/repo", extension.Source{Namespace: "fixture/other", ScopeID: "scope_a"}, newFixtureIngress())
+	if len(moves) != 1 {
+		t.Fatalf("moves after re-registering = %+v", moves)
+	}
+}
+
+// A scan the old entry had in flight loses its lease when its namespace
+// moves, so none of its pages is accepted into the old Scope.
+func TestIngressMoveFencesTheOldEntrysScan(t *testing.T) {
+	ctx := context.Background()
+	clock := &ingressClock{at: ingressTime}
+	db, _ := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
+	r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func(name string) bool { return name == "new" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := extension.Source{Namespace: "fixture/fenced", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "old", source, f)
+	moved := source
+	moved.ScopeID = "scope_b"
+	f.pages[""] = extension.Snapshot{ScanID: "in_flight", Complete: true, Checkpoint: "old_page", Observations: []extension.Observation{fixtureObservation(source, "a", "v1")}}
+	f.during = func() {
+		r.Unregister("old")
+		if err := r.Register(ctx, "new", moved, newFixtureIngress(), time.Minute); err != nil {
+			t.Error(err)
+		}
+	}
+	result, _ := r.Reconcile(ctx, "old")
+	if len(result.Accepted) != 0 || len(ingressEvents(t, db)) != 0 {
+		t.Fatalf("old entry's page accepted after the move: %+v", result)
+	}
+	if status := ingressStatus(t, r, "new"); status.Checkpoint == "old_page" {
+		t.Fatalf("old entry's page advanced the checkpoint: %+v", status)
 	}
 }
 

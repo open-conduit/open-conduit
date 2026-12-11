@@ -257,6 +257,9 @@ func (d *daemon) detachPackages(names []string) []*installed {
 	}
 	d.publishRunning()
 	for _, pkg := range stopping {
+		// A stopped package declares nothing, so no refusal of its
+		// sources stands, including one never registered.
+		d.clearIngressRefusals(pkg.Name(), nil)
 		for _, s := range pkg.Sources() {
 			if d.ingress != nil {
 				d.ingress.Unregister(s.Name)
