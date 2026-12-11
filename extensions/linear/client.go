@@ -775,10 +775,13 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 var resourceTypes = []string{"Issue", "Comment"}
 
 // EnsureWebhook points the hook at url: one team's hook, or every public
-// team's for several (deliveries for other teams are dropped). With no
-// known hook, or the known one gone, it adopts the hook already at url (an
-// earlier run's, or one made by hand) before making another, so a restart
-// never adds a second. Creating webhooks needs a workspace admin.
+// team's for several (deliveries for other teams are dropped). It reads the
+// workspace's hooks and updates the known one, else the one already at url
+// (an earlier run's, or one made by hand), so a restart never adds a
+// second. Linear cannot change a hook's teams after it is made, so a hook
+// at url (or the known one) scoped to other teams is replaced: the right
+// one is made first, then the other deleted. Managing webhooks needs a
+// workspace admin.
 func (c *Client) EnsureWebhook(ctx context.Context, url, secret, existing string) (string, error) {
 	if c.dryRun {
 		if existing == "" {
@@ -786,29 +789,63 @@ func (c *Client) EnsureWebhook(ctx context.Context, url, secret, existing string
 		}
 		return existing, nil
 	}
-	if existing != "" {
-		ok, err := c.updateWebhook(ctx, existing, url, secret)
-		if ok {
-			return existing, nil
+	hooks, err := c.webhooks(ctx)
+	if err != nil {
+		return "", err
+	}
+	keep := ""
+	var stale []string
+	for _, h := range hooks {
+		switch {
+		case h.ID != existing && h.URL != url:
+		case !c.scoped(h):
+			stale = append(stale, h.ID)
+		case keep == "" || h.ID == existing:
+			keep = h.ID
 		}
+	}
+	if keep != "" {
+		ok, err := c.updateWebhook(ctx, keep, url, secret)
 		// Only a hook that is gone is replaced; any other failure would leave the old one behind.
 		if err != nil && !errors.Is(err, tracker.ErrNotFound) {
 			return "", err
 		}
-	}
-	found, err := c.webhookAt(ctx, url, existing)
-	if err != nil {
-		return "", err
-	}
-	if found != "" {
-		ok, err := c.updateWebhook(ctx, found, url, secret)
-		if ok {
-			return found, nil
+		if !ok {
+			keep = ""
 		}
-		if err != nil && !errors.Is(err, tracker.ErrNotFound) {
+	}
+	if keep == "" {
+		if keep, err = c.createWebhook(ctx, url, secret); err != nil {
 			return "", err
 		}
 	}
+	for _, id := range stale {
+		if err := c.deleteWebhook(ctx, id); err != nil && !errors.Is(err, tracker.ErrNotFound) {
+			return "", fmt.Errorf("linear: deleting webhook %s, scoped to other teams: %w", id, err)
+		}
+	}
+	return keep, nil
+}
+
+type rawWebhook struct {
+	ID             string `json:"id"`
+	URL            string `json:"url"`
+	AllPublicTeams bool   `json:"allPublicTeams"`
+	Team           *struct {
+		Key string `json:"key"`
+	} `json:"team"`
+}
+
+// scoped reports whether a hook covers the teams createWebhook would give
+// it: the one team, or every public team for several.
+func (c *Client) scoped(h rawWebhook) bool {
+	if len(c.s.Teams) == 1 {
+		return !h.AllPublicTeams && h.Team != nil && strings.EqualFold(h.Team.Key, c.s.Teams[0])
+	}
+	return h.AllPublicTeams
+}
+
+func (c *Client) createWebhook(ctx context.Context, url, secret string) (string, error) {
 	input := map[string]any{"url": url, "secret": secret, "resourceTypes": resourceTypes, "label": "open-conduit " + strings.Join(c.s.Teams, ","), "enabled": true}
 	if len(c.s.Teams) == 1 {
 		input["teamId"] = c.s.Teams[0]
@@ -844,36 +881,34 @@ func (c *Client) updateWebhook(ctx context.Context, id, url, secret string) (boo
 	return err == nil && r.WebhookUpdate.Success, err
 }
 
-// webhookAt is the id of a workspace webhook already pointed at url, other
-// than skip, or "" for none.
-func (c *Client) webhookAt(ctx context.Context, url, skip string) (string, error) {
-	q := `query($after: String) { webhooks(first: 100, after: $after) { nodes { id url } pageInfo { hasNextPage endCursor } } }`
+func (c *Client) deleteWebhook(ctx context.Context, id string) error {
+	q := `mutation($id: String!) { webhookDelete(id: $id) { success } }`
+	return c.query(ctx, q, map[string]any{"id": id}, nil)
+}
+
+// webhooks reads every webhook in the workspace. An unfinished listing is
+// an error, never a short one that would end in a second hook.
+func (c *Client) webhooks(ctx context.Context) ([]rawWebhook, error) {
+	q := `query($after: String) { webhooks(first: 100, after: $after) { nodes { id url allPublicTeams team { key } } pageInfo { hasNextPage endCursor } } }`
+	var out []rawWebhook
 	var after any
 	for n := 0; n < 20; n++ {
 		var r struct {
 			Webhooks struct {
-				Nodes []struct {
-					ID  string `json:"id"`
-					URL string `json:"url"`
-				} `json:"nodes"`
-				PageInfo pageInfo `json:"pageInfo"`
+				Nodes    []rawWebhook `json:"nodes"`
+				PageInfo pageInfo     `json:"pageInfo"`
 			} `json:"webhooks"`
 		}
 		if err := c.query(ctx, q, map[string]any{"after": after}, &r); err != nil {
-			return "", err
+			return nil, err
 		}
-		for _, h := range r.Webhooks.Nodes {
-			if h.URL == url && h.ID != "" && h.ID != skip {
-				return h.ID, nil
-			}
-		}
+		out = append(out, r.Webhooks.Nodes...)
 		if !r.Webhooks.PageInfo.HasNextPage {
-			return "", nil
+			return out, nil
 		}
 		after = r.Webhooks.PageInfo.EndCursor
 	}
-	// An unfinished listing must not end in a second hook.
-	return "", errors.New("linear: webhook listing did not finish")
+	return nil, errors.New("linear: webhook listing did not finish")
 }
 
 // MaxAge is how old a delivery may be before it is taken for a replay.

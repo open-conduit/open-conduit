@@ -363,3 +363,27 @@ func TestWebhookHandlerAndEnsure(t *testing.T) {
 		t.Fatalf("a gone hook with none at the URL is made again: %s %v", other, err)
 	}
 }
+
+// Linear cannot change a hook's teams, so a hook at the URL scoped to other
+// teams is replaced, never adopted.
+func TestEnsureWebhookReplacesAHookScopedToOtherTeams(t *testing.T) {
+	f := lineartest.New("k", "ENG")
+	defer f.Close()
+	url := "https://example.test/linear/eng/eng"
+	f.Webhooks["by-hand"] = map[string]any{"url": url, "teamId": "OPS"}
+	f.Webhooks["elsewhere"] = map[string]any{"url": "https://other.example/x", "teamId": "OPS"}
+	c, _ := newClient(t, f, entry, "k")
+	id, err := c.EnsureWebhook(context.Background(), url, "s3cret", "")
+	if err != nil || id == "by-hand" || f.Webhooks[id]["teamId"] != "ENG" || f.Webhooks["by-hand"] != nil || f.Webhooks["elsewhere"] == nil {
+		t.Fatalf("another team's hook at the URL: %s %v %v", id, err, f.Webhooks)
+	}
+	// The entry grows to two teams: its one-team hook gives way to an all-public-teams one.
+	both, _ := newClient(t, f, strings.Replace(entry, `["ENG"]`, `["ENG","OPS"]`, 1), "k")
+	again, err := both.EnsureWebhook(context.Background(), url, "s3cret", "")
+	if err != nil || again == id || f.Webhooks[again]["allPublicTeams"] != true || f.Webhooks[id] != nil || len(f.Webhooks) != 2 {
+		t.Fatalf("teams changed: %s %v %v", again, err, f.Webhooks)
+	}
+	if same, err := both.EnsureWebhook(context.Background(), url, "s3cret", ""); err != nil || same != again || len(f.Webhooks) != 2 {
+		t.Fatalf("restart: %s %v", same, err)
+	}
+}
