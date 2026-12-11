@@ -644,7 +644,8 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 // add it by hand (System → WebHooks) or rely on reconcile.
 var ErrHookPermission = errors.New("jira: only an administrator can register webhooks")
 
-// EnsureWebhook registers the projects' hook through the admin API.
+// EnsureWebhook registers the projects' hook through the admin API,
+// updating the one already at hookURL rather than adding another.
 func (c *Client) EnsureWebhook(ctx context.Context, hookURL, secret, existing string) (string, error) {
 	body := map[string]any{
 		"name":        "open-conduit " + strings.Join(c.s.Projects, ","),
@@ -669,13 +670,36 @@ func (c *Client) EnsureWebhook(ctx context.Context, hookURL, secret, existing st
 		}
 		return err
 	}
-	if existing != "" {
-		err := c.do(ctx, http.MethodPut, "rest/webhooks/1.0/webhook/"+url.PathEscape(existing), body, &res)
-		if err == nil {
-			return existing, nil
+	update := func(id string) (bool, error) {
+		err := c.do(ctx, http.MethodPut, "rest/webhooks/1.0/webhook/"+url.PathEscape(id), body, &res)
+		if err == nil || errors.Is(err, tracker.ErrNotFound) {
+			return err == nil, nil
 		}
-		if !errors.Is(err, tracker.ErrNotFound) {
-			return "", manual(err)
+		// Only a hook that is gone is replaced; any other failure would leave the old one behind.
+		return false, manual(err)
+	}
+	if existing != "" {
+		if ok, err := update(existing); ok || err != nil {
+			return existing, err
+		}
+	}
+	// No hook known, or the known one gone: adopt the one already at the
+	// URL (an earlier run's, or one made by hand), so a restart never adds
+	// a second.
+	var hooks []struct {
+		Self string `json:"self"`
+		URL  string `json:"url"`
+	}
+	if err := c.do(ctx, http.MethodGet, "rest/webhooks/1.0/webhook", nil, &hooks); err != nil {
+		return "", manual(err)
+	}
+	for _, h := range hooks {
+		id := h.Self[strings.LastIndex(h.Self, "/")+1:]
+		if h.URL != hookURL || id == "" || id == existing {
+			continue
+		}
+		if ok, err := update(id); ok || err != nil {
+			return id, err
 		}
 	}
 	if err := c.do(ctx, http.MethodPost, "rest/webhooks/1.0/webhook", body, &res); err != nil {

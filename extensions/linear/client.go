@@ -775,8 +775,10 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 var resourceTypes = []string{"Issue", "Comment"}
 
 // EnsureWebhook points the hook at url: one team's hook, or every public
-// team's for several (deliveries for other teams are dropped). Creating
-// webhooks needs a workspace admin.
+// team's for several (deliveries for other teams are dropped). With no
+// known hook, or the known one gone, it adopts the hook already at url (an
+// earlier run's, or one made by hand) before making another, so a restart
+// never adds a second. Creating webhooks needs a workspace admin.
 func (c *Client) EnsureWebhook(ctx context.Context, url, secret, existing string) (string, error) {
 	if c.dryRun {
 		if existing == "" {
@@ -785,17 +787,24 @@ func (c *Client) EnsureWebhook(ctx context.Context, url, secret, existing string
 		return existing, nil
 	}
 	if existing != "" {
-		var r struct {
-			WebhookUpdate struct {
-				Success bool `json:"success"`
-			} `json:"webhookUpdate"`
-		}
-		q := `mutation($id: String!, $input: WebhookUpdateInput!) { webhookUpdate(id: $id, input: $input) { success } }`
-		err := c.query(ctx, q, map[string]any{"id": existing, "input": map[string]any{"url": url, "secret": secret, "resourceTypes": resourceTypes, "enabled": true}}, &r)
-		if err == nil && r.WebhookUpdate.Success {
+		ok, err := c.updateWebhook(ctx, existing, url, secret)
+		if ok {
 			return existing, nil
 		}
-		// Only a hook that is gone is made again; any other failure would leave the old one behind.
+		// Only a hook that is gone is replaced; any other failure would leave the old one behind.
+		if err != nil && !errors.Is(err, tracker.ErrNotFound) {
+			return "", err
+		}
+	}
+	found, err := c.webhookAt(ctx, url, existing)
+	if err != nil {
+		return "", err
+	}
+	if found != "" {
+		ok, err := c.updateWebhook(ctx, found, url, secret)
+		if ok {
+			return found, nil
+		}
 		if err != nil && !errors.Is(err, tracker.ErrNotFound) {
 			return "", err
 		}
@@ -822,6 +831,49 @@ func (c *Client) EnsureWebhook(ctx context.Context, url, secret, existing string
 		return "", errors.New("linear: the webhook was made without an id")
 	}
 	return r.WebhookCreate.Webhook.ID, nil
+}
+
+func (c *Client) updateWebhook(ctx context.Context, id, url, secret string) (bool, error) {
+	var r struct {
+		WebhookUpdate struct {
+			Success bool `json:"success"`
+		} `json:"webhookUpdate"`
+	}
+	q := `mutation($id: String!, $input: WebhookUpdateInput!) { webhookUpdate(id: $id, input: $input) { success } }`
+	err := c.query(ctx, q, map[string]any{"id": id, "input": map[string]any{"url": url, "secret": secret, "resourceTypes": resourceTypes, "enabled": true}}, &r)
+	return err == nil && r.WebhookUpdate.Success, err
+}
+
+// webhookAt is the id of a workspace webhook already pointed at url, other
+// than skip, or "" for none.
+func (c *Client) webhookAt(ctx context.Context, url, skip string) (string, error) {
+	q := `query($after: String) { webhooks(first: 100, after: $after) { nodes { id url } pageInfo { hasNextPage endCursor } } }`
+	var after any
+	for n := 0; n < 20; n++ {
+		var r struct {
+			Webhooks struct {
+				Nodes []struct {
+					ID  string `json:"id"`
+					URL string `json:"url"`
+				} `json:"nodes"`
+				PageInfo pageInfo `json:"pageInfo"`
+			} `json:"webhooks"`
+		}
+		if err := c.query(ctx, q, map[string]any{"after": after}, &r); err != nil {
+			return "", err
+		}
+		for _, h := range r.Webhooks.Nodes {
+			if h.URL == url && h.ID != "" && h.ID != skip {
+				return h.ID, nil
+			}
+		}
+		if !r.Webhooks.PageInfo.HasNextPage {
+			return "", nil
+		}
+		after = r.Webhooks.PageInfo.EndCursor
+	}
+	// An unfinished listing must not end in a second hook.
+	return "", errors.New("linear: webhook listing did not finish")
 }
 
 // MaxAge is how old a delivery may be before it is taken for a replay.

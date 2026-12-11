@@ -340,6 +340,18 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		id := f.next("hook")
 		f.Webhooks[id], _ = v["input"].(map[string]any)
 		return map[string]any{"webhookCreate": map[string]any{"success": true, "webhook": map[string]any{"id": id}}}, ""
+	case root("webhooks("):
+		f.Calls["webhooks"]++
+		ids := make([]string, 0, len(f.Webhooks))
+		for id := range f.Webhooks {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		nodes := []any{}
+		for _, id := range ids {
+			nodes = append(nodes, map[string]any{"id": id, "url": f.Webhooks[id]["url"]})
+		}
+		return map[string]any{"webhooks": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}}, ""
 	case root("viewer"):
 		f.Calls["viewer"]++
 		return map[string]any{"viewer": map[string]any{"name": "Fake Owner", "email": "owner@example.com"}}, ""

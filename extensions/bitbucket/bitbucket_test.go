@@ -277,8 +277,15 @@ func TestWebhookHandlerAndEnsureWebhook(t *testing.T) {
 	if again, err := c.EnsureWebhook(context.Background(), s, "https://example.test/new", "s3cret", id, false); err != nil || again != id || f.Hooks[id]["url"] != "https://example.test/new" {
 		t.Fatal(again, err)
 	}
-	if gone, err := c.EnsureWebhook(context.Background(), s, "https://example.test/new", "s3cret", "{missing}", false); err != nil || gone == "{missing}" {
-		t.Fatalf("a gone hook is made again: %s %v", gone, err)
+	// A restart knows no id: the hook already at the URL is adopted, not doubled.
+	if restarted, err := c.EnsureWebhook(context.Background(), s, "https://example.test/new", "s3cret", "", false); err != nil || restarted != id || len(f.Hooks) != 1 {
+		t.Fatalf("restart: %s %v %d hooks", restarted, err, len(f.Hooks))
+	}
+	if gone, err := c.EnsureWebhook(context.Background(), s, "https://example.test/new", "s3cret", "{missing}", false); err != nil || gone != id || len(f.Hooks) != 1 {
+		t.Fatalf("a gone hook gives way to the one at the URL: %s %v", gone, err)
+	}
+	if other, err := c.EnsureWebhook(context.Background(), s, "https://example.test/other", "s3cret", "{missing}", false); err != nil || other == id || other == "{missing}" || len(f.Hooks) != 2 {
+		t.Fatalf("a gone hook with none at the URL is made again: %s %v", other, err)
 	}
 	if dry, _ := c.EnsureWebhook(context.Background(), s, "x", "s", "", true); dry != "dry-run" {
 		t.Fatal(dry)

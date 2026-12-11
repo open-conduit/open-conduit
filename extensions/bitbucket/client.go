@@ -339,7 +339,7 @@ var hookEvents = []string{
 }
 
 // EnsureWebhook points the repository's hook at url, updating the one
-// already registered while it still exists.
+// already registered while it still exists, else the one already at url.
 func (c *Client) EnsureWebhook(ctx context.Context, s Settings, hookURL, secret, existing string, dryRun bool) (string, error) {
 	body := map[string]any{"description": "open-conduit", "url": hookURL, "active": true, "secret": secret, "events": hookEvents}
 	if dryRun {
@@ -351,16 +351,42 @@ func (c *Client) EnsureWebhook(ctx context.Context, s Settings, hookURL, secret,
 	var h struct {
 		UUID string `json:"uuid"`
 	}
-	if existing != "" {
-		_, err := c.api.Do(ctx, http.MethodPut, c.repoPath(s, "hooks/%s", url.PathEscape(existing)), body, &h)
+	update := func(id string) (string, error) {
+		h.UUID = ""
+		_, err := c.api.Do(ctx, http.MethodPut, c.repoPath(s, "hooks/%s", url.PathEscape(id)), body, &h)
 		if err == nil {
 			if h.UUID == "" {
-				h.UUID = existing
+				h.UUID = id
 			}
 			return h.UUID, nil
 		}
-		if !errors.Is(err, tracker.ErrNotFound) {
-			return "", err
+		// Only a hook that is gone is replaced; any other failure would leave the old one behind.
+		if errors.Is(err, tracker.ErrNotFound) {
+			return "", nil
+		}
+		return "", err
+	}
+	if existing != "" {
+		if id, err := update(existing); id != "" || err != nil {
+			return id, err
+		}
+	}
+	// No hook known, or the known one gone: adopt the one already at the
+	// URL (an earlier run's, or one made by hand), so a restart never adds
+	// a second.
+	hooks, err := all[struct {
+		UUID string `json:"uuid"`
+		URL  string `json:"url"`
+	}](ctx, c, c.repoPath(s, "hooks?pagelen=100"))
+	if err != nil {
+		return "", err
+	}
+	for _, found := range hooks {
+		if found.URL != hookURL || found.UUID == "" || found.UUID == existing {
+			continue
+		}
+		if id, err := update(found.UUID); id != "" || err != nil {
+			return id, err
 		}
 	}
 	if _, err := c.api.Do(ctx, http.MethodPost, c.repoPath(s, "hooks"), body, &h); err != nil {

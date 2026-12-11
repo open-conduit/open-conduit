@@ -303,6 +303,17 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.page(w, r, values)
+	case p == base+"/hooks" && r.Method == http.MethodGet:
+		ids := make([]string, 0, len(f.Hooks))
+		for id := range f.Hooks {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		var values []any
+		for _, id := range ids {
+			values = append(values, map[string]any{"uuid": id, "url": f.Hooks[id]["url"]})
+		}
+		f.page(w, r, values)
 	case p == base+"/hooks" && r.Method == http.MethodPost:
 		f.seq++
 		id := fmt.Sprintf("{hook-%d}", f.seq)
