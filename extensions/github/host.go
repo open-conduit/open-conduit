@@ -678,21 +678,21 @@ func (x *Extension) planProjection(ctx context.Context) (inproc.TaskPlan, error)
 	return inproc.TaskPlan{Families: []string{TypeCommentHuman}, Work: true}, nil
 }
 
-// planHooks sleeps until a managed hook's retry or delivery read is due. A
-// new public URL reaches the task through configure.
+// planHooks sleeps until a managed hook's retry or delivery read is due,
+// and is idle while none is: a new public URL or entry reaches the task
+// through configure.
 func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.manageHooks(ctx); err != nil {
 		return inproc.TaskPlan{}, err
 	}
 	r := x.own
-	now := x.now()
-	next := now.Add(protocol.MaxTaskSleep)
 	r.mu.Lock()
 	public := r.public
 	r.mu.Unlock()
 	if public == "" {
-		return inproc.TaskPlan{Next: next}, nil
+		return inproc.TaskPlan{Idle: true}, nil
 	}
+	var next time.Time
 	for _, e := range x.list() {
 		s := e.ingress.Settings()
 		r.mu.Lock()
@@ -713,14 +713,17 @@ func (x *Extension) planHooks(ctx context.Context) (inproc.TaskPlan, error) {
 		if st == nil {
 			return inproc.TaskPlan{}, nil
 		}
-		if !due.IsZero() && due.Before(next) {
+		if !due.IsZero() && (next.IsZero() || due.Before(next)) {
 			next = due
 		}
+	}
+	if next.IsZero() {
+		return inproc.TaskPlan{Idle: true}, nil
 	}
 	return inproc.TaskPlan{Next: next}, nil
 }
 
-// planGitTokens sleeps while no token is out; minting one wakes it.
+// planGitTokens is idle while no token is out; minting one wakes it.
 func (x *Extension) planGitTokens(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.sweepGitTokens(ctx); err != nil {
 		return inproc.TaskPlan{}, err
@@ -731,7 +734,7 @@ func (x *Extension) planGitTokens(ctx context.Context) (inproc.TaskPlan, error) 
 	if t != nil && t.HasGitTokens() {
 		return inproc.TaskPlan{}, nil
 	}
-	return inproc.TaskPlan{Next: x.now().Add(protocol.MaxTaskSleep)}, nil
+	return inproc.TaskPlan{Idle: true}, nil
 }
 
 // project converges the entries in turn, starting after the one the last

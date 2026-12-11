@@ -847,10 +847,15 @@ type TaskRunResult struct {
 	NextRunAt *time.Time `json:"next_run_at,omitempty"`
 	// Wake is what ends the wait early. Alone, it waits up to MaxTaskSleep.
 	Wake *TaskWake `json:"wake,omitempty"`
+	// Idle says the task has nothing to do at any time: only the package
+	// (task.wake) or the host (a configuration change, a package restart)
+	// runs it, and the host by MaxTaskSleep. It names no time, so a stopped
+	// daemon owes it nothing.
+	Idle bool `json:"idle,omitempty"`
 }
 
 // Sleeps says whether the result hands the task's waiting to the host.
-func (r TaskRunResult) Sleeps() bool { return r.NextRunAt != nil || r.Wake != nil }
+func (r TaskRunResult) Sleeps() bool { return r.NextRunAt != nil || r.Wake != nil || r.Idle }
 
 // TaskWake is what runs a sleeping task before its time. The host only
 // watches what the package may read: its configured scopes and its own Work
@@ -873,6 +878,9 @@ const maxTaskWakeFamily = 256
 func (r TaskRunResult) Validate() error {
 	if r.NextRunAt != nil && r.NextRunAt.IsZero() {
 		return errors.New("next_run_at is the zero time")
+	}
+	if r.Idle && r.NextRunAt != nil {
+		return errors.New("idle names a next_run_at")
 	}
 	if r.Wake == nil {
 		return nil

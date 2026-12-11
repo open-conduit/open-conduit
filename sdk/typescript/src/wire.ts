@@ -337,6 +337,8 @@ export const TaskRunResult = t.object(
   {
     next_run_at: t.optional(t.string()),
     wake: t.optional(TaskWake),
+    /** Nothing to do until the package (`task.wake`) or the host wakes it. */
+    idle: t.optional(t.boolean()),
   },
   open,
 );

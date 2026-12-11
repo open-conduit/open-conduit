@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -200,7 +201,8 @@ func TestTaskWakeRunsASleepingTask(t *testing.T) {
 
 // TestIdleComposedTasksMakeNoCalls serves the real GitHub, Slack and schedule
 // packages over the protocol: once settled, an idle minute on the host's fake
-// clock calls none of their tasks, and each has a next due time. A package
+// clock calls none of their tasks, each has a next due time, and none is an
+// obligation of a stopped daemon. A package
 // reads its own clock, so its answer is carried across as an offset.
 func TestIdleComposedTasksMakeNoCalls(t *testing.T) {
 	f := quietFixture(t)
@@ -270,6 +272,18 @@ func TestIdleComposedTasksMakeNoCalls(t *testing.T) {
 	}
 	if got := calls.Load() - settled; got != 0 {
 		t.Fatalf("an idle minute made %d task calls", got)
+	}
+	// None of them has anything timed to do, so a stopped daemon owes them
+	// nothing: the host's hourly bound is no obligation (#1093).
+	d.external.packages = []*installed{x}
+	q, err := d.quiescence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range q.Obligations {
+		if strings.HasPrefix(o.Duty, "task:") {
+			t.Errorf("owes %s by %v, want no task obligation", o.Duty, o.Latest)
+		}
 	}
 	d.external.clock.mu.Lock()
 	defer d.external.clock.mu.Unlock()
@@ -341,8 +355,8 @@ func TestScheduleTasksLeaveADaemonQuiescentUntilItsSlot(t *testing.T) {
 
 // A task that asks for a time beyond the bound still runs by the bound while
 // the daemon is up, but a stopped daemon owes it only the time it asked for;
-// one that waits only on what wakes it owes nothing, except the run again it
-// needs at once when its run had no baseline.
+// one that waits only on what wakes it, or is idle, owes nothing, except the
+// run again a wake needs at once when its run had no baseline.
 func TestQuiescenceReadsTheTimeATaskAskedFor(t *testing.T) {
 	wake := func(time.Time) protocol.TaskRunResult {
 		return protocol.TaskRunResult{Wake: &protocol.TaskWake{Families: []string{"fixture.changed"}}}
@@ -357,6 +371,7 @@ func TestQuiescenceReadsTheTimeATaskAskedFor(t *testing.T) {
 		{"a far time", func(far time.Time) protocol.TaskRunResult { return protocol.TaskRunResult{NextRunAt: &far} }, 2, "far"},
 		{"only a wake", wake, 2, ""},
 		{"a wake without a baseline", wake, 1, "now"},
+		{"idle", func(time.Time) protocol.TaskRunResult { return protocol.TaskRunResult{Idle: true} }, 1, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := quietFixture(t)
