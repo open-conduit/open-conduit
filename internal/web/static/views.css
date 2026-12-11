@@ -1020,6 +1020,30 @@ a.token {
   font-size: 15px;
   margin-top: 4px;
 }
+
+/* Why a failed turn failed: what happened and what to do next. */
+.fail-detail {
+  margin-top: 6px;
+}
+.fail-detail code {
+  color: var(--fail);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fail-remedy {
+  margin-top: 6px;
+  color: var(--ink);
+}
+.turn-failed {
+  padding: 12px 14px;
+  background: var(--fail-wash);
+  border-radius: 3px;
+  display: grid;
+  gap: 4px;
+}
+.turn-failed .row-gap {
+  margin-top: 6px;
+}
 .turn-report {
   margin-top: 12px;
   padding: 12px 14px;

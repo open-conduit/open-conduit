@@ -41,9 +41,20 @@ box stays out of them, so typing never holds back what the agent says. */}}
         {{- with .Busy}}
         <div class="msg msg-agent is-typing"><span class="who">Agent</span><span class="typing" role="status" aria-label="{{.}}"><i></i><i></i><i></i></span><span class="quiet small">{{.}}</span></div>
         {{- end}}
-        {{- if eq .W.Disp.Group "attention"}}{{if eq .W.Disp.Kind "repair"}}
-        <div class="callout tone-fail"><strong>{{or .W.Disp.Label "The session's last turn failed"}}</strong>{{with .W.Disp.Detail}}<code>{{.}}</code>{{end}} <a href="{{workHref .W.ID 0}}">Open the Work to run it again</a></div>
-        {{- end}}{{end}}
+        {{- if .Failure}}{{with .Failure}}
+        <div class="turn-failed">
+          <p><strong>The last turn failed: {{.Summary}}</strong></p>
+          {{- template "failure-more" .}}
+          {{- if eq $ss.W.Disp.Kind "repair"}}
+          {{- with $ss.W.Disp.Detail}}{{if ne . $ss.Failure.Summary}}<p class="quiet small">{{.}}</p>{{end}}{{end}}
+          <div class="row-gap"><a class="btn btn-primary" href="{{confirmHref "retry" $ss.W $p.Back}}" data-action-dialog>Run again…</a><a class="btn btn-quiet" href="{{workHref $ss.W.ID 0}}">Turns and transcript</a></div>
+          {{- else}}
+          <p class="quiet small">It is tried again on its own; this note stays until a turn gets through.</p>
+          {{- end}}
+        </div>
+        {{- end}}{{else if eq .W.Disp.Kind "repair"}}
+        <div class="callout tone-fail"><strong>{{or .W.Disp.Label "The session's last turn failed"}}</strong>{{with .W.Disp.Detail}}<code>{{.}}</code>{{end}} <a href="{{confirmHref "retry" .W $p.Back}}" data-action-dialog>Run it again</a></div>
+        {{- end}}
         {{- if eq .W.Disp.Group "closed"}}
         <p class="quiet">This session ended {{since .W.Updated}}{{with .W.Summary}}: {{.}}{{end}}. <a href="{{pageHref $d.P.ID}}">Back to {{$d.P.Title}}</a></p>
         {{- end}}

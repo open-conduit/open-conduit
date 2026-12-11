@@ -356,3 +356,38 @@ type httpResult struct {
 	location string
 	cookies  []*http.Cookie
 }
+
+// TestPageSaysWhyTheSessionsTurnFailed (#1085): when a session's turn
+// fails, the page says why in place, with what to do and a way to run it
+// again; while the runtime retries on its own, it says so instead.
+func TestPageSaysWhyTheSessionsTurnFailed(t *testing.T) {
+	failedSession := func(retry client.RetryStatus) string {
+		f, s := pageFake(t)
+		session(f)
+		w := f.work[sessionID]
+		w.State = "ready"
+		f.work[sessionID] = w
+		failed := run("exe_s1", sessionID, "failed", at0(0))
+		failed.WorkKind, failed.Attempt, failed.FinishedAt = "notes.session", 1, at0(0)
+		failed.Outcome = &client.Outcome{Kind: "failed", Summary: "No API key resolved for the model provider",
+			Data: &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"reason":"invalid_config","detail":"api_key_secret did not resolve to a value","remedy":"Set the secret the binding's api_key_secret names, then run the turn again."}`)}}
+		failed.Retry = &retry
+		f.runs = []client.Run{failed}
+		return get(t, s, notesHref)
+	}
+	body := failedSession(client.RetryStatus{FailureCount: 1, Exhausted: true})
+	for _, want := range []string{"The last turn failed: No API key resolved for the model provider", "api_key_secret did not resolve to a value", "Set the secret the binding&#39;s api_key_secret names", "Run again…", "action=retry"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q:\n%s", want, body)
+		}
+	}
+	if convo, note := strings.Index(body, `data-live="page-convo"`), strings.Index(body, `class="turn-failed"`); note < convo {
+		t.Fatal("the failure is outside the conversation's live region")
+	}
+
+	// Retrying on its own: the reason, and no button.
+	body = failedSession(client.RetryStatus{FailureCount: 1, EligibleAt: at0(60)})
+	if !strings.Contains(body, "The last turn failed: No API key resolved") || !strings.Contains(body, "tried again on its own") || strings.Contains(body, "Run again…") {
+		t.Fatalf("retrying session:\n%s", body)
+	}
+}
