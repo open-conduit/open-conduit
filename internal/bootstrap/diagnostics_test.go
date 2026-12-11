@@ -23,13 +23,14 @@ func diagnosticsDaemon(clock *conformance.Clock, log *bytes.Buffer) *daemon {
 	return &daemon{log: slog.New(slog.NewTextHandler(log, nil)), now: clock.Now, reported: map[string]string{}, reportedAt: map[string]time.Time{}}
 }
 
-// TestDiagnosticsCheckShowsIngressConflict: an extension ingress refused
-// because its namespace belongs to another scope shows in doctor as
-// runtime_diagnostics, warn, naming the kind, entry, code, since when, the
-// entry's scope and the owning scope, and is logged at WARN. The error's own
-// text stays in the log. A capacity hold (the negative control) leaves the
-// check ok and is logged at INFO.
-func TestDiagnosticsCheckShowsIngressConflict(t *testing.T) {
+// TestIngressConflictIsReportedOnceInExtensions: an extension ingress
+// refused because its namespace belongs to another scope fails doctor's
+// extensions check, naming the entry, code, its scope, the owning scope and
+// the fix, and stays out of runtime_diagnostics so it is reported once. It
+// is logged at WARN, and the error's own text stays in the log. A capacity
+// hold (the negative control) leaves runtime_diagnostics ok and is logged
+// at INFO.
+func TestIngressConflictIsReportedOnceInExtensions(t *testing.T) {
 	clock := conformance.NewClock()
 	var log bytes.Buffer
 	d := diagnosticsDaemon(clock, &log)
@@ -43,36 +44,26 @@ func TestDiagnosticsCheckShowsIngressConflict(t *testing.T) {
 		t.Fatalf("a hold should log at INFO: %s", log.String())
 	}
 
-	since := clock.Now()
 	err := fmt.Errorf("register: %w", &runtime.IngressConflictError{Err: runtime.ErrIngressNamespaceOwned, Namespace: "github/acme", Name: "github/scope_b/github", ScopeID: "scope_b"})
 	d.reportIn("extension_ingress", "github/scope_a/github", diagnosis{scope: "scope_a", detail: ingressConflict(err)}, errorCode(err), "secret-looking cause "+err.Error())
-	clock.Advance(time.Minute)
-	d.reportIn("extension_ingress", "github/scope_a/github", diagnosis{scope: "scope_a", detail: ingressConflict(err)}, errorCode(err))
 
-	c := d.diagnosticsCheck(ctx)
-	if c.Status != runtime.CheckWarn || c.Code != "active" || len(c.Items) != 1 {
-		t.Fatalf("check: %+v", c)
+	if c := d.diagnosticsCheck(ctx); c.Status != runtime.CheckOK || len(c.Items) != 0 {
+		t.Fatalf("an ingress refusal is listed in runtime_diagnostics too: %+v", c)
 	}
-	want := `kind=extension_ingress id=github/scope_a/github code=ingress_namespace_owned since=` + since.UTC().Format(time.RFC3339) + ` scope=scope_a detail="namespace github/acme belongs to scope scope_b (as github/scope_b/github)"`
-	if c.Items[0] != want {
-		t.Fatalf("item:\n got %s\nwant %s", c.Items[0], want)
+	refusals := d.ingressRefusals()
+	want := "github/scope_a/github: ingress not registered (ingress_namespace_owned) in scope scope_a; namespace github/acme belongs to scope scope_b (as github/scope_b/github): " + ingressFix("ingress_namespace_owned")
+	if len(refusals) != 1 || refusals[0].code != "ingress_namespace_owned" || refusals[0].text != want {
+		t.Fatalf("refusals:\n got %+v\nwant %s", refusals, want)
 	}
-	if strings.Contains(c.Items[0], "secret-looking") {
-		t.Fatalf("the cause reached the check: %s", c.Items[0])
+	if strings.Contains(refusals[0].text, "secret-looking") {
+		t.Fatalf("the cause reached the check: %s", refusals[0].text)
 	}
 	if !strings.Contains(log.String(), "level=WARN msg=\"runtime diagnostic\" kind=extension_ingress") || !strings.Contains(log.String(), "scope=scope_a") {
 		t.Fatalf("a failure should log at WARN with its scope: %s", log.String())
 	}
-
-	// A new code starts a new since; clearing it empties the check.
-	clock.Advance(time.Minute)
-	d.report("extension_ingress", "github/scope_a/github", "internal")
-	if c := d.diagnosticsCheck(ctx); !strings.Contains(c.Items[0], "since="+clock.Now().UTC().Format(time.RFC3339)) {
-		t.Fatalf("a changed code should restart since: %v", c.Items)
-	}
 	d.clear("extension_ingress", "github/scope_a/github")
-	if c := d.diagnosticsCheck(ctx); c.Status != runtime.CheckOK {
-		t.Fatalf("a cleared diagnostic should leave the check: %+v", c)
+	if refusals := d.ingressRefusals(); len(refusals) != 0 {
+		t.Fatalf("a cleared refusal should leave the check: %+v", refusals)
 	}
 }
 
