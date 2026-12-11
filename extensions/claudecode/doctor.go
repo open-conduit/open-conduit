@@ -17,11 +17,14 @@ import (
 // Checks() is doctor's claude-code: `--version` for every claude-code
 // binding's binary on the host and, for a binding that sets usage, its
 // login's subscription usage windows. A binding with a provider has none,
-// so its usage is reported as not applying rather than read. A binding whose container provider
-// runs its version probe in the binding's image (CheckBinding.Probed) runs
-// the binary there, not on the host, so this one only names it; any other
-// binding is looked for on the host. It reads only the configuration and the machine, so doctor
-// runs it without a daemon too.
+// so its usage is reported as not applying rather than read. A binding in
+// a container never runs the host's binary, so it is never looked for on
+// the host: when its container provider runs the version probe where the
+// binding runs (CheckBinding.Probed), that provider's doctor entry tests it and
+// this one only names it; when the provider runs none (ssh, a runner),
+// nothing here can see that machine, so it is named as not checked. Only a
+// binding on the host is looked for on the host. It reads only the
+// configuration and the machine, so doctor runs it without a daemon too.
 // claude-code-auth (authCheck) runs only when doctor resolves secrets.
 func (x *Extension) Checks() []inproc.Check {
 	return []inproc.Check{{Offline: true, Run: x.diagnose}, {Deep: true, Run: x.authCheck}}
@@ -39,7 +42,9 @@ func readUsage(ctx context.Context, configDir string) ([]UsageWindow, error) {
 func (x *Extension) diagnose(ctx context.Context, cfg protocol.CheckConfig) inproc.CheckResult {
 	res := inproc.CheckResult{Name: "claude-code", Status: inproc.CheckOK, Code: "installed"}
 	binaries := map[string][]string{}
-	var contained []string
+	// contained are the container bindings whose provider tests them;
+	// unchecked, those in a container whose provider runs no probe.
+	var contained, unchecked []string
 	logins := map[string]bool{}
 	// providers are the bindings that set usage but send their turns to
 	// another provider, which has no subscription windows to read.
@@ -53,9 +58,12 @@ func (x *Extension) diagnose(ctx context.Context, cfg protocol.CheckConfig) inpr
 			if err != nil {
 				continue
 			}
-			if b.Probed {
+			switch {
+			case b.Probed:
 				contained = append(contained, scope.ID+"/"+b.Name)
-			} else {
+			case b.Isolation == protocol.IsolationContainer:
+				unchecked = append(unchecked, scope.ID+"/"+b.Name)
+			default:
 				binaries[c.Binary] = append(binaries[c.Binary], scope.ID+"/"+b.Name)
 			}
 			switch {
@@ -66,12 +74,12 @@ func (x *Extension) diagnose(ctx context.Context, cfg protocol.CheckConfig) inpr
 			}
 		}
 	}
-	if len(binaries) == 0 && len(contained) == 0 {
+	if len(binaries) == 0 && len(contained) == 0 && len(unchecked) == 0 {
 		res.Status, res.Code, res.Detail = inproc.CheckInfo, "not_configured", "no claude-code bindings"
 		return res
 	}
 	if len(binaries) == 0 {
-		res.Status, res.Code, res.Detail = inproc.CheckInfo, "in_container", "every claude-code binding runs claude in its container image, which the container provider's doctor entry tests"
+		res.Status, res.Code, res.Detail = inproc.CheckInfo, "in_container", "every claude-code binding runs claude in its container, not on this host, so this host needs no claude"
 	}
 	names := make([]string, 0, len(binaries))
 	for bin := range binaries {
@@ -89,6 +97,9 @@ func (x *Extension) diagnose(ctx context.Context, cfg protocol.CheckConfig) inpr
 	}
 	if len(contained) > 0 {
 		res.Items = append(res.Items, fmt.Sprintf("in their container images, not on the host: %s", strings.Join(contained, ", ")))
+	}
+	if len(unchecked) > 0 {
+		res.Items = append(res.Items, fmt.Sprintf("not checked: in containers whose provider tests no version, not on the host: %s", strings.Join(unchecked, ", ")))
 	}
 	if x.h.DryRun {
 		res.Items = append(res.Items, "dry run: turns are stubs on a cheap model")
