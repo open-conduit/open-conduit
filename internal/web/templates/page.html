@@ -146,6 +146,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
   <div class="returning">
     <section>
       <h2 class="section-rule">Start</h2>
+      {{- if not $d.Starting}}{{range $d.Notes}}{{template "panel" .}}{{end}}{{end}}
       {{- if $d.Starting}}
       <div class="msg msg-agent is-typing"><span class="typing" role="status" aria-label="Starting the session"><i></i><i></i><i></i></span><span class="quiet small">Starting the session. It appears here once the daemon has routed it; if it doesn't, check <a href="/">Runs</a>.</span></div>
       {{- else if $d.Start}}{{with $d.Start}}

@@ -43,6 +43,9 @@ type extPageData struct {
 	// StartGrants are what the start scope's route binding offers a
 	// session, for the operator to turn on.
 	StartGrants []client.ConfigGrant
+	// Notes are the entry's panels on its scopes while no session is open,
+	// such as what to do before one can start.
+	Notes []panelView
 	// Starting says a session was just started and its Work is not there
 	// yet: the route creates it when it takes the start Event.
 	Starting bool
@@ -201,10 +204,11 @@ func (s *Server) extPage(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, "page", p, d)
 }
 
-// offers reports whether an action is the page's entry's in scope: listed
-// by the entry, or by the package that declares the page.
-func (d *extPageData) offers(a client.Action, scope string) bool {
-	name := providerName(a.Provider)
+// offers reports whether what provider lists (an action or a panel) is the
+// page's entry's in scope: listed by the entry, or by the package that
+// declares the page.
+func (d *extPageData) offers(provider, scope string) bool {
+	name := providerName(provider)
 	if name == d.P.Extension {
 		return true
 	}
@@ -218,7 +222,7 @@ func (d *extPageData) offers(a client.Action, scope string) bool {
 
 // action is the entry's action id among actions, if offered.
 func (d *extPageData) action(actions []client.Action, scope, id string) (client.Action, bool) {
-	i := slices.IndexFunc(actions, func(a client.Action) bool { return a.ID == id && d.offers(a, scope) })
+	i := slices.IndexFunc(actions, func(a client.Action) bool { return a.ID == id && d.offers(a.Provider, scope) })
 	if i < 0 {
 		return client.Action{}, false
 	}
@@ -272,6 +276,17 @@ func (s *Server) pageSessions(ctx context.Context, p *page, want string, fresh b
 		return s.pageSession(ctx, p, *open, d)
 	}
 	for _, sc := range d.Scopes {
+		panels, err := s.panels(ctx, p, client.ActionTarget{ScopeID: sc.ID})
+		if err != nil {
+			return err
+		}
+		for _, x := range panels {
+			if d.offers(x.Provider, sc.ID) {
+				d.Notes = append(d.Notes, x)
+			}
+		}
+	}
+	for _, sc := range d.Scopes {
 		actions, err := s.src.Actions(ctx, client.ActionTarget{ScopeID: sc.ID})
 		if err != nil {
 			if tooOld(err) {
@@ -311,7 +326,7 @@ func (s *Server) pageSession(ctx context.Context, p *page, v workView, d *extPag
 		return err
 	}
 	for _, x := range panels {
-		if !d.offers(client.Action{Provider: x.Provider}, v.ScopeID) {
+		if !d.offers(x.Provider, v.ScopeID) {
 			continue
 		}
 		if i := slices.IndexFunc(x.Sections, func(sec client.PanelSection) bool { return len(sec.Messages) > 0 }); i >= 0 && ss.Msgs == nil {
@@ -329,7 +344,7 @@ func (s *Server) pageSession(ctx context.Context, p *page, v workView, d *extPag
 		}
 	}
 	for _, a := range unshown(actions, ss.Panels) {
-		if a.Awaited && d.offers(a, v.ScopeID) && (ss.Compose == nil || a.ID != ss.Compose.ID) {
+		if a.Awaited && d.offers(a.Provider, v.ScopeID) && (ss.Compose == nil || a.ID != ss.Compose.ID) {
 			ss.Awaited = append(ss.Awaited, *av(a))
 		}
 	}
