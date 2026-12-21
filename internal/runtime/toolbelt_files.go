@@ -49,6 +49,16 @@ func toolbeltHeldInTx(tx storage.Tx, artifact string) (bool, error) {
 	return len(rows) > 0, err
 }
 
+// contentHeldInTx reports whether something other than an attempt's artifacts
+// holds artifact's content: a toolbelt file or a Work's saved home.
+func contentHeldInTx(tx storage.Tx, artifact string) (bool, error) {
+	held, err := toolbeltHeldInTx(tx, artifact)
+	if err != nil || held {
+		return held, err
+	}
+	return homeHeldInTx(tx, artifact)
+}
+
 // DefaultMaxFileBytes bounds a file an execution sends when
 // ToolbeltOptions.MaxFileBytes is zero: room for a load run's archive or a
 // video, while a runaway write can't fill the host's disk. What the

@@ -618,5 +618,6 @@ var _ interface {
 	extension.PlaybookNamer
 	extension.VersionProber
 	extension.LaunchNeeder
+	extension.SessionKeeper
 	extension.FolderConfigurer
 } = (*Executor)(nil)

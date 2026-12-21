@@ -508,7 +508,7 @@ func (e *liveExecutor) ClearContinuity(_ context.Context, work domain.ID) error 
 }
 
 func (*liveExecutor) Capabilities() domain.Capabilities {
-	return domain.Capabilities{Toolbelt: "none"}
+	return domain.Capabilities{Toolbelt: "none", Container: true}
 }
 func (*liveExecutor) Run(context.Context, extension.RunRequest) (extension.RunHandle, error) {
 	return nil, extension.ErrUnsupported
@@ -521,6 +521,8 @@ func (*liveExecutor) Playbook(json.RawMessage) string     { return "operate" }
 func (*liveExecutor) VersionProbe(json.RawMessage) ([]string, []string) {
 	return []string{"agent", "--version"}, nil
 }
+func (*liveExecutor) SessionPaths() []string { return []string{"sessions"} }
+
 func (*liveExecutor) LaunchNeeds(json.RawMessage) extension.SandboxNeeds {
 	return extension.SandboxNeeds{Hosts: []string{"api.example.com"}}
 }
@@ -585,8 +587,8 @@ func TestLiveAndContainerAttachAreCarried(t *testing.T) {
 		t.Fatal(err)
 	}
 	decl := b.Extension().Manifest.Provides.Executors
-	if len(decl) != 1 || !decl[0].Controls.Live || !decl[0].Controls.ContainerAttach || !decl[0].ResourceMode || !decl[0].Playbook || !decl[0].VersionProbe || !decl[0].LaunchNeeds {
-		t.Fatalf("executors %+v, want live and container_attach controls, resource_mode, playbook, version_probe and launch_needs", decl)
+	if len(decl) != 1 || !decl[0].Controls.Live || !decl[0].Controls.ContainerAttach || !decl[0].ResourceMode || !decl[0].Playbook || !decl[0].VersionProbe || !decl[0].LaunchNeeds || !slices.Equal(decl[0].SessionPaths, []string{"sessions"}) {
+		t.Fatalf("executors %+v, want live and container_attach controls, resource_mode, playbook, version_probe, launch_needs and session_paths", decl)
 	}
 	h := sdktest.New(t, b.Extension())
 	ctx := context.Background()

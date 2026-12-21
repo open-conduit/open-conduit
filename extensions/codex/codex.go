@@ -262,6 +262,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	defer log.Close()
 	workdir := cfg.Dir
 	var layer map[string]string
+	var remade bool
 	if r.Context.Resources != nil {
 		if cfg.Dir != "" {
 			return e.preset(ctx, rn, "invalid_config", "codex dir conflicts with the binding's workspace")
@@ -287,7 +288,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		case err != nil || res.Dir == "":
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
-		workdir, layer = res.Dir, res.Env
+		workdir, layer, remade = res.Dir, res.Env, res.Remade
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 			return e.preset(ctx, rn, "workspace_unavailable", "the binding's dir is not there")
@@ -373,6 +374,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
 	}
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(r.Inputs))
+	if remade {
+		text = strings.TrimSpace(text + "\n\n" + extension.ResourceRemadeNote)
+	}
 	text = withAdditions(text, projectAdditions(workdir, cfg.Playbook))
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")

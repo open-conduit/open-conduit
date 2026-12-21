@@ -86,6 +86,13 @@ type ResourceRequest struct {
 // (ResourceAcquisition.Site): Dir is a path there, not on the host, and
 // only a launch placed at that site may use it. Files holds the contents
 // of the request's Files that exist there, by the requested path.
+//
+// Created is the provider's: it made the resource for this acquisition,
+// rather than handing back one it had. Remade is the host's, whatever a
+// provider says: the Work had this resource (the same Ref) before and it
+// was lost, with its host's disk say, so what earlier turns left in it is
+// gone. It stays set until a turn has ended normally. An executor whose
+// process carries on from earlier turns tells it (ResourceRemadeNote).
 type Resource struct {
 	Kind    string
 	Ref     string
@@ -96,7 +103,13 @@ type Resource struct {
 	Sandbox *SandboxNeeds
 	Site    string
 	Files   map[string]string
+	Created bool
+	Remade  bool
 }
+
+// ResourceRemadeNote is what an agent is told in a turn whose workspace is
+// Remade.
+const ResourceRemadeNote = "## Your workspace was made again\n\nThe workspace your earlier turns used was lost, and this one was made afresh. Files you hadn't committed are gone, and so are commits you hadn't pushed, unless `git log` still shows them. Anything else you remember leaving there (built output, scratch files, a running process) is gone too. Check what is here before you rely on it, and redo what is missing."
 
 // ResourceAcquisition is the trusted request a provider receives: the bound
 // owner, the binding's opaque resource config and the executor's request.

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,7 +55,7 @@ func (e *Executor) containerHome(cfg Config, home string, env []string, selected
 	if home == "" || !filepath.IsAbs(home) {
 		return nil, nil, fmt.Errorf("%w: the host gave the container no home for the Work", extension.ErrSandboxUnavailable)
 	}
-	if err := seedHome(home, cfg.HomeSeed); err != nil {
+	if err := e.seedHome(home, cfg.HomeSeed); err != nil {
 		return nil, nil, fmt.Errorf("%w: could not seed the Work's home: %v", extension.ErrSandboxUnavailable, err)
 	}
 	secret := map[string]bool{}
@@ -84,17 +85,20 @@ func (e *Executor) containerHome(cfg Config, home string, env []string, selected
 	return out, secrets, nil
 }
 
-// seedHome fills an empty home with a copy of the seed directory (its
+// seedHome fills a new home with a copy of the seed directory (its
 // .credentials.json left out) and the onboarding .claude.json, unless the
-// seed brought one. A home with anything in it is left as it is: it is the
-// agent's.
-func seedHome(home, seed string) error {
+// seed brought one. A new home is empty, or holds only the sessions the
+// host put back (SessionPaths), which stay as they are. A home with
+// anything else in it is left alone: it is the agent's.
+func (e *Executor) seedHome(home, seed string) error {
 	entries, err := os.ReadDir(home)
 	if err != nil {
 		return err
 	}
-	if len(entries) > 0 {
-		return nil
+	for _, entry := range entries {
+		if !slices.Contains(e.SessionPaths(), entry.Name()) {
+			return nil
+		}
 	}
 	if seed != "" {
 		if err := copyTree(seed, home); err != nil {
@@ -112,7 +116,7 @@ func seedHome(home, seed string) error {
 }
 
 // copyTree copies the regular files, directories and symlinks under src
-// into dst, owner-only.
+// into dst, owner-only. What dst already has stays.
 func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -126,6 +130,12 @@ func copyTree(src, dst string) error {
 			return nil
 		}
 		target := filepath.Join(dst, rel)
+		if info, err := os.Lstat(target); err == nil {
+			if d.IsDir() && !info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		switch {
 		case d.IsDir():
 			return os.Mkdir(target, 0o700)

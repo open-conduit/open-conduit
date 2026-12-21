@@ -1,0 +1,218 @@
+package runtime_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+func savedHome(t *testing.T, f conformance.RuntimeFixture, work domain.ID) (h runtime.HomeState, ok bool) {
+	t.Helper()
+	if err := storage.View(context.Background(), f.Store, f.Clock.Now(), func(tx storage.Tx) (err error) {
+		h, ok, err = runtime.HomeStateInTx(tx, work)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return h, ok
+}
+
+// homeScheduler runs container attempts that end handing back, saving
+// what save gives as the Work's home.
+func homeScheduler(t *testing.T, launch bool, save func(context.Context) (*domain.ArtifactRef, error)) (conformance.RuntimeFixture, *runtime.Scheduler) {
+	t.Helper()
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+		kind := domain.OutcomeFailed
+		if launch {
+			kind = domain.OutcomeHandoff
+			if _, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}}); err != nil {
+				return nil, err
+			}
+		}
+		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: kind, Summary: "over"}}}, nil
+	}
+	executor.OnRecover = func(_ context.Context, r extension.RunRequest, state domain.Payload) (extension.RunHandle, error) {
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}}, r.PersistRecovery(state)
+	}
+	o := schedulerDefaultOptions(f, executor)
+	o.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		return runtime.ContainerBinding{Broker: pinningContainers{pin}, Resources: resources, Settle: func(r extension.Result) extension.Result { return r },
+			SaveHome: func(ctx context.Context, _ func([]byte) []byte) (*domain.ArtifactRef, error) { return save(ctx) }}, nil
+	}
+	return f, newTestScheduler(t, f, o)
+}
+
+// The home a segment saved is recorded before its result, held against
+// collection while it is the Work's, and let go once another replaces it
+// or the Work is finished.
+func TestHomeSavedAtSegmentEndIsHeld(t *testing.T) {
+	ctx := context.Background()
+	store := newListedArtifacts()
+	var ref domain.ArtifactRef
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return &ref, nil })
+	work := seedSchedulerWork(t, f, "home")
+	ref = store.add("home-1", f.Clock.Now())
+	stray := store.add("stray", f.Clock.Now())
+	a, err := s.Start(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Await(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Before the result is applied, so no stop after it can lose the save.
+	if h, ok := savedHome(t, f, work); !ok || h.Ref != ref || h.ExecutionID != a.Lease.ExecutionID {
+		t.Fatalf("saved home %+v %v before the result, want %+v", h, ok, ref)
+	}
+	if err = s.Complete(ctx, a.Lease, result); err != nil {
+		t.Fatal(err)
+	}
+	f.Clock.Advance(48 * time.Hour)
+	if _, err = s.CollectArtifacts(ctx, store, f.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.taken(); len(got) != 1 || got[0] != stray.ID {
+		t.Fatalf("collection deleted %v, want only the content nothing holds", got)
+	}
+	// The Work's end lets it go.
+	if err = f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		if err := runtime.ForgetFinishedInTx(tx); err != nil {
+			return err
+		}
+		if _, ok, err := runtime.HomeStateInTx(tx, work); err != nil || !ok {
+			t.Errorf("a live Work's home was forgotten (%v)", err)
+		}
+		w, err := tx.Work(work)
+		if err != nil {
+			return err
+		}
+		w.State = domain.WorkCancelled
+		if err = tx.PutWork(w, w.Revision); err != nil {
+			return err
+		}
+		return runtime.ForgetFinishedInTx(tx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := savedHome(t, f, work); ok {
+		t.Fatal("a finished Work's home is still held")
+	}
+	if _, err = s.CollectArtifacts(ctx, store, f.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.taken(); len(got) != 1 || got[0] != "home-1" {
+		t.Fatalf("collection deleted %v, want the finished Work's home", got)
+	}
+}
+
+// A segment whose home couldn't be saved leaves the Work without a save: an
+// older one would resume the session as if the turn hadn't happened. The
+// turn's own result stands.
+func TestHomeThatCantBeSavedDropsTheEarlierSave(t *testing.T) {
+	ref := &domain.ArtifactRef{ID: "home-1", Size: 1, MediaType: "x"}
+	var fail error
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) {
+		if fail != nil {
+			return nil, fail
+		}
+		return ref, nil
+	})
+	work := seedSchedulerWork(t, f, "unsaved")
+	a, err := s.Start(context.Background(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Handle.Wait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := savedHome(t, f, work); !ok || h.Ref != *ref {
+		t.Fatalf("saved home %+v %v, want %+v", h, ok, ref)
+	}
+	// Its host goes before the result is recorded; the recovery can't save.
+	fail = errors.New("the store is down")
+	f.Clock.Advance(time.Hour)
+	if a, err = s.Recover(context.Background(), a.Lease.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Observe(context.Background(), a); err != nil {
+		t.Fatalf("a failed save failed the turn: %v", err)
+	}
+	if h, ok := savedHome(t, f, work); ok {
+		t.Fatalf("the earlier save %+v outlived a turn it lacks", h)
+	}
+}
+
+// An attempt superseded while it saved doesn't replace what is there, and
+// one that never got a container saves nothing.
+func TestHomeSaveIsFenced(t *testing.T) {
+	ctx := context.Background()
+	ref := &domain.ArtifactRef{ID: "late", Size: 1, MediaType: "x"}
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return ref, nil })
+	work := seedSchedulerWork(t, f, "fenced")
+	a, err := s.Start(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Clock.Advance(time.Hour)
+	if _, err = s.ClaimRecovery(ctx, a.Lease.ExecutionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Handle.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if h, ok := savedHome(t, f, work); ok {
+		t.Fatalf("a superseded attempt saved %+v", h)
+	}
+
+	saved := false
+	f, s = homeScheduler(t, false, func(context.Context) (*domain.ArtifactRef, error) { saved = true; return ref, nil })
+	if a, err = s.Start(ctx, seedSchedulerWork(t, f, "refused")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Handle.Wait(ctx); err != nil || saved {
+		t.Fatalf("saved %v %v with no container launched", saved, err)
+	}
+}
+
+// A resource is made again when the provider makes the one the Work last
+// had, and every turn is told until one ends normally.
+func TestRemadeResourceIsToldUntilATurnEnds(t *testing.T) {
+	ctx := context.Background()
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return nil, nil })
+	work := seedSchedulerWork(t, f, "remade")
+	acquire := func(ref string, created, want bool) {
+		t.Helper()
+		var got bool
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) (err error) {
+			got, err = runtime.AcquiredResourceInTx(tx, work, ref, created)
+			return err
+		}); err != nil || got != want {
+			t.Fatalf("acquire %s created=%v: remade %v %v, want %v", ref, created, got, err, want)
+		}
+	}
+	acquire("work-1", true, false)  // the first
+	acquire("work-1", false, false) // reused
+	acquire("work-1", true, true)   // lost and made again
+	acquire("work-1", false, true)  // that turn never ran: still to be told
+	a, err := s.Start(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}); err != nil {
+		t.Fatal(err)
+	}
+	acquire("work-1", false, false) // told
+	acquire("fresh-2", true, false) // another resource, not one lost
+}

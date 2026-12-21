@@ -95,6 +95,8 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
     fail(
       `acquiring again for the same owner and mode made another lease: ${show(again.resource.ref)}, first ${show(first.resource.ref)}`,
     );
+  if (again.resource.created)
+    fail("acquiring again said the resource was created, which it already was");
   const ref = first.resource.ref;
   const found = await p
     .lookup(owner, ref)

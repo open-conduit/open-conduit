@@ -128,7 +128,7 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
-	return phasedResources{broker, runtime.LaunchPhases(ctx)}, nil
+	return phasedResources{d.rememberedResources(broker, state.WorkID), runtime.LaunchPhases(ctx)}, nil
 }
 
 // resourceEnv is the host's values of the variables a binding's resource
@@ -149,6 +149,58 @@ func resourceEnv(names []string, lookup func(string) (string, bool)) map[string]
 		}
 	}
 	return out
+}
+
+// remadeSummary is added to the summary of a resource the provider made
+// again, so run history says what the agent was told.
+const remadeSummary = "made again: the one earlier turns used was lost"
+
+// rememberedResources tells the executor when a resource the Work had
+// before was made again (extension.Resource.Remade). A provider's own
+// record is on the host, so only the shared store can say the Work had one.
+func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID) extension.ResourceBroker {
+	return rememberedResources{b, func(ctx context.Context, ref string, created bool) (remade bool, err error) {
+		err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+			remade, err = runtime.AcquiredResourceInTx(tx, work, ref, created)
+			return err
+		})
+		return remade, err
+	}}
+}
+
+type rememberedResources struct {
+	extension.ResourceBroker
+	acquired func(ctx context.Context, ref string, created bool) (bool, error)
+}
+
+func (r rememberedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
+	res, err := r.ResourceBroker.Acquire(ctx, req)
+	return r.remember(ctx, res, err)
+}
+
+func (r rememberedResources) Lookup(ctx context.Context, ref string) (extension.Resource, error) {
+	res, err := r.ResourceBroker.Lookup(ctx, ref)
+	res.Created = false
+	return r.remember(ctx, res, err)
+}
+
+func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error) (extension.Resource, error) {
+	res.Remade = false
+	// A resource whose setup failed was made all the same.
+	if res.Ref == "" || err != nil && !errors.Is(err, extension.ErrResourceSetup) {
+		return res, err
+	}
+	remade, e := r.acquired(ctx, res.Ref, res.Created)
+	if e != nil {
+		return res, errors.Join(err, e)
+	}
+	if res.Remade = remade; remade {
+		if res.Summary != "" {
+			res.Summary += "; "
+		}
+		res.Summary += remadeSummary
+	}
+	return res, err
 }
 
 // phasedResources records each acquisition of the attempt's resource (its
@@ -200,6 +252,9 @@ func (d *daemon) reconcileResources(c *components) {
 			if err != nil && d.ctx.Err() == nil {
 				errs = append(errs, err)
 			}
+		}
+		if err := d.forgetFinished(d.ctx); err != nil && d.ctx.Err() == nil {
+			errs = append(errs, err)
 		}
 		err := errors.Join(errs...)
 		if err != nil {

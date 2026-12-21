@@ -302,6 +302,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			p.abandonAtSite(ctx, site, &l, log, cause)
 			return extension.Resource{}, cause
 		}
+		w.created = true
 	}
 	if !slices.Contains(l.Holders, a.Owner.ExecutionID) {
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)

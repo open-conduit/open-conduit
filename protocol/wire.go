@@ -936,10 +936,14 @@ type Resource struct {
 	// Site and Files are extension.Resource.Site and Files.
 	Site  string            `json:"site,omitempty"`
 	Files map[string]string `json:"files,omitempty"`
+	// Created is the provider's, that it made the resource just now;
+	// Remade the host's, that the Work had it before and lost it.
+	Created bool `json:"created,omitempty"`
+	Remade  bool `json:"remade,omitempty"`
 }
 
 func FromResource(r extension.Resource) Resource {
-	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files}
+	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade}
 	if r.Sandbox != nil {
 		n := FromSandboxNeeds(*r.Sandbox)
 		out.Sandbox = &n
@@ -947,7 +951,7 @@ func FromResource(r extension.Resource) Resource {
 	return out
 }
 func (r Resource) Extension() extension.Resource {
-	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files}
+	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade}
 	if r.Sandbox != nil {
 		n := r.Sandbox.Extension()
 		out.Sandbox = &n

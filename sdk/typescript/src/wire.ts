@@ -2419,6 +2419,9 @@ export const Resource = t.object(
     sandbox: t.optional(SandboxNeeds),
     site: t.optional(t.string()),
     files: t.optional(t.record(t.string())),
+    // The provider made it just now; the host says the Work had it before and lost it.
+    created: t.optional(t.boolean()),
+    remade: t.optional(t.boolean()),
   },
   open,
 );
@@ -3203,6 +3206,8 @@ export const ExecutorDecl = t.object(
     version_probe: t.optional(t.boolean()),
     launch_needs: t.optional(t.boolean()),
     folder_config: t.optional(t.boolean()),
+    // What under a Work's container home holds its session, kept by the host.
+    session_paths: t.optional(t.array(t.string())),
     // Its runs count against settings.job_concurrency ("jobs") rather than settings.concurrency.
     pool: t.optional(t.string()),
     // Other names an operator may launch it by interactively (interactive_launch).

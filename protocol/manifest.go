@@ -760,6 +760,10 @@ type ExecutorDecl struct {
 	// can refuse a container grant that could never satisfy it
 	// (extension.LaunchNeeder).
 	LaunchNeeds bool `json:"launch_needs,omitempty"`
+	// SessionPaths are the files and directories under a Work's container
+	// home that hold the executor's session, relative to it, which the
+	// host keeps in the artifact store (extension.SessionKeeper).
+	SessionPaths []string `json:"session_paths,omitempty"`
 	// FolderConfig marks an executor whose binding config names folders,
 	// so a binding from an included folder is adapted to that folder
 	// through validate with kind executor_folder before it is validated
@@ -1258,6 +1262,14 @@ func (m Manifest) Validate() error {
 		}
 		if len(x.LaunchNames) > 0 && !x.Controls.InteractiveLaunch {
 			fail("executor %q launch_names need the interactive_launch control", x.Name)
+		}
+		if len(x.SessionPaths) > 0 && !x.Capabilities.Container {
+			fail("executor %q session_paths need the container capability", x.Name)
+		}
+		for i, p := range x.SessionPaths {
+			if !extension.ValidSessionPath(p) || slices.Contains(x.SessionPaths[:i], p) {
+				fail("executor %q session path %q must be a distinct relative path beneath the home", x.Name, p)
+			}
 		}
 		for i, n := range x.LaunchNames {
 			// A launch name is what an operator types, not a namespaced

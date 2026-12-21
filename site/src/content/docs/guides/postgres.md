@@ -72,7 +72,7 @@ Start `open-conduit serve` on each host as you would one daemon ([in the backgro
 
 The holder renews its lease every 10 seconds on a 30-second lease, timed on the database server's clock. When it stops cleanly it releases the lease and a standby takes over at once. When it is killed, cut off or its host disappears, a standby takes over once the lease has expired, after at most about 40 seconds (the lease, plus the 10 seconds after which the server ends a session left idle in a transaction). A holder that has been superseded can't commit anything, however long it was paused: it stops when it next tries.
 
-At a takeover the successor fences the old host's runs and the binding's retry policy applies, so each Work carries on in a new attempt. Workspaces and agent homes are on the old host, so unpushed work is lost and the agent's next turn starts from its handoff note.
+At a takeover the successor fences the old host's runs and the binding's retry policy applies, so each Work carries on in a new attempt. Workspaces are on the old host, so unpushed work is lost, and the agent's next turn is told so. An agent in a container resumes its session, which is kept in the artifact store when that is [one every host reaches](../../architecture/sandboxes/#the-works-home). Any other agent's next turn starts from its handoff note.
 
 ## What each host must have
 

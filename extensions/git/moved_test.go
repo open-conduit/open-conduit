@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // moveState renames the provider's state directory and opens a provider on
@@ -91,5 +93,33 @@ func TestMovedWorktreeThatCantReattachIsKept(t *testing.T) {
 	kept, err := filepath.Glob(filepath.Join(f.dir, "elsewhere", "state", "moved", r.Ref+"-*", "a.txt"))
 	if err != nil || len(kept) != 1 || read(t, kept[0]) != "only copy" {
 		t.Fatalf("set aside: %v, %v", kept, err)
+	}
+}
+
+// A provider says it created a workspace only when this acquisition made
+// it: not when it hands back the one it has, and again once its state
+// directory is lost, when it can't know there was one.
+func TestCreatedSaysWhenAWorkspaceWasMade(t *testing.T) {
+	for _, mode := range []string{extension.ResourceWork, ModeClone, extension.ResourceFresh} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t)
+			acquire := func(want bool) extension.Resource {
+				t.Helper()
+				res, err := f.acquire(owner("w1", "x1"), cfg(nil), mode, nil)
+				if err != nil || res.Created != want {
+					t.Fatalf("created %v %v, want %v", res.Created, err, want)
+				}
+				return res
+			}
+			first := acquire(true)
+			acquire(false)
+			if err := os.RemoveAll(f.provider.o.StateDir); err != nil {
+				t.Fatal(err)
+			}
+			f.provider = f.newProvider()
+			if again := acquire(true); again.Ref != first.Ref {
+				t.Fatalf("made again as %s, was %s", again.Ref, first.Ref)
+			}
+		})
 	}
 }

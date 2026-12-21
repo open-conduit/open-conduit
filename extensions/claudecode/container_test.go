@@ -451,3 +451,64 @@ func TestResumeAfterTheSiteIsGone(t *testing.T) {
 func (*fakeContainer) Reattach(context.Context, string) (extension.SandboxPlan, error) {
 	return extension.SandboxPlan{}, extension.ErrNotAdoptable
 }
+
+// TestContainerHomePutBack: a home that holds only the sessions the host
+// put back is a new one otherwise, so it is seeded, the sessions stay and
+// the turn resumes; the turn is told its workspace was made again. The
+// control is a home the agent has used, which is never seeded.
+func TestContainerHomePutBack(t *testing.T) {
+	h := newHarness(t)
+	e := h.executor()
+	home, seed := filepath.Join(h.root, "homes", "w"), filepath.Join(h.root, "seed")
+	for _, d := range []string{home, filepath.Join(seed, "projects"), filepath.Join(h.root, "ws")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(seed, "settings.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ws := &fakeResources{dir: filepath.Join(h.root, "ws")}
+	turn := func(execution string) {
+		t.Helper()
+		r, _ := h.request("work/c", execution, 1, map[string]any{"home_seed": seed, "env": map[string]string{"FAKE_DIR": h.fake}})
+		r.Context.Container, r.Context.ContainerHome, r.Context.Resources = &fakeContainer{}, home, ws
+		if res := h.run(e, r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("turn failed: %+v", res.Outcome)
+		}
+	}
+	turn("exec-1")
+	entries, err := os.ReadDir(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !slices.Contains(e.SessionPaths(), entry.Name()) {
+			if err := os.RemoveAll(filepath.Join(home, entry.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ws.remade = true
+	turn("exec-2")
+	if inv := h.invocations(); len(inv) != 2 || !strings.Contains(inv[1], "resume=1") {
+		t.Fatalf("invocations %v, want the second to resume the session put back", inv)
+	}
+	for _, name := range []string{"settings.json", ".claude.json"} {
+		if _, err := os.Stat(filepath.Join(home, name)); err != nil {
+			t.Errorf("the home was not seeded: %v", err)
+		}
+	}
+	const told = "## Your workspace was made again"
+	if p := h.prompts(); len(p) != 2 || strings.Contains(p[0], told) || !strings.Contains(p[1], told) {
+		t.Fatalf("prompts %q, want only the second told its workspace was made again", p)
+	}
+	if err := os.Remove(filepath.Join(home, "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	ws.remade = false
+	turn("exec-3")
+	if _, err := os.Stat(filepath.Join(home, "settings.json")); err == nil {
+		t.Error("a home in use was seeded again")
+	}
+}

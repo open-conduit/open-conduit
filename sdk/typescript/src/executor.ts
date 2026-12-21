@@ -150,6 +150,11 @@ export interface AcquiredResource {
   sandbox?: SandboxNeeds;
   site: string;
   files: Record<string, string>;
+  /**
+   * The Work had this resource before and it was lost, so what earlier
+   * turns left in it is gone: tell an agent that carries on from them.
+   */
+  remade: boolean;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -375,6 +380,14 @@ export interface ExecutorSpec<S extends Type<unknown>> {
    * could never satisfy them.
    */
   launchNeeds?: (config: Infer<S>) => SandboxNeeds | undefined;
+  /**
+   * The files and directories under a Work's container home that hold the
+   * executor's session, relative to it (manifest session_paths). The host
+   * saves them as each container segment ends and puts them back on a host
+   * that lacks them. Name what resuming needs and nothing else: never a
+   * credential or a cache.
+   */
+  sessionPaths?: readonly string[];
   /**
    * Adapts a binding from an included folder's config, before it is
    * validated and stored: resolves relative paths against folder, and may
@@ -645,6 +658,7 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     ...(r.sandbox ? { sandbox: r.sandbox } : {}),
     site: r.site ?? "",
     files: { ...(r.files ?? {}) },
+    remade: r.remade === true,
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };
@@ -829,6 +843,7 @@ export function executorHandler<S extends Type<unknown>>(
   if (spec.playbook) decl.playbook = true;
   if (spec.versionProbe) decl.version_probe = true;
   if (spec.launchNeeds) decl.launch_needs = true;
+  if (spec.sessionPaths?.length) decl.session_paths = [...spec.sessionPaths];
   if (spec.folderConfig) decl.folder_config = true;
   if (spec.pool) decl.pool = spec.pool;
   if (launchNames.length) decl.launch_names = [...launchNames];

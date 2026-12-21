@@ -167,6 +167,7 @@ func (s scratch) Acquire(ctx context.Context, a extension.ResourceAcquisition) (
 	}); err != nil {
 		return extension.Resource{}, err
 	}
+	_, missing := os.Lstat(dir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return extension.Resource{Kind: Scratch, Ref: ref, Dir: dir}, extension.ErrResourceSetup
 	}
@@ -182,7 +183,7 @@ func (s scratch) Acquire(ctx context.Context, a extension.ResourceAcquisition) (
 	if a.Request.Log != nil {
 		fmt.Fprintf(a.Request.Log, "scratch directory %s\n", ref)
 	}
-	return extension.Resource{Kind: Scratch, Ref: ref, Dir: dir, Summary: "scratch " + ref}, nil
+	return extension.Resource{Kind: Scratch, Ref: ref, Dir: dir, Summary: "scratch " + ref, Created: os.IsNotExist(missing)}, nil
 }
 
 func (s scratch) Lookup(ctx context.Context, o extension.ResourceOwner, ref string) (extension.Resource, error) {

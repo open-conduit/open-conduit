@@ -153,6 +153,11 @@ func (c Config) apiHost() string {
 	return openaiHost
 }
 
+// SessionPaths are what resuming a session reads from the Work's container
+// home (extension.SessionKeeper): the sessions in its CODEX_HOME, and
+// nothing else there, such as a sign-in.
+func SessionPaths() []string { return []string{".codex/sessions"} }
+
 // LaunchNeeds is what every confined launch of a binding config needs
 // (extension.LaunchNeeder): to write its working directory and to reach its
 // model's API; none for a config the executor refuses.

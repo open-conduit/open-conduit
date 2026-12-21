@@ -243,6 +243,35 @@ func TestCodexContainerProvider(t *testing.T) {
 	}
 }
 
+// remadeWorkspace is a workspace the host says was made again.
+type remadeWorkspace struct {
+	dir    string
+	remade bool
+}
+
+func (w remadeWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Remade: w.remade}, nil
+}
+func (w remadeWorkspace) Lookup(ctx context.Context, _ string) (extension.Resource, error) {
+	return w.Acquire(ctx, extension.ResourceRequest{})
+}
+
+// TestCodexToldItsWorkspaceWasMadeAgain: only a turn whose workspace was
+// made again is told so.
+func TestCodexToldItsWorkspaceWasMadeAgain(t *testing.T) {
+	for _, remade := range []bool{true, false} {
+		f := newFixture(t)
+		r := request("work-r", "exec-r", f.config(nil, nil))
+		r.Context.Resources = remadeWorkspace{t.TempDir(), remade}
+		if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("%+v", res.Outcome)
+		}
+		if told := strings.Contains(f.read("stdin-1"), extension.ResourceRemadeNote); told != remade {
+			t.Errorf("remade %v, told %v", remade, told)
+		}
+	}
+}
+
 // TestCodexLaunchNeeds: every confined launch writes its working directory
 // and reaches the model's API, the provider's when the binding names one; a
 // refused config needs nothing.

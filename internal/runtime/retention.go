@@ -370,7 +370,7 @@ func (s *Scheduler) claimRelease(ctx context.Context, refs []domain.ArtifactRef)
 }
 
 // claimOrphans is claimRelease for content no attempt holds at all, expired
-// or not, and no execution holds as a toolbelt file: collection's share,
+// or not, and nothing else holds (contentHeldInTx): collection's share,
 // leaving the rest to retention.
 func (s *Scheduler) claimOrphans(ctx context.Context, refs []domain.ArtifactRef) ([]domain.ArtifactRef, error) {
 	free, _, err := s.claimContent(ctx, refs, false)
@@ -392,12 +392,13 @@ func (s *Scheduler) claimContent(ctx context.Context, refs []domain.ArtifactRef,
 			}
 			if !expiredHolders {
 				// A file a live execution holds is a reference too, kept
-				// until SweepToolbelt drops its record.
-				toolbelt, e := toolbeltHeldInTx(tx, ref.ID)
+				// until SweepToolbelt drops its record, and so is a
+				// Work's saved home.
+				kept, e := contentHeldInTx(tx, ref.ID)
 				if e != nil {
 					return e
 				}
-				if toolbelt {
+				if kept {
 					continue
 				}
 			}

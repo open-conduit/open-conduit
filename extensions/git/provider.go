@@ -164,6 +164,8 @@ type workspace struct {
 	Reused   bool   `json:"reused,omitempty"`
 	Dirty    int    `json:"dirty,omitempty"`
 	SetupRan bool   `json:"setup_ran,omitempty"`
+	// created says this acquisition made it (extension.Resource.Created).
+	created bool
 	Sync
 }
 
@@ -378,7 +380,7 @@ func newLease(ref, mode string, cfg Config, checkout string, o extension.Resourc
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -534,6 +536,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
+		w.created = true
 		logf(log, "checked out %s/%s at %s in %s", cfg.Remote, l.Base, p.head(ctx, l.Path), l.Path)
 	}
 	return p.prepare(ctx, cfg, &l, w, log)
@@ -603,7 +606,7 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
-		w.Reused = took
+		w.Reused, w.created = took, !took
 	}
 	if !slices.Contains(l.Holders, a.Owner.ExecutionID) {
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)

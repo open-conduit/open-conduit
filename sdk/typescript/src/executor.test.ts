@@ -457,7 +457,7 @@ describe("executor", () => {
       run: async (r) => {
         await r.persistRecovery({ schema: "ws.v1", data: {} });
         const res = await r.resources!.acquire({ mode: "fresh" });
-        acquired = [res.kind, res.dir, res.setupFailed];
+        acquired = [res.kind, res.dir, res.setupFailed, res.remade];
         return {
           wait: async () => ({
             outcome: { kind: "completed" },
@@ -474,7 +474,13 @@ describe("executor", () => {
       resources: {
         acquire: (p) => {
           mode = p.mode;
-          return { kind: "dir", ref: "r1", dir: "/w/r1", data: {} };
+          return {
+            kind: "dir",
+            ref: "r1",
+            dir: "/w/r1",
+            data: {},
+            remade: true,
+          };
         },
       },
     });
@@ -485,7 +491,7 @@ describe("executor", () => {
         .run(auto("e", { context: { resources: true } }), () => {})
     ).wait();
     assert.equal(mode, "fresh");
-    assert.deepEqual(acquired, ["dir", "/w/r1", false]);
+    assert.deepEqual(acquired, ["dir", "/w/r1", false, true]);
     assert.equal(res.workspace?.dir, "/w/r1");
   });
 });

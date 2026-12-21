@@ -20,7 +20,8 @@ type CollectResult struct {
 }
 
 // CollectArtifacts deletes the content in artifacts that no attempt
-// references, that no execution holds as a toolbelt file (fileNamespace),
+// references, that no execution holds as a toolbelt file (fileNamespace)
+// and no Work as its saved home (homeNamespace),
 // and that was published before before: what an interrupted
 // publication left, or content published and never attached. Executors
 // attach what they publish in the same result, so a grace far longer than
@@ -59,7 +60,7 @@ func (s *Scheduler) CollectArtifacts(ctx context.Context, artifacts storage.Arti
 				return e
 			}
 			for _, id := range aged {
-				held, e := toolbeltHeldInTx(tx, id)
+				held, e := contentHeldInTx(tx, id)
 				if e != nil {
 					return e
 				}
