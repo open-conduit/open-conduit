@@ -779,11 +779,29 @@ func (e *remoteExecutor) Live(ctx context.Context, execution domain.ID, tail int
 	if err := e.target(ctx, "executor.live", e.decl.Controls.Live, protocol.ExecutorTargetParams{ExecutionID: string(execution), Tail: tail}, &out); err != nil {
 		return nil, err
 	}
-	outs := make([]extension.LiveOutput, 0, len(out.Outputs))
-	for _, o := range out.Outputs {
+	return liveOutputs(out), nil
+}
+
+func liveOutputs(r protocol.LiveResult) []extension.LiveOutput {
+	outs := make([]extension.LiveOutput, 0, len(r.Outputs))
+	for _, o := range r.Outputs {
 		outs = append(outs, extension.LiveOutput{Name: o.Name, MediaType: o.MediaType, Size: o.Size, Content: o.Content})
 	}
-	return outs, nil
+	return outs
+}
+
+// Continuity is what the package's executor keeps for a Work.
+func (e *remoteExecutor) Continuity(ctx context.Context, work domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	var out protocol.LiveResult
+	if err := e.target(ctx, "executor.continuity", e.decl.Controls.Continuity, protocol.ExecutorTargetParams{WorkID: string(work), Tail: tail}, &out); err != nil {
+		return nil, err
+	}
+	return liveOutputs(out), nil
+}
+
+// ClearContinuity has the package's executor discard it.
+func (e *remoteExecutor) ClearContinuity(ctx context.Context, work domain.ID) error {
+	return e.target(ctx, "executor.clear_continuity", e.decl.Controls.Continuity, protocol.ExecutorTargetParams{WorkID: string(work)}, nil)
 }
 
 type remoteHandle struct {

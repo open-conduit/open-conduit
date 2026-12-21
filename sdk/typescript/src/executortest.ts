@@ -130,6 +130,10 @@ export interface TestExecutor {
     known: (ids: string[]) => Iterable<string> | Promise<Iterable<string>>,
   ): Promise<Infer<typeof StateSweepReport>>;
   live(execution: string, tail?: number): Promise<Infer<typeof LiveResult>>;
+  /** One executor.continuity: what the executor keeps for a Work. */
+  continuity(work: string, tail?: number): Promise<Infer<typeof LiveResult>>;
+  /** One executor.clear_continuity. */
+  clearContinuity(work: string): Promise<void>;
   attach(work: string): Promise<Infer<typeof AttachSpec>>;
   /** One executor.container_attach for a Work, with the binding's config data. */
   containerAttach(
@@ -338,6 +342,20 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
           ...(tail > 0 ? { tail } : {}),
         }),
       ),
+    continuity: async (work, tail = 0) =>
+      decoded(
+        LiveResult,
+        "executor.continuity",
+        await target("executor.continuity", x.continuity, {
+          work_id: work,
+          ...(tail > 0 ? { tail } : {}),
+        }),
+      ),
+    clearContinuity: async (work) => {
+      await target("executor.clear_continuity", x.continuity, {
+        work_id: work,
+      });
+    },
     attach: async (work) =>
       decoded(
         AttachSpec,

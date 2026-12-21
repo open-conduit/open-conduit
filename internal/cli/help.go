@@ -146,6 +146,9 @@ var helpGroups = []helpGroup{
   work attach ID [--keep-held] [--stream]
                                  hold, attach to the executor's session, release on exit;
                                  --stream (automatic over https) runs it through the daemon
+  work continuity ID [--json]    what the executor keeps for the Work between turns, such as its stored conversation
+  work continuity ID --clear [--revision N] [--reason TEXT] [--key K]
+                                 discard it, so the next turn starts as the first did (not while a turn runs)
   work wake ID --type T --delivery-id D --key-source S --key-external-id X [--revision N] [--schema S --data JSON] [--key K]`},
 		{"container", `  container attach ID [--stream]
                              attach to held Work's session in a container, as work attach does for Work that ran in one`},

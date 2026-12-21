@@ -7,8 +7,9 @@
 //
 // Across the boundary the transcript is written through artifact.*
 // (sdk.Artifacts), recovery metadata through execution.persist_recovery,
-// and the Works' conversations and the attempts' results live in the
-// extension's state directory. An attempt is a loop in this process, so
+// and the Works' conversations and the attempts' results are kept in the
+// extension's KV (sdk.Store), so a daemon on another host or an empty state
+// directory has them. An attempt is a loop in this process, so
 // it ends with the process: a restarted extension returns a recorded
 // result through executor.recover, and the runtime's next attempt carries
 // the Work's conversation on.
@@ -39,9 +40,13 @@ const Name = chatcompletions.Name
 // Version is this package build's own version.
 const Version = "0.1.0"
 
+// maintainTask is the housekeeping task: it releases the conversations of
+// finished Work (chatcompletions.Executor.Maintain).
+const maintainTask = Name + "-maintain"
+
 // Manifest declares the executor's capabilities (interrupt, inject,
-// resume and the toolbelt it calls itself), its stop, forget and live
-// controls, and that it says which playbook a binding starts on.
+// resume and the toolbelt it calls itself), its stop, forget, live and
+// continuity controls, its housekeeping task, and that it says which playbook a binding starts on.
 func Manifest() protocol.Manifest {
 	c := chatcompletions.Capabilities()
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Name, Version: Version, Title: "Chat Completions",
@@ -49,8 +54,9 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, NoProcess: c.NoProcess},
-			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
+			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
 			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
 }
 
@@ -66,12 +72,12 @@ type executor struct {
 
 func (x *executor) get() (*chatcompletions.Executor, error) {
 	x.once.Do(func() {
-		dir := x.stateDir()
-		if dir == "" || x.host.Load() == nil {
+		dir, host := x.stateDir(), x.host.Load()
+		if dir == "" || host == nil {
 			x.err = errors.New("chat-completions extension: not initialized")
 			return
 		}
-		x.e, x.err = chatcompletions.New(chatcompletions.Options{StateDir: filepath.Join(dir, "chat-completions"), Artifacts: hostArtifacts{x.host}})
+		x.e, x.err = chatcompletions.New(chatcompletions.Options{Store: sdk.NewStore(host), StateDir: filepath.Join(dir, "chat-completions"), Artifacts: hostArtifacts{x.host}})
 	})
 	return x.e, x.err
 }
@@ -150,6 +156,34 @@ func (x *executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 	return e.Live(ctx, id, tail)
 }
 
+func (x *executor) Continuity(ctx context.Context, work domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	e, err := x.get()
+	if err != nil {
+		return nil, err
+	}
+	return e.Continuity(ctx, work, tail)
+}
+func (x *executor) ClearContinuity(ctx context.Context, work domain.ID) error {
+	e, err := x.get()
+	if err != nil {
+		return err
+	}
+	return e.ClearContinuity(ctx, work)
+}
+
+// maintain runs the housekeeping, then waits for Work to change: only
+// Work's end gives it anything to do.
+func (x *executor) maintain(ctx context.Context, _ *sdk.Host) (protocol.TaskRunResult, error) {
+	e, err := x.get()
+	if err != nil {
+		return protocol.TaskRunResult{}, err
+	}
+	if err := e.Maintain(ctx); err != nil {
+		return protocol.TaskRunResult{}, err
+	}
+	return protocol.TaskRunResult{Wake: &protocol.TaskWake{Work: true}}, nil
+}
+
 // Build returns the served extension. stateDir returns the private state
 // directory the host gave at initialize.
 func Build(stateDir func() string) *sdk.Extension {
@@ -167,6 +201,7 @@ func Build(stateDir func() string) *sdk.Extension {
 			return chatcompletions.ValidateConfig(p.Config, p.SecretNames)
 		},
 		Executors: map[string]extension.Executor{Name: x},
+		TaskPlans: map[string]func(context.Context, *sdk.Host) (protocol.TaskRunResult, error){maintainTask: x.maintain},
 		// chat-completions-auth runs only when doctor checks secrets
 		// (Deep), with the key each binding's turns would send.
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
@@ -185,6 +220,8 @@ var _ interface {
 	extension.ResumeExecutor
 	extension.StopExecutor
 	extension.ForgetExecutor
+	extension.LiveExecutor
+	extension.ContinuityExecutor
 	extension.PlaybookNamer
 } = (*executor)(nil)
 

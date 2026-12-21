@@ -1030,6 +1030,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/work/{id}/clear-continuity": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/work/{id}/clear-continuity */
+    post: operations["clearContinuity"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/work/{id}/config-candidate": {
     parameters: {
       query?: never;
@@ -1084,6 +1104,26 @@ export interface paths {
     put?: never;
     /** POST /v1/work/{id}/container-detach */
     post: operations["containerDetach"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/work/{id}/continuity": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    /** GET /v1/work/{id}/continuity */
+    get: operations["workContinuity"];
+    put?: never;
+    post?: never;
     delete?: never;
     options?: never;
     head?: never;
@@ -1480,6 +1520,11 @@ export interface components {
     };
     ContainerDetachRequest: {
       ref: string;
+    };
+    Continuity: {
+      executor: string;
+      outputs: components["schemas"]["LiveOutput"][];
+      work_id: string;
     };
     ControlRequest: {
       expected_revision?: string;
@@ -4535,6 +4580,44 @@ export interface operations {
       "5XX": components["responses"]["Error"];
     };
   };
+  clearContinuity: {
+    parameters: {
+      query?: never;
+      header: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+        /** @description Makes the request safe to retry: the same key with the same body, within 30 days, returns the first response. 1 to 128 printable ASCII characters. Required: a request without one is `400 idempotency_key_required`. */
+        "Idempotency-Key": components["parameters"]["IdempotencyKeyRequired"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ControlRequest"];
+      };
+    };
+    responses: {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["WorkControl"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
   configCandidate: {
     parameters: {
       query?: never;
@@ -4636,6 +4719,41 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["Detached"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  workContinuity: {
+    parameters: {
+      query?: {
+        /** @description The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default). */
+        tail?: string;
+      };
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Continuity"];
           };
         };
       };

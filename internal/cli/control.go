@@ -181,6 +181,8 @@ func (o *operator) workControl(sub string, args []string) int {
 			defer cancel()
 			return c.RebindWork(cx, pos[0], rev, f.get("binding"), f.get("reason"), key)
 		}))
+	case "continuity":
+		return o.continuity(args)
 	case "attach":
 		f := newFlags("attach")
 		keep := f.fs.Bool("keep-held", false, "")
@@ -213,6 +215,47 @@ func (o *operator) workControl(sub string, args []string) int {
 		return 0
 	}
 	return -1
+}
+
+// continuityTail is how much of each output `work continuity` prints: the
+// most the daemon gives.
+const continuityTail = 4 << 20
+
+// continuity is `work continuity ID`, which prints what the Work's executor
+// keeps for it between attempts, or with --clear discards it.
+func (o *operator) continuity(args []string) int {
+	f := newFlags("continuity", "revision", "reason", "key")
+	clear := f.fs.Bool("clear", false, "")
+	asJSON := f.fs.Bool("json", false, "")
+	pos, err := f.parse(args)
+	if err != nil || len(pos) != 1 || *clear && *asJSON || !*clear && (f.get("revision") != "" || f.get("reason") != "" || f.get("key") != "") {
+		return usageError(o.errOut, "expected work continuity ID [--json], or work continuity ID --clear [--revision N] [--reason TEXT] [--key K]")
+	}
+	c, _, err := o.client()
+	if err != nil {
+		return o.emit(nil, err)
+	}
+	if *clear {
+		key := f.key()
+		return o.emit(withRevision(c, pos[0], f.get("revision"), workRevision, func(rev string) (any, error) {
+			cx, cancel := ctx()
+			defer cancel()
+			return c.ClearContinuity(cx, pos[0], rev, f.get("reason"), key)
+		}))
+	}
+	cx, cancel := ctx()
+	defer cancel()
+	kept, err := c.WorkContinuity(cx, pos[0], continuityTail)
+	if err != nil || *asJSON {
+		return o.emit(kept, err)
+	}
+	for _, out := range kept.Outputs {
+		if n := int64(len(out.Content)); n < out.Size {
+			fmt.Fprintf(o.errOut, "open-conduit: %s: the last %d of %d bytes\n", out.Name, n, out.Size)
+		}
+		fmt.Fprint(o.out, out.Content)
+	}
+	return 0
 }
 
 // container is `container attach ID` (the hidden `container run` is the

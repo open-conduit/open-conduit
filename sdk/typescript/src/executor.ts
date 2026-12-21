@@ -333,8 +333,8 @@ export const MaxKnownBatch = 256;
  * binding names. Errors the host acts on are ProtocolErrors: recover
  * throws Code.NotAdoptable when it has nothing to adopt, inject
  * Code.NotAccepting when the Event was definitely not delivered (any
- * other error is ambiguous, and the host retries), live Code.NotLive and
- * attach Code.NothingToAttach.
+ * other error is ambiguous, and the host retries), live Code.NotLive,
+ * attach Code.NothingToAttach and continuity.show Code.NoContinuity.
  */
 export interface ExecutorSpec<S extends Type<unknown>> {
   capabilities: ExecutorCapabilities;
@@ -425,6 +425,17 @@ export interface ExecutorSpec<S extends Type<unknown>> {
     tail: number,
     ctx: ExecutorContext,
   ): Promise<LiveOut[]>;
+  /**
+   * What the executor keeps for a Work between attempts, such as a
+   * conversation (control continuity), for an operator to see or be rid of.
+   * show throws Code.NoContinuity when nothing is kept. clear discards it,
+   * so the next attempt starts as the first did: clearing nothing succeeds,
+   * and it throws Code.Conflict while an attempt of the Work runs here.
+   */
+  continuity?: {
+    show(work: string, tail: number, ctx: ExecutorContext): Promise<LiveOut[]>;
+    clear(work: string, ctx: ExecutorContext): Promise<void>;
+  };
   /** The command an operator's takeover of the Work runs; Code.NothingToAttach when there is none yet. */
   attach?(
     work: string,
@@ -811,6 +822,7 @@ export function executorHandler<S extends Type<unknown>>(
     ...(spec.containerAttach ? { container_attach: true } : {}),
     ...(spec.live ? { live: true } : {}),
     ...(spec.interactiveLaunch ? { interactive_launch: true } : {}),
+    ...(spec.continuity ? { continuity: true } : {}),
   };
   if (Object.keys(controls).length > 0) decl.controls = controls;
   if (spec.resourceMode) decl.resource_mode = true;
@@ -1083,26 +1095,37 @@ export function executorHandler<S extends Type<unknown>>(
         }
         case "executor.live": {
           if (!spec.live) throw unsupported;
-          const outs = await spec.live(id, p.tail ?? 0, ctx);
-          const res: LiveResult = { outputs: [] };
-          for (const o of outs) {
-            const bytes =
-              typeof o.content === "string"
-                ? new TextEncoder().encode(o.content)
-                : o.content;
-            res.outputs.push({
-              name: o.name,
-              media_type: o.mediaType,
-              size: o.size,
-              ...(bytes.length > 0
-                ? { content: Buffer.from(bytes).toString("base64") }
-                : {}),
-            });
-          }
-          return res;
+          return liveResult(await spec.live(id, p.tail ?? 0, ctx));
         }
+        case "executor.continuity":
+          if (!spec.continuity) throw unsupported;
+          return liveResult(
+            await spec.continuity.show(p.work_id ?? "", p.tail ?? 0, ctx),
+          );
+        case "executor.clear_continuity":
+          if (!spec.continuity) throw unsupported;
+          return done(await spec.continuity.clear(p.work_id ?? "", ctx));
       }
       throw new ProtocolError(Code.MethodNotFound, `no such method ${method}`);
     },
   };
+}
+
+function liveResult(outs: LiveOut[]): LiveResult {
+  const res: LiveResult = { outputs: [] };
+  for (const o of outs) {
+    const bytes =
+      typeof o.content === "string"
+        ? new TextEncoder().encode(o.content)
+        : o.content;
+    res.outputs.push({
+      name: o.name,
+      media_type: o.mediaType,
+      size: o.size,
+      ...(bytes.length > 0
+        ? { content: Buffer.from(bytes).toString("base64") }
+        : {}),
+    });
+  }
+  return res;
 }

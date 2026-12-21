@@ -241,6 +241,62 @@ func (c *Control) HoldWork(ctx context.Context, workID domain.ID, expected domai
 	return
 }
 
+// ClearContinuity discards what the Work's executor keeps for it between
+// attempts, through clear, and records it as core.manual.clear_continuity,
+// so the Work's history says why its next attempt starts as a first one.
+// Work with a pending or running attempt is refused. clear must be safe to
+// repeat: it runs outside a transaction and before the Event commits, so a
+// request that failed in between runs it again.
+func (c *Control) ClearContinuity(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string, clear func(context.Context) error) (event domain.ID, err error) {
+	if !validDelivery(key) {
+		return "", storage.ErrInvalid
+	}
+	delivery := "clear-continuity/" + key
+	repeated := false
+	if err = c.transact(ctx, func(tx storage.Tx) error {
+		event = ""
+		old, dup, e := prior(tx, delivery)
+		repeated = dup
+		if e != nil || dup {
+			if e == nil && old.Event.WorkID != workID {
+				return storage.ErrConflict
+			}
+			event = old.Event.ID
+			return e
+		}
+		w, e := tx.Work(workID)
+		if e != nil {
+			return e
+		}
+		if _, ok := ActOnRevision(w.Revision, expected); !ok {
+			return ErrRevision
+		}
+		return noLiveAttempt(tx, w.ID, true)
+	}); err != nil || repeated {
+		return event, err
+	}
+	if err = clear(ctx); err != nil {
+		return "", err
+	}
+	err = c.transact(ctx, func(tx storage.Tx) error {
+		// The clearing is done, so it is recorded whatever has happened to
+		// the Work since: an attempt may have started, on nothing.
+		event = ""
+		old, dup, e := prior(tx, delivery)
+		if e != nil || dup {
+			event = old.Event.ID
+			return e
+		}
+		w, e := tx.Work(workID)
+		if e != nil {
+			return e
+		}
+		event, e = c.controlEvent(ctx, tx, w, delivery, "core.manual.clear_continuity", operatorData("core.manual.clear_continuity.v1", operatorPayload{Reason: reason, Revision: w.Revision}))
+		return e
+	})
+	return event, err
+}
+
 // ReleaseWork removes an operator hold; queued input then starts normally.
 func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) {

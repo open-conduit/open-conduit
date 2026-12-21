@@ -974,16 +974,32 @@ func (s *Server) executor(ctx context.Context, method string, raw json.RawMessag
 			if err != nil {
 				return nil, err
 			}
-			res := protocol.LiveResult{Outputs: []protocol.LiveOutput{}}
-			for _, o := range outs {
-				res.Outputs = append(res.Outputs, protocol.LiveOutput{Name: o.Name, MediaType: o.MediaType, Size: o.Size, Content: o.Content})
+			return liveResult(outs), nil
+		}
+	case "executor.continuity":
+		if x, ok := e.(extension.ContinuityExecutor); ok {
+			outs, err := x.Continuity(ctx, domain.ID(p.WorkID), p.Tail)
+			if err != nil {
+				return nil, err
 			}
-			return res, nil
+			return liveResult(outs), nil
+		}
+	case "executor.clear_continuity":
+		if x, ok := e.(extension.ContinuityExecutor); ok {
+			return struct{}{}, x.ClearContinuity(ctx, domain.ID(p.WorkID))
 		}
 	default:
 		return nil, notFound(method)
 	}
 	return nil, unsupported
+}
+
+func liveResult(outs []extension.LiveOutput) protocol.LiveResult {
+	res := protocol.LiveResult{Outputs: []protocol.LiveOutput{}}
+	for _, o := range outs {
+		res.Outputs = append(res.Outputs, protocol.LiveOutput{Name: o.Name, MediaType: o.MediaType, Size: o.Size, Content: o.Content})
+	}
+	return res
 }
 
 // Upcast chains the registered upcasters from p's version to the manifest's

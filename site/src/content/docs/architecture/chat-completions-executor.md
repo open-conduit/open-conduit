@@ -101,7 +101,28 @@ Every tool call is an ordinary `toolbelt.*` record linked to the Work and the Ex
 
 ## Private continuity
 
-A Work's conversation lives in the executor's state directory (`work/<key>.json`): its messages without the system message, whether a turn is open and which inputs it has shown, the last turn's note (its declared summary, or the wait's description) and the prompt tokens of the last request. Core never reads it.
+A Work's conversation is kept in the package's own KV namespace (`chat-completions`) in the coordination store, so it goes wherever the store goes: a daemon that [takes over on another host](../recovery/#taking-over-on-another-host), a restored bundle or a container with an empty state directory carries it on. Core never reads it.
+
+| Key | Holds |
+| --- | --- |
+| `work/<work>` | The head: whether a turn is open and which inputs it has shown, the last turn's note (its declared summary, or the wait's description), the prompt tokens of the last request, how many messages the conversation has, and which attempt may write it |
+| `message/<key>/<conversation>/<n>` | One message each, without the system message |
+| `attempt/<execution>` | The epoch an attempt was launched at, and its result once it has ended |
+
+- **A save writes only what is new.** The conversation is saved after every message. Each save is one transaction of the new messages and the head, whatever the conversation's length.
+- **One attempt writes at a time.** An attempt takes the conversation over when it starts, unless the host has already fenced it, and every save checks that it still holds it. A superseded attempt's save is refused and the attempt fails (`state_unavailable`), so it can't overwrite what a later one wrote.
+- **A turn's end and its result commit together.** A host that goes between the two leaves either the turn open, for the next attempt to carry on, or a result to recover.
+- **It never starts over by mistake.** A conversation that can't be read, or has a message missing, fails the attempt as `state_unavailable` before any request. Only a Work with no conversation starts as a first turn.
+- **It is released with the Work.** The package's `chat-completions-maintain` task runs when Work changes and removes the conversation of Work that has finished or is gone. It reads the unfinished Work together, and only a conversation whose Work isn't among them costs a read of its own. It keeps that of Work whose scope doesn't use the executor for now (a disabled scope, a binding moved away), since that Work may run again.
+- **Files from earlier versions.** Conversations used to be files in the package's state directory. The task moves those of unfinished Work to KV when the package starts, an attempt moves its own if it gets there first, and the files are removed.
+
+Tool results are part of the conversation, so whatever an operation returned is in the store and its backups until the Work finishes or an operator clears it.
+
+### Seeing and clearing it
+
+The executor implements the optional [`extension.ContinuityExecutor`](../extension-protocol/#public-executor-controls). `open-conduit work continuity ID` (`GET /v1/work/{id}/continuity`) prints two outputs: `state`, a JSON object with the count of messages and turns, whether a turn is open and the note, then `conversation`, in the transcript artifact's form without the system message.
+
+`open-conduit work continuity ID --clear` (`POST /v1/work/{id}/clear-continuity`) deletes the messages and the note, and the next turn starts as a Work's first does. It is refused while an attempt is pending or running, and recorded in the Work's history as `core.manual.clear_continuity`. The count of turns stays, because it is part of every toolbelt request ID and a woken attempt keeps its execution. Clearing leaves the transcript artifacts of past runs alone.
 
 Context limits follow this policy:
 
@@ -117,7 +138,7 @@ Context limits follow this policy:
 
 The attempt's loop lives in the extension's process. Before its first request, `Run` and `Resume` persist `open-conduit.chat-completions.recovery.v1`, naming the execution.
 
-- **Recover** returns the attempt's handle when this instance still runs it, at the same or a newer epoch, and returns a recorded result identically (results are kept under `runs/`). It refuses anything else with `ErrNotAdoptable`: a restarted extension has no loop to adopt, and the runtime's next attempt carries the conversation on.
+- **Recover** returns the attempt's handle when this instance still runs it, at the same or a newer epoch, and returns a recorded result identically (results are kept in KV, so another host has them too). It refuses anything else with `ErrNotAdoptable`: a restarted extension has no loop to adopt, and the runtime's next attempt carries the conversation on.
 - **Stop** cancels the attempt at that epoch and returns once its loop has returned. An attempt this instance doesn't hold has nothing running. A newer epoch refuses an older stop.
 - **Forget** removes an attempt's recorded result and keeps the Work's conversation.
 - **Interrupt** cancels the request in flight. The attempt fails as `interrupted` and its turn stays open.

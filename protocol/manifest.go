@@ -801,9 +801,10 @@ type Capabilities struct {
 // (physical-stop evidence), forget (retention cleanup), sweep (releasing
 // the private state of executions the host doesn't know), attach and
 // container_attach (operator takeover, on the host or in the binding's
-// container), live (a running attempt's output so far) and
+// container), live (a running attempt's output so far),
 // interactive_launch (a session of the executor's CLI on a playbook in the
-// operator's terminal, outside any Work).
+// operator's terminal, outside any Work) and continuity (show and clear what
+// the executor keeps for a Work between attempts).
 type Controls struct {
 	Stop              bool `json:"stop,omitempty"`
 	Forget            bool `json:"forget,omitempty"`
@@ -812,6 +813,7 @@ type Controls struct {
 	ContainerAttach   bool `json:"container_attach,omitempty"`
 	Live              bool `json:"live,omitempty"`
 	InteractiveLaunch bool `json:"interactive_launch,omitempty"`
+	Continuity        bool `json:"continuity,omitempty"`
 }
 
 // ResourceDecl declares a resource provider and the modes it supports.
@@ -1485,6 +1487,7 @@ func (m Manifest) Enabled() []string {
 		set("executors.attach", x.Controls.Attach)
 		set("executors.container_attach", x.Controls.ContainerAttach)
 		set("executors.live", x.Controls.Live)
+		set("executors.continuity", x.Controls.Continuity)
 		set("executors.interactive_launch", x.Controls.InteractiveLaunch)
 	}
 	set("resources", len(p.Resources) > 0)

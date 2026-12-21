@@ -37,10 +37,11 @@ const OpenAPIPath = "/openapi/management-v1.json"
 // routeQuery is the query parameters of the routes that aren't lists (a
 // list's are listFilters, with limit and cursor), with what each means.
 var routeQuery = map[string][]queryParam{
-	"work/*":      {{"annotations", "`runtime` leaves out the extensions' annotations, keeping the host's own."}},
-	"events/*":    {{"with", "`route` adds the Event's routing explanation, as `GET /v1/events/{id}/route` gives it."}},
-	"runs/*/live": {{"tail", "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default)."}},
-	"doctor":      {{"check_secrets", "`true` resolves every secret reference the config makes, and needs admin."}},
+	"work/*":            {{"annotations", "`runtime` leaves out the extensions' annotations, keeping the host's own."}},
+	"events/*":          {{"with", "`route` adds the Event's routing explanation, as `GET /v1/events/{id}/route` gives it."}},
+	"work/*/continuity": {{"tail", "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default)."}},
+	"runs/*/live":       {{"tail", "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default)."}},
+	"doctor":            {{"check_secrets", "`true` resolves every secret reference the config makes, and needs admin."}},
 	"audit": {
 		{"after", "The sequence to read after (0, the default, reads from the start)."},
 		{"limit", "1 to 1000 records (1000 by default)."},

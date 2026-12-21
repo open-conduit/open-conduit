@@ -1010,7 +1010,7 @@ type LiveOutput struct {
 	Content   []byte `json:"content,omitempty"`
 }
 
-// LiveResult is executor.live's result.
+// LiveResult is executor.live's and executor.continuity's result.
 type LiveResult struct {
 	Outputs []LiveOutput `json:"outputs"`
 }

@@ -1276,6 +1276,35 @@ func (c *Client) AttachWork(ctx context.Context, id, key string) (out AttachSpec
 	return
 }
 
+// Continuity is what a Work's executor keeps for it between attempts, such
+// as its conversation: each output at most the tail asked for.
+type Continuity struct {
+	WorkID   string       `json:"work_id"`
+	Executor string       `json:"executor"`
+	Outputs  []LiveOutput `json:"outputs"`
+}
+
+// WorkContinuity returns what the executor of the Work's latest attempt
+// keeps for it, each output at most its last tail bytes (the server's
+// default when tail is not positive). It answers 409 no_continuity when
+// nothing is kept, and 422 continuity_unsupported when the executor doesn't
+// show it.
+func (c *Client) WorkContinuity(ctx context.Context, id string, tail int64) (out Continuity, err error) {
+	q := url.Values{}
+	if tail > 0 {
+		q.Set("tail", strconv.FormatInt(tail, 10))
+	}
+	err = c.Do(ctx, "GET", "work/"+esc(id)+"/continuity", q, nil, "", &out)
+	return
+}
+
+// ClearContinuity discards it, so the Work's next attempt starts as its
+// first did. It is refused while an attempt is pending or running.
+func (c *Client) ClearContinuity(ctx context.Context, id, revision, reason, key string) (out ControlResult, err error) {
+	err = c.Do(ctx, "POST", "work/"+esc(id)+"/clear-continuity", nil, controlRequest{revision, reason}, key, &out)
+	return
+}
+
 // ContainerAttachment is an attach container the daemon made: its
 // reference, and the argv and environment that start it attached.
 type ContainerAttachment struct {
