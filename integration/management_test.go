@@ -85,6 +85,8 @@ type managementHarness struct {
 	container       func(context.Context, runtime.AttemptState, extension.ResourceBroker, func(extension.ContainerPin) error) (runtime.ContainerBinding, error)
 	containerAttach func(context.Context, string, domain.Work, domain.ID) (management.ContainerAttachment, error)
 	containerDetach func(context.Context, domain.Work, string) error
+	// continuity, when set, is what the executors keep between attempts.
+	continuity management.Continuity
 	// keyring is the secret store's keyring, observed the records the
 	// management server observes.
 	keyring *memoryKeyring
@@ -136,6 +138,22 @@ func (d harnessDrain) EndDrain(ctx context.Context) (runtime.DrainStatus, error)
 		return runtime.DrainStatus{}, err
 	}
 	return c.EndDrain(ctx)
+}
+
+// harnessContinuity is the executors' continuity as h.continuity has it.
+type harnessContinuity struct{ h *managementHarness }
+
+func (c harnessContinuity) Continuity(ctx context.Context, executor string, work domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	if c.h.continuity == nil {
+		return nil, management.ErrContinuityUnsupported
+	}
+	return c.h.continuity.Continuity(ctx, executor, work, tail)
+}
+func (c harnessContinuity) ClearContinuity(ctx context.Context, executor string, work domain.ID) error {
+	if c.h.continuity == nil {
+		return management.ErrContinuityUnsupported
+	}
+	return c.h.continuity.ClearContinuity(ctx, executor, work)
 }
 
 // upstreamFunc is a function as an http.RoundTripper.
@@ -280,7 +298,8 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		Resolver: &config.Resolver{SecretsFile: secretsFile, Keyring: h.keyring, LookupEnv: func(string) (string, bool) { return "", false }, Providers: providers, Cache: cache, Stored: func(ctx context.Context, name string) (string, error) {
 			return management.StoredReference(ctx, served, h.clock.Now(), name)
 		}},
-		Observer: h.observed,
+		Observer:   h.observed,
+		Continuity: harnessContinuity{h},
 		Verifiers: func(typ string) (management.Verifier, bool) {
 			v, ok := h.verifiers[typ]
 			return v, ok

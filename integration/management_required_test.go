@@ -186,6 +186,10 @@ func TestManagementRequiredFields(t *testing.T) {
 		func() requiredCase {
 			return requiredCase{op: "POST /v1/work/{id}/container-detach", path: workPath(ran, "container-detach"), want: 200, sample: map[string]any{"ref": "attach-1"}}
 		},
+		// The stopped attempt's executor is the one asked to clear.
+		func() requiredCase {
+			return requiredCase{op: "POST /v1/work/{id}/clear-continuity", path: workPath(ran, "clear-continuity"), want: 202, sample: map[string]any{"reason": "afresh"}}
+		},
 		func() requiredCase {
 			return requiredCase{op: "POST /v1/work/{id}/release", path: workPath(ran, "release"), want: 202, sample: map[string]any{"reason": "done"}}
 		},
@@ -405,7 +409,7 @@ func workPath(id, rest string) string { return "/v1/work/" + url.PathEscape(id) 
 // requiredHarness is a management harness whose daemon has every
 // optional part a body-taking route reaches: an action provider that
 // takes any input, a credential verifier type, an attach, an attach
-// container's removal, a drain and a stop on request.
+// container's removal, an executor that keeps something between attempts, a drain and a stop on request.
 func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	h := newManagementHarnessWith(t, requiredConfig, nil)
 	h.actions = map[string]extension.ActionProvider{"fixture": anyInputProvider{}}
@@ -414,6 +418,7 @@ func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 		return management.AttachSpec{Argv: []string{"sh"}}, nil
 	}
 	h.containerDetach = func(context.Context, domain.Work, string) error { return nil }
+	h.continuity = clearedContinuity{}
 	h.drain = &recordedDrain{}
 	h.stopIfQuiescent = func(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
 		return management.QuiescenceStop{Stopped: false}, nil
@@ -439,6 +444,14 @@ func (anyInputProvider) Actions(context.Context, extension.ActionTarget) ([]exte
 func (anyInputProvider) Invoke(_ context.Context, c extension.ActionCall) (extension.ActionPlan, error) {
 	return extension.ActionPlan{Event: domain.Event{Type: "fixture.noted"}, Message: "noted " + c.Input}, nil
 }
+
+// clearedContinuity keeps nothing, so clearing it always succeeds.
+type clearedContinuity struct{}
+
+func (clearedContinuity) Continuity(context.Context, string, domain.ID, int64) ([]extension.LiveOutput, error) {
+	return nil, extension.ErrNoContinuity
+}
+func (clearedContinuity) ClearContinuity(context.Context, string, domain.ID) error { return nil }
 
 // recordedDrain is a drain that only remembers it began.
 type recordedDrain struct{ status runtime.DrainStatus }
