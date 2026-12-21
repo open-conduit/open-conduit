@@ -741,11 +741,29 @@ func (p *Provider) valid(ctx context.Context, mode, checkout, path string) bool 
 	return p.validWorktree(ctx, checkout, path)
 }
 
+// registered reports whether checkout has a worktree on record at path.
+func (p *Provider) registered(ctx context.Context, checkout, path string) bool {
+	// git lists the path it resolved when it made the worktree.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	out, err := p.git(ctx, checkout, "worktree", "list", "--porcelain")
+	return err == nil && slices.Contains(strings.Split(out, "\n"), "worktree "+path)
+}
+
 // clearStale removes a leftover directory at a workspace path that is not a
 // valid worktree or clone (a crash between ledger write and creation), inside
 // the provider's own workspace root only.
 func (p *Provider) clearStale(ctx context.Context, checkout, path string) {
-	if !exists(path) || !p.owned(path) {
+	if !p.owned(path) {
+		return
+	}
+	if !exists(path) {
+		// A checkout that outlived the state directory still has the lost
+		// worktree on record, and git won't make another at its path.
+		if checkout != "" && p.registered(ctx, checkout, path) {
+			_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)
+		}
 		return
 	}
 	_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)
