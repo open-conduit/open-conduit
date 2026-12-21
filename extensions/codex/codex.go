@@ -77,9 +77,12 @@ var (
 
 // Options configure one executor registration.
 type Options struct {
-	// StateDir is a private absolute directory for segments and the
-	// Works' threads.
+	// StateDir is a private absolute directory for segments and
+	// workspace-free Works' folders.
 	StateDir string
+	// Store holds the Works' threads and handoff notes, in the executor's
+	// own KV namespace (Name): a Work carries on from them on any host.
+	Store storage.Store
 	// Artifacts receives each segment's transcript and log. Optional.
 	Artifacts storage.Artifacts
 	// Driver is the segment driver's argv; the run directory is appended.
@@ -113,6 +116,9 @@ func New(o Options) (*Executor, error) {
 	}
 	if !filepath.IsAbs(o.StateDir) {
 		return nil, errors.New("codex executor state directory must be absolute")
+	}
+	if o.Store == nil {
+		return nil, errors.New("codex executor requires a store")
 	}
 	for _, d := range []string{"runs", "work"} {
 		if err := os.MkdirAll(filepath.Join(o.StateDir, d), 0o700); err != nil {
@@ -180,8 +186,11 @@ type recovery struct {
 // turnRecord is what finishing a segment needs to know about its turn.
 type turnRecord struct {
 	Work domain.ID `json:"work"`
-	Kind string    `json:"kind"`
-	// HandoffReason is why a handoff turn left its thread ("size" or "cold").
+	// Attempt orders this turn's record of the Work's thread (writer).
+	Attempt uint32 `json:"attempt,omitempty"`
+	Kind    string `json:"kind"`
+	// HandoffReason is why a handoff turn left its thread ("size", "cold" or
+	// "missing").
 	HandoffReason string `json:"handoff_reason,omitempty"`
 	// CodexHome is where codex keeps its sessions, for the context the
 	// turn ended with.
@@ -302,53 +311,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(dir, "intent.json"), in); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	// The turn: a Work with a thread resumes it on the events since its
-	// last turn; one without starts a new thread. A thread whose last turn
-	// ended with more than handoff_tokens of context, or (cold_turns:
-	// handoff) more than handoff_minutes ago, is left for a new one started
-	// from that turn's handoff note.
-	rec, err := e.loadThread(r.Work.ID)
-	if err != nil {
-		return e.preset(ctx, rn, "start_failed", "could not read the Work's thread")
-	}
-	thread, kind, reason := rec.Thread, kindStart, ""
-	switch {
-	case thread == "":
-	case strings.TrimSpace(rec.Handoff) != "" && *cfg.HandoffTokens > 0 && rec.Context > *cfg.HandoffTokens:
-		thread, kind, reason = "", kindHandoff, handoffSize
-	case strings.TrimSpace(rec.Handoff) != "" && cfg.ColdTurns == ColdHandoff && !rec.At.IsZero() && e.o.Now().Sub(rec.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:
-		thread, kind, reason = "", kindHandoff, handoffCold
-	default:
-		kind = kindEvents
-	}
-	plugins := cfg.PluginDir
-	if plugins == "" {
-		plugins = r.Context.PlaybookDir
-	}
-	playbook, err := readPlaybook(plugins, cfg.Playbook)
-	if err != nil {
-		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
-	}
-	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(r.Inputs))
-	text = withAdditions(text, projectAdditions(workdir, cfg.Playbook))
-	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
-		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-	}
-	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
-	if *cfg.Structured {
-		schema, _ := json.Marshal(StatusSchema)
-		spec.Schema = filepath.Join(dir, "status-schema.json")
-		if err = writeFile(spec.Schema, schema); err != nil {
-			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-		}
-	}
 	contained := r.Context.Container != nil
-	if spec.Args, err = e.codexArgs(cfg, r, dir, contained); err != nil {
-		return e.preset(ctx, rn, "start_failed", "could not prepare the toolbelt")
-	}
-	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
-		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
-	}
 	env, err := e.environment(cfg, r, dir, layer)
 	if err != nil {
 		return e.preset(ctx, rn, "invalid_config", "invalid codex binding config")
@@ -389,7 +352,46 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			env = setEnv(env, "OS_TOKEN_FILE", tokenFile(r, dir))
 		}
 	}
-	turn := turnRecord{Work: r.Work.ID, Kind: string(kind), HandoffReason: reason, CodexHome: codexHome(env), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	// The turn: a Work with a thread resumes it on the events since its
+	// last turn; one without starts a new thread. A thread whose session is
+	// no longer in codex's home (the Work moved to another host), whose last
+	// turn ended with more than handoff_tokens of context, or (cold_turns:
+	// handoff) more than handoff_minutes ago, is left for a new one started
+	// from that turn's handoff note.
+	rec, err := e.loadThread(ctx, r.Work.ID)
+	if err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not read the Work's thread")
+	}
+	home := codexHome(env)
+	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
+	plugins := cfg.PluginDir
+	if plugins == "" {
+		plugins = r.Context.PlaybookDir
+	}
+	playbook, err := readPlaybook(plugins, cfg.Playbook)
+	if err != nil {
+		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
+	}
+	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(r.Inputs))
+	text = withAdditions(text, projectAdditions(workdir, cfg.Playbook))
+	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+	}
+	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
+	if *cfg.Structured {
+		schema, _ := json.Marshal(StatusSchema)
+		spec.Schema = filepath.Join(dir, "status-schema.json")
+		if err = writeFile(spec.Schema, schema); err != nil {
+			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+		}
+	}
+	if spec.Args, err = e.codexArgs(cfg, r, dir, contained); err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not prepare the toolbelt")
+	}
+	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
+		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
+	}
+	turn := turnRecord{Work: r.Work.ID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
@@ -662,44 +664,6 @@ func baseline(name string) bool {
 		return true
 	}
 	return strings.HasPrefix(name, "LC_")
-}
-
-// thread is a Work's private continuity: the Codex session its turns
-// resume, the last turn's handoff note and the context that turn ended
-// with. Core never reads it.
-type thread struct {
-	Thread  string    `json:"thread"`
-	At      time.Time `json:"at"`
-	Handoff string    `json:"handoff,omitempty"`
-	Context int64     `json:"context,omitempty"`
-}
-
-func (e *Executor) threadPath(work domain.ID) string {
-	return filepath.Join(e.o.StateDir, "work", executionKey(work)+".json")
-}
-
-func (e *Executor) loadThread(work domain.ID) (thread, error) {
-	var t thread
-	err := readJSON(e.threadPath(work), &t)
-	if errors.Is(err, os.ErrNotExist) {
-		return thread{}, nil
-	}
-	return t, err
-}
-
-// saveThread records the thread a segment ran on and the context it ended
-// with, and the turn's handoff note when it gave one (a turn without a
-// status keeps the earlier note).
-func (e *Executor) saveThread(work domain.ID, id, note string, context int64) error {
-	t, err := e.loadThread(work)
-	if err != nil {
-		t = thread{}
-	}
-	if note != "" {
-		t.Handoff = note
-	}
-	t.Thread, t.At, t.Context = id, e.o.Now().UTC(), context
-	return writeJSON(e.threadPath(work), t)
 }
 
 // codexHome is where codex keeps its sessions, from the environment it
@@ -1018,8 +982,9 @@ var ErrLiveSegment = errors.New("codex: segment still running")
 
 // Forget removes every run directory of an execution once runtime retention
 // expired it. The Work's thread is kept: it belongs to the Work, not the
-// execution. It never signals: a segment without a recorded result whose
-// verified leader is still alive is refused, leaving its state intact.
+// execution, and Maintain releases it. It never signals: a segment without
+// a recorded result whose verified leader is still alive is refused,
+// leaving its state intact.
 func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 	base := filepath.Join(e.o.StateDir, "runs", executionKey(id))
 	entries, err := os.ReadDir(base)

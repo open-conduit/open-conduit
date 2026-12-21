@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/conformance/reference"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/codex"
@@ -63,7 +64,7 @@ func TestDockerCodex(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(fakeContainerCodex), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e, err := codex.New(codex.Options{StateDir: execState, Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.home} }})
+	e, err := codex.New(codex.Options{StateDir: execState, Store: reference.New(), Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.home} }})
 	if err != nil {
 		t.Fatal(err)
 	}

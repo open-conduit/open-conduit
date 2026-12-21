@@ -7,8 +7,9 @@
 //
 // Across the boundary the transcript and log are written through
 // artifact.* (sdk.Artifacts), recovery metadata through
-// execution.persist_recovery, the workspace through resource.*, and the
-// segments and the Works' threads live in the extension's state directory.
+// execution.persist_recovery, the workspace through resource.*, the
+// Works' threads and handoff notes through kv.* (sdk.Store), and the
+// segments live in the extension's state directory.
 // Segments are detached process groups, so they outlive the extension
 // process, and a restarted extension adopts them through executor.recover.
 package codexext
@@ -38,6 +39,9 @@ const Name = codex.Name
 // Version is this package build's own version.
 const Version = "0.1.0"
 
+// maintainTask releases the threads of Work that is finished or gone.
+const maintainTask = Name + "-maintain"
+
 // Manifest declares the executor's capabilities (interrupt, inject,
 // resume, workspace, the MCP toolbelt, a container), its stop, forget,
 // sweep and interactive launch controls, and that it says which workspace mode a
@@ -52,6 +56,7 @@ func Manifest() protocol.Manifest {
 			Capabilities: protocol.FromCapabilities(c),
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, Fields: codex.BindingFields()}},
+			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
 }
 
@@ -90,7 +95,7 @@ func (x *executor) get() (*codex.Executor, error) {
 		}
 		// Segments run this extension again, under the host's multicall
 		// or from its own binary alike.
-		x.e, x.err = codex.New(codex.Options{StateDir: state, Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
+		x.e, x.err = codex.New(codex.Options{StateDir: state, Store: hostStore{x.host}, Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
 	})
 	return x.e, x.err
 }
@@ -115,6 +120,14 @@ func moveState(old, dir string) error {
 		return fmt.Errorf("codex extension: move its state to %s: %v", dir, err)
 	}
 	return os.Symlink(dir, old)
+}
+
+// hostStore is sdk.Store over the connection's host, retrying a
+// transaction whose keys moved under it.
+type hostStore struct{ host *atomic.Pointer[sdk.Host] }
+
+func (s hostStore) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return storage.Retry(sdk.NewStore(s.host.Load()), storage.DefaultRetry).Transact(ctx, g, fn)
 }
 
 // hostArtifacts is sdk.Artifacts over the connection's host.
@@ -231,6 +244,13 @@ func Build(stateDir func() string) *sdk.Extension {
 			return codex.ValidateConfig(p.Config, p.SecretNames)
 		},
 		Executors: map[string]extension.Executor{Name: x},
+		Tasks: map[string]func(context.Context, *sdk.Host) error{maintainTask: func(ctx context.Context, _ *sdk.Host) error {
+			e, err := x.get()
+			if err != nil {
+				return err
+			}
+			return e.Maintain(ctx)
+		}},
 		// codex-auth runs only when doctor checks secrets (Deep), with the
 		// secrets each binding's runs would be given.
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){

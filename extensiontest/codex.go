@@ -36,7 +36,8 @@ type Codex struct {
 // starts thread fake-thread and a `resume` launch continues it, each call
 // goes through the `os mcp` server the -c mcp_servers.open-conduit.*
 // overrides name, and each turn ends with its State as the structured
-// status, written to --output-last-message.
+// status, written to --output-last-message. With CODEX_HOME set, the thread's
+// session file is kept there as codex keeps it.
 func FakeCodex(dir string, turns ...Turn) (*Codex, error) {
 	self, err := os.Executable()
 	if err != nil {
@@ -153,6 +154,15 @@ func fakeCodexMain(dir string, args []string, stdin io.Reader, stdout, stderr io
 	if !resume {
 		_ = out.Encode(map[string]any{"type": "thread.started", "thread_id": "fake-thread"})
 	}
+	if home := os.Getenv("CODEX_HOME"); home != "" {
+		day := filepath.Join(home, "sessions", "2026", "11", "03")
+		if err = os.MkdirAll(day, 0o700); err != nil {
+			return fail(err)
+		}
+		if err = os.WriteFile(filepath.Join(day, "rollout-2026-11-03T00-00-00-fake-thread.jsonl"), []byte("{}\n"), 0o600); err != nil {
+			return fail(err)
+		}
+	}
 	_ = out.Encode(map[string]any{"type": "turn.started"})
 	turn := turns[n-1]
 	rec := TurnRecord{Args: args, Input: string(input), Results: []Result{}}
@@ -190,7 +200,7 @@ func fakeCodexMain(dir string, args []string, stdin io.Reader, stdout, stderr io
 		summary = fmt.Sprintf("turn %d", n)
 	}
 	_ = out.Encode(map[string]any{"type": "turn.completed", "usage": map[string]int{"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
-	status, _ := json.Marshal(map[string]string{"state": turn.State, "summary": summary, "handoff": "", "report": ""})
+	status, _ := json.Marshal(map[string]string{"state": turn.State, "summary": summary, "handoff": turn.Handoff, "report": ""})
 	if err = os.WriteFile(last, status, 0o600); err != nil {
 		return fail(err)
 	}

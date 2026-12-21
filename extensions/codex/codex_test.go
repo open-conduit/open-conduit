@@ -80,6 +80,8 @@ type fixture struct {
 	fake  string
 	bin   string
 	art   *memoryArtifacts
+	// store is the shared store, which outlives a state directory.
+	store storage.Store
 	// clock, when set, is the executor's wall clock.
 	clock *time.Time
 }
@@ -91,7 +93,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
-	f := &fixture{t: t, state: filepath.Join(root, "state"), fake: filepath.Join(root, "fake"), art: &memoryArtifacts{data: map[string][]byte{}}}
+	f := &fixture{t: t, state: filepath.Join(root, "state"), fake: filepath.Join(root, "fake"), art: &memoryArtifacts{data: map[string][]byte{}}, store: &memoryStore{kv: map[string][]byte{}}}
 	if err := os.MkdirAll(f.fake, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +114,7 @@ func (f *fixture) executor() *codex.Executor {
 	if f.clock != nil {
 		now = func() time.Time { return *f.clock }
 	}
-	e, err := codex.New(codex.Options{StateDir: f.state, Artifacts: f.art, Driver: []string{self, codex.SegmentCommand}, Now: now,
+	e, err := codex.New(codex.Options{StateDir: f.state, Store: f.store, Artifacts: f.art, Driver: []string{self, codex.SegmentCommand}, Now: now,
 		PollInterval: 20 * time.Millisecond, Grace: 200 * time.Millisecond,
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "OPENAI_API_KEY=leak", "OS_TOKEN=leak"}
