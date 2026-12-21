@@ -15,13 +15,13 @@ jobs:
   # skipped when there is nothing for it to check, and check gates them all.
   # Pushes to main check everything.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       code: ${{ steps.diff.outputs.code }}
       docs: ${{ steps.diff.outputs.docs }}
       workflows: ${{ steps.diff.outputs.workflows }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
@@ -57,9 +57,9 @@ jobs:
   static:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -79,11 +79,11 @@ jobs:
   unit:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       GOFLAGS: -count=1
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -97,11 +97,11 @@ jobs:
   rerun:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       GOFLAGS: -count=1
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -117,9 +117,9 @@ jobs:
   replication:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -134,9 +134,9 @@ jobs:
   postgres:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -163,9 +163,9 @@ jobs:
             shards: 7 8 9
           - group: 4
             shards: 10 11 12
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -182,9 +182,9 @@ jobs:
   certify:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -209,7 +209,7 @@ jobs:
   check:
     needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, workflows]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -224,9 +224,9 @@ jobs:
   ts-node22:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-node@v7
         with:
           node-version: '22.18'
@@ -235,9 +235,9 @@ jobs:
   cross-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -260,12 +260,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [blacksmith-4vcpu-ubuntu-2404]
     runs-on: ${{ matrix.os }}
     env:
       OPEN_CONDUIT_SANDBOX_TESTS: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -297,9 +297,9 @@ jobs:
   container:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -320,9 +320,9 @@ jobs:
   docs-check:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code != 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -334,9 +334,9 @@ jobs:
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
@@ -351,9 +351,9 @@ jobs:
   workflows:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:

@@ -15,11 +15,11 @@ jobs:
   # package, whose guide it publishes as setup-guide.md (read from the
   # module cache), or this workflow. Pushes and manual runs build anyway.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       site: ${{ steps.diff.outputs.site }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
@@ -47,12 +47,12 @@ jobs:
   build:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.site == 'true') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     defaults:
       run:
         working-directory: site
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -73,7 +73,7 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       pages: write
       id-token: write
