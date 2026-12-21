@@ -33,6 +33,21 @@ type thread struct {
 	// ended. Only then does its absence later mean the session is gone: the
 	// file is codex's own, and a codex that keeps it elsewhere still resumes.
 	Filed bool `json:"filed,omitempty"`
+	// By is the segment that recorded it.
+	By writer `json:"by"`
+}
+
+// writer orders the segments that record a Work's thread: by attempt, then
+// by the lease epoch the attempt was held under. It is kept in the record
+// and compared in the transaction that replaces it, because kv.commit
+// carries no lease: storage.Guard.Lease is not enforced over the protocol.
+type writer struct {
+	Attempt uint32 `json:"attempt,omitempty"`
+	Epoch   uint64 `json:"epoch,omitempty"`
+}
+
+func (w writer) before(o writer) bool {
+	return w.Attempt < o.Attempt || w.Attempt == o.Attempt && w.Epoch < o.Epoch
 }
 
 // next is how the Work's next turn continues: the thread to resume (empty
@@ -111,8 +126,10 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 
 // saveThread records the thread a segment ran on, the context it ended
 // with and whether its session file was there, and the turn's handoff note
-// when it gave one (a turn without a status keeps the earlier note).
-func (e *Executor) saveThread(ctx context.Context, work domain.ID, id, note string, context int64, filed bool) error {
+// when it gave one (a turn without a status keeps the earlier note). A
+// segment superseded by a later attempt or epoch that has recorded its own
+// changes nothing.
+func (e *Executor) saveThread(ctx context.Context, work domain.ID, by writer, id, note string, context int64, filed bool) error {
 	now := e.o.Now()
 	var onDisk bool
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
@@ -121,10 +138,13 @@ func (e *Executor) saveThread(ctx context.Context, work domain.ID, id, note stri
 		if t, onDisk, err = e.readThread(tx, work); err != nil {
 			return err
 		}
+		if by.before(t.By) {
+			return nil
+		}
 		if note != "" {
 			t.Handoff = note
 		}
-		t.Thread, t.At, t.Context, t.Filed = id, now.UTC(), context, filed
+		t.Thread, t.At, t.Context, t.Filed, t.By = id, now.UTC(), context, filed, by
 		return putThread(tx, t)
 	})
 	if err != nil {

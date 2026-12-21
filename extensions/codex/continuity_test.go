@@ -168,3 +168,58 @@ func TestThreadOnDiskIsImported(t *testing.T) {
 		t.Fatalf("the file on disk won over the store:\n%s", call)
 	}
 }
+
+// TestSupersededTurnKeepsTheNewerThread: a turn that ends after a later
+// attempt, or a later epoch of its own attempt on another host, recorded
+// the Work's thread leaves that record alone and still has its result. The
+// control: with nothing newer it records its own.
+func TestSupersededTurnKeepsTheNewerThread(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		id      string
+		attempt uint32
+		epoch   uint64
+		want    string
+	}{{"nothing newer", "", 0, 0, "thread-1"}, {"a later attempt", "exec-s-2", 2, 1, "thread-2"}, {"a later epoch", "exec-s-1", 1, 2, "thread-2"}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			cfg := f.config(nil, nil)
+			h, err := f.executor().Run(context.Background(), request("work-s", "exec-s-1", cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(20 * time.Second)
+			for {
+				if ended, _ := filepath.Glob(filepath.Join(f.state, "runs", "*", "*", "exit")); len(ended) == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the first turn never ended")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if c.id != "" {
+				if err := os.WriteFile(filepath.Join(f.fake, "thread"), []byte("thread-2"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				f.state = filepath.Join(filepath.Dir(f.state), "state-b")
+				r := request("work-s", c.id, cfg)
+				r.Execution.Attempt, r.Execution.Lease.Epoch = c.attempt, c.epoch
+				run(t, f.executor(), r)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			res, err := h.Wait(ctx)
+			if err != nil || res.Outcome.Summary != "turn 1" {
+				t.Fatalf("the first turn's own result: %+v %v", res.Outcome, err)
+			}
+			note := "note 1"
+			if c.id != "" {
+				note = "note 2"
+			}
+			if rec, ok := f.record("work-s"); !ok || rec.Thread != c.want || rec.Handoff != note {
+				t.Fatalf("the store has %+v (%v), want %s and %s", rec, ok, c.want, note)
+			}
+		})
+	}
+}

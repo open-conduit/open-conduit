@@ -464,7 +464,10 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 				note = s.Handoff
 			}
 			f.Context = threadContext(turn.CodexHome, thread)
-			if err := e.saveThread(ctx, turn.Work, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
+			rn.mu.Lock()
+			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
+			rn.mu.Unlock()
+			if err := e.saveThread(ctx, turn.Work, by, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
 				return extension.Result{}, err
 			}
 		}
