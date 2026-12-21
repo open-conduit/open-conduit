@@ -21,7 +21,35 @@ type fakeServiceManager struct {
 	// launchd does inside the ThrottleInterval after the daemon exited;
 	// broken never runs it.
 	throttled, broken bool
+	// unloadIn and exitIn are how long after a bootout the job stays loaded
+	// and its process alive, as launchd tears a job down after bootout has
+	// returned. bootoutErr is what bootout fails with, having begun anyway
+	// when it says the operation is in progress.
+	unloadIn, exitIn time.Duration
+	bootoutErr       string
+	// plist, when set, is read at each bootstrap into definition.
+	plist, definition string
+	stopping          bool
+	clock, stoppedAt  time.Duration
 	calls             []string
+}
+
+func (f *fakeServiceManager) sleep(d time.Duration) {
+	f.clock += d
+	f.settle()
+}
+
+// settle unloads a job whose teardown is over.
+func (f *fakeServiceManager) settle() {
+	if f.stopping && f.clock-f.stoppedAt >= f.unloadIn {
+		f.loaded, f.running, f.stopping = false, false, false
+	}
+}
+
+// alive reports whether the job's process exists: while it runs, and for
+// exitIn after a bootout.
+func (f *fakeServiceManager) alive(pid int) bool {
+	return pid == 4242 && (f.running && !f.stopping || f.exitIn > 0 && f.clock-f.stoppedAt < f.exitIn)
 }
 
 func (f *fakeServiceManager) run(name string, args ...string) (string, error) {
@@ -41,11 +69,29 @@ func (f *fakeServiceManager) run(name string, args ...string) (string, error) {
 		return "gui/501/" + launchdLabel + " = {\n\tstate = " + state + "\n\targuments = {\n\t\t/opt/oc/open-conduit\n\t}\n" + pid +
 			"\tlast exit code = 1\n\n\tresource coalition = {\n\t\tstate = active\n\t}\n\n\tjetsam coalition = {\n\t\tstate = active\n\t}\n}\n", nil
 	case strings.Contains(call, "launchctl bootstrap"):
+		// launchd refuses a job it still has.
+		if f.loaded {
+			return "Bootstrap failed: 5: Input/output error", errors.New("exit 5")
+		}
+		if f.plist != "" {
+			b, err := os.ReadFile(f.plist)
+			if err != nil {
+				return err.Error(), err
+			}
+			f.definition = string(b)
+		}
 		f.loaded, f.running = true, !f.throttled && !f.broken
 	case strings.Contains(call, "launchctl kickstart"):
 		f.running = f.loaded && !f.broken
 	case strings.Contains(call, "launchctl bootout"):
-		f.loaded, f.running = false, false
+		if f.bootoutErr != "" && !strings.Contains(f.bootoutErr, "in progress") {
+			return f.bootoutErr, errors.New("exit 1")
+		}
+		f.stopping, f.stoppedAt = true, f.clock
+		f.settle()
+		if f.bootoutErr != "" {
+			return f.bootoutErr, errors.New("exit 36")
+		}
 	case strings.Contains(call, "systemctl --user show"):
 		if f.running {
 			return "ActiveState=active\nMainPID=4242\n", nil
@@ -66,7 +112,7 @@ func TestServiceLifecycle(t *testing.T) {
 			env := map[string]string{"HOME": root, "PATH": "/home/me/go/bin:relative"}
 			fake := &fakeServiceManager{}
 			host := &ServiceHost{GOOS: goos, Executable: "/opt/oc/open-conduit", UID: 501, Run: fake.run,
-				Answers: func() bool { return fake.running }, Sleep: func(time.Duration) {},
+				Answers: func() bool { return fake.running }, Alive: fake.alive, Sleep: func(time.Duration) {},
 				LookPath: func(name string) (string, error) {
 					if name == "claude" {
 						return "/Users/me/.local/bin/" + name, nil
@@ -190,7 +236,7 @@ func TestServiceStartWaitsForTheDaemon(t *testing.T) {
 			fake := &fakeServiceManager{}
 			var slept time.Duration
 			host := &ServiceHost{GOOS: "darwin", Executable: "/opt/oc/open-conduit", UID: 501, Run: fake.run,
-				Answers: func() bool { return fake.running }, Sleep: func(d time.Duration) { slept += d },
+				Answers: func() bool { return fake.running }, Alive: fake.alive, Sleep: func(d time.Duration) { slept += d },
 				LookPath: func(string) (string, error) { return "", errors.New("not found") }}
 			run := func(args ...string) (string, string, int) {
 				var out, errOut bytes.Buffer
@@ -212,5 +258,97 @@ func TestServiceStartWaitsForTheDaemon(t *testing.T) {
 				t.Fatalf("a throttled start was not waited out and asked again: slept %s, calls %v", slept, fake.calls)
 			}
 		})
+	}
+}
+
+// launchctl bootout can return while launchd is still tearing the job down.
+// service stop waits that out, so an install over a running service, or a
+// start straight after a stop, loads the new definition.
+func TestServiceStopWaitsForLaunchd(t *testing.T) {
+	const inProgress = "Boot-out failed: 36: Operation now in progress"
+	for _, tc := range []struct {
+		name             string
+		unloadIn, exitIn time.Duration
+		bootoutErr       string
+		want             []string // of a failed stop
+		waits            time.Duration
+	}{
+		{name: "at once"},
+		{name: "unloads late", unloadIn: 6 * time.Second, exitIn: 5 * time.Second, waits: 6 * time.Second},
+		{name: "exits after it is unloaded", unloadIn: time.Second, exitIn: 6 * time.Second, waits: 6 * time.Second},
+		{name: "already in progress", unloadIn: 6 * time.Second, bootoutErr: inProgress, waits: 6 * time.Second},
+		{name: "never unloads", unloadIn: time.Hour, waits: serviceStopWait, want: []string{"not stopped after 30s", "still has " + launchdLabel + " loaded"}},
+		{name: "never exits", exitIn: time.Hour, waits: serviceStopWait, want: []string{"not stopped after 30s", "pid 4242) is still running"}},
+		{name: "refused", bootoutErr: "Boot-out failed: 1: Operation not permitted", want: []string{"launchctl bootout: Boot-out failed: 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			env := map[string]string{"HOME": root, "PATH": "/usr/bin"}
+			unit := filepath.Join(root, "Library", "LaunchAgents", launchdLabel+".plist")
+			fake := &fakeServiceManager{plist: unit}
+			host := &ServiceHost{GOOS: "darwin", Executable: "/opt/oc/open-conduit", UID: 501, Run: fake.run,
+				Answers: func() bool { return fake.running }, Alive: fake.alive, Sleep: fake.sleep,
+				LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+			run := func(args ...string) (string, string, int) {
+				var out, errOut bytes.Buffer
+				code := RunOperator("test", "abc", args, Env{Getenv: func(k string) string { return env[k] }, Cwd: root, Service: host}, &out, &errOut)
+				return out.String(), errOut.String(), code
+			}
+			if _, errOut, code := run("service", "install", "--config", "old.json"); code != 0 {
+				t.Fatalf("install: %s", errOut)
+			}
+			fake.unloadIn, fake.exitIn, fake.bootoutErr = tc.unloadIn, tc.exitIn, tc.bootoutErr
+
+			began := fake.clock
+			out, errOut, code := run("service", "stop")
+			if waited := fake.clock - began; waited != tc.waits {
+				t.Fatalf("stop waited %s, want %s", waited, tc.waits)
+			}
+			if tc.want != nil {
+				if code == 0 || strings.Contains(out, "stopped") {
+					t.Fatalf("a service still there was reported stopped: %d %q", code, out)
+				}
+				for _, w := range tc.want {
+					if !strings.Contains(errOut, w) {
+						t.Fatalf("stop error lacks %q: %q", w, errOut)
+					}
+				}
+				return
+			}
+			if code != 0 || out != "stopped\n" || fake.loaded || fake.alive(4242) {
+				t.Fatalf("stop: %d %q %q, loaded %v", code, out, errOut, fake.loaded)
+			}
+			if _, errOut, code = run("service", "start"); code != 0 || !fake.running {
+				t.Fatalf("start after stop: %d %q", code, errOut)
+			}
+			if _, errOut, code = run("service", "install", "--config", "new.json"); code != 0 || !fake.running || !strings.Contains(fake.definition, "new.json") {
+				t.Fatalf("install over a running service: %d %q, running %v on:\n%s", code, errOut, fake.running, fake.definition)
+			}
+		})
+	}
+}
+
+// A job launchd holds without running it, as between a crash and its restart,
+// is reloaded too: started in place, it would run its old definition.
+func TestServiceInstallReloadsAJobThatIsNotRunning(t *testing.T) {
+	root := t.TempDir()
+	unit := filepath.Join(root, "Library", "LaunchAgents", launchdLabel+".plist")
+	fake := &fakeServiceManager{plist: unit}
+	host := &ServiceHost{GOOS: "darwin", Executable: "/opt/oc/open-conduit", UID: 501, Run: fake.run,
+		Answers: func() bool { return fake.running }, Alive: fake.alive, Sleep: fake.sleep,
+		LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+	env := map[string]string{"HOME": root, "PATH": "/usr/bin"}
+	install := func(config string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := RunOperator("test", "abc", []string{"service", "install", "--config", config}, Env{Getenv: func(k string) string { return env[k] }, Cwd: root, Service: host}, &out, &errOut); code != 0 {
+			t.Fatalf("install: %s", errOut.String())
+		}
+	}
+	install("old.json")
+	fake.running = false
+	install("new.json")
+	if !fake.running || !strings.Contains(fake.definition, "new.json") {
+		t.Fatalf("running %v on:\n%s", fake.running, fake.definition)
 	}
 }
