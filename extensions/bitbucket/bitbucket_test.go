@@ -226,16 +226,12 @@ func TestPushMatchesReconcileAndRoute(t *testing.T) {
 	meta, _ := json.Marshal(map[string]any{"extensions": []map[string]any{{"type": "bitbucket", "config": json.RawMessage(entry)}}})
 	scope := domain.Scope{ID: "proj", Config: domain.Payload{Data: meta}}
 	work := &domain.Work{ID: "w1", CorrelationKeys: []domain.CorrelationKey{{Source: "jira/acme/proj", ExternalID: "issue/PROJ-7"}}}
-	decide := func(o extension.Observation, w *domain.Work) extension.RouteDecision {
+	route := func(o extension.Observation, w *domain.Work) bool {
 		d, err := bitbucket.Route{}.Match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: o.Event}, Scope: scope, Work: w})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return d
-	}
-	route := func(o extension.Observation, w *domain.Work) bool { return decide(o, w).Match }
-	if decide(byID["pr/1/checks"], work).Renew || !decide(byID["pr/1/comment/"+jsonInt(cm.ID)], work).Renew {
-		t.Fatal("a person's comment renews spent retries, and a check result does not")
+		return d.Match
 	}
 	if route(byID["pr/1"], nil) || route(byID["pr/1"], work) {
 		t.Fatal("an open PR is never input and never creates Work")

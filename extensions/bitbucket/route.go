@@ -81,7 +81,7 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		if e.Type == TypeCommentAgent && selfAuthored(p.Agent, in.Work) {
 			return extension.Skip("the agent's own comment"), nil
 		}
-		return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman, Reason: "a comment for the issue's agent"}, nil
+		return extension.RouteDecision{Match: true, Reason: "a comment for the issue's agent"}, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }

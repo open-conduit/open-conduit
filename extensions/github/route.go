@@ -425,8 +425,9 @@ func ownedNews(in extension.RouteInput) extension.RouteDecision {
 }
 
 // commentNews selects a human or agent comment for existing Work: new, with
-// text, and not the Work's own. Only a person's starts Work whose automatic
-// retries are spent again.
+// text, and not the Work's own. It never renews spent retries
+// (RouteDecision.Renew): a comment's payload doesn't say what its author is
+// to the repository, and on a public one anyone may comment.
 func commentNews(e domain.Event, w *domain.Work) extension.RouteDecision {
 	var p CommentPayload
 	if json.Unmarshal(e.Data.Data, &p) != nil {
@@ -441,7 +442,7 @@ func commentNews(e domain.Event, w *domain.Work) extension.RouteDecision {
 	if e.Type == TypeCommentAgent && selfAuthored(p.Agent, w) {
 		return extension.Skip("the agent's own comment")
 	}
-	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman, Reason: "a comment for the agent"}
+	return extension.RouteDecision{Match: true, Reason: "a comment for the agent"}
 }
 
 // matchPull is a pull_requests route: it creates Work for an open PR's

@@ -66,8 +66,8 @@ type RouteDecision struct {
 	// retries are spent (they ran out, or an attempt failed permanently),
 	// gives the Work a fresh retry budget, so the Event starts an attempt
 	// instead of waiting for a manual retry. A handler sets it for input
-	// that is a reason to try again, such as a person's message, and not
-	// for automated news, which would restart Work that fails every time.
+	// that is a reason to try again from someone it lets start the Work,
+	// such as an admitted person's message, and not for automated news, which would restart Work that fails every time.
 	// It never shortens a retry's backoff or lifts a hold, a cancellation
 	// or a causal refusal, and an Event accepted before the failure renews
 	// nothing. On any other Work it means nothing.

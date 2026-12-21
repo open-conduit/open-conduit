@@ -149,10 +149,8 @@ func TestRouteInputSelection(t *testing.T) {
 	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "please change the colour"}) {
 		t.Fatal("human comment not delivered")
 	}
-	for typ, want := range map[string]bool{gh.TypeCommentHuman: true, gh.TypeCommentAgent: false} {
-		if d := match(t, scope, event(typ, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "try again", Agent: &gh.Agent{Work: "work/9"}}), work); !d.Match || d.Renew != want {
-			t.Fatalf("%s: %+v, want renew %v", typ, d, want)
-		}
+	if d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "try again"}), work); d.Renew {
+		t.Fatal("a comment by an author nobody admitted renewed spent retries")
 	}
 	if comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Edited: true}) {
 		t.Fatal("edit delivered as new input")
@@ -176,8 +174,8 @@ func TestRouteInputSelection(t *testing.T) {
 		gh.TypeIssueClosed: true, gh.TypePullMerged: true, gh.TypePullClosed: true, gh.TypePullConflicts: true, gh.TypeChecksPassed: true, gh.TypeChecksFailed: true,
 		gh.TypeIssueOpen: false, gh.TypePullOpen: false, gh.TypeChecksPending: false, gh.TypeDelivery: false,
 	} {
-		if got := match(t, scope, event(typ, "issue/5", "", struct{}{}), work); got.Match != want || got.Renew {
-			t.Fatalf("%s on existing Work: %+v want match %v and no renewal", typ, got, want)
+		if got := match(t, scope, event(typ, "issue/5", "", struct{}{}), work).Match; got != want {
+			t.Fatalf("%s on existing Work: match=%v want %v", typ, got, want)
 		}
 	}
 }

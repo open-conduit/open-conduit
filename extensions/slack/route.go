@@ -101,8 +101,8 @@ func (s Settings) asks(p MessagePayload) bool {
 // Match selects input for an existing conversation and starts one for an
 // admitted message.
 //
-//   - Human messages (including edits) are input, and start Work whose
-//     automatic retries are spent again (RouteDecision.Renew).
+//   - Human messages (including edits) are input. One by a person the entry
+//     lets start the Work also renews its spent retries (renews).
 //   - Agent replies marked by another Work are input; the Work's own replies,
 //     unmarked app messages and other bots' messages never are, so a reply
 //     cannot start an event loop.
@@ -195,7 +195,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if posted && in.Work.State.Terminal() {
 			return s.followUp(in.Work, e, channel, thread, poster, p), nil
 		}
-		d := extension.RouteDecision{Match: true, Renew: true, Reason: "a person wrote in the thread"}
+		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster), Reason: "a person wrote in the thread"}
 		if posted {
 			d.Reason, d.Deliver = "a person replied to a post of this Work", extension.DeliverCurrent
 		}
@@ -218,6 +218,20 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		return d, nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
+}
+
+// renews reports whether a person's message p, input for live Work, gives it
+// a fresh retry budget once its retries are spent (RouteDecision.Renew).
+// Starting spent Work again takes the authority to start it: in a direct
+// message, a sender direct_messages admits; in the thread of a post
+// (posted), the follow_up of the binding that posted it, as for a finished
+// Work's successor. In a watched channel, anyone in it has that authority.
+func (s Settings) renews(p MessagePayload, posted bool, binding string) bool {
+	if posted {
+		_, ok := s.FollowsUp(binding, p.Channel)
+		return ok
+	}
+	return !IsDirect(p.Channel) || s.AdmitsDirect(p.User)
 }
 
 // followUp opens the next generation of a finished Work that posted the
