@@ -72,8 +72,9 @@ A request that gets no usable reply ends the attempt as failed, and the loop nev
 
 | Reply | Reason | The runtime |
 | --- | --- | --- |
-| `429`, or an error in a 200 body with code 429 | `rate_limit` | `Result.RetryHint`, with `Retry-After`'s time when the provider sent one. Core schedules the retry at that time plus its margin, or after its backoff without one ([execution scheduling](../execution-scheduling/#outcomes-handoff-and-retry)). |
+| `429` with `Retry-After` | `rate_limit` | `Result.RetryHint` with that time. Core schedules the retry shortly after it: seconds after a time seconds away ([execution scheduling](../execution-scheduling/#outcomes-handoff-and-retry)). |
 | `5xx` or `408` with `Retry-After` | `provider_unavailable` | The same retry hint, at that time |
+| `429` without one, or an error in a 200 body with code 429 | `rate_limit` | An ordinary failure, retried on the runtime's retry delays |
 | `5xx` or `408` without one, no connection, no reply within `timeout_seconds`, a reply that isn't a Chat Completions object | `provider_unavailable`, `timeout`, `malformed_reply` | An ordinary failure, retried on the runtime's retry delays |
 | A refusal naming the context length | `context_limit` | An ordinary failure. The next turn starts a fresh conversation from the note. |
 | `401`, `402`, `403` or `404` | `auth`, `not_found` | `Permanent`: the key or the model is wrong, so no retry is armed |
@@ -81,7 +82,7 @@ A request that gets no usable reply ends the attempt as failed, and the loop nev
 | Interrupt or stop | `interrupted`, `stopped` | As the control decides |
 | A bad config, an unresolved key or a header holding a selected secret | `invalid_config` | `Permanent` |
 
-A provider outage that says nothing about when to come back is an ordinary failure rather than a limit: core waits 30 minutes for a limit with no reset time, which is right for a usage limit and wrong for a moment's 503.
+A rate limit or outage that says nothing about when to come back carries no hint: core waits 30 minutes for a hint with no reset time, which is right for a usage limit and wrong for a moment's 429 or 503. On standing Work, such as a scheduled job, an ordinary failure arms no retry, so its next trigger is its retry.
 
 A failed attempt's outcome says why in plain words. Its summary is the reason as a person would put it ("The model provider refused the API key", "No API key resolved for the model provider", "The model provider's account is out of credit", "The conversation is too long for the model"). Its data keeps the `reason` code, with `detail` (what happened, such as the provider's status and message) and `remedy` (what to do next, such as setting the key again). A refusal that says the account has no credit (a `402`, or a message naming the quota, credit balance or billing) is explained as out of credit, whatever its reason. The web view's Work page and an extension's page show the summary, detail and remedy as given, so they never need this executor's codes. Before the detail is stored, anything credential-shaped in it is replaced with `[redacted]`: text after "API key …:", a bearer or basic credential, a token with a known key prefix (`sk-`, `gsk_`, `AIza`, …) and any run of 32 or more letters and digits. A provider that quotes back the key it was given ("Incorrect API key provided: sk-…") therefore never has it kept, masked or not; the host already scrubs the exact secret values the run was served.
 
@@ -155,7 +156,7 @@ The config is strict and validated at load:
   - the model a Work's context chooses from `models`, and `model` otherwise
   - the config's validation
 - `open-conduit extension certify` certifies the package (`TestCertificationFirstPartyPackages`). Its fixture command serves a fake endpoint on loopback, so certification never calls a provider.
-- [`TestDaemonChatCompletionsExecution`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_chatcompletions_test.go) runs the composed daemon with the package and the notes example installed, against a fake endpoint. The tools are listed from the grant, a call reaches the notes package through the toolbelt, `wait` parks the Work, the wake replays the conversation, a 429 ends that attempt with a retry hint the runtime schedules a retry from, and the retry carries the turn on to its declared outcome.
+- [`TestDaemonChatCompletionsExecution`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_chatcompletions_test.go) runs the composed daemon with the package and the notes example installed, against a fake endpoint. The tools are listed from the grant, a call reaches the notes package through the toolbelt, `wait` parks the Work, the wake replays the conversation, a 503 with `Retry-After: 2` ends that attempt with a retry hint, and the retry the runtime makes seconds after that time carries the turn on to its declared outcome.
 
 ## Limitations
 

@@ -458,9 +458,9 @@ func TestRateLimitRetries(t *testing.T) {
 	}
 }
 
-// TestFailuresClassified: a rate limit, or an outage that says when to
-// come back, is a limit with a retry hint; another server error is an
-// ordinary failure, retried on the runtime's delays; bad
+// TestFailuresClassified: a rate limit or an outage that says when to come
+// back carries a retry hint; one that doesn't is an ordinary failure,
+// retried on the runtime's delays; bad
 // credentials won't and are permanent; a context-length refusal starts the
 // next turn on a fresh conversation from the note.
 func TestFailuresClassified(t *testing.T) {
@@ -475,7 +475,9 @@ func TestFailuresClassified(t *testing.T) {
 		{"server with retry-after", answer{status: 503, header: map[string]string{"Retry-After": "60"}, body: `busy`}, "provider_unavailable", true, false},
 		{"auth", answer{status: 401, body: `{"error":{"message":"bad key"}}`}, "auth", false, true},
 		{"model", answer{status: 404, body: `{"error":{"message":"no such model"}}`}, "not_found", false, true},
-		{"error in a 200", answer{body: `{"error":{"code":429,"message":"upstream rate limited"}}`}, "rate_limit", true, false},
+		{"error in a 200", answer{body: `{"error":{"code":429,"message":"upstream rate limited"}}`}, "rate_limit", false, false},
+		{"rate limit", answer{status: 429, body: `slow down`}, "rate_limit", false, false},
+		{"rate limit with retry-after", answer{status: 429, header: map[string]string{"Retry-After": "2"}, body: `slow down`}, "rate_limit", true, false},
 		{"no choices", answer{body: `{"choices":[]}`}, "malformed_reply", false, false},
 		{"context", answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}, "context_limit", false, false},
 	} {

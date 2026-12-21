@@ -183,11 +183,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable", nil)
 	}
 	if now.Before(limit.Until) {
-		reset := limit.Until.Add(-limitGrace)
-		if reset.Before(now) {
-			reset = now
-		}
-		return e.preset(ctx, rn, cfg.StatusSchema, "usage_limit_hold", "the usage limit holds turns until "+limit.Until.Format(time.RFC3339), &extension.RetryHint{ResetAt: &reset})
+		return e.preset(ctx, rn, cfg.StatusSchema, "usage_limit_hold", "the usage limit holds turns until "+limit.Until.Format(time.RFC3339), &extension.RetryHint{ResetAt: &limit.Until})
 	}
 	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -1224,7 +1220,7 @@ func resultData(schema string, f resultFields) domain.Payload {
 // new core state: a finished status completes the Work; every other status
 // (building, review, help, done) hands it back (handoff: Work returns to ready
 // for the next accepted input); errors fail it, a usage limit with a retry
-// hint at its reset.
+// hint at the end of its hold.
 func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint) {
 	f.Models, f.ModelCalls, f.ToolCalls, f.Tokens = p.Models, p.ModelCalls, p.ToolCalls, p.Tokens
 	if !p.OK {
@@ -1232,7 +1228,7 @@ func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint
 		var hint *extension.RetryHint
 		if p.Limited {
 			f.Reason, f.Limited, f.ResetsAt = "usage_limit", true, p.ResetsAt
-			hint = &extension.RetryHint{ResetAt: p.ResetsAt}
+			hint = limitHint(p.ResetsAt)
 		}
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(p.Error, 300)}, hint
 	}
@@ -1396,7 +1392,7 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 	p = end.parsed
 	if p.Limited && p.ResetsAt != nil && p.ResetsAt.Before(now) {
 		// Core accepts a reset at most its margin in the past; one already
-		// gone retries after the margin.
+		// gone retries after the grace.
 		p.ResetsAt = &now
 	}
 	p.Asked = turn.Asked

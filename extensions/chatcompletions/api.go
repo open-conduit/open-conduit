@@ -96,13 +96,11 @@ const (
 	failMalformed = "malformed_reply"
 )
 
-// requestError is a request that got no usable reply: its reason, whether
-// it is a provider's limit (a rate limit, or a refusal that says when to
-// come back) with the time the provider named, and a short detail that
+// requestError is a request that got no usable reply: its reason, the time
+// the provider said to come back, if it named one, and a short detail that
 // never holds the request.
 type requestError struct {
 	Reason  string
-	Limited bool
 	ResetAt *time.Time
 	Status  int
 	Detail  string
@@ -190,9 +188,9 @@ func (p *endpoint) complete(ctx context.Context, messages []Message, tools []Too
 	return decodeReply(data)
 }
 
-// statusError classifies a refused request. A rate limit is a limit, with
-// the time the provider says to come back (Retry-After); a server error or
-// an overloaded provider may pass; a context-length refusal says the
+// statusError classifies a refused request. A rate limit, a server error or
+// an overloaded provider may pass, at the time the provider says to come back
+// (Retry-After) when it names one; a context-length refusal says the
 // conversation outgrew the model; bad credentials or an unknown model
 // won't cure themselves.
 func (p *endpoint) statusError(resp *http.Response, data []byte) error {
@@ -200,13 +198,9 @@ func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 	e := &requestError{Status: resp.StatusCode, Detail: detail}
 	switch code := resp.StatusCode; {
 	case code == http.StatusTooManyRequests:
-		e.Reason, e.Limited, e.ResetAt = failRateLimit, true, retryAfter(resp.Header.Get("Retry-After"), p.now())
+		e.Reason, e.ResetAt = failRateLimit, retryAfter(resp.Header.Get("Retry-After"), p.now())
 	case code == http.StatusRequestTimeout || code >= 500:
-		// An outage that says when to come back is a limit like a rate
-		// limit's; one that doesn't is an ordinary failure, retried on
-		// the runtime's retry delays.
 		e.Reason, e.ResetAt = failProvider, retryAfter(resp.Header.Get("Retry-After"), p.now())
-		e.Limited = e.ResetAt != nil
 	case contextLimit(detail):
 		e.Reason = failContext
 	case code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusPaymentRequired:
@@ -314,7 +308,7 @@ func decodeReply(data []byte) (reply, error) {
 			detail := providerMessage(data)
 			switch code := strings.Trim(string(e.Code), `"`); {
 			case code == "429" || strings.Contains(code, "rate"):
-				return reply{}, &requestError{Reason: failRateLimit, Limited: true, Detail: detail}
+				return reply{}, &requestError{Reason: failRateLimit, Detail: detail}
 			case contextLimit(detail):
 				return reply{}, &requestError{Reason: failContext, Detail: detail}
 			case strings.HasPrefix(code, "4") && len(code) == 3:

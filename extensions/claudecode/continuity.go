@@ -89,6 +89,18 @@ const (
 	limitWait  = 30 * time.Minute
 )
 
+// limitHint is the retry hint for a turn a usage limit stopped, with the
+// reset claude gave (nil when it did not say). For this executor the limit
+// lifts when its hold ends, so a retry at or after the hinted time is never
+// refused by the hold.
+func limitHint(reset *time.Time) *extension.RetryHint {
+	if reset == nil {
+		return &extension.RetryHint{}
+	}
+	lifts := reset.Add(limitGrace)
+	return &extension.RetryHint{ResetAt: &lifts}
+}
+
 func workKey(id domain.ID) string { return workPrefix + string(id) }
 
 func getJSON(tx storage.Tx, ns, key string, v any) (bool, error) {
