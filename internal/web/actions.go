@@ -574,7 +574,8 @@ func (s *Server) invokeAction(w http.ResponseWriter, r *http.Request) {
 	// that shows it (#261): line breaks reach the action as LF.
 	_ = r.ParseForm()
 	input := strings.TrimSpace(lineBreaks.Replace(strings.Join(r.PostForm["input"], " ")))
-	res, err := s.src.InvokeAction(ctx, t, provider, id, input, s.opts.NewKey())
+	opening := strings.TrimSpace(lineBreaks.Replace(r.PostFormValue("opening")))
+	res, err := s.src.InvokeActionOpening(ctx, t, provider, id, input, opening, s.opts.NewKey())
 	summary := label
 	if input != "" {
 		summary += " · “" + input + "”"

@@ -160,6 +160,7 @@ func Manifest(o Options) protocol.Manifest {
 			// A page of note sessions in the web view, drawn by core.
 			Pages:           []protocol.PageDecl{{ID: Name, Title: "Notes", Summary: "Notes the agent follows.", Entry: "notes", WorkKind: Kind, Start: "start", Compose: []string{"remark"}, Route: "notes"}},
 			ConfigCandidate: true,
+			CandidateEdits:  true,
 			Setup:           &protocol.SetupDecl{Type: Name, Summary: "add a scope watching a note service file", Usage: "[--service FILE]"},
 		}}
 }

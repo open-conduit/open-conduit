@@ -39,16 +39,38 @@ const (
 	ChangeApproved = "approved"
 )
 
-// CandidateChange is one change: an edit at a JSON pointer of the config
-// file, with its reason, the redacted value before and after (nil when
-// there is none: an add, a remove) and its problems. Approve and Reject
-// are the action IDs that decide it, when offered now; Reject takes an
-// optional reason as input.
+// CandidateChange is one thing the operator decides: an edit at a JSON
+// pointer of the config file, or several made together, with its reason and
+// its problems. Title says what it does in the operator's words, and Why
+// why. Approve and Reject are the action IDs that decide it, every edit at
+// once, when offered now; Reject takes an optional reason as input.
+//
+// A change of one edit gives it as Op, Pointer, Before and After. One of
+// several gives them as Edits and leaves those empty, and its package
+// declares the manifest's candidate_edits: a host too old to draw Edits
+// refuses the package, rather than offer Approve on a change it can't show.
 type CandidateChange struct {
-	ID, Op, Pointer, State, Why string
-	Before, After               json.RawMessage
-	Problems                    []string
-	Approve, Reject             string
+	ID, Op, Pointer, State, Title, Why string
+	Before, After                      json.RawMessage
+	Edits                              []CandidateEdit
+	Problems                           []string
+	Approve, Reject                    string
+}
+
+// CandidateEdit is one edit of a change: an op at a JSON pointer of the
+// config file, with the redacted value before and after (nil when there is
+// none: an add, a remove).
+type CandidateEdit struct {
+	Op, Pointer   string
+	Before, After json.RawMessage
+}
+
+// AllEdits are the change's edits, however it gives them.
+func (c CandidateChange) AllEdits() []CandidateEdit {
+	if len(c.Edits) > 0 {
+		return c.Edits
+	}
+	return []CandidateEdit{{Op: c.Op, Pointer: c.Pointer, Before: c.Before, After: c.After}}
 }
 
 // ConfigCandidate is implemented by an extension whose Work proposes

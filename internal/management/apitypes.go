@@ -259,6 +259,8 @@ type wireActions struct {
 // wireActionRequest is the body of an action's invocation.
 type wireActionRequest struct {
 	Input string `json:"input"`
+	// Opening is the opening message, for an action that takes one.
+	Opening string `json:"opening,omitempty"`
 }
 
 // wireActed is an action invoked: the Event it made and the provider's

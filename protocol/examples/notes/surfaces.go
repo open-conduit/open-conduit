@@ -455,9 +455,12 @@ func proposeConfig(ctx context.Context, h *sdk.Host, o Options, scopes []string)
 		}
 		run.Trace = &t
 	}
+	// One thing to the operator, so one change of both edits.
 	cand := extension.Candidate{Handle: handle, BaseGeneration: run.Base.Generation, Hash: run.Validate.Hash, Changes: []extension.CandidateChange{
-		{ID: "n1", Op: "add", Pointer: "/scopes/" + scope + "/name", State: extension.ChangeApproved, Why: "a name for what it holds", Before: run.Edits[0].Before, After: json.RawMessage(`"Notes, proposed"`)},
-		{ID: "n2", Op: "add", Pointer: "/scopes/" + scope + "/secret_refs/notes_token", State: extension.ChangeApproved, Why: "the token, by reference", After: json.RawMessage(`"[redacted]"`)},
+		{ID: "n1", State: extension.ChangeApproved, Title: "Name the notes scope and give it its token", Why: "a name for what it holds, and the token by reference", Edits: []extension.CandidateEdit{
+			{Op: "add", Pointer: "/scopes/" + scope + "/name", Before: run.Edits[0].Before, After: json.RawMessage(`"Notes, proposed"`)},
+			{Op: "add", Pointer: "/scopes/" + scope + "/secret_refs/notes_token", After: json.RawMessage(`"[redacted]"`)},
+		}},
 	}}
 	if len(run.Validate.Diagnostics) > 0 {
 		cand.Handle, cand.Hash = "", ""

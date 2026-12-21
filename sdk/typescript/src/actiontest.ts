@@ -25,6 +25,7 @@ export interface TestActionProvider {
     target: ActionTarget;
     action: string;
     input?: string;
+    opening?: string;
     caller: ActionCaller;
   }): Promise<ActionPlan>;
   requests(target: ActionTarget): Promise<RequestInfo[]>;

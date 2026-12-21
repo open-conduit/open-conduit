@@ -178,5 +178,19 @@ func (r *Remote) ConfigCandidate(ctx context.Context, w domain.Work) (extension.
 	if !out.Found {
 		return extension.Candidate{}, storage.ErrNotFound
 	}
-	return out.Candidate(), nil
+	return offeredCandidate(r.m, out)
+}
+
+// offeredCandidate reads a package's candidate. One with a change of
+// several edits needs the manifest's candidate_edits, which is what keeps
+// the package from a host that would hide them.
+func offeredCandidate(m protocol.Manifest, r protocol.ConfigCandidateResult) (extension.Candidate, error) {
+	if !m.Provides.CandidateEdits {
+		for _, c := range r.Changes {
+			if len(c.Edits) > 0 {
+				return extension.Candidate{}, protocol.Errorf(protocol.CodeUndeclared, "a change holds several edits without candidate_edits in the manifest")
+			}
+		}
+	}
+	return r.Candidate(), nil
 }

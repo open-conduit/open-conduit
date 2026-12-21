@@ -2697,6 +2697,55 @@ a.token {
   font-weight: 400;
   font-size: 11.5px;
 }
+/* What a change adds and removes, a place to a row. It is never cut short:
+   the operator approves these values. */
+.change .checks li {
+  grid-template-columns: 14px minmax(0, 1fr);
+}
+.bench-note + .changes {
+  margin-top: 12px;
+}
+.change-lines {
+  display: grid;
+  gap: 1px 0;
+  margin: 2px 0;
+  font-size: var(--t-small);
+}
+.change-lines dt {
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+.change-lines dd {
+  margin: 0 0 5px;
+}
+.change-lines dd > div {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 6px;
+  align-items: baseline;
+}
+.change-lines dd > div.quiet {
+  display: block;
+}
+.change-lines code {
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.line-verb {
+  color: var(--ink-2);
+}
+.change-edits summary,
+.xpage-options summary {
+  cursor: pointer;
+  font-size: var(--t-small);
+  color: var(--ink-2);
+}
+.change-edit {
+  margin: 8px 0 4px;
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
 /* Before and after side by side, the same two columns on every change. */
 .change-diff {
   display: grid;
@@ -4094,6 +4143,34 @@ a.score-turn,
 a.chip,
 a.btn {
   text-decoration: none;
+}
+.xpage-opening {
+  display: grid;
+  gap: 8px;
+}
+.xpage-opening > span {
+  font-size: var(--t-read);
+  font-weight: 600;
+}
+.xpage-opening textarea {
+  width: 100%;
+  min-height: 84px;
+  max-height: 50vh;
+  padding: 10px 12px;
+  border: 1px solid var(--rule-2);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--t-read);
+  line-height: 1.45;
+  resize: none;
+}
+.xpage-opening + .row-gap {
+  margin-top: 12px;
+}
+.xpage-options {
+  margin-top: 14px;
 }
 .xpage-start fieldset {
   border: 0;

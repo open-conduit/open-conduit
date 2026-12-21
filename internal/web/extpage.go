@@ -16,12 +16,13 @@ import (
 // (client.ExtensionPage) is drawn here from what every extension already
 // has, so nothing in this file names one. With no session open, the page
 // offers its Start action on a scope with its entry, and the grants of its
-// route's binding to turn on. With one open, the session Work's panels are
+// route's binding to turn on; an action that takes an opening message has
+// its message box lead, and the rest folded away. With one open, the session Work's panels are
 // the page: a panel with messages is the conversation and the rest stand
 // beside it, with one message box sending the first of its Compose actions
 // offered. When the session proposes configuration, core reviews it: each
-// change's before and after with the actions that decide it, and Apply,
-// which only the operator does.
+// change's title, reason and every value it adds or removes, with the
+// actions that decide it, and Apply, which only the operator does.
 
 const (
 	pagePastSessions = 5
@@ -126,12 +127,20 @@ type changeReview struct {
 }
 
 // changeView is a change waiting on the operator, or approved and not yet
-// applied: its before and after side by side, with its controls.
+// applied: what it adds and removes (Lines), its edits with their before
+// and after side by side, and its controls.
 type changeView struct {
 	client.CandidateChange
+	Lines           []changeLine
+	Edits           []editView
+	Approve, Reject *actionView
+}
+
+// editView is one edit of a change.
+type editView struct {
+	Op, Pointer         string
 	Before, After       string
 	HasBefore, HasAfter bool
-	Approve, Reject     *actionView
 }
 
 // Approved says the change is approved and waiting to be applied.
@@ -392,8 +401,14 @@ func review(c client.ConfigCandidate, act func(id string) *actionView) *changeRe
 			continue
 		}
 		cv := changeView{CandidateChange: x, Approve: act(x.Approve), Reject: act(x.Reject)}
-		cv.Before, cv.HasBefore = jsonText(x.Before)
-		cv.After, cv.HasAfter = jsonText(x.After)
+		edits := x.AllEdits()
+		cv.Lines = changeLines(edits)
+		for _, e := range edits {
+			ev := editView{Op: e.Op, Pointer: e.Pointer}
+			ev.Before, ev.HasBefore = jsonText(e.Before)
+			ev.After, ev.HasAfter = jsonText(e.After)
+			cv.Edits = append(cv.Edits, ev)
+		}
 		cr.Open = append(cr.Open, cv)
 	}
 	cr.Invalid = cr.Approved > 0 && !cr.Apply

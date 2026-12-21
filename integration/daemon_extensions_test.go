@@ -245,7 +245,7 @@ func TestDaemonExtensionPackages(t *testing.T) {
 		cand, err = d.c.WorkConfigCandidate(ctx, works.Items[0].ID)
 		return err == nil && cand.CandidateHash == proposed.Validate.Hash
 	})
-	if len(cand.Changes) != 2 || cand.Changes[0].Pointer != "/scopes/notes-scope/name" || string(cand.Changes[0].Before) != `"Notes"` ||
+	if len(cand.Changes) != 1 || cand.Changes[0].Title == "" || len(cand.Changes[0].Edits) != 2 || cand.Changes[0].Edits[0].Pointer != "/scopes/notes-scope/name" || string(cand.Changes[0].Edits[0].Before) != `"Notes"` ||
 		!strings.Contains(cand.ConfigText, `"Notes, proposed"`) || !strings.Contains(cand.ConfigText, notes.ConfigRef) || cand.BaseGeneration != "1" {
 		t.Fatalf("the package's candidate: %+v", cand)
 	}

@@ -222,7 +222,7 @@ var Methods = []Method{
 	{Name: "config.base", Direction: ExtensionToHost, Permission: PermissionConfigRead, Contract: []string{"inproc.Host.Config", "inproc.ConfigHost.Base", "inproc.ConfigBase"}},
 	{Name: "config.edit", Direction: ExtensionToHost, Permission: PermissionConfigRead, Contract: []string{"inproc.ConfigHost.Edit", "inproc.ConfigEdited"}},
 	{Name: "config.validate", Direction: ExtensionToHost, Permission: PermissionConfigRead, Contract: []string{"inproc.ConfigHost.Validate", "inproc.ConfigDiagnostic"}},
-	{Name: "config.candidate", Direction: HostToExtension, Provides: "config_candidate", Permission: PermissionConfigRead, Contract: []string{"extension.ConfigCandidate.ConfigCandidate", "extension.Candidate", "extension.CandidateChange"}},
+	{Name: "config.candidate", Direction: HostToExtension, Provides: "config_candidate", Permission: PermissionConfigRead, Contract: []string{"extension.ConfigCandidate.ConfigCandidate", "extension.Candidate", "extension.CandidateChange", "extension.CandidateEdit"}},
 	{Name: "config.trace", Direction: ExtensionToHost, Permission: PermissionConfigRead, Contract: []string{"inproc.ConfigHost.Trace", "inproc.CandidateTrace"}},
 	{Name: "check.run", Direction: HostToExtension, Provides: "checks", Contract: []string{"host:runtime.Check (Checks, DeepChecks)"}},
 	{Name: "run.environment", Direction: HostToExtension, Provides: "run_environment", Contract: []string{"extension.RunEnvironment.RunEnvironment", "extension.RunLayerProvider.RunLayer", "extension.RunEnvironmentRequest", "extension.RunLayer", "extension.ExecutionContext.Env"}},

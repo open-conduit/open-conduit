@@ -12,6 +12,7 @@ import type { Host } from "./host.ts";
 import { t } from "./schema.ts";
 import {
   type CandidateChange as WireChange,
+  type CandidateEdit,
   type ConfigCandidateResult,
   SetupAnswer,
   type SetupRunParams,
@@ -27,25 +28,43 @@ export const ChangeState = {
   Approved: "approved",
 } as const;
 
+export type { CandidateEdit };
+
 /**
- * One proposed change (extension.CandidateChange): an edit at a JSON
- * pointer of the config file, with its reason, the redacted value before
- * and after (undefined when there is none: an add, a remove) and its
- * problems. approve and reject are the IDs of the extension's actions that
+ * One proposed change (extension.CandidateChange), decided as a whole: an
+ * edit at a JSON pointer of the config file, or several made together, with
+ * its reason and its problems. title says what it does in the operator's
+ * words. approve and reject are the IDs of the extension's actions that
  * decide it, when offered now; reject takes an optional reason as input.
+ *
+ * A change of one edit gives op, pointer and the redacted value before and
+ * after (undefined when there is none: an add, a remove). One of several
+ * gives edits instead, and needs configCandidate's edits option.
  */
-export interface CandidateChange {
+export type CandidateChange = {
   id: string;
-  op: string;
-  pointer: string;
   state: string;
+  title?: string;
   why?: string;
-  before?: unknown;
-  after?: unknown;
   problems?: string[];
   approve?: string;
   reject?: string;
-}
+} & (
+  | {
+      op: string;
+      pointer: string;
+      before?: unknown;
+      after?: unknown;
+      edits?: undefined;
+    }
+  | {
+      edits: CandidateEdit[];
+      op?: undefined;
+      pointer?: undefined;
+      before?: undefined;
+      after?: undefined;
+    }
+);
 
 /**
  * The configuration a Work proposes (extension.Candidate). handle is one
@@ -99,12 +118,14 @@ export function candidateResult(
 function wireChange(c: CandidateChange): WireChange {
   return {
     id: c.id,
-    op: c.op,
-    pointer: c.pointer,
+    op: c.op ?? "",
+    pointer: c.pointer ?? "",
     state: c.state,
+    ...(c.title ? { title: c.title } : {}),
     ...(c.why ? { why: c.why } : {}),
     ...(c.before === undefined ? {} : { before: c.before }),
     ...(c.after === undefined ? {} : { after: c.after }),
+    ...(c.edits === undefined ? {} : { edits: [...c.edits] }),
     ...(c.problems !== undefined && c.problems.length > 0
       ? { problems: [...c.problems] }
       : {}),
@@ -124,12 +145,17 @@ export function candidateOf(r: ConfigCandidateResult): Candidate | undefined {
       ? {
           changes: r.changes.map((c) => ({
             id: c.id,
-            op: c.op,
-            pointer: c.pointer,
             state: c.state,
+            ...(c.title ? { title: c.title } : {}),
             ...(c.why ? { why: c.why } : {}),
-            ...(c.before === undefined ? {} : { before: c.before }),
-            ...(c.after === undefined ? {} : { after: c.after }),
+            ...(c.edits !== undefined && c.edits.length > 0
+              ? { edits: [...c.edits] }
+              : {
+                  op: c.op,
+                  pointer: c.pointer,
+                  ...(c.before === undefined ? {} : { before: c.before }),
+                  ...(c.after === undefined ? {} : { after: c.after }),
+                }),
             ...(c.problems ? { problems: [...c.problems] } : {}),
             ...(c.approve ? { approve: c.approve } : {}),
             ...(c.reject ? { reject: c.reject } : {}),

@@ -463,3 +463,32 @@ test("a setup run gets the config file, state directory and dry run", async () =
   });
   h.close();
 });
+
+test("a change of several edits crosses whole, and needs the edits option", async () => {
+  const candidate: Candidate = {
+    baseGeneration: "1",
+    changes: [
+      {
+        id: "c1",
+        state: ChangeState.Proposed,
+        title: "Name both scopes",
+        edits: [
+          { op: "add", pointer: "/scopes/a/name", after: "A" },
+          { op: "add", pointer: "/scopes/b/name", after: "B" },
+        ],
+      },
+    ],
+  };
+  const build = (o?: { edits?: boolean }) =>
+    extension("acme", { version: "0.1.0" }).configCandidate(() => candidate, o);
+  assert.equal(build({ edits: true }).manifest.provides.candidate_edits, true);
+  const h = await testHost(build({ edits: true }), { scopes: ["s1"] });
+  assert.deepEqual(await h.configCandidate(testWork("w1")), candidate);
+  h.close();
+  const undeclared = await testHost(build(), { scopes: ["s1"] });
+  await assert.rejects(
+    undeclared.configCandidate(testWork("w1")),
+    refusedWith(Code.Internal),
+  );
+  undeclared.close();
+});

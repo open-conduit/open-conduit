@@ -94,6 +94,31 @@ func TestPageOffersTheStartActionWithChoicesAndGrants(t *testing.T) {
 	}
 }
 
+// A start action that takes an opening message leads with its message box;
+// the choice, its first preselected, and the grants are folded away, and
+// the message goes apart from them.
+func TestPageStartsWithTheOpeningMessage(t *testing.T) {
+	f, s := pageFake(t)
+	f.config.Scopes[0].Routes = []client.ConfigRoute{{Route: client.Route{Name: "notes", Handler: "notes", Binding: "agent"}}}
+	f.config.Scopes[0].Bindings = []client.ConfigBinding{{Name: "agent", Executor: "claude-code", Grants: []client.ConfigGrant{{Name: "shell", Label: "A shell on this machine"}}}}
+	f.actions["desk"] = []client.Action{{Provider: "desk/jot", ID: "start", Label: "Start a notes session", Prompt: "the model", Choices: []string{"opus", "sonnet"}, Opening: "What should it note?"}}
+	body := get(t, s, notesHref)
+	box, fold, model, grant := strings.Index(body, `<textarea name="opening"`), strings.Index(body, `<details class="xpage-options"`), strings.Index(body, `value="opus" required checked`), strings.Index(body, `value="+shell"`)
+	if box < 0 || fold < box || model < fold || grant < model || !strings.Contains(body, "What should it note?") || !strings.Contains(body, "opus unless you choose another") {
+		t.Fatalf("the message box does not lead (%d %d %d %d):\n%s", box, fold, model, grant, body)
+	}
+	form := url.Values{"csrf": {s.csrf}, "scope": {"desk"}, "provider": {"desk/jot"}, "action": {"start"}, "opening": {" Note +shell usage\r\nin acme/web "}, "input": {"opus"}, "back": {"/pages/notes?starting=1"}}
+	do(s.Handler(addr), "POST", "/actions", form, s)
+	if len(f.invoked) != 1 || f.invoked[0].in != "opus" || f.opening != "Note +shell usage\nin acme/web" {
+		t.Fatalf("invoked %+v with opening %q", f.invoked, f.opening)
+	}
+	// An action that takes none has no box.
+	f.actions["desk"][0].Opening = ""
+	if body := get(t, s, notesHref); strings.Contains(body, `name="opening"`) || strings.Contains(body, "xpage-options") || !strings.Contains(body, `value="opus" required checked`) {
+		t.Fatalf("a message box the action does not take:\n%s", body)
+	}
+}
+
 func TestPageWithoutAScopeSaysWhatItNeeds(t *testing.T) {
 	f, s := pageFake(t)
 	f.config.Scopes = f.config.Scopes[1:]
@@ -267,7 +292,7 @@ func TestPageReviewsTheCandidate(t *testing.T) {
 		`name="action" value="approve_all_ab12cd34"`, ">Approve all 2</button>",
 		`name="action" value="validate"`, `name="action" value="approve_c1"`, `name="action" value="reject_c1"`,
 		"don't validate, so there is nothing to apply yet",
-		`<td>c4</td><td>remove</td><td><code>/scopes/old</code></td><td>rejected</td>`,
+		`<td>c4</td><td>remove <code>/scopes/old</code></td><td>rejected</td>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q:\n%s", want, body)
@@ -294,6 +319,34 @@ func TestPageReviewsTheCandidate(t *testing.T) {
 	f.actions[sessionID] = f.actions[sessionID][:1]
 	if body := changesOf(t, get(t, s, notesHref)); strings.Contains(body, `value="approve_c1"`) || strings.Contains(body, `value="validate"`) {
 		t.Fatalf("unlisted controls drawn:\n%s", body)
+	}
+}
+
+// A change of several edits is one card with one decision: its title and
+// reason lead, every value it grants shows before the disclosure, and the
+// pointers and JSON are inside it.
+func TestPageReviewsAChangeOfSeveralEdits(t *testing.T) {
+	f, s := candidateFake(t)
+	f.candidate.Changes = []client.CandidateChange{{ID: "c1", State: "proposed", Title: "Let the Slack agent hand code work to acme/web", Why: "You asked for it", Approve: "approve_c1", Reject: "reject_c1", Edits: []client.CandidateEdit{
+		{Op: "add", Pointer: "/scopes/slack/authorization/operations/-", After: json.RawMessage(`"work.create"`)},
+		{Op: "add", Pointer: "/scopes/web/bindings/-", After: json.RawMessage(`{"name":"agent","executor":"claude-code","operations":["github.pr.create"]}`)},
+	}}}
+	body := changesOf(t, get(t, s, notesHref))
+	card := body[strings.Index(body, `id="change-c1"`):]
+	shown, edits, ok := strings.Cut(card, `<details class="change-edits"`)
+	if !ok {
+		t.Fatalf("no disclosure:\n%s", card)
+	}
+	for _, want := range []string{`<b class="change-title">Let the Slack agent hand code work to acme/web</b>`, "You asked for it", "<dt>scope slack › authorization › operations</dt>", "<code>work.create</code>", "<dt>scope web › binding agent › operations</dt>", "<code>github.pr.create</code>", "<code>claude-code</code>"} {
+		if !strings.Contains(shown, want) {
+			t.Fatalf("missing %q before the disclosure:\n%s", want, shown)
+		}
+	}
+	if strings.Contains(shown, "/scopes/") || !strings.Contains(edits, "2 exact edits") || !strings.Contains(edits, "/scopes/slack/authorization/operations/-") {
+		t.Fatalf("the pointers are not behind the disclosure:\n%s", card)
+	}
+	if n := strings.Count(body, `value="approve_c1"`); n != 1 {
+		t.Fatalf("%d approvals for one change", n)
 	}
 }
 

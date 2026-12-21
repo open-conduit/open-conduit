@@ -1154,6 +1154,7 @@ export class TestHost {
             target: c.target,
             action: c.action,
             ...(c.input ? { input: c.input } : {}),
+            ...(c.opening ? { opening: c.opening } : {}),
             caller: c.caller,
           }),
         );

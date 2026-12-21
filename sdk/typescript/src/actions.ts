@@ -37,11 +37,12 @@ export type ActionCaller = Caller;
 /** The operator at this host's own terminal or web view (extension.LocalOperator). */
 export const LocalOperator: ActionCaller = { kind: "operator", id: "local" };
 
-/** One invocation of an action. input is what the person gave: a choice, text, or a secret's name. */
+/** One invocation of an action. input is what the person gave: a choice, text, or a secret's name. opening is the opening message, given only to an action whose opening asks for one, and never empty. */
 export interface ActionCall {
   target: ActionTarget;
   action: string;
   input: string;
+  opening?: string;
   caller: ActionCaller;
 }
 
@@ -165,6 +166,7 @@ export function actionsHandler(spec: ActionsSpec): ActionsHandler {
           target: p.target,
           action: p.action,
           input: p.input ?? "",
+          ...(p.opening ? { opening: p.opening } : {}),
           caller: p.caller,
         },
         ctx,
@@ -202,6 +204,7 @@ function action(a: Action): Action {
     ...(a.detail ? { detail: a.detail } : {}),
     ...(a.awaited ? { awaited: true } : {}),
     ...(a.secret ? { secret: a.secret } : {}),
+    ...(a.opening ? { opening: a.opening } : {}),
   };
 }
 

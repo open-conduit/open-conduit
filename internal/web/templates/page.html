@@ -102,15 +102,31 @@ box stays out of them, so typing never holds back what the agent says. */}}
         <ul class="changes">
           {{- range .Open}}
           <li class="change cs-{{.State}}" id="change-{{.ID}}">
-            <div class="change-head"><span class="change-id">{{.ID}}</span><b class="change-title">{{.Op}} <code>{{.Pointer}}</code></b><span class="change-state">{{.State}}</span></div>
+            <div class="change-head"><span class="change-id">{{.ID}}</span><b class="change-title">{{template "change-title" .}}</b><span class="change-state">{{.State}}</span></div>
             {{- with .Why}}<p class="change-why">{{.}}</p>{{end}}
-            <div class="change-diff">
-              <div><span class="diff-label">Before</span><pre>{{if .HasBefore}}{{.Before}}{{else}}(nothing){{end}}</pre></div>
-              <div><span class="diff-label">After</span><pre>{{if .HasAfter}}{{.After}}{{else}}(removed){{end}}</pre></div>
-            </div>
+            <dl class="change-lines">
+              {{- range .Lines}}
+              <dt>{{.Where}}</dt>
+              <dd>
+                {{- range .Added}}<div><span class="line-verb">adds</span><code>{{.}}</code></div>{{end}}
+                {{- range .Removed}}<div><span class="line-verb">removes</span><code>{{.}}</code></div>{{end}}
+                {{- with .Note}}<div class="quiet">{{.}}</div>{{end -}}
+              </dd>
+              {{- end}}
+            </dl>
             {{- with .Problems}}
             <ul class="checks">{{range .}}<li class="ck-fail">{{mark "failed" 12 "problem"}}<span class="ck-ptr">{{.}}</span></li>{{end}}</ul>
             {{- end}}
+            <details class="change-edits" data-key="edits-{{.ID}}">
+              <summary>{{if eq (len .Edits) 1}}Exact edit{{else}}{{len .Edits}} exact edits{{end}}</summary>
+              {{- range .Edits}}
+              <p class="change-edit">{{.Op}} <code>{{.Pointer}}</code></p>
+              <div class="change-diff">
+                <div><span class="diff-label">Before</span><pre>{{if .HasBefore}}{{.Before}}{{else}}(nothing){{end}}</pre></div>
+                <div><span class="diff-label">After</span><pre>{{if .HasAfter}}{{.After}}{{else}}(removed){{end}}</pre></div>
+              </div>
+              {{- end}}
+            </details>
             <div class="change-acts">
               {{- with .Approve}}<form method="post" action="/actions">{{template "page-hidden" .}}<button class="btn btn-primary">Approve</button></form>{{end}}
               {{- with .Reject}}<form method="post" action="/actions" class="change-reject">{{template "page-hidden" .}}<input name="input" autocomplete="off" placeholder="Why (optional)" aria-label="Why you reject it"><button class="btn">Reject</button></form>{{end}}
@@ -119,8 +135,8 @@ box stays out of them, so typing never holds back what the agent says. */}}
           {{- end}}
         </ul>
         <table class="change-table">
-          <thead><tr><th>Change</th><th>Op</th><th>Pointer</th><th>State</th></tr></thead>
-          <tbody>{{range .All}}<tr class="cs-{{.State}}"><td>{{.ID}}</td><td>{{.Op}}</td><td><code>{{.Pointer}}</code></td><td>{{.State}}</td></tr>{{end}}</tbody>
+          <thead><tr><th>Change</th><th>What</th><th>State</th></tr></thead>
+          <tbody>{{range .All}}<tr class="cs-{{.State}}"><td>{{.ID}}</td><td>{{template "change-title" .}}</td><td>{{.State}}</td></tr>{{end}}</tbody>
         </table>
         {{- end}}
         {{- with .Doctor}}
@@ -152,21 +168,20 @@ box stays out of them, so typing never holds back what the agent says. */}}
       {{- else if $d.Start}}{{with $d.Start}}
       <form method="post" action="/actions" class="xpage-start">
         {{template "page-hidden" .}}
+        {{- if .Opening}}
+        <label class="xpage-opening"><span>{{.Opening}}</span><textarea name="opening" rows="3" maxlength="8000" autocomplete="off" data-grow autofocus></textarea></label>
+        <div class="row-gap"><button class="btn btn-primary">{{.Label}}</button><span class="quiet small">In {{$d.StartScope}}</span></div>
+        {{- if or .Choices $d.StartGrants}}
+        <details class="xpage-options" data-key="start-options">
+          <summary>Options{{with .Choices}} <span class="quiet">{{index . 0}} unless you choose another</span>{{end}}</summary>
+          {{template "page-start-options" $d}}
+        </details>
+        {{- end}}
+        {{- else}}
         <p>Start a session in <b>{{$d.StartScope}}</b>.</p>
-        {{- if .Choices}}
-        <fieldset class="xchoices" role="radiogroup">
-          <legend>{{or .Prompt "Choose"}}</legend>
-          {{- range $i, $c := .Choices}}<label class="xchoice"><input type="radio" name="input" value="{{$c}}" required{{if eq $i 0}} checked{{end}}><span>{{$c}}</span></label>{{end}}
-        </fieldset>
-        {{- end}}
-        {{- with $d.StartGrants}}
-        <fieldset class="xchoices">
-          <legend>Also give the agent, for this session only</legend>
-          {{- range .}}<label class="xchoice xtoggle"><input type="checkbox" name="input" value="+{{.Name}}"><span>{{or .Label .Name}}</span></label>{{end}}
-        </fieldset>
-        <p class="quiet small">Without these it has only what its binding gives every session. What you turn on lasts until the session ends; your config file decides what can be offered.</p>
-        {{- end}}
+        {{template "page-start-options" $d}}
         <div class="row-gap"><button class="btn btn-primary">{{.Label}}</button></div>
+        {{- end}}
       </form>
       {{- end}}{{else if $d.Scopes}}
       <p class="quiet">{{range $i, $s := $d.Scopes}}{{if $i}}, {{end}}<b>{{$s.Name}}</b>{{end}} {{if eq (len $d.Scopes) 1}}has{{else}}have{{end}} a <code>{{$d.P.Entry}}</code> entry, but no new session is offered now{{if $d.Past}}; the last one is below{{end}}.</p>
@@ -196,3 +211,24 @@ box stays out of them, so typing never holds back what the agent says. */}}
 {{define "page-hidden"}}<input type="hidden" name="csrf" value="{{.Page.CSRF}}"><input type="hidden" name="back" value="{{.Return}}">
 {{- if .WorkID}}<input type="hidden" name="work" value="{{.WorkID}}">{{else}}<input type="hidden" name="scope" value="{{.ScopeID}}">{{end}}
 <input type="hidden" name="provider" value="{{.Provider}}"><input type="hidden" name="action" value="{{.ID}}"><input type="hidden" name="label" value="{{.Label}}">{{end}}
+
+{{/* What a start action's input carries: its choice, then a "+name" for
+each grant turned on. */}}
+{{define "page-start-options"}}{{$d := .}}{{with $d.Start}}
+        {{- if .Choices}}
+        <fieldset class="xchoices" role="radiogroup">
+          <legend>{{or .Prompt "Choose"}}</legend>
+          {{- range $i, $c := .Choices}}<label class="xchoice"><input type="radio" name="input" value="{{$c}}" required{{if eq $i 0}} checked{{end}}><span>{{$c}}</span></label>{{end}}
+        </fieldset>
+        {{- end}}
+        {{- with $d.StartGrants}}
+        <fieldset class="xchoices">
+          <legend>Also give the agent, for this session only</legend>
+          {{- range .}}<label class="xchoice xtoggle"><input type="checkbox" name="input" value="+{{.Name}}"><span>{{or .Label .Name}}</span></label>{{end}}
+        </fieldset>
+        <p class="quiet small">Without these it has only what its binding gives every session. What you turn on lasts until the session ends; your config file decides what can be offered.</p>
+        {{- end}}
+{{- end}}{{end}}
+
+{{/* A change by its title, or, untitled, by its edit. */}}
+{{define "change-title"}}{{if .Title}}{{.Title}}{{else if .Pointer}}{{.Op}} <code>{{.Pointer}}</code>{{else}}{{len .Edits}} edits{{end}}{{end}}

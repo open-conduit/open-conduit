@@ -1164,7 +1164,7 @@ func offeredActions(m protocol.Manifest, out protocol.WorkActionsResult) ([]exte
 		if x.Secret != "" && !m.Provides.SecretActions {
 			return nil, &extension.OperationError{Code: "undeclared_secret_action", Message: m.Name + " offers action " + x.ID + ", which asks for a secret, without declaring secret_actions in its manifest"}
 		}
-		actions = append(actions, extension.Action{ID: x.ID, Label: x.Label, Prompt: x.Prompt, Choices: x.Choices, Detail: x.Detail, Awaited: x.Awaited, Secret: x.Secret})
+		actions = append(actions, extension.Action{ID: x.ID, Label: x.Label, Prompt: x.Prompt, Choices: x.Choices, Detail: x.Detail, Awaited: x.Awaited, Secret: x.Secret, Opening: x.Opening})
 	}
 	return actions, nil
 }
@@ -1201,7 +1201,7 @@ func (a remoteActions) Invoke(ctx context.Context, c extension.ActionCall) (exte
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var out protocol.WorkActResult
-	if err := a.r.p.Call(ctx, "work.act", protocol.WorkActParams{Target: protocol.FromActionTarget(c.Target), Action: c.Action, Input: c.Input, Caller: protocol.Caller{Kind: c.Caller.Kind, ID: c.Caller.ID}}, &out); err != nil {
+	if err := a.r.p.Call(ctx, "work.act", protocol.WorkActParams{Target: protocol.FromActionTarget(c.Target), Action: c.Action, Input: c.Input, Opening: c.Opening, Caller: protocol.Caller{Kind: c.Caller.Kind, ID: c.Caller.ID}}, &out); err != nil {
 		return extension.ActionPlan{}, err
 	}
 	e := out.Event.Domain()

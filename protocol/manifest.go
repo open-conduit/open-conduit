@@ -310,6 +310,11 @@ type Provides struct {
 	// permission config.read it has no handles to propose, and the host
 	// never calls it.
 	ConfigCandidate bool `json:"config_candidate,omitempty"`
+	// CandidateEdits declares that some of those changes hold several edits
+	// (extension.CandidateChange.Edits). A host too old to draw them all
+	// refuses the package, rather than offer Approve on edits it hides; the
+	// host refuses a candidate with such a change from a package without it.
+	CandidateEdits bool `json:"candidate_edits,omitempty"`
 	// Render marks an extension that renders its own families for agent
 	// prompts (event.render).
 	Render bool `json:"render,omitempty"`
@@ -1390,6 +1395,9 @@ func (m Manifest) Validate() error {
 	}
 	if p.SecretActions && !p.Actions {
 		fail("secret_actions needs actions")
+	}
+	if p.CandidateEdits && !p.ConfigCandidate {
+		fail("candidate_edits needs config_candidate")
 	}
 	if p.EntryNamed && len(p.Extensions) == 0 {
 		fail("entry_named needs an extension type")

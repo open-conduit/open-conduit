@@ -118,6 +118,7 @@ export { ChangeState, SetupNoInput, SetupUsageError } from "./setup.ts";
 export type {
   Candidate,
   CandidateChange,
+  CandidateEdit,
   ConfigCandidateFn,
   SetupHost,
   SetupResult,

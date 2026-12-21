@@ -1303,12 +1303,14 @@ export interface components {
       choices?: string[];
       id: string;
       label: string;
+      opening?: string;
       prompt?: string;
       provider: string;
       secret?: string;
     };
     ActionRequest: {
       input?: string;
+      opening?: string;
     };
     Actions: {
       actions: components["schemas"]["Action"][];
@@ -1434,12 +1436,14 @@ export interface components {
       approve?: string;
       /** @description Any JSON value. */
       before?: unknown;
+      edits: components["schemas"]["Edit"][];
       id: string;
       op: string;
       pointer: string;
       problems?: string[];
       reject?: string;
       state: string;
+      title?: string;
       why?: string;
     };
     Check: {
@@ -1568,6 +1572,14 @@ export interface components {
       scopes: components["schemas"]["DrainScope"][];
       /** Format: date-time */
       since?: string;
+    };
+    Edit: {
+      /** @description Any JSON value. */
+      after?: unknown;
+      /** @description Any JSON value. */
+      before?: unknown;
+      op: string;
+      pointer: string;
     };
     Entry: {
       detail?: string;
