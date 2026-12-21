@@ -30,41 +30,43 @@ export const ChangeState = {
 
 export type { CandidateEdit };
 
-/**
- * One proposed change (extension.CandidateChange), decided as a whole: an
- * edit at a JSON pointer of the config file, or several made together, with
- * its reason and its problems. title says what it does in the operator's
- * words. approve and reject are the IDs of the extension's actions that
- * decide it, when offered now; reject takes an optional reason as input.
- *
- * A change of one edit gives op, pointer and the redacted value before and
- * after (undefined when there is none: an add, a remove). One of several
- * gives edits instead, and needs configCandidate's edits option.
- */
-export type CandidateChange = {
+interface ChangeBase {
   id: string;
   state: string;
+  /** What the change does, in the operator's words. */
   title?: string;
   why?: string;
   problems?: string[];
   approve?: string;
   reject?: string;
-} & (
-  | {
-      op: string;
-      pointer: string;
-      before?: unknown;
-      after?: unknown;
-      edits?: undefined;
-    }
-  | {
-      edits: CandidateEdit[];
-      op?: undefined;
-      pointer?: undefined;
-      before?: undefined;
-      after?: undefined;
-    }
-);
+}
+
+/**
+ * One proposed change (extension.CandidateChange): an edit at a JSON
+ * pointer of the config file, with its reason, the redacted value before
+ * and after (undefined when there is none: an add, a remove) and its
+ * problems. approve and reject are the IDs of the extension's actions that
+ * decide it, when offered now; reject takes an optional reason as input.
+ */
+export interface CandidateChange extends ChangeBase {
+  op: string;
+  pointer: string;
+  before?: unknown;
+  after?: unknown;
+  edits?: undefined;
+}
+
+/**
+ * A change of several edits, decided as a whole (extension.CandidateChange
+ * with Edits). It needs configCandidate's edits option.
+ */
+export interface GroupedChange extends ChangeBase {
+  edits: CandidateEdit[];
+  op?: undefined;
+  pointer?: undefined;
+  before?: undefined;
+  after?: undefined;
+}
 
 /**
  * The configuration a Work proposes (extension.Candidate). handle is one
@@ -82,7 +84,7 @@ export interface Candidate {
   baseGeneration?: string;
   hash?: string;
   /** Every change proposed on the Work, in proposal order. */
-  changes?: CandidateChange[];
+  changes?: (CandidateChange | GroupedChange)[];
   approveAll?: string;
   validate?: string;
 }
@@ -115,7 +117,7 @@ export function candidateResult(
   return out;
 }
 
-function wireChange(c: CandidateChange): WireChange {
+function wireChange(c: CandidateChange | GroupedChange): WireChange {
   return {
     id: c.id,
     op: c.op ?? "",

@@ -120,6 +120,7 @@ export type {
   CandidateChange,
   CandidateEdit,
   ConfigCandidateFn,
+  GroupedChange,
   SetupHost,
   SetupResult,
   SetupSpec,
