@@ -93,6 +93,8 @@ A rate limit ends the attempt, and Open Conduit retries it when the provider sai
 
 Each run keeps the conversation as its transcript artifact, and its data records every request's model, tokens and cost, where the provider reports one.
 
+The conversation the next turn will carry on is in the daemon's store, so it survives a move to another host. `open-conduit work continuity ID` prints it. If it is stuck, or holds something it shouldn't, `open-conduit work continuity ID --clear` discards it between turns and the next turn starts afresh. The transcripts of past runs stay.
+
 ## What it can't do
 
 - **No shell, files or workspace.** Use Claude Code or Codex for that.

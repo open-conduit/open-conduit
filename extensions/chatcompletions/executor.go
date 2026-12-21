@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,7 +65,12 @@ func Capabilities() domain.Capabilities {
 
 // Options configure an Executor.
 type Options struct {
-	// StateDir holds the Works' conversations and each attempt's result.
+	// Store holds the Works' conversations and each attempt's result, in
+	// the KV namespace Name. Required. A Transact that aborts as
+	// storage.ErrTransient is rerun (storage.Retry).
+	Store storage.Store
+	// StateDir is where earlier versions kept them, in files: what is
+	// still there is moved to Store. Optional.
 	StateDir string
 	// Artifacts receives each attempt's transcript. Optional.
 	Artifacts storage.Artifacts
@@ -84,16 +88,19 @@ type Executor struct {
 	mu    sync.Mutex
 	runs  map[domain.ID]*run
 	works map[domain.ID]*sync.Mutex
+	// adopted is true once the files in StateDir have been moved to KV.
+	adopted bool
 }
 
-// New returns an executor keeping its state in o.StateDir.
+// New returns an executor keeping its state in o.Store.
 func New(o Options) (*Executor, error) {
-	if o.StateDir == "" || !filepath.IsAbs(o.StateDir) {
+	if o.Store == nil {
+		return nil, fmt.Errorf("%w: a store is required", extension.ErrInvalid)
+	}
+	if o.StateDir != "" && !filepath.IsAbs(o.StateDir) {
 		return nil, fmt.Errorf("%w: state dir must be absolute", extension.ErrInvalid)
 	}
-	if err := os.MkdirAll(o.StateDir, 0o700); err != nil {
-		return nil, err
-	}
+	o.Store = storage.Retry(o.Store, storage.DefaultRetry)
 	if o.HTTPClient == nil {
 		o.HTTPClient = &http.Client{}
 	}
@@ -111,6 +118,11 @@ type run struct {
 	id     domain.ID
 	cancel context.CancelCauseFunc
 	done   chan struct{}
+	// record is the attempt's record as launched, which fences its result.
+	record attemptRecord
+	// ended is the conversation of a turn that ended, whose last save is
+	// made with the attempt's result (finish). Only the loop uses it.
+	ended *thread
 
 	mu       sync.Mutex
 	epoch    uint64
@@ -192,13 +204,12 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err := r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
 		return nil, err
 	}
-	// A wake reuses the parked attempt's execution: its earlier result is
-	// replaced by this one's.
-	if err := os.Remove(e.resultPath(r.Execution.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	rec := attemptRecord{Epoch: r.Execution.Lease.Epoch, Nonce: nonce()}
+	if err := e.openAttempt(ctx, r.Execution.ID, rec); err != nil {
 		return nil, err
 	}
 	runCtx, cancel := context.WithCancelCause(context.Background())
-	rn := &run{id: r.Execution.ID, cancel: cancel, done: make(chan struct{}), epoch: r.Execution.Lease.Epoch, seen: map[domain.ID]bool{}}
+	rn := &run{id: r.Execution.ID, record: rec, cancel: cancel, done: make(chan struct{}), epoch: r.Execution.Lease.Epoch, seen: map[domain.ID]bool{}}
 	e.mu.Lock()
 	e.runs[r.Execution.ID] = rn
 	e.mu.Unlock()
@@ -239,7 +250,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 			return handle{rn}, nil
 		}
 	}
-	result, ok, err := e.readResult(rec.Execution)
+	result, ok, err := e.readResult(ctx, rec.Execution)
 	if err != nil {
 		return nil, err
 	}
@@ -336,28 +347,10 @@ func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 		}
 		delete(e.runs, id)
 	}
-	if err := os.Remove(e.resultPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := e.transact(ctx, func(tx storage.Tx) error { return tx.Delete(Name, attemptKey(id)) }); err != nil {
 		return err
 	}
-	return nil
-}
-
-func (e *Executor) resultPath(id domain.ID) string {
-	return filepath.Join(e.o.StateDir, "runs", key(id)+".json")
-}
-
-func (e *Executor) readResult(id domain.ID) (extension.Result, bool, error) {
-	data, err := os.ReadFile(e.resultPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return extension.Result{}, false, nil
-	} else if err != nil {
-		return extension.Result{}, false, err
-	}
-	var r extension.Result
-	if err := json.Unmarshal(data, &r); err != nil {
-		return extension.Result{}, false, err
-	}
-	return r, true, nil
+	return e.removeFile(e.resultPath(id))
 }
 
 // drive runs the attempt and records its result, then returns the
@@ -368,8 +361,8 @@ func (e *Executor) drive(ctx context.Context, rn *run, r extension.RunRequest) {
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
-	if err := writeAtomic(e.resultPath(rn.id), result); err == nil {
-		if recorded, ok, err := e.readResult(rn.id); err == nil && ok {
+	if err := e.finish(ctx, rn, result); err == nil {
+		if recorded, ok, err := e.readResult(ctx, rn.id); err == nil && ok {
 			result = recorded
 		}
 	}
@@ -377,6 +370,21 @@ func (e *Executor) drive(ctx context.Context, rn *run, r extension.RunRequest) {
 	rn.result, rn.finished = result, true
 	rn.mu.Unlock()
 	close(rn.done)
+}
+
+// finish records the attempt's result, in one transaction with the end of
+// its turn: a host that goes in between finds either the turn still open,
+// for the next attempt to carry on, or the result to recover, never a turn
+// that ended with nothing to show for it. An attempt whose conversation
+// was taken over records its result alone.
+func (e *Executor) finish(ctx context.Context, rn *run, result extension.Result) error {
+	record := func(tx storage.Tx) error { return closeAttempt(tx, rn.id, rn.record, result) }
+	if rn.ended != nil {
+		if err := e.save(ctx, rn.ended, record); !errors.Is(err, errTakenOver) {
+			return err
+		}
+	}
+	return e.transact(ctx, record)
 }
 
 // workLock serialises the attempts of one Work over its conversation.
@@ -508,14 +516,20 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	lock := e.workLock(r.Work.ID)
 	lock.Lock()
 	defer lock.Unlock()
-	th, err := e.loadThread(r.Work.ID)
+	th, err := e.claim(ctx, r)
 	if err != nil {
-		return s.fail(rn, reasonState, "the Work's conversation is unreadable", nil, false)
+		return s.fail(rn, reasonState, stateDetail("the Work's conversation could not be read", err), nil, false)
 	}
+	// unsaved is the last save's failure: the loop makes no further
+	// request until what it left out is saved.
+	var unsaved error
 	save := func() error {
-		th.At = e.o.Now().UTC()
 		rn.show(ts.system, th.Messages)
-		return e.saveThread(r.Work.ID, th)
+		unsaved = e.save(ctx, th, nil)
+		return unsaved
+	}
+	notSaved := func() extension.Result {
+		return s.fail(rn, reasonState, stateDetail("the Work's conversation could not be saved", unsaved), nil, false)
 	}
 	s.publish = func() *domain.ArtifactRef { return e.transcript(ts.system, th.Messages) }
 
@@ -523,20 +537,20 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	if th.Open && len(th.Messages) > 0 && !th.Oversize {
 		s.d.Kind = kindContinue
 	} else {
-		if err := e.begin(&th, s, cfg, r); err != nil {
+		if err := e.begin(th, s, cfg, r); err != nil {
 			return s.fail(rn, reasonConfig, err.Error(), nil, true)
 		}
 	}
 	if err := save(); err != nil {
-		return s.fail(rn, reasonState, "the Work's conversation could not be saved", nil, false)
+		return notSaved()
 	}
 
 	// A continued turn first answers the calls its last reply asked for
 	// that have no result (the attempt ended partway through them) as
 	// maybe run, so the model checks rather than repeats them.
 	if s.d.Kind == kindContinue {
-		if out, done := e.finishCalls(ctx, tb, ts, &th, r.Work.ID, true, s, save); done {
-			return s.end(rn, out, &th, save)
+		if out, done := e.finishCalls(ctx, tb, ts, th, r.Work.ID, true, s, save); done {
+			return s.end(rn, out, th)
 		}
 		var fresh []domain.Event
 		for _, in := range inputs(r) {
@@ -549,15 +563,15 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
 		}
 		if err := save(); err != nil {
-			return s.fail(rn, reasonState, "the Work's conversation could not be saved", nil, false)
+			return notSaved()
 		}
 	}
 
 	for round := 0; ; round++ {
-		folded := e.fold(rn, &th)
-		if len(folded) > 0 {
+		folded := e.fold(rn, th)
+		if len(folded) > 0 || unsaved != nil {
 			if err := save(); err != nil {
-				return s.fail(rn, reasonState, "the Work's conversation could not be saved", nil, false)
+				return notSaved()
 			}
 		}
 		if round == cfg.MaxRounds {
@@ -597,7 +611,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		normalizeCalls(&rep.Message, len(th.Messages))
 		th.Messages = append(th.Messages, rep.Message)
 		if err := save(); err != nil {
-			return s.fail(rn, reasonState, "the Work's conversation could not be saved", nil, false)
+			return notSaved()
 		}
 		if len(rep.Message.ToolCalls) == 0 {
 			if e.pending(rn, tb == nil) {
@@ -606,7 +620,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			if tb == nil {
 				// Without a toolbelt there is nothing to declare with:
 				// the reply ends the turn.
-				return s.end(rn, callOutcome{ended: reasonReplied, kind: domain.OutcomeCompleted, summary: rep.Message.Content}, &th, save)
+				return s.end(rn, callOutcome{ended: reasonReplied, kind: domain.OutcomeCompleted, summary: rep.Message.Content}, th)
 			}
 			if th.Nudged {
 				return s.fail(rn, reasonNoOutcome, "the model replied twice without declaring an outcome or waiting", nil, false)
@@ -614,12 +628,12 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			th.Nudged = true
 			th.Messages = append(th.Messages, Message{Role: "user", Content: nudge})
 			if err := save(); err != nil {
-				return s.fail(rn, reasonState, "the Work's conversation could not be saved", nil, false)
+				return notSaved()
 			}
 			continue
 		}
-		if out, done := e.finishCalls(ctx, tb, ts, &th, r.Work.ID, false, s, save); done {
-			return s.end(rn, out, &th, save)
+		if out, done := e.finishCalls(ctx, tb, ts, th, r.Work.ID, false, s, save); done {
+			return s.end(rn, out, th)
 		}
 		if cause := context.Cause(ctx); ctx.Err() != nil {
 			return s.cancelled(rn, cause)
@@ -664,7 +678,7 @@ func (e *Executor) begin(th *thread, s *attemptState, cfg Config, r extension.Ru
 	ins := inputs(r)
 	args, b := body(kind, expand(cfg.Args, r.Work), note, RenderEvents(ins))
 	if kind == kindStart || kind == kindHandoff {
-		th.Messages = nil
+		th.restart()
 	}
 	text := prompt(playbookText, args, b)
 	if playbookText == "" && cfg.Playbook != "" && cfg.Playbook != "-" {
@@ -802,14 +816,15 @@ func (e *Executor) pending(rn *run, close bool) bool {
 	return false
 }
 
-// end closes the turn on a wait, a declared outcome or a final reply.
-func (s *attemptState) end(rn *run, out callOutcome, th *thread, save func() error) extension.Result {
+// end closes the turn on a wait, a declared outcome or a final reply. The
+// conversation is saved with the attempt's result (finish).
+func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Result {
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
 	th.Open, th.Nudged, th.Presented = false, false, nil
 	th.Note = strings.TrimSpace(out.summary)
-	_ = save()
+	rn.ended = th
 	s.d.Status, s.d.Result = out.status, out.result
 	var o domain.Outcome
 	switch out.ended {
@@ -829,6 +844,18 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread, save func() err
 		o = domain.Outcome{Kind: domain.OutcomeCompleted, Summary: truncate(strings.TrimSpace(out.summary), 2000)}
 	}
 	return s.result(rn, o, nil, false)
+}
+
+// stateDetail is why the conversation could not be read or saved, as far
+// as it can be told without the store's own text.
+func stateDetail(what string, err error) string {
+	switch {
+	case errors.Is(err, errTakenOver):
+		return what + ": " + errTakenOver.Error()
+	case errors.Is(err, storage.ErrNotFound):
+		return what + ": part of it is missing"
+	}
+	return what
 }
 
 // cancelled is an attempt its context ended: an interrupt or a stop.

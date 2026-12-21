@@ -59,7 +59,7 @@ func explain(reason string, status int, detail string) (summary, remedy string) 
 			"Nothing to do unless it persists: the turn is tried again. If it keeps failing, check the daemon's log."
 	case reasonState:
 		return "The session's conversation couldn't be read or saved",
-			"Check the daemon's log and that its state directory is writable, then run the turn again."
+			"Check the daemon's log and its store, then run the turn again. If the conversation itself can't be read, clear it (open-conduit work continuity ID --clear) and the next turn starts afresh."
 	case reasonInterrupted:
 		return "The turn was interrupted",
 			"The conversation is kept. Run the turn again, or send a message, to carry on."

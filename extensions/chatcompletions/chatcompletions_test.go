@@ -203,23 +203,30 @@ type harness struct {
 	e     *chatcompletions.Executor
 	ep    *fakeEndpoint
 	belt  *fakeToolbelt
-	state string
+	store *memStore
 	n     int
 }
 
 func newHarness(t *testing.T, script ...answer) *harness {
-	h := &harness{t: t, ep: newEndpoint(t, script...), belt: &fakeToolbelt{guide: defaultGuide()}, state: t.TempDir()}
-	e, err := chatcompletions.New(chatcompletions.Options{StateDir: h.state, Dial: func(endpoint, token string) (chatcompletions.Toolbelt, error) {
+	h := &harness{t: t, ep: newEndpoint(t, script...), belt: &fakeToolbelt{guide: defaultGuide()}, store: newMemStore()}
+	h.e = h.host("")
+	return h
+}
+
+// host is another executor on the harness's store, as a daemon on another
+// host has: it shares nothing else with the last.
+func (h *harness) host(stateDir string) *chatcompletions.Executor {
+	h.t.Helper()
+	e, err := chatcompletions.New(chatcompletions.Options{Store: h.store, StateDir: stateDir, Dial: func(endpoint, token string) (chatcompletions.Toolbelt, error) {
 		if endpoint != "unix:///toolbelt.sock" || token != "tok" {
-			t.Errorf("dialled %q %q", endpoint, token)
+			h.t.Errorf("dialled %q %q", endpoint, token)
 		}
 		return h.belt, nil
 	}})
 	if err != nil {
-		t.Fatal(err)
+		h.t.Fatal(err)
 	}
-	h.e = e
-	return h
+	return e
 }
 
 func (h *harness) request(config map[string]any, inputs ...domain.Event) extension.RunRequest {
@@ -282,7 +289,7 @@ func TestConformance(t *testing.T) {
 	ep := newEndpoint(t, text("one"), text("two"))
 	raw, _ := json.Marshal(map[string]any{"base_url": ep.url(), "model": "m"})
 	conformance.RunExecutor(t, func() extension.Executor {
-		e, err := chatcompletions.New(chatcompletions.Options{StateDir: t.TempDir()})
+		e, err := chatcompletions.New(chatcompletions.Options{Store: newMemStore()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,7 +301,7 @@ func TestInjectConformance(t *testing.T) {
 	gate := make(chan struct{})
 	ep := newEndpoint(t, answer{body: text("first").body, gate: gate}, text("took it in"))
 	raw, _ := json.Marshal(map[string]any{"base_url": ep.url(), "model": "m"})
-	e, err := chatcompletions.New(chatcompletions.Options{StateDir: t.TempDir()})
+	e, err := chatcompletions.New(chatcompletions.Options{Store: newMemStore()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +399,7 @@ func TestProviderQuirks(t *testing.T) {
 		t.Fatalf("calls: %+v", belt)
 	}
 	// The conversation kept answers every call by a unique ID.
-	th := thread(t, h.state)
+	th := thread(t, h.e)
 	ids := map[string]bool{}
 	for _, m := range th {
 		for _, tc := range m.ToolCalls {
@@ -408,23 +415,25 @@ func TestProviderQuirks(t *testing.T) {
 	}
 }
 
-func thread(t *testing.T, state string) []chatcompletions.Message {
+// thread is the Work's stored conversation.
+func thread(t *testing.T, e *chatcompletions.Executor) []chatcompletions.Message {
 	t.Helper()
-	matches, _ := filepath.Glob(filepath.Join(state, "work", "*.json"))
-	if len(matches) != 1 {
-		t.Fatalf("threads: %v", matches)
-	}
-	raw, err := os.ReadFile(matches[0])
+	out, err := e.Continuity(context.Background(), "work/one", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var th struct {
-		Messages []chatcompletions.Message `json:"messages"`
+	if len(out) != 2 || out[0].Name != "state" || out[1].Name != "conversation" {
+		t.Fatalf("outputs: %+v", out)
 	}
-	if err := json.Unmarshal(raw, &th); err != nil {
-		t.Fatal(err)
+	var messages []chatcompletions.Message
+	for line := range strings.Lines(string(out[1].Content)) {
+		var m chatcompletions.Message
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		messages = append(messages, m)
 	}
-	return th.Messages
+	return messages
 }
 
 // TestRateLimitRetries ends the attempt with a retry hint at the
@@ -734,7 +743,7 @@ func TestCutOffCallsNotRepeated(t *testing.T) {
 	if res, _ := handle.Wait(context.Background()); resultData(t, res)["reason"] != "interrupted" {
 		t.Fatalf("%+v", res.Outcome)
 	}
-	if last := thread(t, h.state); last[len(last)-1].Role != "assistant" {
+	if last := thread(t, h.e); last[len(last)-1].Role != "assistant" {
 		t.Fatalf("the cut-off call was answered: %+v", last[len(last)-1])
 	}
 	h.belt.block = nil
