@@ -24,7 +24,10 @@ func workKey(id domain.ID) string { return workPrefix + string(id) }
 // with. It is in the shared store, so it outlives the state directory.
 // Core never reads it.
 type thread struct {
-	Work    domain.ID `json:"work"`
+	Work domain.ID `json:"work"`
+	// Scope is the Work's, which tells Maintain Work that is gone from Work
+	// it can't read. A record an earlier version wrote has none until then.
+	Scope   domain.ID `json:"scope,omitempty"`
 	Thread  string    `json:"thread"`
 	At      time.Time `json:"at"`
 	Handoff string    `json:"handoff,omitempty"`
@@ -129,7 +132,7 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 // when it gave one (a turn without a status keeps the earlier note). A
 // segment superseded by a later attempt or epoch that has recorded its own
 // changes nothing.
-func (e *Executor) saveThread(ctx context.Context, work domain.ID, by writer, id, note string, context int64, filed bool) error {
+func (e *Executor) saveThread(ctx context.Context, work, scope domain.ID, by writer, id, note string, context int64, filed bool) error {
 	now := e.o.Now()
 	var onDisk bool
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
@@ -140,6 +143,9 @@ func (e *Executor) saveThread(ctx context.Context, work domain.ID, by writer, id
 		}
 		if by.before(t.By) {
 			return nil
+		}
+		if scope != "" {
+			t.Scope = scope
 		}
 		if note != "" {
 			t.Handoff = note
@@ -157,7 +163,9 @@ func (e *Executor) saveThread(ctx context.Context, work domain.ID, by writer, id
 }
 
 // Maintain releases the threads of Work that is finished or gone, since it
-// runs no further turns. It is safe to repeat.
+// runs no further turns. Work it can't read because its scope is hidden from
+// it (disabled, or no longer bound to this executor) may run again, so its
+// thread stays. It is safe to repeat.
 func (e *Executor) Maintain(ctx context.Context) error {
 	return e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
 		entries, err := tx.List(Name, workPrefix)
@@ -165,12 +173,25 @@ func (e *Executor) Maintain(ctx context.Context) error {
 			return err
 		}
 		for _, entry := range entries {
+			var t thread
+			readable := json.Unmarshal(entry.Value, &t) == nil
 			w, err := tx.Work(domain.ID(strings.TrimPrefix(entry.Key, workPrefix)))
 			switch {
 			case errors.Is(err, storage.ErrNotFound):
+				if gone, err := scopeReadable(tx, t.Scope); err != nil {
+					return err
+				} else if !gone {
+					continue
+				}
 			case err != nil:
 				return err
 			case !w.State.Terminal():
+				if readable && t.Scope == "" {
+					t.Work, t.Scope = w.ID, w.ScopeID
+					if err := putThread(tx, t); err != nil {
+						return err
+					}
+				}
 				continue
 			}
 			if err := tx.Delete(Name, entry.Key); err != nil {
@@ -179,4 +200,18 @@ func (e *Executor) Maintain(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// scopeReadable says the package can read the scope, so Work of it that
+// isn't found is gone. The host answers not found for Work in a scope hidden
+// from the package too.
+func scopeReadable(tx storage.Tx, scope domain.ID) (bool, error) {
+	if scope == "" {
+		return false, nil
+	}
+	_, err := tx.Scope(scope)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }

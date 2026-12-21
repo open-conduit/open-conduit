@@ -185,7 +185,8 @@ type recovery struct {
 
 // turnRecord is what finishing a segment needs to know about its turn.
 type turnRecord struct {
-	Work domain.ID `json:"work"`
+	Work  domain.ID `json:"work"`
+	Scope domain.ID `json:"scope,omitempty"`
 	// Attempt orders this turn's record of the Work's thread (writer).
 	Attempt uint32 `json:"attempt,omitempty"`
 	Kind    string `json:"kind"`
@@ -397,7 +398,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

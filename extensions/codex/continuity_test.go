@@ -54,7 +54,7 @@ func (t memoryTx) Put(ns, key string, value []byte) error {
 
 // record is the Work's continuity record in the store; ok is false
 // without one.
-func (f *fixture) record(work string) (rec struct{ Thread, Handoff string }, ok bool) {
+func (f *fixture) record(work string) (rec struct{ Scope, Thread, Handoff string }, ok bool) {
 	f.t.Helper()
 	err := f.store.Transact(context.Background(), storage.Guard{Now: time.Now()}, func(tx storage.Tx) error {
 		b, err := tx.Get("codex", "work/"+work)
@@ -107,6 +107,10 @@ func TestNoteOutlivesTheStateDirectory(t *testing.T) {
 				first = f.config(nil, map[string]string{"CODEX_HOME": home, "FAKE_FAIL": "stream lost"})
 			}
 			run(t, f.executor(), request("work-n", "exec-n-1", first))
+
+			if rec, _ := f.record("work-n"); rec.Scope != "scope" {
+				t.Fatalf("the record names scope %q, want the Work's", rec.Scope)
+			}
 
 			f.state = filepath.Join(filepath.Dir(f.state), "state-b")
 			if c.homeGone {

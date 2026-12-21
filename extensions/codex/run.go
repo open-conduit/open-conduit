@@ -467,7 +467,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, turn.Work, by, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
+			if err := e.saveThread(ctx, turn.Work, turn.Scope, by, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
 				return extension.Result{}, err
 			}
 		}
