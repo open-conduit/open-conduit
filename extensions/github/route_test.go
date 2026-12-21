@@ -149,6 +149,9 @@ func TestRouteInputSelection(t *testing.T) {
 	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "please change the colour"}) {
 		t.Fatal("human comment not delivered")
 	}
+	if d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "try again"}), work); d.Renew {
+		t.Fatal("a comment by an author nobody admitted renewed spent retries")
+	}
 	if comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Edited: true}) {
 		t.Fatal("edit delivered as new input")
 	}

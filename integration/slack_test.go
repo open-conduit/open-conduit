@@ -1881,3 +1881,68 @@ func TestSlackReplyToALostPromptIsAnswered(t *testing.T) {
 		t.Fatalf("answered again once recovered: %+v", got)
 	}
 }
+
+// A thread whose run failed permanently (a refused model key) answers the
+// next message a person writes in it once the key works, with no manual
+// retry.
+func TestSlackMessageRestartsAThreadWhoseRunFailedPermanently(t *testing.T) {
+	ctx := context.Background()
+	e := newSlackEnv(t, "", sl.IngressOptions{})
+	keyWorks := false
+	executor := &schedulerExecutor{}
+	executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		if !keyWorks {
+			return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "the model key was refused"}, Permanent: true}}, nil
+		}
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "answered"}}}, nil
+	}
+	scheduler, err := runtime.NewScheduler(e.store, e.clock.Now, e.router, runtime.SchedulerOptions{Owner: "test", LeaseDuration: time.Hour, Generation: "1",
+		Executors: map[string]extension.Executor{"fixture": executor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receive := func() {
+		t.Helper()
+		e.sync()
+		e.reconcile()
+		e.route()
+	}
+	turn := func(work domain.ID) {
+		t.Helper()
+		a, err := scheduler.Start(ctx, work)
+		if err != nil {
+			t.Fatalf("start: %v", err)
+		}
+		if err := scheduler.Observe(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	thread := e.fake.Post(slChannel, slAlice, "Can you help?")
+	receive()
+	work, ok := e.workFor(thread)
+	if !ok {
+		t.Fatal("the message started no conversation")
+	}
+	turn(work.ID)
+	if st, err := scheduler.RetryStatus(ctx, work.ID); err != nil || !st.Exhausted {
+		t.Fatalf("the refused key did not spend the retries: %+v %v", st, err)
+	}
+	if _, err := scheduler.Start(ctx, work.ID); err == nil {
+		t.Fatal("the failed thread started with no new message")
+	}
+
+	keyWorks = true
+	e.fake.Reply(slChannel, thread, slAlice, "I fixed the key, try again")
+	receive()
+	turn(work.ID)
+	e.read(func(tx storage.Tx) error {
+		xs, err := tx.ListExecutions(work.ID)
+		if err == nil && (len(xs) != 2 || xs[1].Outcome == nil || xs[1].Outcome.Summary != "answered") {
+			t.Fatalf("the thread was not answered: %+v", xs)
+		}
+		return err
+	})
+}

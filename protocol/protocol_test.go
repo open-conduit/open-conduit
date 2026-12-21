@@ -606,6 +606,9 @@ func TestRouteDecisionAndBindingGrantsRoundTrip(t *testing.T) {
 	if got.Context.Schema != d.Context.Schema || string(got.Context.Data) != string(d.Context.Data) || !slices.Equal(got.Grants, d.Grants) {
 		t.Fatalf("decision: %+v", got)
 	}
+	if renew := protocol.FromRouteDecision(extension.RouteDecision{Match: true, Renew: true}); !renew.Renew || !renew.Extension().Renew {
+		t.Fatalf("renew was lost on the wire: %+v", renew)
+	}
 	if bare := protocol.FromRouteDecision(extension.RouteDecision{Match: true}); bare.Context != nil || bare.Grants != nil {
 		t.Fatalf("an empty context or grants went on the wire: %+v", bare)
 	}

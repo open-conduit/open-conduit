@@ -425,7 +425,9 @@ func ownedNews(in extension.RouteInput) extension.RouteDecision {
 }
 
 // commentNews selects a human or agent comment for existing Work: new, with
-// text, and not the Work's own.
+// text, and not the Work's own. It never renews spent retries
+// (RouteDecision.Renew): a comment's payload doesn't say what its author is
+// to the repository, and on a public one anyone may comment.
 func commentNews(e domain.Event, w *domain.Work) extension.RouteDecision {
 	var p CommentPayload
 	if json.Unmarshal(e.Data.Data, &p) != nil {

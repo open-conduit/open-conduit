@@ -62,6 +62,16 @@ type RouteDecision struct {
 	// route's binding, DeliverNone only correlates it with the Work, and
 	// DeliverCurrent queues it on the binding the Work already runs on.
 	Deliver RouteDelivery
+	// Renew, on a match that queues the Event for Work whose automatic
+	// retries are spent (they ran out, or an attempt failed permanently),
+	// gives the Work a fresh retry budget, so the Event starts an attempt
+	// instead of waiting for a manual retry. A handler sets it for input
+	// that is a reason to try again from someone it lets start the Work,
+	// such as an admitted person's message, and not for automated news, which would restart Work that fails every time.
+	// It never shortens a retry's backoff or lifts a hold, a cancellation
+	// or a causal refusal, and an Event accepted before the failure renews
+	// nothing. On any other Work it means nothing.
+	Renew bool
 }
 
 // RouteDelivery is what a matching route does with the Event (RouteDecision.Deliver).

@@ -1616,6 +1616,7 @@ export const RouteDecision = t.object(
     grants: t.optional(t.array(t.string())),
     successor: t.optional(t.boolean()),
     deliver: t.optional(t.string()),
+    renew: t.optional(t.boolean()),
   },
   open,
 );

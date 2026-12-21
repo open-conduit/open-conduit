@@ -85,6 +85,7 @@ func RuntimeCases() []RuntimeCase {
 		{"lease_loss_adoption_and_stale_result", runtimeAdoption},
 		{"retry_backoff_exhaustion_and_manual_event", runtimeRetries},
 		{"retry_cancel_orders", runtimeRetryCancel},
+		{"input_renews_spent_retries", runtimeRenew},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
 		{"unmatched_and_contradictory_target", runtimeUnmatched},
@@ -923,6 +924,75 @@ func runtimeRetries(factory RuntimeFactory) error {
 			if x.Attempt == 5 && x.TriggerID != manual.ID {
 				return fmt.Errorf("manual retry bypassed accepted event")
 			}
+		}
+		return nil
+	})
+}
+
+// runtimeRenew: input whose route asks for it (RouteDecision.Renew) starts
+// Work whose automatic retries are spent, on a fresh budget. The same input
+// without it does not, nor does either while a retry is still backing off.
+func runtimeRenew(factory RuntimeFactory) error {
+	routes := runtimeRoutes("queue")
+	base := routes[0].Handler
+	routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		d, err := base.Match(context.Background(), in)
+		d.Renew = in.Event.Event.Type == "fixture.person"
+		return d, err
+	})
+	f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes, MaxAttempts: 2})
+	if err != nil {
+		return err
+	}
+	send := func(id domain.ID, typ string) error {
+		e := runtimeEvent(f, string(id), &runtimeKey)
+		e.Type = typ
+		if err := f.Driver.Accept(e); err != nil {
+			return err
+		}
+		return f.Driver.Route(e.ID)
+	}
+	if err := f.Driver.Fail(ref); err != nil {
+		return err
+	}
+	if err := send("during-backoff", "fixture.person"); err != nil {
+		return err
+	}
+	if _, err := f.Driver.Start(runtimeWork); err == nil {
+		return fmt.Errorf("renewing input bypassed backoff")
+	}
+	f.Clock.Advance(5 * time.Minute)
+	if err := f.Driver.Retry(runtimeWork, "", false); err != nil {
+		return err
+	}
+	if ref, err = f.Driver.Start(runtimeWork); err != nil {
+		return err
+	}
+	if err := f.Driver.Fail(ref); err != nil {
+		return err
+	}
+	if err := send("automated", "fixture.news"); err != nil {
+		return err
+	}
+	if _, err := f.Driver.Start(runtimeWork); err == nil {
+		return fmt.Errorf("ordinary input renewed spent retries")
+	}
+	if err := send("person", "fixture.person"); err != nil {
+		return err
+	}
+	if ref, err = f.Driver.Start(runtimeWork); err != nil {
+		return fmt.Errorf("renewing input did not start work whose retries are spent: %w", err)
+	}
+	if err := f.Driver.Fail(ref); err != nil {
+		return err
+	}
+	return RuntimeRead(f, func(tx storage.Tx) error {
+		timer, err := tx.Timer(domain.ID("retry/" + string(runtimeWork)))
+		if err != nil {
+			return fmt.Errorf("renewed work has no fresh retry budget: %w", err)
+		}
+		if !timer.FireAt.Equal(f.Clock.Now().Add(5 * time.Minute)) {
+			return fmt.Errorf("renewed work has no fresh retry budget: retry at %s", timer.FireAt)
 		}
 		return nil
 	})

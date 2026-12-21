@@ -86,6 +86,11 @@ const MaxRefusalReason = 500
 // Event and it was queued for the Work it named (addressedBindingInTx).
 const ReasonAddressed = "addressed"
 
+// ReasonRetryRenewed is a RouteRecord's reason when the Event was queued for
+// Work whose automatic retries were spent and gave it a fresh retry budget
+// (extension.RouteDecision.Renew).
+const ReasonRetryRenewed = "retry_renewed"
+
 type QueuedInput struct {
 	EventID  domain.ID
 	Sequence uint64
@@ -1219,6 +1224,15 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}
+			if p.renews() {
+				renewed, err := renewRetryInTx(tx, w.ID, p.event)
+				if err != nil {
+					return err
+				}
+				if renewed {
+					rec.Reason = ReasonRetryRenewed
+				}
+			}
 			if rec.Policy == "inject" || rec.Policy == "interrupt" {
 				intent := ControlIntent{ID: identity(string(p.event.Event.ID), string(target.ID), fmt.Sprint(target.Lease.Epoch), rec.Policy), EventID: p.event.Event.ID, WorkID: w.ID, ExecutionID: target.ID, Epoch: target.Lease.Epoch, Policy: rec.Policy, Binding: rec.Binding}
 				if err := putJSON(tx, intentNamespace, intent.ID, intent); err != nil {
@@ -1240,6 +1254,13 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 		return err
 	}
 	return tx.MarkRouted(rec.EventID, rec.WorkID, rec.Policy)
+}
+
+// renews reports whether p's input asks for a fresh retry budget: its route
+// says so, or no route took it and an operator addressed it to the Work. A
+// child's news, addressed the same way, asks for none.
+func (p routePlan) renews() bool {
+	return p.decision.Renew || p.addressed && p.event.Event.Source == ManualSource
 }
 
 // deliveryRouteInTx is the route p's input is delivered on for Work w: the

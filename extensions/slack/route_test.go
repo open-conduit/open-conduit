@@ -121,7 +121,7 @@ func TestRouteSelectsConversationInput(t *testing.T) {
 		if c.edit != nil {
 			c.edit(&p)
 		}
-		if d := match(t, sc, event(t, c.typ, p, at.Add(time.Hour)), w); d.Match != c.input || d.Kind != "" {
+		if d := match(t, sc, event(t, c.typ, p, at.Add(time.Hour)), w); d.Match != c.input || d.Kind != "" || d.Renew != (c.typ == slack.TypeMessageHuman) {
 			t.Fatalf("%s: %+v", c.name, d)
 		}
 	}
@@ -496,7 +496,7 @@ func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	}
 	running := *job
 	running.State = domain.WorkRunning
-	if d := ask(&running); d.Successor || d.Deliver != extension.DeliverCurrent {
+	if d := ask(&running); d.Successor || d.Deliver != extension.DeliverCurrent || !d.Renew {
 		t.Fatalf("a reply to live Work's post opened a successor: %+v", d)
 	}
 	conversation := &domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkCompleted, Display: &domain.WorkDisplay{Title: "x"}}
@@ -531,6 +531,44 @@ func TestRouteSucceedsAFinishedPoster(t *testing.T) {
 	for _, k := range []string{slack.PostedKey(chanA, ts, "nightly") + "/generation/1", slack.PostedKey(chanA, ts, "nightly") + "/generation/02", slack.ThreadKey(chanA, ts) + "/g2", slack.ThreadKey(chanA, ts) + "/posted/Bad"} {
 		if _, _, ok := slack.ParseOwnedKey(k); ok {
 			t.Fatalf("%q parsed as a thread owner's key", k)
+		}
+	}
+}
+
+// A person's message renews a Work's spent retries only when the entry
+// would let that person start it: anyone in a watched channel, a sender
+// direct_messages admits, and in a post's thread, one whose binding opted in
+// to follow-ups. The rest is still input.
+func TestRouteRenewsOnlyForWhoMayStartTheWork(t *testing.T) {
+	sc := scopeWith(t, `,"direct_messages":{"users":["`+alice+`"]},"post":[{"binding":"nightly","channels":["`+chanA+`"],"follow_up":{}},{"binding":"quiet","channels":["`+chanA+`"]}]`)
+	written := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	ts := slack.TS(written)
+	conversation := domain.Work{ID: "conv", Kind: slack.WorkKind, State: domain.WorkReady}
+	posted := func(binding string) domain.Work {
+		return domain.Work{ID: "job", Kind: "schedule.job", State: domain.WorkReady, CorrelationKeys: []domain.CorrelationKey{
+			{Source: ns, ExternalID: slack.ThreadKey(chanA, ts)}, {Source: ns, ExternalID: slack.PostedKey(chanA, ts, binding)}}}
+	}
+	for _, c := range []struct {
+		name, channel, user string
+		work                domain.Work
+		renew               bool
+	}{
+		{"a watched channel", chanA, bob, conversation, true},
+		{"an admitted direct message", dmAlice, alice, conversation, true},
+		{"a direct message from someone not admitted", dmBob, bob, conversation, false},
+		{"a post whose binding takes follow-ups", chanA, bob, posted("nightly"), true},
+		{"a post whose binding does not", chanA, bob, posted("quiet"), false},
+	} {
+		p := slack.MessagePayload{Channel: c.channel, TS: slack.TS(written.Add(time.Minute)), Thread: ts, User: c.user, Text: "try again"}
+		data, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := event(t, slack.TypeMessageHuman, p, written.Add(time.Minute))
+		e.Event.CorrelationKey.ExternalID = slack.ThreadKey(c.channel, ts)
+		e.Event.Data.Data = data
+		if d := match(t, sc, e, &c.work); !d.Match || d.Renew != c.renew {
+			t.Fatalf("%s: %+v, want input with renew %v", c.name, d, c.renew)
 		}
 	}
 }
