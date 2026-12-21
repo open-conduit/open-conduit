@@ -178,12 +178,12 @@ func TestStatusReport(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	var f resultFields
-	mapOutcome(p, &f, time.Now())
+	mapOutcome(p, &f)
 	if f.Report != "## Cause\n\nreply.sh is gone" {
 		t.Fatalf("report %q", f.Report)
 	}
 	p.Status.Report = strings.Repeat("x", maxReport+10)
-	mapOutcome(p, &f, time.Now())
+	mapOutcome(p, &f)
 	if len(f.Report) > maxReport {
 		t.Fatalf("report not bounded: %d", len(f.Report))
 	}

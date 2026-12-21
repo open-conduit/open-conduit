@@ -631,26 +631,39 @@ func TestInterjectionEchoedAsTheTurnEnds(t *testing.T) {
 	}
 }
 
-// TestNearUsageLimitClearsItsHold: a reset minutes away is hinted at the end
-// of the hold it starts, since core's margin past it may be shorter than the
-// hold's grace and a retry inside the hold would only fail again.
-func TestNearUsageLimitClearsItsHold(t *testing.T) {
-	h := newHarness(t)
-	reset := h.clock.Now().Add(time.Minute).Truncate(time.Second)
-	h.mode("limit")
-	e := h.executor()
-	cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_RESET": strconv.FormatInt(reset.Unix(), 10)}}
-	for i, reason := range []string{"usage_limit", "usage_limit_hold"} {
-		r, _ := h.request("work/n", "exec-n-"+strconv.Itoa(i), 1, cfg)
-		res := h.run(e, r)
-		if res.RetryHint == nil || res.RetryHint.ResetAt == nil || !res.RetryHint.ResetAt.Equal(reset.Add(2*time.Minute)) || dataOf(t, res).Reason != reason {
-			t.Fatalf("%s: %+v hint %+v", reason, res.Outcome, res.RetryHint)
-		}
+// TestUsageLimitHintClearsItsHold: however near the reset, a turn run at the
+// hinted time is past the hold, so no retry fails again on it whatever margin
+// core leaves.
+func TestUsageLimitHintClearsItsHold(t *testing.T) {
+	for _, wait := range []time.Duration{time.Minute, 5 * time.Hour} {
+		t.Run(wait.String(), func(t *testing.T) {
+			h := newHarness(t)
+			start := h.clock.Now()
+			reset := start.Add(wait).Truncate(time.Second)
+			h.mode("limit")
+			e := h.executor()
+			cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_RESET": strconv.FormatInt(reset.Unix(), 10)}}
+			var lifts time.Time
+			for i, reason := range []string{"usage_limit", "usage_limit_hold"} {
+				r, _ := h.request("work/n", "exec-n-"+strconv.Itoa(i), 1, cfg)
+				res := h.run(e, r)
+				if res.RetryHint == nil || res.RetryHint.ResetAt == nil || !res.RetryHint.ResetAt.After(reset) || dataOf(t, res).Reason != reason {
+					t.Fatalf("%s: %+v hint %+v", reason, res.Outcome, res.RetryHint)
+				}
+				lifts = *res.RetryHint.ResetAt
+			}
+			h.mode("review")
+			h.clock.Advance(lifts.Sub(h.clock.Now()))
+			r, _ := h.request("work/n", "exec-n-retry", 1, cfg)
+			if res := h.run(e, r); res.Outcome.Kind != domain.OutcomeHandoff {
+				t.Fatalf("a turn at the hinted time: %+v", res.Outcome)
+			}
+		})
 	}
 }
 
 // TestUsageLimitDelaysTurns: a turn stopped by the usage limit fails with a
-// retry hint at the reset, is not counted against its trial, and holds every
+// retry hint at the end of its hold, is not counted against its trial, and holds every
 // later turn on the executor (another Work's included) without launching it.
 func TestUsageLimitDelaysTurns(t *testing.T) {
 	h := newHarness(t)
@@ -660,7 +673,7 @@ func TestUsageLimitDelaysTurns(t *testing.T) {
 	cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_RESET": strconv.FormatInt(reset.Unix(), 10)}}
 	r, _ := h.request("work/l", "exec-l-1", 1, cfg)
 	res := h.run(e, r)
-	if res.Outcome.Kind != domain.OutcomeFailed || res.RetryHint == nil || res.RetryHint.ResetAt == nil || !res.RetryHint.ResetAt.Equal(reset) {
+	if res.Outcome.Kind != domain.OutcomeFailed || res.RetryHint == nil || res.RetryHint.ResetAt == nil || !res.RetryHint.ResetAt.Equal(reset.Add(2*time.Minute)) {
 		t.Fatalf("limit result %+v hint %+v", res.Outcome, res.RetryHint)
 	}
 	if d := dataOf(t, res); d.Reason != "usage_limit" || !d.Limited {
@@ -669,7 +682,7 @@ func TestUsageLimitDelaysTurns(t *testing.T) {
 	r2, _ := h.request("work/m", "exec-m-1", 1, cfg)
 	h.mode("review")
 	held := h.run(e, r2)
-	if held.Outcome.Kind != domain.OutcomeFailed || held.RetryHint == nil || !held.RetryHint.ResetAt.Equal(reset) || dataOf(t, held).Reason != "usage_limit_hold" {
+	if held.Outcome.Kind != domain.OutcomeFailed || held.RetryHint == nil || !held.RetryHint.ResetAt.Equal(reset.Add(2*time.Minute)) || dataOf(t, held).Reason != "usage_limit_hold" {
 		t.Fatalf("a turn started while the executor was at its limit: %+v %+v", held.Outcome, held.RetryHint)
 	}
 	if n := len(h.invocations()); n != 1 {

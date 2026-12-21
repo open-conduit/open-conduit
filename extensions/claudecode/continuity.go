@@ -87,23 +87,18 @@ const (
 	// runs again; limitWait is the wait when claude did not say when.
 	limitGrace = 2 * time.Minute
 	limitWait  = 30 * time.Minute
-	// limitNear is how close a reset is for core's margin past it, which
-	// shrinks with the wait, to end inside the grace.
-	limitNear = 10 * time.Minute
 )
 
-// limitHint is the retry hint for a usage limit that lifts at reset (nil
-// when claude did not say). A near reset is hinted with its grace included,
-// so the retry never lands while the hold still refuses it.
-func limitHint(reset *time.Time, now time.Time) *extension.RetryHint {
+// limitHint is the retry hint for a turn a usage limit stopped, with the
+// reset claude gave (nil when it did not say). For this executor the limit
+// lifts when its hold ends, so a retry at or after the hinted time is never
+// refused by the hold.
+func limitHint(reset *time.Time) *extension.RetryHint {
 	if reset == nil {
 		return &extension.RetryHint{}
 	}
-	at := *reset
-	if at.Sub(now) < limitNear {
-		at = at.Add(limitGrace)
-	}
-	return &extension.RetryHint{ResetAt: &at}
+	lifts := reset.Add(limitGrace)
+	return &extension.RetryHint{ResetAt: &lifts}
 }
 
 func workKey(id domain.ID) string { return workPrefix + string(id) }
