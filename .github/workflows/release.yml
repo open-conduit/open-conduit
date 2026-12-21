@@ -59,6 +59,8 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: make config-deps
       - run: make check
+      # See the release-snapshot job in ci.yml.
+      - run: mountpoint -q /proc/sys/fs/binfmt_misc || sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
       - run: make release-snapshot
       - run: >-
           npm install --no-save --no-package-lock --no-audit --no-fund

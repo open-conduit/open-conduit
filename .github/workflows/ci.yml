@@ -350,6 +350,10 @@ jobs:
         with:
           version: "~> v2"
           install-only: true
+      # The QEMU emulators make image registers for linux/arm64 only reach a
+      # builder when binfmt_misc is mounted on the host, which Blacksmith
+      # runners don't do at boot.
+      - run: mountpoint -q /proc/sys/fs/binfmt_misc || sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
       - run: make release-snapshot
   workflows:
     needs: changes
