@@ -593,12 +593,22 @@ func (e *Executor) Maintain(ctx context.Context) error {
 	if err := e.transact(ctx, func(tx storage.Tx) error {
 		over = nil
 		entries, err := tx.List(Name, workPrefix)
+		if err != nil || len(entries) == 0 {
+			return err
+		}
+		// One read clears the Work that may still run, so the cost doesn't
+		// grow by a read for each conversation parked Work keeps.
+		works, err := tx.LiveWorks()
 		if err != nil {
 			return err
 		}
+		live := make(map[domain.ID]bool, len(works))
+		for _, w := range works {
+			live[w.ID] = true
+		}
 		for _, entry := range entries {
 			var h head
-			if json.Unmarshal(entry.Value, &h) != nil || h.Work == "" {
+			if json.Unmarshal(entry.Value, &h) != nil || h.Work == "" || live[h.Work] {
 				continue
 			}
 			if ended, err := ended(tx, h); err != nil {

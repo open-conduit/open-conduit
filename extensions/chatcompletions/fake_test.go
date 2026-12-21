@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,8 @@ type memStore struct {
 	// bytes one commit wrote.
 	puts map[string]int
 	most int
+	// workReads counts the reads of one Work by its ID.
+	workReads int
 }
 
 func newMemStore() *memStore {
@@ -90,6 +93,7 @@ func (t *memTx) Delete(ns, key string) error {
 }
 
 func (t *memTx) Work(id domain.ID) (domain.Work, error) {
+	t.s.workReads++
 	if w, ok := t.s.works[id]; ok && t.s.scopes[w.ScopeID] {
 		return w, nil
 	}
@@ -104,6 +108,11 @@ func (t *memTx) ListWorks() ([]domain.Work, error) {
 		}
 	}
 	return out, nil
+}
+
+func (t *memTx) LiveWorks() ([]domain.Work, error) {
+	works, err := t.ListWorks()
+	return slices.DeleteFunc(works, func(w domain.Work) bool { return w.State.Terminal() }), err
 }
 
 func (t *memTx) Scope(id domain.ID) (domain.Scope, error) {

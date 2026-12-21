@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -409,5 +410,31 @@ func TestMaintain(t *testing.T) {
 		if n := len(h.keys("message/")); n != 6 {
 			t.Fatalf("%d messages kept, want 6", n)
 		}
+	}
+}
+
+// TestMaintainReads: the Work that may still run is read once, together,
+// so a Work changing doesn't cost a read for every conversation parked.
+func TestMaintainReads(t *testing.T) {
+	const parked = 5
+	h := newHarness(t, slices.Repeat([]answer{calls(waits)}, parked+1)...)
+	h.store.scopes["scope"] = true
+	for i := range parked + 1 {
+		id := domain.ID(fmt.Sprintf("parked-%d", i))
+		h.putWork(id, "scope", domain.WorkWaiting)
+		r := h.request(nil)
+		r.Work.ID = id
+		h.run(r)
+	}
+	h.putWork("parked-0", "scope", domain.WorkCompleted)
+	h.store.workReads = 0
+	if err := h.e.Maintain(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.store.workReads; n != 1 {
+		t.Fatalf("%d Work read one by one, want only the one that finished", n)
+	}
+	if n := len(h.keys("work/")); n != parked {
+		t.Fatalf("%d conversations kept, want %d", n, parked)
 	}
 }
