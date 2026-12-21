@@ -250,7 +250,8 @@ jobs:
           key: ${{ steps.go.outputs.key }}
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
-  # restriction on unprivileged user namespaces relaxed for the job.
+  # restriction on unprivileged user namespaces relaxed for the job where the
+  # kernel has it (Blacksmith runner kernels do not).
   # macos-latest is off while GitHub is short of macOS runners; add it back
   # to the matrix to restore the macOS run. OPEN_CONDUIT_SANDBOX_TESTS makes
   # a missing srt fail the tests instead of skipping them.
@@ -278,7 +279,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat ripgrep
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && !cancelled()
