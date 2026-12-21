@@ -23,7 +23,7 @@ import (
 // read; every wire method must name at least one of them.
 var firstParty = map[string]bool{
 	"github": true, "slack": true, "linear": true, "jira": true, "bitbucket": true, "schedule": true,
-	"introspection": true, "human": true, "posthog": true, "git": true, "shell": true, "claude-code": true, "setup": true,
+	"introspection": true, "human": true, "posthog": true, "git": true, "shell": true, "claude-code": true, "chat-completions": true, "setup": true,
 	"srt": true, "codex": true, "docker": true, "ssh": true, "ngrok": true, "cloudflared": true, "oidc": true, "aws": true,
 	"mcp": true, "otlp": true,
 }
@@ -68,6 +68,8 @@ var useCases = map[string][]string{
 	"executor.attach":             {"claude-code"},
 	"executor.container_attach":   {"claude-code"},
 	"executor.live":               {"claude-code"},
+	"executor.continuity":         {"chat-completions"},
+	"executor.clear_continuity":   {"chat-completions"},
 	"executor.interactive_launch": {"claude-code", "codex"},
 	"execution.persist_recovery":  {"shell", "claude-code", "github"},
 	"resource.acquire":            {"claude-code"},
@@ -263,6 +265,7 @@ func TestCatalogueCoversThePublicContract(t *testing.T) {
 		"extension.AttachExecutor":          reflect.TypeFor[extension.AttachExecutor](),
 		"extension.ContainerAttachExecutor": reflect.TypeFor[extension.ContainerAttachExecutor](),
 		"extension.LiveExecutor":            reflect.TypeFor[extension.LiveExecutor](),
+		"extension.ContinuityExecutor":      reflect.TypeFor[extension.ContinuityExecutor](),
 		"extension.InteractiveLauncher":     reflect.TypeFor[extension.InteractiveLauncher](),
 		"extension.ResourceProvider":        reflect.TypeFor[extension.ResourceProvider](),
 		"extension.ResourceBroker":          reflect.TypeFor[extension.ResourceBroker](),
@@ -391,7 +394,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.WorkKinds = append(m.Provides.WorkKinds, protocol.WorkKindDecl{Kind: "chat.job", Standing: true, Trigger: true})
 	m.Provides.Executors[0].Name, m.Provides.Resources[0].Type = "chat-runner", "chat-ws"
 	m.Provides.Executors[0].Capabilities.Sandbox, m.Provides.Executors[0].Capabilities.Container = true, true
-	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep = true, true, true, true
+	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep, m.Provides.Executors[0].Controls.Continuity = true, true, true, true, true
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}

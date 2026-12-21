@@ -298,19 +298,9 @@ const (
 // executor's optional extension.LiveExecutor: the same outputs, in the same
 // order, as the artifacts its result will publish.
 func (s *Server) liveRun(c *call) (int, *wireLiveRun, error) {
-	values := c.r.URL.Query()
-	tail := int64(LiveTail)
-	for k := range values {
-		if k != "tail" {
-			return 0, nil, fail(400, "invalid_filter", "this endpoint accepts only tail")
-		}
-	}
-	if v := values.Get("tail"); v != "" {
-		n, err := strconv.ParseInt(v, 10, 64)
-		if err != nil || n <= 0 || n > MaxLiveTail {
-			return 0, nil, fail(400, "invalid_filter", "tail is a positive byte count up to "+strconv.Itoa(MaxLiveTail))
-		}
-		tail = n
+	tail, err := liveTail(c)
+	if err != nil {
+		return 0, nil, err
 	}
 	var r runtime.Run
 	if err := s.read(c.ctx, func(tx storage.Tx) error { var e error; r, e = runtime.RunInTx(tx, domain.ID(c.params[0])); return e }); err != nil {
@@ -326,11 +316,34 @@ func (s *Server) liveRun(c *call) (int, *wireLiveRun, error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	return 200, &wireLiveRun{RunID: string(r.Execution.ID), Outputs: liveItems(outputs)}, nil
+}
+
+// liveTail is the request's tail, the most bytes of each output to return.
+func liveTail(c *call) (int64, error) {
+	values := c.r.URL.Query()
+	tail := int64(LiveTail)
+	for k := range values {
+		if k != "tail" {
+			return 0, fail(400, "invalid_filter", "this endpoint accepts only tail")
+		}
+	}
+	if v := values.Get("tail"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 || n > MaxLiveTail {
+			return 0, fail(400, "invalid_filter", "tail is a positive byte count up to "+strconv.Itoa(MaxLiveTail))
+		}
+		tail = n
+	}
+	return tail, nil
+}
+
+func liveItems(outputs []extension.LiveOutput) []wireLiveOutput {
 	items := make([]wireLiveOutput, 0, len(outputs))
 	for _, o := range outputs {
 		items = append(items, wireLiveOutput{Name: o.Name, MediaType: o.MediaType, Size: o.Size, Content: strings.ToValidUTF8(string(o.Content), "")})
 	}
-	return 200, &wireLiveRun{RunID: string(r.Execution.ID), Outputs: items}, nil
+	return items
 }
 
 // wireLiveRun is what a running attempt has written so far.

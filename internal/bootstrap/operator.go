@@ -440,6 +440,43 @@ func (d *daemon) live(ctx context.Context, executor string, execution domain.ID,
 	return runtime.ScrubLive(out, d.served.Values(execution)), err
 }
 
+// continuity is management.Continuity through the executor registrations'
+// optional public extension.ContinuityExecutor.
+type continuity struct{ d *daemon }
+
+func (c continuity) executor(name string) (extension.ContinuityExecutor, error) {
+	x, ok := c.d.executorMap()[name].(extension.ContinuityExecutor)
+	if !ok {
+		return nil, management.ErrContinuityUnsupported
+	}
+	return x, nil
+}
+
+func (c continuity) Continuity(ctx context.Context, executor string, work domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	x, err := c.executor(executor)
+	if err != nil {
+		return nil, err
+	}
+	out, err := x.Continuity(ctx, work, tail)
+	if errors.Is(err, extension.ErrUnsupported) {
+		return nil, management.ErrContinuityUnsupported
+	}
+	// It spans the Work's attempts, so any secret still remembered as
+	// served to one is scrubbed.
+	return runtime.ScrubLive(out, c.d.served.All()), err
+}
+
+func (c continuity) ClearContinuity(ctx context.Context, executor string, work domain.ID) error {
+	x, err := c.executor(executor)
+	if err != nil {
+		return err
+	}
+	if err = x.ClearContinuity(ctx, work); errors.Is(err, extension.ErrUnsupported) {
+		return management.ErrContinuityUnsupported
+	}
+	return err
+}
+
 func rank(status string) int {
 	switch status {
 	case runtime.CheckFail:

@@ -85,6 +85,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/work/{id}/actions` | view | work | – | – |
 | `GET` | `/v1/scopes/{id}/actions` | view | scope | – | – |
 | `GET` | `/v1/work/{id}/panels` | view | work | – | – |
+| `GET` | `/v1/work/{id}/continuity` | view | work | – | – |
 | `GET` | `/v1/work/{id}/terminal` | operate | work | – | – |
 | `GET` | `/v1/work/{id}/config-candidate` | view | daemon | – | – |
 | `GET` | `/v1/pages` | view | daemon | – | – |
@@ -116,6 +117,7 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `POST` | `/v1/work/{id}/interrupt` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/release` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/attach` | operate | work | required | – |
+| `POST` | `/v1/work/{id}/clear-continuity` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/container-attach` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/container-detach` | operate | work | required | – |
 | `POST` | `/v1/work/{id}/actions/{provider}/{action}` | operate | work | required | – |

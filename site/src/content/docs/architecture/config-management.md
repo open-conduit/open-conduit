@@ -187,6 +187,8 @@ All paths below are under `/v1`. A success is `{ "data": ... }`; list data is `{
 | `POST /work/{id}/rebind` | `{expected_revision,binding,reason}`. Ready/no live or parked attempt only; validate current scope binding, record current generation and causal control Event. No scope move. |
 | `POST /work/{id}/hold`, `/work/{id}/release` | `{expected_revision,reason}`. An operator scheduling hold that lets input queue, and its release. |
 | `POST /work/{id}/attach` | `{}`. Held Work only; returns the executor's local attach command. |
+| `GET /work/{id}/continuity` | What the Work's executor keeps for it between attempts (`tail` bytes of each output) from its optional `ContinuityExecutor`; `409 no_continuity` when it keeps nothing, `422 continuity_unsupported` when it doesn't show it. |
+| `POST /work/{id}/clear-continuity` | `{expected_revision,reason}`. Discard it, so the next attempt starts as the first did; record a `core.manual.clear_continuity` control Event. No pending or running attempt. |
 | `POST /work/{id}/wake` | `{expected_revision,type,delivery_id,data,correlation_key}`. Accept an ordinary declared event for this Work. It must match the active Wait to wake; return accepted Event plus match status. No force-state transition, lowered watermark or wall-clock wake. |
 | `POST /scopes/{id}/reconcile` | `{expected_revision}`. Accept an operator reconcile-request event; asynchronous normal scan, return 202/event ID. |
 | `POST /config/validate` | `{config}`. No resolution/activation; normalized redacted candidate/hash and safe diagnostics. |

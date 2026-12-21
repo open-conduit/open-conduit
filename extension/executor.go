@@ -568,3 +568,26 @@ type LiveOutput struct {
 
 // ErrNotLive is the definitive "not running here" answer of Live.
 var ErrNotLive = errors.New("execution is not running")
+
+// ContinuityExecutor is optional, for an executor that keeps something of
+// its own for a Work between attempts (a conversation, a session, a
+// checkpoint) that an operator may need to see, or to be rid of. Core never
+// reads it or gives it a meaning.
+//
+// Continuity returns what is kept for the Work, as outputs a person can
+// read, each output's Content at most its last tail bytes (all of it when
+// tail is not positive) and Size its whole length. ErrNoContinuity means
+// nothing is kept.
+//
+// ClearContinuity discards it, so the Work's next attempt starts as its
+// first did; clearing nothing succeeds. It fails with storage.ErrConflict
+// while an attempt of the Work is running here, and an attempt running
+// anywhere else must not bring back what was cleared.
+type ContinuityExecutor interface {
+	Continuity(ctx context.Context, work domain.ID, tail int64) ([]LiveOutput, error)
+	ClearContinuity(ctx context.Context, work domain.ID) error
+}
+
+// ErrNoContinuity is the definitive "nothing is kept for this Work" answer
+// of Continuity.
+var ErrNoContinuity = errors.New("the executor keeps nothing for this work")

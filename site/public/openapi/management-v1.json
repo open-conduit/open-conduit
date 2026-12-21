@@ -949,6 +949,28 @@
         ],
         "type": "object"
       },
+      "Continuity": {
+        "properties": {
+          "executor": {
+            "type": "string"
+          },
+          "outputs": {
+            "items": {
+              "$ref": "#/components/schemas/LiveOutput"
+            },
+            "type": "array"
+          },
+          "work_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "executor",
+          "outputs",
+          "work_id"
+        ],
+        "type": "object"
+      },
       "ControlRequest": {
         "additionalProperties": false,
         "properties": {
@@ -8095,6 +8117,77 @@
         "x-open-conduit-target": "work"
       }
     },
+    "/v1/work/{id}/clear-continuity": {
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "clearContinuity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyRequired"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ControlRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/WorkControl"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/work/{id}/clear-continuity",
+        "tags": [
+          "work"
+        ],
+        "x-open-conduit-idempotency-key": "required",
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "operate",
+        "x-open-conduit-target": "work"
+      }
+    },
     "/v1/work/{id}/config-candidate": {
       "get": {
         "operationId": "configCandidate",
@@ -8293,6 +8386,72 @@
         "x-open-conduit-role": "operate",
         "x-open-conduit-target": "work"
       }
+    },
+    "/v1/work/{id}/continuity": {
+      "get": {
+        "operationId": "workContinuity",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "description": "The most bytes of each output to return, from the end: a positive byte count up to 4 MiB (64 KiB by default).",
+            "in": "query",
+            "name": "tail",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Continuity"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/work/{id}/continuity",
+        "tags": [
+          "work"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "work"
+      },
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/work/{id}/hold": {
       "parameters": [

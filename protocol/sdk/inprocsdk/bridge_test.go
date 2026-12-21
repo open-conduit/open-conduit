@@ -484,6 +484,27 @@ type liveExecutor struct {
 	mu      sync.Mutex
 	attach  extension.ContainerAttachRequest
 	running bool
+	kept    string
+}
+
+func (e *liveExecutor) Continuity(_ context.Context, work domain.ID, tail int64) ([]extension.LiveOutput, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.kept == "" || work != "work/1" {
+		return nil, extension.ErrNoContinuity
+	}
+	return []extension.LiveOutput{{Name: "conversation", MediaType: "text/plain", Size: int64(len(e.kept)), Content: []byte(e.kept)[int64(len(e.kept))-tail:]}}, nil
+}
+func (e *liveExecutor) ClearContinuity(_ context.Context, work domain.ID) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return storage.ErrConflict
+	}
+	if work == "work/1" {
+		e.kept = ""
+	}
+	return nil
 }
 
 func (*liveExecutor) Capabilities() domain.Capabilities {
@@ -516,6 +537,42 @@ func (e *liveExecutor) ContainerAttach(_ context.Context, r extension.ContainerA
 	defer e.mu.Unlock()
 	e.attach = r
 	return extension.ContainerAttachSpec{Needs: extension.SandboxNeeds{Write: []string{r.Home}}, Launch: extension.SandboxLaunch{Argv: []string{"agent", "--resume"}, Dir: "/work", TTY: true}}, nil
+}
+
+// What an executor keeps for a Work crosses the wire (#1106): the bridge
+// declares the control, its outputs come back tailed, clearing is refused
+// under a running attempt, and nothing kept is ErrNoContinuity.
+func TestContinuityIsCarried(t *testing.T) {
+	x := &operated{live: liveExecutor{kept: "hello world", running: true}}
+	b, err := inprocsdk.New(x, protocol.Manifest{Version: "0.1.0", Command: []string{"operated"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.Extension().Manifest.Provides.Executors[0].Controls.Continuity {
+		t.Fatal("the continuity control is not declared")
+	}
+	h := sdktest.New(t, b.Extension())
+	ctx := context.Background()
+	p := protocol.ExecutorTargetParams{Executor: "operated", WorkID: "work/1", Tail: 5}
+	var out protocol.LiveResult
+	if err := h.Call(ctx, "executor.continuity", p, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Outputs) != 1 || string(out.Outputs[0].Content) != "world" || out.Outputs[0].Size != 11 {
+		t.Fatalf("continuity %+v", out)
+	}
+	if err := h.Call(ctx, "executor.clear_continuity", p, nil); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("clearing under a running attempt: %v, want ErrConflict", err)
+	}
+	x.live.mu.Lock()
+	x.live.running = false
+	x.live.mu.Unlock()
+	if err := h.Call(ctx, "executor.clear_continuity", p, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Call(ctx, "executor.continuity", p, &out); !errors.Is(err, extension.ErrNoContinuity) {
+		t.Fatalf("after clearing: %v, want ErrNoContinuity", err)
+	}
 }
 
 // An executor's live output and container attach cross the wire (#428):

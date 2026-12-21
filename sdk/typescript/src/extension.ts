@@ -1501,7 +1501,8 @@ export class Extension {
   /**
    * Registers an executor and declares it (manifest executors), with the
    * capabilities spec.capabilities names and the controls (stop, forget,
-   * sweep, live, attach, container_attach, interactive_launch) and
+   * sweep, live, attach, container_attach, interactive_launch,
+   * continuity) and
    * answers (resource_mode, playbook, version_probe, launch_needs,
    * folder_config) its
    * handlers give: a binding may then name it, its config checked through
@@ -2703,6 +2704,8 @@ export class Server {
       case "executor.forget":
       case "executor.attach":
       case "executor.live":
+      case "executor.continuity":
+      case "executor.clear_continuity":
       case "executor.container_attach":
       case "executor.interactive_launch": {
         const name = params(named, raw).executor ?? "";

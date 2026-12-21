@@ -122,6 +122,8 @@ var Methods = []Method{
 	{Name: "executor.container_attach", Direction: HostToExtension, Provides: "executors.container_attach", Contract: []string{"extension.ContainerAttachExecutor.ContainerAttach", "extension.ContainerAttachRequest", "extension.ContainerAttachSpec"}},
 	{Name: "executor.interactive_launch", Direction: HostToExtension, Provides: "executors.interactive_launch", Contract: []string{"extension.InteractiveLauncher.InteractiveLaunch", "extension.InteractiveLaunchRequest", "extension.InteractiveLaunchSpec"}},
 	{Name: "executor.live", Direction: HostToExtension, Provides: "executors.live", Contract: []string{"extension.LiveExecutor.Live", "extension.LiveOutput"}},
+	{Name: "executor.continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.Continuity"}},
+	{Name: "executor.clear_continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.ClearContinuity"}},
 	{Name: "execution.persist_recovery", Direction: ExtensionToHost, Provides: "executors", Contract: []string{"extension.RunRequest.PersistRecovery"}},
 
 	// Resources: the broker an executor sees, and providers.

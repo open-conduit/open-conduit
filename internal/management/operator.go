@@ -46,7 +46,105 @@ var (
 	ErrLiveUnsupported = errors.New("executor does not support live output")
 	// ErrNotLive means the run is not running (extension.ErrNotLive).
 	ErrNotLive = extension.ErrNotLive
+	// ErrContinuityUnsupported means the Work's executor doesn't show or
+	// clear what it keeps for a Work.
+	ErrContinuityUnsupported = errors.New("executor does not support continuity")
+	// ErrNoContinuity means the executor keeps nothing for the Work
+	// (extension.ErrNoContinuity).
+	ErrNoContinuity = extension.ErrNoContinuity
 )
+
+// Continuity shows and clears what an executor keeps for a Work between
+// attempts (extension.ContinuityExecutor), by executor registration.
+type Continuity interface {
+	Continuity(ctx context.Context, executor string, work domain.ID, tail int64) ([]extension.LiveOutput, error)
+	ClearContinuity(ctx context.Context, executor string, work domain.ID) error
+}
+
+// wireContinuity is what the Work's executor keeps for it between attempts.
+type wireContinuity struct {
+	WorkID   string           `json:"work_id"`
+	Executor string           `json:"executor"`
+	Outputs  []wireLiveOutput `json:"outputs"`
+}
+
+// workExecutor is the executor registration that ran the Work's latest
+// attempt: the one whose continuity its next attempt carries on.
+func (s *Server) workExecutor(ctx context.Context, work domain.ID) (string, error) {
+	var executor string
+	err := s.read(ctx, func(tx storage.Tx) error {
+		executor = ""
+		if _, err := tx.Work(work); err != nil {
+			return err
+		}
+		xs, err := tx.ListExecutions(work)
+		if err != nil {
+			return err
+		}
+		var latest uint32
+		for _, x := range xs {
+			if x.Attempt < latest {
+				continue
+			}
+			st, err := runtime.AttemptStateInTx(tx, x.ID)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			latest, executor = x.Attempt, st.Executor
+		}
+		return nil
+	})
+	if err == nil && executor == "" {
+		err = ErrNoContinuity
+	}
+	return executor, err
+}
+
+// workContinuity shows what the Work's executor keeps for it.
+func (s *Server) workContinuity(c *call) (int, *wireContinuity, error) {
+	tail, err := liveTail(c)
+	if err != nil {
+		return 0, nil, err
+	}
+	executor, err := s.workExecutor(c.ctx, domain.ID(c.params[0]))
+	if err != nil {
+		return 0, nil, err
+	}
+	if s.o.Continuity == nil {
+		return 0, nil, ErrContinuityUnsupported
+	}
+	outputs, err := s.o.Continuity.Continuity(c.ctx, executor, domain.ID(c.params[0]), tail)
+	if err != nil {
+		return 0, nil, err
+	}
+	return 200, &wireContinuity{WorkID: c.params[0], Executor: executor, Outputs: liveItems(outputs)}, nil
+}
+
+// clearContinuity has the Work's executor discard what it keeps for it.
+func (s *Server) clearContinuity(c *call, in *wireControlRequest) (int, *wireWorkControl, error) {
+	rev, reason, err := s.control(c, in)
+	if err != nil {
+		return 0, nil, err
+	}
+	work := domain.ID(c.params[0])
+	executor, err := s.workExecutor(c.ctx, work)
+	if err != nil {
+		return 0, nil, err
+	}
+	if s.o.Continuity == nil {
+		return 0, nil, ErrContinuityUnsupported
+	}
+	event, err := s.o.Control.ClearContinuity(c.ctx, work, rev, reason, c.key, func(ctx context.Context) error {
+		return s.o.Continuity.ClearContinuity(ctx, executor, work)
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return 202, &wireWorkControl{EventID: string(event), WorkID: c.params[0]}, nil
+}
 
 type wireHold struct {
 	EventID string `json:"event_id"`

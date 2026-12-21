@@ -1799,7 +1799,7 @@ export const ExecutorWaitParams = t.object(
 );
 export type ExecutorWaitParams = Infer<typeof ExecutorWaitParams>;
 
-/** The target of executor.interrupt, inject, stop, forget, attach and live. */
+/** The target of executor.interrupt, inject, stop, forget, attach, live, continuity and clear_continuity. */
 export const ExecutorTargetParams = t.object(
   {
     executor: t.string(),
@@ -1807,7 +1807,7 @@ export const ExecutorTargetParams = t.object(
     work_id: t.optional(t.string()),
     epoch: t.optional(t.integer()),
     event: t.optional(Event),
-    // executor.live's limit: at most the last tail bytes of each output.
+    // executor.live's and executor.continuity's limit: at most the last tail bytes of each output.
     tail: t.optional(t.integer()),
   },
   open,
@@ -3180,6 +3180,7 @@ export const Controls = t.object(
     container_attach: t.optional(t.boolean()),
     live: t.optional(t.boolean()),
     interactive_launch: t.optional(t.boolean()),
+    continuity: t.optional(t.boolean()),
   },
   open,
 );

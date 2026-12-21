@@ -18,6 +18,7 @@ export const Code = {
   NotAccepting: "not_accepting",
   NothingToAttach: "nothing_to_attach",
   NotLive: "not_live",
+  NoContinuity: "no_continuity",
   ResourceSetup: "resource_setup_failed",
   ResourceNotFound: "resource_not_found",
   ResourceExhausted: "resource_exhausted",

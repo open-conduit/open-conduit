@@ -246,6 +246,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			_, attach := x.(extension.AttachExecutor)
 			_, containerAttach := x.(extension.ContainerAttachExecutor)
 			_, live := x.(extension.LiveExecutor)
+			_, continuity := x.(extension.ContinuityExecutor)
 			launcher, interactive := x.(extension.InteractiveLauncher)
 			var launchNames []string
 			if interactive {
@@ -258,7 +259,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			_, folder := x.(extension.FolderConfigurer)
 			p.Executors = append(p.Executors, protocol.ExecutorDecl{Name: n, Pool: execs[n].Pool,
 				Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess},
-				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive},
+				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive, Continuity: continuity},
 				ResourceMode: moded, Playbook: playbook, VersionProbe: probe, LaunchNeeds: needs, FolderConfig: folder, LaunchNames: launchNames, Fields: slices.Clone(execs[n].Fields)})
 		}
 	}

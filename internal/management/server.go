@@ -116,6 +116,9 @@ type Options struct {
 	// Live returns a running attempt's output so far from its executor
 	// registration (ErrLiveUnsupported, ErrNotLive).
 	Live func(ctx context.Context, executor string, execution domain.ID, tail int64) ([]extension.LiveOutput, error)
+	// Continuity shows and clears what a Work's executor registration keeps
+	// for it between attempts (ErrContinuityUnsupported, ErrNoContinuity).
+	Continuity Continuity
 	// AdmitTrace refuses a route trace's Event that acceptance would refuse
 	// from its source: a type the source never sends, or a payload its
 	// extension may not write (optional: without it only the envelope is
@@ -270,6 +273,10 @@ func mapError(err error) *apiError {
 		return fail(409, "not_live", "the run is not running; its output is in its artifacts")
 	case errors.Is(err, ErrLiveUnsupported):
 		return fail(422, "live_unsupported", "the run's executor does not show output while it runs")
+	case errors.Is(err, ErrNoContinuity):
+		return fail(409, "no_continuity", "the Work's executor keeps nothing for it")
+	case errors.Is(err, ErrContinuityUnsupported):
+		return fail(422, "continuity_unsupported", "the Work's executor does not show or clear what it keeps for the Work")
 	case errors.Is(err, config.ErrUnknownInclude):
 		return fail(404, "not_found", "no submitted include of that name; the config file declares it as an include with a name and parent")
 	case errors.Is(err, ErrFragmentConflict):
@@ -603,6 +610,7 @@ var routes = []route{
 	{"GET", []string{"work", "*", "actions"}, targetWork, false, false, respond((*Server).listWorkActions)},
 	{"GET", []string{"scopes", "*", "actions"}, targetScope, false, false, respond((*Server).listScopeActions)},
 	{"GET", []string{"work", "*", "panels"}, targetWork, false, false, respond((*Server).listWorkPanels)},
+	{"GET", []string{"work", "*", "continuity"}, targetWork, false, false, respond((*Server).workContinuity)},
 	// A WebSocket opens with a GET, but this acts on the Work: requiredRole
 	// and audited treat it as the control it is.
 	{"GET", []string{"work", "*", "terminal"}, targetWork, false, false, raw((*Server).openTerminal, 101)},
@@ -638,6 +646,7 @@ var routes = []route{
 	{"POST", []string{"work", "*", "interrupt"}, targetWork, true, true, accept((*Server).interruptWork, 202)},
 	{"POST", []string{"work", "*", "release"}, targetWork, true, true, accept((*Server).releaseWork, 202)},
 	{"POST", []string{"work", "*", "attach"}, targetWork, true, true, accept((*Server).attachWork)},
+	{"POST", []string{"work", "*", "clear-continuity"}, targetWork, true, true, accept((*Server).clearContinuity, 202)},
 	{"POST", []string{"work", "*", "container-attach"}, targetWork, true, true, accept((*Server).containerAttach)},
 	{"POST", []string{"work", "*", "container-detach"}, targetWork, true, true, accept((*Server).containerDetach)},
 	{"POST", []string{"work", "*", "actions", "*", "*"}, targetWork, true, true, accept((*Server).invokeWorkAction, 200, 201)},

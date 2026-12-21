@@ -259,12 +259,53 @@ describe("executor", () => {
     });
   });
 
+  it("shows and clears what it keeps for a Work", async () => {
+    const kept = new Map([["work-1", "hello world"]]);
+    const ext = extension("ref", { version: "0.1.0" });
+    ext.executor("ref", {
+      capabilities: { toolbelt: "none" },
+      config: t.object({}),
+      run: async () => {
+        throw new ProtocolError(Code.Unsupported);
+      },
+      recover: async () => {
+        throw new ProtocolError(Code.NotAdoptable);
+      },
+      continuity: {
+        show: async (work, tail) => {
+          const text = kept.get(work);
+          if (text === undefined) throw new ProtocolError(Code.NoContinuity);
+          return [
+            {
+              name: "conversation",
+              mediaType: "text/plain",
+              size: text.length,
+              content: tail > 0 ? text.slice(-tail) : text,
+            },
+          ];
+        },
+        clear: async (work) => {
+          kept.delete(work);
+        },
+      },
+    });
+    const h = await testHost(ext);
+    after(() => h.close());
+    const x = h.executor("ref");
+    const [out] = (await x.continuity("work-1", 5)).outputs;
+    assert.equal(out?.size, 11);
+    assert.equal(Buffer.from(out?.content ?? "", "base64").toString(), "world");
+    await x.clearContinuity("work-1");
+    await assert.rejects(x.continuity("work-1"), { code: Code.NoContinuity });
+  });
+
   it("refuses a control the manifest doesn't declare without calling", async () => {
     const h = await testHost(reference().ext);
     after(() => h.close());
     const x = h.executor("ref");
     await assert.rejects(x.stop("e", 1), { code: Code.Unsupported });
     await assert.rejects(x.live("e"), { code: Code.Unsupported });
+    await assert.rejects(x.continuity("w"), { code: Code.Unsupported });
     await assert.rejects(x.resume(auto("e"), {}), { code: Code.Unsupported });
   });
 
