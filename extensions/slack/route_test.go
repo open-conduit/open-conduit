@@ -121,7 +121,7 @@ func TestRouteSelectsConversationInput(t *testing.T) {
 		if c.edit != nil {
 			c.edit(&p)
 		}
-		if d := match(t, sc, event(t, c.typ, p, at.Add(time.Hour)), w); d.Match != c.input || d.Kind != "" {
+		if d := match(t, sc, event(t, c.typ, p, at.Add(time.Hour)), w); d.Match != c.input || d.Kind != "" || d.Renew != (c.typ == slack.TypeMessageHuman) {
 			t.Fatalf("%s: %+v", c.name, d)
 		}
 	}

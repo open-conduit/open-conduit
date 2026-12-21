@@ -14,6 +14,10 @@ import (
 const retryNamespace = "core.scheduler.eligibility"
 const retryEventsNamespace = "core.scheduler.retry.events"
 
+// permanentFailure is the BlockedReason of Work whose attempt failed in a
+// way its executor says trying again can't cure (extension.Result.Permanent).
+const permanentFailure = "permanent_failure"
+
 var ErrNotEligible = errors.New("work is not eligible for an attempt")
 
 type RetryPolicy struct {
@@ -126,6 +130,36 @@ func resetRetryInTx(tx storage.Tx, work domain.ID) error {
 	}
 	return tx.Delete(retryNamespace, identity(string(work)))
 }
+
+// retriesSpent reports whether state is Work whose automatic retries are
+// spent, which only a retry or renewing input starts again. An operator's
+// cancellation and a causal refusal block it for another reason.
+func (state RetryState) retriesSpent() bool {
+	return state.Exhausted && (state.BlockedReason == "" || state.BlockedReason == permanentFailure)
+}
+
+// renewRetryInTx gives Work whose automatic retries are spent a fresh retry
+// budget for input a, which asked for one (extension.RouteDecision.Renew),
+// and reports whether it did. Input accepted before the failure renews
+// nothing, as a manual retry from before it doesn't. A hold is its own
+// record, so held Work stays held.
+func renewRetryInTx(tx storage.Tx, work domain.ID, a domain.AcceptedEvent) (bool, error) {
+	state, err := retryState(tx, work)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !state.retriesSpent() || a.Sequence <= state.FailureSequence {
+		return false, nil
+	}
+	// The rest of the record stays: it fences a duplicate failure of the
+	// same attempt. The input's ID links the renewal to it in telemetry.
+	state.Blocked, state.Exhausted, state.BlockedReason, state.FailureCount = false, false, "", 0
+	state.TimerID, state.EligibleAt, state.RetryEventID = "", time.Time{}, a.Event.ID
+	return true, putJSON(tx, retryNamespace, identity(string(work)), state)
+}
 func (s *Scheduler) failureInTx(tx storage.Tx, x domain.Execution, result extension.Result, now time.Time) error {
 	return s.failureWithHintInTx(tx, x, result, now, nil)
 }
@@ -190,7 +224,7 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 		// than arm retries that cannot help, and say so: one failure of a
 		// longer budget is otherwise indistinguishable from a policy bug. A
 		// manual retry still runs, and clears the reason.
-		state.Exhausted, state.BlockedReason = true, "permanent_failure"
+		state.Exhausted, state.BlockedReason = true, permanentFailure
 	}
 	w.State = domain.WorkReady
 	if state.Exhausted && policy.TerminalOnExhaustion {

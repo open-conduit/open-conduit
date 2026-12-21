@@ -28,7 +28,7 @@ func (manualRoute) Match(_ context.Context, in extension.RouteInput) (extension.
 		return extension.Skip("a core event is never operator input"), nil
 	}
 	if in.Work != nil {
-		return extension.RouteDecision{Match: true, Reason: "an operator's event for existing Work"}, nil
+		return extension.RouteDecision{Match: true, Renew: true, Reason: "an operator's event for existing Work"}, nil
 	}
 	if e.CorrelationKey == nil {
 		return extension.Skip("the event names no Work or key"), nil

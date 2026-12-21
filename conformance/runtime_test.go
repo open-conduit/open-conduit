@@ -62,6 +62,35 @@ func (h deliverAlways) Match(ctx context.Context, in extension.RouteInput) (exte
 	return d, err
 }
 
+// neverRenews is a router that ignores RouteDecision.Renew, and alwaysRenews
+// one that renews for any input.
+type neverRenews struct{ extension.RouteHandler }
+
+func (h neverRenews) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+	d, err := h.RouteHandler.Match(ctx, in)
+	d.Renew = false
+	return d, err
+}
+
+type alwaysRenews struct{ extension.RouteHandler }
+
+func (h alwaysRenews) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+	d, err := h.RouteHandler.Match(ctx, in)
+	d.Renew = true
+	return d, err
+}
+
+// withHandlers wraps every route's handler.
+func withHandlers(wrap func(extension.RouteHandler) extension.RouteHandler) func(conformance.RuntimeOptions) conformance.RuntimeOptions {
+	return func(o conformance.RuntimeOptions) conformance.RuntimeOptions {
+		o.Routes = slices.Clone(o.Routes)
+		for i := range o.Routes {
+			o.Routes[i].Handler = wrap(o.Routes[i].Handler)
+		}
+		return o
+	}
+}
+
 func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 	for _, test := range []struct {
 		name, diagnostic string
@@ -74,14 +103,9 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		}, nil},
 		{"wait_event_registration_orders", "invalid", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return brokenWake{d} }, nil, nil},
 		{"causal_depth_rate_replay_and_clock", "chain depth bound bypassed", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return unboundedChain{d} }, nil, nil},
-		{"attach_without_input", "attach audit missing", nil, nil, func(o conformance.RuntimeOptions) conformance.RuntimeOptions {
-			routes := slices.Clone(o.Routes)
-			for i := range routes {
-				routes[i].Handler = deliverAlways{routes[i].Handler}
-			}
-			o.Routes = routes
-			return o
-		}},
+		{"attach_without_input", "attach audit missing", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
+		{"input_renews_spent_retries", "did not start work whose retries are spent", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return neverRenews{h} })},
+		{"input_renews_spent_retries", "ordinary input renewed spent retries", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return alwaysRenews{h} })},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			found := false

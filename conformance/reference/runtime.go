@@ -228,6 +228,11 @@ func (r *Runtime) Route(id domain.ID) error {
 				return err
 			}
 		}
+		if policy != "drop" && decision.Renew {
+			if err := r.renew(tx, w.ID); err != nil {
+				return err
+			}
+		}
 		// inject/interrupt are durable delivery intents here. This double does not
 		// pretend that committing intent has called or interrupted a real process.
 		return tx.MarkRouted(id, w.ID, policy)
@@ -531,6 +536,25 @@ func (r *Runtime) fail(tx storage.Tx, x domain.Execution) error {
 	}
 	e := domain.Event{ID: domain.ID(fmt.Sprintf("%s/retry/%d", w.ID, x.Attempt)), Type: "core.retry.due", Source: "core.retry", DeliveryID: fmt.Sprintf("%s/%d", w.ID, x.Attempt), CausationID: x.TriggerID, WorkID: w.ID, OccurredAt: r.clock.Now(), ReceivedAt: r.clock.Now()}
 	return tx.PutTimer(domain.Timer{ID: domain.ID("retry/" + string(w.ID)), FireAt: r.clock.Now().Add(time.Duration(failures) * 5 * time.Minute), Event: e}, 0)
+}
+
+// renew gives Work whose failure budget is spent a fresh one.
+func (r *Runtime) renew(tx storage.Tx, id domain.ID) error {
+	data, err := tx.Get("runtime.failures", string(id))
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	failures, err := strconv.Atoi(string(data))
+	if err != nil || failures < r.options.MaxAttempts {
+		return err
+	}
+	if err := tx.Delete("runtime.failures", string(id)); err != nil {
+		return err
+	}
+	return tx.Delete("runtime.blocked", string(id))
 }
 func (r *Runtime) Fail(ref domain.LeaseRef) error {
 	return r.tx(&ref, func(tx storage.Tx) error {

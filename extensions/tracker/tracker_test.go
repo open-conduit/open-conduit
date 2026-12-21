@@ -93,8 +93,11 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, account, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("the agent account's note handed back")
 	}
-	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, other, "issue/ENG-1"), w, domain.Route{}); !d.Match {
-		t.Fatal("another Work's note is input")
+	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, other, "issue/ENG-1"), w, domain.Route{}); !d.Match || d.Renew {
+		t.Fatalf("another Work's note is input that renews nothing: %+v", d)
+	}
+	if d := match(event(t, tt.CommentHuman, tt.SchemaComment, human, "issue/ENG-1"), w, domain.Route{}); !d.Match || !d.Renew {
+		t.Fatalf("a person's comment renews spent retries: %+v", d)
 	}
 	if d := match(event(t, tt.CommentBot, tt.SchemaComment, human, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("bot comments are never input")

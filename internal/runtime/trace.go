@@ -326,12 +326,20 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 	w := *s.work
 	var policy, reason string
 	var target *domain.Execution
+	var renews bool
 	if err = r.transact(ctx, nil, func(tx storage.Tx) error {
 		var e error
 		if route, e = r.deliveryRouteInTx(tx, p, w, s.scope); e != nil {
 			return e
 		}
-		policy, reason, target, e = r.policyInTx(tx, route, w, s.scope)
+		if policy, reason, target, e = r.policyInTx(tx, route, w, s.scope); e != nil || !p.renews() {
+			return e
+		}
+		state, e := retryState(tx, w.ID)
+		if errors.Is(e, storage.ErrNotFound) {
+			return nil
+		}
+		renews = state.retriesSpent()
 		return e
 	}); err != nil {
 		return out, err
@@ -344,6 +352,9 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 		out.Effect.Detail = policy + " into " + string(w.ID) + "'s running attempt " + string(target.ID)
 	default:
 		out.Effect.Detail = "queued for " + string(w.ID) + "'s next turn (it is " + string(w.State) + ")"
+		if renews {
+			out.Effect.Detail += ", with a fresh retry budget since its retries are spent"
+		}
 	}
 	if route.Binding != p.selected.Binding {
 		out.Effect.Detail += " on " + route.Binding + ", the binding " + string(w.ID) + " runs on, not the route's " + p.selected.Binding
