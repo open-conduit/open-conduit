@@ -15,13 +15,13 @@ jobs:
   # skipped when there is nothing for it to check, and check gates them all.
   # Pushes to main check everything.
   changes:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       code: ${{ steps.diff.outputs.code }}
       docs: ${{ steps.diff.outputs.docs }}
       workflows: ${{ steps.diff.outputs.workflows }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
@@ -57,9 +57,9 @@ jobs:
   static:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -79,11 +79,11 @@ jobs:
   unit:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       GOFLAGS: -count=1
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -97,11 +97,11 @@ jobs:
   rerun:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     env:
       GOFLAGS: -count=1
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -117,9 +117,9 @@ jobs:
   replication:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -134,9 +134,9 @@ jobs:
   postgres:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -163,9 +163,9 @@ jobs:
             shards: 7 8 9
           - group: 4
             shards: 10 11 12
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -182,9 +182,9 @@ jobs:
   certify:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -209,7 +209,7 @@ jobs:
   check:
     needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, workflows]
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
       - env:
           RESULTS: ${{ toJSON(needs.*.result) }}
@@ -224,9 +224,9 @@ jobs:
   ts-node22:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-node@v7
         with:
           node-version: '22.18'
@@ -235,9 +235,9 @@ jobs:
   cross-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -250,7 +250,8 @@ jobs:
           key: ${{ steps.go.outputs.key }}
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
-  # restriction on unprivileged user namespaces relaxed for the job.
+  # restriction on unprivileged user namespaces relaxed for the job where the
+  # kernel has it (Blacksmith runner kernels do not).
   # macos-latest is off while GitHub is short of macOS runners; add it back
   # to the matrix to restore the macOS run. OPEN_CONDUIT_SANDBOX_TESTS makes
   # a missing srt fail the tests instead of skipping them.
@@ -260,12 +261,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
+        os: [blacksmith-4vcpu-ubuntu-2404]
     runs-on: ${{ matrix.os }}
     env:
       OPEN_CONDUIT_SANDBOX_TESTS: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -278,7 +279,9 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap socat ripgrep
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && !cancelled()
@@ -297,9 +300,9 @@ jobs:
   container:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -320,9 +323,9 @@ jobs:
   docs-check:
     needs: changes
     if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code != 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
@@ -334,9 +337,9 @@ jobs:
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
@@ -347,13 +350,17 @@ jobs:
         with:
           version: "~> v2"
           install-only: true
+      # The QEMU emulators make image registers for linux/arm64 only reach a
+      # builder when binfmt_misc is mounted on the host, which Blacksmith
+      # runners don't do at boot.
+      - run: mountpoint -q /proc/sys/fs/binfmt_misc || sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
       - run: make release-snapshot
   workflows:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v7
+      - uses: useblacksmith/checkout@v1
       - uses: ./.github/actions/go
         id: go
         with:
