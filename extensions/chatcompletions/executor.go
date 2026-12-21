@@ -580,8 +580,11 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 				th.Oversize = true
 				_ = save()
 			}
+			// A refusal that names no time to come back carries no hint, so
+			// it is retried on the runtime's retry delays: a hint without a
+			// time means a usage limit, which waits far longer.
 			var hint *extension.RetryHint
-			if re.Limited {
+			if re.ResetAt != nil {
 				hint = &extension.RetryHint{ResetAt: re.ResetAt}
 			}
 			s.status = re.Status

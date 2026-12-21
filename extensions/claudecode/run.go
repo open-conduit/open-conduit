@@ -187,7 +187,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		if reset.Before(now) {
 			reset = now
 		}
-		return e.preset(ctx, rn, cfg.StatusSchema, "usage_limit_hold", "the usage limit holds turns until "+limit.Until.Format(time.RFC3339), &extension.RetryHint{ResetAt: &reset})
+		return e.preset(ctx, rn, cfg.StatusSchema, "usage_limit_hold", "the usage limit holds turns until "+limit.Until.Format(time.RFC3339), limitHint(&reset, now))
 	}
 	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
@@ -1225,14 +1225,14 @@ func resultData(schema string, f resultFields) domain.Payload {
 // (building, review, help, done) hands it back (handoff: Work returns to ready
 // for the next accepted input); errors fail it, a usage limit with a retry
 // hint at its reset.
-func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint) {
+func mapOutcome(p parsed, f *resultFields, now time.Time) (domain.Outcome, *extension.RetryHint) {
 	f.Models, f.ModelCalls, f.ToolCalls, f.Tokens = p.Models, p.ModelCalls, p.ToolCalls, p.Tokens
 	if !p.OK {
 		f.Reason = "error"
 		var hint *extension.RetryHint
 		if p.Limited {
 			f.Reason, f.Limited, f.ResetsAt = "usage_limit", true, p.ResetsAt
-			hint = &extension.RetryHint{ResetAt: p.ResetsAt}
+			hint = limitHint(p.ResetsAt, now)
 		}
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(p.Error, 300)}, hint
 	}
@@ -1396,11 +1396,11 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 	p = end.parsed
 	if p.Limited && p.ResetsAt != nil && p.ResetsAt.Before(now) {
 		// Core accepts a reset at most its margin in the past; one already
-		// gone retries after the margin.
+		// gone retries after the grace.
 		p.ResetsAt = &now
 	}
 	p.Asked = turn.Asked
-	outcome, hint := mapOutcome(p, &f)
+	outcome, hint := mapOutcome(p, &f, now)
 	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint}
 	// claude echoed these injected inputs back (--replay-user-messages): the
 	// running turn took them in, so core need not present them again.

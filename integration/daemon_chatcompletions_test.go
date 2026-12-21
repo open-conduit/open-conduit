@@ -34,9 +34,9 @@ type chatRequest struct {
 // tools are listed from the grant (the notes package's operation and the
 // granted builtins); a call goes through the toolbelt to the package; wait
 // parks the Work; the wake resumes the conversation with the history
-// replayed; a 429 ends that attempt with a retry hint, from which the
-// runtime schedules its retry; and the retry, taken at once with the
-// operator's retry control, carries the turn on to its declared outcome.
+// replayed; a 503 naming a time seconds away ends that attempt with a retry
+// hint; and the retry, which the runtime makes seconds after that time,
+// carries the turn on to its declared outcome.
 func TestDaemonChatCompletionsExecution(t *testing.T) {
 	if testing.Short() {
 		t.Skip("daemon with installed packages")
@@ -47,10 +47,11 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 
 	var mu sync.Mutex
 	var got []chatRequest
+	var gotAt []time.Time
 	replies := []string{
 		toolCalls(`{"id":"c1","type":"function","function":{"name":"notes_lookup","arguments":"{\"id\":\"missing\"}"}}`),
 		toolCalls(`{"id":"c2","type":"function","function":{"name":"wait","arguments":"{\"match\":{\"types\":[\"drill.more\"],\"keys\":[{\"source\":\"drill\",\"external_id\":\"one\"}]},\"description\":\"more from drill\"}"}}`),
-		"429",
+		"503",
 		toolCalls(`{"id":"c3","type":"function","function":{"name":"declare_outcome","arguments":"{\"kind\":\"completed\",\"summary\":\"all done\"}"}}`),
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,16 +70,16 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 			req.tools = append(req.tools, tool.Function.Name)
 		}
 		mu.Lock()
-		got = append(got, req)
+		got, gotAt = append(got, req), append(gotAt, time.Now())
 		reply := `{"error":{"message":"script exhausted"}}`
 		if len(replies) > 0 {
 			reply, replies = replies[0], replies[1:]
 		}
 		mu.Unlock()
-		if reply == "429" {
-			w.Header().Set("Retry-After", "1")
-			w.WriteHeader(http.StatusTooManyRequests)
-			_, _ = io.WriteString(w, `{"error":{"message":"rate limited"}}`)
+		if reply == "503" {
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, `{"error":{"message":"overloaded"}}`)
 			return
 		}
 		_, _ = io.WriteString(w, reply)
@@ -140,33 +141,42 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 	}
 
 	// The wake resumes the conversation; its first request is refused as
-	// rate limited, which ends the attempt with a retry hint: the runtime
-	// schedules the retry at the provider's reset, with its margin.
+	// for now, which ends the attempt with a retry hint: the runtime retries
+	// it seconds after the time the provider named.
 	submit("drill.more", "d2")
-	var limited client.Run
-	d.Until("the rate-limited attempt's retry scheduled", extensiontest.Deadline, func() bool {
+	var refused client.Run
+	d.Until("the refused attempt's retry scheduled", extensiontest.Deadline, func() bool {
 		runs, err := c.Runs(context.Background(), url.Values{"work_id": {work().ID}})
 		if err != nil || len(runs.Items) == 0 {
 			return false
 		}
-		limited = runs.Items[0]
-		return limited.State == "failed" && limited.Retry != nil && limited.Retry.EligibleAt != ""
+		// The retry may already be running beside it.
+		for _, r := range runs.Items {
+			if r.State == "failed" && r.Retry != nil && r.Retry.EligibleAt != "" {
+				refused = r
+				return true
+			}
+		}
+		return false
 	})
-	if limited.Outcome == nil || limited.Outcome.Data == nil || !strings.Contains(string(limited.Outcome.Data.Data), `"reason":"rate_limit"`) || limited.Retry.FailureCount != 1 {
-		t.Fatalf("the rate-limited attempt: %+v %+v", limited.Outcome, limited.Retry)
+	if refused.Outcome == nil || refused.Outcome.Data == nil || !strings.Contains(string(refused.Outcome.Data.Data), `"reason":"provider_unavailable"`) || refused.Retry.FailureCount != 1 {
+		t.Fatalf("the refused attempt: %+v %+v", refused.Outcome, refused.Retry)
 	}
-	if at, err := time.Parse(time.RFC3339, limited.Retry.EligibleAt); err != nil || time.Until(at) < time.Minute {
-		t.Fatalf("the retry is due at %q, want the reset plus the runtime's margin", limited.Retry.EligibleAt)
+	if at, err := time.Parse(time.RFC3339, refused.Retry.EligibleAt); err != nil || time.Until(at) > 10*time.Second {
+		t.Fatalf("the retry is due at %q, want seconds after the provider's time", refused.Retry.EligibleAt)
 	}
-	// Rather than wait for it, the operator retries now; the new attempt
-	// carries the open turn on to its declared outcome.
-	if _, err := c.RetryWork(context.Background(), work().ID, work().Revision, "drill", "retry-1"); err != nil {
-		t.Fatal(err)
-	}
+	// The new attempt carries the open turn on to its declared outcome.
 	w := d.WaitWork(work().ID, "completed")
 	all := requests()
 	if len(all) != 4 {
 		t.Fatalf("%d requests, want 4", len(all))
+	}
+	mu.Lock()
+	answered := gotAt[3].Sub(gotAt[2])
+	mu.Unlock()
+	t.Logf("retried %v after the refusal", answered)
+	if answered < 2*time.Second || answered > 10*time.Second {
+		t.Fatalf("retried %v after the refusal, want within ten seconds and not before the provider's time", answered)
 	}
 	woken, retried := all[2].messages, all[3].messages
 	since := fmt.Sprint(woken[len(woken)-1]["content"])
@@ -174,8 +184,8 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 		t.Fatalf("the wake did not replay the conversation: %d messages after %d, last %q", len(woken), len(first[1].messages), since)
 	}
 	// The retry carries the same conversation on: what the wake showed is
-	// not shown again, and the one new input, the operator's retry, is.
-	if len(retried) != len(woken)+1 || !strings.Contains(fmt.Sprint(retried[len(retried)-1]["content"]), "core.manual.retry") || strings.Count(fmt.Sprint(retried), "drill.more") != strings.Count(fmt.Sprint(woken), "drill.more") {
+	// not shown again, and the one new input, the retry, is.
+	if len(retried) != len(woken)+1 || !strings.Contains(fmt.Sprint(retried[len(retried)-1]["content"]), "core.retry.due") || strings.Count(fmt.Sprint(retried), "drill.more") != strings.Count(fmt.Sprint(woken), "drill.more") {
 		t.Fatalf("the retry changed the conversation: %d messages, then %d: %v", len(woken), len(retried), retried[len(retried)-1])
 	}
 
@@ -183,7 +193,7 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var retried429, completed bool
+	var retried503, completed bool
 	for _, r := range runs.Items {
 		if r.Outcome == nil || r.Outcome.Data == nil {
 			continue
@@ -193,10 +203,10 @@ func TestDaemonChatCompletionsExecution(t *testing.T) {
 			Rounds []any  `json:"rounds"`
 		}
 		_ = json.Unmarshal(r.Outcome.Data.Data, &data)
-		retried429 = retried429 || r.Outcome.Kind == "failed" && data.Reason == "rate_limit"
+		retried503 = retried503 || r.Outcome.Kind == "failed" && data.Reason == "provider_unavailable"
 		completed = completed || r.Outcome.Kind == "completed" && data.Reason == "declared" && len(data.Rounds) == 1 && r.Usage != nil && r.Usage.InputTokens != nil
 	}
-	if !retried429 || !completed {
+	if !retried503 || !completed {
 		raw, _ := json.Marshal(runs.Items)
 		t.Fatalf("runs: %s", raw)
 	}

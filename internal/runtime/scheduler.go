@@ -2134,7 +2134,7 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 	if errors.As(cause, &provider) {
 		value := provider.RetryHint()
 		hint = &value
-		if _, err := RetryDelay(s.now(), value); err != nil {
+		if _, err := RetryDelay(s.now(), value, 1); err != nil {
 			return err
 		}
 	}

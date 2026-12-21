@@ -51,24 +51,43 @@ func normalizeRetryPolicy(p RetryPolicy) (RetryPolicy, error) {
 	return p, nil
 }
 
-// RetryHint is generic executor classification. A known reset receives two
-// minutes of margin; an unknown reset waits thirty minutes. Invalid or excessive
-// hints are rejected rather than silently producing immediate retries.
+// The margin a retry leaves past a known reset: a quarter of the wait,
+// within these bounds.
+const (
+	minRetryMargin = 2 * time.Second
+	maxRetryMargin = 2 * time.Minute
+)
+
+// RetryHint is generic executor classification: when a retryable limit
+// lifts, or that nobody knows.
 type RetryHint = extension.RetryHint
 type RetryHintProvider = extension.RetryHintProvider
 
-func RetryDelay(now time.Time, h RetryHint) (time.Duration, error) {
+// RetryDelay is how long to wait after the Work's failures-th consecutive
+// failure, one carrying the hint. A known reset is retried a margin after it,
+// scaled to the wait so a reset seconds away is retried seconds after it. A
+// Work that had already failed gets the whole margin: resets that keep
+// coming too soon neither spend its budget in seconds nor retry standing
+// Work, which has no budget, in a tight loop. An unknown reset waits thirty
+// minutes. Invalid or excessive hints are rejected rather than silently
+// producing immediate retries.
+func RetryDelay(now time.Time, h RetryHint, failures int) (time.Duration, error) {
 	if h.ResetAt == nil {
 		return 30 * time.Minute, nil
 	}
 	if h.ResetAt.IsZero() {
 		return 0, storage.ErrInvalid
 	}
-	delay := h.ResetAt.Sub(now) + 2*time.Minute
-	if delay <= 0 || delay > 365*24*time.Hour {
+	wait := h.ResetAt.Sub(now)
+	if wait <= -maxRetryMargin || wait > 365*24*time.Hour-maxRetryMargin {
 		return 0, storage.ErrInvalid
 	}
-	return delay, nil
+	if failures > 1 {
+		return wait + maxRetryMargin, nil
+	}
+	// A reset may have just passed by the time the failure lands.
+	wait = max(wait, 0)
+	return wait + min(max(wait/4, minRetryMargin), maxRetryMargin), nil
 }
 
 type RetryState struct {
@@ -218,7 +237,7 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	if !state.Exhausted && retryable {
 		var delay time.Duration
 		if hint != nil {
-			delay, err = RetryDelay(now, *hint)
+			delay, err = RetryDelay(now, *hint, failures)
 			if err != nil {
 				return err
 			}

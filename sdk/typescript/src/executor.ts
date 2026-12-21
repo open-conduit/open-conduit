@@ -102,7 +102,12 @@ export interface ExecutorResult {
   usage?: UsageRecord;
   /** Artifacts the attempt published (host.createArtifact's refs). */
   artifacts?: ArtifactRef[];
-  /** A failed outcome that is a retryable limit, with when it resets when known. */
+  /**
+   * A failed outcome that is a retryable limit, with when it resets. Open
+   * Conduit retries shortly after `resetAt`, or after thirty minutes without
+   * one. For a passing refusal that names no time, leave `retry` out, so the
+   * configured retry delays apply.
+   */
   retry?: { resetAt?: Date | string };
   /** A failed outcome trying again can't cure (the config is wrong). */
   permanent?: boolean;

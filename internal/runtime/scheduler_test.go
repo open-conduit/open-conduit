@@ -476,12 +476,38 @@ func TestProductionSchedulerRetryHintValidation(t *testing.T) {
 	past := f.Clock.Now().Add(-3 * time.Minute)
 	tooFar := f.Clock.Now().Add(366 * 24 * time.Hour)
 	for _, hint := range []runtime.RetryHint{{ResetAt: &zero}, {ResetAt: &past}, {ResetAt: &tooFar}} {
-		if _, err := runtime.RetryDelay(f.Clock.Now(), hint); !errors.Is(err, storage.ErrInvalid) {
+		if _, err := runtime.RetryDelay(f.Clock.Now(), hint, 1); !errors.Is(err, storage.ErrInvalid) {
 			t.Fatalf("invalid retryhint accepted: %+v %v", hint, err)
 		}
 	}
-	if delay, err := runtime.RetryDelay(f.Clock.Now(), runtime.RetryHint{}); err != nil || delay != 30*time.Minute {
+	if delay, err := runtime.RetryDelay(f.Clock.Now(), runtime.RetryHint{}, 1); err != nil || delay != 30*time.Minute {
 		t.Fatalf("unknown reset delay: %v %v", delay, err)
+	}
+}
+
+// TestRetryDelayMargin: the margin past a known reset follows the wait, from
+// two seconds to two minutes, and a repeated failure gets all of it.
+func TestRetryDelayMargin(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, c := range []struct {
+		wait     time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{-time.Second, 1, 2 * time.Second},
+		{0, 1, 2 * time.Second},
+		{2 * time.Second, 1, 4 * time.Second},
+		{time.Minute, 1, 75 * time.Second},
+		{8 * time.Minute, 1, 10 * time.Minute},
+		{5 * time.Hour, 1, 5*time.Hour + 2*time.Minute},
+		{2 * time.Second, 2, 2*time.Minute + 2*time.Second},
+		{-time.Second, 2, 2*time.Minute - time.Second},
+		{5 * time.Hour, 2, 5*time.Hour + 2*time.Minute},
+	} {
+		reset := now.Add(c.wait)
+		if got, err := runtime.RetryDelay(now, runtime.RetryHint{ResetAt: &reset}, c.failures); err != nil || got != c.want {
+			t.Errorf("reset in %v after %d failures: %v %v, want %v", c.wait, c.failures, got, err, c.want)
+		}
 	}
 }
 

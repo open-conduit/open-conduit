@@ -631,6 +631,24 @@ func TestInterjectionEchoedAsTheTurnEnds(t *testing.T) {
 	}
 }
 
+// TestNearUsageLimitClearsItsHold: a reset minutes away is hinted at the end
+// of the hold it starts, since core's margin past it may be shorter than the
+// hold's grace and a retry inside the hold would only fail again.
+func TestNearUsageLimitClearsItsHold(t *testing.T) {
+	h := newHarness(t)
+	reset := h.clock.Now().Add(time.Minute).Truncate(time.Second)
+	h.mode("limit")
+	e := h.executor()
+	cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_RESET": strconv.FormatInt(reset.Unix(), 10)}}
+	for i, reason := range []string{"usage_limit", "usage_limit_hold"} {
+		r, _ := h.request("work/n", "exec-n-"+strconv.Itoa(i), 1, cfg)
+		res := h.run(e, r)
+		if res.RetryHint == nil || res.RetryHint.ResetAt == nil || !res.RetryHint.ResetAt.Equal(reset.Add(2*time.Minute)) || dataOf(t, res).Reason != reason {
+			t.Fatalf("%s: %+v hint %+v", reason, res.Outcome, res.RetryHint)
+		}
+	}
+}
+
 // TestUsageLimitDelaysTurns: a turn stopped by the usage limit fails with a
 // retry hint at the reset, is not counted against its trial, and holds every
 // later turn on the executor (another Work's included) without launching it.
