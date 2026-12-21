@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/conformance/reference"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/codex"
@@ -66,6 +67,7 @@ var codexPolicy = strings.NewReplacer(`"~/.claude-sandboxed"`, `"~/.codex-sandbo
 func codexLab(t *testing.T) (*sandboxLab, string, string) {
 	t.Helper()
 	l := newSandboxLab(t, "codex")
+	l.codexStore = reference.New()
 	own := filepath.Join(l.home, ".codex-sandboxed")
 	for _, d := range []string{own, filepath.Join(l.home, ".codex")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -85,7 +87,7 @@ func codexLab(t *testing.T) (*sandboxLab, string, string) {
 
 func (l *sandboxLab) codex(t *testing.T) *codex.Executor {
 	t.Helper()
-	e, err := codex.New(codex.Options{StateDir: l.execState, Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.home} },
+	e, err := codex.New(codex.Options{StateDir: l.execState, Store: l.codexStore, Environ: func() []string { return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + l.home} },
 		Grace: 2 * time.Second, PollInterval: 20 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)

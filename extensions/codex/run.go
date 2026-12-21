@@ -297,7 +297,7 @@ type resultFields struct {
 	// (0 when codex's session file doesn't say).
 	Context int64 `json:"context_tokens,omitempty"`
 	// HandoffReason is why the turn started a new thread from the handoff
-	// note ("size" or "cold"); empty otherwise.
+	// note ("size", "cold" or "missing"); empty otherwise.
 	HandoffReason string `json:"handoff_reason,omitempty"`
 	Limited       bool   `json:"limited,omitempty"`
 	ExitCode      *int   `json:"exit_code,omitempty"`
@@ -464,7 +464,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 				note = s.Handoff
 			}
 			f.Context = threadContext(turn.CodexHome, thread)
-			if err := e.saveThread(turn.Work, thread, note, f.Context); err != nil {
+			if err := e.saveThread(ctx, turn.Work, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
 				return extension.Result{}, err
 			}
 		}

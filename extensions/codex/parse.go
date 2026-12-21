@@ -185,10 +185,7 @@ func limited(text string) bool {
 // codex's own, not an interface, so anything missing or unreadable is 0,
 // which never hands a thread off.
 func threadContext(home, thread string) int64 {
-	if home == "" || thread == "" || strings.ContainsAny(thread, `/\*?[`) {
-		return 0
-	}
-	files, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	files := sessionFiles(home, thread)
 	if len(files) == 0 {
 		return 0
 	}
@@ -222,3 +219,15 @@ func threadContext(home, thread string) int64 {
 	}
 	return n
 }
+
+// sessionFiles are the session files codex keeps for a thread in its home.
+func sessionFiles(home, thread string) []string {
+	if home == "" || thread == "" || strings.ContainsAny(thread, `/\*?[`) {
+		return nil
+	}
+	files, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
+	return files
+}
+
+// sessionFiled reports whether codex's home has the thread's session file.
+func sessionFiled(home, thread string) bool { return len(sessionFiles(home, thread)) > 0 }

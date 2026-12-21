@@ -22,10 +22,12 @@ const (
 )
 
 // Why a handoff turn left its thread: the last turn ended with more than
-// handoff_tokens of context, or more than handoff_minutes ago.
+// handoff_tokens of context, or more than handoff_minutes ago, or its
+// session is no longer in codex's home.
 const (
-	handoffSize = "size"
-	handoffCold = "cold"
+	handoffSize    = "size"
+	handoffCold    = "cold"
+	handoffMissing = "missing"
 )
 
 // body composes the arguments and body of a turn, as Claude Code's do, so

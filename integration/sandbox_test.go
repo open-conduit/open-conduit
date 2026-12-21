@@ -33,6 +33,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/shell"
 	"github.com/open-conduit/open-conduit/extensions/srt"
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 func srtBinary(t *testing.T) string {
@@ -71,6 +72,8 @@ type sandboxLab struct {
 	run, other, sock, otherSock, loopback  string
 	execState                              string
 	pins                                   []extension.SandboxPlan
+	// codexStore holds the codex executor's threads, across its instances.
+	codexStore storage.Store
 	// protected is the host's protected set when set; the daemon's own
 	// (bootstrap.ProtectedPaths) for the lab's state and config otherwise.
 	protected []string

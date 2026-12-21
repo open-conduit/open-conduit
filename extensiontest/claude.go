@@ -41,12 +41,14 @@ type Call struct {
 // still running), then the end of the turn with State. For ScriptedShell,
 // State is the attempt's outcome (completed, failed, handoff, or waiting
 // after a wait call); for FakeClaude it is the structured status the turn
-// ends with (whatever the binding's status enum allows).
+// ends with (whatever the binding's status enum allows). Handoff is the
+// note that status leaves the next session, for the fake agents.
 type Turn struct {
 	Calls   []Call `json:"calls,omitempty"`
 	Barrier string `json:"barrier,omitempty"`
 	State   string `json:"state"`
 	Summary string `json:"summary,omitempty"`
+	Handoff string `json:"handoff,omitempty"`
 }
 
 // Result is what one call returned through the toolbelt: the result's text
@@ -190,8 +192,12 @@ func fakeMain(dir string, args []string, stdin io.Reader, stdout, stderr io.Writ
 	if summary == "" {
 		summary = fmt.Sprintf("turn %d", n)
 	}
+	handoff := turn.Handoff
+	if handoff == "" {
+		handoff = "none"
+	}
 	_ = out.Encode(map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "ok", "session_id": session, "num_turns": 1, "total_cost_usd": 0,
-		"structured_output": map[string]any{"state": turn.State, "summary": summary, "handoff": "none"}})
+		"structured_output": map[string]any{"state": turn.State, "summary": summary, "handoff": handoff}})
 	return 0
 }
 
