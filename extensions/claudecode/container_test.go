@@ -500,7 +500,7 @@ func TestContainerHomePutBack(t *testing.T) {
 		}
 	}
 	const told = "## Your workspace was made again"
-	if p := h.prompts(); len(p) != 2 || strings.Contains(p[0], told) || !strings.Contains(p[1], told) {
+	if p := h.prompts(); len(p) != 2 || strings.Contains(p[0], told) || !strings.Contains(p[1], told) || strings.Contains(p[0], "Unsaved drafts") || !strings.Contains(p[1], "Unsaved drafts are gone.") {
 		t.Fatalf("prompts %q, want only the second told its workspace was made again", p)
 	}
 	if err := os.Remove(filepath.Join(home, "settings.json")); err != nil {

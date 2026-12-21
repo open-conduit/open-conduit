@@ -393,12 +393,8 @@ func placeWork(home, provider string, at extension.Placement) {
 }
 
 // sweepHomes removes the container home of each Work that is finished or
-// gone, as the claude-code executor forgets its continuity, and forgets
-// its saved home, which another host may have saved.
+// gone, as the claude-code executor forgets its continuity.
 func (d *daemon) sweepHomes(ctx context.Context) error {
-	if err := d.forgetFinished(ctx); err != nil {
-		return err
-	}
 	names, err := filepath.Glob(filepath.Join(d.homesDir(), "*.work"))
 	if err != nil || len(names) == 0 {
 		return err

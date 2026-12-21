@@ -86,24 +86,8 @@ func TestHomeSavedAtSegmentEndIsHeld(t *testing.T) {
 	if got := store.taken(); len(got) != 1 || got[0] != stray.ID {
 		t.Fatalf("collection deleted %v, want only the content nothing holds", got)
 	}
-	// The Work's end lets it go.
-	if err = f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
-		if err := runtime.ForgetFinishedInTx(tx); err != nil {
-			return err
-		}
-		if _, ok, err := runtime.HomeStateInTx(tx, work); err != nil || !ok {
-			t.Errorf("a live Work's home was forgotten (%v)", err)
-		}
-		w, err := tx.Work(work)
-		if err != nil {
-			return err
-		}
-		w.State = domain.WorkCancelled
-		if err = tx.PutWork(w, w.Revision); err != nil {
-			return err
-		}
-		return runtime.ForgetFinishedInTx(tx)
-	}); err != nil {
+	// The Work's end lets it go, in the same transition.
+	if err = s.Cancel(ctx, work); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := savedHome(t, f, work); ok {
@@ -215,4 +199,103 @@ func TestRemadeResourceIsToldUntilATurnEnds(t *testing.T) {
 	}
 	acquire("work-1", false, false) // told
 	acquire("fresh-2", true, false) // another resource, not one lost
+}
+
+// The home holds every turn's session, so a save is scrubbed of what any of
+// the Work's executions was served, not only the one that ended.
+func TestHomeSaveIsScrubbedOfEveryTurnsSecrets(t *testing.T) {
+	ctx := context.Background()
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	executor.OnRun = func(ctx context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+		if _, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}}); err != nil {
+			return nil, err
+		}
+		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}}, nil
+	}
+	var served runtime.ServedSecrets
+	var saved string
+	o := schedulerDefaultOptions(f, executor)
+	o.Served = &served
+	o.Container = func(_ context.Context, _ runtime.AttemptState, resources extension.ResourceBroker, _ map[string]string, pin func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		return runtime.ContainerBinding{Broker: pinningContainers{pin}, Resources: resources, Settle: func(r extension.Result) extension.Result { return r },
+			SaveHome: func(_ context.Context, scrub func([]byte) []byte) (*domain.ArtifactRef, error) {
+				saved = string(scrub([]byte("first-turn-token this-turn-token another-works-token")))
+				return nil, nil
+			}}, nil
+	}
+	s := newTestScheduler(t, f, o)
+	work := seedSchedulerWork(t, f, "scrubbed")
+	served.Add(work, "an-earlier-execution", []string{"first-turn-token"})
+	served.Add("work/other", "another-execution", []string{"another-works-token"})
+	// The earlier execution is over, and its own values are forgotten.
+	if err := served.Reconcile(func([]domain.ID) (map[domain.ID]bool, error) { return nil, nil },
+		func(ids []domain.ID) (map[domain.ID]bool, error) {
+			open, err := s.OpenWorks(ctx, ids)
+			if err == nil && (!open[work] || open["work/other"]) {
+				t.Errorf("open Works %v", open)
+			}
+			return open, err
+		}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.Start(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served.Add(work, a.Lease.ExecutionID, []string{"this-turn-token"})
+	if _, err = a.Handle.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if want := runtime.Redacted + " " + runtime.Redacted + " another-works-token"; saved != want {
+		t.Fatalf("saved %q, want %q", saved, want)
+	}
+}
+
+// An attempt whose Work was cancelled under it neither saves its home nor
+// has its resource remembered: the Work's end has dropped both already.
+func TestEndedWorkKeepsNoHomeOrResource(t *testing.T) {
+	ctx := context.Background()
+	saves := 0
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) {
+		saves++
+		return &domain.ArtifactRef{ID: "late", Size: 1, MediaType: "x"}, nil
+	})
+	work := seedSchedulerWork(t, f, "cancelled")
+	acquire := func() (remade bool) {
+		t.Helper()
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) (err error) {
+			remade, err = runtime.AcquiredResourceInTx(tx, work, "work-1", true)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return remade
+	}
+	acquire()
+	a, err := s.Start(ctx, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Cancel(ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = a.Handle.Wait(ctx)
+	if h, ok := savedHome(t, f, work); ok || saves != 0 {
+		t.Fatalf("an ended Work saved %+v (%d saves)", h, saves)
+	}
+	if acquire() {
+		t.Fatal("an ended Work's resource is still remembered")
+	}
+	if err = storage.View(ctx, f.Store, f.Clock.Now(), func(tx storage.Tx) error {
+		rows, err := tx.List("core.resource", "")
+		if len(rows) != 0 {
+			t.Errorf("%d resource records outlived the Work", len(rows))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

@@ -90,6 +90,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
     ref: l.ref,
     dir: `/ws/${l.ref}`,
     data: { schema: "mem.lease.v1", data: { mode: l.mode } },
+    remadeNote: "Unsaved files are gone.",
     ...(l.site ? { site: l.site } : {}),
   });
   return {

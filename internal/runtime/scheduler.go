@@ -849,6 +849,23 @@ func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID
 	return out, err
 }
 
+// OpenWorks reports which of works are there and haven't ended.
+func (s *Scheduler) OpenWorks(ctx context.Context, works []domain.ID) (map[domain.ID]bool, error) {
+	var out map[domain.ID]bool
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		out = map[domain.ID]bool{}
+		for _, id := range works {
+			w, err := tx.Work(id)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			out[id] = err == nil && !w.State.Terminal()
+		}
+		return nil
+	})
+	return out, err
+}
+
 // Adoptable reports whether an attempt whose holder lost its lease is still
 // running and so belongs to recovery rather than to a stop: its Execution
 // is running and its Work is open, whether the lease merely lapsed (a
@@ -2363,7 +2380,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if err = tx.PutWork(w, w.Revision); err != nil {
 			return err
 		}
-		if err = childEndedInTx(tx, s.now(), w); err != nil {
+		if err = workEndedInTx(tx, s.now(), w); err != nil {
 			return err
 		}
 		if err = resetRetryInTx(tx, w.ID); err != nil {

@@ -250,7 +250,7 @@ type remadeWorkspace struct {
 }
 
 func (w remadeWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
-	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Remade: w.remade}, nil
+	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Remade: w.remade, RemadeNote: "Unsaved drafts are gone."}, nil
 }
 func (w remadeWorkspace) Lookup(ctx context.Context, _ string) (extension.Resource, error) {
 	return w.Acquire(ctx, extension.ResourceRequest{})
@@ -266,7 +266,7 @@ func TestCodexToldItsWorkspaceWasMadeAgain(t *testing.T) {
 		if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
 			t.Fatalf("%+v", res.Outcome)
 		}
-		if told := strings.Contains(f.read("stdin-1"), extension.ResourceRemadeNote); told != remade {
+		if told := strings.Contains(f.read("stdin-1"), "## Your workspace was made again"); told != remade || strings.Contains(f.read("stdin-1"), "Unsaved drafts are gone.") != remade {
 			t.Errorf("remade %v, told %v", remade, told)
 		}
 	}

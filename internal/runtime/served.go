@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"reflect"
 	"sort"
@@ -27,22 +28,30 @@ const Redacted = "[REDACTED]"
 type ServedSecrets struct {
 	mu     sync.Mutex
 	values map[domain.ID]map[string]bool
+	// works holds the same values by Work, for as long as the Work is
+	// open: its container home keeps what every turn printed.
+	works map[domain.ID]map[string]bool
 }
 
-// Add records values as served to execution.
-func (s *ServedSecrets) Add(execution domain.ID, values []string) {
+// Add records values as served to an execution of work.
+func (s *ServedSecrets) Add(work, execution domain.ID, values []string) {
 	if len(values) == 0 {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.values == nil {
-		s.values = map[domain.ID]map[string]bool{}
+		s.values, s.works = map[domain.ID]map[string]bool{}, map[domain.ID]map[string]bool{}
 	}
-	set := s.values[execution]
+	remember(s.values, execution, values)
+	remember(s.works, work, values)
+}
+
+func remember(in map[domain.ID]map[string]bool, id domain.ID, values []string) {
+	set := in[id]
 	if set == nil {
 		set = map[string]bool{}
-		s.values[execution] = set
+		in[id] = set
 	}
 	for _, v := range values {
 		if v != "" {
@@ -57,6 +66,14 @@ func (s *ServedSecrets) Values(execution domain.ID) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return sortedValues(s.values[execution])
+}
+
+// WorkValues are the secrets served to any execution of work, longest
+// first, including those that have ended.
+func (s *ServedSecrets) WorkValues(work domain.ID) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sortedValues(s.works[work])
 }
 
 // All are the secrets served to every execution still remembered, for
@@ -76,26 +93,32 @@ func (s *ServedSecrets) All() []string {
 // Reconcile forgets the secrets of every execution holding no longer
 // reports as held (Scheduler.Holding): one that is terminal with its stop
 // confirmed, after which nothing it publishes is accepted. A parked
-// execution is still held, so its values outlive the park.
-func (s *ServedSecrets) Reconcile(holding func([]domain.ID) (map[domain.ID]bool, error)) error {
+// execution is still held, so its values outlive the park. What a Work's
+// executions were served together (WorkValues) goes once open no longer
+// reports the Work (Scheduler.OpenWorks).
+func (s *ServedSecrets) Reconcile(holding, open func([]domain.ID) (map[domain.ID]bool, error)) error {
+	return errors.Join(s.forget(&s.values, holding), s.forget(&s.works, open))
+}
+
+func (s *ServedSecrets) forget(from *map[domain.ID]map[string]bool, keep func([]domain.ID) (map[domain.ID]bool, error)) error {
 	s.mu.Lock()
-	ids := make([]domain.ID, 0, len(s.values))
-	for id := range s.values {
+	ids := make([]domain.ID, 0, len(*from))
+	for id := range *from {
 		ids = append(ids, id)
 	}
 	s.mu.Unlock()
 	if len(ids) == 0 {
 		return nil
 	}
-	held, err := holding(ids)
+	kept, err := keep(ids)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, id := range ids {
-		if !held[id] {
-			delete(s.values, id)
+		if !kept[id] {
+			delete(*from, id)
 		}
 	}
 	return nil

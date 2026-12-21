@@ -120,6 +120,12 @@ export interface ResourceOut {
    * owner had. The host uses it to tell an agent whose resource was lost.
    */
   created?: boolean;
+  /**
+   * What goes when this kind of resource is lost and made again (work that
+   * was never pushed, say), in Markdown for an agent. Give it every time:
+   * only the host knows whether that has happened, and passes it on then.
+   */
+  remadeNote?: string;
 }
 
 /**
@@ -527,6 +533,7 @@ function resourceOut(r: ResourceOut): ResourceResult["resource"] {
       ? { files: { ...r.files } }
       : {}),
     ...(r.created ? { created: true } : {}),
+    ...(r.remadeNote ? { remade_note: r.remadeNote } : {}),
   };
 }
 

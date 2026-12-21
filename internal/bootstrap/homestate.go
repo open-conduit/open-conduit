@@ -52,13 +52,6 @@ func (d *daemon) homesTravel() bool {
 	return true
 }
 
-// forgetFinished drops what the store keeps of the home and the resource
-// of each Work that is finished or gone. Both the container and the
-// resource reconcile do it, since a host may have only one of them.
-func (d *daemon) forgetFinished(ctx context.Context) error {
-	return d.coord.Transact(ctx, storage.Guard{Now: d.now()}, runtime.ForgetFinishedInTx)
-}
-
 // sessionPaths are what the executor keeps its session in, under a home.
 func (d *daemon) sessionPaths(executor string) []string {
 	if k, ok := d.executorMap()[executor].(extension.SessionKeeper); ok {

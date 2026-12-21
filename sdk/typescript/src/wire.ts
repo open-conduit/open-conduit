@@ -2422,6 +2422,8 @@ export const Resource = t.object(
     // The provider made it just now; the host says the Work had it before and lost it.
     created: t.optional(t.boolean()),
     remade: t.optional(t.boolean()),
+    // The provider's: what goes when it is lost, for an agent to read.
+    remade_note: t.optional(t.string()),
   },
   open,
 );

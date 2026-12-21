@@ -106,8 +106,8 @@ func TestCreatedSaysWhenAWorkspaceWasMade(t *testing.T) {
 			acquire := func(want bool) extension.Resource {
 				t.Helper()
 				res, err := f.acquire(owner("w1", "x1"), cfg(nil), mode, nil)
-				if err != nil || res.Created != want {
-					t.Fatalf("created %v %v, want %v", res.Created, err, want)
+				if err != nil || res.Created != want || !strings.Contains(res.RemadeNote, "hadn't pushed") {
+					t.Fatalf("created %v %v, want %v (note %q)", res.Created, err, want, res.RemadeNote)
 				}
 				return res
 			}

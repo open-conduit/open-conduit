@@ -121,7 +121,7 @@ func sessionTakeover(t *testing.T, shareArtifacts bool) ([]string, string, *offh
 		prompts[i] = string(raw)
 	}
 	const told = "Your workspace was made again"
-	if strings.Contains(prompts[0], told) || !strings.Contains(prompts[1], told) {
+	if strings.Contains(prompts[0], told) || !strings.Contains(prompts[1], told) || !strings.Contains(prompts[1], "commits you hadn't pushed") {
 		t.Fatalf("prompts %q, want only the second told its workspace was made again", prompts)
 	}
 	xs := o.executions(t)

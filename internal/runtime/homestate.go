@@ -2,9 +2,7 @@ package runtime
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -49,9 +47,9 @@ func homeHeldInTx(tx storage.Tx, artifact string) (bool, error) {
 	return hasKey(tx, homeRefNamespace, identity(artifact))
 }
 
-// DropHomeStateInTx forgets the Work's saved home; its content is then an
+// dropHomeStateInTx forgets the Work's saved home; its content is then an
 // orphan, which collection deletes.
-func DropHomeStateInTx(tx storage.Tx, work domain.ID) error {
+func dropHomeStateInTx(tx storage.Tx, work domain.ID) error {
 	old, ok, err := HomeStateInTx(tx, work)
 	if err != nil || !ok {
 		return err
@@ -83,6 +81,11 @@ func (s *Scheduler) recordHomeState(ctx context.Context, lease domain.LeaseRef, 
 		if state.Epoch != lease.Epoch || x.Lease.Epoch != lease.Epoch || state.Excluded {
 			return nil
 		}
+		// An attempt whose Work was ended under it can save after the end
+		// dropped what was held.
+		if w, err := tx.Work(x.WorkID); err != nil || w.State.Terminal() {
+			return err
+		}
 		if ref != nil {
 			// Collection may have claimed content that was slow to get here.
 			released, err := hasKey(tx, retentionReleasedNamespace, identity(ref.ID))
@@ -93,7 +96,7 @@ func (s *Scheduler) recordHomeState(ctx context.Context, lease domain.LeaseRef, 
 				return storage.ErrNotFound
 			}
 		}
-		if err = DropHomeStateInTx(tx, x.WorkID); err != nil {
+		if err = dropHomeStateInTx(tx, x.WorkID); err != nil {
 			return err
 		}
 		accepted = true
@@ -115,16 +118,25 @@ const homeSaveTimeout = 5 * time.Minute
 // it. A save cut off because the host is stopping records nothing: the
 // segment's result isn't recorded either, and a recovery saves again.
 func (s *Scheduler) saveHome(ctx context.Context, lease domain.LeaseRef, c ContainerBinding) {
+	state, err := s.InspectAttempt(ctx, lease.ExecutionID)
 	// A launch refused before it had a container changed nothing.
-	if state, err := s.InspectAttempt(ctx, lease.ExecutionID); err != nil || state.ContainerPin() == nil {
+	if err != nil || state.ContainerPin() == nil {
+		return
+	}
+	// The home holds every turn's session, so it is scrubbed of what any
+	// of the Work's executions was served. The values are read before the
+	// Work is seen open, since they are forgotten once it has ended.
+	var secrets []string
+	if s.options.Served != nil {
+		secrets = s.options.Served.WorkValues(state.WorkID)
+	}
+	if open, err := s.OpenWorks(ctx, []domain.ID{state.WorkID}); err != nil || !open[state.WorkID] {
 		return
 	}
 	saving, cancel := context.WithTimeout(ctx, homeSaveTimeout)
 	defer cancel()
 	ref, err := c.SaveHome(saving, func(b []byte) []byte {
-		if s.options.Served != nil {
-			b, _ = scrubBytes(b, s.options.Served.Values(lease.ExecutionID))
-		}
+		b, _ = scrubBytes(b, secrets)
 		return b
 	})
 	if ctx.Err() != nil {
@@ -164,8 +176,12 @@ type workResource struct {
 
 // AcquiredResourceInTx records that the Work acquired the resource ref,
 // created when the provider made it for this acquisition, and reports
-// whether it stands in for one the Work had and lost.
+// whether it stands in for one the Work had and lost. Work that has ended
+// keeps no record.
 func AcquiredResourceInTx(tx storage.Tx, work domain.ID, ref string, created bool) (remade bool, err error) {
+	if w, err := tx.Work(work); err != nil || w.State.Terminal() {
+		return false, err
+	}
 	var had workResource
 	key := identity(string(work))
 	if err = getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -212,42 +228,20 @@ func (s *Scheduler) toldRemade(ctx context.Context, execution domain.ID) error {
 	})
 }
 
-// ForgetFinishedInTx drops the saved home and the resource record of every
-// Work that is finished or gone, since it runs no further turn.
-func ForgetFinishedInTx(tx storage.Tx) error {
-	works := map[domain.ID]bool{}
-	for _, namespace := range []string{homeNamespace, resourceNamespace} {
-		entries, err := tx.List(namespace, "")
-		if err != nil {
-			return err
-		}
-		for _, entry := range entries {
-			var r struct{ WorkID domain.ID }
-			if err := json.Unmarshal(entry.Value, &r); err != nil {
-				return err
-			}
-			works[r.WorkID] = true
-		}
+// workEndedInTx is what the runtime does in the transition that ends a
+// Work: it runs no further turn, so its saved home and resource record go,
+// and its parent is told. Work that isn't terminal is left alone. A save
+// or acquisition that comes later is refused (recordHomeState,
+// AcquiredResourceInTx), so nothing has to look for records left behind.
+func workEndedInTx(tx storage.Tx, now time.Time, w domain.Work) error {
+	if !w.State.Terminal() {
+		return nil
 	}
-	ids := make([]domain.ID, 0, len(works))
-	for id := range works {
-		ids = append(ids, id)
+	if err := dropHomeStateInTx(tx, w.ID); err != nil {
+		return err
 	}
-	slices.Sort(ids)
-	for _, id := range ids {
-		w, err := tx.Work(id)
-		if err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return err
-		}
-		if err == nil && !w.State.Terminal() {
-			continue
-		}
-		if err = DropHomeStateInTx(tx, id); err != nil {
-			return err
-		}
-		if err = tx.Delete(resourceNamespace, identity(string(id))); err != nil && !errors.Is(err, storage.ErrNotFound) {
-			return err
-		}
+	if err := tx.Delete(resourceNamespace, identity(string(w.ID))); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
 	}
-	return nil
+	return childEndedInTx(tx, now, w)
 }

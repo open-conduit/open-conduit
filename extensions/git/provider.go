@@ -377,10 +377,14 @@ func newLease(ref, mode string, cfg Config, checkout string, o extension.Resourc
 	return lease{Ref: ref, Mode: mode, State: stateAcquiring, Owner: o, Checkout: checkout, Remote: cfg.Remote, Sign: cfg.Sign, DotEnv: cfg.DotEnv, Copy: cfg.Copy, RetainSeconds: cfg.RetainFailedSeconds}
 }
 
+// remadeNote is what an agent is told went with a workspace that was lost
+// (extension.Resource.RemadeNote).
+const remadeNote = "Files you hadn't committed are gone, and so are commits you hadn't pushed, unless `git log` still shows them."
+
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {

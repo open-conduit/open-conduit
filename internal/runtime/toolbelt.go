@@ -1191,7 +1191,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if e != nil || t.options.Served == nil {
 				return out, &extension.OperationError{Code: "secret_output_unscrubbable", Message: c.Operation + " answered with a secret the host cannot scrub from the run, so it was not handed over"}
 			}
-			t.options.Served.Add(a.ExecutionID, values)
+			t.options.Served.Add(a.WorkID, a.ExecutionID, values)
 		}
 		out.Output = output
 		// A file the operation hands back becomes one the execution holds,

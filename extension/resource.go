@@ -92,24 +92,26 @@ type ResourceRequest struct {
 // provider says: the Work had this resource (the same Ref) before and it
 // was lost, with its host's disk say, so what earlier turns left in it is
 // gone. It stays set until a turn has ended normally. An executor whose
-// process carries on from earlier turns tells it (ResourceRemadeNote).
+// process carries on from earlier turns tells it, with RemadeNote.
+//
+// RemadeNote is the provider's word, in Markdown for an agent, on what goes
+// when this kind of resource is lost and made again (work that was never
+// pushed, say). A provider gives it whether or not that has happened, since
+// only the host knows; it is empty when there is nothing to add.
 type Resource struct {
-	Kind    string
-	Ref     string
-	Dir     string
-	Env     map[string]string
-	Data    domain.Payload
-	Summary string
-	Sandbox *SandboxNeeds
-	Site    string
-	Files   map[string]string
-	Created bool
-	Remade  bool
+	Kind       string
+	Ref        string
+	Dir        string
+	Env        map[string]string
+	Data       domain.Payload
+	Summary    string
+	Sandbox    *SandboxNeeds
+	Site       string
+	Files      map[string]string
+	Created    bool
+	Remade     bool
+	RemadeNote string
 }
-
-// ResourceRemadeNote is what an agent is told in a turn whose workspace is
-// Remade.
-const ResourceRemadeNote = "## Your workspace was made again\n\nThe workspace your earlier turns used was lost, and this one was made afresh. Files you hadn't committed are gone, and so are commits you hadn't pushed, unless `git log` still shows them. Anything else you remember leaving there (built output, scratch files, a running process) is gone too. Check what is here before you rely on it, and redo what is missing."
 
 // ResourceAcquisition is the trusted request a provider receives: the bound
 // owner, the binding's opaque resource config and the executor's request.

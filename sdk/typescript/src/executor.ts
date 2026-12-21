@@ -155,6 +155,8 @@ export interface AcquiredResource {
    * turns left in it is gone: tell an agent that carries on from them.
    */
   remade: boolean;
+  /** What the provider says went with it, for the agent to read; may be empty. */
+  remadeNote: string;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -659,6 +661,7 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     site: r.site ?? "",
     files: { ...(r.files ?? {}) },
     remade: r.remade === true,
+    remadeNote: r.remade_note ?? "",
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };

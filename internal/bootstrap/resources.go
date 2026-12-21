@@ -253,9 +253,6 @@ func (d *daemon) reconcileResources(c *components) {
 				errs = append(errs, err)
 			}
 		}
-		if err := d.forgetFinished(d.ctx); err != nil && d.ctx.Err() == nil {
-			errs = append(errs, err)
-		}
 		err := errors.Join(errs...)
 		if err != nil {
 			d.report("resources", "", "reconcile_failed")

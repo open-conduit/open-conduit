@@ -200,6 +200,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	var site string
 	var siteFiles map[string]string
 	var remade bool
+	var lost string
 	if cfg.Dir != "" && r.Context.Resources != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "a binding with a resource cannot also set dir; remove one", nil)
 	}
@@ -228,6 +229,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil)
 		}
 		workdir, layer, site, siteFiles, remade = res.Dir, res.Env, res.Site, res.Files, res.Remade
+		lost = res.RemadeNote
 	} else if err = os.MkdirAll(workdir, 0o700); err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
 	}
@@ -296,7 +298,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	if remade {
-		text = strings.TrimSpace(text + "\n\n" + extension.ResourceRemadeNote)
+		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
 	}
 	text = withAdditions(text, additions)
 	first := prompt(cfg.Playbook, args, text)
@@ -1596,4 +1598,10 @@ func unavailable(err error) string {
 	}
 	line, _, _ := strings.Cut(strings.TrimSpace(err.Error()), "\n")
 	return "workspace acquisition failed: " + line
+}
+
+// remadeNote tells the agent its workspace was lost and made again, with
+// what the workspace's provider says went with it.
+func remadeNote(lost string) string {
+	return strings.TrimSpace("## Your workspace was made again\n\nThe workspace your earlier turns used was lost, and this one was made afresh. Look at what is here before you rely on it, and redo what is missing. " + lost)
 }
