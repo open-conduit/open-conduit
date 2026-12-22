@@ -489,6 +489,7 @@ export type KVDelete = Infer<typeof KVDelete>;
 
 export const KVCommitParams = t.object(
   {
+    lease: t.optional(LeaseRef),
     checks: t.optional(t.array(KVCheck)),
     puts: t.optional(t.array(KVPut)),
     deletes: t.optional(t.array(KVDelete)),

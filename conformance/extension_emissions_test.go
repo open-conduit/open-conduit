@@ -80,7 +80,7 @@ func (m *memoryEmitter) writeKV(b protocol.KVCommitParams) error {
 }
 
 func emissionsFixture(atomic, checked bool) conformance.ExtensionEmissionsFixture {
-	kv := kvFixture(true, true)
+	kv := kvFixture(true, true, true)
 	m := &memoryEmitter{memoryKV: kv.KV.(*memoryKV), events: map[string]bool{"parent": true}, family: "fixture.changed.v1", parent: "parent", atomic: atomic, checked: checked}
 	return conformance.ExtensionEmissionsFixture{KV: m, Name: kv.Name, Scope: "scope", Parent: "parent",
 		Event: func(delivery string) protocol.Event {

@@ -13,6 +13,7 @@ export const Code = {
   Undeclared: "undeclared",
   NotFound: "not_found",
   Conflict: "conflict",
+  LeaseLost: "lease_lost",
   CausalLimit: "causal_limit",
   NotAdoptable: "not_adoptable",
   NotAccepting: "not_accepting",

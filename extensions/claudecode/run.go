@@ -34,9 +34,13 @@ type run struct {
 	nonce string
 	mu    sync.Mutex
 	epoch uint64
-	pid   int
-	done  chan struct{}
-	state *os.ProcessState
+	// attempt and leaseOwner are, with epoch, the attempt and lease the
+	// segment is held under.
+	attempt    uint32
+	leaseOwner string
+	pid        int
+	done       chan struct{}
+	state      *os.ProcessState
 
 	stdin   io.WriteCloser
 	open    bool
@@ -156,7 +160,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: r.Execution.Lease.Epoch}
+	rn := &run{id: r.Execution.ID, dir: dir, nonce: nonce, epoch: r.Execution.Lease.Epoch, attempt: r.Execution.Attempt, leaseOwner: r.Execution.Lease.Owner}
 	if err = writeLease(dir, rn.epoch); err != nil {
 		os.RemoveAll(dir)
 		return nil, err
@@ -282,6 +286,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		d = e.decide(rec, cfg, now, sessionExists)
 		beginTurn(&rec, d, r.Execution.ID, nonce, now, attach)
+		rec.By = writer{Attempt: r.Execution.Attempt, Epoch: r.Execution.Lease.Epoch}
 		return putJSON(tx, e.o.Namespace, workKey(r.Work.ID), rec)
 	})
 	if err != nil {
@@ -1361,16 +1366,19 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 		}{len(in.Accepted), len(in.Consumed)}
 	}
 	// Continuity first: the per-turn usage depends on the session's earlier
-	// totals, and applying the same segment again changes nothing.
+	// totals, and applying the same segment again changes nothing. A turn a
+	// later attempt or epoch has superseded leaves the newer record alone
+	// and still has its own result.
 	var end turnEnd
 	var rec record
 	fresh := false
-	err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+	err := e.transactEnd(ctx, rn, now, func(tx storage.Tx, by writer) error {
 		var err error
 		if rec, err = e.loadRecord(tx, domain.Work{ID: domain.ID(turn.WorkID), ScopeID: domain.ID(turn.ScopeID)}); err != nil {
 			return err
 		}
 		fresh = rec.Applied != rn.nonce
+		superseded := by.before(rec.By)
 		end = finishTurn(&rec, rn.nonce, p, now)
 		if !fresh {
 			return nil
@@ -1390,6 +1398,10 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 				}
 			}
 		}
+		if superseded {
+			return nil
+		}
+		rec.By = by
 		return putJSON(tx, e.o.Namespace, workKey(rec.Work), rec)
 	})
 	if err != nil {

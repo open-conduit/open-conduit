@@ -222,7 +222,12 @@ func TestExternalExtensionKVSharedSuite(t *testing.T) {
 		if wire {
 			kv = pipeHost(t, svc)
 		}
-		return conformance.ExtensionKVFixture{KV: kv, Name: notes.Name, Peek: func(ns, key string) ([]byte, error) {
+		return conformance.ExtensionKVFixture{KV: kv, Name: notes.Name, Leases: func() (held, superseded domain.LeaseRef, err error) {
+			e.putAttempt("fenced-work", "fenced-1", 1)
+			superseded = e.claim("fenced-1")
+			e.clock.Advance(attemptLease)
+			return e.claim("fenced-1"), superseded, nil
+		}, Peek: func(ns, key string) ([]byte, error) {
 			var v []byte
 			err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
 				var err error

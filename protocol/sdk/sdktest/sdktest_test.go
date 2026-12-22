@@ -3,8 +3,10 @@ package sdktest_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"github.com/open-conduit/open-conduit/protocol/sdk/sdktest"
 	"github.com/open-conduit/open-conduit/storage"
@@ -368,5 +371,73 @@ func TestStoreWorkReadsFollowWhatTheySelect(t *testing.T) {
 	check("unqueried", live, changed, owner, attempt, facets)
 	if read <= 2497+8 {
 		t.Fatalf("negative control: a host ignoring the query sent only %d records; the bound catches nothing", read)
+	}
+}
+
+// TestLeaseFencesTransactions: sdk.Store writes and reads under a guard's
+// lease only while the host says it is held, refuses the guard of an
+// instance, which no extension holds, and refuses a lease outright on a
+// host that can't check one.
+func TestLeaseFencesTransactions(t *testing.T) {
+	held := domain.LeaseRef{ExecutionID: "x", Owner: "host", Epoch: 2}
+	stale := held
+	stale.Epoch = 1
+	var ran int
+	try := func(ctx context.Context, h *sdk.Host, g storage.Guard, value string) error {
+		return storage.Retry(sdk.NewStore(h), storage.DefaultRetry).Transact(ctx, g, func(tx storage.Tx) error {
+			ran++
+			if value == "" {
+				_, err := tx.Get("acme.things", "a")
+				return err
+			}
+			return tx.Put("acme.things", "a", []byte(value))
+		})
+	}
+	var errs []error
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		errs = []error{
+			try(ctx, h, storage.Guard{Lease: &held}, "newer"),
+			try(ctx, h, storage.Guard{Lease: &held}, ""),
+			try(ctx, h, storage.Guard{Lease: &stale}, "stale"),
+			try(ctx, h, storage.Guard{Lease: &stale}, ""),
+			try(ctx, h, storage.Guard{Instance: &storage.InstanceRef{Owner: "host", Epoch: 1}}, "instance"),
+		}
+		return nil
+	}), sdktest.WithExecutions(domain.Execution{ID: "x", WorkID: "w", State: domain.ExecutionRunning, Lease: domain.Lease{Owner: "host", Epoch: 2, ExpiresAt: sdktest.Start.Add(time.Minute)}}))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []error{nil, nil, storage.ErrLeaseLost, storage.ErrLeaseLost, storage.ErrInvalid} {
+		if !errors.Is(errs[i], want) {
+			t.Errorf("transaction %d: %v, want %v", i, errs[i], want)
+		}
+	}
+	if got := h.KV("acme.things"); string(got["a"]) != "newer" || len(h.Commits()) != 1 || ran != 2 {
+		t.Fatalf("kv %q after %d commits and %d callbacks", got, len(h.Commits()), ran)
+	}
+
+	// A host that predates the lease drops the field it doesn't know, so
+	// the batch that only asks about it is an empty one.
+	hr, ew := io.Pipe()
+	er, hw := io.Pipe()
+	old := jsonrpc.NewConn(hr, hw, func(_ context.Context, _ string, raw json.RawMessage) (any, error) {
+		var b struct{ Puts []protocol.KVPut }
+		if err := json.Unmarshal(raw, &b); err != nil {
+			return nil, err
+		}
+		if len(b.Puts) == 0 {
+			return nil, protocol.Errorf(protocol.CodeInvalid, "empty batch")
+		}
+		t.Error("the old host was sent an unfenced write")
+		return protocol.KVCommitResult{}, nil
+	}, jsonrpc.Options{})
+	conn := jsonrpc.NewConn(er, ew, nil, jsonrpc.Options{})
+	t.Cleanup(func() { _ = old.Close(); _ = conn.Close() })
+	if err := try(context.Background(), sdk.NewHost(conn), storage.Guard{Lease: &held}, "x"); !errors.Is(err, extension.ErrUnsupported) {
+		t.Fatalf("a host that can't fence: %v, want ErrUnsupported", err)
+	}
+	ref := protocol.FromLeaseRef(held)
+	if err := sdk.NewHost(conn).Commit(context.Background(), protocol.KVCommitParams{Lease: &ref, Puts: []protocol.KVPut{{Namespace: "acme.things", Key: "a", Value: []byte("x")}}}); !errors.Is(err, extension.ErrUnsupported) {
+		t.Fatalf("a direct commit on a host that can't fence: %v, want ErrUnsupported", err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -164,6 +165,45 @@ func (e *extEnv) configure() protocol.ConfigureParams {
 
 func (e *extEnv) options(name string) extproc.Options {
 	return extproc.Options{StateDir: filepath.Join(e.state, "extensions", name), LogDir: filepath.Join(e.state, "logs", "extensions"), Host: protocol.HostInfo{Name: "open-conduit", Version: "test"}, Configure: e.configure, KV: extproc.StoreKV{Store: e.store, Now: e.clock.Now}, MinBackoff: 20 * time.Millisecond, MaxBackoff: 200 * time.Millisecond, HandshakeTimeout: extensionHandshakeMax}
+}
+
+// attemptLease is how long claim's leases last.
+const attemptLease = time.Minute
+
+// putAttempt adds a pending attempt of a Work, making the Work first when
+// it is new.
+func (e *extEnv) putAttempt(work, id domain.ID, attempt uint32) {
+	e.t.Helper()
+	now := e.clock.Now()
+	if err := e.store.Transact(context.Background(), storage.Guard{Now: now}, func(tx storage.Tx) error {
+		if _, err := tx.Work(work); errors.Is(err, storage.ErrNotFound) {
+			if err := tx.PutWork(domain.Work{ID: work, ScopeID: extensionScope, Kind: "fixture.item", State: domain.WorkReady}, 0); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		}
+		trigger := domain.Event{ID: "trigger-" + id, Type: "fixture.changed", Source: "fixture", DeliveryID: string(id), OccurredAt: now, ReceivedAt: now}
+		if _, _, err := tx.AcceptEvent(trigger); err != nil {
+			return err
+		}
+		return tx.PutExecution(domain.Execution{ID: id, WorkID: work, ExecutorBinding: "agent", Attempt: attempt, State: domain.ExecutionPending, TriggerID: trigger.ID}, 0)
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *extEnv) claim(id domain.ID) domain.LeaseRef {
+	e.t.Helper()
+	var ref domain.LeaseRef
+	if err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
+		var err error
+		ref, err = tx.Claim(id, "worker", attemptLease)
+		return err
+	}); err != nil {
+		e.t.Fatal(err)
+	}
+	return ref
 }
 
 // load starts f and closes it at cleanup.

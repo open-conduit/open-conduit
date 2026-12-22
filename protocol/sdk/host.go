@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -120,7 +121,9 @@ func (h *Host) List(ctx context.Context, namespace, prefix string) ([]protocol.K
 }
 
 // Commit applies a precondition batch atomically; a failed check is
-// storage.ErrConflict and changes nothing.
+// storage.ErrConflict and changes nothing, as does a lease (b.Lease) no
+// longer held, which is storage.ErrLeaseLost. On a host that can't check a
+// lease, a batch with one is extension.ErrUnsupported and writes nothing.
 func (h *Host) Commit(ctx context.Context, b protocol.KVCommitParams) error {
 	_, err := h.CommitBatch(ctx, b)
 	return err
@@ -129,9 +132,30 @@ func (h *Host) Commit(ctx context.Context, b protocol.KVCommitParams) error {
 // CommitBatch is Commit answering each of the batch's Emissions' outcomes:
 // the Events the host accepted in the same transaction as its writes.
 func (h *Host) CommitBatch(ctx context.Context, b protocol.KVCommitParams) (protocol.KVCommitResult, error) {
+	if b.Lease != nil {
+		if err := h.leased(ctx, *b.Lease); err != nil {
+			return protocol.KVCommitResult{}, err
+		}
+	}
+	return h.commitBatch(ctx, b)
+}
+
+// commitBatch is CommitBatch for a caller that has asked leased already.
+func (h *Host) commitBatch(ctx context.Context, b protocol.KVCommitParams) (protocol.KVCommitResult, error) {
 	var out protocol.KVCommitResult
 	err := h.conn.Call(ctx, "kv.commit", b, &out)
 	return out, err
+}
+
+// leased asks the host whether l is held, with a batch of nothing else: a
+// host that predates the field would drop it from a batch with writes and
+// apply them unfenced, but refuses this one as empty.
+func (h *Host) leased(ctx context.Context, l protocol.LeaseRef) error {
+	_, err := h.commitBatch(ctx, protocol.KVCommitParams{Lease: &l})
+	if errors.Is(err, extension.ErrInvalid) {
+		return fmt.Errorf("%w: this host can't fence a commit with a lease", extension.ErrUnsupported)
+	}
+	return err
 }
 
 // ArmTimer arms (or re-arms, guarded by expected) a recurring timer of one

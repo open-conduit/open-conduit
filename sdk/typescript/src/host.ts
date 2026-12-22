@@ -22,6 +22,7 @@ import {
   Execution,
   IngressDeliverResult,
   type KVCheck,
+  type LeaseRef,
   type KVDelete,
   KVGetResult,
   KVListResult,
@@ -100,6 +101,14 @@ export interface Batch {
   checks?: KVCheck[];
   puts?: Put[];
   deletes?: KVDelete[];
+}
+
+/**
+ * A batch, and the attempt's lease it is written under: the host applies it
+ * only while that lease is held. A batch of only a lease asks whether it is.
+ */
+export interface Commit extends Batch {
+  lease?: LeaseRef;
 }
 
 /** A delivery to push to a source: a webhook's body, say. */
@@ -196,12 +205,34 @@ export class Host {
     return (out.entries ?? []).map(entry);
   }
 
-  /** Applies a batch atomically; a failed check throws ProtocolError conflict. */
-  async commit(b: Batch, signal?: AbortSignal): Promise<void> {
+  /**
+   * Applies a batch atomically; a failed check throws ProtocolError conflict,
+   * and a lease no longer held lease_lost. On a host that can't check a lease
+   * a commit with one throws unsupported and writes nothing.
+   */
+  async commit(b: Commit, signal?: AbortSignal): Promise<void> {
+    if (b.lease) {
+      // A host that predates the field would drop it and write unfenced, but
+      // refuses a batch of nothing else as empty, so ask that first.
+      try {
+        await this.call("kv.commit", { lease: b.lease }, Empty, signal);
+      } catch (err) {
+        if (err instanceof ProtocolError && err.code === Code.Invalid)
+          throw new ProtocolError(
+            Code.Unsupported,
+            "this host can't fence a commit with a lease",
+          );
+        throw err;
+      }
+    }
     const { puts, ...rest } = batchFields(b);
     await this.call(
       "kv.commit",
-      puts === undefined ? rest : { ...rest, puts },
+      {
+        ...(b.lease ? { lease: b.lease } : {}),
+        ...rest,
+        ...(puts === undefined ? {} : { puts }),
+      },
       Empty,
       signal,
     );

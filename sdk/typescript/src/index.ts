@@ -229,6 +229,7 @@ export { Host, MaxWorksPage, text } from "./host.ts";
 export type {
   Accept,
   Batch,
+  Commit,
   Caller,
   DeliveryInput,
   Entry,

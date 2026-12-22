@@ -90,9 +90,12 @@ Continuity lives in namespaced coordination KV (the package's own `claude-code`,
 - the session's context when the last turn ended
 - the session's cumulative totals
 - the in-flight decision
+- the attempt and lease epoch that last recorded a turn's launch or end
 - the attach command
 
 Before launch, `Run` decides between resume and fresh and records that decision in a transaction fenced by the attempt's lease. A crash after the record is written, but before launch, leaves an attempt that cannot be adopted. Its retry takes the recorded decision over (same session and kind) instead of deciding again. Finishing a segment applies the turn exactly once per segment (the same per-turn delta every time), before the result is recorded. Applying it again after a crash changes nothing.
+
+The end is fenced by the attempt's lease too. An epoch that lost the lease while the attempt still runs records nothing and its wait fails; the epoch that adopts the attempt settles the turn. A turn the host stopped (an interrupt, a deadline) has no lease left, because its execution ends before its process does. It still records its end, unless a later attempt has recorded its own: the record names the attempt and epoch that wrote it, and an older one changes nothing. Either way the stopped turn keeps its own result and transcript.
 
 The resume and handoff rules are:
 
@@ -261,6 +264,7 @@ The config is strict and validated at load. A refusal names each field that is w
   - an event mid-turn is injected and consumed
   - a turn running at a daemon SIGKILL is adopted with one launch
   - no runtime API shows the session
+- [`TestSupersededClaudeTurnKeepsTheNewerRecord`](https://github.com/open-conduit/open-conduit/blob/main/integration/claudecode_superseded_test.go) runs the package over the protocol on a real store. A stopped attempt that settles after a later one leaves the newer record, a superseded epoch records nothing and its adopter does, and a stopped turn with nothing newer records its end (the control).
 - [`TestDaemonClaudeCodeContinuityKill`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_claudecode_test.go) uses the `kv` fault boundary to SIGKILL the daemon before and after the decision commit. The retry launches once and resumes the Work's session.
 
 ## Limitations
