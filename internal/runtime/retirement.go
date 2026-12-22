@@ -42,7 +42,8 @@ type RetirementGuard struct {
 }
 
 // NewRetirementGuardInTx reads what the live system still needs. Its cost
-// follows the live Work and the once-only emissions, not retained history.
+// follows the live Work, the active subscriptions and the once-only
+// emissions, not retained history.
 func NewRetirementGuardInTx(tx storage.Tx) (*RetirementGuard, error) {
 	g := &RetirementGuard{live: map[domain.ID]bool{}, attempts: map[domain.ID]bool{}, once: map[domain.ID]bool{}}
 	works, err := tx.LiveWorks()
@@ -84,18 +85,12 @@ func NewRetirementGuardInTx(tx storage.Tx) (*RetirementGuard, error) {
 			g.bound(max(wait.AfterSequence, meta.Scanned))
 		}
 	}
-	subscriptions, err := tx.List(subscriptionNamespace, "")
+	subscriptions, err := activeSubscriptionsInTx(tx)
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range subscriptions {
-		var sub subscription
-		if err = getJSON(tx, subscriptionNamespace, row.Key, &sub); err != nil {
-			return nil, err
-		}
-		if sub.Active {
-			g.bound(sub.Checkpoint)
-		}
+	for _, a := range subscriptions {
+		g.bound(a.sub.Checkpoint)
 	}
 	emitted, err := tx.List(onceNamespace, "")
 	if err != nil {

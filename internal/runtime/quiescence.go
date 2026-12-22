@@ -199,19 +199,12 @@ func countUnjudgedInTx(tx storage.Tx, counts map[string]int) error {
 			counts[QuiescentUnjudgedWait]++
 		}
 	}
-	rows, err := tx.List(subscriptionNamespace, "")
+	active, err := activeSubscriptionsInTx(tx)
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		var sub subscription
-		if err = json.Unmarshal(row.Value, &sub); err != nil {
-			return err
-		}
-		if !sub.Active {
-			continue
-		}
-		behind, e := tx.Events(sub.Checkpoint, 1)
+	for _, a := range active {
+		behind, e := tx.Events(a.sub.Checkpoint, 1)
 		if e != nil {
 			return e
 		}

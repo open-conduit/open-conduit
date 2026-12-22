@@ -657,12 +657,14 @@ func (s *Service) ownNamespace(ns, key string) error {
 	return nil
 }
 
+// kvGet and kvList read in a View, as the state reads do (state): a
+// package's transaction is optimistic, and kv.commit checks what it read.
 func (s *Service) kvGet(ctx context.Context, p protocol.KVGetParams) (protocol.KVGetResult, error) {
 	var out protocol.KVGetResult
 	if err := s.ownNamespace(p.Namespace, p.Key); err != nil {
 		return out, err
 	}
-	err := s.deps.Store.Transact(ctx, storage.Guard{Now: s.deps.Now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
 		out = protocol.KVGetResult{}
 		v, err := tx.Get(p.Namespace, p.Key)
 		if errors.Is(err, storage.ErrNotFound) {
@@ -682,7 +684,7 @@ func (s *Service) kvList(ctx context.Context, p protocol.KVListParams) (protocol
 	if err := s.ownNamespace(p.Namespace, "-"); err != nil {
 		return out, err
 	}
-	err := s.deps.Store.Transact(ctx, storage.Guard{Now: s.deps.Now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
 		out.Entries = []protocol.KVEntry{}
 		rows, err := tx.List(p.Namespace, p.Prefix)
 		for _, r := range rows {

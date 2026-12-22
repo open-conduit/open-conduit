@@ -331,9 +331,14 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	}
 	callCtx, cancel := context.WithTimeout(ctx, i.options.PageTimeout)
 	result, err := r.adapter.Push(callCtx, r.source, delivery)
+	if err != nil {
+		// Said as a failed reconcile page says it: never an unauthored
+		// error's own text.
+		err = fmt.Errorf("%w: %s", ErrIngressProvider, classifyProviderFailure(ctx, callCtx, err, i.options.PageTimeout))
+	}
 	cancel()
 	if err != nil {
-		return nil, nil, ErrIngressProvider
+		return nil, nil, err
 	}
 	if len(result.Observations)+len(result.Events) > i.options.MaxPageItems {
 		return nil, nil, extension.ErrInvalid

@@ -466,19 +466,16 @@ func (r *Router) subscriptionWakes(tx storage.Tx, scope domain.ID, a domain.Acce
 	if a.Event.CorrelationKey == nil {
 		return nil, nil
 	}
-	rows, err := tx.List(subscriptionNamespace, "")
+	active, err := activeSubscriptionsInTx(tx)
 	if err != nil {
 		return nil, err
 	}
 	var out []traceWait
 	seen := map[domain.ID]bool{}
-	for _, row := range rows {
-		var sub subscription
-		if err = json.Unmarshal(row.Value, &sub); err != nil {
-			return nil, err
-		}
+	for _, row := range active {
+		sub := row.sub
 		// The subscription reads only its own source scope's input.
-		if !sub.Active || seen[sub.WorkID] || sub.Request.SourceScopeID != scope || sub.Request.SourceKey != *a.Event.CorrelationKey {
+		if seen[sub.WorkID] || sub.Request.SourceScopeID != scope || sub.Request.SourceKey != *a.Event.CorrelationKey {
 			continue
 		}
 		if len(sub.Request.Types) > 0 && !contains(sub.Request.Types, a.Event.Type) {

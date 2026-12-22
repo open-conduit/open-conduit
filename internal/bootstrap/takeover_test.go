@@ -83,7 +83,6 @@ func serveChoice(t *testing.T, root, name, choice string, onReady func(), tweak 
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &servedDaemon{state: state, ready: make(chan struct{}), done: make(chan error, 1), cancel: cancel,
 		log: &signalWriter{want: "another instance holds this state", seen: make(chan struct{})}}
-	t.Cleanup(cancel)
 	o := Options{
 		StateDir: state, ConfigPath: filepath.Join(state, "config.json"), Socket: filepath.Join(state, "m.sock"),
 		ToolbeltDir: state, Log: d.log, NoTunnel: true, NoTelemetry: true, BackupInterval: -1,
@@ -98,7 +97,21 @@ func serveChoice(t *testing.T, root, name, choice string, onReady func(), tweak 
 	for _, f := range tweak {
 		f(&o)
 	}
-	go func() { d.done <- Serve(ctx, o) }()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		d.done <- Serve(ctx, o)
+	}()
+	// The daemon has stopped, not only been told to, before the caller's
+	// cleanup removes root: one still running writes files back into it.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(time.Minute):
+			t.Errorf("the daemon in %s didn't stop\n%s", state, d.log.text())
+		}
+	})
 	return d
 }
 

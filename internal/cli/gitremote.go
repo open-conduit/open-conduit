@@ -34,18 +34,15 @@ func (t *toolbelt) gitRemote(args []string) int {
 		return t.usage("git-remote takes the remote and its URL, as git runs it")
 	}
 	repo := args[len(args)-1]
-	c, err := t.client()
-	if err != nil {
+	if _, err := t.client(); err != nil {
 		fmt.Fprintf(t.errOut, "os: %s\n", err)
 		return 1
 	}
-	octx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	var sess client.GitSession
-	err = t.withRecovery(octx, func(c *client.Client) (e error) {
-		sess, e = c.GitSessionOpen(octx, repo)
+	err := t.gitCall(func(ctx context.Context, c *client.Client) (e error) {
+		sess, e = c.GitSessionOpen(ctx, repo)
 		return e
 	})
-	cancel()
 	var api *client.Error
 	switch {
 	case errors.As(err, &api) && api.Code == "git_no_credential":
@@ -54,13 +51,15 @@ func (t *toolbelt) gitRemote(args []string) int {
 		fmt.Fprintf(t.errOut, "os: no git sign-in yet: %s\n", oneLine(api.Message))
 		return 1
 	case err != nil:
-		fmt.Fprintf(t.errOut, "os: git can't reach %s: %s\n", oneLine(repo), oneLine(callError(err)))
+		fmt.Fprintf(t.errOut, "os: git can't reach %s: %s\n", oneLine(repo), oneLine(gitCallError(err)))
 		return 1
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = c.GitSessionEnd(ctx, sess.Session)
+		if c, err := t.client(); err == nil {
+			_ = c.GitSessionEnd(ctx, sess.Session)
+		}
 	}()
 	in := bufio.NewReader(t.stdin)
 	out := bufio.NewWriter(t.out)
@@ -84,14 +83,14 @@ func (t *toolbelt) gitRemote(args []string) int {
 			}
 			fmt.Fprint(out, "\n")
 			_ = out.Flush()
-			g := &gitConn{c: c, session: sess.Session, service: service, in: in, out: out}
+			g := &gitConn{t: t, session: sess.Session, service: service, in: in, out: out}
 			if service == "git-upload-pack" {
 				err = g.fetch()
 			} else {
 				err = g.push()
 			}
 			if err != nil {
-				fmt.Fprintf(t.errOut, "os: git can't reach %s: %s\n", oneLine(repo), oneLine(callError(err)))
+				fmt.Fprintf(t.errOut, "os: git can't reach %s: %s\n", oneLine(repo), oneLine(gitCallError(err)))
 				return 1
 			}
 			return 0
@@ -100,6 +99,46 @@ func (t *toolbelt) gitRemote(args []string) int {
 			return 1
 		}
 	}
+}
+
+// gitTries is how many times gitCall makes a request the daemon doesn't
+// answer.
+const gitTries = 3
+
+// gitTryContext bounds one of those tries; tests replace it.
+var gitTryContext = func() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), callTimeout)
+}
+
+// errGitUnanswered is a request the daemon answered none of the tries of.
+var errGitUnanswered = errors.New("no answer from the management endpoint")
+
+// gitCall makes one of the requests before git's own exchange (opening the
+// session, reading the advertisement) and makes it again when the daemon
+// doesn't answer in time (a loaded host): neither changes the repository,
+// and git has no way to ask again itself.
+func (t *toolbelt) gitCall(request func(context.Context, *client.Client) error) error {
+	for try := 1; ; try++ {
+		ctx, cancel := gitTryContext()
+		err := t.withRecovery(ctx, func(c *client.Client) error { return request(ctx, c) })
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		if try == gitTries {
+			return fmt.Errorf("%w in %d tries of %s each; nothing was sent to the repository, so run the git command again", errGitUnanswered, gitTries, callTimeout)
+		}
+		fmt.Fprintf(t.errOut, "os: no answer from Open Conduit within %s; trying again\n", callTimeout)
+	}
+}
+
+// gitCallError is callError for git's requests, which have no request ID
+// to retry with.
+func gitCallError(err error) string {
+	if errors.Is(err, errGitUnanswered) {
+		return err.Error()
+	}
+	return callError(err)
 }
 
 // gitDirect hands git's command to git's own https helper, for a
@@ -123,7 +162,7 @@ func (t *toolbelt) gitDirect(args []string) int {
 // writes its side of the protocol to in and reads the repository's from
 // out.
 type gitConn struct {
-	c                *client.Client
+	t                *toolbelt
 	session, service string
 	in               *bufio.Reader
 	out              *bufio.Writer
@@ -220,14 +259,21 @@ func (g *gitConn) push() error {
 // header smart HTTP puts before it. With v2, the repository must answer in
 // protocol v2: the transport carries no other fetch.
 func (g *gitConn) advertise(protocol string, v2 bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	body, err := g.c.GitAdvertise(ctx, g.session, g.service, protocol)
-	if err != nil {
+	// Read whole before any of it reaches git, so a try that ends part way
+	// leaves nothing behind.
+	var refs []byte
+	if err := g.t.gitCall(func(ctx context.Context, c *client.Client) error {
+		body, err := c.GitAdvertise(ctx, g.session, g.service, protocol)
+		if err != nil {
+			return err
+		}
+		defer body.Close()
+		refs, err = io.ReadAll(body)
+		return err
+	}); err != nil {
 		return err
 	}
-	defer body.Close()
-	r := bufio.NewReader(body)
+	r := bufio.NewReader(bytes.NewReader(refs))
 	raw, payload, err := readPkt(r)
 	if err != nil {
 		return fmt.Errorf("the repository's advertisement is unreadable: %w", err)
@@ -250,9 +296,14 @@ func (g *gitConn) advertise(protocol string, v2 bool) error {
 	return g.out.Flush()
 }
 
-// exchange sends one request and relays the repository's answer.
+// exchange sends one request and relays the repository's answer. It is
+// sent once: a push's pack streams through and can't be sent again.
 func (g *gitConn) exchange(protocol string, req io.Reader) error {
-	body, err := g.c.GitExchange(context.Background(), g.session, g.service, protocol, req)
+	c, err := g.t.client()
+	if err != nil {
+		return err
+	}
+	body, err := c.GitExchange(context.Background(), g.session, g.service, protocol, req)
 	if err != nil {
 		return err
 	}

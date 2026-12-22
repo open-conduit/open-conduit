@@ -246,7 +246,7 @@ All four run as bounded calls (`Process.CallInTx`). `emit.commit` in particular 
 
 Extension KV writes are never interactive transactions:
 
-- `kv.get` returns a value and a version (a digest of the value, or absent);
+- `kv.get` returns a value and a version (a digest of the value, or absent). It and `kv.list` read in a `View`, as the `state.*` reads do, so a package's reads never wait for the host's writer or hold it;
 - `kv.commit` applies preconditions (`version` or `absent`) and puts/deletes as one atomic unit. A failed precondition is `conflict`, and the extension re-reads and retries (the Go SDK's `Store` reports a commit refused over a key its transaction read as `storage.ErrTransient`, which `storage.Retry` reruns);
 - A `kv.commit` batch may carry the attempt's `lease` (`execution_id`, `owner`, `epoch`), which the host checks in the batch's own transaction (`storage.Guard.Lease`). One no longer held applies nothing and is `lease_lost`. A batch of only a lease asks whether it is held. A host that predates the field ignores it on a batch with writes, but refuses that one as an empty batch, so both SDKs ask before they commit under a lease (the Go SDK's `Store` before it runs a guarded transaction) and answer `unsupported` there rather than write unfenced. `conformance.RunExtensionKV` checks this, with a KV that drops the lease as its negative control;
 - `event.accept` takes the same checks and records, so an Event and its index records commit together. KV writes join the same atomic unit as an event emission.

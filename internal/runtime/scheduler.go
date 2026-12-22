@@ -248,6 +248,9 @@ type Scheduler struct {
 	options SchedulerOptions
 	// renewals batches lease renewals (Renew).
 	renewals renewals
+	// subscriptionsIndexed is set once this Scheduler has completed the
+	// active subscription index (indexSubscriptions).
+	subscriptionsIndexed atomic.Bool
 }
 
 // Attempt is a claimed attempt. Claim and ClaimRecovery return it before

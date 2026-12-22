@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -24,20 +25,27 @@ type renewals struct {
 }
 
 type renewal struct {
-	ref  domain.LeaseRef
-	done chan error
+	ref domain.LeaseRef
+	// asked is when the holder asked, which decides whether it still had
+	// the lease (renewInTx).
+	asked time.Time
+	done  chan error
 }
 
 // Renew extends ref's lease by the lease duration. It waits for the
 // transaction that writes it, which also writes whichever other renewals
 // arrived meanwhile; a renewal refused (its lease lost) fails only its own
 // caller.
+//
+// The lease must be live when Renew is called, not when the store gets to
+// it: renewals wait their turn with every other write, and a lease that ran
+// out only in that queue is still its holder's until someone claims it.
 func (s *Scheduler) Renew(ctx context.Context, ref domain.LeaseRef) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r := &renewal{ref: ref, done: make(chan error, 1)}
 	s.renewals.mu.Lock()
+	r := &renewal{ref: ref, asked: s.now(), done: make(chan error, 1)}
 	s.renewals.queue = append(s.renewals.queue, r)
 	start := !s.renewals.writing
 	s.renewals.writing = true
@@ -69,13 +77,16 @@ func (s *Scheduler) writeRenewals(ctx context.Context) {
 		}
 		s.renewals.mu.Unlock()
 		errs := make([]error, len(batch))
-		err := s.store.Transact(ctx, storage.Guard{Now: s.now()}, func(tx storage.Tx) error {
+		// The queue is in the order it was asked in, so the first is the
+		// earliest: a transaction at that time reads no lease as lapsed
+		// that its holder still had when it asked.
+		err := s.store.Transact(ctx, storage.Guard{Now: batch[0].asked}, func(tx storage.Tx) error {
 			clear(errs)
 			for i, r := range batch {
 				// A refusal is this lease's answer and writes nothing, so
 				// the rest of the batch goes on; anything else is the
 				// transaction's, and fails the batch.
-				if errs[i] = tx.Renew(r.ref, s.options.LeaseDuration); errs[i] != nil && !renewalRefused(errs[i]) {
+				if errs[i] = s.renewInTx(tx, r, batch[0].asked); errs[i] != nil && !renewalRefused(errs[i]) {
 					return errs[i]
 				}
 			}
@@ -86,7 +97,7 @@ func (s *Scheduler) writeRenewals(ctx context.Context) {
 			// its leases: each is renewed again on its own, as it would
 			// have been alone, so only a lease's own failure reaches it.
 			for i, r := range batch {
-				errs[i] = s.store.Transact(ctx, storage.Guard{Now: s.now(), Lease: &r.ref}, func(tx storage.Tx) error { return tx.Renew(r.ref, s.options.LeaseDuration) })
+				errs[i] = s.store.Transact(ctx, storage.Guard{Now: r.asked, Lease: &r.ref}, func(tx storage.Tx) error { return s.renewInTx(tx, r, r.asked) })
 			}
 			err = nil
 		}
@@ -98,6 +109,25 @@ func (s *Scheduler) writeRenewals(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// renewInTx renews r's lease in a transaction whose time is at. The lease
+// then lasts the lease duration from now, when the store admitted the
+// transaction, rather than from at: however long the write waited, the
+// holder has a whole lease to ask again in. Extending a lease that ran out
+// in the queue takes it from nobody: a claim since would have moved its
+// epoch, which Renew refuses.
+func (s *Scheduler) renewInTx(tx storage.Tx, r *renewal, at time.Time) error {
+	if r.asked.After(at) {
+		x, err := tx.Execution(r.ref.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if !r.asked.Before(x.Lease.ExpiresAt) {
+			return storage.ErrLeaseLost
+		}
+	}
+	return tx.Renew(r.ref, s.options.LeaseDuration+max(s.now().Sub(at), 0))
 }
 
 // renewalRefused reports whether err is Renew refusing its lease (lost,
