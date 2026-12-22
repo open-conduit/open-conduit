@@ -10,6 +10,7 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
@@ -40,8 +41,11 @@ type ServiceHost struct {
 	// Answers reports whether the daemon answers on its socket; nil asks it
 	// for its health with the operator's client.
 	Answers func() bool
-	// Sleep waits between checks that a started daemon is up; nil is
-	// time.Sleep.
+	// Alive reports whether a process of this user exists; nil asks the
+	// kernel.
+	Alive func(pid int) bool
+	// Sleep waits between checks that a started daemon is up, or a stopped
+	// one gone; nil is time.Sleep.
 	Sleep func(time.Duration)
 }
 
@@ -70,8 +74,10 @@ func SystemServiceHost() *ServiceHost {
 // serviceState is what status and doctor report.
 type serviceState struct {
 	Installed, Running bool
-	PID                int
-	Path, Log          string
+	// Loaded is whether launchd holds the job, running or not (macOS only).
+	Loaded    bool
+	PID       int
+	Path, Log string
 }
 
 const serviceHelp = `Usage: open-conduit service install [--no-start] [serve flags] | uninstall | start | stop | status
@@ -186,9 +192,10 @@ func (o *operator) serviceInstall(h *ServiceHost, args []string) int {
 		fmt.Fprintf(o.errOut, "open-conduit: service install: %s\n", err)
 		return 1
 	}
-	// A loaded unit keeps its old definition until it is reloaded.
+	// A loaded unit keeps its old definition until it is reloaded, whether or
+	// not it runs right now: launchd also holds one it is waiting to restart.
 	before, _ := o.serviceQuery(h)
-	if before.Installed && before.Running {
+	if before.Installed && (before.Running || before.Loaded) {
 		if err := o.serviceStop(h); err != nil {
 			fmt.Fprintf(o.errOut, "open-conduit: service install: %s\n", err)
 			return 1
@@ -353,10 +360,6 @@ const serviceStartWait = 30 * time.Second
 // service still not running, it asks launchd to start it once more. A daemon
 // that doesn't come up is an error naming the log, never "started".
 func (o *operator) awaitService(h *ServiceHost) error {
-	sleep := h.Sleep
-	if sleep == nil {
-		sleep = time.Sleep
-	}
 	const step = time.Second
 	kicked := false
 	for waited := time.Duration(0); ; waited += step {
@@ -378,8 +381,25 @@ func (o *operator) awaitService(h *ServiceHost) error {
 			kicked = true
 			_, _ = h.Run("launchctl", "kickstart", o.launchdDomain(h)+"/"+launchdLabel)
 		}
-		sleep(step)
+		h.sleep(step)
 	}
+}
+
+func (h *ServiceHost) sleep(d time.Duration) {
+	if h.Sleep != nil {
+		h.Sleep(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+func (h *ServiceHost) alive(pid int) bool {
+	if h.Alive != nil {
+		return h.Alive(pid)
+	}
+	// The daemon runs as this user, so a PID we may not signal is another
+	// process that has taken the number since.
+	return syscall.Kill(pid, 0) == nil
 }
 
 func (o *operator) daemonAnswers(h *ServiceHost) bool {
@@ -406,9 +426,9 @@ func (o *operator) serviceStop(h *ServiceHost) error {
 	}
 	if h.GOOS == "darwin" {
 		// Unloading stops it until the next start or login.
-		if o.launchdLoaded(h) {
-			if out, err := h.Run("launchctl", "bootout", o.launchdDomain(h)+"/"+launchdLabel); err != nil {
-				return fmt.Errorf("launchctl bootout: %s", strings.TrimSpace(out))
+		if s.Loaded {
+			if err := o.launchdUnload(h, s.PID); err != nil {
+				return err
 			}
 		}
 	} else if err := systemctl(h, "stop", systemdUnit); err != nil {
@@ -416,6 +436,49 @@ func (o *operator) serviceStop(h *ServiceHost) error {
 	}
 	fmt.Fprintln(o.out, "stopped")
 	return nil
+}
+
+// serviceStopWait bounds how long service stop waits for launchd to unload the
+// job and the daemon to exit: past the 20 seconds launchd gives a process to
+// stop before it kills it.
+const serviceStopWait = 30 * time.Second
+
+// launchdUnload boots the job out and waits, up to serviceStopWait, until
+// launchd no longer has it and its process has exited. bootout can return
+// while the job is still being torn down, and launchd refuses to load the
+// job again until that is over. pid is the job's process, 0 for none.
+func (o *operator) launchdUnload(h *ServiceHost, pid int) error {
+	out, bootoutErr := h.Run("launchctl", "bootout", o.launchdDomain(h)+"/"+launchdLabel)
+	// "Operation now in progress" is a teardown already under way.
+	refused := bootoutErr != nil && !strings.Contains(out, "in progress")
+	const step = 250 * time.Millisecond
+	for waited := time.Duration(0); ; waited += step {
+		s, err := o.serviceQuery(h)
+		if err != nil {
+			return err
+		}
+		if s.Loaded && refused {
+			return fmt.Errorf("launchctl bootout: %s", strings.TrimSpace(out))
+		}
+		if s.PID != 0 {
+			pid = s.PID // launchd restarted it before the bootout
+		}
+		alive := pid != 0 && h.alive(pid)
+		if !s.Loaded && !alive {
+			return nil
+		}
+		if waited >= serviceStopWait {
+			var left []string
+			if s.Loaded {
+				left = append(left, "launchd still has "+launchdLabel+" loaded")
+			}
+			if alive {
+				left = append(left, fmt.Sprintf("the daemon (pid %d) is still running", pid))
+			}
+			return fmt.Errorf("not stopped after %s: %s; see %s", serviceStopWait, strings.Join(left, " and "), s.Log)
+		}
+		h.sleep(step)
+	}
 }
 
 // serviceRestart restarts the running service on the binary now installed.
@@ -455,11 +518,6 @@ func (o *operator) serviceStatus(h *ServiceHost) int {
 
 func (o *operator) launchdDomain(h *ServiceHost) string { return "gui/" + strconv.Itoa(h.UID) }
 
-func (o *operator) launchdLoaded(h *ServiceHost) bool {
-	_, err := h.Run("launchctl", "print", o.launchdDomain(h)+"/"+launchdLabel)
-	return err == nil
-}
-
 // serviceQuery reports whether the unit file exists and the daemon runs.
 func (o *operator) serviceQuery(h *ServiceHost) (serviceState, error) {
 	s := serviceState{Path: o.unitPath(h), Log: o.serviceLog()}
@@ -475,6 +533,7 @@ func (o *operator) serviceQuery(h *ServiceHost) (serviceState, error) {
 		if err != nil {
 			return s, nil // not loaded
 		}
+		s.Loaded = true
 		// Only the service's own keys count: nested blocks such as the
 		// resource and jetsam coalitions carry a state of their own.
 		depth := 0
