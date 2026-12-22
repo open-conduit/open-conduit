@@ -514,3 +514,25 @@ test("a delivery whose observations carry an undeclared schema accepts nothing",
   });
   assert.equal(host.events().length, 1);
 });
+
+test("a commit under a lease applies only while it is held", async (ctx) => {
+  const held = { execution_id: "x", owner: "host", epoch: 2 };
+  const ext = extension("fence", { version: "0.1.0" }).operation("fence.put", {
+    input: t.object({ epoch: t.integer(), value: t.string() }),
+    handler: async ({ epoch, value }, { host }) => {
+      await host.commit({
+        lease: { ...held, epoch },
+        puts: [{ namespace: "fence", key: "k", value }],
+      });
+      return {};
+    },
+  });
+  const host = await testHost(ext, { leases: [held] });
+  ctx.after(() => host.close());
+  await host.operation("fence.put", { epoch: 2, value: "newer" });
+  await assert.rejects(
+    host.operation("fence.put", { epoch: 1, value: "stale" }),
+    (err) => err instanceof ProtocolError && err.code === Code.LeaseLost,
+  );
+  assert.equal(host.kvText("fence", "k"), "newer");
+});

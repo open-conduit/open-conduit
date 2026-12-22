@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -28,6 +29,9 @@ type ExtensionKVFixture struct {
 	KV   ExtensionKV
 	Name string
 	Peek func(namespace, key string) ([]byte, error)
+	// Leases makes one attempt whose lease a later epoch took over: the
+	// lease held now and the superseded one.
+	Leases func() (held, superseded domain.LeaseRef, err error)
 }
 
 type ExtensionKVCase struct {
@@ -112,6 +116,38 @@ func ExtensionKVCases() []ExtensionKVCase {
 			}
 			if v, _, err := f.KV.Get(ctx, f.Name, "k"); err != nil || string(v) != "3" {
 				return fmt.Errorf("guarded write lost: %q %v", v, err)
+			}
+			return nil
+		}},
+		{"lease_fences_the_batch", func(f ExtensionKVFixture) error {
+			if f.Leases == nil {
+				return fmt.Errorf("the fixture makes no leases")
+			}
+			held, superseded, err := f.Leases()
+			if err != nil {
+				return err
+			}
+			batch := func(l domain.LeaseRef, puts ...protocol.KVPut) protocol.KVCommitParams {
+				ref := protocol.FromLeaseRef(l)
+				return protocol.KVCommitParams{Lease: &ref, Puts: puts}
+			}
+			if err := f.KV.Commit(ctx, batch(held)); err != nil {
+				return fmt.Errorf("asking whether the held lease is held: %v", err)
+			}
+			if err := f.KV.Commit(ctx, batch(held, put(f.Name, "k", "newer"))); err != nil {
+				return fmt.Errorf("write under the held lease: %v", err)
+			}
+			other := held
+			other.Owner += "-other"
+			for name, l := range map[string]domain.LeaseRef{"superseded": superseded, "another owner's": other, "unknown": {ExecutionID: "no-such-execution", Owner: held.Owner, Epoch: held.Epoch}} {
+				for _, b := range []protocol.KVCommitParams{batch(l), batch(l, put(f.Name, "k", "stale"))} {
+					if err := f.KV.Commit(ctx, b); !errors.Is(err, storage.ErrLeaseLost) {
+						return fmt.Errorf("%s lease with %d writes: %v, want ErrLeaseLost", name, len(b.Puts), err)
+					}
+				}
+			}
+			if v, _, err := f.KV.Get(ctx, f.Name, "k"); err != nil || string(v) != "newer" {
+				return fmt.Errorf("a refused batch wrote: %q %v", v, err)
 			}
 			return nil
 		}},

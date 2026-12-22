@@ -61,6 +61,7 @@ const (
 	CodeUndeclared         = "undeclared"                   // family, operation or kind not in the manifest (extension.ErrUndeclared)
 	CodeNotFound           = "not_found"                    // no such item (storage.ErrNotFound)
 	CodeConflict           = "conflict"                     // revision, KV precondition or lease fence failed (storage.ErrConflict)
+	CodeLeaseLost          = "lease_lost"                   // kv.commit: the lease the batch names is not held (storage.ErrLeaseLost)
 	CodeCausalLimit        = "causal_limit"                 // chain depth or rate bound (runtime causal limits)
 	CodeNotAdoptable       = "not_adoptable"                // executor.recover found nothing to adopt (extension.ErrNotAdoptable)
 	CodeNotAccepting       = "not_accepting"                // executor.inject definitely not delivered (extension.ErrNotAccepting)

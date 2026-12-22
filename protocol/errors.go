@@ -42,6 +42,7 @@ var sentinels = []struct {
 	{CodeUndeclared, extension.ErrUndeclared},
 	{CodeNotFound, storage.ErrNotFound},
 	{CodeConflict, storage.ErrConflict},
+	{CodeLeaseLost, storage.ErrLeaseLost},
 	{CodeNotAdoptable, extension.ErrNotAdoptable},
 	{CodeNotAccepting, extension.ErrNotAccepting},
 	{CodeNothingToAttach, extension.ErrNothingToAttach},
@@ -202,7 +203,7 @@ func DecodeWith(code, message string, resetAt *time.Time, diagnostics []ConfigDi
 // Known reports whether code is one of the protocol's own codes.
 func Known(code string) bool {
 	switch code {
-	case CodeUnsupportedVersion, CodeMethodNotFound, CodeInvalid, CodeUnsupported, CodeUnauthorized, CodeUndeclared, CodeNotFound, CodeConflict, CodeCausalLimit, CodeNotAdoptable, CodeNotAccepting, CodeNothingToAttach, CodeNotLive, CodeNoContinuity, CodeResourceSetup, CodeResourceNotFound, CodeResourceExhausted, CodeSandboxDenied, CodeSandboxUnavailable, CodeContainerRunning, CodeContainerUnknown, CodeSiteUnavailable, CodeNoCapacity, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeCancelled, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
+	case CodeUnsupportedVersion, CodeMethodNotFound, CodeInvalid, CodeUnsupported, CodeUnauthorized, CodeUndeclared, CodeNotFound, CodeConflict, CodeLeaseLost, CodeCausalLimit, CodeNotAdoptable, CodeNotAccepting, CodeNothingToAttach, CodeNotLive, CodeNoContinuity, CodeResourceSetup, CodeResourceNotFound, CodeResourceExhausted, CodeSandboxDenied, CodeSandboxUnavailable, CodeContainerRunning, CodeContainerUnknown, CodeSiteUnavailable, CodeNoCapacity, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeCancelled, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
 		return true
 	}
 	return false

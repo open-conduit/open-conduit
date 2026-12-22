@@ -483,7 +483,15 @@ type KVDelete struct {
 // bounds is refused alone (Refused, recorded by the host for the operator)
 // and the rest of the batch commits, as an in-process extension's
 // transaction may commit after inproc.ErrCausalLimit.
+//
+// Lease is the attempt's lease the batch is written under
+// (storage.Guard.Lease): the host checks it in the batch's transaction, and
+// one no longer held applies nothing and is CodeLeaseLost. A batch with a
+// lease may be otherwise empty, which only asks whether it is held; a host
+// that predates the field refuses that one as invalid, so a caller that
+// asks first is never silently unfenced.
 type KVCommitParams struct {
+	Lease     *LeaseRef  `json:"lease,omitempty"`
 	Checks    []KVCheck  `json:"checks,omitempty"`
 	Puts      []KVPut    `json:"puts,omitempty"`
 	Deletes   []KVDelete `json:"deletes,omitempty"`

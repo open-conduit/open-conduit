@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -39,6 +40,12 @@ var ErrReadOnly = errors.New("sdk: core records are read-only over the protocol"
 //     ListTimers and their derived lookups are the scoped state reads: only
 //     scopes configured for the extension are visible, and they are not
 //     part of the KV preconditions.
+//   - Guard.Lease fences the transaction as storage.Store says: the host
+//     checks it before the callback runs and again in the commit's own
+//     transaction, and one no longer held is storage.ErrLeaseLost. A host
+//     that can't check it is extension.ErrUnsupported, and Guard.Instance,
+//     which no extension holds, is storage.ErrInvalid: a guard is never
+//     silently dropped. Guard.Now is not sent; the host uses its own clock.
 //   - Every core write (AcceptEvent, PutWork, Claim, PutTimer, PutWait …)
 //     returns ErrReadOnly.
 type Store struct{ h *Host }
@@ -123,8 +130,22 @@ func EventScopeInTx(tx storage.Tx, a domain.AcceptedEvent) (domain.ID, error) {
 }
 
 // Transact runs fn once over a buffered transaction and commits its KV
-// writes atomically with preconditions on what it read. It never retries.
-func (s *Store) Transact(ctx context.Context, _ storage.Guard, fn func(storage.Tx) error) (err error) {
+// writes atomically with preconditions on what it read, under the guard's
+// lease when it has one. It never retries.
+func (s *Store) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) (err error) {
+	if g.Instance != nil || !storage.ValidGuard(g) {
+		return storage.ErrInvalid
+	}
+	var lease *protocol.LeaseRef
+	if g.Lease != nil {
+		ref := protocol.FromLeaseRef(*g.Lease)
+		lease = &ref
+		if _, err := s.h.CommitBatch(ctx, protocol.KVCommitParams{Lease: lease}); errors.Is(err, extension.ErrInvalid) {
+			return fmt.Errorf("%w: this host can't fence a transaction with a lease", extension.ErrUnsupported)
+		} else if err != nil {
+			return err
+		}
+	}
 	tx := &storeTx{ctx: ctx, h: s.h, reads: map[kvKey]kvRead{}, writes: map[kvKey][]byte{}}
 	if err := fn(tx); err != nil {
 		return err
@@ -135,7 +156,7 @@ func (s *Store) Transact(ctx context.Context, _ storage.Guard, fn func(storage.T
 	if len(tx.writes) == 0 && len(tx.emits) == 0 {
 		return nil
 	}
-	b := protocol.KVCommitParams{Emissions: tx.emits}
+	b := protocol.KVCommitParams{Lease: lease, Emissions: tx.emits}
 	for k, r := range tx.reads {
 		b.Checks = append(b.Checks, protocol.KVCheck{Namespace: k.ns, Key: k.key, Version: r.version, Absent: !r.found})
 	}

@@ -22,6 +22,7 @@ import {
   Execution,
   IngressDeliverResult,
   type KVCheck,
+  type LeaseRef,
   type KVDelete,
   KVGetResult,
   KVListResult,
@@ -100,6 +101,16 @@ export interface Batch {
   checks?: KVCheck[];
   puts?: Put[];
   deletes?: KVDelete[];
+}
+
+/**
+ * A batch, and the attempt's lease it is written under: the host applies it
+ * only while that lease is held. A batch of only a lease asks whether it is;
+ * a host too old to check one refuses that as invalid, where it would apply
+ * a batch with writes unfenced.
+ */
+export interface Commit extends Batch {
+  lease?: LeaseRef;
 }
 
 /** A delivery to push to a source: a webhook's body, say. */
@@ -196,12 +207,19 @@ export class Host {
     return (out.entries ?? []).map(entry);
   }
 
-  /** Applies a batch atomically; a failed check throws ProtocolError conflict. */
-  async commit(b: Batch, signal?: AbortSignal): Promise<void> {
+  /**
+   * Applies a batch atomically; a failed check throws ProtocolError conflict,
+   * and a lease no longer held lease_lost.
+   */
+  async commit(b: Commit, signal?: AbortSignal): Promise<void> {
     const { puts, ...rest } = batchFields(b);
     await this.call(
       "kv.commit",
-      puts === undefined ? rest : { ...rest, puts },
+      {
+        ...(b.lease ? { lease: b.lease } : {}),
+        ...rest,
+        ...(puts === undefined ? {} : { puts }),
+      },
       Empty,
       signal,
     );

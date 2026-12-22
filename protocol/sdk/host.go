@@ -120,7 +120,8 @@ func (h *Host) List(ctx context.Context, namespace, prefix string) ([]protocol.K
 }
 
 // Commit applies a precondition batch atomically; a failed check is
-// storage.ErrConflict and changes nothing.
+// storage.ErrConflict and changes nothing, as does a lease (b.Lease) no
+// longer held, which is storage.ErrLeaseLost.
 func (h *Host) Commit(ctx context.Context, b protocol.KVCommitParams) error {
 	_, err := h.CommitBatch(ctx, b)
 	return err

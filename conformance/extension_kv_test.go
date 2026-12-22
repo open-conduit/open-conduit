@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/conformance"
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -17,12 +18,14 @@ import (
 
 // memoryKV is a minimal extension KV for the suite's own controls; scoped
 // false models a host that forgets namespace scoping, atomic false one that
-// applies a batch before checking it.
+// applies a batch before checking it, fenced false one that drops a batch's
+// lease.
 type memoryKV struct {
 	mu             sync.Mutex
 	name           string
 	data           map[string][]byte
 	scoped, atomic bool
+	fenced         bool
 }
 
 func digest(v []byte) string { s := sha256.Sum256(v); return hex.EncodeToString(s[:8]) }
@@ -63,7 +66,10 @@ func (m *memoryKV) List(_ context.Context, ns, prefix string) ([]protocol.KVEntr
 func (m *memoryKV) Commit(_ context.Context, b protocol.KVCommitParams) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(b.Puts)+len(b.Deletes) == 0 {
+	if b.Lease != nil && m.fenced && b.Lease.Domain() != heldLease {
+		return storage.ErrLeaseLost
+	}
+	if b.Lease == nil && len(b.Puts)+len(b.Deletes) == 0 {
 		return extension.ErrInvalid
 	}
 	apply := func() error {
@@ -103,9 +109,15 @@ func (m *memoryKV) Commit(_ context.Context, b protocol.KVCommitParams) error {
 	return nil
 }
 
-func kvFixture(scoped, atomic bool) conformance.ExtensionKVFixture {
-	m := &memoryKV{name: "fixture", data: map[string][]byte{}, scoped: scoped, atomic: atomic}
-	return conformance.ExtensionKVFixture{KV: m, Name: "fixture", Peek: func(ns, key string) ([]byte, error) {
+var heldLease = domain.LeaseRef{ExecutionID: "execution", Owner: "worker", Epoch: 2}
+
+func kvFixture(scoped, atomic, fenced bool) conformance.ExtensionKVFixture {
+	m := &memoryKV{name: "fixture", data: map[string][]byte{}, scoped: scoped, atomic: atomic, fenced: fenced}
+	return conformance.ExtensionKVFixture{KV: m, Name: "fixture", Leases: func() (domain.LeaseRef, domain.LeaseRef, error) {
+		old := heldLease
+		old.Epoch--
+		return heldLease, old, nil
+	}, Peek: func(ns, key string) ([]byte, error) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		v, ok := m.data[ns+"\x00"+key]
@@ -117,13 +129,14 @@ func kvFixture(scoped, atomic bool) conformance.ExtensionKVFixture {
 }
 
 func TestExtensionKVReference(t *testing.T) {
-	conformance.RunExtensionKV(t, func() conformance.ExtensionKVFixture { return kvFixture(true, true) })
+	conformance.RunExtensionKV(t, func() conformance.ExtensionKVFixture { return kvFixture(true, true, true) })
 }
 
 func TestWeakenedExtensionKVIsRejected(t *testing.T) {
 	for name, f := range map[string]func() conformance.ExtensionKVFixture{
-		"unscoped":   func() conformance.ExtensionKVFixture { return kvFixture(false, true) },
-		"non_atomic": func() conformance.ExtensionKVFixture { return kvFixture(true, false) },
+		"unscoped":   func() conformance.ExtensionKVFixture { return kvFixture(false, true, true) },
+		"non_atomic": func() conformance.ExtensionKVFixture { return kvFixture(true, false, true) },
+		"unfenced":   func() conformance.ExtensionKVFixture { return kvFixture(true, true, false) },
 	} {
 		failed := false
 		for _, c := range conformance.ExtensionKVCases() {

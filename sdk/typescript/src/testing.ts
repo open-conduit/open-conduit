@@ -108,6 +108,7 @@ import {
   KVCommitParams,
   KVGetParams,
   KVListParams,
+  type LeaseRef,
   OperationResult,
   type PendingInput,
   Placement,
@@ -212,6 +213,8 @@ export interface TestHostOptions {
   pending?: Record<string, PendingInput[]>;
   /** What follows a Work's latest failed attempt, by Work ID. */
   retries?: Record<string, RetryStatus>;
+  /** The attempts' leases that are held: a kv.commit naming another is lease_lost. */
+  leases?: LeaseRef[];
   /** Secret values an entry may resolve, by scope. */
   secrets?: Record<string, Record<string, string>>;
   /** Secret values of a connection in a scope. */
@@ -2469,8 +2472,19 @@ export class TestHost {
       case "kv.commit": {
         const p = params(KVCommitParams, raw);
         this.#checkBatch(p.checks ?? [], p.puts ?? [], p.deletes ?? []);
-        if ((p.puts?.length ?? 0) + (p.deletes?.length ?? 0) === 0)
-          throw invalid("empty batch");
+        const lease = p.lease;
+        if (lease === undefined) {
+          if ((p.puts?.length ?? 0) + (p.deletes?.length ?? 0) === 0)
+            throw invalid("empty batch");
+        } else if (
+          !this.#o.leases?.some(
+            (l) =>
+              l.execution_id === lease.execution_id &&
+              l.owner === lease.owner &&
+              l.epoch === lease.epoch,
+          )
+        )
+          throw new ProtocolError(Code.LeaseLost, "the lease is not held");
         this.#checks(p.checks ?? []);
         this.#apply(p.puts ?? [], p.deletes ?? []);
         return {};

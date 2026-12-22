@@ -107,7 +107,8 @@ func WithRetry(work domain.ID, r protocol.RetryStatus) Option {
 }
 
 // WithExecutions seeds Executions, read with state.executions and the
-// coordination state executor.known answers from.
+// coordination state executor.known answers from. A kv.commit's lease is
+// checked against them: it is held while its Execution is running under it.
 func WithExecutions(xs ...domain.Execution) Option {
 	return func(h *Host) { h.executions = append(h.executions, xs...) }
 }
@@ -957,7 +958,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		if err := h.checkBatch(p.Checks, p.Puts, p.Deletes); err != nil {
 			return nil, err
 		}
-		if len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+		if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
 			return nil, invalid("empty batch")
 		}
 		events := make([]domain.Event, len(p.Emissions))
@@ -970,6 +971,9 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
+		if p.Lease != nil && !h.leasedLocked(p.Lease.Domain()) {
+			return nil, protocol.Errorf(protocol.CodeLeaseLost, "the lease is not held")
+		}
 		for _, em := range p.Emissions {
 			if err := h.emissionLocked(em); err != nil {
 				return nil, err
@@ -977,6 +981,9 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		}
 		if err := h.checksLocked(p.Checks); err != nil {
 			return nil, err
+		}
+		if len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+			return protocol.KVCommitResult{}, nil // a question about the lease
 		}
 		var out protocol.KVCommitResult
 		for i, em := range p.Emissions {
@@ -1154,6 +1161,17 @@ func (h *Host) checkBatch(checks []protocol.KVCheck, puts []protocol.KVPut, dele
 		}
 	}
 	return nil
+}
+
+// leasedLocked reports whether ref is the lease of a seeded Execution that
+// is running and has not expired.
+func (h *Host) leasedLocked(ref domain.LeaseRef) bool {
+	for _, x := range h.executions {
+		if x.ID == ref.ExecutionID {
+			return ref.Owner != "" && x.State == domain.ExecutionRunning && x.Lease.Owner == ref.Owner && x.Lease.Epoch == ref.Epoch && h.clock.Now().Before(x.Lease.ExpiresAt)
+		}
+	}
+	return false
 }
 
 func (h *Host) checksLocked(checks []protocol.KVCheck) error {

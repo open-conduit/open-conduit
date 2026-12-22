@@ -749,16 +749,22 @@ func (s *Service) checkBatch(checks []protocol.KVCheck, puts []protocol.KVPut, d
 // kvCommit applies one batch in one transaction: the checks, then each
 // Emission's acceptance, then the writes. An Emission over its chain's
 // causal bounds is refused alone and the rest commits; any other refusal or
-// failure applies nothing.
+// failure applies nothing. A batch naming a lease is fenced by it, as the
+// store fences any transaction.
 func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (protocol.KVCommitResult, error) {
 	var out protocol.KVCommitResult
 	if err := s.checkBatch(p.Checks, p.Puts, p.Deletes); err != nil {
 		return out, err
 	}
-	if len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
+	if p.Lease == nil && len(p.Puts)+len(p.Deletes)+len(p.Emissions) == 0 {
 		return out, invalid("empty batch")
 	}
 	now := s.deps.Now()
+	guard := storage.Guard{Now: now}
+	if p.Lease != nil {
+		lease := p.Lease.Domain()
+		guard.Lease = &lease
+	}
 	events := make([]domain.Event, len(p.Emissions))
 	for i, em := range p.Emissions {
 		e, err := s.emitted(em.ScopeID, em.Event, now)
@@ -767,7 +773,7 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 		events[i] = e
 	}
-	err := s.deps.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+	err := s.deps.Store.Transact(ctx, guard, func(tx storage.Tx) error {
 		out = protocol.KVCommitResult{}
 		if err := s.applyKV(tx, p.Checks, nil, nil); err != nil {
 			return err
@@ -798,6 +804,9 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 		return s.applyKV(tx, nil, p.Puts, p.Deletes)
 	})
+	if errors.Is(err, storage.ErrLeaseLost) {
+		return protocol.KVCommitResult{}, protocol.Errorf(protocol.CodeLeaseLost, "the lease is not held")
+	}
 	if err != nil {
 		return protocol.KVCommitResult{}, err
 	}
