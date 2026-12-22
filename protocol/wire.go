@@ -335,6 +335,19 @@ type PendingInput struct {
 	Unrouted bool   `json:"unrouted,omitempty"`
 }
 
+// RetryStatus is what the runtime will do about a Work's latest failed
+// attempt, as state.retry returns it (null when its latest attempt didn't
+// fail). While Blocked, no attempt starts until EligibleAt, or without one
+// until something renews the Work. Exhausted: its automatic retries are
+// spent, or trying again can't help.
+type RetryStatus struct {
+	ExecutionID string     `json:"execution_id"`
+	Failures    int        `json:"failures"`
+	Blocked     bool       `json:"blocked,omitempty"`
+	Exhausted   bool       `json:"exhausted,omitempty"`
+	EligibleAt  *time.Time `json:"eligible_at,omitempty"`
+}
+
 // Wait is a Work's Wait, as state.waits returns it.
 type Wait struct {
 	ID             string    `json:"id"`

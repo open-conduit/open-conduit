@@ -492,6 +492,34 @@ test("a Work's events are read with state.work_events, not a scan of the log", a
   end();
 });
 
+test("what follows a Work's failure is read with state.retry", async () => {
+  const hostHandler: Handler = async (method, params) => {
+    if (method !== "state.retry")
+      throw new ProtocolError(Code.MethodNotFound, method);
+    return decode(StateParams, params).id === "failed"
+      ? { execution_id: "x1", failures: 3, blocked: true, exhausted: true }
+      : null;
+  };
+  const ext = extension("acme", { version: "1.0.0" }).operation("acme.retry", {
+    input: t.object({}),
+    handler: async (_, { host }) => {
+      const failed = await host.retry("failed");
+      const fine = await host.retry("fine");
+      return { exhausted: failed?.exhausted ?? false, fine: fine === null };
+    },
+  });
+  const { host, end } = await ready(ext, hostHandler);
+  const out = await host.call("operation.call", {
+    operation: "acme.retry",
+    authority,
+    input: { data: {} },
+  });
+  assert.deepEqual(out, {
+    output: { schema: "acme.retry.v1", data: { exhausted: true, fine: true } },
+  });
+  end();
+});
+
 test("a Work's unread input is read with state.pending", async () => {
   const asked: StateParams[] = [];
   const hostHandler: Handler = async (method, params) => {

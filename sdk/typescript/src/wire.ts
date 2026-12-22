@@ -130,6 +130,24 @@ export const PendingInput = t.object(
 );
 export type PendingInput = Infer<typeof PendingInput>;
 
+/**
+ * What the runtime will do about a Work's latest failed attempt. While
+ * blocked, no attempt starts until eligible_at, or without one until
+ * something renews the Work. Exhausted: its automatic retries are spent, or
+ * trying again can't help.
+ */
+export const RetryStatus = t.object(
+  {
+    execution_id: t.string(),
+    failures: t.integer(),
+    blocked: t.optional(t.boolean()),
+    exhausted: t.optional(t.boolean()),
+    eligible_at: t.optional(t.string()),
+  },
+  open,
+);
+export type RetryStatus = Infer<typeof RetryStatus>;
+
 export const LeaseRef = t.object(
   {
     execution_id: t.string(),

@@ -113,6 +113,7 @@ import {
   Placement,
   PushResult,
   type ResourceOwner,
+  type RetryStatus,
   type Route,
   RouteDecision,
   type RouteInput,
@@ -209,6 +210,8 @@ export interface TestHostOptions {
   events?: { scopeId: string; event: Event }[];
   /** Input routed to a Work that no attempt has read yet, by Work ID. */
   pending?: Record<string, PendingInput[]>;
+  /** What follows a Work's latest failed attempt, by Work ID. */
+  retries?: Record<string, RetryStatus>;
   /** Secret values an entry may resolve, by scope. */
   secrets?: Record<string, Record<string, string>>;
   /** Secret values of a connection in a scope. */
@@ -2552,6 +2555,15 @@ export class TestHost {
       }
       case "state.works":
         return this.#queryWorks(params(StateParams, raw));
+      case "state.retry": {
+        const p = params(StateParams, raw);
+        const w = this.#works.find(
+          (x) => x.id === p.id && this.#scopes.has(x.scope_id),
+        );
+        if (w === undefined)
+          throw new ProtocolError(Code.NotFound, "not found");
+        return this.#o.retries?.[w.id] ?? null;
+      }
       case "state.pending": {
         const p = params(StateParams, raw);
         const w = this.#works.find(

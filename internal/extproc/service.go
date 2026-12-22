@@ -264,7 +264,7 @@ func (s *Service) Handle(ctx context.Context, method string, raw json.RawMessage
 	return out, err
 }
 
-var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
+var storeMethods = map[string]bool{"kv.get": true, "kv.list": true, "kv.commit": true, "state.work": true, "state.works": true, "state.executions": true, "state.execution": true, "state.event": true, "state.delivery": true, "state.events": true, "state.work_events": true, "state.scopes": true, "state.timers": true, "state.waits": true, "state.pending": true, "state.retry": true, "state.sequence": true, "event.accept": true, "timer.cancel": true, "work.cancel": true, "wait.progress": true}
 
 func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	m, ok := protocol.Lookup(method)
@@ -299,7 +299,7 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return s.kvCommit(ctx, p)
-	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.sequence":
+	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.sequence":
 		var p protocol.StateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
@@ -1004,6 +1004,29 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				list = append(list, protocol.PendingInput{EventID: string(q.EventID), Sequence: q.Sequence, Type: q.Type, Binding: q.Binding, Unrouted: q.Unrouted})
 			}
 			out = list
+		case "state.retry":
+			// What the runtime will do about the Work's latest failure,
+			// null when its latest attempt didn't fail.
+			w, err := tx.Work(domain.ID(p.ID))
+			if err != nil {
+				return err
+			}
+			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+				return notFound
+			}
+			st, failed, err := runtime.RetryStateInTx(tx, w.ID)
+			if err != nil {
+				return err
+			}
+			var status *protocol.RetryStatus
+			if failed {
+				status = &protocol.RetryStatus{ExecutionID: string(st.FailedExecutionID), Failures: st.FailureCount, Blocked: st.Blocked, Exhausted: st.Exhausted}
+				if !st.EligibleAt.IsZero() {
+					at := st.EligibleAt
+					status.EligibleAt = &at
+				}
+			}
+			out = status
 		case "state.timers":
 			timers, err := tx.ListTimers()
 			if err != nil {

@@ -128,7 +128,7 @@ func rejectExecutionTimeoutInTx(tx storage.Tx, now time.Time, event domain.Event
 			return e
 		}
 	}
-	result := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "execution timed out; causal continuation refused"}}
+	result := extension.Result{Outcome: domain.FailedOutcome(domain.FailureTimeout, "execution timed out; causal continuation refused")}
 	x.State = domain.ExecutionFailed
 	x.Outcome = &result.Outcome
 	if err = tx.PutExecution(x, x.Revision); err != nil {
@@ -328,7 +328,7 @@ func (s *Scheduler) expireInTx(tx storage.Tx, x domain.Execution, state AttemptS
 		return "", err
 	}
 	if !s.endsTurnAtLimit(state) {
-		result := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "execution timed out"}}
+		result := extension.Result{Outcome: domain.FailedOutcome(domain.FailureTimeout, "execution timed out")}
 		state.Excluded = false
 		state.LaunchState = "timed_out"
 		state.carryUsage()

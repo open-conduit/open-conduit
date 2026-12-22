@@ -483,7 +483,15 @@ func TestFailuresClassified(t *testing.T) {
 		{"server", answer{status: 503, body: `oops`}, "provider_unavailable", false, false},
 		{"server with retry-after", answer{status: 503, header: map[string]string{"Retry-After": "60"}, body: `busy`}, "provider_unavailable", true, false},
 		{"auth", answer{status: 401, body: `{"error":{"message":"bad key"}}`}, "auth", false, true},
+		{"no credit", answer{status: 402, body: `{"error":{"message":"Payment required"}}`}, "no_credit", false, true},
+		{"no credit in a 200", answer{body: `{"error":{"code":402,"message":"Payment required"}}`}, "no_credit", false, true},
+		{"bad key in a 200", answer{body: `{"error":{"code":401,"message":"bad key"}}`}, "auth", false, true},
+		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota"}}`}, "no_credit", false, false},
 		{"model", answer{status: 404, body: `{"error":{"message":"no such model"}}`}, "not_found", false, true},
+		{"credit named on a 401", answer{status: 401, body: `{"error":{"message":"insufficient credit balance"}}`}, "no_credit", false, true},
+		{"credit named on a 401 in a 200", answer{body: `{"error":{"code":401,"message":"insufficient credit balance"}}`}, "no_credit", false, true},
+		{"model in a 200", answer{body: `{"error":{"code":404,"message":"no such model"}}`}, "not_found", false, true},
+		{"no code in a 200", answer{body: `{"error":{"message":"upstream failed"}}`}, "provider_unavailable", false, false},
 		{"error in a 200", answer{body: `{"error":{"code":429,"message":"upstream rate limited"}}`}, "rate_limit", false, false},
 		{"rate limit", answer{status: 429, body: `slow down`}, "rate_limit", false, false},
 		{"rate limit with retry-after", answer{status: 429, header: map[string]string{"Retry-After": "2"}, body: `slow down`}, "rate_limit", true, false},
@@ -517,8 +525,8 @@ func TestFailureExplained(t *testing.T) {
 		summary string
 	}{
 		{"refused key", answer{status: 401, body: `{"error":{"message":"Incorrect API key provided: sk-proj-abcd****************wxyz. You can find your API key at https://platform.openai.com/account/api-keys."}}`}, "auth", "The model provider refused the API key"},
-		{"no credit", answer{status: 402, body: `{"error":{"message":"Insufficient credits"}}`}, "auth", "The model provider's account is out of credit"},
-		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}`}, "rate_limit", "The model provider's account is out of credit"},
+		{"no credit", answer{status: 402, body: `{"error":{"message":"Insufficient credits"}}`}, "no_credit", "The model provider's account is out of credit"},
+		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota"}}`}, "no_credit", "The model provider's account is out of credit"},
 		{"too long", answer{status: 400, body: `{"error":{"message":"This model's maximum context length is 8192 tokens"}}`}, "context_limit", "The conversation is too long for the model"},
 		{"bearer echoed", answer{status: 400, body: `{"error":{"message":"bad header Authorization: Bearer abcdefghijklmnop1234 and token 0123456789abcdefABCDEF0123456789abcd"}}`}, "request_refused", "The model provider refused the request"},
 	} {

@@ -110,6 +110,16 @@ func retryState(tx storage.Tx, work domain.ID) (RetryState, error) {
 	err := getJSON(tx, retryNamespace, identity(string(work)), &state)
 	return state, err
 }
+
+// RetryStateInTx is what the runtime will do about work's latest failure,
+// and false when it has none (its latest attempt didn't fail).
+func RetryStateInTx(tx storage.Tx, work domain.ID) (RetryState, bool, error) {
+	state, err := retryState(tx, work)
+	if errors.Is(err, storage.ErrNotFound) {
+		return RetryState{}, false, nil
+	}
+	return state, err == nil, err
+}
 func retryEligibleInTx(tx storage.Tx, work domain.ID) error {
 	if err := heldInTx(tx, work); err != nil {
 		return err

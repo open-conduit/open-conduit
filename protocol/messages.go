@@ -538,8 +538,8 @@ type StateSequenceResult struct {
 
 // StateParams are the arguments of the state reads. ID names the record
 // read: a Work (state.work, and the Work whose Executions, Waits, pending
-// input or Events state.executions, state.waits, state.pending and
-// state.work_events read), an Execution (state.execution), an Event
+// input, retry or Events state.executions, state.waits, state.pending,
+// state.retry and state.work_events read), an Execution (state.execution), an Event
 // (state.event) or a Scope (state.scopes). After and Limit page
 // state.events and state.work_events by sequence; Limit also caps a page
 // of state.works. Source and DeliveryID are the delivery identity
