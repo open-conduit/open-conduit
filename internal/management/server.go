@@ -70,6 +70,9 @@ type Options struct {
 	// Drain reads, begins and ends the daemon's drain (optional: without it
 	// the routes are unavailable).
 	Drain DrainControl
+	// Backups takes a backup bundle on request and says what became of one
+	// (optional: without it the routes are unavailable).
+	Backups BackupControl
 	// Portability answers GET /portability: what is tied to this machine
 	// (optional: without it the route is unavailable).
 	Portability   func(context.Context) (Portability, error)
@@ -601,6 +604,8 @@ var routes = []route{
 	{"GET", []string{"portability"}, targetDaemon, false, false, respond((*Server).portability)},
 	{"POST", []string{"drain"}, targetDaemon, true, false, accept((*Server).drainBegin)},
 	{"DELETE", []string{"drain"}, targetDaemon, true, false, respond((*Server).drainEnd)},
+	{"POST", []string{"backups"}, targetDaemon, true, false, accept((*Server).requestBackup, 202)},
+	{"GET", []string{"backups", "*"}, targetDaemon, false, false, respond((*Server).getBackup)},
 	{"GET", []string{"schema"}, targetAny, false, false, respond((*Server).schema)},
 	{"GET", []string{"scopes"}, targetList, false, false, respond((*Server).listScopes)},
 	{"GET", []string{"scopes", "*"}, targetScope, false, false, respond((*Server).getScope)},
@@ -768,7 +773,8 @@ func routePath(rt *route) string {
 // whole config, exporting it (it carries secret reference text), reading
 // the audit ledger,
 // listing or issuing operators' credentials, listing or trusting issuers or changing a group
-// table, installing a release of the daemon's binary, and every secrets
+// table, installing a release of the daemon's binary, asking for a backup
+// bundle, and every secrets
 // route, listing included, need admin; every other control needs operate. Revoking another
 // operator's credential needs admin too, which revoke checks itself.
 //
@@ -793,7 +799,7 @@ func requiredRole(rt *route, parts []string, query url.Values) string {
 	switch path {
 	case "scopes/*/route/trace", "config/validate":
 		return RoleView
-	case "config/apply", "auth/issuers/*", "releases/install":
+	case "config/apply", "auth/issuers/*", "releases/install", "backups":
 		return RoleAdmin
 	case "config/includes/*/apply":
 		return RoleConfigure

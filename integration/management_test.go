@@ -109,6 +109,19 @@ type managementHarness struct {
 	stopIfQuiescent func(context.Context, func(storage.Tx) error) (management.QuiescenceStop, error)
 }
 
+// takenBackup is a daemon always taking the same bundle.
+type takenBackup struct{}
+
+const takenBundle = "conduit-20261102T090000Z"
+
+func (takenBackup) RequestBackup(context.Context) (management.Backup, bool, error) {
+	return management.Backup{Bundle: takenBundle, State: management.BackupTaking, Destinations: []management.BackupDestination{}}, false, nil
+}
+func (b takenBackup) Backup(ctx context.Context, bundle string) (management.Backup, bool, error) {
+	out, _, err := b.RequestBackup(ctx)
+	return out, bundle == takenBundle, err
+}
+
 // harnessDrain is the daemon's drain as h.drain has it.
 type harnessDrain struct{ h *managementHarness }
 
@@ -326,6 +339,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 		},
 		StartTerminal: bootstrap.StartTerminal,
 		Drain:         harnessDrain{h},
+		Backups:       takenBackup{},
 		StopIfQuiescent: func(ctx context.Context, inTx func(storage.Tx) error) (management.QuiescenceStop, error) {
 			if h.stopIfQuiescent == nil {
 				return management.QuiescenceStop{}, errors.New("the harness doesn't stop")

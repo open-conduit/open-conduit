@@ -76,6 +76,8 @@ To follow what runs use, read `GET /v1/events?type=core.execution.usage&after_se
 | `GET` | `/v1/portability` | admin | daemon | – | – |
 | `POST` | `/v1/drain` | operate | daemon | optional | – |
 | `DELETE` | `/v1/drain` | operate | daemon | optional | – |
+| `POST` | `/v1/backups` | admin | daemon | optional | – |
+| `GET` | `/v1/backups/{id}` | view | daemon | – | – |
 | `GET` | `/v1/schema` | view | any | – | – |
 | `GET` | `/v1/scopes` | view | list | – | `parent_id`, `enabled`, `may` |
 | `GET` | `/v1/scopes/{id}` | view | scope | – | – |

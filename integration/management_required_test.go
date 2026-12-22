@@ -306,6 +306,9 @@ func TestManagementRequiredFields(t *testing.T) {
 			return requiredCase{op: "POST /v1/drain", want: 200, sample: map[string]any{"reason": "move"}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/backups", want: 202, sample: map[string]any{}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "POST /v1/quiescence/stop", want: 200, sample: map[string]any{}}
 		},
 	}

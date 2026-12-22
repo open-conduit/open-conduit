@@ -19,6 +19,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/backup"
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/config"
+	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -457,6 +458,7 @@ func (d *daemon) shipBundle(ctx context.Context, name string) {
 	}
 	dir := filepath.Join(d.o.BackupDir, name)
 	failed := false
+	results := []management.BackupDestination{}
 	for _, t := range d.shipTargets() {
 		subject := domain.ID(t.cfg.Name)
 		err := t.err
@@ -486,10 +488,12 @@ func (d *daemon) shipBundle(ctx context.Context, name string) {
 				problem = fmt.Sprintf("%d of %d files stored", partial.stored, partial.total)
 			}
 			d.recordShip(t.cfg.Name, shipResult{bundle: name, problem: "bundle " + name + ": " + problem})
+			results = append(results, management.BackupDestination{Name: t.cfg.Name, Problem: problem})
 			continue
 		}
 		d.clear("backup_destination", subject)
 		d.recordShip(t.cfg.Name, shipResult{bundle: name})
+		results = append(results, management.BackupDestination{Name: t.cfg.Name, Landed: true})
 		if !held {
 			d.log.Info("backup shipped", "destination", t.cfg.Name, "bundle", name, "files", files, "bytes", size)
 			d.capture(ctx, "backup.shipped", map[string]any{"destination": t.cfg.Name, "type": t.cfg.Type, "bundle": name, "outcome": "stored", "files": files, "bytes": size})
@@ -498,14 +502,15 @@ func (d *daemon) shipBundle(ctx context.Context, name string) {
 	now := d.now()
 	names, _, _ := scheduledBundles(d.o.BackupDir)
 	b.mu.Lock()
+	b.settle(name, results)
 	if !failed {
 		b.lostShipment = time.Time{}
 	}
 	switch {
-	case failed:
-		b.shipDue = now.Add(min(backupRetry, d.o.BackupInterval))
 	case len(names) > 0 && names[len(names)-1] != name:
 		b.shipDue = now
+	case failed:
+		b.shipDue = now.Add(min(backupRetry, d.o.BackupInterval))
 	default:
 		b.shipDue = time.Time{}
 	}

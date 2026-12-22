@@ -547,6 +547,56 @@
         ],
         "type": "object"
       },
+      "Backup": {
+        "properties": {
+          "bundle": {
+            "type": "string"
+          },
+          "destinations": {
+            "items": {
+              "$ref": "#/components/schemas/BackupDestination"
+            },
+            "type": "array"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "retry_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "superseded_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "bundle",
+          "destinations",
+          "state"
+        ],
+        "type": "object"
+      },
+      "BackupDestination": {
+        "properties": {
+          "landed": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "landed",
+          "name"
+        ],
+        "type": "object"
+      },
       "Binding": {
         "properties": {
           "executor": {
@@ -4778,6 +4828,123 @@
         "x-open-conduit-role": "operate",
         "x-open-conduit-target": "any"
       }
+    },
+    "/v1/backups": {
+      "post": {
+        "operationId": "requestBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKeyOptional"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Backup"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/backups",
+        "tags": [
+          "backups"
+        ],
+        "x-open-conduit-idempotency-key": "optional",
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/backups/{id}": {
+      "get": {
+        "operationId": "getBackup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Backup"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "GET /v1/backups/{id}",
+        "tags": [
+          "backups"
+        ],
+        "x-open-conduit-mutation": false,
+        "x-open-conduit-role": "view",
+        "x-open-conduit-target": "daemon"
+      },
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ]
     },
     "/v1/capacity": {
       "get": {
