@@ -3,6 +3,8 @@ package ssh
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,12 +19,15 @@ import (
 )
 
 // Entry is a path as the host copied it to the remote: its type, size,
-// modification time (to the second, as tar keeps it) and permissions.
+// modification time (to the second, as tar keeps it), permissions and, for
+// a regular file, the SHA-256 of its content ("" in a run's record from
+// before it was kept).
 type Entry struct {
-	Type  byte  `json:"type"`
-	Size  int64 `json:"size,omitempty"`
-	Mtime int64 `json:"mtime"`
-	Mode  int64 `json:"mode"`
+	Type  byte   `json:"type"`
+	Size  int64  `json:"size,omitempty"`
+	Mtime int64  `json:"mtime"`
+	Mode  int64  `json:"mode"`
+	Sum   string `json:"sum,omitempty"`
 }
 
 // tarFile is one file of a small archive.
@@ -85,19 +90,22 @@ func writeTree(w io.Writer, roots, skip, write []string, toolbelt string) (map[s
 			if err := tw.WriteHeader(h); err != nil {
 				return err
 			}
+			sum := ""
 			if h.Typeflag == tar.TypeReg {
 				f, err := os.Open(path)
 				if err != nil {
 					return err
 				}
-				_, err = io.CopyN(tw, f, h.Size)
+				content := sha256.New()
+				_, err = io.CopyN(io.MultiWriter(tw, content), f, h.Size)
 				f.Close()
 				if err != nil {
 					return fmt.Errorf("%s changed while it was copied: %v", path, err)
 				}
+				sum = hex.EncodeToString(content.Sum(nil))
 			}
 			if extension.Within(path, write) {
-				manifest[path] = Entry{Type: h.Typeflag, Size: h.Size, Mtime: h.ModTime.Unix(), Mode: h.Mode}
+				manifest[path] = Entry{Type: h.Typeflag, Size: h.Size, Mtime: h.ModTime.Unix(), Mode: h.Mode, Sum: sum}
 			}
 			return nil
 		})
@@ -149,13 +157,19 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 				return err
 			}
 		case tar.TypeReg:
+			// The same size, time and mode don't prove a file unchanged: the
+			// time is to the second, and a run can set it. Its content does.
+			unchanged := ""
 			if m, ok := manifest[name]; ok && m.Type == tar.TypeReg && m.Size == h.Size && m.Mtime == h.ModTime.Unix() && m.Mode == int64(mode) {
-				continue
+				if m.Sum == "" {
+					continue
+				}
+				unchanged = m.Sum
 			}
 			if err := safeParent(name, write, pinned); err != nil {
 				return err
 			}
-			if err := writeFile(name, tr, mode, h.ModTime); err != nil {
+			if err := writeFile(name, tr, mode, h.ModTime, unchanged); err != nil {
 				return err
 			}
 		case tar.TypeSymlink:
@@ -290,16 +304,21 @@ func ensureDir(dir string, write []string, mode fs.FileMode, pinned map[string]b
 }
 
 // writeFile replaces path with the archive's file, never writing through
-// what was there.
-func writeFile(path string, r io.Reader, mode fs.FileMode, mtime time.Time) error {
+// what was there. A file whose content has the SHA-256 unchanged (when not
+// "") is left as it is.
+func writeFile(path string, r io.Reader, mode fs.FileMode, mtime time.Time, unchanged string) error {
 	tmp := filepath.Join(filepath.Dir(path), ".open-conduit-"+filepath.Base(path)+".tmp")
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o777)
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, r)
+	content := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, content), r)
 	err = errors.Join(err, f.Close())
+	if err == nil && unchanged != "" && hex.EncodeToString(content.Sum(nil)) == unchanged {
+		return os.Remove(tmp)
+	}
 	if err == nil {
 		err = os.Chmod(tmp, mode&0o777)
 	}
