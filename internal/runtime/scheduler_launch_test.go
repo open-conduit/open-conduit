@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	goruntime "runtime"
 	"sync"
 	"testing"
 	"time"
@@ -377,8 +378,25 @@ func TestProductionSchedulerHoldEndsOnLostLease(t *testing.T) {
 			t.Fatalf("%s: the holder never took the tick", what)
 		}
 	}
+	revision := func() (n domain.Revision) {
+		t.Helper()
+		routingRead(t, r.f, func(tx storage.Tx) error {
+			x, err := tx.Execution(a.Lease.ExecutionID)
+			n = x.Revision
+			return err
+		})
+		return n
+	}
+	claimed := revision()
 	tick("first renewal")
 	tick("control: a renewal within the lease")
+	// The second is written before the clock moves: one still on its way
+	// would be honoured for a whole lease from its write.
+	for deadline := time.Now().Add(5 * time.Second); revision() < claimed+2; goruntime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatal("the second renewal was never written")
+		}
+	}
 	r.f.Clock.Advance(2 * r.o.LeaseDuration)
 	select {
 	case ticks <- r.f.Clock.Now():
