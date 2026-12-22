@@ -1,5 +1,4 @@
-// Open Conduit web view: the shell's progressive behaviour. Every page
-// works without it; this adds the theme toggle, toasts that dismiss
+// Open Conduit web view: the shell's progressive behaviour. This adds the theme toggle, toasts that dismiss
 // themselves, dialogs and menus. Pages add their own scripts.
 "use strict";
 
@@ -78,11 +77,12 @@
       items[(i - 1 + items.length) % items.length]?.focus();
     }
   });
-  document.querySelectorAll("details.menu-wrap").forEach((m) => {
-    m.addEventListener("toggle", () => {
-      if (m.open) m.querySelector("[role=menuitem]:not([aria-disabled=true])")?.focus();
-    });
-  });
+  // A toggle doesn't bubble, so it is caught on its way down: menus drawn
+  // later (view.js) are heard of too.
+  document.addEventListener("toggle", (e) => {
+    const m = e.target;
+    if (m.matches?.("details.menu-wrap") && m.open) m.querySelector("[role=menuitem]:not([aria-disabled=true])")?.focus();
+  }, true);
 
   // The keyboard help.
   const help = document.querySelector("[data-help]");
@@ -93,9 +93,8 @@
 
   // ---- Keyboard and the jump palette ----
   // Pages mark what the keys act on: [data-rows] holds [data-row] rows, each
-  // with an [data-open] link and an optional checkbox; [data-turn="prev"] and
-  // [data-turn="next"] link to the neighbouring turns; [data-error] marks
-  // failures in a transcript; [data-search] is the page's search field;
+  // with an [data-open] link or button and an optional checkbox;
+  // [data-error] marks what failed; [data-search] is the page's search field;
   // [data-back] is where Escape returns to.
 
   const typing = (el) => el && el.closest && el.closest("input, textarea, select, [contenteditable]");
@@ -208,7 +207,6 @@
       if (dest) { e.preventDefault(); location.href = dest; }
       return;
     }
-    const click = (sel) => { const el = document.querySelector(sel); if (el) { e.preventDefault(); el.click(); } };
     switch (e.key) {
       case "g":
         chord = true;
@@ -225,16 +223,10 @@
         break;
       }
       case "j":
-        if (rows().length) { e.preventDefault(); focusRow(rowAt + 1); } else click('[data-turn="next"]');
+        if (rows().length) { e.preventDefault(); focusRow(rowAt + 1); };
         break;
       case "k":
-        if (rows().length) { e.preventDefault(); focusRow(rowAt - 1); } else click('[data-turn="prev"]');
-        break;
-      case "]":
-        click('[data-turn="next"]');
-        break;
-      case "[":
-        click('[data-turn="prev"]');
+        if (rows().length) { e.preventDefault(); focusRow(rowAt - 1); };
         break;
       case "Enter": {
         const r = rows()[rowAt];
@@ -249,10 +241,10 @@
         break;
       }
       case "e": {
-        const err = document.querySelector("[data-error]");
+        const err = document.querySelector(".transcript .is-error, [data-error]");
         if (err) {
           e.preventDefault();
-          const d = err.closest("details");
+          const d = err.closest("details") || err.querySelector("details");
           if (d) d.open = true;
           err.scrollIntoView({ block: "center" });
           err.classList.add("is-flash");
@@ -309,9 +301,8 @@
   // is open, a checkbox in it is ticked, the operator picked a radio or
   // select option in it, or a password, file or message box in it holds a
   // value: a refresh never takes what the operator is doing
-  // away. A running turn's transcript [data-conv] is followed by work.js.
-  // Each redraw ends with a live:redrawn event on the document.
-  const live = [...document.querySelectorAll("[data-live]:not([data-conv])")];
+  // away.   // Each redraw ends with a live:redrawn event on the document.
+  const live = [...document.querySelectorAll("[data-live]")];
   // A choice the operator changed in a region keeps it from being redrawn.
   document.addEventListener("change", (e) => {
     if (!e.target.matches || !e.target.matches("input[type=radio], select")) return;

@@ -15,7 +15,7 @@ func TestNamesTheDeploymentAndLinksBackToItsPortal(t *testing.T) {
 	}
 	body := get(t, s, "/")
 	for _, want := range []string{
-		`<title>Runs · Acme &lt;agents&gt; · Open Conduit</title>`,
+		`<title>Work · Acme &lt;agents&gt; · Open Conduit</title>`,
 		`<span class="deployment">Acme &lt;agents&gt;</span>`,
 		`<a class="portal-link" href="https://portal.acme.example/home?a=1&amp;b=2"><span aria-hidden="true">←</span> Acme portal</a>`,
 		`<span>Open<b>Conduit</b></span>`,
@@ -36,7 +36,7 @@ func TestNamesTheDeploymentAndLinksBackToItsPortal(t *testing.T) {
 			t.Fatalf("unnamed view shows %s", absent)
 		}
 	}
-	if !strings.Contains(body, `<title>Runs · Open Conduit</title>`) {
+	if !strings.Contains(body, `<title>Work · Open Conduit</title>`) {
 		t.Fatalf("unnamed view's title changed:\n%s", body)
 	}
 

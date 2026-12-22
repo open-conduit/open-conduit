@@ -92,7 +92,7 @@ func (s *Server) operableScopes(ctx context.Context) ([]client.Scope, error) {
 }
 
 // mayStart reports whether the person may start Work anywhere, for the
-// Runs page's Start Work button.
+// Work list's Start Work button.
 func (s *Server) mayStart(ctx context.Context) bool {
 	scopes, err := s.operableScopes(ctx)
 	if err != nil {

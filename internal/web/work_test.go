@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -70,7 +69,7 @@ func TestDisposition(t *testing.T) {
 		{name: "running", work: client.Work{State: "running"}, runs: []client.Run{turnRun(1, "running", time.Hour, 0)}, group: "running", kind: "running", detail: "Turn 1"},
 		{name: "retries exhausted is a repair", work: client.Work{State: "ready"}, runs: []client.Run{exhausted}, group: "attention", kind: "repair", detail: "workspace setup failed"},
 		{name: "retries left is queued", work: client.Work{State: "ready"}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
-		{name: "an operator-cancelled turn is a repair", work: client.Work{State: "ready"}, runs: []client.Run{turnRun(1, "cancelled", time.Hour, 2*time.Hour)}, group: "attention", kind: "repair", label: "Turn cancelled"},
+		{name: "an operator-cancelled turn is a repair", work: client.Work{State: "ready"}, runs: []client.Run{turnRun(1, "cancelled", time.Hour, 2*time.Hour)}, group: "attention", kind: "repair", label: "Run cancelled"},
 		{name: "a turn ended at its time limit carries on", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{limited}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "waiting says what for", work: client.Work{State: "waiting"}, runs: []client.Run{turnRun(1, "parked", time.Hour, 2*time.Hour)}, wait: wait, group: "waiting", kind: "waiting", detail: "checks on PR #137", waiting: "github"},
 		{name: "a wait with progress", work: client.Work{State: "waiting"}, wait: &client.Wait{State: "active", Description: "checks on PR #137", Progress: "3 of 7 checks finished"}, group: "waiting", kind: "waiting", detail: "checks on PR #137 · 3 of 7 checks finished", waiting: "events"},
@@ -133,60 +132,23 @@ func TestTimesAndSegments(t *testing.T) {
 	}
 }
 
-func TestLifeline(t *testing.T) {
+// TestLife: a Work's life has a span for each stretch an agent ran, toned
+// by how its run ended, and ends only when the Work closed.
+func TestLife(t *testing.T) {
 	now := t0.Add(10 * time.Hour)
-	mk := func(state string, runs ...client.Run) workView {
-		return newWork(client.Work{ID: "w", State: state, CreatedAt: at0(0), UpdatedAt: at0(10 * time.Hour)}, runs, nil, now)
+	runs := []client.Run{turnRun(1, "failed", 0, time.Hour), turnRun(2, "completed", 2*time.Hour, 3*time.Hour), turnRun(3, "running", 9*time.Hour, 0)}
+	l := lifeOf(newWork(client.Work{ID: "w", State: "running", CreatedAt: at0(0), UpdatedAt: at0(9 * time.Hour)}, runs, nil, now), now)
+	want := []lifeSpan{
+		{1, 1, t0.UnixMilli(), t0.Add(time.Hour).UnixMilli(), "fail"},
+		{2, 1, t0.Add(2 * time.Hour).UnixMilli(), t0.Add(3 * time.Hour).UnixMilli(), "run"},
+		{3, 1, t0.Add(9 * time.Hour).UnixMilli(), 0, "run"},
 	}
-	t.Run("single turn spans its share", func(t *testing.T) {
-		l := lifelineOf(mk("waiting", turnRun(1, "completed", 0, 5*time.Hour)), now, 22)
-		if len(l.Bars) != 1 || l.Bars[0].X != 4 || int(l.Bars[0].Width) != 496 {
-			t.Fatalf("bars %+v", l.Bars)
-		}
-		if l.Mark != "waiting" || l.EndX != lifeWidth-4 {
-			t.Fatalf("end %v mark %q", l.EndX, l.Mark)
-		}
-	})
-	t.Run("many turns keep order and tone", func(t *testing.T) {
-		l := lifelineOf(mk("running", turnRun(1, "failed", 0, time.Hour), turnRun(2, "completed", 2*time.Hour, 3*time.Hour), turnRun(3, "running", 9*time.Hour, 0)), now, 22)
-		var tones []string
-		for i, b := range l.Bars {
-			tones = append(tones, b.Tone)
-			if i > 0 && b.X <= l.Bars[i-1].X {
-				t.Fatalf("bars out of order: %+v", l.Bars)
-			}
-		}
-		if !slices.Equal(tones, []string{"fail", "ink", "run"}) {
-			t.Fatalf("tones %v", tones)
-		}
-		if last := l.Bars[2]; last.X+last.Width < 995 {
-			t.Fatalf("running bar should reach now: %+v", last)
-		}
-	})
-	t.Run("zero-length turn has the minimum width", func(t *testing.T) {
-		l := lifelineOf(mk("waiting", turnRun(1, "completed", time.Hour, time.Hour+time.Second)), now, 22)
-		if l.Bars[0].Width != lifeMinBar {
-			t.Fatalf("width %v", l.Bars[0].Width)
-		}
-	})
-	t.Run("closed Work has no end mark", func(t *testing.T) {
-		v := newWork(client.Work{ID: "w", State: "completed", CreatedAt: at0(0), UpdatedAt: at0(2 * time.Hour)}, []client.Run{turnRun(1, "completed", 0, 2*time.Hour)}, nil, now)
-		l := lifelineOf(v, now, 22)
-		if l.Mark != "" || l.Bars[0].Width < 990 {
-			t.Fatalf("closed: %+v", l)
-		}
-	})
-	t.Run("events outside the span are clamped", func(t *testing.T) {
-		v := mk("waiting")
-		v.Events = []client.Event{{OccurredAt: at0(-time.Hour), Source: "github"}, {OccurredAt: at0(20 * time.Hour), Source: "github-bot"}}
-		l := lifelineOf(v, now, 22)
-		if l.Ticks[0].X != 4 || l.Ticks[1].X != lifeWidth-4 || !l.Ticks[0].Person || l.Ticks[1].Person {
-			t.Fatalf("ticks %+v", l.Ticks)
-		}
-	})
-	svg := string(lifelineSVG(lifelineOf(mk("waiting", turnRun(1, "completed", 0, time.Hour)), now, 22)))
-	if strings.Contains(svg, "style=") || !strings.Contains(svg, `class="mark mark-wait"`) {
-		t.Fatalf("svg: %s", svg)
+	if !slices.Equal(l.Spans, want) || l.End != 0 || l.Ran != (3*time.Hour).Milliseconds() {
+		t.Fatalf("open: %+v", l)
+	}
+	l = lifeOf(newWork(client.Work{ID: "w", State: "completed", CreatedAt: at0(0), UpdatedAt: at0(3 * time.Hour)}, runs[:2], nil, now), now)
+	if l.End != t0.Add(3*time.Hour).UnixMilli() || l.Ran != (2*time.Hour).Milliseconds() {
+		t.Fatalf("closed: %+v", l)
 	}
 }
 
@@ -370,26 +332,19 @@ func TestTitleWithoutDisplay(t *testing.T) {
 }
 
 // A turn that ended at its time limit reads as that, not as a cancelled or
-// failed one (#564): in run history, the turn's head and its transcript. The
-// control: an operator's cancel still reads as cancelled.
+// failed one (#564), in the Work's history. The control: an operator's cancel still reads as cancelled.
 func TestTurnTimeLimitShown(t *testing.T) {
 	now := t0.Add(5 * time.Hour)
 	limited := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
 	limited.InterruptEventID = "execution-timeout/1"
 	limited.Interrupt = &client.Trigger{ID: "execution-timeout/1", Type: "core.execution.timeout"}
-	if got := summary(limited); got != "turn ended at its time limit" {
-		t.Fatalf("history outcome %q", got)
-	}
 	v := newWork(client.Work{ID: "w", State: "ready", CreatedAt: at0(0), UpdatedAt: at0(2 * time.Hour)}, []client.Run{limited}, nil, now)
-	p := turnPanelOf(v, v.Turns[0], chat{}, now)
-	if p.Outcome == nil || p.Outcome.Summary != "Turn ended at its time limit" || strings.Contains(p.OutcomeNote, "Failed") {
-		t.Fatalf("turn panel %+v %q", p.Outcome, p.OutcomeNote)
+	m := rowMaker{label: testLabel}
+	if r := m.stretches(v.Turns[0], nil, nil)[0]; r.Summary != "Stopped at its time limit. The next run carries on." || r.Failure != nil {
+		t.Fatalf("history entry %+v", r)
 	}
 	cancelled := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
-	if got := summary(cancelled); got != "" {
-		t.Fatalf("control: a cancelled run's outcome %q", got)
-	}
-	if p := turnPanelOf(v, newTurn(cancelled), chat{}, now); p.Outcome != nil {
-		t.Fatalf("control: a cancelled turn's panel %+v", p.Outcome)
+	if r := m.stretches(newTurn(cancelled), nil, nil)[0]; r.Summary != "Cancelled" || r.Tone != "muted" {
+		t.Fatalf("control: a cancelled run's entry %+v", r)
 	}
 }

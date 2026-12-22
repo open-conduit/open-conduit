@@ -1,0 +1,127 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-launch",
+  "now": 1793188800000,
+  "title": "#223 Cache the product images",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-launch",
+    "title": "Cache the product images",
+    "ref": "#223",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "running",
+    "kind": "running",
+    "label": "Running",
+    "line": "Issue assigned",
+    "since": 1793188740000,
+    "life": {
+      "start": 1793188680000,
+      "end": 0,
+      "ran": 60000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793188740000,
+          "b": 0,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "A turn is running"
+      },
+      {
+        "label": "Hold",
+        "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-launch\u0026id=w-launch"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "href": "/work/confirm?action=cancel-turn\u0026back=%2Fwork%3Fid%3Dw-launch\u0026id=w-launch",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-launch\u0026id=w-launch",
+        "destructive": true
+      }
+    ],
+    "state": "running",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793188680000,
+    "keys": [
+      "acme/shop#223"
+    ],
+    "links": [
+      {
+        "label": "Issue #223",
+        "url": "https://example.com/issues/223"
+      }
+    ],
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793188740000,
+        "b": 0,
+        "tone": "run"
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-launch/1",
+        "state": "pending",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out",
+        "launches": [
+          {
+            "label": "Launch",
+            "took": 60000,
+            "phases": [
+              {
+                "name": "workspace",
+                "took": 60000,
+                "running": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

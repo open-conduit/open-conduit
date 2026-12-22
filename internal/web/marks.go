@@ -53,36 +53,3 @@ func markSVG(kind string, size int, title string) template.HTML {
 	}
 	return template.HTML(fmt.Sprintf(`<svg width="%d" height="%d" viewBox="0 0 %d %d"%s class="mark %s">%s</svg>`, size, size, size, size, a11y, class, body))
 }
-
-var toneColour = map[string]string{"run": "var(--run)", "fail": "var(--fail)", "muted": "var(--ink-3)", "ink": "var(--ink)"}
-
-// lifelineSVG draws a lifeline's geometry: the dotted lifetime, a tick per
-// Event and a bar per active segment, with the disposition mark at its end
-// while the Work is open.
-func lifelineSVG(l lifeline) template.HTML {
-	var b strings.Builder
-	h := l.Height + 6
-	fmt.Fprintf(&b, `<span class="lifeline"><svg viewBox="0 0 %d %d" preserveAspectRatio="none" width="100%%" height="%d" aria-hidden="true">`, lifeWidth, h, h)
-	fmt.Fprintf(&b, `<line x1="4" x2="%.1f" y1="%.1f" y2="%.1f" stroke="var(--rule-2)" stroke-width="1.5" stroke-dasharray="3 5" vector-effect="non-scaling-stroke"/>`, l.EndX, l.Mid, l.Mid)
-	for _, t := range l.Ticks {
-		c := "var(--rule-2)"
-		if t.Person {
-			c = "var(--ink-2)"
-		}
-		fmt.Fprintf(&b, `<line x1="%.1f" x2="%.1f" y1="1" y2="%.1f" stroke="%s" stroke-width="1.25" vector-effect="non-scaling-stroke"/>`, t.X, t.X, l.Mid-7, c)
-	}
-	for _, r := range l.Bars {
-		fmt.Fprintf(&b, `<rect x="%.1f" y="%.1f" width="%.1f" height="8" fill="%s"/>`, r.X, l.Mid-4, r.Width, toneColour[r.Tone])
-	}
-	b.WriteString(`</svg>`)
-	if l.Mark != "" {
-		b.WriteString(string(markSVG(l.Mark, 9, "")))
-	}
-	b.WriteString(`</span>`)
-	return template.HTML(b.String())
-}
-
-// ratioSVG is the proportion bar of active execution in elapsed lifetime.
-func ratioSVG(pct float64) template.HTML {
-	return template.HTML(fmt.Sprintf(`<svg class="ratio" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true"><rect width="%.1f" height="3"/></svg>`, pct))
-}

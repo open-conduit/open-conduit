@@ -29,8 +29,8 @@ func TestStartWork(t *testing.T) {
 	f.scopes = append(f.scopes, client.Scope{ID: "scope_b", Name: "Docs", Enabled: true, Bindings: []client.Binding{{Name: "writer", Executor: "shell"}}})
 	f.operable = []client.Scope{{ID: "scope_a", Name: "Open Conduit", Enabled: true, Bindings: []client.Binding{{Name: "claude", Executor: "claude-code"}, {Name: "script", Executor: "shell"}}}}
 
-	if w := do(h, "GET", "/", nil, s); !strings.Contains(w.Body.String(), `href="/work/start"`) {
-		t.Fatalf("the Runs page doesn't offer Start Work to an operator: %s", w.Body)
+	if !viewAt(t, h, s, "/").List.Start {
+		t.Fatal("the Work list doesn't offer Start Work to an operator")
 	}
 	w := do(h, "GET", "/work/start?scope=scope_a&binding=script", nil, s)
 	body := w.Body.String()
@@ -103,8 +103,8 @@ func TestStartWork(t *testing.T) {
 // no form either.
 func TestStartWorkNeedsOperate(t *testing.T) {
 	f, s, h := setup(t)
-	if w := do(h, "GET", "/", nil, s); strings.Contains(w.Body.String(), `href="/work/start"`) {
-		t.Fatal("the Runs page offers Start Work to a person who may only view")
+	if viewAt(t, h, s, "/").List.Start {
+		t.Fatal("the Work list offers Start Work to a person who may only view")
 	}
 	w := do(h, "GET", "/work/start", nil, s)
 	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "<form method=\"post\" action=\"/work/start\"") || !strings.Contains(w.Body.String(), "Nothing you can start Work in") {

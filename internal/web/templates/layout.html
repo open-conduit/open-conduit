@@ -18,7 +18,7 @@
 <div class="app">
   <a href="#main" class="skip">Skip to content</a>
   <header class="bar">
-    <a class="wordmark" href="/" aria-label="Open Conduit — Runs">
+    <a class="wordmark" href="/" aria-label="Open Conduit, all Work">
       <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="5" fill="var(--ink)"/><path d="M7 11h11a4 4 0 0 1 0 8h-4" stroke="var(--signal)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="10" cy="19" r="2.5" fill="var(--paper)"/></svg>
       <span>Open<b>Conduit</b></span>
     </a>
@@ -26,7 +26,7 @@
     <span class="deployment">{{.}}</span>
     {{- end}}
     <nav class="nav" aria-label="Primary">
-      <a href="/" class="nav-item{{if eq .Page.Nav "runs"}} is-on{{end}}"{{if eq .Page.Nav "runs"}} aria-current="page"{{end}} title="g then r">Runs</a>
+      <a href="/" class="nav-item{{if eq .Page.Nav "runs"}} is-on{{end}}"{{if eq .Page.Nav "runs"}} aria-current="page"{{end}} title="g then r">Work</a>
       <a href="/attention" class="nav-item{{if eq .Page.Nav "attention"}} is-on{{end}}"{{if eq .Page.Nav "attention"}} aria-current="page"{{end}} title="g then a">Needs you{{with .Page.NeedsYou}}<span class="nav-count" aria-label="{{.}} items">{{.}}</span>{{end}}</a>
       <a href="/config" class="nav-item{{if eq .Page.Nav "config"}} is-on{{end}}"{{if eq .Page.Nav "config"}} aria-current="page"{{end}} title="g then c">Configuration</a>
       <a href="/secrets" class="nav-item{{if eq .Page.Nav "admin"}} is-on{{end}}"{{if eq .Page.Nav "admin"}} aria-current="page"{{end}}>Admin</a>
@@ -38,7 +38,7 @@
       {{- with .Page.PortalURL}}
       <a class="portal-link" href="{{.}}"><span aria-hidden="true">←</span> {{$.Page.PortalLabel}}</a>
       {{- end}}
-      <button type="button" class="jump" data-palette hidden><span>Jump to work…</span><kbd class="kbd">⌘K</kbd></button>
+      <button type="button" class="jump" data-palette hidden><span>Jump to Work</span><kbd class="kbd">⌘K</kbd></button>
       <button type="button" class="btn btn-quiet btn-icon" data-theme-toggle hidden aria-label="Switch theme" title="Theme">☾</button>
     </div>
   </header>
@@ -109,14 +109,13 @@
     <header class="dialog-head"><h2 id="keys-title">Keyboard</h2><button type="button" class="btn btn-quiet btn-icon" data-close aria-label="Close">✕</button></header>
     <dl class="keys">
       <dt><kbd class="kbd">⌘K</kbd></dt><dd>Jump to any work, scope or page</dd>
-      <dt><kbd class="kbd">g</kbd> <kbd class="kbd">r</kbd> / <kbd class="kbd">a</kbd> / <kbd class="kbd">c</kbd></dt><dd>Runs, Needs you, Configuration</dd>
-      <dt><kbd class="kbd">/</kbd></dt><dd>Search runs</dd>
-      <dt><kbd class="kbd">j</kbd> <kbd class="kbd">k</kbd></dt><dd>Move through runs, or through turns on a run</dd>
-      <dt><kbd class="kbd">Enter</kbd></dt><dd>Open the focused run</dd>
-      <dt><kbd class="kbd">x</kbd></dt><dd>Select the focused run for bulk actions</dd>
-      <dt><kbd class="kbd">[</kbd> <kbd class="kbd">]</kbd></dt><dd>Previous / next turn</dd>
-      <dt><kbd class="kbd">e</kbd></dt><dd>On a run: jump to the first error</dd>
-      <dt><kbd class="kbd">Esc</kbd></dt><dd>Close dialogs and menus; back to Runs from a run</dd>
+      <dt><kbd class="kbd">g</kbd> <kbd class="kbd">r</kbd> / <kbd class="kbd">a</kbd> / <kbd class="kbd">c</kbd></dt><dd>Work, Needs you, Configuration</dd>
+      <dt><kbd class="kbd">/</kbd></dt><dd>Search Work</dd>
+      <dt><kbd class="kbd">j</kbd> <kbd class="kbd">k</kbd></dt><dd>Move through the list, or through a Work's history</dd>
+      <dt><kbd class="kbd">Enter</kbd></dt><dd>Open the focused row</dd>
+      <dt><kbd class="kbd">x</kbd></dt><dd>Select the focused Work for bulk actions</dd>
+      <dt><kbd class="kbd">e</kbd></dt><dd>On a Work: jump to the first failure</dd>
+      <dt><kbd class="kbd">Esc</kbd></dt><dd>Close dialogs and menus; back to the list from a Work</dd>
     </dl>
   </div>
 </dialog>

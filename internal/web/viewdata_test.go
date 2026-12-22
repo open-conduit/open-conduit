@@ -1,0 +1,249 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/client"
+)
+
+// exampleNow is when the example is read.
+var exampleNow = time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+
+// example is a daemon with Work in every state the pages draw.
+func example(t *testing.T) (*fake, *Server) {
+	t.Helper()
+	at := func(ago time.Duration) string { return exampleNow.Add(-ago).Format(time.RFC3339) }
+	const m, h, d = time.Minute, time.Hour, 24 * time.Hour
+	cost, in, out := 1.84, uint64(412_000), uint64(9_300)
+	f := newFake()
+	f.scopes = []client.Scope{{ID: "shop", Name: "Shop", Enabled: true, Bindings: []client.Binding{{Name: "agent", Executor: "claude-code"}}}}
+	f.actions, f.panels, f.content, f.live = map[string][]client.Action{}, map[string][]client.Panel{}, map[string]string{}, map[string]client.LiveRun{}
+	f.work, f.runs, f.titles = map[string]client.Work{}, nil, []client.ExtensionTitle{{Name: "github", Title: "GitHub"}, {Name: "slack", Title: "Slack"}}
+	work := func(id, state, title, ref string, opened time.Duration) client.Work {
+		w := client.Work{ID: id, Kind: "github.issue", ScopeID: "shop", State: state, Revision: "4", CreatedAt: at(opened), UpdatedAt: at(m),
+			CorrelationKeys: []client.Key{{Source: "github", ExternalID: "acme/shop" + ref}},
+			Display:         &client.Display{Title: title, Ref: ref, Requester: "Priya", Links: []client.DisplayLink{{Label: "Issue " + ref, URL: "https://example.com/issues/" + strings.TrimPrefix(ref, "#")}}}}
+		f.work[id] = w
+		return w
+	}
+	turn := func(work string, n uint32, state, trigger string, segs ...client.RunSegment) client.Run {
+		r := run(work+"/"+string(rune('0'+n)), work, state, segs[0].StartedAt)
+		r.Attempt, r.ScopeID, r.Executor, r.ExecutorBinding, r.ConfigGeneration, r.Inputs = n, "shop", "claude-code", "agent", "12", 1
+		r.Trigger, r.Segments, r.StartedAt = &client.Trigger{ID: work + "-e" + string(rune('0'+n)), Type: trigger, Source: "github"}, segs, segs[0].StartedAt
+		for _, s := range segs {
+			if s.EndedAt != "" {
+				r.ActiveMS += parseTime(s.EndedAt).Sub(parseTime(s.StartedAt)).Milliseconds()
+			}
+		}
+		last := segs[len(segs)-1]
+		if last.EndedAt != "" && state != "running" {
+			r.FinishedAt, r.UpdatedAt = last.EndedAt, last.EndedAt
+		}
+		r.Usage = &client.Usage{InputTokens: &in, OutputTokens: &out, Cost: &cost, Currency: "USD"}
+		return r
+	}
+	seg := func(from, to time.Duration) client.RunSegment {
+		s := client.RunSegment{StartedAt: at(from)}
+		if to > 0 {
+			s.EndedAt = at(to)
+		}
+		return s
+	}
+	done := func(r client.Run, kind, summary string) client.Run {
+		r.Outcome = &client.Outcome{Kind: kind, Summary: summary}
+		return r
+	}
+
+	// Waiting: two turns, the first parked twice.
+	work("w-wait", "waiting", "Fix the `date` format in receipts", "#214", 14*h)
+	parked := func(s client.RunSegment, wake string) client.RunSegment {
+		s.Parked, s.WakeEventID = true, wake
+		return s
+	}
+	s1, s2 := parked(seg(14*h-2*m, 13*h), ""), parked(seg(11*h, 10*h+40*m), "ev-checks")
+	s1.Launch = []client.LaunchPhase{{Name: "workspace", StartedAt: s1.StartedAt, EndedAt: at(14*h - 3*m), DurationMS: 41_000, Outcome: "ok"}, {Name: "executor", StartedAt: at(14*h - 3*m), EndedAt: at(14*h - 3*m), DurationMS: 18_000, Outcome: "ok"}}
+	s1.Artifacts = []client.Artifact{{ID: "log-1", MediaType: "application/x-ndjson", Size: 1}}
+	r1 := done(turn("w-wait", 1, "completed", "github.issue.assigned", s1, s2), "completed", "Opened pull request #221 with the new format and a test for each locale.")
+	r1.Artifacts = []client.Artifact{{ID: "log-2", MediaType: "application/x-ndjson", Size: 1}}
+	f.content["log-1"], f.content["log-2"] = transcript[strings.Index(transcript, "\n")+1:], `{"type":"assistant","message":{"content":[{"type":"text","text":"The formatter was missing. Pushed a fix."}]}}`
+	r2 := turn("w-wait", 2, "parked", "github.review.submitted", parked(seg(3*h, 2*h+49*m), ""))
+	f.runs = append(f.runs, r1, r2)
+	f.waits = []client.Wait{
+		{ID: "wt-1", WorkID: "w-wait", ExecutionID: r1.ID, State: "satisfied", Description: "checks on PR #221", CreatedAt: at(13 * h)},
+		{ID: "wt-2", WorkID: "w-wait", ExecutionID: r2.ID, State: "active", Description: "review of PR #221", CreatedAt: at(2*h + 49*m), DueAt: exampleNow.Add(3 * d).Format(time.RFC3339),
+			Match: client.Match{Types: []string{"github.review.submitted", "github.checks.failed", "github.pull_request.merged"}}},
+	}
+	f.events = []client.Event{
+		{ID: "w-wait-e1", Type: "github.issue.assigned", Source: "github", Sequence: "1", WorkID: "w-wait", OccurredAt: at(14 * h), ReceivedAt: at(14 * h), Routed: true, Actor: "priya",
+			Route: &client.EventRoute{Routed: true, Route: "issues", Binding: "agent", Policy: "wait", Generation: "12", Reason: "assigned to the agent", Refusals: []client.RouteRefusal{{Route: "mentions", Reason: "not a comment"}}}},
+		{ID: "ev-checks", Type: "github.checks.failed", Source: "github", Sequence: "2", WorkID: "w-wait", OccurredAt: at(11 * h), ReceivedAt: at(11 * h), Routed: true},
+	}
+
+	// Running, blocked on a question, failed, held, queued and finished.
+	work("w-run", "running", "Add a retry to the payment webhook", "#219", 40*m)
+	f.runs = append(f.runs, turn("w-run", 1, "running", "slack.message", seg(8*m, 0)))
+	f.live["w-run/1"] = client.LiveRun{RunID: "w-run/1", Outputs: []client.LiveOutput{{Name: "stdout", MediaType: "application/x-ndjson", Content: `{"type":"assistant","message":{"content":[{"type":"text","text":"Reading the webhook handler."}]}}` + "\n"}}}
+
+	work("w-ask", "waiting", "Drop support for the old checkout", "#198", 2*d)
+	f.runs = append(f.runs, turn("w-ask", 1, "parked", "github.issue.assigned", parked(seg(2*d-m, 47*h), "")))
+	f.waits = append(f.waits, client.Wait{ID: "wt-3", WorkID: "w-ask", ExecutionID: "w-ask/1", State: "active", Description: "an answer", CreatedAt: at(47 * h)})
+	answer := client.Action{Provider: "acme/human", ID: "answer", Label: "Answer", Prompt: "Which way?", Choices: []string{"Remove it now", "Warn for one release first"}, Awaited: true}
+	f.actions["w-ask"] = []client.Action{answer, {Provider: "acme/gate", ID: "approve", Label: "Approve the plan", Awaited: true}}
+	f.panels["w-ask"] = []client.Panel{{Provider: "acme/human", ID: "question", Title: "Remove the old checkout now, or warn first?", Sections: []client.PanelSection{
+		{Text: "Four customers still use it.\n\nRemoving it breaks their saved carts."},
+		{Title: "Use", Table: &client.PanelTable{Columns: []string{"Customer", "Orders"}, Rows: [][]string{{"Northwind", "41"}, {"Contoso", "7"}}}},
+		{Actions: []client.Action{answer}}}}}
+
+	work("w-fail", "ready", "Update the tax tables", "#207", 5*h)
+	failed := done(turn("w-fail", 1, "failed", "github.issue.assigned", seg(5*h-m, 4*h+50*m)), "failed", "The model provider refused the API key")
+	failed.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"detail":"HTTP 401: incorrect API key","remedy":"Set the key again, then retry."}`)}
+	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	f.runs = append(f.runs, failed)
+
+	held := work("w-held", "ready", "Rename the orders table", "#190", 3*d)
+	held.Hold = &client.Hold{EventID: "ev-hold", Reason: "Not before the sale ends", At: at(26 * h)}
+	f.work["w-held"] = held
+	work("w-launch", "running", "Cache the product images", "#223", 2*m)
+	launching := turn("w-launch", 1, "pending", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "workspace", StartedAt: at(m)}}})
+	f.runs = append(f.runs, launching)
+	work("w-queue", "ready", "Sort the search results by price", "#222", 4*m)
+	ended := work("w-done", "completed", "Show the VAT number on invoices", "#201", 4*d)
+	ended.UpdatedAt = at(3 * d)
+	f.work["w-done"] = ended
+	f.runs = append(f.runs, done(turn("w-done", 1, "completed", "github.issue.assigned", seg(4*d-m, 4*d-22*m), seg(3*d+5*m, 3*d)), "completed", "Merged in #203."))
+	slices.SortFunc(f.runs, func(a, b client.Run) int { return strings.Compare(a.CreatedAt, b.CreatedAt) })
+
+	s, err := New(f, Options{Addr: addr, NewKey: func() string { return "k" }, Now: func() time.Time { return exampleNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, s
+}
+
+// TestViewData keeps the data the React pages are tested against
+// (app/test/data) what this server sends: run with OPEN_CONDUIT_UPDATE_VIEW_DATA=1
+// to write it again.
+func TestViewData(t *testing.T) {
+	_, s := example(t)
+	for name, target := range map[string]string{
+		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "finished": "/work?id=w-done", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+	} {
+		v := viewAt(t, s.Handler(addr), s, target)
+		v.CSRF = "csrf"
+		got, err := json.MarshalIndent(v, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, '\n')
+		file := filepath.Join("app", "test", "data", name+".json")
+		if os.Getenv("OPEN_CONDUIT_UPDATE_VIEW_DATA") != "" {
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, got, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
+		want, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s is not what the server sends for %s: run this test with OPEN_CONDUIT_UPDATE_VIEW_DATA=1", file, target)
+		}
+	}
+}
+
+// TestViewWithoutData: lists nothing fills are sent empty, not null, which
+// the app would fail to draw, and an answer with nothing to draw says so, so
+// the page keeps what it shows.
+func TestViewWithoutData(t *testing.T) {
+	f, s, h := setup(t)
+	f.work, f.runs, f.scopes, f.waits = map[string]client.Work{}, nil, nil, nil
+	for _, target := range []string{"/?g=all", "/?scope=x", "/attention"} {
+		body := do(h, "GET", target, nil, s).Body.String()
+		i := strings.Index(body, `id="view-data">`)
+		if data := body[i : strings.Index(body[i:], "</script>")+i]; strings.Contains(data, ":null") {
+			t.Errorf("%s: %s", target, data)
+		}
+	}
+	f.work["w"] = client.Work{ID: "w", State: "ready", Revision: "1"}
+	if v := viewAt(t, h, s, "/work?id=w"); v.Unread || v.Work == nil {
+		t.Errorf("Work read: %+v", v)
+	}
+	if v := viewAt(t, h, s, "/work?id=gone"); v.Unread || !v.Missing.NotFound {
+		t.Errorf("Work that is gone: %+v", v)
+	}
+	broken := &unreadable{fake: f}
+	s2, err := New(broken, Options{Addr: addr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/", "/attention", "/work?id=w"} {
+		w := do(s2.Handler(addr), "GET", strings.Replace(target+"&format=json", "/&", "/?", 1), nil, s2)
+		if target == "/attention" {
+			w = do(s2.Handler(addr), "GET", "/attention?format=json", nil, s2)
+		}
+		var v view
+		if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil || !v.Unread || v.Error == "" {
+			t.Errorf("%s with the daemon failing: %v %s", target, err, w.Body)
+		}
+	}
+}
+
+// unreadable is a daemon whose Work reads fail.
+type unreadable struct{ *fake }
+
+var errUnreadable = &client.Error{Status: http.StatusBadGateway, Code: "unavailable", Message: "no answer"}
+
+func (unreadable) Work(context.Context, string) (client.Work, error) {
+	return client.Work{}, errUnreadable
+}
+func (unreadable) Works(context.Context, url.Values) (client.Page[client.Work], error) {
+	return client.Page[client.Work]{}, errUnreadable
+}
+func (unreadable) WorksWithActions(context.Context, url.Values) (client.Page[client.Work], error) {
+	return client.Page[client.Work]{}, errUnreadable
+}
+func (unreadable) WorksWithRuns(context.Context, url.Values, bool) (client.Page[client.Work], error) {
+	return client.Page[client.Work]{}, errUnreadable
+}
+
+// TestServeExample serves the example to a browser, signed in, for looking
+// at the pages: OPEN_CONDUIT_WEB_EXAMPLE=127.0.0.1:7499 go test -run
+// ServeExample -timeout 0 ./internal/web
+func TestServeExample(t *testing.T) {
+	listen := os.Getenv("OPEN_CONDUIT_WEB_EXAMPLE")
+	if listen == "" {
+		t.Skip("set OPEN_CONDUIT_WEB_EXAMPLE to an address to serve on")
+	}
+	if err := checkLoopback(listen); err != nil {
+		t.Fatal(err)
+	}
+	f, s := example(t)
+	f.config = &client.Config{Generation: "12", Hash: "sha256:abc", Connections: []client.ConfigConnection{{ID: "github", Type: "github"}}, Scopes: []client.ConfigScope{ghScope()}}
+	f.operable = f.scopes
+	l, err := net.Listen("tcp", listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := s.Handler(listen)
+	t.Fatal(http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("Cookie")
+		r.AddCookie(&http.Cookie{Name: sessionCookie, Value: testSession(s)})
+		h.ServeHTTP(w, r)
+	})))
+}

@@ -1,0 +1,634 @@
+{
+  "csrf": "csrf",
+  "back": "/",
+  "now": 1793188800000,
+  "title": "Work",
+  "needs_you": 0,
+  "list": {
+    "tabs": [
+      {
+        "label": "Open",
+        "href": "/",
+        "n": 7,
+        "on": true
+      },
+      {
+        "label": "Needs you",
+        "href": "/?g=attention",
+        "n": 2
+      },
+      {
+        "label": "Running",
+        "href": "/?g=running",
+        "n": 2
+      },
+      {
+        "label": "Queued",
+        "href": "/?g=queued",
+        "n": 1
+      },
+      {
+        "label": "Waiting",
+        "href": "/?g=waiting",
+        "n": 1
+      },
+      {
+        "label": "Held",
+        "href": "/?g=held",
+        "n": 1
+      },
+      {
+        "label": "Finished",
+        "href": "/?g=closed",
+        "n": 1
+      }
+    ],
+    "query": "",
+    "filters": [
+      {
+        "label": "Scope",
+        "name": "scope",
+        "any": "all",
+        "opts": [
+          {
+            "v": "shop",
+            "label": "Shop"
+          }
+        ]
+      },
+      {
+        "label": "Source",
+        "name": "source",
+        "any": "all",
+        "opts": [
+          {
+            "v": "github",
+            "label": "GitHub"
+          }
+        ]
+      },
+      {
+        "label": "Executor",
+        "name": "executor",
+        "any": "all",
+        "opts": [
+          {
+            "v": "claude-code",
+            "label": "claude-code"
+          }
+        ]
+      },
+      {
+        "label": "Changed",
+        "name": "updated",
+        "any": "any time",
+        "opts": [
+          {
+            "v": "1h",
+            "label": "last hour"
+          },
+          {
+            "v": "24h",
+            "label": "last 24 hours"
+          },
+          {
+            "v": "7d",
+            "label": "last 7 days"
+          }
+        ]
+      },
+      {
+        "label": "Group",
+        "name": "by",
+        "opts": [
+          {
+            "v": "state",
+            "label": "state",
+            "on": true
+          },
+          {
+            "v": "scope",
+            "label": "scope"
+          },
+          {
+            "v": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "label": "Sort",
+        "name": "sort",
+        "opts": [
+          {
+            "v": "attention",
+            "label": "What needs me first",
+            "on": true
+          },
+          {
+            "v": "updated",
+            "label": "Recently changed"
+          },
+          {
+            "v": "waiting",
+            "label": "Longest in this state"
+          },
+          {
+            "v": "active",
+            "label": "Most execution time"
+          },
+          {
+            "v": "created",
+            "label": "Newest work"
+          }
+        ]
+      }
+    ],
+    "clear": "/",
+    "all": "/?g=all",
+    "groups": [
+      {
+        "key": "attention",
+        "label": "Needs you",
+        "n": 2,
+        "rows": [
+          {
+            "asked": "1.1",
+            "id": "w-ask",
+            "title": "Drop support for the old checkout",
+            "ref": "#198",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "attention",
+            "kind": "decision",
+            "label": "Remove the old checkout now, or warn first?",
+            "line": "Four customers still use it.\n\nRemoving it breaks their saved carts.",
+            "since": 1793019600000,
+            "life": {
+              "start": 1793016000000,
+              "end": 0,
+              "ran": 3540000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793016060000,
+                  "b": 1793019600000,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Answer",
+                "href": "/work/confirm?action=ext\u0026back=%2F\u0026ext=answer\u0026id=w-ask\u0026provider=acme%2Fhuman",
+                "note": "from human",
+                "extension": true
+              },
+              {
+                "label": "Approve the plan",
+                "href": "/work/confirm?action=ext\u0026back=%2F\u0026ext=approve\u0026id=w-ask\u0026provider=acme%2Fgate",
+                "note": "from gate",
+                "extension": true
+              },
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Hold",
+                "href": "/work/confirm?action=hold\u0026back=%2F\u0026id=w-ask"
+              },
+              {
+                "label": "Send a wake event…",
+                "href": "/work/confirm?action=wake\u0026back=%2F\u0026id=w-ask"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-ask"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "href": "/work/confirm?action=cancel-turn\u0026back=%2F\u0026id=w-ask",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-ask",
+                "destructive": true
+              }
+            ],
+            "primary": {
+              "label": "Answer",
+              "href": "/work?id=w-ask"
+            },
+            "holdable": true
+          },
+          {
+            "asked": "1.1",
+            "id": "w-fail",
+            "title": "Update the tax tables",
+            "ref": "#207",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "attention",
+            "kind": "repair",
+            "label": "Failed",
+            "line": "The model provider refused the API key",
+            "since": 1793171400000,
+            "life": {
+              "start": 1793170800000,
+              "end": 0,
+              "ran": 540000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793170860000,
+                  "b": 1793171400000,
+                  "tone": "fail"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "href": "/work/confirm?action=retry\u0026back=%2F\u0026id=w-fail"
+              },
+              {
+                "label": "Hold",
+                "href": "/work/confirm?action=hold\u0026back=%2F\u0026id=w-fail"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-fail"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-fail",
+                "destructive": true
+              }
+            ],
+            "primary": {
+              "label": "Run again",
+              "href": "/work/confirm?action=retry\u0026back=%2F\u0026id=w-fail"
+            },
+            "holdable": true
+          }
+        ]
+      },
+      {
+        "key": "running",
+        "label": "Running",
+        "n": 2,
+        "rows": [
+          {
+            "asked": "1.1",
+            "id": "w-launch",
+            "title": "Cache the product images",
+            "ref": "#223",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "running",
+            "kind": "running",
+            "label": "Running",
+            "line": "Issue assigned",
+            "since": 1793188740000,
+            "life": {
+              "start": 1793188680000,
+              "end": 0,
+              "ran": 60000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793188740000,
+                  "b": 0,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "A turn is running"
+              },
+              {
+                "label": "Hold",
+                "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-launch"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "href": "/work/confirm?action=cancel-turn\u0026back=%2F\u0026id=w-launch",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-launch",
+                "destructive": true
+              }
+            ]
+          },
+          {
+            "asked": "1.1",
+            "id": "w-run",
+            "title": "Add a retry to the payment webhook",
+            "ref": "#219",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "running",
+            "kind": "running",
+            "label": "Running",
+            "line": "Slack message",
+            "since": 1793188320000,
+            "life": {
+              "start": 1793186400000,
+              "end": 0,
+              "ran": 480000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793188320000,
+                  "b": 0,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "A turn is running"
+              },
+              {
+                "label": "Hold",
+                "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-run"
+              },
+              {
+                "label": "Interrupt this turn",
+                "href": "/work/confirm?action=interrupt\u0026back=%2F\u0026id=w-run"
+              },
+              {
+                "label": "Cancel this turn",
+                "href": "/work/confirm?action=cancel-turn\u0026back=%2F\u0026id=w-run",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-run",
+                "destructive": true
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "key": "queued",
+        "label": "Queued",
+        "n": 1,
+        "rows": [
+          {
+            "id": "w-queue",
+            "title": "Sort the search results by price",
+            "ref": "#222",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "queued",
+            "kind": "queued",
+            "label": "Queued",
+            "line": "Ready for the next turn",
+            "since": 1793188740000,
+            "life": {
+              "start": 1793188560000,
+              "end": 0,
+              "ran": 0,
+              "spans": []
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Hold",
+                "href": "/work/confirm?action=hold\u0026back=%2F\u0026id=w-queue"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "note": "No turn has run yet"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-queue",
+                "destructive": true
+              }
+            ],
+            "holdable": true
+          }
+        ]
+      },
+      {
+        "key": "waiting",
+        "label": "Waiting",
+        "n": 1,
+        "rows": [
+          {
+            "asked": "2.1",
+            "id": "w-wait",
+            "title": "Fix the `date` format in receipts",
+            "ref": "#214",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "waiting",
+            "kind": "waiting",
+            "label": "Waiting",
+            "line": "Waiting for review of PR #221",
+            "since": 1793178660000,
+            "life": {
+              "start": 1793138400000,
+              "end": 0,
+              "ran": 5340000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793138520000,
+                  "b": 1793142000000,
+                  "tone": "run"
+                },
+                {
+                  "turn": 1,
+                  "segment": 2,
+                  "a": 1793149200000,
+                  "b": 1793150400000,
+                  "tone": "run"
+                },
+                {
+                  "turn": 2,
+                  "segment": 1,
+                  "a": 1793178000000,
+                  "b": 1793178660000,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Hold",
+                "href": "/work/confirm?action=hold\u0026back=%2F\u0026id=w-wait"
+              },
+              {
+                "label": "Send a wake event…",
+                "href": "/work/confirm?action=wake\u0026back=%2F\u0026id=w-wait"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-wait"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "href": "/work/confirm?action=cancel-turn\u0026back=%2F\u0026id=w-wait",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-wait",
+                "destructive": true
+              }
+            ],
+            "holdable": true
+          }
+        ]
+      },
+      {
+        "key": "held",
+        "label": "Held",
+        "n": 1,
+        "rows": [
+          {
+            "id": "w-held",
+            "title": "Rename the orders table",
+            "ref": "#190",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "held",
+            "kind": "held",
+            "label": "Held",
+            "line": "Not before the sale ends",
+            "since": 1793095200000,
+            "life": {
+              "start": 1792929600000,
+              "end": 0,
+              "ran": 0,
+              "spans": []
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Release hold",
+                "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-held"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "note": "No turn has run yet"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-held",
+                "destructive": true
+              }
+            ],
+            "primary": {
+              "label": "Release hold",
+              "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-held"
+            },
+            "held": true
+          }
+        ]
+      }
+    ],
+    "open": 7,
+    "open_for": 503160000,
+    "ran": 9960000,
+    "shown": 0,
+    "closed": 1,
+    "faceted": 8,
+    "state": "open",
+    "watching": 1,
+    "start": false
+  }
+}

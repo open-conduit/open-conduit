@@ -1,0 +1,11 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-none",
+  "now": 1793188800000,
+  "title": "Work",
+  "needs_you": 0,
+  "missing": {
+    "id": "w-none",
+    "not_found": true
+  }
+}

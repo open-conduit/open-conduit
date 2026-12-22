@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -23,56 +24,43 @@ func (s *Server) runRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/work?"+url.Values{"id": {run.WorkID}, "turn": {itoa(int(run.Attempt))}}.Encode(), http.StatusSeeOther)
 }
 
-// turnView is one turn's transcript as the turn panel shows it: its chat,
-// filtered by the toolbar's query string. Conv is nil when there is no
-// transcript to read, and Missing says why.
-type turnView struct {
-	Run  client.Run
-	Live bool
-	Conv *conversation
-	Chat chat
-	// Blocks are the chat's blocks the toolbar shows.
-	Blocks []chatBlock
-	// Missing says why the turn has no conversation to show.
+// activity is what an agent did in one stretch of a run, from its
+// transcript. Conv is nil when there is none to read, and Missing says why.
+type activity struct {
+	Run     client.Run
+	Live    bool
+	Conv    *conversation
+	Chat    chat
 	Missing string
-	View    txView
 }
 
-// txView is the transcript toolbar's state, from the query string: the
-// filters on, the text to find and whether every row is open.
-type txView struct {
-	On     map[string]bool
-	Query  string
-	Expand bool
-}
-
-func txViewOf(q url.Values) txView {
-	v := txView{On: map[string]bool{}, Query: strings.TrimSpace(q.Get("q")), Expand: q.Get("expand") == "1"}
-	show, set := q["show"]
-	for _, f := range chatFilters {
-		v.On[f] = !set
-	}
-	if set {
-		for _, part := range strings.Split(strings.Join(show, ","), ",") {
-			v.On[part] = true
+// activityOf reads what the agent did in run's segment n (from 1), or in its
+// latest when n is 0. The latest is live while it runs; a run's own
+// artifacts are its latest segment's, and each earlier one keeps its own.
+func (s *Server) activityOf(ctx context.Context, run client.Run, n int) activity {
+	a := activity{Run: run, Live: runview.Running(run)}
+	var (
+		out output
+		err error
+	)
+	if segs := run.Segments; n > 0 && n < len(segs) {
+		a.Live = false
+		run.Segments, run.Artifacts = segs[n-1:n], segs[n-1].Artifacts
+		out, err = s.artifactOutput(ctx, run, pickTranscript, TranscriptTail)
+	} else {
+		if len(segs) > 1 {
+			run.Segments = segs[len(segs)-1:]
 		}
+		out, err = s.fetchOutput(ctx, run.ID, pickTranscript, TranscriptTail)
 	}
-	return v
-}
-
-// turn reads a turn's conversation from its transcript: the live one while
-// it runs, else its artifact.
-func (s *Server) turn(ctx context.Context, run client.Run) turnView {
-	t := turnView{Run: run, Live: runview.Running(run)}
-	out, err := s.fetchOutput(ctx, run.ID, pickTranscript, TranscriptTail)
 	if err != nil {
-		t.Missing = errText(err)
-		return t
+		a.Missing = errText(err)
+		return a
 	}
 	head, skipped, tail := out.Text, int64(0), ""
 	if cut := out.Size - int64(len(out.Text)); cut > 0 && out.Artifact != "" {
-		// An ended turn's transcript that is too long to read whole: its
-		// start too, to show what the agent was told.
+		// An ended transcript that is too long to read whole: its start
+		// too, to show what the agent was told.
 		var b strings.Builder
 		if err := s.src.ArtifactContent(ctx, out.Artifact, "bytes=0-"+strconv.FormatInt(min(cut, TranscriptHead)-1, 10), &b); err == nil {
 			head, skipped, tail = b.String(), cut-int64(b.Len()), out.Text
@@ -88,39 +76,54 @@ func (s *Server) turn(ctx context.Context, run client.Run) turnView {
 	if !out.Live {
 		settle(c.Entries)
 	}
-	t.Live, t.Conv = out.Live, &c
-	t.Chat = buildChat(c, run)
-	return t
+	a.Live, a.Conv = out.Live, &c
+	a.Chat = buildChat(c, run)
+	return a
 }
 
-// filter applies the toolbar to the turn's chat.
-func (t *turnView) filter(v txView) {
-	t.View = v
-	t.Blocks = t.Chat.show(v.On, v.Query)
+// activityJSON is a stretch's activity as the Work page shows it: HTML the
+// server escaped, and what the page says about it.
+type activityJSON struct {
+	HTML    string         `json:"html"`
+	Live    bool           `json:"live"`
+	Model   string         `json:"model,omitempty"`
+	Calls   int            `json:"calls"`
+	Tools   int            `json:"tools"`
+	Errors  int            `json:"errors"`
+	Filters []activityKind `json:"filters"`
 }
 
-// conversationPart is one turn's conversation alone, for the page to load
-// a turn when it is opened and to follow one that is running. X-Live says
-// whether it is still running.
-func (s *Server) conversationPart(w http.ResponseWriter, r *http.Request) {
+// activityKind is one kind of activity the page can hide.
+type activityKind struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+	N     int    `json:"n"`
+}
+
+// runActivity is what an agent did in one stretch, /run/activity?run=…&segment=N,
+// read when a person opens it and again while it runs.
+func (s *Server) runActivity(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := call(r)
 	defer cancel()
-	run, err := s.src.Run(ctx, r.URL.Query().Get("run"))
+	q := r.URL.Query()
+	run, err := s.src.Run(ctx, q.Get("run"))
 	if err != nil {
 		http.Error(w, errText(err), statusOf(err))
 		return
 	}
-	t := s.turn(ctx, run)
-	t.filter(txViewOf(r.URL.Query()))
-	live := "0"
-	if t.Live {
-		live = "1"
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Live", live)
-	if err := s.template("work", r).ExecuteTemplate(w, "conversation", t); err != nil {
+	n, _ := strconv.Atoi(q.Get("segment"))
+	a := s.activityOf(ctx, run, n)
+	var b strings.Builder
+	if err := s.template("view", r).ExecuteTemplate(&b, "conversation", a); err != nil {
 		http.Error(w, "render failed", http.StatusInternalServerError)
+		return
 	}
+	out := activityJSON{HTML: b.String(), Live: a.Live, Model: a.Chat.Model, Calls: a.Chat.Calls, Tools: a.Chat.Tools, Errors: a.Chat.Errors, Filters: []activityKind{}}
+	for _, f := range chatFilters {
+		if c := a.Chat.Counts[f]; c > 0 {
+			out.Filters = append(out.Filters, activityKind{ID: f, Label: filterNames[f], N: c})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(out)
 }
-
-// actionsErr explains a daemon too old to list actions.

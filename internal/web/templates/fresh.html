@@ -1,0 +1,21 @@
+{{define "content"}}
+<div class="page">
+  <div class="fresh">
+    <div class="fresh-copy">
+      <h1>Let's connect your first source of work</h1>
+      <p class="fresh-state">The daemon is running, but nothing is configured yet.</p>
+      <p>Open Conduit watches the places work turns up — GitHub issues, Slack threads, schedules — and gives each item to an agent or command, coming back to it whenever something new happens.</p>
+      <div class="row-gap">
+        {{- with .Page.Pages}}{{with index . 0}}<a class="btn btn-primary btn-lg" href="{{.Href}}">{{.Title}}</a>{{end}}{{end}}
+        <a class="btn btn-quiet" href="https://open-conduit.github.io/open-conduit/start/quick-start/" target="_blank" rel="noreferrer">Set up by hand instead</a>
+      </div>
+    </div>
+    <ol class="fresh-steps">
+      <li><span><b>Look around</b> Find agents, CLI logins and checkouts on this machine.</span></li>
+      <li><span><b>Decide together</b> Which repositories or channels, which account, how agents run.</span></li>
+      <li><span><b>Review the change set</b> Every config change is shown before it's applied.</span></li>
+      <li><span><b>Prove it works</b> Validate, run doctor, and trace a test event.</span></li>
+    </ol>
+  </div>
+</div>
+{{end}}

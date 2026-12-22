@@ -200,6 +200,30 @@ func TestChatKeysBlocksThatOpen(t *testing.T) {
 	}
 }
 
+// TestEachStretchKeepsItsActivity: a run that parked and resumed shows what
+// the agent did in each stretch, from the artifacts that stretch published.
+func TestEachStretchKeepsItsActivity(t *testing.T) {
+	f, s, h := setup(t)
+	say := func(text string) string {
+		return `{"type":"assistant","message":{"content":[{"type":"text","text":"` + text + `"}]}}`
+	}
+	f.content["art_1"], f.content["art_2"] = say("Opened the pull request"), say("Fixed the check")
+	tx := func(id string) []client.Artifact {
+		return []client.Artifact{{ID: id, MediaType: "application/x-ndjson", Size: 1}}
+	}
+	f.runs[1].Artifacts = tx("art_2")
+	f.runs[1].Segments = []client.RunSegment{
+		{StartedAt: "2026-10-28T01:00:00Z", EndedAt: "2026-10-28T01:05:00Z", Parked: true, Artifacts: tx("art_1")},
+		{StartedAt: "2026-10-28T02:00:00Z", EndedAt: "2026-10-28T02:05:00Z", Parked: true, Artifacts: tx("art_2")},
+	}
+	for path, want := range map[string]string{"/run/activity?run=exe_2&segment=1": "Opened the pull request", "/run/activity?run=exe_2&segment=2": "Fixed the check", "/run/activity?run=exe_2": "Fixed the check"} {
+		a := activityAt(t, h, s, path)
+		if !strings.Contains(a.HTML, want) || strings.Count(a.HTML, "from-agent") != 1 {
+			t.Errorf("%s: %s", path, a.HTML)
+		}
+	}
+}
+
 func TestTurnTranscriptRendersAsAChat(t *testing.T) {
 	f, s, h := setup(t)
 	f.runs[1].Artifacts = []client.Artifact{{ID: "art_tx", MediaType: "application/x-ndjson", Size: 1}}
@@ -209,19 +233,17 @@ func TestTurnTranscriptRendersAsAChat(t *testing.T) {
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"On it, **now**."}]}}`,
 		`{"type":"result","subtype":"success","num_turns":4}`,
 	}, "\n")
-	body := do(h, "GET", "/work?id=wrk_1&turn=2", nil, s).Body.String()
-	for _, want := range []string{"Input to the executor", `class="c-msg from-agent"`, "<strong>now</strong>", "m-1", "4 model"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("transcript lacks %q", want)
+	a := activityAt(t, h, s, "/run/activity?run=exe_2")
+	for _, want := range []string{"Input to the executor", `class="c-msg from-agent"`, "<strong>now</strong>"} {
+		if !strings.Contains(a.HTML, want) {
+			t.Errorf("activity lacks %q", want)
 		}
 	}
-	// Filters are links that keep the view, and a filter off hides its rows.
-	if !strings.Contains(body, "show=toolbelt%2Ctools%2Csystem") {
-		t.Error("Messages filter link missing")
+	if a.Model != "m-1" || a.Calls != 4 || a.Live {
+		t.Errorf("activity: model %q, %d calls, live %v", a.Model, a.Calls, a.Live)
 	}
-	off := do(h, "GET", "/work?id=wrk_1&turn=2&show=system", nil, s).Body.String()
-	if strings.Contains(off, `class="c-msg from-agent"`) || !strings.Contains(off, "Session started") {
-		t.Error("show=system still shows messages")
+	if len(a.Filters) != 2 || a.Filters[0].ID != "messages" || a.Filters[1].ID != "system" {
+		t.Errorf("filters %+v", a.Filters)
 	}
 }
 

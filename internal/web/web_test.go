@@ -159,8 +159,14 @@ func (f *fake) WorkRuntime(_ context.Context, id string) (client.Work, error) {
 	w.Annotations = own
 	return w, nil
 }
-func (f *fake) Waits(context.Context, url.Values) (client.Page[client.Wait], error) {
-	return client.Page[client.Wait]{Items: f.waits}, nil
+func (f *fake) Waits(_ context.Context, q url.Values) (client.Page[client.Wait], error) {
+	var out []client.Wait
+	for _, w := range f.waits {
+		if q.Get("work_id") == "" || w.WorkID == "" || q.Get("work_id") == w.WorkID {
+			out = append(out, w)
+		}
+	}
+	return client.Page[client.Wait]{Items: out}, nil
 }
 func (f *fake) Scopes(ctx context.Context, q url.Values) (client.Page[client.Scope], error) {
 	if _, token := client.SubjectFrom(ctx); token != "" || f.recordScopes {

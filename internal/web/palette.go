@@ -29,7 +29,7 @@ func (s *Server) palette(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	wd := s.cachedWorld(ctx, false)
 	// The open Work, then the latest closed: the palette jumps to what is
-	// current, and finding older closed Work is the Runs page's search.
+	// current, and finding older closed Work is the Work list's search.
 	closed, _, _ := s.closedWork(ctx, url.Values{"sort": {"-updated"}}, paletteClosed)
 	var items []paletteItem
 	label := s.labeler(ctx)
@@ -40,7 +40,7 @@ func (s *Server) palette(w http.ResponseWriter, r *http.Request) {
 		items = append(items, paletteItem{Label: sc.Name, Hint: "scope", Href: "/config?" + url.Values{"scope": {sc.ID}}.Encode()})
 	}
 	items = append(items,
-		paletteItem{Label: "Runs", Hint: "page", Href: "/"},
+		paletteItem{Label: "Work", Hint: "page", Href: "/"},
 		paletteItem{Label: "Needs you", Hint: "page", Href: "/attention"},
 		paletteItem{Label: "Configuration", Hint: "page", Href: "/config"},
 	)

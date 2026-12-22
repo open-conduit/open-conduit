@@ -85,6 +85,12 @@ func (s *Server) fetchOutput(ctx context.Context, id string, want int, tail int6
 	if err != nil {
 		return output{}, err
 	}
+	return s.artifactOutput(ctx, run, want, tail)
+}
+
+// artifactOutput reads at most the last tail bytes of the output want among
+// run's artifacts.
+func (s *Server) artifactOutput(ctx context.Context, run client.Run, want int, tail int64) (output, error) {
 	if len(run.Artifacts) == 0 {
 		return output{}, fmt.Errorf("run has no artifacts")
 	}

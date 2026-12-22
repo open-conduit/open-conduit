@@ -1,0 +1,167 @@
+{
+  "csrf": "csrf",
+  "back": "/?q=nothing",
+  "now": 1793188800000,
+  "title": "Work",
+  "needs_you": 0,
+  "list": {
+    "tabs": [
+      {
+        "label": "Open",
+        "href": "/?q=nothing",
+        "n": 0,
+        "on": true
+      },
+      {
+        "label": "Needs you",
+        "href": "/?g=attention\u0026q=nothing",
+        "n": 0
+      },
+      {
+        "label": "Running",
+        "href": "/?g=running\u0026q=nothing",
+        "n": 0
+      },
+      {
+        "label": "Queued",
+        "href": "/?g=queued\u0026q=nothing",
+        "n": 0
+      },
+      {
+        "label": "Waiting",
+        "href": "/?g=waiting\u0026q=nothing",
+        "n": 0
+      },
+      {
+        "label": "Held",
+        "href": "/?g=held\u0026q=nothing",
+        "n": 0
+      },
+      {
+        "label": "Finished",
+        "href": "/?g=closed\u0026q=nothing",
+        "n": 0
+      }
+    ],
+    "query": "nothing",
+    "filters": [
+      {
+        "label": "Scope",
+        "name": "scope",
+        "any": "all",
+        "opts": [
+          {
+            "v": "shop",
+            "label": "Shop"
+          }
+        ]
+      },
+      {
+        "label": "Source",
+        "name": "source",
+        "any": "all",
+        "opts": [
+          {
+            "v": "github",
+            "label": "GitHub"
+          }
+        ]
+      },
+      {
+        "label": "Executor",
+        "name": "executor",
+        "any": "all",
+        "opts": [
+          {
+            "v": "claude-code",
+            "label": "claude-code"
+          }
+        ]
+      },
+      {
+        "label": "Changed",
+        "name": "updated",
+        "any": "any time",
+        "opts": [
+          {
+            "v": "1h",
+            "label": "last hour"
+          },
+          {
+            "v": "24h",
+            "label": "last 24 hours"
+          },
+          {
+            "v": "7d",
+            "label": "last 7 days"
+          }
+        ]
+      },
+      {
+        "label": "Group",
+        "name": "by",
+        "opts": [
+          {
+            "v": "state",
+            "label": "state",
+            "on": true
+          },
+          {
+            "v": "scope",
+            "label": "scope"
+          },
+          {
+            "v": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "label": "Sort",
+        "name": "sort",
+        "opts": [
+          {
+            "v": "attention",
+            "label": "What needs me first",
+            "on": true
+          },
+          {
+            "v": "updated",
+            "label": "Recently changed"
+          },
+          {
+            "v": "waiting",
+            "label": "Longest in this state"
+          },
+          {
+            "v": "active",
+            "label": "Most execution time"
+          },
+          {
+            "v": "created",
+            "label": "Newest work"
+          }
+        ]
+      }
+    ],
+    "tokens": [
+      {
+        "label": "“nothing”",
+        "href": "/"
+      }
+    ],
+    "clear": "/",
+    "all": "/?g=all\u0026q=nothing",
+    "groups": [],
+    "open": 0,
+    "open_for": 0,
+    "ran": 0,
+    "shown": 0,
+    "closed": 0,
+    "empty": "nomatch",
+    "faceted": 0,
+    "state": "open",
+    "watching": 1,
+    "start": false
+  }
+}

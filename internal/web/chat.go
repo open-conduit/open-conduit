@@ -358,43 +358,6 @@ func (ch *chat) group() {
 	ch.Blocks = out
 }
 
-// show filters the chat to the filters on and to blocks matching q, the
-// way the toolbar does without script.
-func (ch chat) show(on map[string]bool, q string) []chatBlock {
-	q = strings.ToLower(strings.TrimSpace(q))
-	var out []chatBlock
-	for _, b := range ch.Blocks {
-		if b.Kind != "orch" && !on[b.Filter] {
-			continue
-		}
-		if q != "" && b.Kind != "orch" && !strings.Contains(strings.ToLower(b.text()), q) {
-			continue
-		}
-		out = append(out, b)
-	}
-	return out
-}
-
-// text is everything a block says, for finding in it.
-func (b chatBlock) text() string {
-	var s strings.Builder
-	s.WriteString(b.Text + " " + b.Title + " " + b.Summary)
-	for _, l := range b.Lines {
-		s.WriteString(" " + l.Text)
-	}
-	tools := b.Group
-	if b.Tool != nil {
-		tools = append(tools, *b.Tool)
-	}
-	for _, t := range tools {
-		s.WriteString(" " + t.Name + " " + t.Label + " " + t.Prose + " " + t.Raw + " " + t.Result)
-		for _, f := range t.Input {
-			s.WriteString(" " + f.Value)
-		}
-	}
-	return s.String()
-}
-
 // ---- prose and facts: what a toolbelt call said, not the JSON it said it in ----
 
 // kv is one member of a JSON object, in order.

@@ -440,15 +440,6 @@ func spans(s string) string {
 	return b.String()
 }
 
-// clock is a transcript timestamp as a local time of day.
-func clock(ts string) string {
-	t, err := time.Parse(time.RFC3339Nano, ts)
-	if err != nil {
-		return ""
-	}
-	return t.Local().Format("15:04:05")
-}
-
 // size is a byte count for people.
 func size(n int64) string {
 	switch {

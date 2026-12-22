@@ -1,0 +1,8 @@
+{{define "scripts"}}<link rel="stylesheet" href="/static/view.css">
+<script src="/static/view.js" defer></script>{{end}}
+
+{{define "content"}}
+<div id="view"></div>
+<script type="application/json" id="view-data">{{viewJSON .Data}}</script>
+<noscript><div class="page"><p class="callout">This page needs JavaScript. Without it, use <code>open-conduit work list</code> and <code>open-conduit tui</code> in a terminal.</p></div></noscript>
+{{end}}
