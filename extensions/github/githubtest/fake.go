@@ -103,6 +103,8 @@ type Comment struct {
 	Reacts   map[string]int
 	ReplyTo  int64
 	CommitID string
+	// Association is the author's author_association (default OWNER).
+	Association string
 }
 
 type CheckRun struct {
@@ -874,6 +876,13 @@ func (s *Server) addComment(n int, user User, body string, inline bool, path str
 	return c.ID
 }
 
+// SetCommentAssociation sets a comment's author_association.
+func (s *Server) SetCommentAssociation(id int64, association string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.comment(id).Association = association
+}
+
 // EditComment edits a comment body.
 func (s *Server) EditComment(id int64, body string) {
 	s.mu.Lock()
@@ -1372,7 +1381,7 @@ func (s *Server) comment(id int64) *Comment {
 
 func (s *Server) commentJSON(c *Comment) map[string]any {
 	m := map[string]any{"id": c.ID, "user": c.User, "body": c.Body, "html_url": s.web(c.Number) + "#issuecomment-" + strconv.FormatInt(c.ID, 10),
-		"created_at": ts(c.Created), "updated_at": ts(c.Updated), "author_association": "OWNER"}
+		"created_at": ts(c.Created), "updated_at": ts(c.Updated), "author_association": association(c.Association)}
 	if c.Inline {
 		m["pull_request_url"] = s.URL + "/repos/" + s.Repo + "/pulls/" + strconv.Itoa(c.Number)
 		// Like GitHub, commit_id and line follow the PR's head: once a push
@@ -1403,7 +1412,7 @@ func (s *Server) commentJSON(c *Comment) map[string]any {
 }
 
 func reviewJSON(r Review, web string) map[string]any {
-	return map[string]any{"id": r.ID, "user": r.User, "body": r.Body, "state": r.State, "submitted_at": ts(r.Submitted), "html_url": web + "#pullrequestreview-" + strconv.FormatInt(r.ID, 10), "commit_id": r.CommitID}
+	return map[string]any{"id": r.ID, "user": r.User, "author_association": association(""), "body": r.Body, "state": r.State, "submitted_at": ts(r.Submitted), "html_url": web + "#pullrequestreview-" + strconv.FormatInt(r.ID, 10), "commit_id": r.CommitID}
 }
 
 // ---- HTTP ---------------------------------------------------------------------

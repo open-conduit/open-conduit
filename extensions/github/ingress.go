@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // DeliveryContentType marks a Delivery body produced by VerifyDelivery.
@@ -86,6 +87,10 @@ type IngressOptions struct {
 	// delivers one delivery to every entry of its repository, and their
 	// read-backs are the same calls on the same connection.
 	Memo func(delivery string) *memo
+	// Commenters, when set, is told what the author of each new comment is
+	// to the repository, recorded in Store before the comment is returned.
+	Commenters *Commenters
+	Store      storage.Store
 }
 
 // Ingress is one repository's (push, reconcile) pair.
@@ -201,6 +206,9 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if err == nil {
 		obs, err = n.withCopies(obs)
 	}
+	if err == nil {
+		err = g.recordCommenters(ctx, n)
+	}
 	if err != nil {
 		return extension.PushResult{}, err
 	}
@@ -210,6 +218,15 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	out.Observations = obs
 	out.Events = []domain.Event{g.deliveryEvent(env, p, g.checkRef(ctx, env.Event, p), received)}
 	return out, nil
+}
+
+// recordCommenters records the authors of the comments n observed, before
+// the host can accept them (Commenters).
+func (g *Ingress) recordCommenters(ctx context.Context, n *normalizer) error {
+	if g.o.Commenters == nil || g.o.Store == nil {
+		return nil
+	}
+	return g.o.Commenters.record(ctx, g.o.Store, g.now(), n)
 }
 
 func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event string, p webhookPayload) ([]extension.Observation, error) {
@@ -569,6 +586,9 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	n := &normalizer{s: g.s, c: g.c, m: m, received: now}
 	snap, err := g.scanPage(ctx, n, c, horizon)
+	if err == nil {
+		err = g.recordCommenters(ctx, n)
+	}
 	if err != nil {
 		return extension.Snapshot{}, scanFailure(err)
 	}

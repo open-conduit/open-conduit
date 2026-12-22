@@ -153,8 +153,8 @@ func (*Extension) Operations() []string { return Operations() }
 
 func (*Extension) Declarations() []extension.Operation { return Declared() }
 
-func (*Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{Type: Route{}, HoldHandler: HoldRoute{}}
+func (x *Extension) Routes() map[string]extension.RouteHandler {
+	return map[string]extension.RouteHandler{Type: Route{Commenters: x.commenters}, HoldHandler: HoldRoute{}}
 }
 
 func (*Extension) Render(_ context.Context, e domain.Event) (string, bool) { return RenderEvent(e) }
@@ -237,7 +237,7 @@ func (x *Extension) report(task, code string) {
 
 // register registers every enabled scope's entry not yet registered, and
 // points a registered entry's client at its connection when that changed.
-func (x *Extension) register(p protocol.ConfigureParams) {
+func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 	r := x.own
 	restart := false
 	for _, e := range p.Entries {
@@ -264,7 +264,7 @@ func (x *Extension) register(p protocol.ConfigureParams) {
 			continue
 		}
 		code := ""
-		if err := x.add(e, settings); err != nil {
+		if err := x.add(ctx, e, settings); err != nil {
 			var named codeError
 			if code = CallCode(err); errors.As(err, &named) {
 				code = string(named)
@@ -330,7 +330,7 @@ func (x *Extension) secrets(scope domain.ID, conn string) SecretFunc {
 	}
 }
 
-func (x *Extension) add(e protocol.ConfigEntry, settings Settings) error {
+func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Settings) error {
 	if e.Connection == nil {
 		return codeError("github_connection_required")
 	}
@@ -356,11 +356,14 @@ func (x *Extension) add(e protocol.ConfigEntry, settings Settings) error {
 		if t != nil {
 			t.ObserveChecks(ctx, obs)
 		}
-	}, Memo: x.sharedMemo})
+	}, Memo: x.sharedMemo, Commenters: x.commenters, Store: h.Store})
 	projector, err := NewProjector(ProjectorOptions{Store: h.Store, Client: client, Settings: settings, Now: x.now, Writers: x.clients, Scope: scope, Act: h.Act,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
+	}
+	if err := x.commenters.Load(ctx, h.Store, x.now(), settings.Namespace); err != nil {
+		return codeError("github_state_unavailable")
 	}
 	x.own.mu.Lock()
 	x.own.entries[settings.Namespace] = &entry{name: Type + "/" + e.ScopeID + "/" + e.Name, scope: scope, config: append(json.RawMessage(nil), e.Config...),

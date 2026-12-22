@@ -67,6 +67,9 @@ type ghEnv struct {
 	connMu      sync.Mutex
 	connections map[string]string
 	writers     *gh.Writers
+	// commenters is what the ingress records of comments' authors and the
+	// route reads, loaded from the store on each open.
+	commenters *gh.Commenters
 	// act is the host's Act for the projector (inproc.Host.Act); nil
 	// leaves comments that ask for an action as ordinary comments.
 	act func(context.Context, extension.ActRequest) (extension.ActResult, error)
@@ -110,7 +113,11 @@ func (e *ghEnv) open() {
 	if e.ingress, err = runtime.NewIngress(store, e.clock.Now, runtime.IngressOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"github": gh.Route{}},
+	e.commenters = gh.NewCommenters()
+	if err := e.commenters.Load(context.Background(), store, e.clock.Now(), ghNS); err != nil {
+		t.Fatal(err)
+	}
+	if e.router, err = runtime.NewRouter(store, e.clock.Now, runtime.RouterOptions{Generation: "1", Handlers: map[string]extension.RouteHandler{"github": gh.Route{Commenters: e.commenters}},
 		Bindings: map[string]runtime.RouteBinding{"fixture": {}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +135,7 @@ func (e *ghEnv) open() {
 	if e.settings, err = gh.ParseExtension([]byte(ext), []string{"hook"}); err != nil {
 		t.Fatal(err)
 	}
-	e.adapter = gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{Observed: func(ctx context.Context, obs []extension.Observation) {
+	e.adapter = gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{Commenters: e.commenters, Store: store, Observed: func(ctx context.Context, obs []extension.Observation) {
 		if e.observed != nil {
 			e.observed(ctx, obs)
 		}

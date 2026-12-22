@@ -467,6 +467,9 @@ type normalizer struct {
 	c        *Client
 	m        *memo
 	received time.Time
+	// commenters are the authors of the people's comments observed, for
+	// Commenters.record.
+	commenters []commenter
 }
 
 var errGone = errors.New("github object gone")
@@ -910,7 +913,11 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 	if updated.IsZero() {
 		return extension.Observation{}, errors.New("github comment without timestamps")
 	}
-	return n.observation(item, typ, key, updated, SchemaComment, p)
+	o, err := n.observation(item, typ, key, updated, SchemaComment, p)
+	if err == nil && typ == TypeCommentHuman && !p.Edited {
+		n.commenters = append(n.commenters, commenter{user: c.User, association: c.Association, delivery: o.Event.DeliveryID})
+	}
+	return o, err
 }
 
 // conversationComment normalizes an issue/PR conversation comment given its

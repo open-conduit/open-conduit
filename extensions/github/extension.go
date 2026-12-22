@@ -41,6 +41,9 @@ type Extension struct {
 	// view reports a host's (tests).
 	own   *registry
 	tools *Tools
+	// commenters is what the route reads to tell whether a comment's
+	// author is admitted.
+	commenters *Commenters
 }
 
 // ViewFunc reports the host's GitHub registrations for the doctor checks.
@@ -83,7 +86,7 @@ type Scan struct {
 // NewExtension returns the extension, unstarted. A nil view reports no
 // entries (offline validation needs only the types).
 func NewExtension(view ViewFunc) *Extension {
-	x := &Extension{view: view}
+	x := &Extension{view: view, commenters: NewCommenters()}
 	x.clients = NewWriters(x.connection, x.now)
 	return x
 }
@@ -118,12 +121,12 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 
 // Configure keeps the generation's entries, with the connection each names
 // and those its scope's bindings name.
-func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
+func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	x.mu.Lock()
 	x.entries, x.bound = p.Entries, p.BindingConnections
 	x.mu.Unlock()
 	if x.own != nil {
-		x.register(p)
+		x.register(ctx, p)
 		// What the hooks task knows is this process's: it checks them afresh.
 		x.wakeTask("webhooks")
 	}

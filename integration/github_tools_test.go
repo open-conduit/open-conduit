@@ -141,7 +141,7 @@ func (e *toolsEnv) compose() {
 	executors := map[string]extension.Executor{"fixture": e.agent, gh.HoldExecutor: e.hold}
 	var err error
 	e.router, err = runtime.NewRouter(e.store, e.clock.Now, runtime.RouterOptions{Generation: "1",
-		Handlers: map[string]extension.RouteHandler{"github": gh.Route{}, gh.HoldHandler: gh.HoldRoute{}, "request": requestRoute},
+		Handlers: map[string]extension.RouteHandler{"github": gh.Route{Commenters: e.commenters}, gh.HoldHandler: gh.HoldRoute{}, "request": requestRoute},
 		Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: e.agent}, gh.HoldExecutor: {Executor: e.hold}}})
 	if err != nil {
 		t.Fatal(err)
