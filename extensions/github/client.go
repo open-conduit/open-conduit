@@ -654,6 +654,7 @@ type rawIssue struct {
 
 type rawComment struct {
 	ID             int64      `json:"id"`
+	Association    string     `json:"author_association"`
 	User           rawUser    `json:"user"`
 	Body           string     `json:"body"`
 	HTMLURL        string     `json:"html_url"`

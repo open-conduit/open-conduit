@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // DeliveryContentType marks a Delivery body produced by VerifyDelivery.
@@ -86,6 +87,10 @@ type IngressOptions struct {
 	// delivers one delivery to every entry of its repository, and their
 	// read-backs are the same calls on the same connection.
 	Memo func(delivery string) *memo
+	// Commenters, when set, is told what the author of each new comment is
+	// to the repository, recorded in Store before the comment is returned.
+	Commenters *Commenters
+	Store      storage.Store
 }
 
 // Ingress is one repository's (push, reconcile) pair.
@@ -201,6 +206,9 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if err == nil {
 		obs, err = n.withCopies(obs)
 	}
+	if err == nil {
+		err = g.recordCommenters(ctx, n)
+	}
 	if err != nil {
 		return extension.PushResult{}, err
 	}
@@ -210,6 +218,24 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	out.Observations = obs
 	out.Events = []domain.Event{g.deliveryEvent(env, p, g.checkRef(ctx, env.Event, p), received)}
 	return out, nil
+}
+
+// learnCommenters looks at the authors of the comments n just observed,
+// within the page loop that counts the permission reads it makes.
+func (g *Ingress) learnCommenters(ctx context.Context, n *normalizer) error {
+	if g.o.Commenters == nil || g.o.Store == nil {
+		return nil
+	}
+	return g.o.Commenters.learn(ctx, g.o.Store, g.now(), n)
+}
+
+// recordCommenters records the authors of the comments n observed, before
+// the host can accept them (Commenters).
+func (g *Ingress) recordCommenters(ctx context.Context, n *normalizer) error {
+	if g.o.Commenters == nil || g.o.Store == nil {
+		return nil
+	}
+	return g.o.Commenters.record(ctx, g.o.Store, g.now(), n)
 }
 
 func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event string, p webhookPayload) ([]extension.Observation, error) {
@@ -569,6 +595,9 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	n := &normalizer{s: g.s, c: g.c, m: m, received: now}
 	snap, err := g.scanPage(ctx, n, c, horizon)
+	if err == nil {
+		err = g.recordCommenters(ctx, n)
+	}
 	if err != nil {
 		return extension.Snapshot{}, scanFailure(err)
 	}
@@ -751,12 +780,15 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
-		b.units += n.permissionReads() - reads
 		out = append(out, o)
 		reviews, err := n.reviewObservations(ctx, p)
+		if err == nil {
+			err = g.learnCommenters(ctx, n)
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
+		b.units += n.permissionReads() - reads
 		out = append(out, reviews...)
 		checks, ok, err := n.checksForPull(ctx, p)
 		if err != nil {
@@ -842,9 +874,14 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 		if errors.Is(err, errGone) {
 			continue
 		}
+		reads := n.permissionReads()
+		if err == nil {
+			err = g.learnCommenters(ctx, n)
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
+		b.units += n.permissionReads() - reads
 		out = append(out, o)
 	}
 	return out, len(items), more, i, nil

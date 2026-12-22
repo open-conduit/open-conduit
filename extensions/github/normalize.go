@@ -467,6 +467,11 @@ type normalizer struct {
 	c        *Client
 	m        *memo
 	received time.Time
+	// commenters are the authors of the people's comments observed and not
+	// yet looked at (Commenters.learn), and standings what was learned of
+	// the others, by record key: nil for someone not admitted.
+	commenters []commenter
+	standings  map[string]*standing
 }
 
 var errGone = errors.New("github object gone")
@@ -531,6 +536,14 @@ func (n *normalizer) needsPermission(userType, login, association, state string)
 	authors := n.s.Authors
 	return state == "open" && userType != "Bot" && login != "" && n.c != nil && !slices.Contains(authors, AnyAuthor) &&
 		slices.Contains(authors, CollaboratorAssociation) && !slices.Contains(authors, strings.ToUpper(association))
+}
+
+// permissionKnown reports whether login's permission was already read.
+func (n *normalizer) permissionKnown(login string) bool {
+	n.m.mu.Lock()
+	defer n.m.mu.Unlock()
+	_, ok := n.m.permissions[strings.ToLower(login)]
+	return ok
 }
 
 // permissionReads is how many permission reads the normalizer has made.
@@ -910,7 +923,11 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 	if updated.IsZero() {
 		return extension.Observation{}, errors.New("github comment without timestamps")
 	}
-	return n.observation(item, typ, key, updated, SchemaComment, p)
+	o, err := n.observation(item, typ, key, updated, SchemaComment, p)
+	if err == nil && typ == TypeCommentHuman && !p.Edited {
+		n.commenters = append(n.commenters, commenter{user: c.User, association: c.Association, delivery: o.Event.DeliveryID})
+	}
+	return o, err
 }
 
 // conversationComment normalizes an issue/PR conversation comment given its

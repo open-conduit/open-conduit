@@ -93,8 +93,10 @@ const TypeClaimRequested = "github.claim.requested"
 // Route is the deterministic `github` route handler: the adapter's opt-in/skip
 // claim policy and input selection. It reads only the detached Event, Scope
 // and Work snapshot. Labels inform the claim decision for an unowned issue and
-// nothing else; Work lifecycle never depends on them.
-type Route struct{}
+// nothing else; Work lifecycle never depends on them. Commenters is where it
+// reads whether a comment's author is admitted; nil admits nobody but
+// admit.authors "*".
+type Route struct{ Commenters *Commenters }
 
 var _ extension.RouteHandler = Route{}
 
@@ -263,7 +265,7 @@ func (r Route) Match(ctx context.Context, in extension.RouteInput) (extension.Ro
 	return d, err
 }
 
-func (Route) match(_ context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+func (r Route) match(_ context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
 	e := in.Event.Event
 	if !strings.HasPrefix(e.Type, "github.") || e.Type == TypeDelivery {
 		return extension.Skip("not a GitHub event"), nil
@@ -278,10 +280,10 @@ func (Route) match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		return owned(in), nil
 	}
 	if ownedWork(in) {
-		return ownedNews(in), nil
+		return r.ownedNews(in), nil
 	}
 	if rc.Claim == TrackPullRequests {
-		return matchPull(in, rc), nil
+		return r.matchPull(in, rc), nil
 	}
 	if rc.Claim == ClaimAcks {
 		return matchAck(in), nil
@@ -349,7 +351,7 @@ func (Route) match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		}
 		return extension.RouteDecision{Match: true, Reason: "the hold ended; the agent starts"}, nil
 	case TypeCommentHuman, TypeCommentAgent:
-		return commentNews(e, in.Work), nil
+		return r.commentNews(e, s, in.Work), nil
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }
@@ -404,9 +406,10 @@ func owned(in extension.RouteInput) extension.RouteDecision {
 // as an issue's Work hears its PRs': merges, closes, conflicts, check
 // results and comments. It is queued on the binding that Work runs on, not
 // the route's, so the agent that opened the PR answers.
-func ownedNews(in extension.RouteInput) extension.RouteDecision {
+func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	e := in.Event.Event
-	if _, ok := settingsFor(in.Scope, e.Source); !ok {
+	s, ok := settingsFor(in.Scope, e.Source)
+	if !ok {
 		return extension.Skip("no github entry in this scope reads " + e.Source)
 	}
 	var d extension.RouteDecision
@@ -414,7 +417,7 @@ func ownedNews(in extension.RouteInput) extension.RouteDecision {
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		d = extension.RouteDecision{Match: true, Reason: "news of a PR this Work opened"}
 	case TypeCommentHuman, TypeCommentAgent:
-		d = commentNews(e, in.Work)
+		d = r.commentNews(e, s, in.Work)
 	default:
 		return extension.Skip(e.Type + " is not passed to the agent")
 	}
@@ -425,10 +428,11 @@ func ownedNews(in extension.RouteInput) extension.RouteDecision {
 }
 
 // commentNews selects a human or agent comment for existing Work: new, with
-// text, and not the Work's own. It never renews spent retries
-// (RouteDecision.Renew): a comment's payload doesn't say what its author is
-// to the repository, and on a public one anyone may comment.
-func commentNews(e domain.Event, w *domain.Work) extension.RouteDecision {
+// text, and not the Work's own. A person's comment renews spent retries
+// (RouteDecision.Renew) when admit.authors admits them, the authority that
+// starts Work; on a public repository anyone may comment. An agent's never
+// does.
+func (r Route) commentNews(e domain.Event, s Settings, w *domain.Work) extension.RouteDecision {
 	var p CommentPayload
 	if json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the comment data is unreadable")
@@ -442,13 +446,13 @@ func commentNews(e domain.Event, w *domain.Work) extension.RouteDecision {
 	if e.Type == TypeCommentAgent && selfAuthored(p.Agent, w) {
 		return extension.Skip("the agent's own comment")
 	}
-	return extension.RouteDecision{Match: true, Reason: "a comment for the agent"}
+	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && r.Commenters.admits(s, p.Author), Reason: "a comment for the agent"}
 }
 
 // matchPull is a pull_requests route: it creates Work for an open PR's
 // copy and selects that Work's input. It never touches an issue's Work, so
 // the issue's Work and the PR's each hear their own copy of the PR's news.
-func matchPull(in extension.RouteInput, rc RouteConfig) extension.RouteDecision {
+func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.RouteDecision {
 	e := in.Event.Event
 	if e.CorrelationKey == nil {
 		return extension.Skip("the event names no pull request")
@@ -499,7 +503,7 @@ func matchPull(in extension.RouteInput, rc RouteConfig) extension.RouteDecision 
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		return extension.RouteDecision{Match: true, Reason: "news for the PR's agent"}
 	case TypeCommentHuman, TypeCommentAgent:
-		return commentNews(e, in.Work)
+		return r.commentNews(e, s, in.Work)
 	}
 	return extension.Skip(e.Type + " is not passed to the agent")
 }
