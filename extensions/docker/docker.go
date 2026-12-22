@@ -677,9 +677,9 @@ func (p *Provider) Create(ctx context.Context, plan extension.ContainerPlan, lab
 	id := strings.TrimSpace(string(out))
 	if err != nil {
 		// A container docker made before failing is removed by the ID it
-		// wrote.
+		// wrote, with the anonymous volumes its image declares.
 		if raw, rerr := os.ReadFile(cidfile); rerr == nil && len(bytes.TrimSpace(raw)) > 0 {
-			_, _ = p.docker(context.WithoutCancel(ctx), d.Context, "rm", "-f", strings.TrimSpace(string(raw)))
+			_, _ = p.docker(context.WithoutCancel(ctx), d.Context, "rm", "--force", "--volumes", strings.TrimSpace(string(raw)))
 		}
 		p.removeGateway(context.WithoutCancel(ctx), d.Context, name)
 		return extension.ContainerCreated{}, err

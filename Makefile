@@ -205,9 +205,10 @@ drill-replication:
 # drills over PostgreSQL (a killed, a stopped and a partitioned holder, each
 # daemon on its own network path to the server), against a throwaway
 # server: a container on a free port docker picks, removed afterwards whether
-# the tests pass or not. A PgBouncer in front of the same server, with a
-# database in each pool mode, shows which poolers the store refuses. Needs
-# docker. Not part of check. The upgrade drill runs the previous release
+# the tests pass or not, with its data volume (rm -v: a forced rm leaves the
+# image's anonymous volume behind, even with run --rm). A PgBouncer in front
+# of the same server, with a database in each pool mode, shows which poolers
+# the store refuses. Needs docker. Not part of check. The upgrade drill runs the previous release
 # (the latest release tag, PREVIOUS_RELEASE, built into bin/ with the
 # faultinject tag as the drills build this one) beside this binary, so it
 # fetches the history and tags it needs when the checkout is shallow.
@@ -217,7 +218,7 @@ PREVIOUS_RELEASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/n
 test-postgres: previous-release
 	@set -eu; \
 	name="open-conduit-test-postgres-$$$$"; \
-	trap 'docker rm -f "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
+	trap 'docker rm -fv "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
 	docker network create "$$name" >/dev/null; \
 	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
@@ -298,7 +299,7 @@ LOAD_POSTGRES_SCENARIOS ?= TestLoadIngress|TestLoadScheduler|TestLoadRecovery
 define load_postgres_run
 	@set -eu; \
 	name="open-conduit-load-postgres-$$$$"; \
-	trap 'docker rm -f "$$name" >/dev/null 2>&1 || true' EXIT; \
+	trap 'docker rm -fv "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
 	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' -c max_connections=500 >/dev/null; \
 	ready=0; \

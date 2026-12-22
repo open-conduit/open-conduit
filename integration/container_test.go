@@ -196,7 +196,7 @@ func newDockerLab(t *testing.T) *dockerLab {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		if out, _ := exec.Command("docker", "--context", dctx, "ps", "-aq", "--filter", "label="+extension.ContainerLabelHost+"="+l.host).Output(); len(out) > 0 {
-			_ = exec.Command("docker", append([]string{"--context", dctx, "rm", "-f"}, strings.Fields(string(out))...)...).Run()
+			_ = exec.Command("docker", append([]string{"--context", dctx, "rm", "-f", "-v"}, strings.Fields(string(out))...)...).Run()
 		}
 		_, _ = extension.ReconcileContainers(ctx, l.provider, l.host, func([]domain.ID) (map[domain.ID]bool, error) { return nil, nil })
 		if out, _ := exec.Command("docker", "--context", dctx, "network", "ls", "-q", "--filter", "label="+extension.ContainerLabelHost+"="+l.host).Output(); len(out) > 0 {
