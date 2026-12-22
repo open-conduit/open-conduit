@@ -372,19 +372,27 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 		}
 		post.Username, post.IconEmoji, post.IconURL = id.Username, id.IconEmoji, id.IconURL
 	}
+	var cur intentRecord
+	claimed := false
 	err = p.transact(ctx, func(tx storage.Tx) error {
-		var cur intentRecord
+		cur, claimed = intentRecord{}, false
 		if _, err := p.get(tx, key, &cur); err != nil {
 			return err
 		}
 		if cur.State != rec.State || cur.Attempts != rec.Attempts {
-			return storage.ErrConflict
+			return nil
 		}
+		claimed = true
 		cur.State, cur.Attempts, cur.AttemptedAt = IntentAttempted, cur.Attempts+1, p.o.Now().UTC()
 		return p.put(tx, key, cur)
 	})
 	if err != nil {
 		return rec.State, err
+	}
+	if !claimed {
+		// Another caller (a pass, or the tool call itself) is delivering
+		// this intent, or has: that is its state, not a failure.
+		return cur.State, nil
 	}
 	ts, err := p.o.Client.PostMessage(ctx, post)
 	var limit *RateLimitError

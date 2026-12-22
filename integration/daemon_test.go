@@ -227,6 +227,13 @@ func newDrill(t *testing.T) *drill {
 					t.Logf("%s:\n%s", filepath.Base(l), b)
 				}
 			}
+			// A run that failed says why in its own output.
+			outputs, _ := filepath.Glob(filepath.Join(d.state, "executors", "*", "runs", "*", "*", "output.log"))
+			for _, o := range outputs {
+				if b, _ := os.ReadFile(o); len(bytes.TrimSpace(b)) > 0 {
+					t.Logf("run output %s:\n%s", strings.TrimPrefix(o, d.state+"/"), b)
+				}
+			}
 		}
 	})
 	return d
@@ -299,7 +306,41 @@ func (d *drill) kill() {
 
 func (d *drill) until(what string, timeout time.Duration, fn func() bool) {
 	d.t.Helper()
-	waitWithin(d.t, what, timeout, fn)
+	if !eventually(timeout, fn) {
+		d.t.Fatalf("timed out waiting for %s\n%s", what, d.describe())
+	}
+}
+
+// describe is what the daemon has on record, for a drill that timed out:
+// the Events it accepted and what routing did with each, and every Work with
+// its runs and waits, so the failure says where the Work stopped.
+func (d *drill) describe() string {
+	if d.c == nil {
+		return "the daemon never answered"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var b strings.Builder
+	fmt.Fprintf(&b, "daemon state at %s, after %d loop passes:\n", time.Now().UTC().Format(time.RFC3339Nano), d.passes())
+	list := func(what string, items any, err error) {
+		if err != nil {
+			fmt.Fprintf(&b, "%s: %v\n", what, err)
+			return
+		}
+		out, _ := json.MarshalIndent(items, "", "  ")
+		fmt.Fprintf(&b, "%s: %s\n", what, out)
+	}
+	events, err := d.c.EventsWithRoutes(ctx, url.Values{})
+	list("events", events.Items, err)
+	works, err := d.c.Works(ctx, url.Values{})
+	list("work", works.Items, err)
+	for _, w := range works.Items {
+		runs, err := d.c.Executions(ctx, url.Values{"work_id": {w.ID}})
+		list("runs of "+w.ID, runs.Items, err)
+		waits, err := d.c.Waits(ctx, url.Values{"work_id": {w.ID}})
+		list("waits of "+w.ID, waits.Items, err)
+	}
+	return b.String()
 }
 
 func (d *drill) submit(typ string) (client.Event, error) {

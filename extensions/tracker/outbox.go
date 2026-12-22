@@ -150,19 +150,27 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 	if o.DryRun {
 		return rec.State, nil
 	}
+	var cur outboxRecord
+	claimed := false
 	err = o.transact(ctx, func(tx storage.Tx) error {
-		var cur outboxRecord
+		cur, claimed = outboxRecord{}, false
 		if _, err := o.get(tx, key, &cur); err != nil {
 			return err
 		}
 		if cur.State != rec.State || cur.Attempts != rec.Attempts {
-			return storage.ErrConflict
+			return nil
 		}
+		claimed = true
 		cur.State, cur.Attempts, cur.AttemptedAt = StateAttempted, cur.Attempts+1, o.now().UTC()
 		return o.put(tx, key, cur)
 	})
 	if err != nil {
 		return rec.State, err
+	}
+	if !claimed {
+		// Another caller (a pass, or the tool call itself) is delivering
+		// this item, or has: that is its state, not a failure.
+		return cur.State, nil
 	}
 	p, err := post(ctx, mark)
 	if err != nil {

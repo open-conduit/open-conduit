@@ -101,19 +101,27 @@ func (p *Projector) openIssue(ctx context.Context, key string, rec issueRecord) 
 	if p.o.Settings.Projection.DryRun {
 		return PostedIssue{}, rec.State, nil
 	}
+	var cur issueRecord
+	claimed := false
 	err := p.transact(ctx, func(tx storage.Tx) error {
-		var cur issueRecord
+		cur, claimed = issueRecord{}, false
 		if _, err := p.get(tx, key, &cur); err != nil {
 			return err
 		}
 		if cur.State != rec.State || cur.Attempts != rec.Attempts {
-			return storage.ErrConflict
+			return nil
 		}
+		claimed = true
 		cur.State, cur.Attempts, cur.AttemptedAt = intentAttempted, cur.Attempts+1, p.o.Now().UTC()
 		return p.put(tx, key, cur)
 	})
 	if err != nil {
 		return PostedIssue{}, rec.State, err
+	}
+	if !claimed {
+		// Another caller is opening this issue, or has: that is its state,
+		// not a failure.
+		return PostedIssue{Number: cur.Number, URL: cur.URL}, cur.State, nil
 	}
 	i, err := p.o.Client.CreateIssue(ctx, rec.Repo, rec.Title, WithMarker(rec.Body, string(rec.Work), marker), rec.Labels)
 	if err != nil {
