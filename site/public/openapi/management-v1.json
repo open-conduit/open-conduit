@@ -107,6 +107,9 @@
           "label": {
             "type": "string"
           },
+          "opening": {
+            "type": "string"
+          },
           "prompt": {
             "type": "string"
           },
@@ -128,6 +131,10 @@
         "additionalProperties": false,
         "properties": {
           "input": {
+            "type": "string"
+          },
+          "opening": {
+            "description": "An opening message, for an action that takes one (its opening is set): at most 8192 characters (Unicode code points).",
             "type": "string"
           }
         },
@@ -584,6 +591,12 @@
           "before": {
             "description": "Any JSON value."
           },
+          "edits": {
+            "items": {
+              "$ref": "#/components/schemas/Edit"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -605,11 +618,15 @@
           "state": {
             "type": "string"
           },
+          "title": {
+            "type": "string"
+          },
           "why": {
             "type": "string"
           }
         },
         "required": [
+          "edits",
           "id",
           "op",
           "pointer",
@@ -1133,6 +1150,27 @@
           "draining",
           "safe_to_move",
           "scopes"
+        ],
+        "type": "object"
+      },
+      "Edit": {
+        "properties": {
+          "after": {
+            "description": "Any JSON value."
+          },
+          "before": {
+            "description": "Any JSON value."
+          },
+          "op": {
+            "type": "string"
+          },
+          "pointer": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "pointer"
         ],
         "type": "object"
       },

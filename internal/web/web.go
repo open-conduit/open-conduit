@@ -73,6 +73,7 @@ type Source interface {
 	Actions(ctx context.Context, t client.ActionTarget) ([]client.Action, error)
 	Panels(ctx context.Context, t client.ActionTarget) ([]client.Panel, error)
 	InvokeAction(ctx context.Context, t client.ActionTarget, provider, id, input, key string) (client.ActionResult, error)
+	InvokeActionOpening(ctx context.Context, t client.ActionTarget, provider, id, input, opening, key string) (client.ActionResult, error)
 	Health(ctx context.Context) (client.Health, error)
 	Capacity(ctx context.Context) (client.Capacity, error)
 	Works(ctx context.Context, q url.Values) (client.Page[client.Work], error)

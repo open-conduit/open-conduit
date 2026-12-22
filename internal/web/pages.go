@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/cli/runview"
 	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
@@ -78,6 +79,7 @@ func (s *Server) parse() error {
 		"poolName":    poolName,
 		"source":      s.labeler(context.Background()),
 		"now":         now,
+		"maxOpening":  func() int { return extension.MaxActionOpening },
 		"pageHref":    pageHref,
 		"sessionHref": sessionHref,
 	}

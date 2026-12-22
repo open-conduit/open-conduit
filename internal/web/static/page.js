@@ -9,7 +9,8 @@
   const NEAR = 80;
   const page = document.documentElement;
   const atEnd = () => window.innerHeight + window.scrollY >= page.scrollHeight - NEAR;
-  const toEnd = () => window.scrollTo(0, page.scrollHeight);
+  // With no session open there is no conversation to follow.
+  const toEnd = () => { if (document.querySelector(".convo")) window.scrollTo(0, page.scrollHeight); };
   let pinned = true;
   window.addEventListener("scroll", () => { pinned = atEnd(); }, { passive: true });
   document.addEventListener("live:redrawn", () => { if (pinned) toEnd(); });

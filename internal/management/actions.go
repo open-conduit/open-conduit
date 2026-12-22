@@ -3,7 +3,9 @@ package management
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -28,6 +30,7 @@ type wireAction struct {
 	Choices  []string `json:"choices,omitempty"`
 	Awaited  bool     `json:"awaited,omitempty"`
 	Secret   string   `json:"secret,omitempty"`
+	Opening  string   `json:"opening,omitempty"`
 }
 
 var actionID = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -62,15 +65,15 @@ func (s *Server) providers(ctx context.Context, scope domain.ID) map[string]exte
 func wellFormed(name string, actions []extension.Action) []wireAction {
 	var out []wireAction
 	for _, a := range actions {
-		if !actionID.MatchString(a.ID) || strings.TrimSpace(a.Label) == "" || len(a.Label) > 200 || len(a.Prompt) > 200 {
+		if !actionID.MatchString(a.ID) || strings.TrimSpace(a.Label) == "" || len(a.Label) > 200 || len(a.Prompt) > 200 || len(a.Opening) > 200 {
 			continue
 		}
 		// An action asking for a secret needs a prompt and a name the
-		// secret store accepts, and takes no choices.
-		if a.Secret != "" && (a.Prompt == "" || len(a.Choices) > 0 || !config.ValidSecretName(a.Secret)) {
+		// secret store accepts, and takes no choices or opening message.
+		if a.Secret != "" && (a.Prompt == "" || a.Opening != "" || len(a.Choices) > 0 || !config.ValidSecretName(a.Secret)) {
 			continue
 		}
-		out = append(out, wireAction{Provider: name, ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: choices(a), Awaited: a.Awaited, Secret: a.Secret})
+		out = append(out, wireAction{Provider: name, ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: choices(a), Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening})
 	}
 	return out
 }
@@ -118,6 +121,9 @@ func (s *Server) invokeAction(c *call, in *wireActionRequest, work bool) (int, *
 	if len(in.Input) > 4096 {
 		return 0, nil, fail(400, "malformed", "input is too long")
 	}
+	if utf8.RuneCountInString(in.Opening) > extension.MaxActionOpening {
+		return 0, nil, fail(400, "malformed", "opening is over "+strconv.Itoa(extension.MaxActionOpening)+" characters")
+	}
 	t, err := s.actionTarget(c, work)
 	if err != nil {
 		return 0, nil, err
@@ -127,7 +133,7 @@ func (s *Server) invokeAction(c *call, in *wireActionRequest, work bool) (int, *
 	if !ok {
 		return 0, nil, fail(404, "not_found", "no such action provider on this target")
 	}
-	accepted, added, msg, err := s.o.Control.Act(c.ctx, name, p, extension.ActionCall{Target: t, Action: id, Input: in.Input, Caller: c.who.acting().caller()}, c.key)
+	accepted, added, msg, err := s.o.Control.Act(c.ctx, name, p, extension.ActionCall{Target: t, Action: id, Input: in.Input, Opening: strings.TrimSpace(in.Opening), Caller: c.who.acting().caller()}, c.key)
 	if err != nil {
 		return 0, nil, err
 	}

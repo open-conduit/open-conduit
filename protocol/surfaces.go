@@ -808,6 +808,9 @@ type Action struct {
 	// Secret: the action asks a person for a secret stored under this name,
 	// and is invoked with the name, never the value (extension.Action.Secret).
 	Secret string `json:"secret,omitempty"`
+	// Opening: the action also takes an opening message, and this asks for
+	// it (extension.Action.Opening).
+	Opening string `json:"opening,omitempty"`
 }
 
 // Request is one request a person is asked to decide (extension.Request).
@@ -904,7 +907,9 @@ type WorkActParams struct {
 	Target ActionTarget `json:"target"`
 	Action string       `json:"action"`
 	Input  string       `json:"input,omitempty"`
-	Caller Caller       `json:"caller"`
+	// Opening is the opening message, sent only to an action that takes one.
+	Opening string `json:"opening,omitempty"`
+	Caller  Caller `json:"caller"`
 }
 
 // WorkActResult is an authorised invocation: Event carries only type,
@@ -1029,23 +1034,39 @@ type ConfigCandidateResult struct {
 	Validate       string            `json:"validate,omitempty"`
 }
 type CandidateChange struct {
-	ID       string          `json:"id"`
-	Op       string          `json:"op"`
-	Pointer  string          `json:"pointer"`
-	State    string          `json:"state"`
-	Why      string          `json:"why,omitempty"`
-	Before   json.RawMessage `json:"before,omitempty"`
-	After    json.RawMessage `json:"after,omitempty"`
+	ID      string          `json:"id"`
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	State   string          `json:"state"`
+	Title   string          `json:"title,omitempty"`
+	Why     string          `json:"why,omitempty"`
+	Before  json.RawMessage `json:"before,omitempty"`
+	After   json.RawMessage `json:"after,omitempty"`
+	// Edits are the edits of a change of several, whose op and pointer are
+	// then empty (manifest candidate_edits).
+	Edits    []CandidateEdit `json:"edits,omitempty"`
 	Problems []string        `json:"problems,omitempty"`
 	Approve  string          `json:"approve,omitempty"`
 	Reject   string          `json:"reject,omitempty"`
+}
+
+// CandidateEdit is one edit of a change (extension.CandidateEdit).
+type CandidateEdit struct {
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	Before  json.RawMessage `json:"before,omitempty"`
+	After   json.RawMessage `json:"after,omitempty"`
 }
 
 // FromCandidate is c on the wire.
 func FromCandidate(c extension.Candidate) ConfigCandidateResult {
 	out := ConfigCandidateResult{Found: true, Handle: c.Handle, BaseGeneration: c.BaseGeneration, Hash: c.Hash, ApproveAll: c.ApproveAll, Validate: c.Validate}
 	for _, x := range c.Changes {
-		out.Changes = append(out.Changes, CandidateChange(x))
+		w := CandidateChange{ID: x.ID, Op: x.Op, Pointer: x.Pointer, State: x.State, Title: x.Title, Why: x.Why, Before: x.Before, After: x.After, Problems: x.Problems, Approve: x.Approve, Reject: x.Reject}
+		for _, e := range x.Edits {
+			w.Edits = append(w.Edits, CandidateEdit(e))
+		}
+		out.Changes = append(out.Changes, w)
 	}
 	return out
 }
@@ -1054,7 +1075,11 @@ func FromCandidate(c extension.Candidate) ConfigCandidateResult {
 func (r ConfigCandidateResult) Candidate() extension.Candidate {
 	out := extension.Candidate{Handle: r.Handle, BaseGeneration: r.BaseGeneration, Hash: r.Hash, ApproveAll: r.ApproveAll, Validate: r.Validate}
 	for _, x := range r.Changes {
-		out.Changes = append(out.Changes, extension.CandidateChange(x))
+		c := extension.CandidateChange{ID: x.ID, Op: x.Op, Pointer: x.Pointer, State: x.State, Title: x.Title, Why: x.Why, Before: x.Before, After: x.After, Problems: x.Problems, Approve: x.Approve, Reject: x.Reject}
+		for _, e := range x.Edits {
+			c.Edits = append(c.Edits, extension.CandidateEdit(e))
+		}
+		out.Changes = append(out.Changes, c)
 	}
 	return out
 }

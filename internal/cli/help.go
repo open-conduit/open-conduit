@@ -153,7 +153,7 @@ var helpGroups = []helpGroup{
 		{"container", `  container attach ID [--stream]
                              attach to held Work's session in a container, as work attach does for Work that ran in one`},
 		{"claim", `  claim [SCOPE#]N [--scope S] [--entry NAME]   claim an issue by hand (the scope's claim action)`},
-		{"actions", `  actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--key K]   invoke one as the local operator`},
+		{"actions", `  actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--opening TEXT] [--key K]   invoke one as the local operator`},
 		{"events", `  events skip ID [--reason TEXT] | events reroute ID [--reason TEXT]
   events emit --scope S --type T --delivery-id D [--key-source S --key-external-id X] [--work-id W] [--causation-id E] [--schema S --data JSON] [--key K]`},
 		{"executions", `  executions cancel ID [--revision N] [--reason TEXT] [--key K]`},

@@ -298,6 +298,7 @@ var typescriptWire = map[string]any{
 	"ConfigTraceResult":                     protocol.ConfigTraceResult{},
 	"ConfigCandidateParams":                 protocol.ConfigCandidateParams{},
 	"CandidateChange":                       protocol.CandidateChange{},
+	"CandidateEdit":                         protocol.CandidateEdit{},
 	"ConfigCandidateResult":                 protocol.ConfigCandidateResult{},
 	"SetupRunParams":                        protocol.SetupRunParams{},
 	"SetupRunResult":                        protocol.SetupRunResult{},

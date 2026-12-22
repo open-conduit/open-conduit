@@ -98,7 +98,7 @@ func (c *Control) Act(ctx context.Context, name string, p extension.ActionProvid
 	if old, ok, err := c.PriorAction(ctx, call.Target.Scope.ID, name, call.Action, key); err != nil || ok {
 		return old, false, "", err
 	}
-	if err := refuseSecretInput(ctx, p, call); err != nil {
+	if err := refuseInput(ctx, p, call); err != nil {
 		return accepted, false, "", err
 	}
 	plan, err := p.Invoke(ctx, call)
@@ -122,20 +122,29 @@ func (c *Control) Act(ctx context.Context, name string, p extension.ActionProvid
 	return accepted, added, message, nil
 }
 
-// refuseSecretInput keeps a secret's value out of an action's Input, and so
-// out of the provider and its Event, whichever surface made the call: an
-// action that asks for a secret takes only the name it was stored under. If
-// the provider can't say what it offers, the call is refused rather than
-// risk passing a value on.
-func refuseSecretInput(ctx context.Context, p extension.ActionProvider, call extension.ActionCall) error {
+// refuseInput refuses what an action doesn't take, whichever surface made
+// the call. It keeps a secret's value out of an action's Input, and so out
+// of the provider and its Event: an action that asks for a secret takes only
+// the name it was stored under. And it refuses an opening message to an
+// action that takes none, which its provider would drop unseen. If the
+// provider can't say what it offers, the call is refused rather than risk
+// passing a value on.
+func refuseInput(ctx context.Context, p extension.ActionProvider, call extension.ActionCall) error {
 	offered, err := p.Actions(ctx, call.Target)
 	if err != nil {
 		return err
 	}
+	opens := false
 	for _, a := range offered {
+		if a.ID == call.Action && a.Opening != "" && a.Secret == "" {
+			opens = true
+		}
 		if a.ID == call.Action && a.Secret != "" && call.Input != a.Secret {
 			return &extension.OperationError{Code: "secret_in_input", Message: "this action asks for a secret: store the value in the daemon's secret store and invoke the action with the secret's name"}
 		}
+	}
+	if call.Opening != "" && !opens {
+		return &extension.OperationError{Code: "opening_not_taken", Message: "this action takes no opening message"}
 	}
 	return nil
 }

@@ -397,11 +397,11 @@ func (o *operator) claim(args []string) int {
 
 // actions lists or invokes the actions extensions offer on a scope or Work.
 func (o *operator) actions(args []string) int {
-	usage := "expected actions list (--scope S | --work W) | actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--key K]"
+	usage := "expected actions list (--scope S | --work W) | actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--opening TEXT] [--key K]"
 	if len(args) == 0 || args[0] != "list" && args[0] != "run" {
 		return usageError(o.errOut, usage)
 	}
-	f := newFlags("actions", "scope", "work", "input", "key")
+	f := newFlags("actions", "scope", "work", "input", "opening", "key")
 	asJSON := f.fs.Bool("json", false, "")
 	pos, err := f.parse(args[1:])
 	t := client.ActionTarget{ScopeID: f.get("scope"), WorkID: f.get("work")}
@@ -421,5 +421,5 @@ func (o *operator) actions(args []string) int {
 		}
 		return o.table(actions, actionColumns)
 	}
-	return o.emit(c.InvokeAction(cx, t, pos[0], pos[1], f.get("input"), f.key()))
+	return o.emit(c.InvokeActionOpening(cx, t, pos[0], pos[1], f.get("input"), f.get("opening"), f.key()))
 }

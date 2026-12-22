@@ -1169,6 +1169,9 @@ type Action struct {
 	// the value with SetSecret and invoke the action with the name as its
 	// input; the daemon refuses any other input.
 	Secret string `json:"secret,omitempty"`
+	// Opening, when set, asks for an opening message the action also takes
+	// (InvokeActionOpening).
+	Opening string `json:"opening,omitempty"`
 }
 
 // ActionTarget names what actions apply to: a scope, or Work.
@@ -1202,7 +1205,17 @@ func (c *Client) Actions(ctx context.Context, t ActionTarget) ([]Action, error) 
 // InvokeAction invokes one action as the local operator. A refusal is an
 // *Error carrying the provider's code and message.
 func (c *Client) InvokeAction(ctx context.Context, t ActionTarget, provider, id, input, key string) (out ActionResult, err error) {
-	err = c.Do(ctx, "POST", t.path()+"/"+esc(provider)+"/"+esc(id), nil, map[string]string{"input": input}, key, &out)
+	return c.InvokeActionOpening(ctx, t, provider, id, input, "", key)
+}
+
+// InvokeActionOpening is InvokeAction with an opening message, for an action
+// that takes one (Action.Opening); the daemon refuses one to any other.
+func (c *Client) InvokeActionOpening(ctx context.Context, t ActionTarget, provider, id, input, opening, key string) (out ActionResult, err error) {
+	body := map[string]string{"input": input}
+	if opening != "" {
+		body["opening"] = opening
+	}
+	err = c.Do(ctx, "POST", t.path()+"/"+esc(provider)+"/"+esc(id), nil, body, key, &out)
 	return
 }
 
@@ -1547,20 +1560,41 @@ type ConfigCandidate struct {
 	Validate   string `json:"validate"`
 }
 
-// CandidateChange is one proposed change: Before and After are redacted
-// JSON values, absent when there is none. Approve and Reject are the IDs of
-// the actions that decide it.
+// CandidateChange is one proposed change, decided as a whole: Title says
+// what it does and Why why, and Edits are all of its edits. Op, Pointer,
+// Before and After repeat the edit of a change of one, and are empty for a
+// change of several; a daemon too old to send Edits sends only those.
+// Approve and Reject are the IDs of the actions that decide it.
 type CandidateChange struct {
 	ID       string          `json:"id"`
 	Op       string          `json:"op"`
 	Pointer  string          `json:"pointer"`
 	State    string          `json:"state"`
+	Title    string          `json:"title"`
 	Why      string          `json:"why"`
 	Before   json.RawMessage `json:"before"`
 	After    json.RawMessage `json:"after"`
+	Edits    []CandidateEdit `json:"edits"`
 	Problems []string        `json:"problems"`
 	Approve  string          `json:"approve"`
 	Reject   string          `json:"reject"`
+}
+
+// CandidateEdit is one edit of a change: Before and After are redacted JSON
+// values, absent when there is none.
+type CandidateEdit struct {
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	Before  json.RawMessage `json:"before"`
+	After   json.RawMessage `json:"after"`
+}
+
+// AllEdits are the change's edits, from any daemon.
+func (c CandidateChange) AllEdits() []CandidateEdit {
+	if len(c.Edits) > 0 {
+		return c.Edits
+	}
+	return []CandidateEdit{{Op: c.Op, Pointer: c.Pointer, Before: c.Before, After: c.After}}
 }
 
 // WorkConfigCandidate reads what a Work proposes.

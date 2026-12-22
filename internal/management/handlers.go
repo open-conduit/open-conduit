@@ -1409,17 +1409,30 @@ type ConfigCandidate struct {
 	ApproveAll, Validate string
 }
 
+// wireChange is one change. Edits are always all of its edits; op, pointer,
+// before and after repeat the edit of a change of one, and are empty for a
+// change of several.
 type wireChange struct {
 	ID       string          `json:"id"`
 	Op       string          `json:"op"`
 	Pointer  string          `json:"pointer"`
 	State    string          `json:"state"`
+	Title    string          `json:"title,omitempty"`
 	Why      string          `json:"why,omitempty"`
 	Before   json.RawMessage `json:"before,omitempty"`
 	After    json.RawMessage `json:"after,omitempty"`
+	Edits    []wireEdit      `json:"edits"`
 	Problems []string        `json:"problems,omitempty"`
 	Approve  string          `json:"approve,omitempty"`
 	Reject   string          `json:"reject,omitempty"`
+}
+
+// wireEdit is one edit of a change.
+type wireEdit struct {
+	Op      string          `json:"op"`
+	Pointer string          `json:"pointer"`
+	Before  json.RawMessage `json:"before,omitempty"`
+	After   json.RawMessage `json:"after,omitempty"`
 }
 
 // configCandidate is what a Work proposes for the operator (a setup
@@ -1449,7 +1462,14 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 	}
 	changes := make([]wireChange, 0, len(cand.Changes))
 	for _, x := range cand.Changes {
-		changes = append(changes, wireChange(x))
+		w := wireChange{ID: x.ID, Op: x.Op, Pointer: x.Pointer, State: x.State, Title: x.Title, Why: x.Why, Before: x.Before, After: x.After, Problems: x.Problems, Approve: x.Approve, Reject: x.Reject}
+		if len(x.Edits) > 0 {
+			w.Op, w.Pointer, w.Before, w.After = "", "", nil, nil
+		}
+		for _, e := range x.AllEdits() {
+			w.Edits = append(w.Edits, wireEdit(e))
+		}
+		changes = append(changes, w)
 	}
 	c.w.Header().Set("Cache-Control", "no-store")
 	out := wireConfigCandidate{BaseGeneration: cand.BaseGeneration, Changes: changes, ApproveAll: cand.ApproveAll, Validate: cand.Validate}

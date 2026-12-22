@@ -591,7 +591,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if s.ext.Act == nil {
 			return nil, notFound(method)
 		}
-		plan, err := s.ext.Act(ctx, s.host, extension.ActionCall{Target: p.Target.Extension(), Action: p.Action, Input: p.Input, Caller: extension.Caller{Kind: p.Caller.Kind, ID: p.Caller.ID}})
+		plan, err := s.ext.Act(ctx, s.host, extension.ActionCall{Target: p.Target.Extension(), Action: p.Action, Input: p.Input, Opening: p.Opening, Caller: extension.Caller{Kind: p.Caller.Kind, ID: p.Caller.ID}})
 		if err != nil {
 			return nil, err
 		}

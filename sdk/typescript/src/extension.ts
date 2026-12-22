@@ -1643,13 +1643,17 @@ export class Extension {
    * config.candidate. It asks for the config.read permission, without
    * which the extension has no handles to propose and the host never asks,
    * and which serves the host's config service (host.configBase,
-   * configEdit, configValidate and configTrace).
+   * configEdit, configValidate and configTrace). edits says some of the
+   * changes hold several edits (manifest candidate_edits), so a host too
+   * old to draw them all refuses the package; without it such a candidate
+   * is refused, as the host refuses it.
    */
-  configCandidate(fn: ConfigCandidateFn): this {
+  configCandidate(fn: ConfigCandidateFn, o: { edits?: boolean } = {}): this {
     if (this.#configCandidate !== undefined)
       throw new Error("sdk: a config candidate is registered twice");
     this.#configCandidate = fn;
     this.manifest.provides.config_candidate = true;
+    if (o.edits) this.manifest.provides.candidate_edits = true;
     this.#permit("config.read");
     return this;
   }
@@ -2817,7 +2821,16 @@ export class Server {
         const p = params(ConfigCandidateParams, raw);
         const fn = served.configCandidate;
         if (fn === undefined) throw notFound(method);
-        return candidateResult(await fn(p.work, { host: this.host, signal }));
+        const c = await fn(p.work, { host: this.host, signal });
+        if (
+          !this.#ext.manifest.provides.candidate_edits &&
+          c?.changes?.some((x) => x.edits !== undefined && x.edits.length > 0)
+        )
+          throw new ProtocolError(
+            Code.Internal,
+            "a change holds several edits, but configCandidate was registered without edits",
+          );
+        return candidateResult(c);
       }
       case "setup.run": {
         const p = params(SetupRunParams, raw);

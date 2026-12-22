@@ -96,14 +96,31 @@ type Action struct {
 	// secret_actions, so a host too old to take the value privately refuses
 	// the package; the host refuses the listing of one that doesn't.
 	Secret string
+	// Opening, when set, says the action also takes an opening message, the
+	// person's own words for what it starts to work from, and asks for it
+	// ("What do you want to set up?"). It is apart from the Input, which
+	// stays the choice an action's Prompt asks for, and always optional.
+	// The management API takes it as the invocation's opening; an action
+	// that asks for a secret takes none. It is at most MaxActionOpening
+	// characters.
+	Opening string
 }
+
+// MaxActionOpening bounds an opening message, in characters (Unicode code
+// points), so a person's language doesn't change how much they may write:
+// its UTF-8 takes up to four times as many bytes. A provider that takes an
+// opening takes any the host passes it.
+const MaxActionOpening = 8192
 
 // ActionCall is one invocation.
 type ActionCall struct {
 	Target ActionTarget
 	Action string
 	Input  string
-	Caller Caller
+	// Opening is the opening message, "" for none. The host passes one only
+	// to an action that takes it.
+	Opening string
+	Caller  Caller
 }
 
 // ActionPlan is an authorised invocation: the Event to accept (Type,

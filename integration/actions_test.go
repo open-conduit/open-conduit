@@ -90,6 +90,38 @@ func TestManagementActions(t *testing.T) {
 	}
 }
 
+// startProvider offers start, which takes an opening message.
+type startProvider struct{ got *string }
+
+func (startProvider) Actions(context.Context, extension.ActionTarget) ([]extension.Action, error) {
+	return []extension.Action{{ID: "start", Label: "Start", Opening: "What first?"}}, nil
+}
+
+func (p startProvider) Invoke(_ context.Context, c extension.ActionCall) (extension.ActionPlan, error) {
+	*p.got = c.Opening
+	return extension.ActionPlan{Event: domain.Event{Type: "fixture.started"}}, nil
+}
+
+// An opening message is limited in characters, not bytes, so one the web
+// view's box lets through is never refused for its language; and an action
+// that takes none refuses it.
+func TestManagementActionOpening(t *testing.T) {
+	h := newManagementHarness(t)
+	var got string
+	h.actions = map[string]extension.ActionProvider{"fixture": startProvider{&got}, "plain": approveProvider{}}
+	ctx, c, ops := context.Background(), h.operatorClient(), client.ActionTarget{ScopeID: "ops"}
+	full := strings.Repeat("設", extension.MaxActionOpening)
+	if _, err := c.InvokeActionOpening(ctx, ops, "fixture", "start", "", full, "o1"); err != nil || got != full {
+		t.Fatalf("a full opening of three-byte characters: %v, provider got %d bytes", err, len(got))
+	}
+	if _, err := c.InvokeActionOpening(ctx, ops, "fixture", "start", "", full+"a", "o2"); err == nil || !strings.Contains(err.Error(), "over 8192 characters") {
+		t.Fatalf("one character over: %v", err)
+	}
+	if _, err := c.InvokeActionOpening(ctx, ops, "plain", "approve", "yes", "hello", "o3"); err == nil || !strings.Contains(err.Error(), "opening_not_taken") {
+		t.Fatalf("an action that takes none: %v", err)
+	}
+}
+
 // panelProvider is approveProvider with panels on the ops scope: one with
 // buttons for a listed and an unlisted action, one over the limits, and a
 // second that repeats the first's ID.

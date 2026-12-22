@@ -62,6 +62,7 @@ type fake struct {
 	pages        []client.ExtensionPage
 	titles       []client.ExtensionTitle
 	candidate    *client.ConfigCandidate
+	opening      string
 	applyErr     error
 	applied      []string
 	doctor       *client.Doctor
@@ -230,8 +231,12 @@ func (f *fake) Panels(_ context.Context, t client.ActionTarget) ([]client.Panel,
 	}
 	return f.panels[t.WorkID+t.ScopeID], nil
 }
-func (f *fake) InvokeAction(_ context.Context, t client.ActionTarget, provider, id, input, _ string) (client.ActionResult, error) {
+func (f *fake) InvokeAction(ctx context.Context, t client.ActionTarget, provider, id, input, key string) (client.ActionResult, error) {
+	return f.InvokeActionOpening(ctx, t, provider, id, input, "", key)
+}
+func (f *fake) InvokeActionOpening(_ context.Context, t client.ActionTarget, provider, id, input, opening, _ string) (client.ActionResult, error) {
 	f.invoked = append(f.invoked, invoked{t, provider, id, input})
+	f.opening = opening
 	if f.invokeErr != nil {
 		return client.ActionResult{}, f.invokeErr
 	}

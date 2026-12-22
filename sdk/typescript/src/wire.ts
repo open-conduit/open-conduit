@@ -2175,16 +2175,30 @@ export const ConfigCandidateParams = t.object(
 );
 export type ConfigCandidateParams = Infer<typeof ConfigCandidateParams>;
 
-/** One proposed change: an edit at a JSON pointer, its state and reason, the redacted value before and after, its problems and the actions that decide it. */
+/** One edit of a change: an op at a JSON pointer, with the redacted value before and after. */
+export const CandidateEdit = t.object(
+  {
+    op: t.string(),
+    pointer: t.string(),
+    before: t.optional(t.any()),
+    after: t.optional(t.any()),
+  },
+  open,
+);
+export type CandidateEdit = Infer<typeof CandidateEdit>;
+
+/** One proposed change: an edit at a JSON pointer, or several as edits (op and pointer are then empty), its state, title and reason, the redacted value before and after, its problems and the actions that decide it. */
 export const CandidateChange = t.object(
   {
     id: t.string(),
     op: t.string(),
     pointer: t.string(),
     state: t.string(),
+    title: t.optional(t.string()),
     why: t.optional(t.string()),
     before: t.optional(t.any()),
     after: t.optional(t.any()),
+    edits: t.optional(t.array(CandidateEdit)),
     problems: t.optional(t.array(t.string())),
     approve: t.optional(t.string()),
     reject: t.optional(t.string()),
@@ -3284,6 +3298,8 @@ export const Action = t.object(
     awaited: t.optional(t.boolean()),
     // The action asks a person for a secret stored under this name, and is invoked with the name, never the value.
     secret: t.optional(t.string()),
+    // The action also takes an opening message, and this asks for it.
+    opening: t.optional(t.string()),
   },
   open,
 );
@@ -3302,6 +3318,7 @@ export const WorkActParams = t.object(
     target: ActionTarget,
     action: t.string(),
     input: t.optional(t.string()),
+    opening: t.optional(t.string()),
     caller: Caller,
   },
   open,
@@ -3611,6 +3628,8 @@ export const Provides = t.object(
     setup: t.optional(SetupDecl),
     // Its Work proposes configuration for the operator to review (config.candidate); it needs config.read.
     config_candidate: t.optional(t.boolean()),
+    // Some of those changes hold several edits, which a host too old to draw them all refuses; it needs config_candidate.
+    candidate_edits: t.optional(t.boolean()),
     // Calendar recurrence kinds for timer.arm (recurrence.next).
     recurrences: t.optional(t.array(t.string())),
     // Its wait operations' dependencies carry a filter it decides (dependency.filter); it needs a wait operation.

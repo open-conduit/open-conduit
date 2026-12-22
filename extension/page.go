@@ -14,7 +14,9 @@ import (
 //   - with no session open, the entry's Start action on a scope that
 //     offers it, with the grants the binding of the entry's route offers
 //     for the operator to turn on (each one turned on is added to the
-//     start input as "+name");
+//     start input as "+name"). When the action takes an opening message
+//     (Action.Opening), its message box is the start, with the choice and
+//     the grants folded away beneath it;
 //   - with a session open, the session Work's panels: a panel section of
 //     Messages is the conversation, the rest stand beside it;
 //   - one message box that sends the first of Compose the entry offers on
@@ -22,8 +24,9 @@ import (
 //   - each action the Work awaits that neither a panel nor the message box
 //     draws, with its own control (a secret's takes the value privately);
 //   - the session's configuration change set, when the extension proposes
-//     one (ConfigCandidate): each change's before and after, approve and
-//     reject, and Apply, which only the operator can do.
+//     one (ConfigCandidate): each change's title, reason and every value it
+//     adds or removes, approve and reject, and Apply, which only the
+//     operator can do.
 
 // Page limits.
 const (

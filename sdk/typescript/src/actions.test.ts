@@ -671,3 +671,26 @@ test("a failing probe answers a fixed reason, never a thrown error's text", asyn
     (err) => err instanceof ProtocolError && err.code === "method_not_found",
   );
 });
+
+test("an opening message reaches act only when given", async () => {
+  const seen: (string | undefined)[] = [];
+  const { provider: p } = await provider(
+    reference({
+      list: () => [{ id: "decide", label: "Start", opening: "What first?" }],
+      act: (c) => {
+        seen.push(c.opening);
+        return { event: { type: "desk.decided" } };
+      },
+    }),
+  );
+  assert.equal((await p.actions(on(open)))[0]?.opening, "What first?");
+  const call = {
+    target: on(open),
+    action: "decide",
+    input: "",
+    caller: LocalOperator,
+  };
+  await p.invoke({ ...call, opening: "Set up acme/web" });
+  await p.invoke(call);
+  assert.deepEqual(seen, ["Set up acme/web", undefined]);
+});

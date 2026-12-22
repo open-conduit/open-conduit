@@ -281,7 +281,7 @@ route --samples --scope S  the sample Events the scope's routes offer for --trac
 
 ```text
 actions list (--scope S | --work W)   the actions extensions offer there now
-actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--key K]   invoke one as the local operator
+actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--opening TEXT] [--key K]   invoke one as the local operator
 ```
 
 ### `open-conduit tui`
