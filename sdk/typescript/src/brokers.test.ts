@@ -322,6 +322,14 @@ describe("executor answers", () => {
     assert.equal(await empty.executor("hooks").versionProbe({}), undefined);
   });
 
+  it("declares where its session is in a Work's home", () => {
+    const decl = (paths?: string[]) =>
+      only(paths ? { sessionPaths: paths } : {}).manifest.provides
+        .executors?.[0];
+    assert.deepEqual(decl(["sessions"])?.session_paths, ["sessions"]);
+    assert.equal(decl()?.session_paths, undefined);
+  });
+
   it("names what every launch of a binding config needs", async () => {
     const h = await testHost(
       only({

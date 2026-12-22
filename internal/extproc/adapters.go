@@ -568,6 +568,10 @@ func (e *remoteExecutor) FolderConfig(raw json.RawMessage, folder string, resour
 	return e.r.ExecutorFolderConfig(e.decl.Name)(raw, folder, resource)
 }
 
+// SessionPaths are the paths under a Work's container home the manifest
+// says hold the executor's session (extension.SessionKeeper).
+func (e *remoteExecutor) SessionPaths() []string { return e.decl.SessionPaths }
+
 // LaunchNeeds is what every confined launch of a binding config needs
 // (extension.LaunchNeeder), asked through validate when the manifest
 // declares launch_needs; none otherwise.

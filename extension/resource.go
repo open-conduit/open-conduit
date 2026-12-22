@@ -86,16 +86,31 @@ type ResourceRequest struct {
 // (ResourceAcquisition.Site): Dir is a path there, not on the host, and
 // only a launch placed at that site may use it. Files holds the contents
 // of the request's Files that exist there, by the requested path.
+//
+// Created is the provider's: it made the resource for this acquisition,
+// rather than handing back one it had. Remade is the host's, whatever a
+// provider says: the Work had this resource (the same Ref) before and it
+// was lost, with its host's disk say, so what earlier turns left in it is
+// gone. It stays set until a turn has ended normally. An executor whose
+// process carries on from earlier turns tells it, with RemadeNote.
+//
+// RemadeNote is the provider's word, in Markdown for an agent, on what goes
+// when this kind of resource is lost and made again (work that was never
+// pushed, say). A provider gives it whether or not that has happened, since
+// only the host knows; it is empty when there is nothing to add.
 type Resource struct {
-	Kind    string
-	Ref     string
-	Dir     string
-	Env     map[string]string
-	Data    domain.Payload
-	Summary string
-	Sandbox *SandboxNeeds
-	Site    string
-	Files   map[string]string
+	Kind       string
+	Ref        string
+	Dir        string
+	Env        map[string]string
+	Data       domain.Payload
+	Summary    string
+	Sandbox    *SandboxNeeds
+	Site       string
+	Files      map[string]string
+	Created    bool
+	Remade     bool
+	RemadeNote string
 }
 
 // ResourceAcquisition is the trusted request a provider receives: the bound

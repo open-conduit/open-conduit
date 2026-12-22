@@ -37,7 +37,7 @@ After process death, opening the store again recovers it: once `Open` holds the 
 
 `Delete(ctx, ref)` is idempotent and checks reference identity before removing content. Metadata/history remains in SQLite after content deletion. The store has no collection or pinning of its own: retention, orphan collection and a backup's hold all go through the `storage.ArtifactStore` contract and coordination, so any artifact backend gets them. A pending stream an abort failed to remove stays unreadable and unlisted, and the next `Open` removes it.
 
-In the daemon, artifact retention is the scheduler's `kept_executions` sweep, which records each expiration first and then removes that attempt's content through `Delete`, and orphan collection is `Scheduler.CollectArtifacts`, which pages the store with `List` and deletes aged content no attempt references ([retention](../observability-history/#retention)). The daemon opens the store once at start, after the state lock and before the scheduler runs, so pending streams a killed process left are removed.
+In the daemon, artifact retention is the scheduler's `kept_executions` sweep, which records each expiration first and then removes that attempt's content through `Delete`, and orphan collection is `Scheduler.CollectArtifacts`, which pages the store with `List` and deletes aged content no attempt references and nothing else holds (a toolbelt file, a Work's [saved session](../sandboxes/#the-works-home)) ([retention](../observability-history/#retention)). The daemon opens the store once at start, after the state lock and before the scheduler runs, so pending streams a killed process left are removed.
 
 ## Complete backup bundles
 

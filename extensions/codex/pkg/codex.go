@@ -55,7 +55,7 @@ func Manifest() protocol.Manifest {
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.FromCapabilities(c),
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true},
-			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, Fields: codex.BindingFields()}},
+			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
 }

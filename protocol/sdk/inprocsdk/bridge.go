@@ -257,10 +257,14 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			_, probe := x.(extension.VersionProber)
 			_, needs := x.(extension.LaunchNeeder)
 			_, folder := x.(extension.FolderConfigurer)
+			var session []string
+			if k, ok := x.(extension.SessionKeeper); ok {
+				session = k.SessionPaths()
+			}
 			p.Executors = append(p.Executors, protocol.ExecutorDecl{Name: n, Pool: execs[n].Pool,
 				Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess},
 				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive, Continuity: continuity},
-				ResourceMode: moded, Playbook: playbook, VersionProbe: probe, LaunchNeeds: needs, FolderConfig: folder, LaunchNames: launchNames, Fields: slices.Clone(execs[n].Fields)})
+				ResourceMode: moded, Playbook: playbook, VersionProbe: probe, LaunchNeeds: needs, SessionPaths: session, FolderConfig: folder, LaunchNames: launchNames, Fields: slices.Clone(execs[n].Fields)})
 		}
 	}
 	if t, ok := b.x.(inproc.Tasker); ok && len(p.Tasks) == 0 {

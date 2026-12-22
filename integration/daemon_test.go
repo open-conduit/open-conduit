@@ -165,7 +165,10 @@ type drill struct {
 	exited chan struct{}
 	log    *os.File
 	c      *client.Client
-	starts int
+	// artifacts, when set, is one artifact store every startInstance
+	// daemon uses, rather than each its own.
+	artifacts string
+	starts    int
 	// extra serve flags
 	extra []string
 	// bin is the daemon to run, when not the shared build.

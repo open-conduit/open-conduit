@@ -86,25 +86,36 @@ func (a *memArtifacts) read(id string) string {
 }
 
 // The record is per execution, longest value first, and forgets only
-// executions no longer held.
+// executions no longer held. What a Work's executions were served together
+// outlives each of them, until the Work is no longer open.
 func TestServedSecretsRecord(t *testing.T) {
 	var s ServedSecrets
-	s.Add("x/1", []string{"abc", "abcdef", ""})
-	s.Add("x/2", []string{"other"})
+	s.Add("w/1", "x/1", []string{"abc", "abcdef", ""})
+	s.Add("w/1", "x/2", []string{"other"})
 	if got := strings.Join(s.Values("x/1"), ","); got != "abcdef,abc" {
 		t.Fatalf("values = %q", got)
 	}
 	if got := len(s.All()); got != 3 {
 		t.Fatalf("all = %d values", got)
 	}
-	if err := s.Reconcile(func([]domain.ID) (map[domain.ID]bool, error) { return nil, errors.New("down") }); err == nil || len(s.Values("x/1")) == 0 {
+	down := func([]domain.ID) (map[domain.ID]bool, error) { return nil, errors.New("down") }
+	only := func(id domain.ID) func([]domain.ID) (map[domain.ID]bool, error) {
+		return func([]domain.ID) (map[domain.ID]bool, error) { return map[domain.ID]bool{id: true}, nil }
+	}
+	if err := s.Reconcile(down, down); err == nil || len(s.Values("x/1")) == 0 || len(s.WorkValues("w/1")) == 0 {
 		t.Fatal("a failed holding check forgot values")
 	}
-	if err := s.Reconcile(func([]domain.ID) (map[domain.ID]bool, error) { return map[domain.ID]bool{"x/2": true}, nil }); err != nil {
+	if err := s.Reconcile(only("x/2"), only("w/1")); err != nil {
 		t.Fatal(err)
 	}
 	if len(s.Values("x/1")) != 0 || len(s.Values("x/2")) != 1 {
 		t.Fatalf("after reconcile: %q %q", s.Values("x/1"), s.Values("x/2"))
+	}
+	if got := strings.Join(s.WorkValues("w/1"), ","); got != "abcdef,other,abc" {
+		t.Fatalf("the open Work's values = %q", got)
+	}
+	if err := s.Reconcile(only("x/2"), only("w/2")); err != nil || len(s.WorkValues("w/1")) != 0 {
+		t.Fatalf("an ended Work's values are kept: %q %v", s.WorkValues("w/1"), err)
 	}
 }
 

@@ -169,7 +169,7 @@ func TestSecretOutputScrubbed(t *testing.T) {
 			}
 			// Once the execution is over and its stop needs no confirming,
 			// its values are forgotten.
-			if err = h.served.Reconcile(func(ids []domain.ID) (map[domain.ID]bool, error) { return h.scheduler.Holding(ctx, ids) }); err != nil {
+			if err = h.served.Reconcile(func(ids []domain.ID) (map[domain.ID]bool, error) { return h.scheduler.Holding(ctx, ids) }, func(ids []domain.ID) (map[domain.ID]bool, error) { return h.scheduler.OpenWorks(ctx, ids) }); err != nil {
 				t.Fatal(err)
 			}
 			if got := h.served.Values(run.Lease.ExecutionID); len(got) != 0 {

@@ -105,6 +105,14 @@ type offhostBinding func(o *offhostDrill, container map[string]any) map[string]a
 
 func newOffhostDrill(t *testing.T, binding offhostBinding) *offhostDrill {
 	t.Helper()
+	return newOffhostDrillOn(t, binding, false)
+}
+
+// newOffhostDrillOn is newOffhostDrill, with the daemons' artifacts in one
+// store both reach when shareArtifacts is set, and each on its own disk
+// otherwise.
+func newOffhostDrillOn(t *testing.T, binding offhostBinding, shareArtifacts bool) *offhostDrill {
+	t.Helper()
 	bins := offhostBinaries(t)
 	d := newDrill(t)
 	o := &offhostDrill{d: d, machine: filepath.Join(d.root, "m"), shared: filepath.Join(d.root, "shared.db")}
@@ -162,6 +170,9 @@ exec perl -e 'use POSIX qw(setsid); setsid() or die "setsid: $!"; exec @ARGV or 
 		writeFile(t, filepath.Join(d.root, host, "containers", "offhost", "machine.json"), string(machine), 0o600)
 	}
 
+	if shareArtifacts {
+		d.artifacts = filepath.Join(d.root, "shared-artifacts")
+	}
 	o.holder = startInstance(t, d, "a", o.shared)
 	waitFor(t, "the holder serving", o.holder.serving)
 	ctx := context.Background()

@@ -543,6 +543,11 @@ func (e *Executor) Playbook(raw json.RawMessage) string {
 	return c.Playbook
 }
 
+// SessionPaths are what resuming a session reads from the Work's container
+// home (extension.SessionKeeper): claude's transcripts. Its settings come
+// from home_seed again, and its credentials are never in the home.
+func (e *Executor) SessionPaths() []string { return []string{"projects"} }
+
 // LaunchNeeds is what every confined launch of a binding config needs
 // (extension.LaunchNeeder): to write its working directory and to reach its
 // model's API; none for a config the executor refuses.

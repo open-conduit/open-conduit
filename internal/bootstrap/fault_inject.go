@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/artifacts"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -234,7 +235,26 @@ func (faultShared) ViewInPlace(ctx context.Context, location string, read func(s
 	return sqlite.ViewUnowned(ctx, location, read)
 }
 
-func init() { storage.RegisterBackend(faultSharedBackend, faultShared{sqlite.Backend}) }
+func init() {
+	storage.RegisterBackend(faultSharedBackend, faultShared{sqlite.Backend})
+	storage.RegisterArtifactBackend(faultSharedBackend, faultSharedFiles{})
+}
+
+// faultSharedFiles is the file store posing as one several hosts reach, for
+// a drill whose successor opens it once the holder is gone.
+type faultSharedFiles struct{}
+
+func (faultSharedFiles) Open(ctx context.Context, location string) (storage.ArtifactStore, error) {
+	s, err := artifacts.Open(location)
+	if err != nil {
+		return nil, err
+	}
+	return faultSharedStore{s}, nil
+}
+
+type faultSharedStore struct{ *artifacts.Store }
+
+func (faultSharedStore) SharesLocation() (shared, stated bool) { return true, true }
 
 // faultPace is OPEN_CONDUIT_INSTANCE_TTL: a shorter instance lease, renewed and
 // retried in the production proportions, so a drill can wait out an expiry.

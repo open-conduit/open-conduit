@@ -262,7 +262,7 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	if err = tx.PutWork(w, w.Revision); err != nil {
 		return err
 	}
-	if err = childEndedInTx(tx, now, w); err != nil {
+	if err = workEndedInTx(tx, now, w); err != nil {
 		return err
 	}
 	if old.TimerID != "" {

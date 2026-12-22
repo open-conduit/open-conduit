@@ -808,11 +808,12 @@ type fakeResources struct {
 	dir      string
 	acquired []extension.ResourceRequest
 	looked   []string
+	remade   bool
 }
 
 func (f *fakeResources) Acquire(_ context.Context, r extension.ResourceRequest) (extension.Resource, error) {
 	f.acquired = append(f.acquired, r)
-	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
+	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Remade: f.remade, RemadeNote: "Unsaved drafts are gone.", Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
 }
 func (f *fakeResources) Lookup(_ context.Context, ref string) (extension.Resource, error) {
 	f.looked = append(f.looked, ref)

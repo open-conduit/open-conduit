@@ -115,6 +115,17 @@ export interface ResourceOut {
   site?: string;
   /** The contents of the request's files that exist at the site, by path. */
   files?: Record<string, string>;
+  /**
+   * This acquisition made the resource, rather than handing back one the
+   * owner had. The host uses it to tell an agent whose resource was lost.
+   */
+  created?: boolean;
+  /**
+   * What goes when this kind of resource is lost and made again (work that
+   * was never pushed, say), in Markdown for an agent. Give it every time:
+   * only the host knows whether that has happened, and passes it on then.
+   */
+  remadeNote?: string;
 }
 
 /**
@@ -521,6 +532,8 @@ function resourceOut(r: ResourceOut): ResourceResult["resource"] {
     ...(r.files && Object.keys(r.files).length > 0
       ? { files: { ...r.files } }
       : {}),
+    ...(r.created ? { created: true } : {}),
+    ...(r.remadeNote ? { remade_note: r.remadeNote } : {}),
   };
 }
 

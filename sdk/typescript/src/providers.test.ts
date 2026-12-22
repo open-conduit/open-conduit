@@ -52,6 +52,8 @@ const resourceConfig = t.object({
 type ResourceBreaks = {
   /** Makes a new lease on every acquire. */
   freshEveryTime?: boolean;
+  /** Says every acquire made the resource. */
+  alwaysCreated?: boolean;
   /** Answers a lookup whoever asks. */
   anyOwner?: boolean;
   /** Makes a lease for a reference it doesn't know. */
@@ -88,6 +90,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
     ref: l.ref,
     dir: `/ws/${l.ref}`,
     data: { schema: "mem.lease.v1", data: { mode: l.mode } },
+    remadeNote: "Unsaved files are gone.",
     ...(l.site ? { site: l.site } : {}),
   });
   return {
@@ -115,6 +118,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
       const mode = a.mode || a.config.mode || "fresh";
       const k = breaks.freshEveryTime ? `${++n}` : key(a.owner, mode);
       let l = leases.get(k);
+      const created = l === undefined || breaks.alwaysCreated === true;
       if (l === undefined) {
         l = { ref: `lease-${++n}`, owner: a.owner, mode };
         if (a.site) l.site = a.site.id;
@@ -129,7 +133,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
         if (a.config.setup[0] === "false")
           throw new ResourceSetupError(out(l), "setup exited 1");
       }
-      return out(l);
+      return { ...out(l), created };
     },
     lookup: (o, ref) => {
       for (const l of leases.values())
@@ -265,6 +269,7 @@ test("the reference resource provider keeps the lease contract", async () => {
 test("providers that break the lease contract fail the check", async () => {
   const cases: [ResourceBreaks, RegExp, string?][] = [
     [{ freshEveryTime: true }, /made another lease/],
+    [{ alwaysCreated: true }, /said the resource was created/],
     [
       { workWideFresh: true },
       /lookup of a fresh lease by another execution of its Work: answered/,

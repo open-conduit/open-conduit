@@ -60,7 +60,11 @@ func startInstanceOf(t *testing.T, bin string, d *drill, name, backend, shared s
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	choice, _ := json.Marshal(map[string]string{"backend": backend, "location": shared})
+	stores := map[string]any{"backend": backend, "location": shared}
+	if d.artifacts != "" {
+		stores["artifacts"] = map[string]string{"backend": "faultinject-shared", "location": d.artifacts}
+	}
+	choice, _ := json.Marshal(stores)
 	if err := os.WriteFile(filepath.Join(state, "storage.json"), choice, 0o600); err != nil {
 		t.Fatal(err)
 	}

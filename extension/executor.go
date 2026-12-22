@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -414,6 +416,25 @@ type ContainerAttachSpec struct {
 // what doctor shows.
 type VersionProber interface {
 	VersionProbe(config json.RawMessage) (argv, env []string)
+}
+
+// SessionKeeper is optional, for an executor whose session is in files
+// under the Work's container home (ExecutionContext.ContainerHome).
+// SessionPaths names them: files or directories, slash-separated and
+// relative to the home (ValidSessionPath). The host saves them as each
+// container segment ends and puts them back in a home that lacks them, so
+// a session resumes on a host with an empty disk. They should hold what
+// resuming needs and nothing else: never a credential, a cache or anything
+// the executor can make again. A home whose executor names none is kept
+// only on its host.
+type SessionKeeper interface {
+	SessionPaths() []string
+}
+
+// ValidSessionPath reports whether p may be one of a SessionKeeper's
+// paths: relative, clean, and beneath the home rather than the home itself.
+func ValidSessionPath(p string) bool {
+	return p != "." && p == path.Clean(p) && filepath.IsLocal(filepath.FromSlash(p)) && !strings.Contains(p, "\\")
 }
 
 // LaunchNeeder is optional, for an executor that can tell from a binding

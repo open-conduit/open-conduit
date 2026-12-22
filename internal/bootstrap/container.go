@@ -278,7 +278,7 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 	if state.LaunchState == "recovering" {
 		pinned = state.ContainerPin()
 	}
-	workHome, err := d.workHome(state.WorkID)
+	workHome, err := d.keptHome(ctx, state.WorkID, state.Executor)
 	if err != nil {
 		return runtime.ContainerBinding{}, fmt.Errorf("%w: the Work's home: %v", extension.ErrSandboxUnavailable, err)
 	}
@@ -333,7 +333,14 @@ func (d *daemon) bindContainer(ctx context.Context, state runtime.AttemptState, 
 		d.segmentEnded(state.ExecutionID)
 		return b.Settle(r)
 	}
-	return runtime.ContainerBinding{Broker: b, Resources: b.Resources(resources), Settle: settle, Home: workHome, Refusal: b.Refusal}, nil
+	binding := runtime.ContainerBinding{Broker: b, Resources: b.Resources(resources), Settle: settle, Home: workHome, Refusal: b.Refusal}
+	if paths := d.sessionPaths(state.Executor); len(paths) > 0 && d.homesTravel() {
+		binding.SaveHome = func(ctx context.Context, scrub func([]byte) []byte) (*domain.ArtifactRef, error) {
+			return saveHome(ctx, d.artifacts, workHome, paths, scrub)
+		}
+		binding.HomeSaved = func(ref *domain.ArtifactRef, err error) { d.homeSaved(state, workHome, ref, err) }
+	}
+	return binding, nil
 }
 
 // homesDir holds each Work's container home, <key>/, beside <key>.work,
@@ -421,7 +428,7 @@ func (d *daemon) sweepHomes(ctx context.Context) error {
 	var errs []error
 	for name, id := range works {
 		if done[id] {
-			errs = append(errs, os.RemoveAll(strings.TrimSuffix(name, ".work")), os.Remove(name), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+".site")))
+			errs = append(errs, os.RemoveAll(strings.TrimSuffix(name, ".work")), os.Remove(name), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+".site")), ignoreMissing(os.Remove(strings.TrimSuffix(name, ".work")+homeSavedSuffix)), os.RemoveAll(strings.TrimSuffix(name, ".work")+homeRestoringSuffix))
 		}
 	}
 	return errors.Join(errs...)
@@ -616,7 +623,7 @@ func (d *daemon) containerAttach(ctx context.Context, executor string, w domain.
 	if err != nil {
 		return management.ContainerAttachment{}, err
 	}
-	workHome, err := d.workHome(w.ID)
+	workHome, err := d.keptHome(ctx, w.ID, executor)
 	if err != nil {
 		return management.ContainerAttachment{}, fmt.Errorf("%w: the Work's home: %v", extension.ErrSandboxUnavailable, err)
 	}

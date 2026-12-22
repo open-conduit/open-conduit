@@ -164,6 +164,8 @@ type workspace struct {
 	Reused   bool   `json:"reused,omitempty"`
 	Dirty    int    `json:"dirty,omitempty"`
 	SetupRan bool   `json:"setup_ran,omitempty"`
+	// created says this acquisition made it (extension.Resource.Created).
+	created bool
 	Sync
 }
 
@@ -375,10 +377,14 @@ func newLease(ref, mode string, cfg Config, checkout string, o extension.Resourc
 	return lease{Ref: ref, Mode: mode, State: stateAcquiring, Owner: o, Checkout: checkout, Remote: cfg.Remote, Sign: cfg.Sign, DotEnv: cfg.DotEnv, Copy: cfg.Copy, RetainSeconds: cfg.RetainFailedSeconds}
 }
 
+// remadeNote is what an agent is told went with a workspace that was lost
+// (extension.Resource.RemadeNote).
+const remadeNote = "Files you hadn't committed are gone, and so are commits you hadn't pushed, unless `git log` still shows them."
+
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -534,6 +540,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
+		w.created = true
 		logf(log, "checked out %s/%s at %s in %s", cfg.Remote, l.Base, p.head(ctx, l.Path), l.Path)
 	}
 	return p.prepare(ctx, cfg, &l, w, log)
@@ -603,7 +610,7 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
-		w.Reused = took
+		w.Reused, w.created = took, !took
 	}
 	if !slices.Contains(l.Holders, a.Owner.ExecutionID) {
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)
@@ -741,11 +748,29 @@ func (p *Provider) valid(ctx context.Context, mode, checkout, path string) bool 
 	return p.validWorktree(ctx, checkout, path)
 }
 
+// registered reports whether checkout has a worktree on record at path.
+func (p *Provider) registered(ctx context.Context, checkout, path string) bool {
+	// git lists the path it resolved when it made the worktree.
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	out, err := p.git(ctx, checkout, "worktree", "list", "--porcelain")
+	return err == nil && slices.Contains(strings.Split(out, "\n"), "worktree "+path)
+}
+
 // clearStale removes a leftover directory at a workspace path that is not a
 // valid worktree or clone (a crash between ledger write and creation), inside
 // the provider's own workspace root only.
 func (p *Provider) clearStale(ctx context.Context, checkout, path string) {
-	if !exists(path) || !p.owned(path) {
+	if !p.owned(path) {
+		return
+	}
+	if !exists(path) {
+		// A checkout that outlived the state directory still has the lost
+		// worktree on record, and git won't make another at its path.
+		if checkout != "" && p.registered(ctx, checkout, path) {
+			_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)
+		}
 		return
 	}
 	_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)

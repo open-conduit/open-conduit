@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -203,6 +204,16 @@ type ContainerBinding struct {
 	Settle    func(extension.Result) extension.Result
 	// Home is the Work's container home (ExecutionContext.ContainerHome).
 	Home string
+	// SaveHome, when set, saves what the Work's session needs from Home
+	// once the segment's process has ended, with scrub applied to each
+	// file, and returns the content's reference, nil when the home holds
+	// none of it. The scheduler records it as the Work's saved home
+	// (HomeStateInTx) before the segment's result. On an error the Work
+	// is left without one: an older save would resume the session as if
+	// this turn hadn't happened.
+	SaveHome func(ctx context.Context, scrub func([]byte) []byte) (*domain.ArtifactRef, error)
+	// HomeSaved, when set, is told how SaveHome and its record went.
+	HomeSaved func(*domain.ArtifactRef, error)
 	// Refusal is the provider's ErrNoCapacity refusal of this launch, nil
 	// when there was none or a container was launched after all. The host
 	// asks it rather than trusting what the executor made of the error.
@@ -832,6 +843,23 @@ func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID
 				return err
 			}
 			out[id] = !state.Excluded
+		}
+		return nil
+	})
+	return out, err
+}
+
+// OpenWorks reports which of works are there and haven't ended.
+func (s *Scheduler) OpenWorks(ctx context.Context, works []domain.ID) (map[domain.ID]bool, error) {
+	var out map[domain.ID]bool
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		out = map[domain.ID]bool{}
+		for _, id := range works {
+			w, err := tx.Work(id)
+			if err != nil && !errors.Is(err, storage.ErrNotFound) {
+				return err
+			}
+			out[id] = err == nil && !w.State.Terminal()
 		}
 		return nil
 	})
@@ -1715,6 +1743,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	}
 	var settle func(extension.Result) extension.Result
 	var refusal func() *extension.NoCapacityError
+	var saveHome func(context.Context)
 	if s.options.Container != nil {
 		pin := func(c extension.ContainerPin) error {
 			return trail.phase("container pin", func() error {
@@ -1748,6 +1777,10 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		if c.Broker != nil {
 			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = c.Broker, c.Resources, c.Settle
 			attempt.Request.Context.ContainerHome = c.Home
+			if c.SaveHome != nil {
+				lease := attempt.Lease
+				saveHome = func(ctx context.Context) { s.saveHome(ctx, lease, c) }
+			}
 			// A recovery adopts what is running and places nothing.
 			if !recovering {
 				refusal = c.Refusal
@@ -1856,7 +1889,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	}
 	if settle != nil {
 		lease := attempt.Lease
-		handle = settledHandle{RunHandle: handle, settle: settle, refused: refusal, note: func(ctx context.Context, r *extension.NoCapacityError) error {
+		handle = &settledHandle{RunHandle: handle, settle: settle, save: saveHome, refused: refusal, note: func(ctx context.Context, r *extension.NoCapacityError) error {
 			return s.transact(ctx, &lease, func(tx storage.Tx) error {
 				current, e := attemptState(tx, lease.ExecutionID)
 				if e != nil {
@@ -1887,6 +1920,9 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 type settledHandle struct {
 	extension.RunHandle
 	settle func(extension.Result) extension.Result
+	// save saves the Work's home, once, before the result is given.
+	save func(context.Context)
+	once sync.Once
 	// refused and note record a capacity refusal the launch met after its
 	// executor call returned, for Complete: a failed result with one means
 	// the launch was refused and nothing ran.
@@ -1894,12 +1930,15 @@ type settledHandle struct {
 	note    func(context.Context, *extension.NoCapacityError) error
 }
 
-func (h settledHandle) Wait(ctx context.Context) (extension.Result, error) {
+func (h *settledHandle) Wait(ctx context.Context) (extension.Result, error) {
 	r, err := h.RunHandle.Wait(ctx)
 	if err != nil {
 		return r, err
 	}
 	r = h.settle(r)
+	if h.save != nil {
+		h.once.Do(func() { h.save(ctx) })
+	}
 	if h.refused != nil && r.Outcome.Kind == domain.OutcomeFailed {
 		if refusal := h.refused(); refusal != nil {
 			if err := h.note(ctx, refusal); err != nil {
@@ -2216,6 +2255,11 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	if err := s.complete(ctx, ref, result); err != nil {
 		return s.recordLate(ctx, ref, result, err)
 	}
+	if result.Outcome.Kind != domain.OutcomeFailed {
+		// Best effort: a turn told again that its workspace was made again
+		// loses nothing, and the result is already recorded.
+		_ = s.toldRemade(ctx, ref.ExecutionID)
+	}
 	return nil
 }
 func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
@@ -2336,7 +2380,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if err = tx.PutWork(w, w.Revision); err != nil {
 			return err
 		}
-		if err = childEndedInTx(tx, s.now(), w); err != nil {
+		if err = workEndedInTx(tx, s.now(), w); err != nil {
 			return err
 		}
 		if err = resetRetryInTx(tx, w.ID); err != nil {
