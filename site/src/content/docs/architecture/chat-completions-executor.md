@@ -77,7 +77,7 @@ A request that gets no usable reply ends the attempt as failed, and the loop nev
 | `429` without one, or an error in a 200 body with code 429 | `rate_limit` | An ordinary failure, retried on the runtime's retry delays |
 | `5xx` or `408` without one, no connection, no reply within `timeout_seconds`, a reply that isn't a Chat Completions object | `provider_unavailable`, `timeout`, `malformed_reply` | An ordinary failure, retried on the runtime's retry delays |
 | A refusal naming the context length | `context_limit` | An ordinary failure. The next turn starts a fresh conversation from the note. |
-| `401`, `403` or `404`, or an error in a 200 body with code 401 or 403 | `auth`, `not_found` | `Permanent`: the key or the model is wrong, so no retry is armed |
+| `401`, `403` or `404`, or an error in a 200 body with one of those codes | `auth`, `not_found` | `Permanent`: the key or the model is wrong, so no retry is armed |
 | `402`, an error in a 200 body with that code, or a refusal whose message names the quota, credit balance or billing | `no_credit` | `Permanent` for a `401`, `402` or `403`. A quota refused as a `429` is retried as a rate limit is. |
 | Any other `4xx` | `request_refused` | An ordinary failure |
 | Interrupt or stop | `interrupted`, `stopped` | As the control decides |

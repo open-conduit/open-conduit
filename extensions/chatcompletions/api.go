@@ -197,28 +197,34 @@ func (p *endpoint) complete(ctx context.Context, messages []Message, tools []Too
 // is its own reason: a person adds credit rather than a key.
 func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 	detail := providerMessage(data)
-	e := &requestError{Status: resp.StatusCode, Detail: detail}
-	switch code := resp.StatusCode; {
-	case code == http.StatusTooManyRequests:
-		e.Reason, e.ResetAt = failRateLimit, retryAfter(resp.Header.Get("Retry-After"), p.now())
-	case code == http.StatusRequestTimeout || code >= 500:
-		e.Reason, e.ResetAt = failProvider, retryAfter(resp.Header.Get("Retry-After"), p.now())
-	case contextLimit(detail):
-		e.Reason = failContext
-	case code == http.StatusUnauthorized || code == http.StatusForbidden || code == http.StatusPaymentRequired:
-		e.Reason = failAuth
-	case code == http.StatusNotFound:
-		e.Reason = failNotFound
-	default:
-		e.Reason = failRequest
-	}
-	switch e.Reason {
-	case failAuth, failRateLimit, failRequest:
-		if e.Status == http.StatusPaymentRequired || outOfCredit(strings.ToLower(detail)) {
-			e.Reason = failCredit
-		}
+	e := &requestError{Reason: classify(resp.StatusCode, detail), Status: resp.StatusCode, Detail: detail}
+	if e.Status == http.StatusTooManyRequests || e.Reason == failProvider {
+		e.ResetAt = retryAfter(resp.Header.Get("Retry-After"), p.now())
 	}
 	return e
+}
+
+// classify is the reason for a refusal with an HTTP code, whether it came as
+// the response's status or in an error in a 200 body (0 when that names
+// none), so a provider's refusal reads the same either way.
+func classify(code int, detail string) string {
+	switch {
+	case code == http.StatusRequestTimeout || code >= 500:
+		return failProvider
+	case code != http.StatusTooManyRequests && contextLimit(detail):
+		return failContext
+	case code == http.StatusNotFound:
+		return failNotFound
+	case code == http.StatusPaymentRequired || outOfCredit(strings.ToLower(detail)):
+		return failCredit
+	case code == http.StatusTooManyRequests:
+		return failRateLimit
+	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+		return failAuth
+	case code == 0:
+		return failProvider
+	}
+	return failRequest
 }
 
 // permanent reports a refusal trying again won't cure: the credentials, an
@@ -327,19 +333,12 @@ func decodeReply(data []byte) (reply, error) {
 			}
 			_ = json.Unmarshal(body.Error, &e)
 			detail := providerMessage(data)
-			switch code := strings.Trim(string(e.Code), `"`); {
-			case code == "401" || code == "403":
-				return reply{}, &requestError{Reason: failAuth, Status: status(code), Detail: detail}
-			case code == "402" || outOfCredit(strings.ToLower(detail)):
-				return reply{}, &requestError{Reason: failCredit, Status: status(code), Detail: detail}
-			case code == "429" || strings.Contains(code, "rate"):
-				return reply{}, &requestError{Reason: failRateLimit, Detail: detail}
-			case contextLimit(detail):
-				return reply{}, &requestError{Reason: failContext, Detail: detail}
-			case strings.HasPrefix(code, "4") && len(code) == 3:
-				return reply{}, &requestError{Reason: failRequest, Detail: detail}
+			name := strings.Trim(string(e.Code), `"`)
+			code := status(name)
+			if strings.Contains(name, "rate") {
+				code = http.StatusTooManyRequests
 			}
-			return reply{}, &requestError{Reason: failProvider, Detail: detail}
+			return reply{}, &requestError{Reason: classify(code, detail), Status: code, Detail: detail}
 		}
 		return reply{}, &requestError{Reason: failMalformed, Detail: "the reply has no choices"}
 	}
