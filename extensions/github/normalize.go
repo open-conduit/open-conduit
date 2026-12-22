@@ -467,9 +467,11 @@ type normalizer struct {
 	c        *Client
 	m        *memo
 	received time.Time
-	// commenters are the authors of the people's comments observed, for
-	// Commenters.record.
+	// commenters are the authors of the people's comments observed and not
+	// yet looked at (Commenters.learn), and standings what was learned of
+	// the others, by record key: nil for someone not admitted.
 	commenters []commenter
+	standings  map[string]*standing
 }
 
 var errGone = errors.New("github object gone")
@@ -534,6 +536,14 @@ func (n *normalizer) needsPermission(userType, login, association, state string)
 	authors := n.s.Authors
 	return state == "open" && userType != "Bot" && login != "" && n.c != nil && !slices.Contains(authors, AnyAuthor) &&
 		slices.Contains(authors, CollaboratorAssociation) && !slices.Contains(authors, strings.ToUpper(association))
+}
+
+// permissionKnown reports whether login's permission was already read.
+func (n *normalizer) permissionKnown(login string) bool {
+	n.m.mu.Lock()
+	defer n.m.mu.Unlock()
+	_, ok := n.m.permissions[strings.ToLower(login)]
+	return ok
 }
 
 // permissionReads is how many permission reads the normalizer has made.

@@ -220,6 +220,15 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	return out, nil
 }
 
+// learnCommenters looks at the authors of the comments n just observed,
+// within the page loop that counts the permission reads it makes.
+func (g *Ingress) learnCommenters(ctx context.Context, n *normalizer) error {
+	if g.o.Commenters == nil || g.o.Store == nil {
+		return nil
+	}
+	return g.o.Commenters.learn(ctx, g.o.Store, g.now(), n)
+}
+
 // recordCommenters records the authors of the comments n observed, before
 // the host can accept them (Commenters).
 func (g *Ingress) recordCommenters(ctx context.Context, n *normalizer) error {
@@ -771,12 +780,15 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
-		b.units += n.permissionReads() - reads
 		out = append(out, o)
 		reviews, err := n.reviewObservations(ctx, p)
+		if err == nil {
+			err = g.learnCommenters(ctx, n)
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
+		b.units += n.permissionReads() - reads
 		out = append(out, reviews...)
 		checks, ok, err := n.checksForPull(ctx, p)
 		if err != nil {
@@ -862,9 +874,14 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 		if errors.Is(err, errGone) {
 			continue
 		}
+		reads := n.permissionReads()
+		if err == nil {
+			err = g.learnCommenters(ctx, n)
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
+		b.units += n.permissionReads() - reads
 		out = append(out, o)
 	}
 	return out, len(items), more, i, nil

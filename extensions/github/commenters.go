@@ -98,41 +98,56 @@ func (c *Commenters) Load(ctx context.Context, store storage.Store, now time.Tim
 	return nil
 }
 
-// record keeps the standing of the authors of the new comments n observed:
-// a record for each admit.authors admits, and none for anyone else, so the
-// records number the people admitted and not everyone who comments on a
-// public repository. A comment already accepted is skipped, so scanning it
-// again costs no permission read and no write. A permission that can't be
-// read admits no one.
-func (c *Commenters) record(ctx context.Context, store storage.Store, now time.Time, n *normalizer) error {
-	if len(n.commenters) == 0 || slices.Contains(n.s.Authors, AnyAuthor) {
+// learn works out what the authors of the comments n observed since the last
+// call are to the repository, for record. A scan calls it for each item, so
+// the permission reads it makes are spent from the page's budget. A person
+// whose permission must be read is looked at only for a comment not accepted
+// yet, so scanning one again costs no read. A permission that can't be read
+// admits no one.
+func (c *Commenters) learn(ctx context.Context, store storage.Store, now time.Time, n *normalizer) error {
+	pending := n.commenters
+	n.commenters = nil
+	if slices.Contains(n.s.Authors, AnyAuthor) {
 		return nil
 	}
-	var fresh []commenter
-	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		fresh = nil
-		for _, x := range n.commenters {
-			_, err := tx.EventByDelivery(n.s.Namespace, x.delivery)
-			if errors.Is(err, storage.ErrNotFound) {
-				fresh = append(fresh, x)
-			} else if err != nil {
+	for _, x := range pending {
+		if n.needsPermission(x.user.Type, x.user.Login, x.association, "open") && !n.permissionKnown(x.user.Login) {
+			accepted := false
+			if err := storage.View(ctx, store, now, func(tx storage.Tx) error {
+				_, err := tx.EventByDelivery(n.s.Namespace, x.delivery)
+				accepted = err == nil
+				if errors.Is(err, storage.ErrNotFound) {
+					return nil
+				}
+				return err
+			}); err != nil {
 				return err
 			}
+			if accepted {
+				continue
+			}
 		}
-		return nil
-	})
-	if err != nil || len(fresh) == 0 {
+		at := standing{Association: x.association, Permission: n.permission(ctx, x.user, x.association, "open")}
+		if n.standings == nil {
+			n.standings = map[string]*standing{}
+		}
+		key := commenterKey(n.s.Namespace, x.user.Login)
+		n.standings[key] = nil
+		if n.s.authorRefusal("comment", x.user.Login, at.Association, at.Permission, false) == "" {
+			n.standings[key] = &at
+		}
+	}
+	return nil
+}
+
+// record keeps what learn worked out: a record for each author
+// admit.authors admits, and none for anyone else, so the records number the
+// people admitted and not everyone who comments on a public repository.
+func (c *Commenters) record(ctx context.Context, store storage.Store, now time.Time, n *normalizer) error {
+	if err := c.learn(ctx, store, now, n); err != nil {
 		return err
 	}
-	seen := map[string]*standing{} // nil for someone not admitted
-	for _, x := range fresh {
-		at := standing{Association: x.association, Permission: n.permission(ctx, x.user, x.association, "open")}
-		key := commenterKey(n.s.Namespace, x.user.Login)
-		seen[key] = nil
-		if n.s.authorRefusal("comment", x.user.Login, at.Association, at.Permission, false) == "" {
-			seen[key] = &at
-		}
-	}
+	seen := n.standings // nil for someone not admitted
 	c.writing.Lock()
 	defer c.writing.Unlock()
 	c.mu.RLock()

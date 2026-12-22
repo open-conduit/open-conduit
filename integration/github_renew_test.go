@@ -260,3 +260,45 @@ func TestGitHubExtensionRouteReadsItsCommenters(t *testing.T) {
 		}
 	}
 }
+
+// Reading a new commenter's permission is spent from the scan page's
+// budget, so a page of many strangers' comments ends sooner than one of the
+// owners'.
+func TestGitHubCommenterReadsSpendTheScanBudget(t *testing.T) {
+	// firstPage is how many comments the first page holding any has, and
+	// the permission reads made by then.
+	firstPage := func(association string) (int, int) {
+		e := newToolsEnv(t)
+		issue := e.fake.OpenIssue("Header", "", ghAlice)
+		for i := range 6 {
+			id := e.fake.AddComment(issue, githubtest.User{Login: "user" + itoa(i), Type: "User"}, "me too")
+			e.fake.SetCommentAssociation(id, association)
+		}
+		in := gh.NewIngress(e.settings, e.client, e.clock.Now, gh.IngressOptions{BatchUnits: 4, PageBudget: time.Minute, Commenters: e.commenters, Store: e.store})
+		scan := extension.Scan{Source: extension.Source{Namespace: ghNS, ScopeID: ghScope}}
+		for range 50 {
+			page, err := in.Reconcile(context.Background(), scan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, o := range page.Observations {
+				if o.Event.Type == gh.TypeCommentHuman {
+					n++
+				}
+			}
+			if n > 0 {
+				return n, e.permissionReads()
+			}
+			scan.ScanID, scan.Cursor, scan.Checkpoint = page.ScanID, page.NextCursor, page.Checkpoint
+		}
+		t.Fatal("no comment was scanned")
+		return 0, 0
+	}
+	if n, reads := firstPage("OWNER"); n != 4 || reads != 0 {
+		t.Fatalf("owners: %d comments, %d reads; want 4 and 0", n, reads)
+	}
+	if n, reads := firstPage("NONE"); n != 2 || reads != 2 {
+		t.Fatalf("strangers: %d comments, %d reads; want 2 and 2", n, reads)
+	}
+}
