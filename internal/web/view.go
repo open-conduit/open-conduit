@@ -341,8 +341,6 @@ type listView struct {
 	Clear   string      `json:"clear"`
 	All     string      `json:"all"`
 	Groups  []groupView `json:"groups"`
-	// Open counts the open Work the filters leave.
-	Open int `json:"open"`
 	// OpenFor and Ran are how long the Work listed has been open and how
 	// long agents ran in it, in milliseconds.
 	OpenFor int64 `json:"open_for"`
@@ -352,10 +350,9 @@ type listView struct {
 	Shown  int    `json:"shown"`
 	Closed int    `json:"closed"`
 	// Empty says why nothing is listed: nowork, calm or nomatch.
-	Empty    string `json:"empty,omitempty"`
-	Faceted  int    `json:"faceted"`
-	State    string `json:"state"`
-	Watching int    `json:"watching"`
+	Empty   string `json:"empty,omitempty"`
+	Faceted int    `json:"faceted"`
+	State   string `json:"state"`
 	// Start offers Start Work.
 	Start bool `json:"start"`
 }
@@ -379,12 +376,9 @@ func (m rowMaker) list(d runsData) *listView {
 	for i := range filters {
 		filters[i].Opts = orEmpty(filters[i].Opts)
 	}
-	v := &listView{Query: d.Query.Q, Filters: filters, Tokens: d.Tokens, Clear: d.ClearHref, All: d.AllHref, More: d.MoreHref, Shown: d.Shown, Closed: d.Closed, Empty: d.Empty, Faceted: d.Faceted, State: d.GroupLabel, Watching: d.Watching, Start: d.Start, Groups: []groupView{}}
+	v := &listView{Query: d.Query.Q, Filters: filters, Tokens: d.Tokens, Clear: d.ClearHref, All: d.AllHref, More: d.MoreHref, Shown: d.Shown, Closed: d.Closed, Empty: d.Empty, Faceted: d.Faceted, State: d.GroupLabel, Start: d.Start, Groups: []groupView{}}
 	tab := func(c railCell) tabView { return tabView{Label: c.Label, Href: c.Href, N: c.N, On: c.On} }
-	for i, c := range d.Rail {
-		if i == 0 {
-			v.Open = c.N
-		}
+	for _, c := range d.Rail {
 		v.Tabs = append(v.Tabs, tab(c))
 	}
 	if d.Query.G == "waiting" && len(d.Sub) > 1 {

@@ -153,7 +153,6 @@
     "clear": "/",
     "all": "/?g=all\u0026q=nothing",
     "groups": [],
-    "open": 0,
     "open_for": 0,
     "ran": 0,
     "shown": 0,
@@ -161,7 +160,6 @@
     "empty": "nomatch",
     "faceted": 0,
     "state": "open",
-    "watching": 1,
     "start": false
   }
 }

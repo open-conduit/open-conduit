@@ -621,14 +621,12 @@
         ]
       }
     ],
-    "open": 7,
     "open_for": 503160000,
     "ran": 9960000,
     "shown": 0,
     "closed": 1,
     "faceted": 8,
     "state": "open",
-    "watching": 1,
     "start": false
   }
 }

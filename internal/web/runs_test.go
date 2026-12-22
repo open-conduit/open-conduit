@@ -166,7 +166,7 @@ func TestRunsPage(t *testing.T) {
 	f.actions["w_wait"] = []client.Action{{Provider: "anything", ID: "go", Label: "Pick one", Awaited: true}}
 	v := viewAt(t, h, s, "/")
 	l := v.List
-	if l == nil || l.Open != 4 || l.Tabs[1].N != 1 || l.Tabs[2].N != 1 || !l.Tabs[0].On {
+	if l == nil || l.Tabs[0].N != 4 || l.Tabs[1].N != 1 || l.Tabs[2].N != 1 || !l.Tabs[0].On {
 		t.Fatalf("list: %+v", l)
 	}
 	rows := map[string]workRow{}

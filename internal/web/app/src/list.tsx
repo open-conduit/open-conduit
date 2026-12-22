@@ -29,7 +29,7 @@ export function WorkList({ list }: { list: List }) {
     });
   return (
     <div className="page">
-      <Head title="Work" sub={<Summary list={list} />}>
+      <Head title="Work">
         {list.start && (
           <a className="btn btn-primary" href="/work/start">
             Start Work
@@ -114,24 +114,6 @@ export function Go({
     >
       {children}
     </a>
-  );
-}
-
-function Summary({ list }: { list: List }) {
-  if (list.open === 0)
-    return <>No open Work. Watching {count(list.watching, "scope")}.</>;
-  const words: Record<string, string> = { "Needs you": "blocked on you" };
-  const parts = list.tabs
-    .slice(1, -1)
-    .filter((t) => t.n > 0 || t.label === "Running");
-  return (
-    <>
-      {list.open} open:{" "}
-      {parts
-        .map((t) => `${t.n} ${words[t.label] ?? t.label.toLowerCase()}`)
-        .join(", ")}
-      .
-    </>
   );
 }
 

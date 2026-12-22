@@ -162,9 +162,8 @@ func wantClosed(q url.Values) int {
 
 type runsData struct {
 	Query runsQuery
-	// Total is every Work read; Scopes how many scopes they span;
-	// Watching how many scopes there are.
-	Total, Scopes, Watching int
+	// Total is every Work read; Scopes how many scopes they span.
+	Total, Scopes int
 	// Attention and Running count the faceted Work in those groups.
 	Attention, Running                                               int
 	Rail                                                             []railCell
@@ -325,7 +324,7 @@ func holdable(w workView) bool {
 // Work read for it, labelling sources with label.
 func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(string) string) runsData {
 	rq := parseRunsQuery(q)
-	d := runsData{Query: rq, Total: len(wd.Works) + cl.Facets.Total, Watching: len(wd.Scopes)}
+	d := runsData{Query: rq, Total: len(wd.Works) + cl.Facets.Total}
 	scopeName := map[string]string{}
 	for _, s := range wd.Scopes {
 		scopeName[s.ID] = s.Name

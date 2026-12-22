@@ -80,7 +80,6 @@ export interface List {
   clear: string;
   all: string;
   groups: { key: string; label: string; n: number; rows: Row[] }[];
-  open: number;
   open_for: number;
   ran: number;
   more?: string;
@@ -89,7 +88,6 @@ export interface List {
   empty?: string;
   faceted: number;
   state: string;
-  watching: number;
   start: boolean;
 }
 

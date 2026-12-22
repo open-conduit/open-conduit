@@ -51,7 +51,6 @@ test("the list groups Work and says how much of it is running", async () => {
   const html = await page("list");
   has(
     text(html),
-    "7 open: 2 blocked on you, 2 running",
     "14h open, 1h 29m run",
     "Waiting for review of PR #221",
     "Total: open",
