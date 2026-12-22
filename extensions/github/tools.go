@@ -136,7 +136,7 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[workflowRunInput]()},
 		{Name: OpChecks, Summary: "Show the state of every check on a PR's head commit, with links to failing ones.",
 			Input: extension.InputSchema[checksInput]()},
-		{Name: OpChecksLog, Summary: "Read the failing part of a GitHub Actions job's log on a PR's head, or save the whole log to a file.",
+		{Name: OpChecksLog, Summary: "Read the failing part of a GitHub Actions job's log, on a PR's head or in a workflow run you name, or save the whole log to a file.",
 			Input: extension.InputSchema[checksLogInput]()},
 		{Name: OpUpload, Summary: "Upload a file of up to 100 MiB to this Work's issue tracker and get a link to put in a comment.",
 			Input: extension.InputSchema[uploadInput]()},
@@ -1594,7 +1594,7 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	p, err := t.checksPull(ctx, b, src, in.Number)
+	p, err := t.checksPull(ctx, b, src, in.Number, "")
 	if err != nil {
 		return nil, err
 	}
@@ -1665,14 +1665,15 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 }
 
 // checksPull is the PR a checks call reads: the one numbered, else the open
-// PR of the Work's own issue.
-func (t *Tools) checksPull(ctx context.Context, b *bound, src Source, number int) (rawPull, error) {
+// PR of the Work's own issue. hint ends the refusal when there is neither,
+// saying what else the operation takes.
+func (t *Tools) checksPull(ctx context.Context, b *bound, src Source, number int, hint string) (rawPull, error) {
 	if number > 0 {
 		return src.Client.Pull(ctx, src.Settings.Repo, number)
 	}
 	if !b.ownRepo(src) {
 		// Only the Work's own issue has PRs to default to.
-		return rawPull{}, refuse("missing_field", "number (the PR) is required outside this Work's own issue")
+		return rawPull{}, refuse("missing_field", "number (the PR) is required outside this Work's own issue%s", hint)
 	}
 	pulls, err := t.issuePulls(ctx, b)
 	if err != nil {
@@ -1685,7 +1686,7 @@ func (t *Tools) checksPull(ctx context.Context, b *bound, src Source, number int
 		}
 	}
 	if p.Number == 0 {
-		return rawPull{}, refuse("no_open_pr", "the issue has no open PR")
+		return rawPull{}, refuse("no_open_pr", "the issue has no open PR%s", hint)
 	}
 	return p, nil
 }

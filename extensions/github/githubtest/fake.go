@@ -113,6 +113,24 @@ type CheckRun struct {
 	Started    time.Time
 	Completed  *time.Time
 	Details    string
+	// Run is the workflow run the check's job is in (GroupRun), 0 for a run
+	// of its own with the check's ID, and Attempt how often it was re-run.
+	Run     int64
+	Attempt int
+	Steps   []Step
+}
+
+// Step is one step of a check's Actions job.
+type Step struct {
+	Name, Conclusion   string
+	Started, Completed time.Time
+}
+
+func (c CheckRun) run() int64 {
+	if c.Run != 0 {
+		return c.Run
+	}
+	return c.ID
 }
 
 type Status struct {
@@ -148,6 +166,8 @@ type Server struct {
 	comments []*Comment
 	events   map[int][]IssueEvent
 	checks   map[string][]CheckRun
+	// superseded are the jobs of earlier attempts, by head commit.
+	superseded map[string][]CheckRun
 	// refuseRuns makes check runs an ordinary 403 (a fine-grained token);
 	// refuseActions does the same for Actions workflow runs.
 	refuseRuns, refuseActions bool
@@ -293,7 +313,7 @@ type limit struct {
 // New starts a fake for repo owner/name with an accepted token.
 func New(repo string, tokens ...string) *Server {
 	s := &Server{Repo: repo, now: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), nextID: 1000, issues: map[int]*Issue{}, pulls: map[int]*Pull{},
-		events: map[int][]IssueEvent{}, checks: map[string][]CheckRun{}, statuses: map[string][]Status{}, tokens: map[string]bool{},
+		events: map[int][]IssueEvent{}, checks: map[string][]CheckRun{}, superseded: map[string][]CheckRun{}, statuses: map[string][]Status{}, tokens: map[string]bool{},
 		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
 		commits: map[string]time.Time{}, contents: map[string][]byte{}, branches: map[string]bool{}, onBranch: map[string]map[string]bool{}, files: map[string]string{}, fileData: map[string][]byte{},
 		protection: map[string][]string{}, rulesets: map[string][]string{}, resolved: map[int64]string{}, threadPage: 100}
@@ -954,6 +974,48 @@ func (s *Server) SetJobLog(sha, name string, log []byte) {
 	}
 }
 
+// SetJobSteps gives the Actions job behind a named check on sha its steps.
+func (s *Server) SetJobSteps(sha, name string, steps ...Step) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.checks[sha] {
+		if s.checks[sha][i].Name == name {
+			s.checks[sha][i].Steps = steps
+		}
+	}
+}
+
+// GroupRun puts the named checks on sha in one workflow run, and returns the
+// run's ID and its jobs' IDs in the order named.
+func (s *Server) GroupRun(sha string, names ...string) (run int64, jobs []int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run = s.id()
+	for _, name := range names {
+		for i := range s.checks[sha] {
+			if s.checks[sha][i].Name == name {
+				s.checks[sha][i].Run = run
+				jobs = append(jobs, s.checks[sha][i].ID)
+			}
+		}
+	}
+	return run, jobs
+}
+
+// jobJSON is a check as the Actions job behind it.
+func (s *Server) jobJSON(sha string, c CheckRun) map[string]any {
+	var conclusion any
+	if c.Conclusion != "" {
+		conclusion = c.Conclusion
+	}
+	steps := []map[string]any{}
+	for i, x := range c.Steps {
+		steps = append(steps, map[string]any{"number": i + 1, "name": x.Name, "status": "completed", "conclusion": x.Conclusion, "started_at": ts(x.Started), "completed_at": ts(x.Completed)})
+	}
+	return map[string]any{"id": c.ID, "run_id": c.run(), "run_attempt": c.Attempt + 1, "head_sha": sha, "name": c.Name, "status": c.Status, "conclusion": conclusion,
+		"html_url": s.URL + "/job/" + strconv.FormatInt(c.ID, 10), "steps": steps}
+}
+
 // covers reports whether a token's level on a permission allows reading.
 func covers(level string) bool { return level == "read" || level == "write" || level == "admin" }
 
@@ -966,7 +1028,9 @@ func (s *Server) RerunCheck(sha, name string) {
 	defer s.mu.Unlock()
 	for i := range s.checks[sha] {
 		if s.checks[sha][i].Name == name {
-			s.checks[sha][i] = CheckRun{ID: s.id(), Name: name, Status: "in_progress", Started: s.tick()}
+			old := s.checks[sha][i]
+			s.superseded[sha] = append(s.superseded[sha], old)
+			s.checks[sha][i] = CheckRun{ID: s.id(), Name: name, Status: "in_progress", Started: s.tick(), Run: old.Run, Attempt: old.Attempt + 1}
 		}
 	}
 }
@@ -1415,7 +1479,8 @@ var (
 	// /user-attachments/files/<name> or /<owner>/<repo>/files/<name>.
 	reGitRefs = regexp.MustCompile(`^/([^/]+/[^/]+)\.git/info/refs$`)
 	reJobLogs = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/actions/jobs/(\d+)/logs$`)
-	reRunJobs = regexp.MustCompile(`^/actions/runs/(\d+)/jobs$`)
+	reRunJobs = regexp.MustCompile(`^/actions/runs/(\d+)(?:/attempts/(\d+))?/jobs$`)
+	reJob     = regexp.MustCompile(`^/actions/jobs/(\d+)$`)
 	reFile    = regexp.MustCompile(`^/(?:(user-attachments|[^/]+/[^/]+)/)?files/(.+)$`)
 )
 
@@ -2270,12 +2335,17 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token"}
 		}
 		runs := []map[string]any{}
+		seen := map[int64]bool{}
 		for _, c := range s.checks[r.URL.Query().Get("head_sha")] {
+			if seen[c.run()] {
+				continue
+			}
+			seen[c.run()] = true
 			var conclusion any
 			if c.Conclusion != "" {
 				conclusion = c.Conclusion
 			}
-			runs = append(runs, map[string]any{"id": c.ID, "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/actions/runs/" + strconv.FormatInt(c.ID, 10),
+			runs = append(runs, map[string]any{"id": c.run(), "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/actions/runs/" + strconv.FormatInt(c.run(), 10),
 				"run_started_at": ts(c.Started), "updated_at": ts(c.Started)})
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
@@ -2284,20 +2354,43 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		if s.refuseActions {
 			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token"}
 		}
-		jobs := []map[string]any{}
-		for _, runs := range s.checks {
-			for _, c := range runs {
-				if c.ID != int64(atoi(x[1])) {
-					continue
+		jobs, known := []map[string]any{}, false
+		add := func(all map[string][]CheckRun, attempt int) {
+			for sha, runs := range all {
+				for _, c := range runs {
+					if c.run() != int64(atoi(x[1])) {
+						continue
+					}
+					known = true
+					if attempt == 0 || attempt == c.Attempt+1 {
+						jobs = append(jobs, s.jobJSON(sha, c))
+					}
 				}
-				var conclusion any
-				if c.Conclusion != "" {
-					conclusion = c.Conclusion
-				}
-				jobs = append(jobs, map[string]any{"id": c.ID, "name": c.Name, "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/job/" + strconv.FormatInt(c.ID, 10)})
 			}
 		}
+		add(s.checks, atoi(x[2]))
+		if x[2] != "" {
+			add(s.superseded, atoi(x[2]))
+		}
+		if !known {
+			return http.StatusNotFound, map[string]any{"message": "Not Found"}
+		}
 		return http.StatusOK, map[string]any{"total_count": len(jobs), "jobs": jobs}
+	}
+	if x := reJob.FindStringSubmatch(rest); x != nil && get {
+		if s.refuseActions {
+			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token"}
+		}
+		for _, all := range []map[string][]CheckRun{s.checks, s.superseded} {
+			for sha, runs := range all {
+				for _, c := range runs {
+					if c.ID == int64(atoi(x[1])) {
+						return http.StatusOK, s.jobJSON(sha, c)
+					}
+				}
+			}
+		}
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	}
 	if x := reCheckRuns.FindStringSubmatch(rest); x != nil && get && s.refuseRuns {
 		return http.StatusForbidden, map[string]any{"message": "Resource not accessible by personal access token"}

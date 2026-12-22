@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/extensions/github/githubtest"
@@ -274,7 +275,7 @@ func TestJobLogMintsAnActionsReadTokenForOneRepository(t *testing.T) {
 
 func TestLogExcerpt(t *testing.T) {
 	stamp := "2026-11-21T10:00:00.1234567Z "
-	if got, cut := logExcerpt([]byte("\xef\xbb\xbf"+stamp+"one\r\n"+stamp+"two\n"), 100); got != "one\ntwo" || cut {
+	if got, cut, _ := logExcerpt([]byte("\xef\xbb\xbf"+stamp+"one\r\n"+stamp+"two\n"), ActionsStep{}, 100); got != "one\ntwo" || cut {
 		t.Fatalf("a short log: %q %v", got, cut)
 	}
 	var b strings.Builder
@@ -284,19 +285,90 @@ func TestLogExcerpt(t *testing.T) {
 			fmt.Fprintf(&b, "%s--- FAIL: TestThing\n%s##[error]Process completed with exit code 1.\n", stamp, stamp)
 		}
 	}
-	got, cut := logExcerpt([]byte(b.String()), 8<<10)
+	got, cut, _ := logExcerpt([]byte(b.String()), ActionsStep{}, 8<<10)
 	if !cut || !strings.Contains(got, "--- FAIL: TestThing") || !strings.Contains(got, "##[error]") || !strings.Contains(got, "lines left out") || strings.Contains(got, "line 4999") || strings.Contains(got, stamp) {
 		t.Fatalf("around the error: %v\n%s", cut, got)
 	}
 	// With no error marker the end is kept.
-	got, cut = logExcerpt([]byte(strings.ReplaceAll(b.String(), "##[error]", "")), 8<<10)
+	got, cut, _ = logExcerpt([]byte(strings.ReplaceAll(b.String(), "##[error]", "")), ActionsStep{}, 8<<10)
 	if !cut || !strings.Contains(got, "line 4999") || strings.Contains(got, "line 10\n") {
 		t.Fatalf("the end: %v\n%s", cut, got)
 	}
 	// The limit holds, keeping the end, and never splits a character.
-	got, cut = logExcerpt([]byte(strings.Repeat("é", 4000)+"\n##[error]end"), 1000)
+	got, cut, _ = logExcerpt([]byte(strings.Repeat("é", 4000)+"\n##[error]end"), ActionsStep{}, 1000)
 	if !cut || len(got) > 1000 || !strings.HasSuffix(got, "##[error]end") || !utf8.ValidString(got) {
 		t.Fatalf("the limit: %d %v", len(got), cut)
+	}
+}
+
+// A log too long to return whole is cut to the failed step, not to the steps
+// that ran after it, whatever errors those logged.
+func TestLogExcerptPicksTheFailedStep(t *testing.T) {
+	at := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	var b strings.Builder
+	line := func(sec, ms int, format string, args ...any) {
+		fmt.Fprintf(&b, "%s %s\n", at.Add(time.Duration(sec)*time.Second+time.Duration(ms)*time.Millisecond).Format("2006-01-02T15:04:05.0000000Z"), fmt.Sprintf(format, args...))
+	}
+	step := func(name, conclusion string, from, to int) ActionsStep {
+		start, end := at.Add(time.Duration(from)*time.Second), at.Add(time.Duration(to)*time.Second)
+		return ActionsStep{Name: name, Conclusion: conclusion, StartedAt: &start, CompletedAt: &end}
+	}
+	line(0, 0, "##[group]Run lint")
+	line(1, 0, "##[error]tolerated lint error")
+	line(5, 100, "##[group]Run deploy")
+	line(6, 0, "migration 42 failed: column exists")
+	line(9, 500, "##[error]Process completed with exit code 1.")
+	line(9, 600, "##[group]Run report")
+	for i := range 3000 {
+		line(10, 0, "report line %d", i)
+	}
+	line(12, 0, "##[error]report failed too")
+	job := ActionsJob{Steps: []ActionsStep{step("Lint", "success", 0, 1), step("Deploy", "failure", 5, 9), step("Skipped", "skipped", 9, 9), step("Report", "failure", 9, 12)}}
+	failed := failedStep(job)
+	if failed.Name != "Deploy" {
+		t.Fatalf("failed step: %+v", failed)
+	}
+	got, cut, inStep := logExcerpt([]byte(b.String()), failed, 8<<10)
+	want := "[... 2 lines left out ...]\n##[group]Run deploy\nmigration 42 failed: column exists\n##[error]Process completed with exit code 1.\n[... 3002 lines left out ...]"
+	if got != want || !cut || !inStep {
+		t.Fatalf("the failed step: %v %v\n%s", cut, inStep, got)
+	}
+	// Negative control: without the step, the later one's error is what's kept.
+	if got, _, inStep := logExcerpt([]byte(b.String()), ActionsStep{}, 1<<10); inStep || strings.Contains(got, "migration 42") || !strings.HasSuffix(got, "report failed too") {
+		t.Fatalf("no step: %v\n%s", inStep, got)
+	}
+	// A step the kept part of the log no longer holds falls back to the errors.
+	if _, _, inStep := logExcerpt([]byte(b.String()), step("Gone", "failure", 100, 101), 8<<10); inStep {
+		t.Fatal("a step with no lines was found")
+	}
+	// A step too long itself is cut within its own lines.
+	got, _, inStep = logExcerpt([]byte(b.String()), step("Report", "failure", 9, 12), 4<<10)
+	if !inStep || len(got) > 4<<10 || !strings.HasSuffix(got, "report failed too") || strings.Contains(got, "migration 42") {
+		t.Fatalf("a long step: %v %d\n%s", inStep, len(got), got)
+	}
+	// A job stopped rather than failed names the step it was stopped in.
+	if s := failedStep(ActionsJob{Steps: []ActionsStep{step("Build", "success", 0, 1), step("Test", "cancelled", 1, 2)}}); s.Name != "Test" {
+		t.Fatalf("a stopped step: %+v", s)
+	}
+}
+
+func TestParseRun(t *testing.T) {
+	const link = "https://github.com/octo/widgets/actions/runs/12"
+	for in, want := range map[string]runRef{
+		"12":                           {ID: 12},
+		link:                           {Host: "github.com", Repo: "octo/widgets", ID: 12},
+		link + "/":                     {Host: "github.com", Repo: "octo/widgets", ID: 12},
+		link + "/attempts/2":           {Host: "github.com", Repo: "octo/widgets", ID: 12, Attempt: 2},
+		link + "/job/34?pr=5#step:1:2": {Host: "github.com", Repo: "octo/widgets", ID: 12, Job: 34},
+	} {
+		if got, ok := parseRun(in); !ok || got != want {
+			t.Fatalf("%s: %+v %v", in, got, ok)
+		}
+	}
+	for _, in := range []string{"0", "-1", "deploy", "99999999999999999999", "https://github.com/octo/widgets/pull/12", "https://u@github.com/octo/widgets/actions/runs/12", "https://github.com/octo/widgets/actions/runs/12/../13"} {
+		if got, ok := parseRun(in); ok {
+			t.Fatalf("%s was taken: %+v", in, got)
+		}
 	}
 }
 
@@ -312,11 +384,11 @@ func TestReadTailKeepsTheEnd(t *testing.T) {
 // the conclusion, both when check is left out and between two of one name.
 func TestPickJobUsesTheChecksDefinitionOfFailed(t *testing.T) {
 	for conclusion := range badConclusions {
-		got, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}, {ID: 2, Name: "test", Conclusion: conclusion}}, "", 5)
+		got, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}, {ID: 2, Name: "test", Conclusion: conclusion}}, "", "PR #5's head")
 		if err != nil || got.ID != 2 {
 			t.Fatalf("%s, check left out: %+v %v", conclusion, got, err)
 		}
-		got, err = pickJob([]ActionsJob{{ID: 3, Name: "test", Conclusion: conclusion}, {ID: 4, Name: "test", Conclusion: "success"}}, "test", 5)
+		got, err = pickJob([]ActionsJob{{ID: 3, Name: "test", Conclusion: conclusion}, {ID: 4, Name: "test", Conclusion: "success"}}, "test", "PR #5's head")
 		if err != nil || got.ID != 3 {
 			t.Fatalf("%s, a recurring name: %+v %v", conclusion, got, err)
 		}
@@ -327,7 +399,7 @@ func TestPickJobUsesTheChecksDefinitionOfFailed(t *testing.T) {
 		}
 	}
 	// Negative control: a job that passed is not picked as the failed one.
-	if _, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}}, "", 5); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job has failed") {
+	if _, err := pickJob([]ActionsJob{{ID: 1, Name: "build", Conclusion: "success"}}, "", "PR #5's head"); err == nil || !strings.Contains(err.Error(), "no GitHub Actions job has failed") {
 		t.Fatalf("no failed job: %v", err)
 	}
 }

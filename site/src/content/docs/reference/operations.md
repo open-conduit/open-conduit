@@ -324,13 +324,14 @@ Show the state of every check on a PR's head commit, with links to failing ones.
 
 #### `github.checks.log`
 
-Read the failing part of a GitHub Actions job's log on a PR's head, or save the whole log to a file.
+Read the failing part of a GitHub Actions job's log, on a PR's head or in a workflow run you name, or save the whole log to a file.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `check` | string |  | the failed check's name as github.checks shows it; may be left out when exactly one GitHub Actions job failed |
-| `number` | integer |  | the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other |
-| `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
+| `check` | string |  | the failed check's name as github.checks shows it (the job's name, with run); may be left out when exactly one GitHub Actions job failed |
+| `number` | integer |  | the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other unless run is given |
+| `repo` | string |  | the repository (owner/name) the PR or run is in; defaults to the one a run's link names, else this Work's own, else this project's only one |
+| `run` | string |  | a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs |
 | `save_to` | string |  | a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part |
 
 #### `github.context`

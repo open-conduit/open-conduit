@@ -584,11 +584,23 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 // ActionsJob is one GitHub Actions job of a workflow run. Its name is the
 // check's name.
 type ActionsJob struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	HTMLURL    string `json:"html_url"`
+	ID         int64         `json:"id"`
+	RunID      int64         `json:"run_id"`
+	HeadSHA    string        `json:"head_sha"`
+	Name       string        `json:"name"`
+	Status     string        `json:"status"`
+	Conclusion string        `json:"conclusion"`
+	HTMLURL    string        `json:"html_url"`
+	Steps      []ActionsStep `json:"steps"`
+}
+
+// ActionsStep is one step of a job, in the order they ran. Its times are in
+// whole seconds.
+type ActionsStep struct {
+	Name        string     `json:"name"`
+	Conclusion  string     `json:"conclusion"`
+	StartedAt   *time.Time `json:"started_at"`
+	CompletedAt *time.Time `json:"completed_at"`
 }
 
 // HeadJobs are the latest attempt's jobs of every workflow run on a commit.
@@ -599,24 +611,46 @@ func (c *Client) HeadJobs(ctx context.Context, repo, sha string) ([]ActionsJob, 
 	}
 	var jobs []ActionsJob
 	for _, r := range runs {
-		for n := 1; ; n++ {
-			var page struct {
-				TotalCount int          `json:"total_count"`
-				Jobs       []ActionsJob `json:"jobs"`
-			}
-			if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/actions/runs/%d/jobs?filter=latest&per_page=100&page=%d", r.ID, n), nil, &page); err != nil {
-				return nil, err
-			}
-			jobs = append(jobs, page.Jobs...)
-			if len(page.Jobs) < 100 || n*100 >= page.TotalCount {
-				break
-			}
-			if n == 20 {
-				return nil, errors.New("github: workflow jobs exceed the page bound")
-			}
+		of, err := c.RunJobs(ctx, repo, r.ID, 0)
+		if err != nil {
+			return nil, err
 		}
+		jobs = append(jobs, of...)
 	}
 	return jobs, nil
+}
+
+// RunJobs are the jobs of one attempt of a workflow run, the latest when
+// attempt is 0.
+func (c *Client) RunJobs(ctx context.Context, repo string, run, attempt int64) ([]ActionsJob, error) {
+	path := fmt.Sprintf("/actions/runs/%d/jobs?filter=latest&", run)
+	if attempt > 0 {
+		path = fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs?", run, attempt)
+	}
+	var jobs []ActionsJob
+	for n := 1; ; n++ {
+		var page struct {
+			TotalCount int          `json:"total_count"`
+			Jobs       []ActionsJob `json:"jobs"`
+		}
+		if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "%sper_page=100&page=%d", path, n), nil, &page); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, page.Jobs...)
+		if len(page.Jobs) < 100 || n*100 >= page.TotalCount {
+			return jobs, nil
+		}
+		if n == 20 {
+			return nil, errors.New("github: workflow jobs exceed the page bound")
+		}
+	}
+}
+
+// Job is one Actions job by its ID, whichever attempt of its run it is from.
+func (c *Client) Job(ctx context.Context, repo string, id int64) (ActionsJob, error) {
+	var job ActionsJob
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/actions/jobs/%d", id), nil, &job)
+	return job, err
 }
 
 // actionsReadPermissions is what a job log's token is minted with.
