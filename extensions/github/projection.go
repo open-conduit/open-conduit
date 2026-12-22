@@ -196,7 +196,8 @@ func refused(err error) bool {
 
 // Deliver publishes an intent at most once as observed through its marker.
 // It returns the durable record state ("posted", or "attempted"/"pending"
-// when delivery is still in progress or waiting for its marker search).
+// when delivery is still in progress, here or by another caller such as a
+// pass, or waiting for its marker search).
 func (p *Projector) Deliver(ctx context.Context, in Intent) (string, error) {
 	state, err := p.deliver(ctx, in)
 	if (err != nil || state != intentPosted) && p.o.Wake != nil {
@@ -264,19 +265,31 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return rec.State, ErrWriter
 		}
 	}
+	var cur intentRecord
+	claimed := false
 	err = p.transact(ctx, func(tx storage.Tx) error {
-		var cur intentRecord
-		if _, err := p.get(tx, key, &cur); err != nil {
+		cur, claimed = intentRecord{}, false
+		found, err := p.get(tx, key, &cur)
+		if err != nil {
 			return err
 		}
-		if cur.State != rec.State || cur.Attempts != rec.Attempts {
-			return storage.ErrConflict
+		if !found {
+			return storage.ErrConflict // refused by GitHub meanwhile, and forgotten
 		}
+		if cur.State != rec.State || cur.Attempts != rec.Attempts {
+			return nil
+		}
+		claimed = true
 		cur.State, cur.Attempts, cur.AttemptedAt = intentAttempted, cur.Attempts+1, p.o.Now().UTC()
 		return p.put(tx, key, cur)
 	})
 	if err != nil {
 		return rec.State, err
+	}
+	if !claimed {
+		// Another caller (a pass, or the tool call itself) is delivering
+		// this intent, or has: that is its state, not a failure.
+		return cur.State, nil
 	}
 	var posted PostedComment
 	switch {
