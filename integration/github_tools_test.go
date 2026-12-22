@@ -1259,6 +1259,57 @@ func TestGitHubChecksWithoutTheChecksPermission(t *testing.T) {
 	})
 }
 
+// An agent reads a failed run that has no PR, such as a deploy on main, by its
+// ID or link, within the repositories its Work may read.
+func TestGitHubChecksLogOfARun(t *testing.T) {
+	e := newToolsEnv(t)
+	_, w := e.claim("Deploy failed", "", "bug")
+	at := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	e.fake.SetCheck("m1", "build", "completed", "success")
+	e.fake.SetCheck("m1", "deploy-api", "completed", "failure")
+	e.fake.SetJobLog("m1", "deploy-api", []byte("2026-11-21T10:00:00.000Z migration failed\n2026-11-21T10:00:01.000Z ##[error]Process completed with exit code 1.\n"))
+	e.fake.SetJobSteps("m1", "deploy-api",
+		githubtest.Step{Name: "Migrate", Conclusion: "failure", Started: at, Completed: at.Add(time.Second)},
+		githubtest.Step{Name: "Open an issue", Conclusion: "success", Started: at.Add(time.Second), Completed: at.Add(2 * time.Second)})
+	run, jobs := e.fake.GroupRun("m1", "build", "deploy-api")
+	id := strconv.FormatInt(run, 10)
+	link := e.fake.URL + "/" + e.fake.Repo + "/actions/runs/" + id
+	a := e.start(w.ID)
+	refused := func(what, want string, in map[string]any) {
+		t.Helper()
+		if _, err := e.call(a, gh.OpChecksLog, "", in); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	read := func(in map[string]any) {
+		t.Helper()
+		out := e.must(a, gh.OpChecksLog, "", in)
+		if out["check"] != "deploy-api" || out["step"] != "Migrate" || out["sha"] != "m1" || fmt.Sprint(out["run"]) != id || out["pr"] != nil || !strings.Contains(fmt.Sprint(out["log"]), "migration failed") {
+			t.Fatalf("%v: %v", in, out)
+		}
+	}
+	refused("no PR", "pass run", map[string]any{"check": "deploy-api"})
+	read(map[string]any{"run": id})
+	read(map[string]any{"run": link, "check": "deploy-api"})
+	jobLink := link + "/job/" + strconv.FormatInt(jobs[1], 10)
+	read(map[string]any{"run": jobLink})
+	// A link to another of its jobs still answers for the check named.
+	read(map[string]any{"run": link + "/job/" + strconv.FormatInt(jobs[0], 10), "check": "deploy-api"})
+	refused("both", "not both", map[string]any{"run": id, "number": 1})
+	refused("unknown job", "no GitHub Actions job named", map[string]any{"run": id, "check": "nope"})
+	refused("not a run", "run must be", map[string]any{"run": "deploy"})
+	refused("another repository", "isn't a repository", map[string]any{"run": e.fake.URL + "/other/repo/actions/runs/" + id})
+	refused("two repositories", "the run's link is in", map[string]any{"run": link, "repo": "other/repo"})
+	refused("another host", "the run's link is on", map[string]any{"run": "https://example.com/" + e.fake.Repo + "/actions/runs/" + id})
+	refused("another run's job", "isn't one of run", map[string]any{"run": e.fake.URL + "/" + e.fake.Repo + "/actions/runs/1/job/" + strconv.FormatInt(jobs[1], 10)})
+	// Re-running the job leaves the failed attempt readable by its link.
+	e.fake.RerunCheck("m1", "deploy-api")
+	read(map[string]any{"run": link + "/attempts/1"})
+	read(map[string]any{"run": jobLink})
+	refused("the latest attempt", "still in_progress", map[string]any{"run": id, "check": "deploy-api"})
+	e.finish(a, nil)
+}
+
 // An agent reads a failed job's log through the toolbelt: the failing part
 // by default, the whole log to a file, and a clear refusal when the job is
 // ambiguous, unfinished or not readable.

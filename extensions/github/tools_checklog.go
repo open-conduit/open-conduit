@@ -10,10 +10,13 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 )
 
-// OpChecksLog reads a failed GitHub Actions job's log on a PR's head.
+// OpChecksLog reads a failed GitHub Actions job's log, on a PR's head or in a
+// workflow run.
 const OpChecksLog = "github.checks.log"
 
 const (
@@ -26,43 +29,50 @@ const (
 	logLinesAfter  = 5
 	// logTailLines is what an excerpt keeps of a log with no error marker.
 	logTailLines = 200
+	// logMarksRoom is what an excerpt leaves for the lines saying what was
+	// left out before and after a step.
+	logMarksRoom = 128
 )
 
 type checksLogInput struct {
-	Check  string `json:"check,omitempty" doc:"the failed check's name as github.checks shows it; may be left out when exactly one GitHub Actions job failed"`
-	Number int    `json:"number,omitempty" doc:"the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other"`
-	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
+	Check  string `json:"check,omitempty" doc:"the failed check's name as github.checks shows it (the job's name, with run); may be left out when exactly one GitHub Actions job failed"`
+	Number int    `json:"number,omitempty" doc:"the PR whose check to read; defaults to the open PR of this Work's issue, and is required for any other unless run is given"`
+	Run    string `json:"run,omitempty" doc:"a GitHub Actions workflow run to read instead of a PR's checks, such as a deploy or scheduled run on the default branch: its ID, or its link or a link to one of its jobs"`
+	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR or run is in; defaults to the one a run's link names, else this Work's own, else this project's only one"`
 	SaveTo string `json:"save_to,omitempty" doc:"a path the os client saves the whole log to (its last 10 MiB), instead of returning the failing part"`
 }
 
-// checksLog returns the failing part of an Actions job's log on the PR's
-// current head, or saves the whole log. The job is found on that head, in the
-// repository the Work may read, so a call can't name another repository's or
-// another commit's job. The log is CI output: the agent reads it as data.
+// runHint tells a caller with no PR to name what it can name instead.
+const runHint = "; to read a workflow run that has no PR, such as a deploy on the default branch, pass run (its ID or link) instead"
+
+// checksLog returns the failing part of an Actions job's log, or saves the
+// whole log. The job is one on a PR's current head, or one of the workflow
+// run the call names, whatever commit that ran on. Either way it is in a
+// repository the Work may read, so a call can't name another repository's
+// job. The log is CI output: the agent reads it as data.
 func (t *Tools) checksLog(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in checksLogInput
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	src, err := t.pullSource(b, in.Repo)
-	if err != nil {
-		return nil, err
+	in.Check, in.Run = strings.TrimSpace(in.Check), strings.TrimSpace(in.Run)
+	var (
+		src Source
+		job ActionsJob
+		out map[string]any
+		err error
+	)
+	if in.Run != "" {
+		src, job, out, err = t.runJob(ctx, b, in)
+	} else {
+		src, job, out, err = t.headJob(ctx, b, in)
 	}
-	p, err := t.checksPull(ctx, b, src, in.Number)
 	if err != nil {
 		return nil, err
 	}
 	repo, c := src.Settings.Repo, src.Client
-	jobs, err := c.HeadJobs(ctx, repo, p.Head.SHA)
-	if err != nil {
-		return nil, actionsRefusal(repo, err)
-	}
-	job, err := pickJob(jobs, strings.TrimSpace(in.Check), p.Number)
-	if err != nil {
-		return nil, err
-	}
 	if job.Status != "completed" {
-		return nil, refuse("job_running", "%q on PR #%d is still %s, and GitHub has no log for it until it finishes", job.Name, p.Number, job.Status)
+		return nil, refuse("job_running", "%q is still %s, and GitHub has no log for it until it finishes", job.Name, job.Status)
 	}
 	log, size, err := c.JobLog(ctx, repo, job.ID)
 	if err != nil {
@@ -71,12 +81,147 @@ func (t *Tools) checksLog(ctx context.Context, b *bound, data json.RawMessage) (
 	if in.SaveTo != "" {
 		return t.fileResult(ctx, SafeName(job.Name)+".log", "text/plain; charset=utf-8", log, in.SaveTo)
 	}
-	excerpt, cut := logExcerpt(log, maxLogExcerpt)
-	out := map[string]any{"pr": p.Number, "sha": p.Head.SHA, "check": job.Name, "conclusion": job.Conclusion, "url": job.HTMLURL, "size": size, "truncated": cut, "log": excerpt}
-	if cut {
+	step := failedStep(job)
+	excerpt, cut, inStep := logExcerpt(log, step, maxLogExcerpt)
+	for k, v := range map[string]any{"check": job.Name, "conclusion": job.Conclusion, "url": job.HTMLURL, "size": size, "truncated": cut, "log": excerpt} {
+		out[k] = v
+	}
+	if step.Name != "" {
+		out["step"] = step.Name
+	}
+	switch {
+	case cut && inStep:
+		out["note"] = "this is from the failed step's part of the log; pass save_to to save the whole log and search it"
+	case cut:
 		out["note"] = "this is the part around the job's errors; pass save_to to save the whole log and search it"
 	}
 	return out, nil
+}
+
+// headJob is the job a call means on a PR's current head, with what the
+// result says about the PR.
+func (t *Tools) headJob(ctx context.Context, b *bound, in checksLogInput) (Source, ActionsJob, map[string]any, error) {
+	fail := func(err error) (Source, ActionsJob, map[string]any, error) { return Source{}, ActionsJob{}, nil, err }
+	src, err := t.pullSource(b, in.Repo)
+	if err != nil {
+		return fail(err)
+	}
+	p, err := t.checksPull(ctx, b, src, in.Number, runHint)
+	if err != nil {
+		return fail(err)
+	}
+	jobs, err := src.Client.HeadJobs(ctx, src.Settings.Repo, p.Head.SHA)
+	if err != nil {
+		return fail(actionsRefusal(src.Settings.Repo, err))
+	}
+	job, err := pickJob(jobs, in.Check, fmt.Sprintf("PR #%d's head", p.Number))
+	if err != nil {
+		return fail(err)
+	}
+	return src, job, map[string]any{"pr": p.Number, "sha": p.Head.SHA}, nil
+}
+
+// runJob is the job a call means in the workflow run it names, with what the
+// result says about the run.
+func (t *Tools) runJob(ctx context.Context, b *bound, in checksLogInput) (Source, ActionsJob, map[string]any, error) {
+	fail := func(err error) (Source, ActionsJob, map[string]any, error) { return Source{}, ActionsJob{}, nil, err }
+	if in.Number != 0 {
+		return fail(refuse("invalid_input", "pass number (a PR) or run (a workflow run), not both"))
+	}
+	ref, ok := parseRun(in.Run)
+	if !ok {
+		return fail(refuse("invalid_input", "run must be a workflow run's ID or its link (https://<host>/<owner>/<repo>/actions/runs/<id>)"))
+	}
+	repo := strings.TrimSpace(in.Repo)
+	if ref.Repo != "" {
+		if repo != "" && !strings.EqualFold(repo, ref.Repo) {
+			return fail(refuse("invalid_input", "the run's link is in %s, not %s", ref.Repo, repo))
+		}
+		repo = ref.Repo
+	}
+	src, err := t.pullSource(b, repo)
+	if err != nil {
+		return fail(err)
+	}
+	repo, c := src.Settings.Repo, src.Client
+	if ref.Host != "" && !strings.EqualFold(ref.Host, c.host) {
+		return fail(refuse("foreign_link", "the run's link is on %s, and %s is on %s", ref.Host, repo, c.host))
+	}
+	found := func(job ActionsJob) (Source, ActionsJob, map[string]any, error) {
+		return src, job, map[string]any{"run": ref.ID, "sha": job.HeadSHA}, nil
+	}
+	if ref.Job != 0 {
+		job, err := c.Job(ctx, repo, ref.Job)
+		if err != nil {
+			return fail(actionsRefusal(repo, err))
+		}
+		if job.RunID != ref.ID {
+			return fail(refuse("not_found", "job %d isn't one of run %d's", ref.Job, ref.ID))
+		}
+		// A check naming another of the run's jobs is what the caller is after.
+		if in.Check == "" || in.Check == job.Name {
+			return found(job)
+		}
+	}
+	jobs, err := c.RunJobs(ctx, repo, ref.ID, ref.Attempt)
+	if err != nil {
+		return fail(actionsRefusal(repo, err))
+	}
+	job, err := pickJob(jobs, in.Check, fmt.Sprintf("run %d", ref.ID))
+	if err != nil {
+		return fail(err)
+	}
+	return found(job)
+}
+
+// runRef is a workflow run a call names. Host and Repo are empty when it gave
+// only an ID; Attempt and Job are 0 unless its link names them.
+type runRef struct {
+	Host, Repo       string
+	ID, Job, Attempt int64
+}
+
+var runLink = regexp.MustCompile(`^https?://([^/?#@]+)/([\w.-]+/[\w.-]+)/actions/runs/(\d+)(?:/attempts/(\d+))?(?:/job/(\d+))?/?(?:[?#].*)?$`)
+
+// parseRun reads a workflow run's ID, its link, or a link to one of its
+// attempts or jobs.
+func parseRun(s string) (runRef, bool) {
+	if id, err := strconv.ParseInt(s, 10, 64); err == nil {
+		return runRef{ID: id}, id > 0
+	}
+	m := runLink.FindStringSubmatch(s)
+	if m == nil {
+		return runRef{}, false
+	}
+	ref := runRef{Host: m[1], Repo: m[2]}
+	for i, to := range []*int64{&ref.ID, &ref.Attempt, &ref.Job} {
+		if m[3+i] == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(m[3+i], 10, 64)
+		if err != nil || n <= 0 {
+			return runRef{}, false
+		}
+		*to = n
+	}
+	return ref, true
+}
+
+// failedStep is the step that failed a job: the first to fail, since the
+// steps after it only ran to report or clean up. A step whose failure the
+// workflow tolerates (continue-on-error) concludes success, so it isn't one.
+// It is the zero step when GitHub names none.
+func failedStep(j ActionsJob) ActionsStep {
+	var other ActionsStep
+	for _, s := range j.Steps {
+		if s.Conclusion == "failure" {
+			return s
+		}
+		if other.Name == "" && badConclusions[s.Conclusion] {
+			other = s
+		}
+	}
+	return other
 }
 
 // actionsRefusal says what a refused Actions read needs. Minting a token for
@@ -92,10 +237,10 @@ func actionsRefusal(repo string, err error) error {
 // failure.
 func failedJob(j ActionsJob) bool { return badConclusions[j.Conclusion] }
 
-// pickJob is the job a call means. A name can recur on one head (two
-// workflows, or a push and a pull_request run): a failed one is what the
-// caller is after, and the newest of those.
-func pickJob(jobs []ActionsJob, check string, pr int) (ActionsJob, error) {
+// pickJob is the job a call means among those of where, a PR's head or a run.
+// A name can recur on one head (two workflows, or a push and a pull_request
+// run): a failed one is what the caller is after, and the newest of those.
+func pickJob(jobs []ActionsJob, check, where string) (ActionsJob, error) {
 	if check == "" {
 		var names []string
 		for _, j := range jobs {
@@ -105,12 +250,12 @@ func pickJob(jobs []ActionsJob, check string, pr int) (ActionsJob, error) {
 		}
 		switch len(names) {
 		case 0:
-			return ActionsJob{}, refuse("no_failed_job", "no GitHub Actions job has failed on PR #%d's head; a check from another CI keeps its log at the link github.checks gives", pr)
+			return ActionsJob{}, refuse("no_failed_job", "no GitHub Actions job has failed on %s; a check from another CI keeps its log at the link github.checks gives", where)
 		case 1:
 			check = names[0]
 		default:
 			slices.Sort(names)
-			return ActionsJob{}, refuse("missing_field", "several jobs failed on PR #%d; name one as check: %s", pr, strings.Join(names, ", "))
+			return ActionsJob{}, refuse("missing_field", "several jobs failed on %s; name one as check: %s", where, strings.Join(names, ", "))
 		}
 	}
 	var best ActionsJob
@@ -123,7 +268,7 @@ func pickJob(jobs []ActionsJob, check string, pr int) (ActionsJob, error) {
 		}
 	}
 	if best.ID == 0 {
-		return ActionsJob{}, refuse("not_found", "PR #%d's head has no GitHub Actions job named %q; a check from another CI keeps its log at the link github.checks gives", pr, check)
+		return ActionsJob{}, refuse("not_found", "%s has no GitHub Actions job named %q; a check from another CI keeps its log at the link github.checks gives", where, check)
 	}
 	return best, nil
 }
@@ -132,32 +277,58 @@ func pickJob(jobs []ActionsJob, check string, pr int) (ActionsJob, error) {
 var logStamp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z `)
 
 // logExcerpt is the part of a job's log worth reading, within limit bytes,
-// and whether anything was left out: all of a log that fits, else the lines
-// around each line the runner marked ##[error], else the log's end. When
-// that is still over the limit its end is kept, where a failure's summary is.
-func logExcerpt(log []byte, limit int) (string, bool) {
-	text := strings.ToValidUTF8(string(bytes.TrimPrefix(log, []byte("\xef\xbb\xbf"))), "�")
+// whether anything was left out, and whether what is left is the failed
+// step's own. It is all of a log that fits, else what the failed step wrote:
+// a later step that reports the failure or cleans up can log more, and errors
+// of its own. A step that is itself too long, or a log whose step can't be
+// told, is cut to the lines around each line the runner marked ##[error],
+// else to its end. When that is still over the limit its end is kept, where a
+// failure's summary is.
+func logExcerpt(log []byte, step ActionsStep, limit int) (excerpt string, cut, inStep bool) {
+	text := strings.ToValidUTF8(string(bytes.TrimPrefix(log, []byte("\xef\xbb\xbf"))), "\uFFFD")
 	lines := strings.Split(strings.TrimRight(text, "\r\n"), "\n")
+	stamps := make([]time.Time, len(lines))
 	for i, l := range lines {
-		lines[i] = logStamp.ReplaceAllString(strings.TrimRight(l, "\r"), "")
+		l = strings.TrimRight(l, "\r")
+		stamp := logStamp.FindString(l)
+		lines[i] = l[len(stamp):]
+		if at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(stamp)); err == nil {
+			stamps[i] = at
+		} else if i > 0 {
+			stamps[i] = stamps[i-1]
+		}
 	}
 	whole := strings.Join(lines, "\n")
 	if len(whole) <= limit {
-		return whole, false
+		return whole, false, false
+	}
+	from, to := stepLines(lines, stamps, step)
+	inStep = from < to
+	if !inStep {
+		from, to = 0, len(lines)
+	}
+	size := 0
+	for _, l := range lines[from:to] {
+		size += len(l) + 1
 	}
 	keep := make([]bool, len(lines))
 	marked := false
-	for i, l := range lines {
-		if !strings.Contains(l, "##[error]") {
+	for i := from; i < to; i++ {
+		if !strings.Contains(lines[i], "##[error]") {
 			continue
 		}
 		marked = true
-		for k := max(0, i-logLinesBefore); k <= min(len(lines)-1, i+logLinesAfter); k++ {
+		for k := max(from, i-logLinesBefore); k <= min(to-1, i+logLinesAfter); k++ {
 			keep[k] = true
 		}
 	}
-	if !marked {
-		for k := max(0, len(lines)-logTailLines); k < len(lines); k++ {
+	switch {
+	case size <= limit-logMarksRoom:
+		for k := from; k < to; k++ {
+			keep[k] = true
+		}
+	case !marked:
+		for k := max(from, to-logTailLines); k < to; k++ {
 			keep[k] = true
 		}
 	}
@@ -175,7 +346,7 @@ func logExcerpt(log []byte, limit int) (string, bool) {
 		}
 		fmt.Fprintf(&out, "[... %d lines left out ...]\n", i-from)
 	}
-	excerpt := strings.TrimRight(out.String(), "\n")
+	excerpt = strings.TrimRight(out.String(), "\n")
 	if len(excerpt) > limit {
 		const mark = "[... earlier output left out ...]\n"
 		rest := excerpt[len(excerpt)-(limit-len(mark)):]
@@ -185,7 +356,40 @@ func logExcerpt(log []byte, limit int) (string, bool) {
 		}
 		excerpt = mark + strings.ToValidUTF8(rest, "")
 	}
-	return excerpt, true
+	return excerpt, true, inStep
+}
+
+// stepLines is the range of a job log's lines a step wrote, empty when that
+// can't be told. The log doesn't name its steps, so they are matched by time.
+// GitHub gives a step's times in whole seconds: the range can take in a few
+// of its neighbours' lines, but never misses the step's own.
+func stepLines(lines []string, stamps []time.Time, step ActionsStep) (from, to int) {
+	if step.StartedAt == nil {
+		return 0, 0
+	}
+	for from < len(lines) && stamps[from].Before(*step.StartedAt) {
+		from++
+	}
+	if step.CompletedAt == nil {
+		return from, len(lines)
+	}
+	failed := false
+	for to = from; to < len(lines); to++ {
+		if !stamps[to].Before(step.CompletedAt.Add(time.Second)) {
+			break
+		}
+		// In the step's last second, the next step's opening line after an
+		// error ends it. A step that began in that same second is left whole:
+		// the error could be the step's before it.
+		if stamps[to].Before(*step.CompletedAt) || !step.CompletedAt.After(*step.StartedAt) {
+			continue
+		}
+		if failed && (strings.HasPrefix(lines[to], "##[group]Run ") || strings.HasPrefix(lines[to], "Post job cleanup.")) {
+			break
+		}
+		failed = failed || strings.HasPrefix(lines[to], "##[error]")
+	}
+	return from, to
 }
 
 // readTail reads r to its end and returns its last limit bytes and its whole
