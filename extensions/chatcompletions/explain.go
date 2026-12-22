@@ -1,7 +1,6 @@
 package chatcompletions
 
 import (
-	"net/http"
 	"regexp"
 	"strings"
 )
@@ -10,13 +9,12 @@ import (
 // summary, and its remedy, what the operator can do about it. The reason
 // stays the stable code in the result's data; these are for people, so a
 // view shows them as given and never has to know this executor's codes.
-func explain(reason string, status int, detail string) (summary, remedy string) {
+func explain(reason, detail string) (summary, remedy string) {
 	d := strings.ToLower(detail)
-	if (reason == failAuth || reason == failRateLimit || reason == failRequest) && (status == http.StatusPaymentRequired || outOfCredit(d)) {
+	switch reason {
+	case failCredit:
 		return "The model provider's account is out of credit",
 			"Add credit or raise the spending limit on the provider's account, then run the turn again."
-	}
-	switch reason {
 	case reasonConfig:
 		if strings.Contains(d, "api_key_secret did not resolve") {
 			return "No API key resolved for the model provider",

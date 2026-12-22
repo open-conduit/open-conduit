@@ -91,6 +91,7 @@ const (
 	failTimeout   = "timeout"
 	failContext   = "context_limit"
 	failAuth      = "auth"
+	failCredit    = "no_credit"
 	failNotFound  = "not_found"
 	failRequest   = "request_refused"
 	failMalformed = "malformed_reply"
@@ -192,7 +193,8 @@ func (p *endpoint) complete(ctx context.Context, messages []Message, tools []Too
 // an overloaded provider may pass, at the time the provider says to come back
 // (Retry-After) when it names one; a context-length refusal says the
 // conversation outgrew the model; bad credentials or an unknown model
-// won't cure themselves.
+// won't cure themselves. An account out of credit, whatever status says so,
+// is its own reason: a person adds credit rather than a key.
 func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 	detail := providerMessage(data)
 	e := &requestError{Status: resp.StatusCode, Detail: detail}
@@ -210,7 +212,26 @@ func (p *endpoint) statusError(resp *http.Response, data []byte) error {
 	default:
 		e.Reason = failRequest
 	}
+	switch e.Reason {
+	case failAuth, failRateLimit, failRequest:
+		if e.Status == http.StatusPaymentRequired || outOfCredit(strings.ToLower(detail)) {
+			e.Reason = failCredit
+		}
+	}
 	return e
+}
+
+// permanent reports a refusal trying again won't cure: the credentials, an
+// account the provider refuses for its credit, or an unknown model. A quota
+// refused as a rate limit (429) is tried again.
+func (e *requestError) permanent() bool {
+	switch e.Reason {
+	case failAuth, failNotFound:
+		return true
+	case failCredit:
+		return e.Status == http.StatusPaymentRequired || e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
+	}
+	return false
 }
 
 // contextLimit reports a refusal that names the model's context length.
@@ -307,6 +328,10 @@ func decodeReply(data []byte) (reply, error) {
 			_ = json.Unmarshal(body.Error, &e)
 			detail := providerMessage(data)
 			switch code := strings.Trim(string(e.Code), `"`); {
+			case code == "401" || code == "403":
+				return reply{}, &requestError{Reason: failAuth, Status: status(code), Detail: detail}
+			case code == "402" || outOfCredit(strings.ToLower(detail)):
+				return reply{}, &requestError{Reason: failCredit, Status: status(code), Detail: detail}
 			case code == "429" || strings.Contains(code, "rate"):
 				return reply{}, &requestError{Reason: failRateLimit, Detail: detail}
 			case contextLimit(detail):
@@ -340,6 +365,15 @@ func decodeReply(data []byte) (reply, error) {
 		}
 	}
 	return r, nil
+}
+
+// status is an error body's HTTP code, 0 when it isn't one.
+func status(code string) int {
+	n, err := strconv.Atoi(code)
+	if err != nil || n < 100 || n > 599 {
+		return 0
+	}
+	return n
 }
 
 // textContent is a message's content as text: a string, the text parts

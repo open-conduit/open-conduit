@@ -431,10 +431,7 @@ type injected struct {
 
 // attemptState is what one attempt accumulates for its result.
 type attemptState struct {
-	d data
-	// status is the HTTP status of the request that failed the attempt,
-	// when one did.
-	status   int
+	d        data
 	consumed []domain.ID
 	// publish writes the conversation as the attempt's transcript, once
 	// there is one.
@@ -601,8 +598,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 			if re.ResetAt != nil {
 				hint = &extension.RetryHint{ResetAt: re.ResetAt}
 			}
-			s.status = re.Status
-			return s.fail(rn, re.Reason, re.Error(), hint, re.Reason == failAuth || re.Reason == failNotFound)
+			return s.fail(rn, re.Reason, re.Error(), hint, re.permanent())
 		}
 		for _, ev := range folded {
 			if !slices.Contains(s.consumed, ev) {
@@ -875,7 +871,7 @@ func (s *attemptState) cancelled(rn *run, cause error) extension.Result {
 // and remedy the reason in plain words and what to do about it.
 func (s *attemptState) fail(rn *run, reason, detail string, hint *extension.RetryHint, permanent bool) extension.Result {
 	detail = truncate(redact(detail), 1000)
-	summary, remedy := explain(reason, s.status, detail)
+	summary, remedy := explain(reason, detail)
 	s.d.Reason, s.d.Detail, s.d.Remedy = reason, detail, remedy
 	return s.result(rn, domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, hint, permanent && hint == nil)
 }
