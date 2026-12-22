@@ -52,6 +52,7 @@ func carried[T, W any](from func(T) W, back func(W) T) carriedCase {
 func TestWireCarriesEveryContractField(t *testing.T) {
 	cases := []carriedCase{
 		carried(protocol.FromAccepted, protocol.AcceptedEvent.Domain),
+		carried(protocol.FromAction, protocol.Action.Extension),
 		carried(protocol.FromActionTarget, protocol.ActionTarget.Extension),
 		carried(protocol.FromAuthority, protocol.Authority.Extension),
 		carried(protocol.FromContainerCreated, protocol.ContainerCreated.Extension),
