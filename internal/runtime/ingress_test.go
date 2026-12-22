@@ -1035,7 +1035,7 @@ func TestIngressProviderFailureKeepsItsCause(t *testing.T) {
 		want    runtime.IngressFailure
 	}{
 		// An already-expired page deadline: the fixture sees ctx done at once.
-		{"timeout", nil, time.Nanosecond, runtime.IngressFailure{Class: "timeout", Code: "timeout", Message: "no page within 1ns"}},
+		{"timeout", nil, time.Nanosecond, runtime.IngressFailure{Class: "timeout", Code: "timeout", Message: "no answer within 1ns"}},
 		{"cancelled", context.Canceled, 0, runtime.IngressFailure{Class: "cancelled", Code: "cancelled"}},
 		{"transport", fmt.Errorf("call: %w", protocol.ErrTransport), 0, runtime.IngressFailure{Class: "transport", Code: "transport_closed", Message: "the package's connection closed during the call"}},
 		{"protocol", protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight"), 0, runtime.IngressFailure{Class: "protocol", Code: "overloaded", Message: "too many requests in flight"}},
@@ -1058,6 +1058,10 @@ func TestIngressProviderFailureKeepsItsCause(t *testing.T) {
 			result, err := r.Reconcile(ctx, "source_a")
 			if !errors.Is(err, runtime.ErrIngressProvider) || result.ErrorCode != "provider_failed" || result.Failure == nil || *result.Failure != tc.want {
 				t.Fatalf("result %+v (failure %+v), err %v; want %+v", result, result.Failure, err, tc.want)
+			}
+			// A pushed delivery's failure says the same.
+			if _, err := r.Push(ctx, "source_a", extension.Delivery{ID: "pushed", ReceivedAt: ingressTime}); !errors.Is(err, runtime.ErrIngressProvider) || !strings.HasSuffix(err.Error(), ": "+tc.want.String()) || strings.Contains(err.Error(), "token=abc") {
+				t.Fatalf("push: %v; want its cause, %s", err, tc.want)
 			}
 			status := ingressStatus(t, r, "source_a")
 			if status.LastError != "provider_failed" || status.Failure == nil || *status.Failure != tc.want {

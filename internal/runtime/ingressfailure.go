@@ -9,11 +9,11 @@ import (
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
-// Provider failure classes: what kind of failure a reconcile page met, so
-// an operator can tell a slow provider from a broken package or an upstream
-// refusal without reading the provider's code.
+// Provider failure classes: what kind of failure a reconcile page or a
+// pushed delivery met, so an operator can tell a slow provider from a broken
+// package or an upstream refusal without reading the provider's code.
 const (
-	// IngressFailureTimeout: the provider gave no page within PageTimeout.
+	// IngressFailureTimeout: the provider gave no answer within PageTimeout.
 	IngressFailureTimeout = "timeout"
 	// IngressFailureCancelled: the call was cancelled, by the daemon
 	// stopping or by the provider's side.
@@ -56,12 +56,13 @@ func (f IngressFailure) String() string {
 	return out
 }
 
-// classifyProviderFailure names the failure of one reconcile call. parent is
-// the scan's own context and call the page's, bounded by timeout.
+// classifyProviderFailure names the failure of one provider call. parent is
+// the scan's or delivery's own context and call the provider's, bounded by
+// timeout.
 func classifyProviderFailure(parent, call context.Context, err error, timeout time.Duration) *IngressFailure {
 	switch {
 	case parent.Err() == nil && errors.Is(call.Err(), context.DeadlineExceeded):
-		return &IngressFailure{Class: IngressFailureTimeout, Code: IngressFailureTimeout, Message: "no page within " + timeout.String()}
+		return &IngressFailure{Class: IngressFailureTimeout, Code: IngressFailureTimeout, Message: "no answer within " + timeout.String()}
 	case parent.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		return &IngressFailure{Class: IngressFailureCancelled, Code: IngressFailureCancelled}
 	case errors.Is(err, protocol.ErrTransport):
