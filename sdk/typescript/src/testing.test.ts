@@ -515,9 +515,9 @@ test("a delivery whose observations carry an undeclared schema accepts nothing",
   assert.equal(host.events().length, 1);
 });
 
-test("a commit under a lease applies only while it is held", async (ctx) => {
-  const held = { execution_id: "x", owner: "host", epoch: 2 };
-  const ext = extension("fence", { version: "0.1.0" }).operation("fence.put", {
+/** Puts a value under the lease of an epoch of attempt x. */
+const fence = (held: { execution_id: string; owner: string; epoch: number }) =>
+  extension("fence", { version: "0.1.0" }).operation("fence.put", {
     input: t.object({ epoch: t.integer(), value: t.string() }),
     handler: async ({ epoch, value }, { host }) => {
       await host.commit({
@@ -527,7 +527,10 @@ test("a commit under a lease applies only while it is held", async (ctx) => {
       return {};
     },
   });
-  const host = await testHost(ext, { leases: [held] });
+
+test("a commit under a lease applies only while it is held", async (ctx) => {
+  const held = { execution_id: "x", owner: "host", epoch: 2 };
+  const host = await testHost(fence(held), { leases: [held] });
   ctx.after(() => host.close());
   await host.operation("fence.put", { epoch: 2, value: "newer" });
   await assert.rejects(
@@ -535,4 +538,15 @@ test("a commit under a lease applies only while it is held", async (ctx) => {
     (err) => err instanceof ProtocolError && err.code === Code.LeaseLost,
   );
   assert.equal(host.kvText("fence", "k"), "newer");
+});
+
+test("a commit under a lease is refused on a host that can't check one", async (ctx) => {
+  const held = { execution_id: "x", owner: "host", epoch: 2 };
+  const host = await testHost(fence(held), { ignoreLeases: true });
+  ctx.after(() => host.close());
+  await assert.rejects(
+    host.operation("fence.put", { epoch: 2, value: "unfenced" }),
+    (err) => err instanceof ProtocolError && err.code === Code.Unsupported,
+  );
+  assert.equal(host.kvText("fence", "k"), undefined);
 });

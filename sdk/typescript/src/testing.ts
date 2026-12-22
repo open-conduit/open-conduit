@@ -215,6 +215,8 @@ export interface TestHostOptions {
   retries?: Record<string, RetryStatus>;
   /** The attempts' leases that are held: a kv.commit naming another is lease_lost. */
   leases?: LeaseRef[];
+  /** Drop a kv.commit's lease unread, as a host that predates it does. */
+  ignoreLeases?: boolean;
   /** Secret values an entry may resolve, by scope. */
   secrets?: Record<string, Record<string, string>>;
   /** Secret values of a connection in a scope. */
@@ -2472,7 +2474,7 @@ export class TestHost {
       case "kv.commit": {
         const p = params(KVCommitParams, raw);
         this.#checkBatch(p.checks ?? [], p.puts ?? [], p.deletes ?? []);
-        const lease = p.lease;
+        const lease = this.#o.ignoreLeases ? undefined : p.lease;
         if (lease === undefined) {
           if ((p.puts?.length ?? 0) + (p.deletes?.length ?? 0) === 0)
             throw invalid("empty batch");

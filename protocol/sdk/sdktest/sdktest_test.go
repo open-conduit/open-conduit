@@ -436,4 +436,8 @@ func TestLeaseFencesTransactions(t *testing.T) {
 	if err := try(context.Background(), sdk.NewHost(conn), storage.Guard{Lease: &held}, "x"); !errors.Is(err, extension.ErrUnsupported) {
 		t.Fatalf("a host that can't fence: %v, want ErrUnsupported", err)
 	}
+	ref := protocol.FromLeaseRef(held)
+	if err := sdk.NewHost(conn).Commit(context.Background(), protocol.KVCommitParams{Lease: &ref, Puts: []protocol.KVPut{{Namespace: "acme.things", Key: "a", Value: []byte("x")}}}); !errors.Is(err, extension.ErrUnsupported) {
+		t.Fatalf("a direct commit on a host that can't fence: %v, want ErrUnsupported", err)
+	}
 }

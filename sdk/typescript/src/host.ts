@@ -105,9 +105,7 @@ export interface Batch {
 
 /**
  * A batch, and the attempt's lease it is written under: the host applies it
- * only while that lease is held. A batch of only a lease asks whether it is;
- * a host too old to check one refuses that as invalid, where it would apply
- * a batch with writes unfenced.
+ * only while that lease is held. A batch of only a lease asks whether it is.
  */
 export interface Commit extends Batch {
   lease?: LeaseRef;
@@ -209,9 +207,24 @@ export class Host {
 
   /**
    * Applies a batch atomically; a failed check throws ProtocolError conflict,
-   * and a lease no longer held lease_lost.
+   * and a lease no longer held lease_lost. On a host that can't check a lease
+   * a commit with one throws unsupported and writes nothing.
    */
   async commit(b: Commit, signal?: AbortSignal): Promise<void> {
+    if (b.lease) {
+      // A host that predates the field would drop it and write unfenced, but
+      // refuses a batch of nothing else as empty, so ask that first.
+      try {
+        await this.call("kv.commit", { lease: b.lease }, Empty, signal);
+      } catch (err) {
+        if (err instanceof ProtocolError && err.code === Code.Invalid)
+          throw new ProtocolError(
+            Code.Unsupported,
+            "this host can't fence a commit with a lease",
+          );
+        throw err;
+      }
+    }
     const { puts, ...rest } = batchFields(b);
     await this.call(
       "kv.commit",
