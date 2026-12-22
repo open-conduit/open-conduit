@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -56,6 +57,33 @@ func GuardedArtifacts(s *Scheduler, a storage.Artifacts) storage.Artifacts {
 // tests of how renewals are batched.
 func RenewingScheduler(store storage.Store, now func() time.Time, lease time.Duration) *Scheduler {
 	return &Scheduler{store: store, now: now, options: SchedulerOptions{LeaseDuration: lease}}
+}
+
+// ForgetSubscriptionIndex leaves the subscriptions as a daemon from before
+// their index writes them; ready keeps the record that it was built.
+func ForgetSubscriptionIndex(tx storage.Tx, ready bool) error {
+	rows, err := tx.List(activeSubscriptionNamespace, "")
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if err = tx.Delete(activeSubscriptionNamespace, row.Key); err != nil {
+			return err
+		}
+	}
+	if ready {
+		return putJSON(tx, indexNamespace, subscriptionsReady, true)
+	}
+	if err = tx.Delete(indexNamespace, subscriptionsReady); errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// IndexedSubscriptions is how many subscriptions the index names.
+func IndexedSubscriptions(tx storage.Tx) (int, error) {
+	rows, err := tx.List(activeSubscriptionNamespace, "")
+	return len(rows), err
 }
 
 // QueuedRenewals is how many renewals wait for the next batch.

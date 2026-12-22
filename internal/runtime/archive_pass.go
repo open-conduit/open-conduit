@@ -71,7 +71,9 @@ func (s *Scheduler) ArchiveEvents(ctx context.Context, policy ArchivePolicy, lim
 	}
 	var page, candidates []domain.AcceptedEvent
 	var kept map[string]int
-	if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	// Choosing the page only reads, and the transaction that retires it
+	// decides again, so the choice reads a View, off the writer lock (#1130).
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		page, candidates, kept = nil, nil, map[string]int{}
 		var cursor uint64
 		if er := getJSON(tx, archiveNamespace, archiveCursorKey, &cursor); er != nil && !errors.Is(er, storage.ErrNotFound) {

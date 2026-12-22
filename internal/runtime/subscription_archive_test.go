@@ -179,3 +179,42 @@ func TestDependencyHoldsItsPlaceWhenTheArchiveFails(t *testing.T) {
 		t.Fatalf("the scan passed the archived Event by during the outage: %+v", aliases)
 	}
 }
+
+// A subscription an older daemon made is in no index, whether the index was
+// never built or was built before that daemon ran again. A new Scheduler
+// still scans it, and it leaves the index when it ends.
+func TestDependencyFromBeforeTheIndexIsStillMet(t *testing.T) {
+	for name, ready := range map[string]bool{"unbuilt": false, "rolledback": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f, read, request, archive, _ := retiredDependency(t, name)
+			fail := true
+			with := func(o *runtime.SchedulerOptions) { o.EventArchive = failingArchive{archive, &fail} }
+			if err := archiveScheduler(t, f, with).Subscribe(ctx, request); err != nil {
+				t.Fatal(err)
+			}
+			indexed := func() (n int) {
+				t.Helper()
+				routingRead(t, f, func(tx storage.Tx) (err error) {
+					n, err = runtime.IndexedSubscriptions(tx)
+					return err
+				})
+				return n
+			}
+			if n := indexed(); n != 1 {
+				t.Fatalf("a new subscription left %d in the index, want 1", n)
+			}
+			routingRead(t, f, func(tx storage.Tx) error { return runtime.ForgetSubscriptionIndex(tx, ready) })
+			fail = false
+			if err := archiveScheduler(t, f, with).ReconcileSubscriptions(ctx, 10); err != nil {
+				t.Fatal(err)
+			}
+			if _, aliases := aliasesOf(t, f, read); len(aliases) != 1 {
+				t.Fatalf("a subscription outside the index was never scanned: %+v", aliases)
+			}
+			if n := indexed(); n != 0 {
+				t.Fatalf("the met subscription left %d in the index", n)
+			}
+		})
+	}
+}

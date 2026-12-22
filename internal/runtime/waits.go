@@ -184,7 +184,7 @@ func (s *Scheduler) registerDeclaredWait(ctx context.Context, ref domain.LeaseRe
 // the entry for the next pass.
 func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int) error {
 	var rows []storage.Entry
-	if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		var er error
 		rows, er = tx.List(pendingSubscriptionNamespace, "")
 		return er
@@ -630,7 +630,7 @@ func unblockWaitsInTx(tx storage.Tx, now time.Time, limits CausalLimits, work, r
 			}
 			if sub.Request.WaitID == wait.ID && !sub.Active {
 				sub.Active = true
-				if err = putJSON(tx, subscriptionNamespace, row.Key, sub); err != nil {
+				if err = putSubscriptionInTx(tx, row.Key, sub); err != nil {
 					return err
 				}
 			}
@@ -903,18 +903,14 @@ type unansweredEvent struct {
 }
 
 func disableWaitSubscriptionsInTx(tx storage.Tx, id domain.ID) error {
-	rows, err := tx.List(subscriptionNamespace, "")
+	active, err := activeSubscriptionsInTx(tx)
 	if err != nil {
 		return err
 	}
-	for _, row := range rows {
-		var sub subscription
-		if err = json.Unmarshal(row.Value, &sub); err != nil {
-			return err
-		}
-		if sub.Request.WaitID == id && sub.Active {
-			sub.Active = false
-			if err = putJSON(tx, subscriptionNamespace, row.Key, sub); err != nil {
+	for _, a := range active {
+		if a.sub.Request.WaitID == id {
+			a.sub.Active = false
+			if err = putSubscriptionInTx(tx, a.key, a.sub); err != nil {
 				return err
 			}
 		}
@@ -1068,7 +1064,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		if wait.State != domain.WaitActive {
 			return storage.ErrInvalid
 		}
-		if er = putJSON(tx, subscriptionNamespace, key, sub); er != nil {
+		if er = putSubscriptionInTx(tx, key, sub); er != nil {
 			return er
 		}
 		// With an archive the scan runs after this commit (below). Without
@@ -1108,7 +1104,7 @@ var ErrDependencyArchiveUnavailable = errors.New("runtime: dependency could not 
 // transaction so that no write waits on the archive.
 func (s *Scheduler) reconcileSubscription(ctx context.Context, key string, sub subscription) ([]*DependencyFilterError, error) {
 	var scopes []domain.Scope
-	if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		var er error
 		scopes, er = captureAliasScopesInTx(tx, sub.Request.SourceScopeID, sub.TargetScopeID)
 		return er
@@ -1187,15 +1183,21 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 	if limit < 1 || limit > 200 {
 		return storage.ErrInvalid
 	}
+	if err := s.indexSubscriptions(ctx); err != nil {
+		return err
+	}
 	if err := s.installPendingSubscriptions(ctx, limit); err != nil {
 		return err
 	}
-	var rows []storage.Entry
+	var rows []activeSubscription
 	var cursor string
-	if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	// Choosing what to scan only reads, and each scan's own transaction
+	// checks its subscription again, so the choice reads a View, off the
+	// writer lock (#1130).
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		cursor = ""
 		var er error
-		rows, er = tx.List(subscriptionNamespace, "")
+		rows, er = activeSubscriptionsInTx(tx)
 		if er != nil {
 			return er
 		}
@@ -1207,14 +1209,14 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 	}); err != nil {
 		return err
 	}
-	ordered := make([]storage.Entry, 0, len(rows))
+	ordered := make([]activeSubscription, 0, len(rows))
 	for _, row := range rows {
-		if row.Key > cursor {
+		if row.key > cursor {
 			ordered = append(ordered, row)
 		}
 	}
 	for _, row := range rows {
-		if row.Key <= cursor {
+		if row.key <= cursor {
 			ordered = append(ordered, row)
 		}
 	}
@@ -1230,13 +1232,7 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 	down := map[string]bool{}
 	skipped := -1
 	for i, row := range rows {
-		var sub subscription
-		if err := json.Unmarshal(row.Value, &sub); err != nil {
-			return err
-		}
-		if !sub.Active {
-			continue
-		}
+		sub := row.sub
 		if sub.Request.Filter != nil && down[sub.Request.Namespace] {
 			if skipped < 0 {
 				skipped = i
@@ -1248,11 +1244,11 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 		}
 		count++
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
-			return putJSON(tx, waitNamespace, "subscription_cursor", row.Key)
+			return putJSON(tx, waitNamespace, "subscription_cursor", row.key)
 		}); err != nil {
 			return err
 		}
-		failed, err := s.reconcileSubscription(ctx, row.Key, sub)
+		failed, err := s.reconcileSubscription(ctx, row.key, sub)
 		if errors.Is(err, ErrDependencyArchiveUnavailable) {
 			unanswered = append(unanswered, err)
 			continue
@@ -1272,7 +1268,7 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 		// back just before the first, so they aren't always behind the
 		// subscription that tripped the breaker.
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
-			return putJSON(tx, waitNamespace, "subscription_cursor", rows[skipped-1].Key)
+			return putJSON(tx, waitNamespace, "subscription_cursor", rows[skipped-1].key)
 		}); err != nil {
 			return err
 		}
@@ -1299,7 +1295,7 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 	}
 	if wait.State != domain.WaitActive || work.State.Terminal() {
 		sub.Active = false
-		return nil, putJSON(tx, subscriptionNamespace, key, sub)
+		return nil, putSubscriptionInTx(tx, key, *sub)
 	}
 	all, err := tx.Events(sub.Checkpoint, 0)
 	if err != nil {
@@ -1330,7 +1326,7 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 				failed = append(failed, f)
 				if f.Held {
 					sub.Checkpoint = before
-					return failed, putJSON(tx, subscriptionNamespace, key, sub)
+					return failed, putSubscriptionInTx(tx, key, *sub)
 				}
 				continue
 			}
@@ -1360,7 +1356,7 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 			return nil, er
 		}
 		// A refused branch is diagnosed and checkpointed, never retried in a tight loop.
-		if er = putJSON(tx, subscriptionNamespace, key, sub); er != nil {
+		if er = putSubscriptionInTx(tx, key, *sub); er != nil {
 			return nil, er
 		}
 		if _, er = WakeWaitInTx(tx, s.now(), s.options.CausalLimits, wait.ID); er != nil {
@@ -1375,7 +1371,7 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 			break
 		}
 	}
-	return failed, putJSON(tx, subscriptionNamespace, key, sub)
+	return failed, putSubscriptionInTx(tx, key, *sub)
 }
 
 // unansweredInTx counts one more pass whose filter couldn't answer about
