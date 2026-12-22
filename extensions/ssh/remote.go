@@ -15,12 +15,13 @@ import (
 // stub), secrets (removed by the stub before anything runs), started (the
 // host's time the helper started it, so a recovered run is proved against
 // the host's clock), pid (the stub's, the leader of its own session and
-// group), stamp (when its upload finished: anything newer comes
-// back), exit (the stub's status), attached (the nonce of the helper a
-// reattach gave the run, once one has: no other helper acts for it), and
-// stdout and stderr: what the run writes to each, kept on the remote
-// rather than on the helper's connection, so a run outlives the helper
-// with its output whole and a reattached helper relays all of it.
+// group), stamp (when its upload finished: anything newer comes back, and
+// the upload ends only once the clock has passed it), exit (the stub's
+// status), attached (the nonce of the helper a reattach gave the run, once
+// one has: no other helper acts for it), and stdout and stderr: what the
+// run writes to each, kept on the remote rather than on the helper's
+// connection, so a run outlives the helper with its output whole and a
+// reattached helper relays all of it.
 
 // runsDir is where a remote keeps its runs' records, under its home.
 const runsDir = ".open-conduit/runs"
@@ -82,12 +83,23 @@ for d in "$D"/*/; do [ -d "$d" ] || continue; id=${d%/}; id=${id##*/}; show "$id
 [ ! -e "$d" ] || { echo "run $1 exists" >&2; exit 3; }
 mkdir -p "$d" && tar -xf - -C "$d"`
 	// scriptUpload <id> <root>...: the roots replaced by a tar on stdin,
-	// then the stamp.
+	// then the stamp. Files are stamped from a clock that advances only
+	// every few milliseconds, and find has no portable test for "not older",
+	// so a file the run changed in the stamp's own tick would look
+	// unchanged. The upload ends only once a file written after the stamp
+	// is newer than it; each try stamps again, so a clock set back can't
+	// hold it up.
 	scriptUpload = `d="$D/$1"; shift
 [ -f "$d/record.json" ] || { echo "no run records" >&2; exit 3; }
 for r in "$@"; do guard "$r"; done
 for r in "$@"; do rm -rf -- "$R$r" || exit 3; done
-mkdir -p "$R/" && tar -xf - -C "$R/" && : > "$d/stamp"`
+mkdir -p "$R/" && tar -xf - -C "$R/" || exit 3
+while :; do
+  echo > "$d/stamp" && sleep 0.01 && echo > "$d/tick" || exit 3
+  n=$(find "$d/tick" -newer "$d/stamp") || exit 3
+  if [ -n "$n" ]; then break; fi
+done
+rm -f "$d/tick"`
 	// scriptRun <id> <started> <kept> [<proxy port>]: starts the run's stub
 	// in a session of its own, with the port its gateway's proxy is
 	// forwarded to on the remote's loopback, records its PID and waits for

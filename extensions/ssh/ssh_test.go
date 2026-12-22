@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -262,6 +263,72 @@ func TestDownloadHasNoAppleDouble(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(f.ws, "._tagged.txt")); !os.IsNotExist(err) {
 		t.Fatalf("an AppleDouble file came back with the run's: %v", err)
+	}
+}
+
+// #1124: a file changed in the clock tick of the upload's stamp isn't newer
+// than it, so the upload must not finish within that tick. The remote's
+// find is given a first probe with the stamp's own time, as one written in
+// the same tick has.
+func TestUploadOutlastsTheStampsTick(t *testing.T) {
+	f := newFakeRemote(t)
+	bin, log := filepath.Join(filepath.Dir(f.root), "bin"), filepath.Join(filepath.Dir(f.root), "find.log")
+	write(t, filepath.Join(bin, "find"), `#!/bin/sh
+case $1 in */tick)
+  if [ ! -e `+quote(log)+` ]; then touch -r "$3" "$1"; fi
+  n=$(/usr/bin/find "$@"); echo "newer:${n##*/}" >> `+quote(log)+`
+  if [ -n "$n" ]; then echo "$n"; fi; exit 0;;
+esac
+exec /usr/bin/find "$@"
+`, 0o700)
+	if _, err := f.bind(nil).Launch(context.Background(), f.needs(), f.launch("true")); err != nil {
+		t.Fatal(err)
+	}
+	got := read(t, log)
+	if !strings.HasPrefix(got, "newer:\n") || !strings.HasSuffix(got, "newer:tick\n") {
+		t.Fatalf("the probes were %q, want the one in the stamp's tick refused and the last one newer", got)
+	}
+}
+
+// A run's change that keeps a file's size, time to the second and mode
+// still comes back, and one the run left alone doesn't undo the host's.
+func TestApplyComparesContent(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	ws := filepath.Join(tmp, "ws")
+	if err := os.Mkdir(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Unix(1_700_000_000, 0)
+	changed, same := filepath.Join(ws, "changed"), filepath.Join(ws, "same")
+	for _, path := range []string{changed, same} {
+		write(t, path, "before", 0o644)
+		if err := os.Chtimes(path, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifest, err := writeTree(io.Discard, []string{ws}, nil, []string{ws}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, same, "host's", 0o644)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for path, data := range map[string]string{changed: "after!", same: "before"} {
+		_ = tw.WriteHeader(&tar.Header{Name: "." + path, Typeflag: tar.TypeReg, Size: int64(len(data)), Mode: 0o644, ModTime: at.Add(time.Millisecond)})
+		_, _ = tw.Write([]byte(data))
+	}
+	_ = tw.Close()
+	if err := Apply(&buf, map[string]bool{ws: true, changed: true, same: true}, manifest, []string{ws}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, changed); got != "after!" {
+		t.Errorf("the run's same-size change is %q on the host", got)
+	}
+	if got := read(t, same); got != "host's" {
+		t.Errorf("a file the run left alone replaced the host's: %q", got)
+	}
+	if entries, _ := os.ReadDir(ws); len(entries) != 2 {
+		t.Errorf("Apply left %v, want the two files", entries)
 	}
 }
 
