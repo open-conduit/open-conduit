@@ -268,7 +268,9 @@ type MaintainReport struct {
 
 // Maintain is the executor's host-driven housekeeping, safe to repeat and
 // after restart: it releases the continuity of Work that became terminal (or
-// no longer exists), since it runs no further segments.
+// no longer exists), since it runs no further segments. Work it can't read
+// because its scope is hidden from it (disabled, or no longer bound to this
+// executor) may run again, so its continuity stays.
 func (e *Executor) Maintain(ctx context.Context) (MaintainReport, error) {
 	var report MaintainReport
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: e.o.Now()}, func(tx storage.Tx) error {
@@ -282,12 +284,9 @@ func (e *Executor) Maintain(ctx context.Context) (MaintainReport, error) {
 			if json.Unmarshal(entry.Value, &rec) != nil || rec.Work == "" {
 				continue
 			}
-			w, err := tx.Work(rec.Work)
-			switch {
-			case errors.Is(err, storage.ErrNotFound):
-			case err != nil:
+			if over, err := ended(tx, rec); err != nil {
 				return err
-			case !w.State.Terminal():
+			} else if !over {
 				continue
 			}
 			if err := tx.Delete(e.o.Namespace, workKey(rec.Work)); err != nil {
@@ -298,6 +297,27 @@ func (e *Executor) Maintain(ctx context.Context) (MaintainReport, error) {
 		return nil
 	})
 	return report, err
+}
+
+// ended says the record's Work is finished or gone. The host answers not
+// found for Work in a scope hidden from the package as it does for Work that
+// is gone, so not found counts only while the Work's scope can be read.
+func ended(tx storage.Tx, rec record) (bool, error) {
+	w, err := tx.Work(rec.Work)
+	if err == nil {
+		return w.State.Terminal(), nil
+	}
+	if !errors.Is(err, storage.ErrNotFound) {
+		return false, err
+	}
+	if rec.Scope == "" {
+		return false, nil
+	}
+	_, err = tx.Scope(rec.Scope)
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // ErrNoSession means the Work has no Claude Code session to attach to. It

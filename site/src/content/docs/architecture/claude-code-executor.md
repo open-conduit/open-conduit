@@ -82,6 +82,7 @@ The data never carries the session or the handoff note. Usage maps to `extension
 
 Continuity lives in namespaced coordination KV (the package's own `claude-code`, key `work/<work id>`). Core never interprets it. It holds:
 
+- the Work's scope
 - the session and past sessions
 - the count of turns that ended with a status
 - the handoff note and the last state
@@ -101,7 +102,7 @@ The resume and handoff rules are:
 - A session is *cold* when its last turn ended more than `handoff_minutes` ago (default 55). A cold session follows `cold_turns`: `handoff` (the default, and what the playbook tells agents to expect) starts a fresh session from the note, `resume` resumes it.
 - `Attach` returns `claude --resume <session>` in the workspace and clears the note, so the next turn resumes even when cold. It implements the public `extension.AttachExecutor`; Work without a session returns `ErrNoSession`, which wraps `extension.ErrNothingToAttach`.
 
-**Release.** `Maintain` releases terminal Work's continuity. Records written while the handoff experiment ran may still carry a trial and feedback questions; they are ignored.
+**Release.** `Maintain` releases the continuity of Work that is finished or gone. The host answers not found for Work in a scope hidden from the package (disabled, or with no binding left on it) as it does for Work that is gone, so `Maintain` takes Work it can't find as gone only while the record's scope can be read; otherwise the continuity stays, and the Work carries on when its scope is back. Records written while the handoff experiment ran may still carry a trial and feedback questions; they are ignored.
 
 Telemetry goes to `Options.Report`. The executor's extension (`claudecode.NewExtension`, served as a package through `inproc.Executing`) writes it to its own log, `logs/claude-code.jsonl` in its package's state directory (`<state>/extensions/claude-code`, through `inproc.Host.OpenLog`, rotated by size like the daemon's own logs, `sdk.RotatingLog`), outside core, as one `agent_turn` record per turn. A record carries `context_tokens` (the session's context when the turn ended) and, for a handoff turn, `handoff_reason`: `size`, `cold` or `missing` (the session's transcript was gone). Its housekeeping (`Maintain`) is the extension's `maintain` task, every 30 seconds.
 
