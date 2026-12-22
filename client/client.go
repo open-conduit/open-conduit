@@ -724,6 +724,40 @@ func (c *Client) StopIfQuiescent(ctx context.Context) (out QuiescenceStop, err e
 	return
 }
 
+// Backup is a backup bundle and how far it has got. State is "taking",
+// "shipping", "landed" (every configured destination holds it), "published"
+// (made, with no destination configured), "failed" (not made: Problem),
+// "ship_failed" (a destination didn't take it; tried again at RetryAt) or
+// "superseded" (SupersededBy is shipped in its place).
+type Backup struct {
+	Bundle       string              `json:"bundle"`
+	State        string              `json:"state"`
+	Destinations []BackupDestination `json:"destinations"`
+	Problem      string              `json:"problem,omitempty"`
+	RetryAt      *time.Time          `json:"retry_at,omitempty"`
+	SupersededBy string              `json:"superseded_by,omitempty"`
+}
+
+// BackupDestination is whether a destination holds a bundle.
+type BackupDestination struct {
+	Name    string `json:"name"`
+	Landed  bool   `json:"landed"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// RequestBackup is POST /v1/backups: the daemon takes a bundle now and ships
+// it, or this joins the one under way. Ask Backup how it goes.
+func (c *Client) RequestBackup(ctx context.Context) (out Backup, err error) {
+	err = c.Do(ctx, "POST", "backups", nil, struct{}{}, "", &out)
+	return
+}
+
+// Backup is GET /v1/backups/{bundle}.
+func (c *Client) Backup(ctx context.Context, bundle string) (out Backup, err error) {
+	err = c.Do(ctx, "GET", "backups/"+url.PathEscape(bundle), nil, nil, "", &out)
+	return
+}
+
 // DrainReason is one kind of state a drain is waiting on or carrying.
 type DrainReason struct {
 	Code  string `json:"code"`

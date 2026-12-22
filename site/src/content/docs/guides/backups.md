@@ -13,7 +13,7 @@ open-conduit state check                                       # diagnose the st
 open-conduit service start
 ```
 
-`backup create` and `state check` need the daemon stopped. A backup is a verified bundle of the state directory; `backup verify` checks it without restoring anything.
+`backup create` and `state check` need the daemon stopped. A running daemon takes a bundle every `--backup-interval` (a day by default), and [on request](#take-one-now). A backup is a verified bundle of the state directory; `backup verify` checks it without restoring anything.
 
 ## Restore
 
@@ -94,6 +94,18 @@ open-conduit backup restore ./bundle --in-place --trust-key ed25519:...
 ```
 
 A fetch needs a trust key, because anyone who can write to the bucket can put a bundle there. `--accept-unsigned` takes a bundle with no signature instead.
+
+## Take one now
+
+To have a running daemon take a bundle now and ship it, such as for an export, ask it over the [management API](/open-conduit/reference/http-api/) with an admin credential:
+
+```sh
+curl --unix-socket ~/.local/state/open-conduit/management.sock -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{}' http://localhost/v1/backups
+# {"data":{"bundle":"conduit-20261102T090000Z","state":"taking","destinations":[]}}
+```
+
+It answers at once with the bundle's name. Ask `GET /v1/backups/{bundle}` until its `state` is `landed`, when every destination holds it, or one that says why it hasn't. Asking again before then joins the same bundle. A bundle asked for counts towards `--backups-kept`, so many requests in a day push out older days' bundles on this machine (never at a destination).
 
 ## Replicate continuously
 

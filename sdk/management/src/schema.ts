@@ -146,6 +146,43 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/backups": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/backups */
+    post: operations["requestBackup"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/backups/{id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    /** GET /v1/backups/{id} */
+    get: operations["getBackup"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/capacity": {
     parameters: {
       query?: never;
@@ -1422,6 +1459,20 @@ export interface components {
       file_scopes?: string[];
       operations: string[];
       read_scopes: string[];
+    };
+    Backup: {
+      bundle: string;
+      destinations: components["schemas"]["BackupDestination"][];
+      problem?: string;
+      /** Format: date-time */
+      retry_at?: string;
+      state: string;
+      superseded_by?: string;
+    };
+    BackupDestination: {
+      landed: boolean;
+      name: string;
+      problem?: string;
     };
     Binding: {
       executor: string;
@@ -2755,6 +2806,73 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["Rotated"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  requestBackup: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+        /** @description Makes the request safe to retry: the same key with the same body, within 30 days, returns the first response. 1 to 128 printable ASCII characters. */
+        "Idempotency-Key"?: components["parameters"]["IdempotencyKeyOptional"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NoBody"];
+      };
+    };
+    responses: {
+      /** @description Accepted: the request is recorded as an Event, in its envelope, and the runtime acts on it. */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Backup"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  getBackup: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Backup"];
           };
         };
       };

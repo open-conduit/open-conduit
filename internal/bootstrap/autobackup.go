@@ -44,6 +44,11 @@ type backupState struct {
 	mu      sync.Mutex
 	running bool
 	next    time.Time
+	// requested is the time in the name of a bundle asked for (POST
+	// /backups) that the loop hasn't begun; zero when none is.
+	requested time.Time
+	// records are the bundles this process knows, in the order it met them.
+	records []*bundleRecord
 	// deferred is set while an overdue backup waits for the first request.
 	deferred bool
 	// shipDue is when the newest bundle is next offered to the destinations;
@@ -66,6 +71,19 @@ type backupState struct {
 	targets func() []shipTarget
 }
 
+// bundleName is the name of the scheduled bundle of a time.
+func bundleName(at time.Time) string { return bundlePrefix + at.UTC().Format(bundleLayout) }
+
+// bundleTime is the time a scheduled bundle's name holds.
+func bundleTime(name string) (time.Time, bool) {
+	stamp, ok := strings.CutPrefix(name, bundlePrefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(bundleLayout, stamp)
+	return t, err == nil
+}
+
 // scheduledBundles are the scheduled bundles in dir and their times, oldest
 // first (the layout sorts by time).
 func scheduledBundles(dir string) ([]string, []time.Time, error) {
@@ -79,11 +97,7 @@ func scheduledBundles(dir string) ([]string, []time.Time, error) {
 	var names []string
 	var times []time.Time
 	for _, e := range entries { // ReadDir sorts by name
-		stamp, ok := strings.CutPrefix(e.Name(), bundlePrefix)
-		if !ok || !e.IsDir() {
-			continue
-		}
-		if t, err := time.Parse(bundleLayout, stamp); err == nil {
+		if t, ok := bundleTime(e.Name()); ok && e.IsDir() {
 			names, times = append(names, e.Name()), append(times, t)
 		}
 	}
@@ -109,9 +123,12 @@ func (d *daemon) startBackups(name string, db storage.Database) error {
 			_ = os.RemoveAll(p)
 		}
 	}
-	_, times, err := scheduledBundles(d.o.BackupDir)
+	names, times, err := scheduledBundles(d.o.BackupDir)
 	if err != nil {
 		return err
+	}
+	for _, name := range names {
+		d.backups.record(name).published = true
 	}
 	ctx := context.Background()
 	r, err := d.loadDuty(ctx, dutyBackup, time.Time{}, d.o.BackupInterval)
@@ -220,8 +237,9 @@ func (d *daemon) requestServed() {
 	}
 }
 
-// scheduleBackup starts a scheduled backup in the background when one is due
-// and none is running. The loop goes on meanwhile: the database snapshot
+// scheduleBackup starts a backup in the background when one is due or asked
+// for and none is running. One asked for counts as the schedule's: the next is
+// due an interval after it. The loop goes on meanwhile: the database snapshot
 // briefly holds the store's connection, and the artifact copy pins the
 // artifact store against deletion, so the retention pass waits for it
 // (retentionPass) while artifact reads and writes go on.
@@ -239,18 +257,26 @@ func (d *daemon) scheduleBackup(ctx context.Context) {
 		}()
 	}
 	b.mu.Lock()
+	at := b.requested
 	//duty:backup
-	if b.running || now.Before(b.next) {
+	if b.running || at.IsZero() && now.Before(b.next) {
 		b.mu.Unlock()
 		return
 	}
-	b.running = true
+	if at.IsZero() {
+		at = now
+		b.begin(bundleName(at))
+	}
+	b.requested, b.running = time.Time{}, true
 	b.mu.Unlock()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
-		err := d.backupNow(ctx, now)
+		err := d.backupNow(ctx, at)
 		b.mu.Lock()
+		if r := b.record(bundleName(at)); err != nil && !r.published {
+			r.failure = errorCode(err)
+		}
 		b.running, b.deferred = false, false
 		if err != nil {
 			b.next = now.Add(min(backupRetry, d.o.BackupInterval))
@@ -279,9 +305,12 @@ func (d *daemon) scheduleBackup(ctx context.Context) {
 // backupNow publishes one scheduled bundle, marks it owed to the destinations
 // and prunes the oldest beyond BackupsKept, except one still being shipped.
 func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
-	name := bundlePrefix + now.UTC().Format(bundleLayout)
+	name := bundleName(now)
 	destination := filepath.Join(d.o.BackupDir, name)
 	if _, err := os.Lstat(destination); err == nil {
+		d.backups.mu.Lock()
+		d.backups.record(name).published = true
+		d.backups.mu.Unlock()
 		return nil
 	}
 	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", retention(d.now)); err != nil {
@@ -291,7 +320,8 @@ func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
 	// The shipment runs on its own (scheduleBackup), so a destination never
 	// delays or fails the backup.
 	d.backups.mu.Lock()
-	d.backups.shipDue = now
+	d.backups.shipDue = d.now()
+	d.backups.record(name).published = true
 	d.backups.mu.Unlock()
 	d.storeShipDue(ctx)
 	names, _, err := scheduledBundles(d.o.BackupDir)

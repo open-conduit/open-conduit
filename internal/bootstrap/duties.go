@@ -345,7 +345,7 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 	}
 	add("retention_in_progress", d.retaining.Load())
 	d.backups.mu.Lock()
-	add("backup_in_progress", d.backups.running)
+	add("backup_in_progress", d.backups.running || !d.backups.requested.IsZero())
 	add("backup_shipping", d.backups.shipping != "")
 	d.backups.mu.Unlock()
 	d.resources.mu.Lock()
