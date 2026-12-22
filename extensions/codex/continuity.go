@@ -42,8 +42,9 @@ type thread struct {
 
 // writer orders the segments that record a Work's thread: by attempt, then
 // by the lease epoch the attempt was held under. It is kept in the record
-// and compared in the transaction that replaces it, because kv.commit
-// carries no lease: storage.Guard.Lease is not enforced over the protocol.
+// and compared in the transaction that replaces it, because a turn its host
+// stopped records its thread after its execution, and with it the lease a
+// storage.Guard could name, has ended.
 type writer struct {
 	Attempt uint32 `json:"attempt,omitempty"`
 	Epoch   uint64 `json:"epoch,omitempty"`

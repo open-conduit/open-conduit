@@ -72,7 +72,22 @@ type record struct {
 	AppliedBase *Totals      `json:"applied_base,omitempty"`
 	Applied     string       `json:"applied,omitempty"`
 	Pending     *pendingTurn `json:"pending,omitempty"`
-	Attach      *attachInfo  `json:"attach,omitempty"`
+	// By is the segment that last recorded its turn, at its launch or end.
+	By     writer      `json:"by"`
+	Attach *attachInfo `json:"attach,omitempty"`
+}
+
+// writer orders the segments that record a Work's turns: by attempt, then by
+// the lease epoch the attempt was held under. The lease alone can't order
+// them, because a turn its host stopped (an interrupt, a deadline) records
+// its end after its execution, and with it the lease, has ended.
+type writer struct {
+	Attempt uint32 `json:"attempt,omitempty"`
+	Epoch   uint64 `json:"epoch,omitempty"`
+}
+
+func (w writer) before(o writer) bool {
+	return w.Attempt < o.Attempt || w.Attempt == o.Attempt && w.Epoch < o.Epoch
 }
 
 // limitRecord holds every turn on this executor until the usage limit lifts.
@@ -130,6 +145,37 @@ func (e *Executor) guard(execution domain.ID, lease domain.Lease) storage.Guard 
 		g.Lease = &domain.LeaseRef{ExecutionID: execution, Owner: lease.Owner, Epoch: lease.Epoch}
 	}
 	return g
+}
+
+// transactEnd runs fn, which records the end of rn's segment, under the
+// attempt's lease. A turn the host stopped has none left, as its execution
+// ended first; it may still record its end when nothing has taken the
+// attempt over since, and fn leaves alone what a later attempt recorded. A
+// lease that expired or passed to a later epoch while the attempt runs is
+// storage.ErrLeaseLost: whoever holds the attempt settles the segment.
+func (e *Executor) transactEnd(ctx context.Context, rn *run, now time.Time, fn func(storage.Tx, writer) error) error {
+	rn.mu.Lock()
+	lease, by := domain.Lease{Owner: rn.leaseOwner, Epoch: rn.epoch}, writer{Attempt: rn.attempt, Epoch: rn.epoch}
+	rn.mu.Unlock()
+	g := e.guard(rn.id, lease)
+	g.Now = now
+	err := e.o.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(tx, by) })
+	if g.Lease == nil || !errors.Is(err, storage.ErrLeaseLost) {
+		return err
+	}
+	return e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		x, err := tx.Execution(rn.id)
+		switch {
+		case errors.Is(err, storage.ErrNotFound):
+			// Its scope is hidden from the package, so nothing can say more:
+			// the record's own order decides.
+		case err != nil:
+			return err
+		case x.State == domain.ExecutionRunning || x.Lease.Epoch != lease.Epoch:
+			return storage.ErrLeaseLost
+		}
+		return fn(tx, by)
+	})
 }
 
 func (e *Executor) loadRecord(tx storage.Tx, w domain.Work) (record, error) {
