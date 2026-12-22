@@ -257,3 +257,64 @@ func TestDaemonSlackFailureReplies(t *testing.T) {
 	d.settle()
 	check("after a restart")
 }
+
+// eventReads records where each read of a Work's Events starts.
+type eventReads struct {
+	storage.Store
+	after []uint64
+}
+
+func (s *eventReads) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return s.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(eventReadsTx{tx, s}) })
+}
+
+type eventReadsTx struct {
+	storage.Tx
+	s *eventReads
+}
+
+func (t eventReadsTx) WorkEvents(work domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	t.s.after = append(t.s.after, after)
+	return t.Tx.WorkEvents(work, after, limit)
+}
+
+// Work whose retries are spent stays ready and is looked at every pass: once
+// its message is found, a pass reads only the Events since, and still sees
+// the person's next message.
+func TestSlackFailedRunReadsOnlyNewEvents(t *testing.T) {
+	e := newSlackEnv(t, slFailureReplies, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	x := e.failRun(w.ID, domain.Outcome{Kind: domain.OutcomeFailed})
+	reads := &eventReads{Store: e.store}
+	p, err := sl.NewProjector(sl.ProjectorOptions{Store: reads, Client: e.client, Settings: e.settings, Now: e.clock.Now,
+		Retry: func(context.Context, domain.ID) (inproc.RetryStatus, bool, error) {
+			return inproc.RetryStatus{Execution: x, Failures: 1, Blocked: true}, true, nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pass := func(want int) []uint64 {
+		t.Helper()
+		reads.after = nil
+		if _, err := p.Converge(context.Background(), 50); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(e.fake.AgentReplies(slChannel, root)); got != want {
+			t.Fatalf("%d replies, want %d", got, want)
+		}
+		return reads.after
+	}
+	pass(1)
+	if got := pass(1); len(got) != 1 || got[0] == 0 {
+		t.Fatalf("a told failure's events were read from %v, want once, after its message", got)
+	}
+	e.fake.Reply(slChannel, root, slAlice, "Any news?")
+	e.sync()
+	e.reconcile()
+	e.route()
+	pass(2)
+}

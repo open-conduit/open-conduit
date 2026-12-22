@@ -2,6 +2,7 @@ package slack
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -87,6 +88,45 @@ func failureIntent(work, message domain.ID) string {
 	return "failure/" + string(work) + "/" + string(message)
 }
 
+// failureCursor is how far a failed Work's Events have been read for the
+// latest person's message in its thread, so a pass reads only those since.
+type failureCursor struct {
+	// Message is that message's Event, "" while nobody has written.
+	Message domain.ID `json:"message,omitempty"`
+	Seq     uint64    `json:"seq"`
+}
+
+// failedMessage is the latest person's message in w's thread, whose latest
+// attempt x failed. Failed Work stays ready and is looked at every pass, so
+// the message is kept and only later Events are read again. With no message
+// yet, reading resumes from what x started on: the router takes a Work's
+// input in order, so none before it is still to come.
+func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Execution, channel, thread string) (domain.ID, error) {
+	key := "failed/" + digest(string(w.ID))[:40]
+	var cur failureCursor
+	if _, err := p.get(tx, key, &cur); err != nil {
+		return "", err
+	}
+	next := cur
+	found, err := p.latestRun(tx, w, channel, thread, cur.Seq)
+	if err != nil {
+		return "", err
+	}
+	if found != nil {
+		next = failureCursor{Message: found.Event.ID, Seq: found.Sequence}
+	} else if cur.Message == "" && x.TriggerID != "" {
+		trigger, err := tx.Event(x.TriggerID)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return "", err
+		}
+		next.Seq = max(cur.Seq, trigger.Sequence)
+	}
+	if next == cur {
+		return cur.Message, nil
+	}
+	return next.Message, p.put(tx, key, next)
+}
+
 // failureIntents derives the reply for each of works whose latest run
 // failed, for the latest person's message in its thread. A message already
 // answered for is not looked at again; one whose post is unfinished is
@@ -120,14 +160,14 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 			if _, spoke := replyDeclaration(f.x); spoke {
 				continue
 			}
-			message, err := p.latestRun(tx, w, channel, thread, 0)
+			message, err := p.failedMessage(tx, w, f.x, channel, thread)
 			if err != nil {
 				return err
 			}
-			if message == nil {
+			if message == "" {
 				continue // nobody wrote: the run was another Work's or a timer's
 			}
-			id := failureIntent(w.ID, message.Event.ID)
+			id := failureIntent(w.ID, message)
 			if done, err := p.get(tx, intentKey(id), &intentRecord{}); err != nil {
 				return err
 			} else if done {
