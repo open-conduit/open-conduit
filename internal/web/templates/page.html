@@ -169,7 +169,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
       <form method="post" action="/actions" class="xpage-start">
         {{template "page-hidden" .}}
         {{- if .Opening}}
-        <label class="xpage-opening"><span>{{.Opening}}</span><textarea name="opening" rows="3" maxlength="8000" autocomplete="off" data-grow autofocus></textarea></label>
+        <label class="xpage-opening"><span>{{.Opening}}</span><textarea name="opening" rows="3" maxlength="{{maxOpening}}" autocomplete="off" data-grow autofocus></textarea></label>
         <div class="row-gap"><button class="btn btn-primary">{{.Label}}</button><span class="quiet small">In {{$d.StartScope}}</span></div>
         {{- if or .Choices $d.StartGrants}}
         <details class="xpage-options" data-key="start-options">

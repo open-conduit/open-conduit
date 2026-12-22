@@ -1310,6 +1310,7 @@ export interface components {
     };
     ActionRequest: {
       input?: string;
+      /** @description An opening message, for an action that takes one (its opening is set): at most 8192 characters (Unicode code points). */
       opening?: string;
     };
     Actions: {

@@ -489,6 +489,9 @@ func (g *openAPIGen) fields(t reflect.Type, request bool, o *objectFields) error
 		if !omit && !request && f.Type.Kind() == reflect.Pointer {
 			s = map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
 		}
+		if d := f.Tag.Get("doc"); d != "" {
+			s["description"] = d
+		}
 		o.props[name] = s
 		if !request {
 			if !omit {

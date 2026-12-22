@@ -260,7 +260,7 @@ type wireActions struct {
 type wireActionRequest struct {
 	Input string `json:"input"`
 	// Opening is the opening message, for an action that takes one.
-	Opening string `json:"opening,omitempty"`
+	Opening string `json:"opening,omitempty" doc:"An opening message, for an action that takes one (its opening is set): at most 8192 characters (Unicode code points)."`
 }
 
 // wireActed is an action invoked: the Event it made and the provider's

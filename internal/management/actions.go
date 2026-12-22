@@ -3,7 +3,9 @@ package management
 import (
 	"context"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -119,8 +121,8 @@ func (s *Server) invokeAction(c *call, in *wireActionRequest, work bool) (int, *
 	if len(in.Input) > 4096 {
 		return 0, nil, fail(400, "malformed", "input is too long")
 	}
-	if len(in.Opening) > extension.MaxActionOpening {
-		return 0, nil, fail(400, "malformed", "opening is too long")
+	if utf8.RuneCountInString(in.Opening) > extension.MaxActionOpening {
+		return 0, nil, fail(400, "malformed", "opening is over "+strconv.Itoa(extension.MaxActionOpening)+" characters")
 	}
 	t, err := s.actionTarget(c, work)
 	if err != nil {

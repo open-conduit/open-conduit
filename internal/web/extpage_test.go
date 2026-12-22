@@ -103,7 +103,7 @@ func TestPageStartsWithTheOpeningMessage(t *testing.T) {
 	f.config.Scopes[0].Bindings = []client.ConfigBinding{{Name: "agent", Executor: "claude-code", Grants: []client.ConfigGrant{{Name: "shell", Label: "A shell on this machine"}}}}
 	f.actions["desk"] = []client.Action{{Provider: "desk/jot", ID: "start", Label: "Start a notes session", Prompt: "the model", Choices: []string{"opus", "sonnet"}, Opening: "What should it note?"}}
 	body := get(t, s, notesHref)
-	box, fold, model, grant := strings.Index(body, `<textarea name="opening"`), strings.Index(body, `<details class="xpage-options"`), strings.Index(body, `value="opus" required checked`), strings.Index(body, `value="+shell"`)
+	box, fold, model, grant := strings.Index(body, `<textarea name="opening" rows="3" maxlength="8192"`), strings.Index(body, `<details class="xpage-options"`), strings.Index(body, `value="opus" required checked`), strings.Index(body, `value="+shell"`)
 	if box < 0 || fold < box || model < fold || grant < model || !strings.Contains(body, "What should it note?") || !strings.Contains(body, "opus unless you choose another") {
 		t.Fatalf("the message box does not lead (%d %d %d %d):\n%s", box, fold, model, grant, body)
 	}

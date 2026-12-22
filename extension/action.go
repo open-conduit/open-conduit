@@ -101,11 +101,15 @@ type Action struct {
 	// ("What do you want to set up?"). It is apart from the Input, which
 	// stays the choice an action's Prompt asks for, and always optional.
 	// The management API takes it as the invocation's opening; an action
-	// that asks for a secret takes none.
+	// that asks for a secret takes none. It is at most MaxActionOpening
+	// characters.
 	Opening string
 }
 
-// MaxActionOpening bounds an opening message, in bytes.
+// MaxActionOpening bounds an opening message, in characters (Unicode code
+// points), so a person's language doesn't change how much they may write:
+// its UTF-8 takes up to four times as many bytes. A provider that takes an
+// opening takes any the host passes it.
 const MaxActionOpening = 8192
 
 // ActionCall is one invocation.
