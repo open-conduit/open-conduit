@@ -94,6 +94,18 @@ func WithPending(work domain.ID, in ...protocol.PendingInput) Option {
 	}
 }
 
+// WithRetry seeds what the runtime will do about work's latest failure,
+// read with state.retry (for a Work seeded with WithWorks in a configured
+// scope).
+func WithRetry(work domain.ID, r protocol.RetryStatus) Option {
+	return func(h *Host) {
+		if h.retries == nil {
+			h.retries = map[domain.ID]protocol.RetryStatus{}
+		}
+		h.retries[work] = r
+	}
+}
+
 // WithExecutions seeds Executions, read with state.executions and the
 // coordination state executor.known answers from.
 func WithExecutions(xs ...domain.Execution) Option {
@@ -205,6 +217,7 @@ type Host struct {
 	executions []domain.Execution
 	waits      []domain.Wait
 	pending    map[domain.ID][]protocol.PendingInput
+	retries    map[domain.ID]protocol.RetryStatus
 	events     []domain.AcceptedEvent
 	causal     map[domain.ID]causal
 	kv         map[string]map[string][]byte
@@ -995,7 +1008,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			}
 		}
 		return out, nil
-	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.sequence":
+	case "state.work", "state.works", "state.executions", "state.execution", "state.event", "state.delivery", "state.events", "state.work_events", "state.scopes", "state.timers", "state.waits", "state.pending", "state.retry", "state.sequence":
 		var p protocol.StateParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
@@ -1392,6 +1405,16 @@ func (h *Host) stateLocked(method string, p protocol.StateParams) (any, error) {
 		for i := range h.works {
 			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
 				return append([]protocol.PendingInput{}, h.pending[h.works[i].ID]...), nil
+			}
+		}
+		return nil, notFound
+	case "state.retry":
+		for i := range h.works {
+			if h.works[i].ID == domain.ID(p.ID) && h.allowedLocked(h.works[i].ScopeID) {
+				if r, ok := h.retries[h.works[i].ID]; ok {
+					return &r, nil
+				}
+				return nil, nil
 			}
 		}
 		return nil, notFound

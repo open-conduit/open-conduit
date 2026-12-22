@@ -262,6 +262,11 @@ type Host struct {
 	// input pending is about to start. A Work outside the
 	// extension's scopes, and not of its own kinds, is storage.ErrNotFound.
 	Pending func(ctx context.Context, work domain.ID) ([]PendingInput, error)
+	// Retry is what the runtime will do about work's latest failed attempt:
+	// when it is tried again, or that nothing is due to. false: the Work's
+	// latest attempt didn't fail. A Work outside the extension's scopes,
+	// and not of its own kinds, is storage.ErrNotFound.
+	Retry func(ctx context.Context, work domain.ID) (RetryStatus, bool, error)
 	// SettleHold settles a hold the extension's start gate placed on work
 	// (extension.StartGate): admit lets its next start through once without
 	// asking the start gates again; otherwise the Work is cancelled. reason
@@ -305,6 +310,21 @@ type PendingInput struct {
 	// Unrouted marks an accepted Event the router hasn't routed yet that
 	// would go to the Work.
 	Unrouted bool
+}
+
+// RetryStatus is what follows a Work's failed attempt (Host.Retry).
+type RetryStatus struct {
+	// Execution is the attempt that failed, and Failures how many have in
+	// a row.
+	Execution domain.ID
+	Failures  int
+	// Blocked: no attempt starts until EligibleAt, or, when that is zero,
+	// until something renews the Work (a person's input, a manual retry).
+	// Once the retry is due or the Work renewed it is false, and the next
+	// attempt is about to start. Exhausted: the automatic retries are
+	// spent, or trying again can't help.
+	Blocked, Exhausted bool
+	EligibleAt         time.Time
 }
 
 // ConfigBase is the configuration a proposal starts from: the committed

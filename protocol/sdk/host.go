@@ -324,6 +324,17 @@ func (h *Host) Pending(ctx context.Context, work domain.ID) ([]protocol.PendingI
 	return out, nil
 }
 
+// Retry is what the runtime will do about work's latest failed attempt
+// (state.retry), nil when its latest attempt didn't fail. A Work outside the
+// extension's scopes, and not of its own kinds, is refused as not found.
+func (h *Host) Retry(ctx context.Context, work domain.ID) (*protocol.RetryStatus, error) {
+	var out *protocol.RetryStatus
+	if err := h.conn.Call(ctx, "state.retry", protocol.StateParams{ID: string(work)}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WaitProgress sets the progress line of work's active Wait ("3 of 7 checks
 // finished"), which one of the extension's own operations declared; ""
 // clears it. Another's Wait is refused as unauthorized, and Work with no

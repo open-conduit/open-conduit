@@ -1638,13 +1638,13 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		token, issueErr := s.options.Toolbelt.issueForAttempt(ctx, attempt.Lease, state)
 		if issueErr != nil {
 			endToolbelt(issueErr)
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "toolbelt authority unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureToolbelt, "toolbelt authority unavailable")}
 			return attempt, errors.Join(extension.ErrUnauthorized, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		endpoint, tokenFile, serveErr := s.options.ToolbeltEndpoints(ctx, state.ExecutionID, token)
 		endToolbelt(serveErr)
 		if serveErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "toolbelt endpoint unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureToolbelt, "toolbelt endpoint unavailable")}
 			return attempt, errors.Join(extension.ErrUnauthorized, serveErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		attempt.Request.Context.ToolbeltEndpoint, attempt.Request.Context.ToolbeltToken, attempt.Request.Context.ToolbeltTokenFile = endpoint, token, tokenFile
@@ -1656,7 +1656,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		var secrets map[string]string
 		secretErr := trail.phase("secrets", func() (e error) { secrets, e = s.options.Secrets(ctx, state); return e })
 		if secretErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "secret resolution failed"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureSecret, "secret resolution failed")}
 			return attempt, errors.Join(ErrSecretUnavailable, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		attempt.Request.Context.Secrets = secrets
@@ -1665,7 +1665,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		var env map[string]string
 		envErr := trail.phase("environment", func() (e error) { env, e = s.options.Environment(ctx, state); return e })
 		if envErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "run environment unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureEnvironment, "run environment unavailable")}
 			return attempt, errors.Join(ErrEnvironmentUnavailable, envErr, s.fail(ctx, attempt.Lease, failure, true, nil))
 		}
 		attempt.Request.Context.Env = env
@@ -1673,7 +1673,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	if s.options.Resources != nil {
 		broker, resourceErr := s.options.Resources(ctx, state)
 		if resourceErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "resource provider unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureResource, "resource provider unavailable")}
 			return attempt, errors.Join(ErrResourceUnavailable, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		attempt.Request.Context.Resources = broker
@@ -1708,7 +1708,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return e
 		})
 		if sandboxErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "sandbox unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureSandbox, "sandbox unavailable")}
 			return attempt, errors.Join(extension.ErrSandboxUnavailable, sandboxErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		attempt.Request.Context.Sandbox, attempt.Request.Context.Resources = sandbox, resources
@@ -1742,7 +1742,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return e
 		})
 		if containerErr != nil {
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "container unavailable"}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureContainer, "container unavailable")}
 			return attempt, errors.Join(extension.ErrSandboxUnavailable, containerErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 		if c.Broker != nil {
@@ -1769,7 +1769,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			if required != "" {
 				summary = "scope " + string(required) + " requires a sandbox or container"
 			}
-			failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}}
+			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureIsolation, summary)}
 			return attempt, errors.Join(ErrIsolationRequired, isolationErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
 		}
 	}
@@ -1814,7 +1814,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		return attempt, errors.Join(ErrExecutorCapacity, s.holdForCapacity(ctx, attempt.Lease, busy))
 	}
 	if err != nil {
-		failure := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "executor operation failed"}}
+		failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor operation failed")}
 		commitErr := s.fail(ctx, attempt.Lease, failure, false, err)
 		if errors.Is(err, extension.ErrNotAdoptable) {
 			return attempt, errors.Join(extension.ErrNotAdoptable, commitErr)
@@ -1826,7 +1826,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		return attempt, errors.Join(failed, commitErr)
 	}
 	if handle == nil || !persisted.Load() {
-		commitErr := s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "executor did not durably acknowledge launch"}}, false, nil)
+		commitErr := s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, "executor did not durably acknowledge launch")}, false, nil)
 		return attempt, errors.Join(extension.ErrInvalid, commitErr)
 	}
 	err = s.transact(ctx, &attempt.Lease, func(tx storage.Tx) error {
@@ -2072,7 +2072,7 @@ func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Resul
 			summary += ": " + cause
 			failed = errors.Join(ErrExecutorCall, failureCause(cause))
 		}
-		return extension.Result{}, errors.Join(failed, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}}, false, err))
+		return extension.Result{}, errors.Join(failed, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(domain.FailureExecutor, summary)}, false, err))
 	}
 	return result, nil
 }

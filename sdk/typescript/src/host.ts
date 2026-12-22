@@ -30,6 +30,7 @@ import {
   ProbeRunResult,
   type ProbeInfo,
   RequestListResult,
+  RetryStatus,
   ActionListResult,
   ActionSubmitResult,
   type ActionOffer,
@@ -412,6 +413,22 @@ export class Host {
         t.nullable(t.array(PendingInput)),
         signal,
       )) ?? []
+    );
+  }
+
+  /**
+   * What the runtime will do about a Work's latest failed attempt, null when
+   * its latest attempt didn't fail.
+   */
+  async retry(
+    workId: string,
+    signal?: AbortSignal,
+  ): Promise<RetryStatus | null> {
+    return this.call(
+      "state.retry",
+      { id: workId },
+      t.nullable(RetryStatus),
+      signal,
     );
   }
 
