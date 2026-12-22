@@ -411,17 +411,39 @@ Nothing runs alongside the run, and the agent calls nothing. Every projection pa
 | Waiting for a child Work | Waiting for hand-offs | `eyes` |
 | Waiting for anything else (a timer, another system) | Waiting | `eyes` |
 | Waiting only for a person to write in the thread | Waiting for your reply | `white_check_mark` |
-| Ended by the next person's message, or the Work completed | Done | `white_check_mark` |
-| Failed | Failed | `x` |
+| Ended by the next person's message (Failed when it had failed), or the Work completed | Done | `white_check_mark` |
+| Failed, and not tried again within a minute (its retries are spent, it failed permanently or the next is later) | Failed | `x` |
 | Cancelled | Stopped | `octagonal_sign` |
 
 The plan has a task per child Work (its display title, `in_progress` until it completes, `error` if it failed or was cancelled), and a task per step the run waited on: an awaited action (an approval or a question, by its label) and a Wait that says what it is for (by its description and progress line). A step no longer offered or active is shown `complete`. With `child_requests` on, each child's task is followed by the requests it and its own children hold (see [child requests](#child-requests)), as "<who> wants to <what>" for an approval, else "<who> asks: <question>", then "(for <names>)": a task title is plain text, so each `slack:<user id>` responder is named as the workspace shows them (`users.info`, with `users:read`, kept for an hour), and every other responder is left out. `in_progress` while open, `complete` once answered or withdrawn, and `error` once refused or expired. A run with neither has one task, the plan's title. Slack's limit of 50 tasks keeps the latest. What a child or a gate means stays its owner's; the plan only shows their state. An approval's buttons are its [prompt](#prompts-and-button-answers), posted beside the progress message as before.
 
-The message is posted once, as a marked reply with the intent `progress/<work>/<run event>` (so a lost post is found by its marker), under the binding's identity when the binding has one. It is then updated only when what it shows changes, at most once a pass, and each layout gets new block IDs, as Slack asks of an updated plan. A run that has already handed back by the first pass that sees it gets no message, so turning `progress` on doesn't post into every waiting conversation. Each run's record (the namespace's `progress/` keys) holds what it last showed and the reaction it last set, and is not read again once the run has ended and both are up to date.
+The message is posted once, as a marked reply with the intent `progress/<work>/<run event>` (so a lost post is found by its marker), under the binding's identity when the binding has one. It is then updated only when what it shows changes, at most once a pass, and each layout gets new block IDs, as Slack asks of an updated plan. A run that has already handed back by the first pass that sees it gets no message, so turning `progress` on doesn't post into every waiting conversation. The exception is a run that failed within the last day, which is shown even if it failed before a pass saw it start. A failed run's message goes back to Working if a retry runs. Each run's record (the namespace's `progress/` keys) holds what it last showed and the reaction it last set, and is not read again once the run has ended and both are up to date.
 
 While the run is live and `stop` lists anyone, the message carries a **Stop** button, with a confirmation. A press arrives like a prompt's: Slack says who pressed it, and the extension checks them against `stop`. Slack holds the authority here because the conversation is Slack's own Work kind; `Host.CancelWork` accepts only an extension's own kinds and checks the Work's revision. A press from anyone else, from another workspace or channel, or for Work that isn't this entry's conversation in that channel, cancels nothing. The cancellation is keyed by the presser and the press's `action_ts` and its reason (`stopped from Slack by slack:<user>`) goes in the Work's history. The presser is told the outcome in a message only they see.
 
 The calls are `chat.update` (`chat:write`) and `reactions.add`/`reactions.remove` (`reactions:write`), both in the manifest already, so the setting needs no new scope and no Agents & AI Apps setting.
+
+## Replies for failed runs
+
+When a run fails before or because of its model (no key, a refused key, no credit), the agent can't say so. With `failure_replies` enabled, the projector does: one reply in the thread, under the binding's identity, once the Work's latest attempt has failed and either nothing is due to try it again or the next attempt is more than a minute away (`Host.Retry`). A failure retried sooner is not told, so one that then succeeds posts nothing.
+
+```json
+"failure_replies": {
+  "enabled": true,
+  "text": "Something went wrong. We're looking into it.",
+  "reasons": {
+    "secret_unavailable": "Connect a model first: https://example.com/connect",
+    "auth": "Your model key was refused. Reconnect it: https://example.com/connect",
+    "no_credit": "Your model account is out of credit."
+  }
+}
+```
+
+- **The operator's words only.** The text is `reasons`' for the failure's [reason code](../execution-scheduling/#outcomes-handoff-and-retry), the host's or the executor's own, else `text`, else a built-in sentence. The run's summary, detail and code are never in it.
+- **Once per person's message.** The intent is `failure/<work>/<message event>`, for the latest person's message routed to the Work, so later attempts that fail for the same message, for whatever reason, and a restarted daemon post nothing more. The text is kept in the intent's record, so a post left unfinished is completed as it was first worded. The person's next message can be told of its own failure.
+- **Not told:** a run no person's message led to, a run whose failed outcome declared a reply of its own, a failure more than a day old (so turning the setting on doesn't post into every thread that ever failed), and anything in a dry run.
+
+`TestDaemonSlackFailureReplies` covers a missing secret, a 401 and a 402 on the composed daemon, with a restart; `TestSlackFailedRunIsToldOncePerMessage` covers the retry timing and the progress message.
 
 ## Feedback buttons
 

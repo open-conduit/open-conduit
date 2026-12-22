@@ -82,6 +82,9 @@ type progressRecord struct {
 	Done  bool `json:"done,omitempty"`
 	// Shown: the run has been live in a pass, so it has a message.
 	Shown bool `json:"shown,omitempty"`
+	// Failed: the run last showed as failed, which stays its last state
+	// once a later message begins the next one.
+	Failed bool `json:"failed,omitempty"`
 }
 
 type progressStep struct {
@@ -115,6 +118,10 @@ type runView struct {
 	// latest is the person's message Event the Work's latest run began with
 	// (nil when none).
 	latest *domain.AcceptedEvent
+	// failure is the Work's latest attempt when it failed; failed, set by
+	// syncRun, that it isn't tried again soon (Projector.stands).
+	failure *failedRun
+	failed  bool
 }
 
 // progressRuns reads every run whose message is live: the latest run of
@@ -203,8 +210,9 @@ func (p *Projector) progressRuns(ctx context.Context) ([]runView, error) {
 					top, binding = x.Attempt, x.ExecutorBinding
 				}
 			}
+			failure := latestFailed(w, xs)
 			for _, r := range recs {
-				v := runView{rec: r, work: w, latest: latest}
+				v := runView{rec: r, work: w, latest: latest, failure: failure}
 				if latest == nil || r.Run != latest.Event.ID {
 					v.rec.Ended = true
 				}
@@ -223,7 +231,7 @@ func (p *Projector) progressRuns(ctx context.Context) ([]runView, error) {
 			var pl MessagePayload
 			_ = json.Unmarshal(latest.Event.Data.Data, &pl)
 			rec := progressRecord{Work: w.ID, Run: latest.Event.ID, Seq: latest.Sequence, At: latest.Event.ReceivedAt, Channel: channel, Thread: thread, Message: pl.TS, Binding: binding}
-			v := runView{rec: rec, work: w, latest: latest, children: runChildren(kids, rec, false, latest)}
+			v := runView{rec: rec, work: w, latest: latest, failure: failure, children: runChildren(kids, rec, false, latest)}
 			if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
 				return err
 			}
@@ -347,6 +355,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 	}
 	pl := runPlan{live: true, reaction: reactLive}
 	switch {
+	case v.rec.Ended && v.rec.Failed:
+		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
 	case v.rec.Ended:
 		pl.title, pl.live, pl.reaction = "Done", false, reactDone
 	case w.State == domain.WorkCompleted:
@@ -357,6 +367,9 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title, pl.live, pl.reaction = "Stopped", false, reactStopped
 	case w.State == domain.WorkRunning:
 		pl.title = "Working"
+	case v.failed:
+		// Not over: a retry or the person's next message starts it again.
+		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
 	case openSteps > 0 && w.State != domain.WorkRunning:
 		pl.title = "Waiting"
 	case liveKids > 0:
@@ -369,7 +382,7 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		// Waiting for the person only: the run has handed back.
 		pl.title, pl.live, pl.reaction = "Waiting for your reply", false, reactDone
 	}
-	if !pl.live {
+	if !pl.live && !v.failed {
 		// Whatever was in flight when the run ended is not anymore.
 		for _, t := range tasks {
 			if t["status"] == taskActive {
@@ -555,9 +568,21 @@ func (p *Projector) syncRun(ctx context.Context, v *runView) (int, error) {
 			v.requests[id] = p.requestsOf(ctx, as)
 		}
 	}
-	pl := v.plan(waits)
 	rec := &v.rec
-	if !rec.Shown && !pl.live {
+	if !rec.Ended {
+		failed, err := p.stands(ctx, v.failure)
+		if err != nil {
+			// Shown as it was until the host answers.
+			p.hostRefused("retry", err)
+			failed = rec.Failed
+		}
+		v.failed = failed && !v.work.State.Terminal()
+		rec.Failed = failed
+	}
+	pl := v.plan(waits)
+	// A run that failed before any pass saw it live is still shown.
+	fresh := v.failed && p.o.Now().Sub(v.failure.at()) <= failureWindow
+	if !rec.Shown && !pl.live && !fresh {
 		// A run that handed back before any pass saw it live needs no
 		// message; it is recorded, so its events are not read again, and
 		// shown if it goes on (a timer wakes it).

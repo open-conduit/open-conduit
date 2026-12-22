@@ -21,6 +21,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/open-conduit/open-conduit/domain"
 )
 
 // Type is the registered connection, extension and route handler name.
@@ -214,7 +217,31 @@ type ExtensionConfig struct {
 	// request and its buttons, for any Work in the scope, and changes it to
 	// how the request ended once it settles. Off by default.
 	RequestMessages *RequestMessagesConfig `json:"request_messages,omitempty"`
+	// FailureReplies, when enabled, posts one reply in the thread for a
+	// person's message whose run failed and won't be tried again soon. Off
+	// by default.
+	FailureReplies *FailureRepliesConfig `json:"failure_replies,omitempty"`
 }
+
+// FailureRepliesConfig turns on replies for failed runs and gives their
+// text.
+type FailureRepliesConfig struct {
+	Enabled bool `json:"enabled"`
+	// Text is the reply for a failure Reasons doesn't list; default
+	// DefaultFailureText.
+	Text string `json:"text,omitempty"`
+	// Reasons is the reply by the failure's reason code
+	// (domain.FailureReason): the host's, such as secret_unavailable, or
+	// the executor's own, such as chat-completions' auth and no_credit.
+	Reasons map[string]string `json:"reasons,omitempty"`
+}
+
+// DefaultFailureText is the reply for a failed run when the entry gives no
+// text of its own.
+const DefaultFailureText = "Something went wrong and I couldn't finish this. The people who run me can see why."
+
+// maxFailureText bounds a failure reply's text, in characters.
+const maxFailureText = 3000
 
 // RequestMessagesConfig turns on direct messages to a request's named
 // Slack responders.
@@ -357,6 +384,20 @@ type Settings struct {
 	// RequestMessages sends a request's named Slack responders a direct
 	// message.
 	RequestMessages bool
+	// FailureReplies turns on replies for failed runs; FailureTexts is
+	// their text by reason code, and FailureText any other's.
+	FailureReplies bool
+	FailureText    string
+	FailureTexts   map[string]string
+}
+
+// FailureReply is the reply for a run that failed for reason ("" when it
+// gave none): the operator's text, never anything of the run's.
+func (s Settings) FailureReply(reason string) string {
+	if t, ok := s.FailureTexts[reason]; ok {
+		return t
+	}
+	return s.FailureText
 }
 
 // Presses reports whether the entry can receive a button press: over
@@ -556,6 +597,30 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 	}
 	s.ChildRequests = c.ChildRequests
 	s.RequestMessages = c.RequestMessages != nil && c.RequestMessages.Enabled
+	if fr := c.FailureReplies; fr != nil {
+		if !fr.Enabled && (fr.Text != "" || len(fr.Reasons) > 0) {
+			return s, errors.New("slack extension: failure_replies text and reasons need failure_replies enabled")
+		}
+		if len(fr.Reasons) > 100 {
+			return s, errors.New("slack extension: failure_replies reasons must list at most 100 reasons")
+		}
+		s.FailureReplies, s.FailureText, s.FailureTexts = fr.Enabled, DefaultFailureText, map[string]string{}
+		if fr.Text != "" {
+			if !validFailureText(fr.Text) {
+				return s, fmt.Errorf("slack extension: failure_replies text must be 1-%d characters", maxFailureText)
+			}
+			s.FailureText = fr.Text
+		}
+		for reason, text := range fr.Reasons {
+			if !domain.ValidTurnStatus(reason) {
+				return s, fmt.Errorf("slack extension: failure_replies reason %q must be a reason code (a lower-case word, such as secret_unavailable)", reason)
+			}
+			if !validFailureText(text) {
+				return s, fmt.Errorf("slack extension: failure_replies text for %s must be 1-%d characters", reason, maxFailureText)
+			}
+			s.FailureTexts[reason] = text
+		}
+	}
 	if u := c.Uploads; u != nil {
 		s.Uploads, s.UploadMax = true, MaxUpload
 		if u.MaxBytes != 0 {
@@ -742,6 +807,10 @@ func parseSettings(data []byte, secretNames []string, checkSecrets bool) (Settin
 		}
 	}
 	return s, nil
+}
+
+func validFailureText(s string) bool {
+	return strings.TrimSpace(s) != "" && utf8.RuneCountInString(s) <= maxFailureText
 }
 
 func validIdentity(id BindingIdentity) error {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 	"github.com/open-conduit/open-conduit/internal/bootstrap"
@@ -63,7 +64,10 @@ type slEnv struct {
 	requests sl.RequestsFunc
 	// cancel stands in for the host's CancelWork (a progress message's
 	// Stop button); nil takes no press.
-	cancel   sl.CancelFunc
+	cancel sl.CancelFunc
+	// retry stands in for the host's Retry; nil says the Work's
+	// latest attempt didn't fail.
+	retry    sl.RetryFunc
 	settings sl.Settings
 	webhook  http.Handler
 	// channels the entry watches (default: slChannel).
@@ -177,6 +181,12 @@ func (e *slEnv) open() {
 				return "", extension.ErrUnauthorized
 			}
 			return e.cancel(ctx, work, expected, reason, key)
+		},
+		Retry: func(ctx context.Context, work domain.ID) (inproc.RetryStatus, bool, error) {
+			if e.retry == nil {
+				return inproc.RetryStatus{}, false, nil
+			}
+			return e.retry(ctx, work)
 		},
 		// As the host accepts an extension's own Event in its transaction.
 		Accept: func(tx storage.Tx, scope, parent domain.ID, ev domain.Event) error {

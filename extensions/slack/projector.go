@@ -79,6 +79,11 @@ type ProjectorOptions struct {
 	// progress stop lists presses a progress message's Stop button
 	// (inproc.Host.CancelWork); nil takes no press.
 	Cancel CancelFunc
+	// Retry is what the runtime will do about a conversation's failed run
+	// (inproc.Host.Retry), so one that won't be tried again soon is shown
+	// as failed and, with failure_replies, told in its thread; nil tells
+	// neither.
+	Retry RetryFunc
 }
 
 // Projector publishes conversation replies. A reply is not re-derivable: each
@@ -619,7 +624,8 @@ func (p *Projector) saveWorksCursor(ctx context.Context, read outcomePass, unset
 	return p.transact(ctx, func(tx storage.Tx) error { return p.put(tx, worksCursor, changeCursor{Since: next}) })
 }
 
-// Converge runs one bounded pass: outcome replies, unfinished durable
+// Converge runs one bounded pass: outcome replies, replies for failed runs
+// (failure_replies), unfinished durable
 // (tool) intents, uploads whose share's answer was lost, request
 // messages (request_messages), closing settled prompts and, for an entry
 // without buttons, the replies that answer its prompts. Rate limits and credential failures stop the pass; other
@@ -657,6 +663,11 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 		return res, err
 	}
 	intents = append(intents, children...)
+	failures, err := p.failureIntents(ctx, read.works)
+	if err != nil {
+		return res, err
+	}
+	intents = append(intents, failures...)
 	var durable []Intent
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		durable = nil

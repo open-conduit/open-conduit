@@ -239,6 +239,20 @@ Each message a person writes then gets an `eyes` reaction and, in the thread, a 
 
 To see the approvals and questions of the Work the conversation hands tasks to, add `"child_requests": true` too. Each one shows below its hand-off in the plan, naming who asks and who can answer, and is ticked off, or marked as an error if it is refused or times out. When a Slack person can answer one, it is also posted in the thread with its buttons. See [child requests](../../architecture/slack-extension/#child-requests).
 
+## Say so when a run fails
+
+If a run can't reach its model (no key stored, a refused key, no credit), the agent can't tell anyone, and the thread stays silent. Have the daemon reply instead:
+
+```json
+"failure_replies": {
+  "enabled": true,
+  "text": "Something went wrong. Ask #it-help to take a look.",
+  "reasons": {"secret_unavailable": "No model is connected yet.", "auth": "The model key was refused.", "no_credit": "The model account is out of credit."}
+}
+```
+
+It posts one reply per message a person writes, and only when the run isn't tried again within a minute. `reasons` gives the text by the failure's reason code and `text` is for every other one; the error itself is never posted. Once the cause is fixed, writing in the thread again starts a fresh run. See [replies for failed runs](../../architecture/slack-extension/#replies-for-failed-runs).
+
 ## Collect feedback on replies
 
 To let people rate the agent's answers, turn on feedback buttons in the entry:
