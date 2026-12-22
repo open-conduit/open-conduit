@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -82,5 +83,30 @@ func TestCreateFailureSaysWhy(t *testing.T) {
 		map[string]string{extension.ContainerLabelHost: "host-1", extension.ContainerLabelExecution: "x1", extension.ContainerLabelSegment: "1"})
 	if !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), "fully subnetted") {
 		t.Errorf("create failed with %v, want sandbox_unavailable with Docker's words", err)
+	}
+}
+
+// TestCreateFailureTakesItsVolumes (#1131): a container docker made before
+// its create failed is removed with the anonymous volumes its image
+// declares, which a plain forced rm leaves behind for good.
+func TestCreateFailureTakesItsVolumes(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	p := stubDocker(t, `echo "$*" >> `+log+`
+case "$*" in
+*" info "*) echo "daemon-1|29.0.0|Linux";;
+*"network inspect"*-egress) echo "false false ";;
+*"network inspect"*) echo "true false true";;
+*" inspect --type container "*) echo true;;
+*" --cidfile "*) while [ "$1" != --cidfile ]; do shift; done; echo made-1 > "$2"; echo "Error response from daemon: no" >&2; exit 1;;
+esac`, 0)
+	data, _ := json.Marshal(Plan{Context: "default", Argv: []string{"true"}, EnvFile: filepath.Join(dir, "env"), Records: dir})
+	_, err := p.Create(context.Background(), extension.ContainerPlan{Image: "img", Data: domain.Payload{Schema: PlanSchema, Data: data}},
+		map[string]string{extension.ContainerLabelHost: "host-1", extension.ContainerLabelExecution: "x1", extension.ContainerLabelSegment: "1"})
+	if err == nil {
+		t.Fatal("the create didn't fail")
+	}
+	if got := calls(t, log); !slices.Contains(got, "--context default rm --force --volumes made-1") {
+		t.Errorf("the container wasn't removed with its volumes:\n%s", strings.Join(got, "\n"))
 	}
 }
