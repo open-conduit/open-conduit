@@ -3,7 +3,6 @@ package web
 import (
 	"context"
 	"fmt"
-	"html/template"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,23 +13,21 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
-	"github.com/open-conduit/open-conduit/internal/cli/runview"
 )
 
-// The Runs page, ported from the prototype's Runs view: one row per Work,
-// the state rail, the facet toolbar, the ledger with lifelines, and bulk
-// hold and release. Every filter, sort and group is query state, so a
+// The Work list: one row per Work, tabs by state, search and filters, and
+// bulk hold and release. Every filter, sort and group is query state, so a
 // view survives reload and back.
 
 // railGroups are the state rail's cells after Open, in the order the
 // ledger groups them.
-var railGroups = []struct{ G, Label, Blurb string }{
-	{"attention", "Needs you", "decisions and repairs"},
-	{"running", "Running", "executing now"},
-	{"queued", "Queued", "ready, awaiting a slot"},
-	{"waiting", "Waiting", "on CI, people or time"},
-	{"held", "Held", "paused on purpose"},
-	{"closed", "Closed", "completed or cancelled"},
+var railGroups = []struct{ G, Label string }{
+	{"attention", "Needs you"},
+	{"running", "Running"},
+	{"queued", "Queued"},
+	{"waiting", "Waiting"},
+	{"held", "Held"},
+	{"closed", "Finished"},
 }
 
 // windows are the Changed facet's choices.
@@ -55,7 +52,7 @@ var sorts = []struct{ V, Label string }{
 // facetKeys are the query keys the facets set, which Clear all removes.
 var facetKeys = []string{"scope", "source", "executor", "updated", "q"}
 
-// runsQuery is the Runs page's URL state.
+// runsQuery is the Work list's URL state.
 type runsQuery struct {
 	G, W, Q, Scope, Source, Executor, Updated, Sort, By string
 }
@@ -74,55 +71,42 @@ func parseRunsQuery(q url.Values) runsQuery {
 	return r
 }
 
-// rowCtx is what a ledger row renders from, and the contract for the
-// "row-actions" template (templates/actions.html): W is the row's Work and
-// Page the page (for its CSRF token and Back). "row-actions" renders the
-// inline primary action for repairs and rebinds and the row's menu; the
-// Decide link for a decision is rendered by runs.html before it.
-type rowCtx struct {
-	W    workView
-	Page *page
-	// Index is the row's place in the ledger, for keyboard movement.
-	Index int
-	Life  lifeline
-	// Active and Elapsed are the Work's executing time and lifetime.
-	Active, Elapsed time.Duration
-	// Holdable and Held say what bulk hold and release can do to it.
-	Holdable, Held bool
-	// For is how long the disposition has held ("for 2h"), or for closed
-	// Work how long ago it closed.
-	For string
-}
-
 type railCell struct {
-	Label, Blurb, Href string
-	N                  int
-	On, Signal         bool
+	Label, Href string
+	N           int
+	On          bool
 }
 
 type option struct {
-	V, Label string
-	On       bool
+	V     string `json:"v"`
+	Label string `json:"label"`
+	On    bool   `json:"on,omitempty"`
 }
 
-type token struct{ Label, Href string }
+type token struct {
+	Label string `json:"label"`
+	Href  string `json:"href"`
+}
 
 // facetView is one toolbar select: Any is the no-filter choice's label,
 // absent for group and sort; Value is the filter set.
 type facetView struct {
-	Label, Name, Any, Value string
-	Opts                    []option
+	Label string   `json:"label"`
+	Name  string   `json:"name"`
+	Any   string   `json:"any,omitempty"`
+	Value string   `json:"value,omitempty"`
+	Opts  []option `json:"opts"`
 }
 
 type ledgerSection struct {
 	Key, Label string
-	Rows       []rowCtx
+	Works      []workView
 	// N is how many Work the section holds, which for closed Work may be
 	// more than the rows read.
 	N int
 }
 
-// closedSet is the closed Work the Runs page reads by its query: how many
+// closedSet is the closed Work the Work list reads by its query: how many
 // closed Work there are and what they can be filtered on (Facets), how
 // many the facets leave (Matching), and the rows read when the state filter
 // shows them, at most Want.
@@ -178,9 +162,8 @@ func wantClosed(q url.Values) int {
 
 type runsData struct {
 	Query runsQuery
-	// Total is every Work read; Scopes how many scopes they span;
-	// Watching how many scopes there are.
-	Total, Scopes, Watching int
+	// Total is every Work read; Scopes how many scopes they span.
+	Total, Scopes int
 	// Attention and Running count the faceted Work in those groups.
 	Attention, Running                                               int
 	Rail                                                             []railCell
@@ -291,10 +274,12 @@ func sortWorks(ws []workView, by string, now time.Time) {
 			if ga, gb := groupOrder(a.Disp.Group), groupOrder(b.Disp.Group); ga != gb {
 				return ga < gb
 			}
-			if a.Disp.Group == "closed" {
-				return a.Disp.Since.After(b.Disp.Since)
+			// What has been blocked longest comes first; other Work by
+			// what happened latest.
+			if a.Disp.Group == "attention" {
+				return a.Disp.Since.Before(b.Disp.Since)
 			}
-			return a.Disp.Since.Before(b.Disp.Since)
+			return a.Disp.Since.After(b.Disp.Since)
 		},
 		"updated": func(a, b workView) bool { return a.Updated.After(b.Updated) },
 		"waiting": func(a, b workView) bool { return a.Disp.Since.Before(b.Disp.Since) },
@@ -337,9 +322,9 @@ func holdable(w workView) bool {
 
 // runsView builds the page from the open Work and scopes and the closed
 // Work read for it, labelling sources with label.
-func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, label func(string) string) runsData {
+func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(string) string) runsData {
 	rq := parseRunsQuery(q)
-	d := runsData{Query: rq, Total: len(wd.Works) + cl.Facets.Total, Watching: len(wd.Scopes)}
+	d := runsData{Query: rq, Total: len(wd.Works) + cl.Facets.Total}
 	scopeName := map[string]string{}
 	for _, s := range wd.Scopes {
 		scopeName[s.ID] = s.Name
@@ -417,9 +402,9 @@ func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, labe
 		}
 	}
 	d.Attention, d.Running = counts["attention"], counts["running"]
-	d.Rail = append(d.Rail, railCell{Label: "Open", Blurb: "everything not closed", N: open, On: rq.G == "open", Href: href(q, "g", "", "w", "")})
+	d.Rail = append(d.Rail, railCell{Label: "Open", N: open, On: rq.G == "open", Href: href(q, "g", "", "w", "")})
 	for _, g := range railGroups {
-		d.Rail = append(d.Rail, railCell{Label: g.Label, Blurb: g.Blurb, N: counts[g.G], On: rq.G == g.G, Signal: g.G == "attention" && counts[g.G] > 0, Href: href(q, "g", g.G, "w", "")})
+		d.Rail = append(d.Rail, railCell{Label: g.Label, N: counts[g.G], On: rq.G == g.G, Href: href(q, "g", g.G, "w", "")})
 		if g.G == rq.G {
 			d.GroupLabel = strings.ToLower(g.Label)
 		}
@@ -471,7 +456,7 @@ func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, labe
 	switch rq.By {
 	case "none":
 		if len(rows) > 0 {
-			d.Sections = []ledgerSection{{Key: "all", Rows: rowCtxs(rows, p, now), N: d.Rows}}
+			d.Sections = []ledgerSection{{Key: "all", Works: rows, N: d.Rows}}
 		}
 	case "scope":
 		var order []string
@@ -483,7 +468,7 @@ func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, labe
 			by[w.ScopeID] = append(by[w.ScopeID], w)
 		}
 		for _, id := range order {
-			d.Sections = append(d.Sections, ledgerSection{Key: id, Label: scopeName[id], Rows: rowCtxs(by[id], p, now), N: len(by[id])})
+			d.Sections = append(d.Sections, ledgerSection{Key: id, Label: scopeName[id], Works: by[id], N: len(by[id])})
 		}
 	default:
 		for _, g := range railGroups {
@@ -498,15 +483,8 @@ func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, labe
 				if g.G == "closed" {
 					n = cl.Matching
 				}
-				d.Sections = append(d.Sections, ledgerSection{Key: g.G, Label: g.Label, Rows: rowCtxs(in, p, now), N: n})
+				d.Sections = append(d.Sections, ledgerSection{Key: g.G, Label: g.Label, Works: in, N: n})
 			}
-		}
-	}
-	n := 0
-	for i := range d.Sections {
-		for j := range d.Sections[i].Rows {
-			d.Sections[i].Rows[j].Index = n
-			n++
 		}
 	}
 	if d.Rows == 0 {
@@ -522,67 +500,31 @@ func runsView(wd world, cl closedSet, q url.Values, p *page, now time.Time, labe
 	return d
 }
 
-// Ratio is the row's executing share of its lifetime, out of 100.
-func (c rowCtx) Ratio() float64 { return ratio(c.Active, c.Elapsed) }
-
-// Title is the row's title with `code` spans, as the prototype's Inline.
-func (c rowCtx) Title() template.HTML { return inlineCode(c.W.Title) }
-
-// inlineCode escapes s and renders its backquoted spans as code.
-func inlineCode(s string) template.HTML {
-	parts := strings.Split(s, "`")
-	var b strings.Builder
-	for i, p := range parts {
-		switch {
-		case i%2 == 1 && i < len(parts)-1 && p != "":
-			b.WriteString("<code>" + template.HTMLEscapeString(p) + "</code>")
-		case i%2 == 1:
-			b.WriteString("`" + template.HTMLEscapeString(p))
-		default:
-			b.WriteString(template.HTMLEscapeString(p))
-		}
-	}
-	return template.HTML(b.String())
-}
-
-func rowCtxs(ws []workView, p *page, now time.Time) []rowCtx {
-	out := make([]rowCtx, len(ws))
-	for i, w := range ws {
-		out[i] = rowCtx{W: w, Page: p, Life: lifelineOf(w, now, 22), Active: w.Active(now), Elapsed: w.Elapsed(now), Holdable: holdable(w), Held: w.Hold != nil}
-		switch {
-		case w.Disp.Since.IsZero():
-		case w.Disp.Group == "closed":
-			out[i].For = since(w.Disp.Since, now)
-		default:
-			out[i].For = "for " + dur(now.Sub(w.Disp.Since), false)
-		}
-	}
-	return out
-}
-
-// runsPage is the Runs page.
+// runsPage is the Work list.
 func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := call(r)
 	defer cancel()
-	p := &page{Title: "Runs", Nav: "runs"}
+	p := &page{Title: "Work", Nav: "runs"}
 	wd := s.cachedWorld(ctx, true)
-	q := r.URL.Query()
+	q := pageQuery(r)
 	cl, errs := s.closedFor(ctx, parseRunsQuery(q), wantClosed(q))
 	p.Err = strings.Join(slices.Concat(wd.Errs, errs), "\n")
-	d := runsView(wd, cl, q, p, s.opts.Now(), s.labeler(ctx))
+	d := runsView(wd, cl, q, s.opts.Now(), s.labeler(ctx))
 	if d.Total == 0 && len(wd.Errs) == 0 {
 		if h, err := s.src.Health(ctx); err == nil {
 			g, _ := strconv.Atoi(h.ConfigGeneration)
 			d.Fresh = g == 0
 		}
 	}
-	if !d.Fresh {
-		d.Start = s.mayStart(ctx)
+	if d.Fresh {
+		s.render(w, r, "fresh", p, nil)
+		return
 	}
-	s.render(w, r, "runs", p, d)
+	d.Start = s.mayStart(ctx)
+	s.showView(w, r, p, view{List: s.rows(ctx, r).list(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }
 
-// closedFor reads the closed Work the Runs page shows for rq: what every
+// closedFor reads the closed Work the Work list shows for rq: what every
 // closed Work can be filtered on, how many the facets leave, and when the
 // state filter lists closed Work, up to want of them with their runs. The
 // facets are cached (closedFacets), and without facets they give the count,
@@ -631,7 +573,7 @@ func (s *Server) closedFor(ctx context.Context, rq runsQuery, want int) (closedS
 	return cl, errs
 }
 
-// facetsTTL is how long the closed Work's facets serve the Runs page
+// facetsTTL is how long the closed Work's facets serve the Work list
 // before they are read again. They change only as Work closes in a new
 // scope, source or executor, so a page needn't read them on every load.
 const facetsTTL = 30 * time.Second
@@ -779,15 +721,6 @@ func ago(ts string, now time.Time) string {
 		return strconv.Itoa(int(d/(24*time.Hour))) + "d ago"
 	}
 	return t.Local().Format("2 Jan")
-}
-
-// summary is a run's outcome without its kind when the state already
-// says it ("failed: the build broke" shows as "the build broke").
-func summary(r client.Run) string {
-	if o := r.Outcome; o != nil && o.Kind == r.State && o.Summary != "" {
-		return o.Summary
-	}
-	return runview.Outcome(r)
 }
 
 // plural counts a noun: "1 run", "3 runs".

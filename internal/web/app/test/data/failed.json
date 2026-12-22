@@ -1,0 +1,137 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-fail",
+  "now": 1793188800000,
+  "title": "#207 Update the tax tables",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-fail",
+    "title": "Update the tax tables",
+    "ref": "#207",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "attention",
+    "kind": "repair",
+    "label": "Failed",
+    "line": "The model provider refused the API key",
+    "since": 1793171400000,
+    "life": {
+      "start": 1793170800000,
+      "end": 0,
+      "ran": 540000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793170860000,
+          "b": 1793171400000,
+          "tone": "fail"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "href": "/work/confirm?action=retry\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Run again",
+      "href": "/work/confirm?action=retry\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail"
+    },
+    "holdable": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793170800000,
+    "keys": [
+      "acme/shop#207"
+    ],
+    "links": [
+      {
+        "label": "Issue #207",
+        "url": "https://example.com/issues/207"
+      }
+    ],
+    "summary": "The model provider refused the API key",
+    "repair": {
+      "label": "Failed",
+      "text": "The model provider refused the API key",
+      "failure": {
+        "summary": "The model provider refused the API key",
+        "detail": "HTTP 401: incorrect API key",
+        "remedy": "Set the key again, then retry."
+      },
+      "policy": "Retries used up after 3 failures.",
+      "hold": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-fail\u0026id=w-fail"
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793170860000,
+        "b": 1793171400000,
+        "tone": "fail",
+        "summary": "The model provider refused the API key",
+        "failure": {
+          "summary": "The model provider refused the API key",
+          "detail": "HTTP 401: incorrect API key",
+          "remedy": "Set the key again, then retry."
+        }
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-fail/1",
+        "state": "failed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

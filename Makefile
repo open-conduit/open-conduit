@@ -363,14 +363,16 @@ packages: build
 	GO='$(GO)' LDFLAGS='$(LDFLAGS)' scripts/bundle-packages.sh $(PACKAGES_DIR)/.bundled
 	rm -rf $(PACKAGES_DIR)/setup && mv $(PACKAGES_DIR)/.bundled/*/extensions/setup $(PACKAGES_DIR)/setup && rm -rf $(PACKAGES_DIR)/.bundled
 
-# The TypeScript SDK (sdk/typescript) and its example packages
+# The TypeScript SDK (sdk/typescript), the web view's React app
+# (internal/web/app, whose build static/view.js is committed, so check needs
+# no Node; its tests fail when that is out of date) and the example packages
 # (protocol/examples/weather, memvault, jwks, farm, shelf, steps, signoff, yard, tally, clerk and window). Installing their npm dependencies uses the
-# network, so it is explicit, as config-deps is; ts-check checks both are
+# network, so it is explicit, as config-deps is; ts-check checks they are
 # formatted with Prettier's defaults (npm run format fixes it), typechecks
 # and unit-tests them, and ts-packages bundles the examples into the package
 # layout certify runs (installing its dependencies first if ts-deps hasn't).
 # These three and certify need Node 22.18 or later (require-node).
-TS_DIRS = sdk/typescript sdk/management protocol/examples/weather protocol/examples/memvault protocol/examples/jwks protocol/examples/farm protocol/examples/shelf protocol/examples/steps protocol/examples/signoff protocol/examples/yard protocol/examples/tally protocol/examples/clerk protocol/examples/window
+TS_DIRS = sdk/typescript sdk/management internal/web/app protocol/examples/weather protocol/examples/memvault protocol/examples/jwks protocol/examples/farm protocol/examples/shelf protocol/examples/steps protocol/examples/signoff protocol/examples/yard protocol/examples/tally protocol/examples/clerk protocol/examples/window
 NODE_MIN = 22.18
 
 require-node:

@@ -32,28 +32,35 @@ func TestNeedsYouShowsWhatIsBlockedOnAPerson(t *testing.T) {
 	f.panels = map[string][]client.Panel{"ask": {{Provider: "acme/approvals", ID: "refund", Title: "Refund needs approval", Sections: []client.PanelSection{{Text: "Customer asks for €40 back.\n\nOrder shipped late."}, {Actions: []client.Action{approve}}}}}}
 	s.receipts.add(testNonce(s), receipt{Summary: "Hold · “busy”", Call: "POST /v1/work/hld/hold", Event: "evt_9", WorkID: "hld"})
 
-	body := do(h, "GET", "/attention", nil, s).Body.String()
-	for _, want := range []string{
-		"1 waiting on a person, 1 stopped and needing a repair.",
-		"Refund needs approval", "Customer asks for €40 back.</p><p>Order shipped late.", "From approvals", `value="Decline"`,
-		"Add a note — note", // the action no panel shows
-		"<b>Failed turn.</b> go test failed", "Run again…", "/work?id=rep&amp;turn=2",
-		"“Waiting on a product decision”", "action=release",
-		"Nightly report", "unchanged for 3d 3h",
-		"Hold · “busy”", "POST /v1/work/hld/hold · event evt_9", "Rename the CLI</a>",
-		`<span class="nav-count" aria-label="2 items">2</span>`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("Needs you lacks %q", want)
-		}
+	d := viewAt(t, h, s, "/attention").Needs
+	if len(d.Decisions) != 1 || len(d.Repairs) != 1 || len(d.Held) != 1 || len(d.Watch) != 1 || len(d.Receipts) != 1 {
+		t.Fatalf("needs you: %+v", d)
 	}
-	if strings.Contains(body, "Send a message") {
-		t.Error("lists Work offering only a standing action as a decision")
+	ask := d.Decisions[0]
+	if ask.ID != "ask" || ask.Requester != "dana" || len(ask.Panels) != 1 || ask.Panels[0].Title != "Refund needs approval" {
+		t.Errorf("decision %+v", ask)
 	}
-	if strings.Contains(body, "Simulated") {
-		t.Error("shows a simulation tag")
+	// The action no panel shows is offered on its own.
+	if len(ask.Extra) != 1 || ask.Extra[0].ID != "note" {
+		t.Errorf("extra actions %+v", ask.Extra)
 	}
-	// The nav count is the attention group, as the Runs page counts it.
+	if r := d.Repairs[0]; r.ID != "rep" || r.Failure == nil || r.Failure.Summary != "go test failed" || r.History != "/work?id=rep&turn=2" || r.Primary == nil || r.Primary.Label != "Run again" {
+		t.Errorf("repair %+v", r)
+	}
+	if x := d.Held[0]; x.Reason != "Waiting on a product decision" || !strings.Contains(x.Release, "action=release") {
+		t.Errorf("held %+v", x)
+	}
+	// Work offering only a standing action waits on its own.
+	if x := d.Watch[0]; x.ID != "old" || x.Line != "Waiting until Mon 09:00" {
+		t.Errorf("watch %+v", x)
+	}
+	if x := d.Receipts[0]; x.Summary != "Hold · “busy”" || x.Call != "POST /v1/work/hld/hold" || x.Event != "evt_9" || x.Work != "Rename the CLI" {
+		t.Errorf("receipt %+v", x)
+	}
+	if body := do(h, "GET", "/attention", nil, s).Body.String(); !strings.Contains(body, `<span class="nav-count" aria-label="2 items">2</span>`) {
+		t.Error("nav count missing")
+	}
+	// The nav count is the attention group, as the Work list counts it.
 	n := 0
 	for _, w := range s.cachedWorld(t.Context(), false).Works {
 		if w.Disp.Group == "attention" {
@@ -68,14 +75,10 @@ func TestNeedsYouShowsWhatIsBlockedOnAPerson(t *testing.T) {
 func TestNeedsYouAllClear(t *testing.T) {
 	f, s, h := setup(t)
 	f.work = map[string]client.Work{"ok": {ID: "ok", State: "completed", Revision: "1"}}
-	body := do(h, "GET", "/attention", nil, s).Body.String()
-	if !strings.Contains(body, "Nothing is blocked on you.") || strings.Contains(body, "nav-count") || !strings.Contains(body, "All clear") {
-		t.Fatalf("all clear:\n%s", body)
+	if d := viewAt(t, h, s, "/attention").Needs; len(d.Decisions)+len(d.Repairs)+len(d.Held)+len(d.Watch)+len(d.Receipts) != 0 {
+		t.Fatalf("all clear: %+v", d)
 	}
-	// Sections with nothing in them are not shown.
-	for _, h := range []string{"Waiting on a person", "Stopped, needs a repair", "Held by an operator", "Worth a look", "Interventions"} {
-		if strings.Contains(body, h) {
-			t.Errorf("empty section %q shown", h)
-		}
+	if strings.Contains(do(h, "GET", "/attention", nil, s).Body.String(), "nav-count") {
+		t.Fatal("a count of nothing")
 	}
 }

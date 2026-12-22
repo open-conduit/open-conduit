@@ -247,12 +247,12 @@ func dispositionOf(v workView, now time.Time) disposition {
 			if r.Blocked && r.BlockedReason != "" {
 				detail = r.BlockedReason
 			}
-			return disposition{Group: "attention", Kind: "repair", Label: "Failed turn", Detail: detail, Since: parseTime(last.FinishedAt)}
+			return disposition{Group: "attention", Kind: "repair", Label: "Failed", Detail: detail, Since: parseTime(last.FinishedAt)}
 		}
 		// An interrupted turn (by an operator, an input or its time limit)
 		// was cancelled, but the Work carries on: no repair is needed.
 		if last.State == "cancelled" && last.InterruptEventID == "" {
-			return disposition{Group: "attention", Kind: "repair", Label: "Turn cancelled", Detail: "An operator cancelled turn " + itoa(last.Number) + "; run it again or cancel the Work", Since: parseTime(last.FinishedAt)}
+			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled run " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
 		}
 	}
 	if v.State == "waiting" || v.Wait != nil {
@@ -386,98 +386,6 @@ func (v workView) End(now time.Time) time.Time {
 // Elapsed is the Work's lifetime: created to closed, or to now.
 func (v workView) Elapsed(now time.Time) time.Duration {
 	return v.End(now).Sub(v.Created)
-}
-
-// lifeline is the geometry of a Work's lifetime on one line, in a 0–1000
-// wide viewBox: a bar per active segment, a tick per Event.
-type lifeline struct {
-	Height int
-	Mid    float64
-	EndX   float64
-	Bars   []lifeBar
-	Ticks  []lifeTick
-	// Mark is the disposition kind drawn at the end while the Work is open.
-	Mark string
-}
-
-type lifeBar struct {
-	X, Width float64
-	// Tone is the turn's colour: run, fail, muted or ink.
-	Tone string
-}
-
-type lifeTick struct {
-	X float64
-	// Person says whether a person rather than a bot raised the event.
-	Person bool
-}
-
-const (
-	lifeWidth  = 1000
-	lifeMinBar = 22
-)
-
-func barTone(state string) string {
-	switch state {
-	case "running", "pending":
-		return "run"
-	case "failed":
-		return "fail"
-	case "cancelled":
-		return "muted"
-	}
-	return "ink"
-}
-
-// lifelineOf lays out v's turns and events from its creation to its end
-// (at least a minute), clamping anything outside.
-func lifelineOf(v workView, now time.Time, height int) lifeline {
-	start := v.Created
-	end := v.End(now)
-	if end.Before(start.Add(time.Minute)) {
-		end = start.Add(time.Minute)
-	}
-	total := float64(end.Sub(start))
-	x := func(t time.Time) float64 {
-		if t.Before(start) {
-			t = start
-		}
-		if t.After(end) {
-			t = end
-		}
-		return float64(t.Sub(start))/total*(lifeWidth-8) + 4
-	}
-	l := lifeline{Height: height, Mid: float64(height)/2 + 3, EndX: x(end)}
-	if v.Open() {
-		l.Mark = v.Disp.Kind
-	}
-	for _, e := range v.Events {
-		l.Ticks = append(l.Ticks, lifeTick{X: x(parseTime(e.OccurredAt)), Person: !strings.Contains(e.Source, "bot")})
-	}
-	for _, t := range v.Turns {
-		for _, s := range t.Segments {
-			a := x(s.Start)
-			e := s.End
-			if e.IsZero() {
-				e = now
-			}
-			l.Bars = append(l.Bars, lifeBar{X: a, Width: max(x(e)-a, lifeMinBar), Tone: barTone(t.State)})
-		}
-	}
-	return l
-}
-
-// ratio is the share of elapsed time spent executing, as a width out of
-// 100, at least 3 when there was any.
-func ratio(active, elapsed time.Duration) float64 {
-	if elapsed <= 0 {
-		return 0
-	}
-	p := min(1, float64(active)/float64(elapsed)) * 100
-	if active > 0 {
-		p = max(p, 3)
-	}
-	return p
 }
 
 // world is the open Work the Runs, Needs you and palette pages show, each

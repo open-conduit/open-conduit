@@ -15,15 +15,6 @@ import (
 	"github.com/open-conduit/open-conduit/client"
 )
 
-// workCtx is what the Work page hands the "work-actions" template: the
-// Work, the page (for the form token and where a change returns to) and
-// the turn shown, which may be nil. workpage.go builds it.
-type workCtx struct {
-	W    workView
-	Page *page
-	Turn *turnInfo
-}
-
 // control is one operator control on a Work: available now, or why not.
 // Eligibility mirrors the runtime's own rules (internal/runtime/operator.go
 // and manual.go), so a control offered here is one the daemon accepts; the
@@ -234,72 +225,33 @@ func providerName(p string) string {
 	return p
 }
 
-// primaryControl is the Work page's primary action: the repair for Work
-// that needs one, the release for held Work.
+// primaryControl is the one thing to do next with a Work, if there is one:
+// the repair for Work that needs one, the release for held Work, or the
+// rebind for input pinned to a binding that is gone.
 func primaryControl(w workView, pinned string) *control {
 	cs := controls(w, pinned)
 	if w.Disp.Kind == "repair" {
-		for _, id := range []string{"retry", "rebind"} {
-			if c, ok := controlOf(cs, id); ok && c.Enabled {
-				return &c
-			}
+		if c, ok := controlOf(cs, "retry"); ok && c.Enabled {
+			return &c
 		}
 	}
-	if w.Hold != nil {
-		c, _ := controlOf(cs, "release")
-		return &c
+	for _, id := range []string{"release", "rebind"} {
+		if c, ok := controlOf(cs, id); ok && c.Enabled {
+			return &c
+		}
 	}
 	return nil
 }
 
-// rowPrimary is a Runs row's inline action: Run again for a repair, Rebind
-// for pinned input. Decisions link to the Work instead (the template).
-func rowPrimary(w workView, pinned string) *control {
-	cs := controls(w, pinned)
-	if c, ok := controlOf(cs, "retry"); ok && c.Enabled && w.Disp.Kind == "repair" {
-		c.Label = "Run again"
-		return &c
-	}
-	if c, ok := controlOf(cs, "rebind"); ok && c.Enabled {
-		c.Label = "Rebind"
-		return &c
-	}
-	return nil
-}
-
-// actionFuncs are the template functions the action templates use, whose
-// daemon calls are made under ctx: the request's, so they act for the
-// person it is for (see Server.template).
-func (s *Server) actionFuncs(ctx context.Context) template.FuncMap {
-	bindings := func(scope string) []client.Binding {
-		ctx, cancel := context.WithTimeout(ctx, callTimeout)
-		defer cancel()
-		return s.scopeBindings(ctx, scope)
-	}
-	pinned := func(w workView) string { return pinnedBinding(w, bindings(w.ScopeID)) }
-	return template.FuncMap{
-		"controls":     func(w workView) []control { return controls(w, pinned(w)) },
-		"primary":      func(w workView) *control { return primaryControl(w, pinned(w)) },
-		"rowPrimary":   func(w workView) *control { return rowPrimary(w, pinned(w)) },
-		"confirmHref":  confirmHref,
-		"extHref":      extHref,
-		"workHref":     workHref,
-		"workName":     workName,
-		"providerName": providerName,
-		"workPanels":   workPanels,
-		"actionIn":     actionIn,
-		"unshownOn":    unshownOn,
-		"paras":        paras,
-		"parseTime":    parseTime,
-		"dict":         dict,
-		"failedTurn": func(w workView) int {
-			if t := lastFailed(w); t != nil {
-				return t.Number
-			}
-			return 0
-		},
-		"unchanged": func(w workView) time.Duration { return s.opts.Now().Sub(w.Disp.Since) },
-	}
+// actionFuncs are the template functions the action templates use.
+var actionFuncs = template.FuncMap{
+	"confirmHref":  confirmHref,
+	"workHref":     workHref,
+	"providerName": providerName,
+	"actionIn":     actionIn,
+	"paras":        paras,
+	"parseTime":    parseTime,
+	"dict":         dict,
 }
 
 // dict builds a map for a template call from key, value pairs.

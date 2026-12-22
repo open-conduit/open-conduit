@@ -1,0 +1,860 @@
+/* The Work list, Needs you and a Work's page (app/, built into view.js). */
+
+.page-head {
+  flex-wrap: wrap;
+}
+.page-head h1 {
+  overflow-wrap: anywhere;
+}
+.page-sub {
+  max-width: 80ch;
+}
+.page-sub a,
+.total a {
+  color: inherit;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--rule-2);
+}
+.head-act {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.head-act .menu-trigger {
+  height: 32px;
+  padding: 0 13px;
+}
+/* On the page itself, a sheet's button colour would hardly show. */
+.head-act .btn:not(.btn-primary),
+.tools .btn {
+  background: var(--select);
+}
+.crumb {
+  display: inline-block;
+  margin-bottom: 6px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  text-underline-offset: 3px;
+  text-decoration-color: var(--rule-2);
+}
+.crumb:hover {
+  color: var(--ink);
+}
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.muted,
+.said {
+  color: var(--ink-2);
+}
+.said {
+  max-width: 80ch;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.total {
+  margin-top: 16px;
+  color: var(--ink-2);
+}
+.scroll-x {
+  overflow-x: auto;
+}
+.page > .callout,
+.sheet .callout {
+  margin-bottom: 16px;
+}
+
+/* sheets and columns */
+.sheet {
+  min-width: 0;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--box);
+}
+.sheet-title {
+  padding: 14px 16px 6px;
+  font-size: var(--t-small);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ink-2);
+}
+.sheet-title span {
+  margin-left: 6px;
+  color: var(--ink-3);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-body {
+  padding: 16px;
+}
+.sheet-title + .sheet-body {
+  padding-top: 6px;
+}
+.sheet-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-top: 1px solid var(--rule);
+}
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+}
+.cols > .side {
+  position: sticky;
+  top: calc(var(--bar-h) + 16px);
+}
+.narrow-col {
+  max-width: 760px;
+}
+.empty-box {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 40px 24px;
+}
+.empty-box h2 {
+  font-size: var(--t-sub);
+}
+.empty-box p {
+  max-width: 64ch;
+  color: var(--ink-2);
+}
+
+/* tabs, search and filters */
+.toolbar2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.tabs2 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.tabs2.is-small {
+  margin-bottom: 12px;
+  font-size: var(--t-small);
+}
+.tabs2.in-sheet {
+  padding: 12px 12px 4px;
+}
+.tab {
+  padding: 5px 11px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  color: var(--ink-2);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tab span {
+  color: var(--ink-3);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.tab:hover {
+  background: var(--hover);
+}
+.tab[aria-current],
+.tab.is-on {
+  background: var(--select);
+  color: var(--ink);
+}
+.tools {
+  display: flex;
+  gap: 8px;
+}
+.find {
+  width: 220px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: end;
+  margin-bottom: 12px;
+}
+.filter {
+  display: grid;
+  gap: 4px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+}
+.filter select {
+  height: 32px;
+  max-width: 220px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+}
+.filters .link-btn {
+  height: 32px;
+  line-height: 32px;
+}
+
+/* rows: the whole row opens the Work, its controls sit above the link */
+.rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet > .rows > .row:last-child,
+.worklist section:last-of-type .row:last-child {
+  border-bottom: 0;
+}
+.row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) 230px 138px;
+  column-gap: 12px;
+  align-items: center;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--rule);
+}
+.row.is-short {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+.row:first-child,
+.row:last-child {
+  scroll-margin: 80px;
+}
+.sheet > .rows:first-child > .row:first-child {
+  border-radius: var(--box) var(--box) 0 0;
+}
+.sheet > .rows > .row:last-child,
+.worklist > section:last-child .row:last-child {
+  border-radius: 0 0 var(--box) var(--box);
+}
+.row > .mark,
+.row-mark {
+  align-self: start;
+  margin-top: 4px;
+}
+.row-mark {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+.row-mark input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  opacity: 0;
+  cursor: pointer;
+}
+.row:hover .row-mark input,
+.row-mark input:focus-visible,
+.is-selecting .row-mark input {
+  opacity: 1;
+}
+.row:hover .row-mark .mark,
+.row-mark:has(input:focus-visible) .mark,
+.is-selecting .row-mark .mark {
+  visibility: hidden;
+}
+.wrow:hover,
+.wrow.is-focus {
+  background: var(--hover);
+}
+.wrow.is-picked {
+  background: var(--select);
+}
+.row-text {
+  min-width: 0;
+}
+.row-t {
+  font-weight: 600;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.wrow .row-t::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.wrow .row-t:focus-visible {
+  outline: 0;
+}
+.wrow .row-t:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+  border-radius: var(--radius);
+}
+.row-d {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 86ch;
+  margin-top: 2px;
+  color: var(--ink-2);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.row-m {
+  margin-top: 2px;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+  overflow-wrap: anywhere;
+}
+.row-side {
+  color: var(--ink-3);
+  font-size: var(--t-small);
+  white-space: nowrap;
+}
+.row-life {
+  text-align: right;
+}
+.row-life span {
+  display: block;
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+  font-variant-numeric: tabular-nums;
+}
+.row-act {
+  z-index: 1;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 34px;
+}
+.row-act:has(details[open]) {
+  z-index: 5;
+}
+
+/* selected Work */
+.bulk {
+  position: sticky;
+  bottom: calc(var(--status-h) + 8px);
+  z-index: 10;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+  padding: 8px 8px 8px 16px;
+  border: 1px solid var(--rule);
+  border-radius: var(--box);
+  background: var(--sheet);
+  box-shadow: var(--shadow-pop);
+}
+.bulk > b {
+  margin-right: auto;
+}
+.bulk-list {
+  max-height: 240px;
+  margin: 12px 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+/* a Work's time to scale: filled where an agent ran */
+.life {
+  position: relative;
+  height: 14px;
+}
+.life::before {
+  content: "";
+  position: absolute;
+  inset: 6px 0 auto;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--rule-2);
+}
+.life i,
+.life button {
+  position: absolute;
+  top: 0;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: var(--run);
+}
+.life .is-fail {
+  background: var(--fail);
+}
+.life .is-muted {
+  background: var(--ink-3);
+}
+.life .is-live,
+.story > .woke.is-live::before {
+  animation: live 1.6s ease-in-out infinite alternate;
+}
+@keyframes live {
+  to {
+    opacity: 0.55;
+  }
+}
+.life-big {
+  height: 44px;
+  margin-top: 18px;
+}
+.life-big::before {
+  top: 21px;
+}
+.life-big button {
+  height: 44px;
+  cursor: pointer;
+}
+.life-big button:hover {
+  background: var(--ink);
+}
+.life-ends {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 6px;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+.lifetime {
+  margin-bottom: 16px;
+}
+.figures {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 36px;
+  margin: 0;
+}
+.figures dt {
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+.figures dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* what it waits for, and what asks a person */
+.q {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.now {
+  display: grid;
+  gap: 10px;
+}
+.now .row-gap {
+  margin-top: 4px;
+}
+.wakes ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.blocked {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr);
+  gap: 0 10px;
+  align-items: baseline;
+  font-size: var(--t-small);
+}
+.blocked .quiet {
+  grid-column: 2;
+}
+.blocked a {
+  font-weight: 500;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--rule-2);
+}
+.sheet .xpanel {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+/* history: a filled rail where an agent ran, dotted where the Work waited */
+.story {
+  margin: 0;
+  padding: 8px 16px 20px;
+  list-style: none;
+}
+.story > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 0 34px;
+}
+.story > li::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+.story > .woke {
+  padding: 2px 0;
+  scroll-margin: 80px;
+}
+.story > .woke::before {
+  left: 110px;
+  width: 6px;
+  border-radius: 3px;
+  background: var(--run);
+}
+.story > .woke.is-fail::before {
+  background: var(--fail);
+}
+.story > .woke.is-muted::before {
+  background: var(--ink-3);
+}
+.woke:focus-visible,
+.woke.is-focus {
+  outline: 0;
+}
+.woke time {
+  padding-top: 2px;
+  color: var(--ink-3);
+  font: var(--t-small) var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.woke h3 {
+  font-size: var(--t-read);
+}
+.woke p {
+  max-width: 76ch;
+  margin-top: 2px;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.woke .fail-detail {
+  margin-top: 6px;
+}
+.woke-f {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin-top: 5px;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+.story > .nap {
+  align-items: center;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+.story > .nap::before {
+  left: 112px;
+  border-left: 2px dotted var(--rule-2);
+}
+.nap span {
+  grid-column: 2;
+}
+.report {
+  margin-top: 6px;
+}
+.report .prose {
+  margin-top: 8px;
+}
+.acts-note {
+  margin: 8px 0;
+  color: var(--ink-2);
+}
+.story > .acts-note {
+  display: block;
+}
+.story > .acts-note::before {
+  content: none;
+}
+
+/* what the agent did in one run */
+.activity {
+  margin: 12px 0 6px;
+}
+.activity .acts-facts {
+  max-width: none;
+  color: var(--ink-3);
+  font-size: var(--t-small);
+}
+.acts-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  margin: 8px 0;
+  font-size: var(--t-small);
+}
+.acts-tools .gap {
+  flex: 1;
+}
+.acts-tools .find {
+  width: 140px;
+  height: 28px;
+}
+.acts {
+  max-height: min(70vh, 720px);
+  padding: 8px 12px;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--sunk);
+}
+.acts p {
+  max-width: 80ch;
+  color: inherit;
+}
+.acts .transcript {
+  max-width: none;
+  gap: 0;
+}
+.acts .c-msg {
+  margin: 6px 0;
+  padding: 0 6px;
+}
+.acts .c-msg.from-person {
+  justify-content: flex-start;
+}
+.acts .c-avatar,
+.acts .from-agent:not(.is-sent) .c-meta {
+  display: none;
+}
+.acts .c-body {
+  max-width: none;
+}
+.acts .from-person .c-body {
+  justify-items: start;
+}
+.acts .c-bubble {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+.acts .from-person .c-bubble,
+.acts .is-sent .c-bubble {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--sheet);
+}
+.acts .c-act {
+  margin-left: 0;
+  font-size: var(--t-small);
+}
+.acts .c-group-body {
+  margin-left: 16px;
+}
+.acts .code-block {
+  background: var(--sheet);
+}
+.acts-raw {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  font-size: var(--t-small);
+}
+.launch {
+  margin-top: 8px;
+}
+.launch table {
+  margin-top: 6px;
+  border-collapse: collapse;
+  font-size: var(--t-small);
+}
+.launch :is(th, td) {
+  padding: 3px 24px 3px 0;
+  text-align: left;
+  font-weight: 400;
+}
+.launch th {
+  color: var(--ink-3);
+}
+.launch .is-inside {
+  padding-left: 16px;
+}
+
+/* events and details */
+.ev-list {
+  margin: 0;
+  padding: 4px 0 8px;
+  list-style: none;
+}
+.ev-list summary {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: baseline;
+  padding: 7px 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.ev-list summary::-webkit-details-marker {
+  display: none;
+}
+.ev-list summary:hover,
+.ev-list details[open] > summary {
+  background: var(--hover);
+}
+.ev-list time {
+  color: var(--ink-3);
+  font: var(--t-small) var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.ev-list b {
+  margin-right: 8px;
+  font-weight: 500;
+}
+.ev-list code {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.ev-list .quiet {
+  font-size: var(--t-small);
+}
+.facts2 {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 9px 18px;
+  margin: 0;
+}
+.facts2 dt {
+  color: var(--ink-3);
+}
+.facts2 dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.facts2.ev-detail {
+  padding: 8px 16px 14px 128px;
+  font-size: var(--t-small);
+  border: 0;
+}
+.more-facts {
+  margin-top: 14px;
+}
+.more-facts .facts2 {
+  margin: 12px 0;
+}
+.plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 1080px) {
+  .cols {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .cols > .side {
+    position: static;
+  }
+}
+@media (max-width: 720px) {
+  .toolbar2 > *,
+  .tools form,
+  .tools .find {
+    width: 100%;
+  }
+  .tools form {
+    flex: 1;
+    width: auto;
+  }
+  .tabs2 {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .row {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+  }
+  .row-life {
+    grid-column: 2 / -1;
+    grid-row: 2;
+    margin-top: 8px;
+    text-align: left;
+  }
+  .story > li {
+    grid-template-columns: minmax(0, 1fr);
+    padding-left: 20px;
+  }
+  .story > .woke {
+    padding-left: 20px;
+  }
+  .story > .woke::before {
+    left: 0;
+  }
+  .story > .nap::before {
+    left: 2px;
+  }
+  .woke time {
+    text-align: left;
+  }
+  .nap span {
+    grid-column: 1;
+  }
+  .ev-list summary {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .ev-list time {
+    text-align: left;
+  }
+  .facts2.ev-detail {
+    padding-left: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .facts2.ev-detail dd {
+    margin-bottom: 6px;
+  }
+}
+/* Touch has no hover to show the checkbox on. */
+@media (hover: none) {
+  .row-mark {
+    margin-right: 0;
+  }
+  .row-mark input {
+    opacity: 0;
+    width: 100%;
+    height: 100%;
+  }
+}
+
+/* a run's raw output */
+.output {
+  max-height: none;
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -38,95 +39,192 @@ func TestProseAndFactsAreFoundWhateverTheOperation(t *testing.T) {
 	}
 }
 
-func TestScoreGapsAndActiveTimeAreTheRecordsSums(t *testing.T) {
+// viewAt is the data the page at target draws, read the two ways the app
+// reads it, which must agree.
+func viewAt(t *testing.T, h http.Handler, s *Server, target string) view {
+	t.Helper()
+	body := do(h, "GET", target, nil, s).Body.String()
+	_, block, ok := strings.Cut(body, `<script type="application/json" id="view-data">`)
+	block, _, end := strings.Cut(block, "</script>")
+	if !ok || !end {
+		t.Fatalf("%s has no data:\n%s", target, body)
+	}
+	var page, alone view
+	if err := json.Unmarshal([]byte(block), &page); err != nil {
+		t.Fatalf("%s: %v\n%s", target, err, block)
+	}
+	sep := "?"
+	if strings.Contains(target, "?") {
+		sep = "&"
+	}
+	w := do(h, "GET", target+sep+"format=json", nil, s)
+	if err := json.Unmarshal(w.Body.Bytes(), &alone); err != nil {
+		t.Fatalf("%s as JSON: %v\n%s", target, err, w.Body)
+	}
+	alone.NeedsYou = page.NeedsYou
+	if !reflect.DeepEqual(page, alone) {
+		t.Errorf("%s: the page and its refresh differ:\n%+v\n%+v", target, page, alone)
+	}
+	return page
+}
+
+func activityAt(t *testing.T, h http.Handler, s *Server, target string) activityJSON {
+	t.Helper()
+	w := do(h, "GET", target, nil, s)
+	var a activityJSON
+	if err := json.Unmarshal(w.Body.Bytes(), &a); err != nil {
+		t.Fatalf("%s: %v\n%s", target, err, w.Body)
+	}
+	return a
+}
+
+// TestHistoryIsOneEntryForEachStretch: every stretch an agent ran is an
+// entry that says what woke the Work, how long it ran and what the Work
+// waited for next.
+func TestHistoryIsOneEntryForEachStretch(t *testing.T) {
 	at := func(m int) string { return time.Date(2026, 10, 28, 0, m, 0, 0, time.UTC).Format(time.RFC3339) }
 	now := time.Date(2026, 10, 28, 2, 0, 0, 0, time.UTC)
-	r1 := run("w/attempt/1", "w", "handoff", at(1))
-	r1.Attempt = 1
-	r1.Segments = []client.RunSegment{{StartedAt: at(2), EndedAt: at(5)}}
-	r1.ActiveMS = 3 * 60 * 1000
-	r2 := run("w/attempt/2", "w", "failed", at(30))
-	r2.Attempt = 2
-	r2.Segments = []client.RunSegment{{StartedAt: at(30), EndedAt: at(31), Parked: true}, {StartedAt: at(40), EndedAt: at(42)}}
-	r2.ActiveMS = 3 * 60 * 1000
-	r3 := run("w/attempt/3", "w", "running", at(50))
-	r3.Attempt = 3
-	r3.Segments = []client.RunSegment{{StartedAt: at(50)}}
-	w := client.Work{ID: "w", State: "running", CreatedAt: at(0), UpdatedAt: at(50)}
-	waits := []client.Wait{{ExecutionID: "w/attempt/1", Description: "checks on PR #7"}}
-	v := newWork(w, []client.Run{r3, r1, r2}, nil, now)
-	sc := scoreOf(v, waits, nil, url.Values{}, now)
-	if len(sc.Turns) != 3 {
-		t.Fatalf("turns %d", len(sc.Turns))
+	r1 := run("w/attempt/1", "w", "parked", at(1))
+	r1.Attempt, r1.Trigger = 1, &client.Trigger{ID: "e0", Type: "acme.ticket.opened"}
+	r1.Segments = []client.RunSegment{
+		{StartedAt: at(2), EndedAt: at(5), Parked: true},
+		{StartedAt: at(30), EndedAt: at(31), Parked: true, WakeEventID: "e1"},
+		{StartedAt: at(31), EndedAt: at(32), Recovered: true},
+		{StartedAt: at(40), EndedAt: at(41), Parked: true, WakeEventID: "gone"},
 	}
-	gaps := []time.Duration{2 * time.Minute, 25 * time.Minute, 8 * time.Minute}
-	labels := []string{"queued", "waiting · checks on PR #7", "retry backoff"}
-	for i, st := range sc.Turns {
-		if st.Gap != gaps[i] || st.GapLabel != labels[i] {
-			t.Errorf("turn %d: gap %v %q, want %v %q", i+1, st.Gap, st.GapLabel, gaps[i], labels[i])
+	r1.State, r1.ActiveMS = "failed", 6*60*1000
+	r1.Outcome = &client.Outcome{Kind: "failed", Summary: "Tests failed"}
+	r2 := run("w/attempt/2", "w", "running", at(50))
+	r2.Attempt, r2.Segments = 2, []client.RunSegment{{StartedAt: at(50)}}
+	waits := []client.Wait{
+		{ExecutionID: "w/attempt/1", Description: "checks on PR #7", Progress: "3 of 3 finished", CreatedAt: at(5)},
+		{ExecutionID: "w/attempt/1", Description: "until Mon 09:00", CreatedAt: at(31)},
+	}
+	w := newWork(client.Work{ID: "w", State: "running", CreatedAt: at(0), UpdatedAt: at(50)}, []client.Run{r2, r1}, nil, now)
+	w.Events = []client.Event{{ID: "e0", Type: "acme.ticket.opened"}, {ID: "e1", Type: "acme.checks_failed"}}
+	m := rowMaker{label: testLabel, bindings: func(string) []client.Binding { return nil }, now: now}
+	d := m.detail(workData{W: w, Waits: waits}, nil)
+	want := []struct{ woke, summary, then, tone string }{
+		{"Ticket opened", "", "Waiting for checks on PR #7", "run"},
+		{"Checks failed", "", "Waiting until Mon 09:00", "run"},
+		{"Recovered after a lost lease", "", "", "run"},
+		{"Woken by an event", "Tests failed", "", "fail"},
+		{"Retry", "", "", "run"},
+	}
+	if len(d.Runs) != len(want) {
+		t.Fatalf("%d entries: %+v", len(d.Runs), d.Runs)
+	}
+	for i, x := range want {
+		if g := d.Runs[i]; g.Woke != x.woke || g.Summary != x.summary || g.Then != x.then || g.Tone != x.tone {
+			t.Errorf("entry %d: %+v, want %+v", i, g, x)
 		}
 	}
-	// 3m + 3m (two segments) + 70m running.
-	if want := 76 * time.Minute; sc.Active != want {
-		t.Errorf("active %v, want %v", sc.Active, want)
+	if d.Runs[4].B != 0 || d.Runs[4].Turn != 2 || d.Runs[3].Segment != 4 {
+		t.Errorf("entries: %+v", d.Runs[3:])
 	}
-	if want := 2 * time.Hour; sc.Elapsed != want {
-		t.Errorf("elapsed %v, want %v", sc.Elapsed, want)
+	// 3m + 1m + 1m + 1m, and 70m running.
+	if got := time.Duration(d.Life.Ran) * time.Millisecond; got != 76*time.Minute {
+		t.Errorf("ran %v", got)
 	}
-	if sc.Now != nil {
-		t.Error("running Work has no open now cell")
+}
+
+func TestWokeReadsTheTypesOwnWords(t *testing.T) {
+	m := rowMaker{label: testLabel}
+	for typ, want := range map[string]string{
+		"github.checks.failed":       "Checks failed",
+		"github.pull_request.merged": "Pull request merged",
+		"slack.message":              "Slack message",
+		"core.wait.timeout":          "Wait timed out",
+		"core.manual.retry":          "Run again by an operator",
+		"deploy":                     "Deploy",
+		"":                           "Started",
+	} {
+		if got := m.woke(typ); got != want {
+			t.Errorf("%q is %q, want %q", typ, got, want)
+		}
 	}
-	if got := pickTurn(v.Turns, ""); got.Number != 3 {
-		t.Errorf("default turn %d, want the running one", got.Number)
+}
+
+// TestWaitSaysWhatEndsIt: waiting Work says what its Wait is for and which
+// Events end it, and Work whose last run recorded no Wait says neither.
+func TestWaitSaysWhatEndsIt(t *testing.T) {
+	m := rowMaker{label: testLabel}
+	got := m.wait(&client.Wait{Description: "checks on PR #7", Progress: "1 of 3 finished", DueAt: "2026-10-28T09:00:00Z", Match: client.Match{Types: []string{"github.checks.passed", "github.checks.failed", "gitlab.checks.failed"}}})
+	if got.Said != "Waiting for checks on PR #7 (1 of 3 finished)" || !reflect.DeepEqual(got.Types, []string{"Checks passed", "Checks failed"}) || got.Due == 0 {
+		t.Errorf("wait %+v", got)
 	}
-	if got := pickTurn(v.Turns, "1"); got.Number != 1 {
-		t.Errorf("asked turn %d", got.Number)
+	if got := m.wait(nil); got.Said != "" || got.Types != nil {
+		t.Errorf("no wait %+v", got)
+	}
+}
+
+func TestRelatedWork(t *testing.T) {
+	mk := func(id, parent string, urls ...string) workView {
+		w := workView{Work: client.Work{ID: id, ParentID: parent, Display: &client.Display{}}}
+		for _, u := range urls {
+			w.Display.Links = append(w.Display.Links, client.DisplayLink{URL: u})
+		}
+		return w
+	}
+	pr := "https://example.com/pull/7"
+	open := []workView{mk("a", "", pr), mk("b", "", pr), mk("c", "", "https://example.com/pull/8"), mk("d", "a"), mk("e", "d")}
+	var got []string
+	for _, w := range related(open[0], open) {
+		got = append(got, w.ID)
+	}
+	if strings.Join(got, ",") != "b,d" {
+		t.Errorf("related to a: %v", got)
 	}
 }
 
 func TestWorkPageShowsPanelsWithActionsFirst(t *testing.T) {
 	f, s, h := setup(t)
 	f.panels = map[string][]client.Panel{"wrk_1": {
-		{Provider: "approvals", ID: "ask", Title: "Approve the refund", Sections: []client.PanelSection{{Text: "Refund £40?", Actions: []client.Action{{Provider: "approvals", ID: "answer", Label: "Answer"}}}}},
 		{Provider: "crm", ID: "customer", Title: "Customer record", Sections: []client.PanelSection{{Fields: []client.PanelField{{Name: "plan", Value: "pro"}}}}},
+		{Provider: "approvals", ID: "ask", Title: "Approve the refund", Sections: []client.PanelSection{{Text: "Refund £40?", Actions: []client.Action{{Provider: "approvals", ID: "answer", Label: "Answer"}}}}},
 	}}
-	w := do(h, "GET", "/work?id=wrk_1", nil, s)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status %d\n%s", w.Code, w.Body)
+	d := viewAt(t, h, s, "/work?id=wrk_1").Work
+	if len(d.Acting) != 1 || d.Acting[0].Title != "Approve the refund" || len(d.Panels) != 1 || d.Panels[0].Title != "Customer record" {
+		t.Fatalf("acting %+v, others %+v", d.Acting, d.Panels)
 	}
-	body := w.Body.String()
-	ask, score, side, rec := strings.Index(body, "Approve the refund"), strings.Index(body, `class="score"`), strings.Index(body, "From extensions"), strings.Index(body, "Customer record")
-	if ask < 0 || score < 0 || side < 0 || rec < 0 || !(ask < score && score < side && side < rec) {
-		t.Fatalf("panel order: ask %d score %d side %d record %d", ask, score, side, rec)
-	}
-	// The parked turn is the one shown, and both turns are in the score.
-	if !strings.Contains(body, "Turn 2") || !strings.Contains(body, "turn=1") {
-		t.Fatal("turns missing from the score")
+	if len(d.Turns) != 2 || len(d.Runs) != 2 {
+		t.Fatalf("turns %+v runs %+v", d.Turns, d.Runs)
 	}
 }
 
 func TestWorkPageEventsAndMissingWork(t *testing.T) {
 	f, s, h := setup(t)
-	f.events = []client.Event{{ID: "evt_1", Type: "github.issue.open", Source: "github/example", WorkID: "wrk_1", Sequence: "4", OccurredAt: "2026-10-28T00:00:00Z", Routed: true,
-		Route: &client.EventRoute{Route: "issues", Binding: "agent", Policy: "inject", Disposition: "started_work", Reason: "matched"}}}
-	body := do(h, "GET", "/work?id=wrk_1&tab=events&event=evt_1", nil, s).Body.String()
-	for _, want := range []string{"github.issue.open", "started work", "route <code>issues</code>", "matched", "open-conduit events chain evt_1"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("events tab lacks %q", want)
-		}
+	f.events = []client.Event{
+		{ID: "evt_1", Type: "github.issue.open", Source: "github/example", WorkID: "wrk_1", Sequence: "4", OccurredAt: "2026-10-28T00:00:00Z", Routed: true,
+			Route: &client.EventRoute{Route: "issues", Binding: "agent", Policy: "inject", Disposition: "started_work", Reason: "matched"}},
+		// An Event no route took lists each route's refusal (issue #431).
+		{ID: "evt_2", Type: "github.pull_request.open", Source: "github/example", WorkID: "wrk_1", Sequence: "5", OccurredAt: "2026-10-28T00:00:00Z", Routed: true, Disposition: "unmatched",
+			Route: &client.EventRoute{Disposition: "unmatched", Policy: "unmatched", Reason: "no_match", Refusals: []client.RouteRefusal{{Route: "pulls", Reason: "author is CONTRIBUTOR"}, {Route: "quiet"}}}},
 	}
-	// An Event no route took lists each route's refusal (issue #431).
-	f.events = []client.Event{{ID: "evt_2", Type: "github.pull_request.open", Source: "github/example", WorkID: "wrk_1", Sequence: "5", OccurredAt: "2026-10-28T00:00:00Z", Routed: true, Disposition: "unmatched",
-		Route: &client.EventRoute{Disposition: "unmatched", Policy: "unmatched", Reason: "no_match", Refusals: []client.RouteRefusal{{Route: "pulls", Reason: "author is CONTRIBUTOR"}, {Route: "quiet"}}}}}
-	body = do(h, "GET", "/work?id=wrk_1&tab=events&event=evt_2", nil, s).Body.String()
-	for _, want := range []string{"Declined by", "<code>pulls</code>: author is CONTRIBUTOR", "<code>quiet</code>: no reason given"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("events tab lacks %q", want)
-		}
+	es := viewAt(t, h, s, "/work?id=wrk_1&tab=events").Work.Events
+	if len(es) != 2 || es[0].Effect != "started work" || es[0].Route.Reason != "matched" || es[0].Woke != "Issue open" || len(es[1].Route.Refusals) != 2 {
+		t.Fatalf("events %+v", es)
 	}
 	w := do(h, "GET", "/work?id=nope", nil, s)
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "No work with ID nope") {
-		t.Fatalf("missing: %d", w.Code)
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), `"missing":{"id":"nope","not_found":true}`) {
+		t.Fatalf("missing: %d %s", w.Code, w.Body)
+	}
+	if w := do(h, "GET", "/work?id=nope&format=json", nil, s); w.Code != http.StatusNotFound {
+		t.Fatalf("missing as JSON: %d", w.Code)
+	}
+}
+
+// TestDataCannotEndItsBlock: what a source or an agent wrote is data in the
+// page, whatever it holds.
+func TestDataCannotEndItsBlock(t *testing.T) {
+	f, s, h := setup(t)
+	bad := `</script><script>alert(1)</script>`
+	f.work["wrk_1"] = client.Work{ID: "wrk_1", State: "ready", Revision: "7", Display: &client.Display{Title: bad}}
+	if got := viewAt(t, h, s, "/work?id=wrk_1").Work.Title; got != bad {
+		t.Errorf("title %q", got)
+	}
+	if body := do(h, "GET", "/work?id=wrk_1", nil, s).Body.String(); strings.Contains(body, "<script>alert") {
+		t.Error("a title ends the data block")
 	}
 }
 
@@ -140,17 +238,12 @@ func TestWorkPageEventControls(t *testing.T) {
 		{ID: "evt_stuck", Type: "github.issue.comment", Source: "github/example", WorkID: "wrk_1", Sequence: "2", OccurredAt: "2026-10-28T00:01:00Z", Route: &client.EventRoute{Route: "issues", Reason: "handler_timeout", Error: "no decision within 5s", Attempts: 2}},
 		{ID: "evt_failed", Type: "github.issue.comment", Source: "github/example", WorkID: "wrk_1", Sequence: "3", OccurredAt: "2026-10-28T00:02:00Z", Routed: true, Disposition: "failed", Route: &client.EventRoute{Route: "issues", Policy: "failed", Reason: "handler_panic", Error: "panic: nil map", Attempts: 1}},
 	}
-	body := do(h, "GET", "/work?id=wrk_1&tab=events", nil, s).Body.String()
-	for _, want := range []string{"no decision within 5s", "panic: nil map", `action="/events/skip"`, "Route now", "Route again"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("events tab lacks %q", want)
-		}
+	es := viewAt(t, h, s, "/work?id=wrk_1&tab=events").Work.Events
+	if es[0].Skip || es[0].Reroute || !es[1].Skip || !es[1].Reroute || es[2].Skip || !es[2].Reroute {
+		t.Errorf("controls %+v", es)
 	}
-	if n := strings.Count(body, `action="/events/skip"`); n != 1 {
-		t.Errorf("skip offered %d times, want once (the stuck event)", n)
-	}
-	if n := strings.Count(body, `action="/events/reroute"`); n != 2 {
-		t.Errorf("reroute offered %d times, want twice", n)
+	if es[1].Route.Error != "no decision within 5s" || es[2].Route.Error != "panic: nil map" {
+		t.Errorf("errors %+v", es)
 	}
 	for _, c := range []string{"skip", "reroute"} {
 		if w := do(h, "POST", "/events/"+c, url.Values{"csrf": {s.csrf}, "work": {"wrk_1"}, "event": {"evt_stuck"}}, s); w.Code != http.StatusSeeOther {
@@ -173,53 +266,50 @@ func TestRunRedirectsToItsWorkAndTurn(t *testing.T) {
 	}
 }
 
-// TestTurnShowsItsReport: a turn whose outcome carries a report shows it
-// under the summary; one without shows none.
-func TestTurnShowsItsReport(t *testing.T) {
+// TestRunShowsItsReport: a run whose outcome carries a report shows it; one
+// without shows none.
+func TestRunShowsItsReport(t *testing.T) {
 	f, s, h := setup(t)
 	f.runs[0].Outcome = &client.Outcome{Kind: "completed", Summary: "Triaged 4 reports into 2 causes",
-		Data: &client.Payload{Schema: "fixture.v1", Data: []byte(`{"status":"done","report":"## Skills still call reply.sh\n\nThree sessions hit it."}`)}}
-	body := do(h, "GET", "/work?id=wrk_1&turn=1", nil, s).Body.String()
-	if !strings.Contains(body, `class="turn-report"`) || !strings.Contains(body, "Three sessions hit it.") || !strings.Contains(body, "Skills still call reply.sh") {
-		t.Fatalf("report missing:\n%s", body)
+		Data: &client.Payload{Schema: "fixture.v1", Data: []byte(`{"status":"done","report":"## Skills still call reply.sh\n\nThree sessions hit it. <b>raw</b>"}`)}}
+	r := viewAt(t, h, s, "/work?id=wrk_1").Work.Runs[0]
+	if r.Summary != "Triaged 4 reports into 2 causes" || !strings.Contains(r.Report, "Three sessions hit it.") || strings.Contains(r.Report, "<b>raw") {
+		t.Fatalf("report: %+v", r)
 	}
 	f.runs[0].Outcome.Data = &client.Payload{Schema: "fixture.v1", Data: []byte(`{"status":"done"}`)}
-	if body = do(h, "GET", "/work?id=wrk_1&turn=1", nil, s).Body.String(); strings.Contains(body, `class="turn-report"`) {
-		t.Fatal("a turn without a report shows one")
+	if r := viewAt(t, h, s, "/work?id=wrk_1").Work.Runs[0]; r.Report != "" {
+		t.Fatal("a run without a report shows one")
 	}
 }
 
-// TestTurnShowsItsLaunchPhases (#456): the turn shows where its launch's
-// time went, phase by phase, with each phase's time and any failure, and a
+// TestRunShowsItsLaunchPhases (#456): a run shows where its launch's time
+// went, phase by phase, with each phase's time and any failure, and a
 // relaunch after a lost lease under its own label.
-func TestTurnShowsItsLaunchPhases(t *testing.T) {
+func TestRunShowsItsLaunchPhases(t *testing.T) {
 	f, s, h := setup(t)
 	f.runs[0].Segments = []client.RunSegment{
 		{StartedAt: "2026-10-28T00:02:49Z", EndedAt: "2026-10-28T00:04:34Z", Launch: []client.LaunchPhase{
 			{Name: "workspace", StartedAt: "2026-10-28T00:02:50Z", EndedAt: "2026-10-28T00:03:31Z", DurationMS: 41000, Outcome: "ok"},
-			{Name: "container create", StartedAt: "2026-10-28T00:03:31Z", EndedAt: "2026-10-28T00:04:08Z", DurationMS: 37000, Outcome: "ok"},
 			{Name: "container pin", StartedAt: "2026-10-28T00:04:08Z", EndedAt: "2026-10-28T00:04:08Z", Outcome: "failed"},
 		}},
 		{StartedAt: "2026-10-28T00:04:34Z", EndedAt: "2026-10-28T00:06:00Z", Recovered: true, Relaunched: true, Launch: []client.LaunchPhase{
 			{Name: "executor", StartedAt: "2026-10-28T00:04:34Z", EndedAt: "2026-10-28T00:04:52Z", DurationMS: 18000, Outcome: "ok"},
 		}},
 	}
-	body := do(h, "GET", "/work?id=wrk_1&turn=1", nil, s).Body.String()
-	for _, want := range []string{`class="turn-launch"`, "<td>workspace</td>", "41s", `class="launch-failed">failed`, "Relaunch after a lost lease", "<td>executor</td>"} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("launch phases: %q missing:\n%s", want, body)
-		}
+	l := viewAt(t, h, s, "/work?id=wrk_1").Work.Turns[0].Launches
+	if len(l) != 2 || l[0].Phases[0].Took != 41000 || l[0].Phases[0].Outcome != "" || l[0].Phases[1].Outcome != "failed" || l[1].Label != "Relaunch after a lost lease" || l[1].Phases[0].Name != "executor" {
+		t.Fatalf("launches %+v", l)
 	}
 	f.runs[0].Segments = nil
-	if body = do(h, "GET", "/work?id=wrk_1&turn=1", nil, s).Body.String(); strings.Contains(body, `class="turn-launch"`) {
-		t.Fatal("a turn without launch phases shows a launch")
+	if l := viewAt(t, h, s, "/work?id=wrk_1").Work.Turns[0].Launches; len(l) != 0 {
+		t.Fatal("a run without launch phases shows a launch")
 	}
 }
 
-// TestFailedTurnSaysWhyAndWhatToDo (#1085): a failed turn shows the
-// executor's summary with the detail and remedy its outcome carries, on
-// the turn and in the repair, without the web view knowing its codes.
-func TestFailedTurnSaysWhyAndWhatToDo(t *testing.T) {
+// TestFailedRunSaysWhyAndWhatToDo (#1085): a failed run shows the
+// executor's summary with the detail and remedy its outcome carries, in the
+// history and in the repair, without the web view knowing its codes.
+func TestFailedRunSaysWhyAndWhatToDo(t *testing.T) {
 	f, s, h := setup(t)
 	f.work["wrk_1"] = client.Work{ID: "wrk_1", ScopeID: "scope_a", State: "ready", Revision: "7"}
 	failed := run("exe_2", "wrk_1", "failed", "2026-10-28T01:00:00Z")
@@ -228,23 +318,18 @@ func TestFailedTurnSaysWhyAndWhatToDo(t *testing.T) {
 		Data: &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"reason":"auth","detail":"auth (HTTP 401): Incorrect API key provided: [redacted]","remedy":"Set the key again, then run the turn again."}`)}}
 	failed.Retry = &client.RetryStatus{FailureCount: 1, Exhausted: true}
 	f.runs = []client.Run{f.runs[0], failed}
-	body := do(h, "GET", "/work?id=wrk_1&turn=2", nil, s).Body.String()
-	repair, turn := strings.Index(body, `class="repair"`), strings.Index(body, `class="turn-result o-failed"`)
-	if repair < 0 || turn < 0 {
-		t.Fatalf("no repair or failed turn:\n%s", body)
+	d := viewAt(t, h, s, "/work?id=wrk_1").Work
+	want := failureNote{Summary: "The model provider refused the API key", Detail: "auth (HTTP 401): Incorrect API key provided: [redacted]", Remedy: "Set the key again, then run the turn again."}
+	if d.Repair == nil || d.Repair.Failure == nil || *d.Repair.Failure != want || d.Repair.Policy != "Retries used up after 1 failure." {
+		t.Fatalf("repair %+v", d.Repair)
 	}
-	for _, at := range []int{repair, turn} {
-		part := body[at:]
-		for _, want := range []string{"The model provider refused the API key", "Incorrect API key provided: [redacted]", "Set the key again, then run the turn again."} {
-			if !strings.Contains(part, want) {
-				t.Fatalf("missing %q after %d:\n%s", want, at, body)
-			}
-		}
+	if r := d.Runs[1]; r.Failure == nil || *r.Failure != want || r.Tone != "fail" {
+		t.Fatalf("run %+v", r)
 	}
 	// An outcome with no detail or remedy shows just its summary.
 	failed.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"detail":7}`)}
 	f.runs[1] = failed
-	if body = do(h, "GET", "/work?id=wrk_1&turn=2", nil, s).Body.String(); strings.Contains(body, `class="fail-detail"`) || strings.Contains(body, `class="fail-remedy"`) {
-		t.Fatalf("a failure without a detail or remedy shows one:\n%s", body)
+	if r := viewAt(t, h, s, "/work?id=wrk_1").Work.Runs[1]; r.Failure.Detail != "" || r.Failure.Remedy != "" {
+		t.Fatalf("a failure without a detail or remedy shows one: %+v", r.Failure)
 	}
 }

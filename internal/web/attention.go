@@ -10,7 +10,7 @@ type attentionData struct {
 	// Decisions are open Work waiting for a person to take an action an
 	// extension offers, whatever the extension. An action a person may take
 	// at any time does not make one (#518).
-	Decisions []attentionItem
+	Decisions []workView
 	// Repairs stopped and need one: retry exhausted or blocked, an
 	// operator-cancelled turn.
 	Repairs []workView
@@ -19,15 +19,6 @@ type attentionData struct {
 	// waiting Work whose latest turn failed.
 	Watch    []workView
 	Receipts []receiptView
-	Page     *page
-}
-
-// attentionItem is a decision with its panels that offer actions, drawn
-// prominent, and the actions no panel shows.
-type attentionItem struct {
-	W      workView
-	Panels []panelView
-	Extra  []actionView
 }
 
 // receiptView is a receipt with the Work it was made on, when known.
@@ -39,11 +30,11 @@ type receiptView struct {
 // watchAfter is how long a Wait goes unchanged before it is worth a look.
 const watchAfter = 36 * time.Hour
 
-func attention(works []workView, p *page, now time.Time) attentionData {
-	d := attentionData{Page: p}
+func attention(works []workView, now time.Time) attentionData {
+	var d attentionData
 	for _, w := range works {
 		if _, ok := w.Awaited(); ok && w.Open() {
-			d.Decisions = append(d.Decisions, attentionItem{W: w, Panels: workPanels(w, p, "acting"), Extra: unshownOn(w, p)})
+			d.Decisions = append(d.Decisions, w)
 		}
 		if w.Disp.Kind == "repair" {
 			d.Repairs = append(d.Repairs, w)
@@ -69,7 +60,7 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 	if len(wd.Errs) > 0 {
 		p.Err = wd.Errs[0]
 	}
-	d := attention(wd.Works, p, s.opts.Now())
+	d := attention(wd.Works, s.opts.Now())
 	names := map[string]string{}
 	for _, x := range wd.Works {
 		names[x.ID] = workName(x)
@@ -93,5 +84,5 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Receipts = append(d.Receipts, v)
 	}
-	s.render(w, r, "attention", p, d)
+	s.showView(w, r, p, view{Needs: s.rows(ctx, r).needs(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }

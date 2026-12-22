@@ -50,11 +50,6 @@ func since(t, now time.Time) string {
 	return dur(now.Sub(t), false) + " ago"
 }
 
-// until is how long until t: "in 5m".
-func until(t, now time.Time) string {
-	return "in " + dur(t.Sub(now), false)
-}
-
 // clockTime is t's local time of day, with "Yesterday" or the date when it
 // was not today.
 func clockTime(t, now time.Time) string {

@@ -352,7 +352,7 @@ func (s *Server) pageSession(ctx context.Context, p *page, v workView, d *extPag
 			break
 		}
 	}
-	for _, a := range unshown(actions, ss.Panels) {
+	for _, a := range unshown(actions, panelsOf(ss.Panels)) {
 		if a.Awaited && d.offers(a.Provider, v.ScopeID) && (ss.Compose == nil || a.ID != ss.Compose.ID) {
 			ss.Awaited = append(ss.Awaited, *av(a))
 		}

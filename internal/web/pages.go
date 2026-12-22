@@ -10,7 +10,6 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/extension"
-	"github.com/open-conduit/open-conduit/internal/cli/runview"
 	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
 
@@ -48,7 +47,7 @@ type page struct {
 }
 
 // pageNames are the page templates; each is parsed with the shared ones.
-var pageNames = []string{"terminal", "runs", "work", "attention", "config", "page", "output", "confirm", "update", "admin", "start"}
+var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start"}
 
 // shared are the templates every page can use.
 var shared = []string{"templates/layout.html", "templates/panels.html", "templates/conversation.html", "templates/actions.html"}
@@ -56,25 +55,13 @@ var shared = []string{"templates/layout.html", "templates/panels.html", "templat
 func (s *Server) parse() error {
 	now := func() time.Time { return s.opts.Now() }
 	funcs := template.FuncMap{
-		"trigger":     runview.TriggerText,
-		"outcome":     runview.Outcome,
-		"time":        runview.ShortTime,
-		"duration":    func(r client.Run) string { return runview.Duration(r, now()) },
-		"live":        runview.Running,
 		"ago":         func(ts string) string { return ago(ts, now()) },
 		"plural":      plural,
-		"summary":     summary,
-		"inc":         func(i int) int { return i + 1 },
 		"markdown":    markdown,
-		"clock":       clock,
 		"size":        size,
 		"mark":        markSVG,
-		"lifeline":    lifelineSVG,
-		"ratio":       ratioSVG,
-		"dur":         func(d time.Duration) string { return dur(d, false) },
-		"durp":        func(d time.Duration) string { return dur(d, true) },
+		"viewJSON":    viewJSON,
 		"since":       func(t time.Time) string { return since(t, now()) },
-		"until":       func(t time.Time) string { return until(t, now()) },
 		"at":          func(t time.Time) string { return clockTime(t, now()) },
 		"poolName":    poolName,
 		"source":      s.labeler(context.Background()),
@@ -83,7 +70,7 @@ func (s *Server) parse() error {
 		"pageHref":    pageHref,
 		"sessionHref": sessionHref,
 	}
-	for k, v := range s.actionFuncs(context.Background()) {
+	for k, v := range actionFuncs {
 		funcs[k] = v
 	}
 	for k, f := range workFuncs {
@@ -100,8 +87,8 @@ func (s *Server) parse() error {
 	return nil
 }
 
-// template is the page's template for drawing r: a copy whose functions
-// that call the daemon do so under r's context, so they act for the person
+// template is the page's template for drawing r: a copy whose "source"
+// calls the daemon under r's context, so they act for the person
 // r is for and stop with it. The parsed templates are only ever copied,
 // never executed (html/template copies only one that hasn't run).
 func (s *Server) template(name string, r *http.Request) *template.Template {
@@ -109,9 +96,7 @@ func (s *Server) template(name string, r *http.Request) *template.Template {
 	if err != nil {
 		panic("web: page template " + name + " executed: " + err.Error())
 	}
-	funcs := s.actionFuncs(r.Context())
-	funcs["source"] = s.labeler(r.Context())
-	return t.Funcs(funcs)
+	return t.Funcs(template.FuncMap{"source": s.labeler(r.Context())})
 }
 
 // render draws a page in the shell. The status line reads the daemon's

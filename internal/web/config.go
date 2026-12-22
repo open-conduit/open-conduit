@@ -378,7 +378,7 @@ func (s *Server) offers(ctx context.Context, p *page, scopes []configScope) {
 				}
 			}
 			c.Offers = scopeOffers{Panels: panels, All: actions, Err: strings.Join(errs, "\n")}
-			for _, a := range unshown(actions, panels) {
+			for _, a := range unshown(actions, panelsOf(panels)) {
 				c.Offers.Actions = append(c.Offers.Actions, actionView{Action: a, Page: p, ScopeID: t.ScopeID})
 			}
 		}(&scopes[i])

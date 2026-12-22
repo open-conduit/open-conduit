@@ -349,7 +349,7 @@ func (s *Server) Handler(addr string) http.Handler {
 	// Work and run IDs contain slashes, so IDs travel in the query and form.
 	mux.HandleFunc("GET /work", s.authed(s.workPage))
 	mux.HandleFunc("GET /run", s.authed(s.runRedirect))
-	mux.HandleFunc("GET /run/conversation", s.authed(s.conversationPart))
+	mux.HandleFunc("GET /run/activity", s.authed(s.runActivity))
 	mux.HandleFunc("GET /output", s.authed(s.outputPage))
 	mux.HandleFunc("GET /attention", s.authed(s.attentionPage))
 	mux.HandleFunc("GET /config", s.authed(s.configPage))

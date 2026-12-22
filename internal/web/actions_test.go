@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"net/http"
 	"net/url"
 	"strings"
@@ -19,7 +18,7 @@ func boundRun(work string, n uint32, state, binding string) client.Run {
 	return r
 }
 
-func view(state string, hold bool, runs ...client.Run) workView {
+func viewWork(state string, hold bool, runs ...client.Run) workView {
 	w := client.Work{ID: "w1", State: state, Revision: "4", ScopeID: "sc", CreatedAt: "2026-10-28T00:00:00Z"}
 	if hold {
 		w.Hold = &client.Hold{Reason: "busy", At: "2026-10-28T02:00:00Z"}
@@ -49,17 +48,17 @@ func TestControlsFollowTheRuntimeRules(t *testing.T) {
 	}{
 		// HoldWork refuses running Work; a running turn can be cancelled.
 		// A running turn can be interrupted, keeping the Work.
-		{"running", view("running", false, boundRun("w1", 1, "running", "agent")), []string{"interrupt", "cancel-turn", "cancel-work", "attach"}, []string{"hold", "retry", "wake"}},
+		{"running", viewWork("running", false, boundRun("w1", 1, "running", "agent")), []string{"interrupt", "cancel-turn", "cancel-work", "attach"}, []string{"hold", "retry", "wake"}},
 		// RetryWork needs ready Work with retry state and every attempt ended.
-		{"failed, retry exhausted", view("ready", false, failed), []string{"retry", "hold", "cancel-work"}, []string{"cancel-turn", "wake"}},
-		{"operator-cancelled turn", view("ready", false, boundRun("w1", 1, "cancelled", "agent")), []string{"retry"}, nil},
-		{"queued after a completed turn", view("ready", false, boundRun("w1", 1, "completed", "agent")), []string{"hold"}, []string{"retry"}},
+		{"failed, retry exhausted", viewWork("ready", false, failed), []string{"retry", "hold", "cancel-work"}, []string{"cancel-turn", "wake"}},
+		{"operator-cancelled turn", viewWork("ready", false, boundRun("w1", 1, "cancelled", "agent")), []string{"retry"}, nil},
+		{"queued after a completed turn", viewWork("ready", false, boundRun("w1", 1, "completed", "agent")), []string{"hold"}, []string{"retry"}},
 		// A parked attempt may be held, not retried, and can be cancelled.
-		{"parked", view("waiting", false, boundRun("w1", 1, "parked", "agent")), []string{"hold", "wake", "cancel-turn"}, []string{"retry", "interrupt"}},
+		{"parked", viewWork("waiting", false, boundRun("w1", 1, "parked", "agent")), []string{"hold", "wake", "cancel-turn"}, []string{"retry", "interrupt"}},
 		// Wake only while waiting, and not while held.
-		{"waiting and held", view("waiting", true, boundRun("w1", 1, "completed", "agent")), []string{"release"}, []string{"wake"}},
-		{"closed", view("completed", false, boundRun("w1", 1, "completed", "agent")), nil, []string{"retry", "hold", "wake", "attach", "interrupt", "cancel-turn", "cancel-work"}},
-		{"no turn yet", view("ready", false), []string{"hold"}, []string{"attach", "retry"}},
+		{"waiting and held", viewWork("waiting", true, boundRun("w1", 1, "completed", "agent")), []string{"release"}, []string{"wake"}},
+		{"closed", viewWork("completed", false, boundRun("w1", 1, "completed", "agent")), nil, []string{"retry", "hold", "wake", "attach", "interrupt", "cancel-turn", "cancel-work"}},
+		{"no turn yet", viewWork("ready", false), []string{"hold"}, []string{"attach", "retry"}},
 	}
 	for _, c := range cases {
 		got := enabled(controls(c.w, ""))
@@ -83,7 +82,7 @@ func TestControlsFollowTheRuntimeRules(t *testing.T) {
 
 func TestRebindOnlyForReadyWorkWhoseBindingIsGone(t *testing.T) {
 	bindings := []client.Binding{{Name: "agent-opus", Executor: "claude-code"}}
-	ready := view("ready", false, boundRun("w1", 1, "failed", "agent-sonnet"))
+	ready := viewWork("ready", false, boundRun("w1", 1, "failed", "agent-sonnet"))
 	if got := pinnedBinding(ready, bindings); got != "agent-sonnet" {
 		t.Fatalf("pinned: %q", got)
 	}
@@ -91,10 +90,10 @@ func TestRebindOnlyForReadyWorkWhoseBindingIsGone(t *testing.T) {
 	if !cs["rebind"] || cs["retry"] {
 		t.Fatalf("rebind before retry: %v", cs)
 	}
-	if got := pinnedBinding(view("ready", false, boundRun("w1", 1, "failed", "agent-opus")), bindings); got != "" {
+	if got := pinnedBinding(viewWork("ready", false, boundRun("w1", 1, "failed", "agent-opus")), bindings); got != "" {
 		t.Fatalf("binding still there: %q", got)
 	}
-	if got := pinnedBinding(view("waiting", false, boundRun("w1", 1, "parked", "agent-sonnet")), bindings); got != "" {
+	if got := pinnedBinding(viewWork("waiting", false, boundRun("w1", 1, "parked", "agent-sonnet")), bindings); got != "" {
 		t.Fatalf("parked Work cannot be rebound: %q", got)
 	}
 	if got := pinnedBinding(ready, nil); got != "" {
@@ -271,30 +270,33 @@ func TestAnExtensionActionFromTheMenu(t *testing.T) {
 	}
 }
 
-func TestMenusRenderFromTheirContexts(t *testing.T) {
-	f, s, _ := setup(t)
-	_ = f
-	p := &page{CSRF: "c", Back: "/"}
+// TestMenuOffersActionsThenControls: the menu lists what extensions offer,
+// then the operator controls with why one is off, the destructive ones last;
+// Work that stopped has the repair as its primary action, and Work waiting
+// for a person links to the question.
+func TestMenuOffersActionsThenControls(t *testing.T) {
+	m := rowMaker{label: testLabel, bindings: func(string) []client.Binding { return nil }, back: "/", now: testNow}
 	failed := boundRun("w1", 2, "failed", "agent")
 	failed.Retry = &client.RetryStatus{Exhausted: true}
-	w := view("ready", false, failed)
+	w := viewWork("ready", false, failed)
 	w.Actions = []client.Action{{Provider: "x/y", ID: "go", Label: "Do the thing"}}
-	var b bytes.Buffer
-	if err := s.pages["confirm"].ExecuteTemplate(&b, "work-actions", workCtx{W: w, Page: p}); err != nil {
-		t.Fatal(err)
+	r := m.row(w)
+	if a := r.Menu[0]; a.Label != "Do the thing" || a.Note != "from y" || !a.Extension {
+		t.Errorf("first item %+v", a)
 	}
-	out := b.String()
-	for _, want := range []string{`class="btn btn-primary btn-sm"`, "Run again", "Do the thing", "from y", "Actions ▾", `aria-disabled="true"`, "Cancel Work"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("work-actions lacks %q:\n%s", want, out)
+	if last := r.Menu[len(r.Menu)-1]; last.Label != "Cancel Work" || !last.Destructive || last.Href == "" {
+		t.Errorf("last item %+v", last)
+	}
+	for _, it := range r.Menu {
+		if it.Href == "" && it.Note == "" {
+			t.Errorf("%q is off without saying why", it.Label)
 		}
 	}
-	b.Reset()
-	w.State, w.Disp = "waiting", disposition{Kind: "decision", Group: "attention"}
-	if err := s.pages["confirm"].ExecuteTemplate(&b, "row-actions", rowCtx{W: w, Page: p}); err != nil {
-		t.Fatal(err)
+	if r.Primary == nil || r.Primary.Label != "Run again" || !strings.Contains(r.Primary.Href, "action=retry") {
+		t.Errorf("primary %+v", r.Primary)
 	}
-	if !strings.Contains(b.String(), ">Decide</a>") || !strings.Contains(b.String(), "kebab") {
-		t.Fatalf("row-actions:\n%s", b.String())
+	w.State, w.Disp = "waiting", disposition{Kind: "decision", Group: "attention"}
+	if r := m.row(w); r.Primary == nil || r.Primary.Label != "Answer" || r.Primary.Href != "/work?id=w1" {
+		t.Errorf("a decision's primary %+v", r.Primary)
 	}
 }

@@ -1,0 +1,250 @@
+// The data the server sends each page: the JSON of view.go and viewwork.go.
+// Times and durations are in milliseconds; a time of 0 is none.
+
+export interface View {
+  csrf: string;
+  back: string;
+  now: number;
+  title: string;
+  needs_you: number;
+  error?: string;
+  /** The daemon gave nothing to draw, only the error. */
+  unread?: boolean;
+  list?: List;
+  needs?: Needs;
+  work?: Detail;
+  missing?: { id: string; not_found: boolean };
+}
+
+export interface Life {
+  start: number;
+  end: number;
+  ran: number;
+  spans: Span[];
+}
+export interface Span {
+  turn: number;
+  segment: number;
+  a: number;
+  b: number;
+  tone: string;
+}
+
+export interface MenuItem {
+  label: string;
+  href?: string;
+  note?: string;
+  destructive?: boolean;
+  extension?: boolean;
+}
+
+export interface Row {
+  /** Changes whenever an agent has run again. */
+  asked?: string;
+  id: string;
+  title: string;
+  ref: string;
+  scope: string;
+  requester?: string;
+  group: string;
+  kind: string;
+  label: string;
+  line: string;
+  since: number;
+  life: Life;
+  menu: MenuItem[];
+  primary?: MenuItem;
+  holdable?: boolean;
+  held?: boolean;
+}
+
+export interface Tab {
+  label: string;
+  href: string;
+  n: number;
+  on?: boolean;
+}
+export interface Filter {
+  label: string;
+  name: string;
+  any?: string;
+  value?: string;
+  opts: { v: string; label: string; on?: boolean }[];
+}
+export interface List {
+  tabs: Tab[];
+  waiting?: Tab[];
+  query: string;
+  filters: Filter[];
+  tokens?: { label: string; href: string }[];
+  clear: string;
+  all: string;
+  groups: { key: string; label: string; n: number; rows: Row[] }[];
+  open_for: number;
+  ran: number;
+  more?: string;
+  shown: number;
+  closed: number;
+  empty?: string;
+  faceted: number;
+  state: string;
+  start: boolean;
+}
+
+export interface Action {
+  provider: string;
+  id: string;
+  label: string;
+  prompt?: string;
+  choices?: string[];
+  awaited?: boolean;
+  secret?: string;
+}
+export interface Section {
+  title?: string;
+  text?: string;
+  fields?: { name: string; value: string }[];
+  table?: { columns: string[]; rows: string[][] };
+  links?: Link[];
+  actions?: Action[];
+}
+export interface Panel {
+  provider: string;
+  id: string;
+  title: string;
+  sections: Section[];
+}
+export interface Link {
+  label: string;
+  url: string;
+}
+export interface Failure {
+  summary: string;
+  detail?: string;
+  remedy?: string;
+}
+
+export interface Needs {
+  decisions: (Row & { panels: Panel[]; extra: Action[] })[];
+  repairs: (Row & { failure?: Failure; history: string })[];
+  held: (Row & { reason: string; release: string })[];
+  watch: Row[];
+  receipts: {
+    at: number;
+    summary: string;
+    call: string;
+    event?: string;
+    work?: string;
+    href?: string;
+  }[];
+}
+
+export interface Stretch {
+  turn: number;
+  segment: number;
+  woke: string;
+  type?: string;
+  a: number;
+  b: number;
+  tone: string;
+  summary?: string;
+  then?: string;
+  failure?: Failure;
+  report?: string;
+}
+export interface Turn {
+  n: number;
+  id: string;
+  state: string;
+  binding?: string;
+  executor?: string;
+  workspace?: string;
+  cost?: string;
+  tokens?: string;
+  deadline?: number;
+  launches?: {
+    label: string;
+    took: number;
+    phases: {
+      name: string;
+      inside?: boolean;
+      took: number;
+      running?: boolean;
+      outcome?: string;
+    }[];
+  }[];
+}
+export interface Event {
+  id: string;
+  sequence: string;
+  type: string;
+  woke: string;
+  source: string;
+  actor?: string;
+  at: number;
+  received_at: number;
+  effect: string;
+  turn?: number;
+  route?: {
+    route?: string;
+    binding?: string;
+    generation?: string;
+    policy?: string;
+    reason?: string;
+    disposition?: string;
+    display_refused?: string;
+    error?: string;
+    attempts?: number;
+    refusals?: { route: string; reason?: string }[];
+  };
+  skip?: boolean;
+  reroute?: boolean;
+}
+export interface Detail extends Row {
+  state: string;
+  revision: string;
+  work_kind: string;
+  created: number;
+  keys: string[];
+  links: Link[];
+  summary?: string;
+  wait?: { said?: string; types?: string[]; due?: number };
+  hold?: { reason?: string; at: number };
+  repair?: {
+    label: string;
+    text: string;
+    failure?: Failure;
+    policy?: string;
+    hold: string;
+  };
+  acting: Panel[];
+  panels: Panel[];
+  extra: Action[];
+  runs: Stretch[];
+  dropped?: number;
+  turns: Turn[];
+  events: Event[];
+  related: Row[];
+  facts: {
+    scope_name: string;
+    route?: string;
+    handler?: string;
+    policy?: string;
+    policy_text?: string;
+    generation?: string;
+    binding?: string;
+    executor?: string;
+    cost?: string;
+    reported: number;
+  };
+}
+
+export interface Activity {
+  html: string;
+  live: boolean;
+  model?: string;
+  calls: number;
+  tools: number;
+  errors: number;
+  filters: { id: string; label: string; n: number }[];
+}

@@ -3,7 +3,7 @@ takes []panelView, "panel" one panelView, "action-control" one actionView. */}}
 {{define "panels"}}{{range .}}{{template "panel" .}}{{end}}{{end}}
 
 {{define "panel"}}{{$v := .}}
-<section class="xpanel{{if .Prominent}} is-prominent{{end}}" aria-label="{{.Title}}">
+<section class="xpanel" aria-label="{{.Title}}">
   <h2 class="xpanel-title">{{.Title}}</h2>
   {{- range $i, $s := .Sections}}
   <div class="xpanel-section">

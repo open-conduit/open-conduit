@@ -1,13 +1,18 @@
 {{define "content"}}{{$d := .Data}}
-<a class="back" href="/run?id={{$d.RunID}}">Back to the run</a>
-<div class="head">
-  <h1 class="mono">{{$d.Out.Title}}</h1>
-  <nav class="seg" aria-label="Outputs">
-    <a href="/output?run={{$d.RunID}}&amp;pick=log"{{if eq $d.Pick "log"}} aria-current="true"{{end}}>Log</a><a href="/output?run={{$d.RunID}}&amp;pick=transcript"{{if eq $d.Pick "transcript"}} aria-current="true"{{end}}>Transcript</a>{{if gt $d.Out.Count 1}}<a href="/output?run={{$d.RunID}}&amp;pick={{$d.Next}}">Next output</a>{{end}}
+<div class="page">
+<header class="page-head">
+  <div>
+    <a class="crumb" href="/run?id={{$d.RunID}}" data-back>Back to the run</a>
+    <h1>{{$d.Out.Title}}</h1>
+  </div>
+  <nav class="tabs2" aria-label="Outputs">
+    <a class="tab" href="/output?run={{$d.RunID}}&amp;pick=log"{{if eq $d.Pick "log"}} aria-current="true"{{end}}>Log</a><a class="tab" href="/output?run={{$d.RunID}}&amp;pick=transcript"{{if eq $d.Pick "transcript"}} aria-current="true"{{end}}>Transcript</a>{{if gt $d.Out.Count 1}}<a class="tab" href="/output?run={{$d.RunID}}&amp;pick={{$d.Next}}">Next output</a>{{end}}
   </nav>
-</div>
+</header>
 {{if $d.Out.Live}}<p class="following" id="following"><span class="pulse" aria-hidden="true"></span><span id="following-text">Following the live output</span></p>{{end}}
-<pre id="output" class="log"{{if $d.Out.Live}} data-follow="/output?run={{$d.RunID}}&amp;pick={{$d.Pick}}&amp;format=json"{{end}}>{{$d.Out.Text}}</pre>
+<pre id="output" class="code-block output"{{if $d.Out.Live}} data-follow="/output?run={{$d.RunID}}&amp;pick={{$d.Pick}}&amp;format=json"{{end}}>{{$d.Out.Text}}</pre>
+</div>
 {{end}}
 
-{{define "scripts"}}<script src="/static/work.js" defer></script>{{end}}
+{{define "scripts"}}<link rel="stylesheet" href="/static/view.css">
+<script src="/static/output.js" defer></script>{{end}}

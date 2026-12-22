@@ -54,14 +54,6 @@ p {
   outline-offset: 2px;
   border-radius: 2px;
 }
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-}
 .skip {
   position: absolute;
   left: -999px;
@@ -97,10 +89,10 @@ p {
   z-index: 20;
   display: flex;
   align-items: stretch;
-  gap: 28px;
+  gap: 20px;
   padding: 0 var(--gutter);
   background: var(--paper);
-  border-bottom: 1px solid var(--rule-2);
+  border-bottom: 1px solid var(--rule);
 }
 .wordmark {
   display: flex;
@@ -148,14 +140,16 @@ p {
 }
 .nav {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   gap: 2px;
 }
 .nav-item {
   display: flex;
   align-items: center;
   gap: 7px;
+  height: 34px;
   padding: 0 12px;
+  border-radius: var(--radius);
   text-decoration: none;
   color: var(--ink-2);
   font-weight: 500;
@@ -340,12 +334,6 @@ a.st-item:hover {
   color: var(--ink-2);
   font-size: var(--t-read);
 }
-.sub-signal {
-  color: var(--signal-ink);
-  font-weight: 600;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
 .quiet {
   color: var(--ink-3);
 }
@@ -447,8 +435,8 @@ a.st-item:hover {
   gap: 6px;
   height: 32px;
   padding: 0 13px;
-  border: 1px solid var(--rule-2);
-  background: var(--sheet);
+  border: 1px solid transparent;
+  background: var(--sunk);
   border-radius: var(--radius);
   font-weight: 500;
   cursor: pointer;
@@ -456,8 +444,7 @@ a.st-item:hover {
   white-space: nowrap;
 }
 .btn:hover:not(:disabled) {
-  border-color: var(--ink-3);
-  background: var(--hover);
+  background: var(--select);
 }
 .btn:disabled {
   opacity: 0.45;
@@ -565,8 +552,7 @@ a.st-item:hover {
 .field input,
 .field select,
 .composer input,
-.composer textarea,
-.tx-search {
+.composer textarea {
   height: 34px;
   padding: 0 10px;
   border: 1px solid var(--rule-2);
@@ -618,8 +604,8 @@ input[type='radio'] {
   min-width: 260px;
   background: var(--sheet);
   box-shadow: var(--shadow-pop);
-  border-radius: 4px;
-  padding: 5px;
+  border-radius: var(--box);
+  padding: 6px;
   display: grid;
   color: var(--ink);
 }
@@ -634,7 +620,9 @@ input[type='radio'] {
   background: none;
   border: 0;
   padding: 7px 10px;
-  border-radius: 3px;
+  border-radius: var(--radius);
+  color: inherit;
+  text-decoration: none;
   cursor: pointer;
   display: grid;
   gap: 1px;
@@ -651,7 +639,12 @@ input[type='radio'] {
 .menu-item[aria-disabled='true'] {
   cursor: default;
 }
-.menu-item[aria-disabled='true'] .menu-label {
+.menu-item[aria-disabled='true'] .menu-part + .menu-part {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px solid var(--rule);
+}
+.menu-label {
   color: var(--ink-3);
 }
 .menu-item.is-destructive .menu-label {
@@ -669,18 +662,13 @@ input[type='radio'] {
   color: var(--ink-3);
   max-width: 300px;
 }
-.menu-rule {
-  height: 1px;
-  background: var(--rule);
-  margin: 5px 4px;
-}
 
 /* ── dialog ────────────────────────────────────────────── */
 
 .dialog {
   border: 0;
   padding: 0;
-  border-radius: 5px;
+  border-radius: var(--box);
   background: var(--sheet);
   color: var(--ink);
   box-shadow: var(--shadow-pop);
@@ -788,10 +776,6 @@ input[type='radio'] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.cmd-sm {
-  margin-top: 10px;
-  font-size: 11.5px;
 }
 .keys {
   display: grid;

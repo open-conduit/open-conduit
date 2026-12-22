@@ -1,0 +1,184 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-ask",
+  "now": 1793188800000,
+  "title": "#198 Drop support for the old checkout",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-ask",
+    "title": "Drop support for the old checkout",
+    "ref": "#198",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "attention",
+    "kind": "decision",
+    "label": "Remove the old checkout now, or warn first?",
+    "line": "Four customers still use it.\n\nRemoving it breaks their saved carts.",
+    "since": 1793019600000,
+    "life": {
+      "start": 1793016000000,
+      "end": 0,
+      "ran": 3540000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793016060000,
+          "b": 1793019600000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Answer",
+        "href": "/work/confirm?action=ext\u0026back=%2Fwork%3Fid%3Dw-ask\u0026ext=answer\u0026id=w-ask\u0026provider=acme%2Fhuman",
+        "note": "from human",
+        "extension": true
+      },
+      {
+        "label": "Approve the plan",
+        "href": "/work/confirm?action=ext\u0026back=%2Fwork%3Fid%3Dw-ask\u0026ext=approve\u0026id=w-ask\u0026provider=acme%2Fgate",
+        "note": "from gate",
+        "extension": true
+      },
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-ask\u0026id=w-ask"
+      },
+      {
+        "label": "Send a wake event…",
+        "href": "/work/confirm?action=wake\u0026back=%2Fwork%3Fid%3Dw-ask\u0026id=w-ask"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-ask\u0026id=w-ask"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "href": "/work/confirm?action=cancel-turn\u0026back=%2Fwork%3Fid%3Dw-ask\u0026id=w-ask",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-ask\u0026id=w-ask",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Answer",
+      "href": "/work?id=w-ask"
+    },
+    "holdable": true,
+    "state": "waiting",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793016000000,
+    "keys": [
+      "acme/shop#198"
+    ],
+    "links": [
+      {
+        "label": "Issue #198",
+        "url": "https://example.com/issues/198"
+      }
+    ],
+    "acting": [
+      {
+        "provider": "acme/human",
+        "id": "question",
+        "title": "Remove the old checkout now, or warn first?",
+        "sections": [
+          {
+            "text": "Four customers still use it.\n\nRemoving it breaks their saved carts."
+          },
+          {
+            "title": "Use",
+            "table": {
+              "columns": [
+                "Customer",
+                "Orders"
+              ],
+              "rows": [
+                [
+                  "Northwind",
+                  "41"
+                ],
+                [
+                  "Contoso",
+                  "7"
+                ]
+              ]
+            }
+          },
+          {
+            "actions": [
+              {
+                "provider": "acme/human",
+                "id": "answer",
+                "label": "Answer",
+                "prompt": "Which way?",
+                "choices": [
+                  "Remove it now",
+                  "Warn for one release first"
+                ],
+                "awaited": true
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "panels": [],
+    "extra": [
+      {
+        "provider": "acme/gate",
+        "id": "approve",
+        "label": "Approve the plan",
+        "awaited": true
+      }
+    ],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793016060000,
+        "b": 1793019600000,
+        "tone": "run",
+        "then": "Waiting for an answer"
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-ask/1",
+        "state": "parked",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

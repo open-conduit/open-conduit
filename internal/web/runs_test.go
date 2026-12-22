@@ -71,14 +71,14 @@ func viewOf(wd world, q url.Values) runsData {
 			}
 		}
 	}
-	return runsView(open, cl, q, &page{}, runsNow, testLabel)
+	return runsView(open, cl, q, runsNow, testLabel)
 }
 
 func ids(d runsData) string {
 	var out []string
 	for _, s := range d.Sections {
-		for _, r := range s.Rows {
-			out = append(out, r.W.ID)
+		for _, w := range s.Works {
+			out = append(out, w.ID)
 		}
 	}
 	return strings.Join(out, ",")
@@ -89,13 +89,13 @@ func TestRunsFiltersSortsAndGroups(t *testing.T) {
 	for _, c := range []struct {
 		name, query, want string
 	}{
-		{"open, by what needs me first", "", "1,5,2,3,4,6"},
+		{"open, by what needs me first", "", "1,5,2,4,3,6"},
 		{"needs you", "g=attention", "1,5"},
 		{"closed", "g=closed", "7"},
-		{"every state", "g=all", "1,5,2,3,4,6,7"},
+		{"every state", "g=all", "1,5,2,4,3,6,7"},
 		{"waiting on slack", "g=waiting&w=slack", "3"},
 		{"waiting on a time", "g=waiting&w=time", "4"},
-		{"scope facet", "scope=b", "3,4,6"},
+		{"scope facet", "scope=b", "4,3,6"},
 		{"source facet", "source=slack&g=all", "3,6"},
 		{"changed in the last hour", "updated=1h", "1,2,6"},
 		{"search matches every word", "q=reply+thread", "3"},
@@ -103,7 +103,7 @@ func TestRunsFiltersSortsAndGroups(t *testing.T) {
 		{"recently changed", "sort=updated&by=none", "2,6,1,5,4,3"},
 		{"newest", "sort=created&by=none", "6,2,4,5,1,3"},
 		{"longest in this state", "sort=waiting&by=none", "3,1,4,5,6,2"},
-		{"by scope keeps the sort within", "by=scope", "1,5,2,3,4,6"},
+		{"by scope keeps the sort within", "by=scope", "1,5,2,4,3,6"},
 	} {
 		q, _ := url.ParseQuery(c.query)
 		if got := ids(viewOf(wd, q)); got != c.want {
@@ -111,7 +111,7 @@ func TestRunsFiltersSortsAndGroups(t *testing.T) {
 		}
 	}
 	d := viewOf(wd, url.Values{"g": {"waiting"}})
-	if d.Rail[0].N != 6 || d.Rail[1].N != 2 || !d.Rail[1].Signal || d.Rail[4].N != 2 || !d.Rail[4].On {
+	if d.Rail[0].N != 6 || d.Rail[1].N != 2 || d.Rail[4].N != 2 || !d.Rail[4].On {
 		t.Errorf("rail: %+v", d.Rail)
 	}
 	var sub []string
@@ -164,29 +164,32 @@ func runsFake(t *testing.T) (*fake, *Server, http.Handler) {
 func TestRunsPage(t *testing.T) {
 	f, s, h := runsFake(t)
 	f.actions["w_wait"] = []client.Action{{Provider: "anything", ID: "go", Label: "Pick one", Awaited: true}}
-	body := do(h, "GET", "/", nil, s).Body.String()
-	for _, want := range []string{
-		"5 pieces of work across 1 scope.",
-		`<a href="/attention" class="sub-signal">1 need you</a>, 1 running now.`,
-		`href="/work?id=w_ready"`,
-		"Ready one",
-		`<a class="btn btn-signal btn-xs" href="/work?id=w_wait">Decide</a>`,
-		`data-row="0"`,
-		`name="work" value="w_ready" form="bulk"`,
-		`class="lifeline"`,
-	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("runs page lacks %q", want)
+	v := viewAt(t, h, s, "/")
+	l := v.List
+	if l == nil || l.Tabs[0].N != 4 || l.Tabs[1].N != 1 || l.Tabs[2].N != 1 || !l.Tabs[0].On {
+		t.Fatalf("list: %+v", l)
+	}
+	rows := map[string]workRow{}
+	for _, g := range l.Groups {
+		for _, r := range g.Rows {
+			rows[r.ID] = r
 		}
 	}
-	if strings.Contains(body, "w_done") {
+	if r := rows["w_wait"]; r.Primary == nil || r.Primary.Label != "Answer" || r.Group != "attention" {
+		t.Errorf("waiting for a person: %+v", r)
+	}
+	if r := rows["w_ready"]; r.Title != "Ready one" || !r.Holdable || len(r.Menu) == 0 {
+		t.Errorf("ready: %+v", r)
+	}
+	if _, ok := rows["w_done"]; ok {
 		t.Error("closed Work listed under Open")
 	}
+	body := do(h, "GET", "/", nil, s).Body.String()
 	if strings.Contains(body, "style=") {
 		t.Error("inline style breaks the CSP")
 	}
 	if !strings.Contains(do(h, "GET", "/?g=closed", nil, s).Body.String(), "w_done") {
-		t.Error("closed Work missing under Closed")
+		t.Error("closed Work missing under Finished")
 	}
 	// The open list asks for runs, actions and panels in the list form.
 	var with bool
@@ -208,7 +211,7 @@ func TestRunsFreshInstallation(t *testing.T) {
 		t.Fatal("fresh installation page not shown")
 	}
 	f.health = &client.Health{State: "ready", Version: "1", ConfigGeneration: "3"}
-	if body := do(h, "GET", "/", nil, s).Body.String(); !strings.Contains(body, "No work yet") {
+	if body := do(h, "GET", "/", nil, s).Body.String(); !strings.Contains(body, `"empty":"nowork"`) {
 		t.Fatal("configured but empty should say no work yet")
 	}
 }
@@ -272,7 +275,7 @@ func TestRunsPageReadsClosedWorkByQuery(t *testing.T) {
 	}
 	f.calls = nil
 	body := do(h, "GET", "/", nil, s).Body.String()
-	if !strings.Contains(body, `rail-n">121<`) || strings.Contains(body, "w_old_") {
+	if !strings.Contains(body, `"label":"Finished","href":"/?g=closed","n":121`) || strings.Contains(body, "w_old_") {
 		t.Errorf("default view: closed count or rows wrong")
 	}
 	if len(f.runReads) != 0 {
@@ -280,7 +283,7 @@ func TestRunsPageReadsClosedWorkByQuery(t *testing.T) {
 	}
 	f.calls = nil
 	body = do(h, "GET", "/?g=closed", nil, s).Body.String()
-	if !strings.Contains(body, "w_old_119") || strings.Contains(body, "w_old_069") || !strings.Contains(body, "Show more") {
+	if !strings.Contains(body, "w_old_119") || strings.Contains(body, "w_old_069") || !strings.Contains(body, `"more":"/?`) {
 		t.Errorf("closed view should show the 50 latest closed and offer more")
 	}
 	var pages int
@@ -303,7 +306,7 @@ func TestRunsPageReadsClosedWorkByQuery(t *testing.T) {
 		t.Errorf("facets read again within their TTL: %v", f.calls)
 	}
 	body = do(h, "GET", "/?g=closed&more=2", nil, s).Body.String()
-	if !strings.Contains(body, "w_old_000") || strings.Contains(body, "Show more") {
+	if !strings.Contains(body, "w_old_000") || strings.Contains(body, `"more":"/?`) {
 		t.Errorf("more=2 should show every closed Work")
 	}
 	body = do(h, "GET", "/?g=closed&scope=scope_a", nil, s).Body.String()

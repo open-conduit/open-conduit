@@ -1,0 +1,114 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-run",
+  "now": 1793188800000,
+  "title": "#219 Add a retry to the payment webhook",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-run",
+    "title": "Add a retry to the payment webhook",
+    "ref": "#219",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "running",
+    "kind": "running",
+    "label": "Running",
+    "line": "Slack message",
+    "since": 1793188320000,
+    "life": {
+      "start": 1793186400000,
+      "end": 0,
+      "ran": 480000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793188320000,
+          "b": 0,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "A turn is running"
+      },
+      {
+        "label": "Hold",
+        "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-run\u0026id=w-run"
+      },
+      {
+        "label": "Interrupt this turn",
+        "href": "/work/confirm?action=interrupt\u0026back=%2Fwork%3Fid%3Dw-run\u0026id=w-run"
+      },
+      {
+        "label": "Cancel this turn",
+        "href": "/work/confirm?action=cancel-turn\u0026back=%2Fwork%3Fid%3Dw-run\u0026id=w-run",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-run\u0026id=w-run",
+        "destructive": true
+      }
+    ],
+    "state": "running",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793186400000,
+    "keys": [
+      "acme/shop#219"
+    ],
+    "links": [
+      {
+        "label": "Issue #219",
+        "url": "https://example.com/issues/219"
+      }
+    ],
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Slack message",
+        "type": "slack.message",
+        "a": 1793188320000,
+        "b": 0,
+        "tone": "run"
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-run/1",
+        "state": "running",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

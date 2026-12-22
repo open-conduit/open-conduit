@@ -13,13 +13,11 @@ import (
 // fields, table, links and action controls, in that order.
 
 // panelView is a panel with what its controls need: the page and the
-// target. Prominent panels (those offering an action, above a Work's score
-// and on Needs you) are drawn heavier.
+// target.
 type panelView struct {
 	client.Panel
 	Page            *page
 	ScopeID, WorkID string
-	Prominent       bool
 }
 
 // actionView is one action control with its target and page. Back, when
@@ -62,41 +60,22 @@ func (s *Server) panels(ctx context.Context, p *page, t client.ActionTarget) ([]
 	return out, err
 }
 
-// workPanels are w's panels for p: which is "acting" for those offering an
-// action (drawn prominent), "rest" for the others, or "all".
-func workPanels(w workView, p *page, which string) []panelView {
-	var out []panelView
-	for _, x := range w.Panels {
-		acts := panelActs(x)
-		if which == "acting" && !acts || which == "rest" && acts {
-			continue
-		}
-		out = append(out, panelView{Panel: x, Page: p, WorkID: w.ID, Prominent: acts})
-	}
-	return out
-}
-
 // actionIn is a panel section's action with the panel's target.
 func actionIn(a client.Action, v panelView) actionView {
 	return actionView{Action: a, Page: v.Page, ScopeID: v.ScopeID, WorkID: v.WorkID}
 }
 
-// unshownOn are the actions offered on w that none of its panels shows,
-// as controls on page p.
-func unshownOn(w workView, p *page) []actionView {
-	var ps []panelView
-	for _, x := range w.Panels {
-		ps = append(ps, panelView{Panel: x})
-	}
-	var out []actionView
-	for _, a := range unshown(w.Actions, ps) {
-		out = append(out, actionView{Action: a, Page: p, WorkID: w.ID})
+// panelsOf are the panels alone.
+func panelsOf(vs []panelView) []client.Panel {
+	out := make([]client.Panel, len(vs))
+	for i, v := range vs {
+		out[i] = v.Panel
 	}
 	return out
 }
 
 // unshown are the actions no panel offers.
-func unshown(actions []client.Action, panels []panelView) []client.Action {
+func unshown(actions []client.Action, panels []client.Panel) []client.Action {
 	in := map[[2]string]bool{}
 	for _, p := range panels {
 		for _, sec := range p.Sections {

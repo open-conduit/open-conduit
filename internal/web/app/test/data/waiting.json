@@ -1,0 +1,227 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-wait",
+  "now": 1793188800000,
+  "title": "#214 Fix the `date` format in receipts",
+  "needs_you": 0,
+  "work": {
+    "asked": "2.1",
+    "id": "w-wait",
+    "title": "Fix the `date` format in receipts",
+    "ref": "#214",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "waiting",
+    "kind": "waiting",
+    "label": "Waiting",
+    "line": "Waiting for review of PR #221",
+    "since": 1793178660000,
+    "life": {
+      "start": 1793138400000,
+      "end": 0,
+      "ran": 5340000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793138520000,
+          "b": 1793142000000,
+          "tone": "run"
+        },
+        {
+          "turn": 1,
+          "segment": 2,
+          "a": 1793149200000,
+          "b": 1793150400000,
+          "tone": "run"
+        },
+        {
+          "turn": 2,
+          "segment": 1,
+          "a": 1793178000000,
+          "b": 1793178660000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-wait\u0026id=w-wait"
+      },
+      {
+        "label": "Send a wake event…",
+        "href": "/work/confirm?action=wake\u0026back=%2Fwork%3Fid%3Dw-wait\u0026id=w-wait"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-wait\u0026id=w-wait"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "href": "/work/confirm?action=cancel-turn\u0026back=%2Fwork%3Fid%3Dw-wait\u0026id=w-wait",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-wait\u0026id=w-wait",
+        "destructive": true
+      }
+    ],
+    "holdable": true,
+    "state": "waiting",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793138400000,
+    "keys": [
+      "acme/shop#214"
+    ],
+    "links": [
+      {
+        "label": "Issue #214",
+        "url": "https://example.com/issues/214"
+      }
+    ],
+    "wait": {
+      "said": "Waiting for review of PR #221",
+      "types": [
+        "Review submitted",
+        "Checks failed",
+        "Pull request merged"
+      ],
+      "due": 1793448000000
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793138520000,
+        "b": 1793142000000,
+        "tone": "run",
+        "then": "Waiting for checks on PR #221"
+      },
+      {
+        "turn": 1,
+        "segment": 2,
+        "woke": "Checks failed",
+        "type": "github.checks.failed",
+        "a": 1793149200000,
+        "b": 1793150400000,
+        "tone": "run",
+        "summary": "Opened pull request #221 with the new format and a test for each locale."
+      },
+      {
+        "turn": 2,
+        "segment": 1,
+        "woke": "Review submitted",
+        "type": "github.review.submitted",
+        "a": 1793178000000,
+        "b": 1793178660000,
+        "tone": "run",
+        "then": "Waiting for review of PR #221"
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-wait/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out",
+        "launches": [
+          {
+            "label": "Launch",
+            "took": 60000,
+            "phases": [
+              {
+                "name": "workspace",
+                "took": 41000
+              },
+              {
+                "name": "executor",
+                "took": 18000
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "n": 2,
+        "id": "w-wait/2",
+        "state": "parked",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [
+      {
+        "id": "w-wait-e1",
+        "sequence": "1",
+        "type": "github.issue.assigned",
+        "woke": "Issue assigned",
+        "source": "github",
+        "actor": "priya",
+        "at": 1793138400000,
+        "received_at": 1793138400000,
+        "effect": "wait",
+        "turn": 1,
+        "route": {
+          "event_id": "",
+          "type": "",
+          "routed": true,
+          "route": "issues",
+          "binding": "agent",
+          "generation": "12",
+          "policy": "wait",
+          "reason": "assigned to the agent",
+          "refusals": [
+            {
+              "route": "mentions",
+              "reason": "not a comment"
+            }
+          ]
+        }
+      },
+      {
+        "id": "ev-checks",
+        "sequence": "2",
+        "type": "github.checks.failed",
+        "woke": "Checks failed",
+        "source": "github",
+        "at": 1793149200000,
+        "received_at": 1793149200000,
+        "effect": "routed",
+        "turn": 1
+      }
+    ],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "route": "issues",
+      "policy": "wait",
+      "policy_text": "wait",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$3.68",
+      "reported": 2
+    }
+  }
+}

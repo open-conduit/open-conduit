@@ -1,0 +1,131 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-done",
+  "now": 1793188800000,
+  "title": "#201 Show the VAT number on invoices",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.2",
+    "id": "w-done",
+    "title": "Show the VAT number on invoices",
+    "ref": "#201",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "closed",
+    "kind": "completed",
+    "label": "Completed",
+    "line": "Merged in #203.",
+    "since": 1792929600000,
+    "life": {
+      "start": 1792843200000,
+      "end": 1792929600000,
+      "ran": 1560000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1792843260000,
+          "b": 1792844520000,
+          "tone": "run"
+        },
+        {
+          "turn": 1,
+          "segment": 2,
+          "a": 1792929300000,
+          "b": 1792929600000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Finished Work cannot be retried"
+      },
+      {
+        "label": "Hold",
+        "note": "Finished Work cannot be held"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "note": "Finished Work has no session to attach to"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "note": "Already finished",
+        "destructive": true
+      }
+    ],
+    "state": "completed",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1792843200000,
+    "keys": [
+      "acme/shop#201"
+    ],
+    "links": [
+      {
+        "label": "Issue #201",
+        "url": "https://example.com/issues/201"
+      }
+    ],
+    "summary": "Merged in #203.",
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1792843260000,
+        "b": 1792844520000,
+        "tone": "run"
+      },
+      {
+        "turn": 1,
+        "segment": 2,
+        "woke": "Woken by an event",
+        "a": 1792929300000,
+        "b": 1792929600000,
+        "tone": "run",
+        "summary": "Merged in #203."
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-done/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-held",
+  "now": 1793188800000,
+  "title": "#190 Rename the orders table",
+  "needs_you": 0,
+  "work": {
+    "id": "w-held",
+    "title": "Rename the orders table",
+    "ref": "#190",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "held",
+    "kind": "held",
+    "label": "Held",
+    "line": "Not before the sale ends",
+    "since": 1793095200000,
+    "life": {
+      "start": 1792929600000,
+      "end": 0,
+      "ran": 0,
+      "spans": []
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Release hold",
+        "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-held\u0026id=w-held"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "note": "No turn has run yet"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-held\u0026id=w-held",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Release hold",
+      "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-held\u0026id=w-held"
+    },
+    "held": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1792929600000,
+    "keys": [
+      "acme/shop#190"
+    ],
+    "links": [
+      {
+        "label": "Issue #190",
+        "url": "https://example.com/issues/190"
+      }
+    ],
+    "hold": {
+      "reason": "Not before the sale ends",
+      "at": 1793095200000
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [],
+    "turns": [],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "reported": 0
+    }
+  }
+}

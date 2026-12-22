@@ -45,7 +45,7 @@ make drill                # the daemon kill and restart drills on their own
 make drill-replication    # replicate a daemon with Litestream, lose its disk, restore and start
 make test-postgres        # the PostgreSQL store against the shared storage suite, on a throwaway postgres:17 container (needs Docker)
 make ts-deps              # once: installs the TypeScript SDK's and example's npm dependencies (needs Node 22.18+)
-make ts-check             # Prettier, typecheck and unit tests for the TypeScript SDK and its example (npm run format fixes formatting)
+make ts-check             # Prettier, typecheck and unit tests for the TypeScript SDK, its examples and the web view's React app (npm run format fixes formatting)
 make certify              # builds the extension packages and certifies them, plus the negative controls (needs Node and npm)
 make protocol-prototype   # the extension transport comparison; downloads its own modules on first run
 make docs-check           # only the docs example checks
@@ -69,7 +69,7 @@ make release-snapshot     # a local release build with GoReleaser (below); publi
 
 staticcheck is a `tool` in a module of its own, `tools/go.mod`, which `make lint` runs with `go tool -modfile=tools/go.mod staticcheck`. That keeps staticcheck's dependencies and its Go 1.26 minimum out of `go.mod`, and its version and checksums in the repository. To upgrade it, run `go get -tool honnef.co/go/tools/cmd/staticcheck@<version>` in `tools/`.
 
-`make check` needs only Go, Make, Git and the `config-deps` virtualenv; it never needs Node. The targets above check for their tools first and stop with what to install (`scripts/require-tool.sh`): `config-check` without the virtualenv says to run `make config-deps`, and the Node targets say when `node` is missing or older than 22.18.
+`make check` needs only Go, Make, Git and the `config-deps` virtualenv; it never needs Node. The web view's React app is built into `internal/web/static/view.js`, which is committed: after changing `internal/web/app`, run `npm run build` there. After changing the data the server sends it, run `OPEN_CONDUIT_UPDATE_VIEW_DATA=1 go test ./internal/web -run TestViewData`. `OPEN_CONDUIT_WEB_EXAMPLE=127.0.0.1:7499 go test ./internal/web -run TestServeExample -timeout 0` serves the pages with example Work. The targets above check for their tools first and stop with what to install (`scripts/require-tool.sh`): `config-check` without the virtualenv says to run `make config-deps`, and the Node targets say when `node` is missing or older than 22.18.
 
 ## Commits and pull requests
 

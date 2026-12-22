@@ -1,25 +1,23 @@
-{{define "conversation"}}{{$x := .View.Expand}}
-{{- with .Conv}}{{with .Trimmed}}<p class="tx-note">The first {{size .}} of this turn's transcript are not shown. <a class="link-btn" href="/output?run={{$.Run.ID}}&amp;pick=transcript">Raw transcript</a></p>{{end}}{{end}}
-{{- if not .Conv}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This turn produced no transcript ({{.Missing}}). Executors that are not agents report only their outcome. <a class="link-btn" href="/output?run={{.Run.ID}}&amp;pick=log">Log</a>{{end}}</p>
-{{- else if not .Chat.Blocks}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This turn produced no transcript. Executors that are not agents report only their outcome.{{end}}</p>
+{{define "conversation"}}
+{{- with .Conv}}{{with .Trimmed}}<p class="tx-note">The first {{size .}} of this run's transcript are not shown. <a class="link-btn" href="/output?run={{$.Run.ID}}&amp;pick=transcript">Raw transcript</a></p>{{end}}{{end}}
+{{- if not .Conv}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This run recorded no activity ({{.Missing}}). Executors that are not agents report only their outcome. <a class="link-btn" href="/output?run={{.Run.ID}}&amp;pick=log">Log</a>{{end}}</p>
+{{- else if not .Chat.Blocks}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This run recorded no activity. Executors that are not agents report only their outcome.{{end}}</p>
 {{- else}}
 <div class="transcript">
-  {{- range .Blocks}}{{template "chat-block" (blockCtx . $x)}}{{end}}
-  {{- if not .Blocks}}<p class="tx-empty">Nothing in this turn matches.</p>{{end}}
+  {{- range .Chat.Blocks}}{{template "chat-block" .}}{{end}}
   {{- if .Live}}
   <div class="t-live" data-live-end>
     <span class="t-live-dot" aria-hidden="true"></span>
     Running · new output appears here
-    <label class="t-follow" hidden><input type="checkbox" checked data-follow> follow</label>
   </div>
   {{- end}}
 </div>
 {{- end}}
 {{end}}
 
-{{define "chat-block"}}{{$x := .Expand}}{{with .B}}
+{{define "chat-block"}}
 {{- if eq .Kind "prompt"}}
-<details class="c-act c-prompt" data-f="{{.Filter}}" data-key="prompt"{{if $x}} open{{end}}>
+<details class="c-act c-prompt" data-f="{{.Filter}}" data-key="prompt">
   <summary><span class="c-act-glyph" aria-hidden="true">↘</span><span class="c-act-what">Input to the executor</span><span class="c-act-label">{{.Title}}</span><time>{{stamp .At}}</time></summary>
   <pre class="t-pre">{{.Text}}</pre>
 </details>
@@ -40,42 +38,42 @@
   <span class="c-avatar" aria-hidden="true">{{.Initial}}</span>
 </div>
 {{- else if eq .Kind "thinking"}}
-<details class="c-act c-prompt" data-f="{{.Filter}}" data-key="{{.Key}}"{{if $x}} open{{end}}>
+<details class="c-act c-prompt" data-f="{{.Filter}}" data-key="{{.Key}}">
   <summary><span class="c-act-glyph" aria-hidden="true">·</span><span class="c-act-what">Thinking</span><span class="c-act-label">{{.Text}}</span><time>{{stamp .At}}</time></summary>
   <div class="t-pre prose">{{markdown .Text}}</div>
 </details>
 {{- else if eq .Kind "sent"}}{{with .Tool}}
-<div class="c-msg from-agent is-sent" data-f="toolbelt"{{if $.B.First}} id="first-error"{{end}}>
+<div class="c-msg from-agent is-sent" data-f="toolbelt"{{if $.First}} id="first-error"{{end}}>
   <span class="c-avatar is-agent" aria-hidden="true"></span>
   <div class="c-body">
     <div class="c-meta"><b>Agent</b><span>sent via <code>{{.Name}}</code></span>{{with .Link}}<a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Label}} ↗</a>{{end}}<time>{{stamp .At}}</time></div>
     <div class="c-bubble">{{prose .Prose}}</div>
-    <details class="c-rawd" data-key="{{.Key}}"{{if or $x .Failed}} open{{end}}>
+    <details class="c-rawd" data-key="{{.Key}}"{{if .Failed}} open{{end}}>
       <summary class="c-raw">{{range $i, $f := .Facts}}{{if $i}} · {{end}}{{$f}}{{end}}{{if .Facts}} · {{end}}{{if .Failed}}failed · {{end}}request and response</summary>
       <div class="c-io">
         {{with .Raw}}{{template "code" (code "Request" . 12 false)}}{{end}}
-        {{with .Result}}{{template "code" (code "Response" . 12 $.B.Tool.Failed)}}{{end}}
+        {{with .Result}}{{template "code" (code "Response" . 12 $.Tool.Failed)}}{{end}}
       </div>
     </details>
   </div>
 </div>
 {{end}}
 {{- else if eq .Kind "call"}}{{with .Tool}}
-<details class="c-act c-call{{if .Owner}} is-ext{{end}}{{if .Failed}} is-error{{end}}" data-f="toolbelt" data-key="{{.Key}}"{{if $.B.First}} id="first-error"{{end}}{{if or $x .Failed}} open{{end}}>
+<details class="c-act c-call{{if .Owner}} is-ext{{end}}{{if .Failed}} is-error{{end}}" data-f="toolbelt" data-key="{{.Key}}"{{if $.First}} id="first-error"{{end}}{{if .Failed}} open{{end}}>
   <summary class="c-act-row"><span class="c-act-glyph" aria-hidden="true">{{if .Owner}}◇{{else}}·{{end}}</span><span class="c-act-what mono">{{.Name}}</span><span class="c-act-label">{{.Label}}{{with .Facts}}<span class="c-facts"> → {{range $i, $f := .}}{{if $i}} · {{end}}{{$f}}{{end}}</span>{{end}}</span>{{if .Failed}}<span class="t-fail-n">failed</span>{{end}}{{if .Running}}<span class="t-dur">running</span>{{end}}{{with .Link}}<a href="{{.URL}}" target="_blank" rel="noreferrer" class="t-link">{{.Label}} ↗</a>{{end}}<time>{{stamp .At}}</time></summary>
   <div class="c-io">
     {{with .Raw}}{{template "code" (code "Request" . 12 false)}}{{end}}
-    {{with .Result}}{{template "code" (code "Response" . 12 $.B.Tool.Failed)}}{{end}}
+    {{with .Result}}{{template "code" (code "Response" . 12 $.Tool.Failed)}}{{end}}
   </div>
 </details>
 {{end}}
 {{- else if eq .Kind "tools"}}
-<details class="c-act c-group{{if .Failed}} is-error{{end}}" data-f="tools" data-key="{{.Key}}"{{if .First}} id="first-error"{{end}}{{if or $x .Failed}} open{{end}}>
+<details class="c-act c-group{{if .Failed}} is-error{{end}}" data-f="tools" data-key="{{.Key}}"{{if .First}} id="first-error"{{end}}{{if .Failed}} open{{end}}>
   <summary class="c-act-row"><span class="c-act-glyph" aria-hidden="true">▸</span><span class="c-act-what">{{len .Group}} tool calls</span><span class="c-act-label">{{.Summary}}</span>{{with .Failed}}<span class="t-fail-n">{{.}} failed</span>{{end}}<time>{{with index .Group 0}}{{stamp .At}}{{end}}</time></summary>
-  <div class="c-group-body">{{range .Group}}{{template "tool-row" (toolCtx . $x)}}{{end}}</div>
+  <div class="c-group-body">{{range .Group}}{{template "tool-row" .}}{{end}}</div>
 </details>
 {{- else if eq .Kind "rows"}}{{if .First}}<span id="first-error"></span>{{end}}
-{{- range .Group}}{{template "tool-row" (toolCtx . $x)}}{{end}}
+{{- range .Group}}{{template "tool-row" .}}{{end}}
 {{- else if eq .Kind "system"}}
 <div class="t-system" data-f="{{.Filter}}">{{range .Lines}}<div><time>{{stamp .At}}</time><span>{{.Text}}</span></div>{{end}}</div>
 {{- else if eq .Kind "orch"}}
@@ -85,19 +83,19 @@
   <span class="t-orch-line"></span>
 </div>
 {{- end}}
-{{end}}{{end}}
+{{end}}
 
-{{define "tool-row"}}{{$x := .Expand}}{{with .T}}
-<details class="c-act c-tool{{if .Failed}} is-error{{end}}" data-f="tools" data-key="{{.Key}}"{{if .Failed}} id="err-{{.Key}}"{{end}}{{if or $x .Failed}} open{{end}}>
+{{define "tool-row"}}
+<details class="c-act c-tool{{if .Failed}} is-error{{end}}" data-f="tools" data-key="{{.Key}}"{{if .Failed}} id="err-{{.Key}}"{{end}}{{if .Failed}} open{{end}}>
   <summary class="c-act-row"><span class="c-act-glyph" aria-hidden="true">▸</span><span class="c-act-what mono">{{.Name}}</span><span class="c-act-label mono">{{.Label}}</span>{{if .Failed}}<span class="t-fail-n">failed</span>{{end}}{{if .Running}}<span class="t-dur">running</span>{{end}}{{if .Lost}}<span class="t-dur">no result recorded</span>{{end}}<time>{{stamp .At}}</time></summary>
   <div class="c-io">
-    {{with .Input}}{{$in := inputText .}}{{if ne $in $.T.Label}}{{template "code" (code "Input" $in 12 false)}}{{end}}{{end}}
+    {{with .Input}}{{$in := inputText .}}{{if ne $in $.Label}}{{template "code" (code "Input" $in 12 false)}}{{end}}{{end}}
     {{with .Steps}}<div class="c-steps">{{template "steps" .}}</div>{{end}}
-    {{with .Result}}{{template "code" (code "Result" . 14 $.T.Failed)}}{{end}}
+    {{with .Result}}{{template "code" (code "Result" . 14 $.Failed)}}{{end}}
     {{with .Clipped}}<p class="t-meta">{{size .}} more not shown</p>{{end}}
   </div>
 </details>
-{{end}}{{end}}
+{{end}}
 
 {{define "steps"}}{{range .}}{{if eq .Kind "tool"}}{{with .Tool}}<div class="c-step"><span class="c-act-what mono">{{.Name}}</span> <span class="c-act-label mono">{{.Headline}}</span>{{if .Error}} <span class="t-fail-n">failed</span>{{end}}</div>{{end}}{{else if eq .Kind "assistant"}}<div class="c-step prose">{{markdown .Text}}</div>{{end}}{{end}}{{end}}
 

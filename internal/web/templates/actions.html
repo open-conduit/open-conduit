@@ -1,43 +1,6 @@
-{{/* Operator controls and extension actions on Work (actions.go).
-
-"work-actions" takes a workCtx {W workView; Page *page; Turn *turnInfo}:
-the Work page's primary action and its Actions menu.
-"row-actions" takes a rowCtx {W workView; Page *page}: a Runs row's
-inline action and its menu.
-Every item opens its confirmation: a dialog with script (app.js fetches
+{{/* The confirmation of an operator control or an extension action
+(actions.go): a dialog with script (app.js fetches
 /work/confirm?…&part=1), the confirmation page without. */}}
-
-{{define "work-actions"}}
-{{- with primary .W}}{{if .Enabled}}<a class="btn btn-primary btn-sm" href="{{confirmHref .ID $.W $.Page.Back}}" data-action-dialog>{{.Label}}</a>{{end}}{{end}}
-{{- template "action-menu" (dict "W" .W "Page" .Page "Trigger" "actions")}}
-{{end}}
-
-{{define "row-actions"}}
-{{- if eq .W.Disp.Kind "decision"}}<a class="btn btn-signal btn-xs" href="{{workHref .W.ID 0}}">Decide</a>
-{{- else}}{{with rowPrimary .W}}<a class="btn btn-xs" href="{{confirmHref .ID $.W $.Page.Back}}" data-action-dialog>{{.Label}}</a>{{end}}{{end}}
-{{- template "action-menu" (dict "W" .W "Page" .Page "Trigger" "kebab")}}
-{{end}}
-
-{{define "action-menu"}}{{$w := .W}}{{$back := .Page.Back}}
-<details class="menu-wrap">
-  <summary class="btn btn-quiet menu-trigger" aria-haspopup="menu" aria-label="Actions for {{workName $w}}">{{if eq .Trigger "kebab"}}<span class="kebab" aria-hidden="true">⋯</span>{{else}}<span class="btn-sm-label">Actions ▾</span>{{end}}</summary>
-  <div role="menu" class="menu menu-end">
-    {{- range $w.Actions}}
-    <a role="menuitem" class="menu-item" href="{{extHref . $w $back}}" data-action-dialog><span class="menu-label">{{.Label}}</span><span class="menu-hint">from {{providerName .Provider}}</span></a>
-    {{- end}}
-    {{- if $w.Actions}}<div class="menu-rule" role="separator"></div>{{end}}
-    {{- $cs := controls $w}}
-    {{- range $cs}}{{if not .Destructive}}{{template "menu-control" (dict "C" . "W" $w "Back" $back)}}{{end}}{{end}}
-    <div class="menu-rule" role="separator"></div>
-    {{- range $cs}}{{if .Destructive}}{{template "menu-control" (dict "C" . "W" $w "Back" $back)}}{{end}}{{end}}
-  </div>
-</details>
-{{end}}
-
-{{define "menu-control"}}{{with .C}}
-{{- if .Enabled}}<a role="menuitem" class="menu-item{{if .Destructive}} is-destructive{{end}}" href="{{confirmHref .ID $.W $.Back}}" data-action-dialog><span class="menu-label">{{.Label}}</span></a>
-{{- else}}<span role="menuitem" aria-disabled="true" class="menu-item{{if .Destructive}} is-destructive{{end}}"{{with .Why}} title="{{.}}"{{end}}><span class="menu-label">{{.Label}}</span>{{with .Why}}<span class="menu-why">{{.}}</span>{{end}}</span>{{end}}
-{{- end}}{{end}}
 
 {{/* A control's confirmation, from a dialogView: a <dialog> when Part,
 else the content of the confirmation page. */}}
