@@ -593,7 +593,7 @@ func TestPageSaysWhyTheSessionsTurnFailed(t *testing.T) {
 		f.runs = []client.Run{failed}
 		return get(t, s, notesHref)
 	}
-	body := failedSession(client.RetryStatus{FailureCount: 1, Exhausted: true})
+	body := failedSession(client.RetryStatus{FailureCount: 1, Blocked: true, Exhausted: true})
 	for _, want := range []string{"The last turn failed: No API key resolved for the model provider", "api_key_secret did not resolve to a value", "Set the secret the binding&#39;s api_key_secret names", "Run again…", "action=retry"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q:\n%s", want, body)
@@ -604,7 +604,7 @@ func TestPageSaysWhyTheSessionsTurnFailed(t *testing.T) {
 	}
 
 	// Retrying on its own: the reason, and no button.
-	body = failedSession(client.RetryStatus{FailureCount: 1, EligibleAt: at0(60)})
+	body = failedSession(client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: at0(60)})
 	if !strings.Contains(body, "The last turn failed: No API key resolved") || !strings.Contains(body, "tried again on its own") || strings.Contains(body, "Run again…") {
 		t.Fatalf("retrying session:\n%s", body)
 	}

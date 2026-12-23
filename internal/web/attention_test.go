@@ -12,7 +12,7 @@ func TestNeedsYouShowsWhatIsBlockedOnAPerson(t *testing.T) {
 	failed := run("work/rep/attempt/2", "rep", "failed", "2026-10-28T01:00:00Z")
 	failed.Attempt, failed.FinishedAt = 2, "2026-10-28T01:30:00Z"
 	failed.Outcome = &client.Outcome{Kind: "failed", Summary: "go test failed"}
-	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	failed.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}
 	f.runs = []client.Run{failed}
 	f.work = map[string]client.Work{
 		// An extension nobody here has heard of offers a decision.

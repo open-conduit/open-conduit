@@ -31,9 +31,9 @@ func TestDisposition(t *testing.T) {
 	failed := turnRun(1, "failed", time.Hour, 2*time.Hour)
 	failed.Outcome = &client.Outcome{Kind: "failed", Summary: "workspace setup failed"}
 	exhausted := failed
-	exhausted.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	exhausted.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}
 	retrying := failed
-	retrying.Retry = &client.RetryStatus{FailureCount: 1, EligibleAt: at0(3 * time.Hour)}
+	retrying.Retry = &client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: at0(3 * time.Hour)}
 	unarmed := failed
 	unarmed.Retry = &client.RetryStatus{FailureCount: 1}
 	handoff := turnRun(1, "handoff", time.Hour, 2*time.Hour)
