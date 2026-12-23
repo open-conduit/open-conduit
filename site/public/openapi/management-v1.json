@@ -7854,7 +7854,7 @@
             }
           },
           {
-            "description": "Words each Work's title, reference, kind or ID must contain.",
+            "description": "Words that must all appear in each Work's title, reference, kind, ID, scope (its ID or name), state, keys, requester, links or latest outcome.",
             "in": "query",
             "name": "q",
             "required": false,

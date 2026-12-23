@@ -144,6 +144,13 @@ func TestRunsPageReadsFollowTheirAnswer(t *testing.T) {
 	if a := answers["two pages of 50 with runs"].got.([]any); len(a[1].([]string)) != 100 {
 		t.Errorf("two pages listed %d Work, want 100", len(a[1].([]string)))
 	}
+	// Words match the scope's name, which a view shows, as well as its ID.
+	for words, want := range map[string]int{"operations": closed, "ops github": closed, "operations elsewhere": 0} {
+		p, err := c.Works(ctx, with(closedStates, "q", words, "limit", "1"))
+		if err != nil || deref(p.Total) != any(want) {
+			t.Errorf("searching %q found %v (%v), want %d", words, deref(p.Total), err, want)
+		}
+	}
 	scan = true
 	for _, r := range reads {
 		read = 0
