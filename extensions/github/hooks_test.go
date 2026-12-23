@@ -52,23 +52,83 @@ func TestEnsureWebhookCreatesRepointsAndDryRuns(t *testing.T) {
 	client := tokenClient(t, fake, &clock{t: time.Now()}, "tok")
 	ctx := context.Background()
 	const suffix = "/github/eng/widgets"
-	id, wrote, err := client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", "", true)
-	if err != nil || wrote || id != "" || len(fake.Hooks()) != 0 {
-		t.Fatalf("dry run wrote: %q %v %v", id, wrote, err)
+	id, wrote, err := client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", ManagedHook{}, true)
+	if err != nil || wrote || id.ID != "" || len(fake.Hooks()) != 0 {
+		t.Fatalf("dry run wrote: %v %v %v", id, wrote, err)
 	}
-	id, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", "", false)
+	id, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", ManagedHook{}, false)
 	hooks := fake.Hooks()
 	if err != nil || !wrote || len(hooks) != 1 || hooks[0].URL != "https://a.example"+suffix || hooks[0].Secret != "s3cret" || len(hooks[0].Events) != len(HookEvents) {
-		t.Fatalf("create: %q %v %v %+v", id, wrote, err, hooks)
+		t.Fatalf("create: %v %v %v %+v", id, wrote, err, hooks)
 	}
 	// Unchanged: no write. A new tunnel URL re-points the same hook, found
 	// by its path suffix after a restart (no remembered ID).
-	if _, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", "", false); err != nil || wrote {
+	if _, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://a.example"+suffix, suffix, "s3cret", id, false); err != nil || wrote {
 		t.Fatalf("unchanged hook rewritten: %v %v", wrote, err)
 	}
-	again, wrote, err := client.EnsureWebhook(ctx, "octo/widgets", "https://b.example"+suffix, suffix, "s3cret", "", false)
+	again, wrote, err := client.EnsureWebhook(ctx, "octo/widgets", "https://b.example"+suffix, suffix, "s3cret", ManagedHook{}, false)
 	if err != nil || !wrote || again != id || len(fake.Hooks()) != 1 || fake.Hooks()[0].URL != "https://b.example"+suffix {
-		t.Fatalf("re-point: %q %v %v %+v", again, wrote, err, fake.Hooks())
+		t.Fatalf("re-point: %v %v %v %+v", again, wrote, err, fake.Hooks())
+	}
+	// A dry run compares and writes nothing.
+	if _, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://b.example"+suffix, suffix, "rotated", again, true); err != nil || wrote || fake.Hooks()[0].Secret != "s3cret" {
+		t.Fatalf("dry run: %v %v %+v", wrote, err, fake.Hooks())
+	}
+	// After a restart nothing says which secret the hook has: it is written.
+	if again, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://b.example"+suffix, suffix, "rotated", ManagedHook{}, false); err != nil || !wrote || fake.Hooks()[0].Secret != "rotated" {
+		t.Fatalf("rotated while down: %v %v %+v", wrote, err, fake.Hooks())
+	}
+	for name, edit := range map[string]func(*githubtest.Hook){
+		"disabled":   func(h *githubtest.Hook) { h.Active = false },
+		"old events": func(h *githubtest.Hook) { h.Events = []string{"issues"} },
+	} {
+		fake.EditHooks(edit)
+		again, wrote, err = client.EnsureWebhook(ctx, "octo/widgets", "https://b.example"+suffix, suffix, "rotated", again, false)
+		if h := fake.Hooks()[0]; err != nil || !wrote || !h.Active || len(h.Events) != len(HookEvents) {
+			t.Fatalf("%s hook not repaired: %v %v %+v", name, wrote, err, h)
+		}
+	}
+}
+
+// A secret rotated while the daemon runs reaches the hook at the next check,
+// and a hook that stands is never written again.
+func TestManagedHookFollowsARotatedSecret(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	defer fake.Close()
+	c := &clock{t: time.Now()}
+	client := tokenClient(t, fake, c, "tok")
+	x := New()
+	secret := "old"
+	x.host = inproc.Host{Now: c.now, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+		return map[string]string{"hook": secret}, nil
+	}}
+	s := Settings{Namespace: "github/eng/widgets", Repo: "octo/widgets", WebhookSecret: "hook", ManageWebhook: true}
+	x.own.entries[s.Namespace] = &entry{name: "github/eng/widgets", scope: "eng", client: client, ingress: NewIngress(s, client, c.now, IngressOptions{})}
+	x.own.public = "https://a.example"
+	pass := func(d time.Duration) githubtest.Hook {
+		t.Helper()
+		c.add(d)
+		if err := x.manageHooks(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		hooks := fake.Hooks()
+		if len(hooks) != 1 {
+			t.Fatalf("hooks %+v", hooks)
+		}
+		return hooks[0]
+	}
+	pass(0)
+	pass(hookPingWait)
+	if h := pass(hookCheckEvery); h.Secret != "old" || h.Pings != 1 {
+		t.Fatalf("a standing hook was written again: %+v", h)
+	}
+	secret = "new"
+	if h := pass(hookCheckEvery); h.Secret != "new" || h.Pings != 2 {
+		t.Fatalf("rotated secret not written: %+v", h)
+	}
+	fake.EditHooks(func(h *githubtest.Hook) { h.Active = false })
+	if h := pass(hookCheckEvery); !h.Active {
+		t.Fatalf("disabled hook not repaired: %+v", h)
 	}
 }
 

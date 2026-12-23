@@ -77,6 +77,8 @@ type sharedMemo struct {
 type hook struct {
 	url, id, code string
 	next          time.Time
+	// written is ManagedHook.Written for the hook.
+	written string
 	// checked is when the hook's last delivery was last read back from
 	// GitHub; delivery says what GitHub recorded for it, and failing
 	// whether that was a failure.
@@ -803,8 +805,9 @@ func projectionCode(err error) string {
 	return "store_failed"
 }
 
-// manageHooks points each manage_webhook entry's repository webhook at the
-// public URL. A dry run (daemon or entry) only reports what it would do.
+// manageHooks keeps each manage_webhook entry's repository webhook pointed at
+// the public URL, enabled, and signing with the entry's current secret. A dry
+// run (daemon or entry) only reports what it would do.
 func (x *Extension) manageHooks(ctx context.Context) error {
 	r := x.own
 	r.mu.Lock()
@@ -826,35 +829,39 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		r.mu.Lock()
 		st := r.hooks[s.Namespace]
 		due := st == nil || !(st.url == target && (st.code == "ok" || st.code == "dry_run") || x.now().Before(st.next))
-		existing := ""
+		var was hook
 		if st != nil {
-			existing = st.id
+			was = *st
 		}
 		check := !due && st.code == "ok" && st.id != "" && !x.now().Before(st.checked.Add(hookCheckEvery))
 		r.mu.Unlock()
-		if check {
-			x.readDelivery(ctx, e, s.Namespace, st.id)
-		}
-		if !due {
+		if !due && !check {
 			continue
 		}
-		next := &hook{url: target, id: existing, code: "ok"}
+		// A standing hook is compared too: its secret may have been
+		// rotated, or the hook disabled or edited, since it was written.
+		next := &hook{url: target, id: was.id, written: was.written, code: "ok"}
+		if was.url == target {
+			next.checked, next.delivery, next.failing = was.checked, was.delivery, was.failing
+		}
 		cx, cancel := context.WithTimeout(ctx, hookCallTimeout)
 		secret, err := x.webhookSecret(e)(cx)
+		wrote := false
 		if err == nil {
 			dry := x.svc().DryRun || s.Projection.DryRun
-			var wrote bool
-			next.id, wrote, err = e.client.EnsureWebhook(cx, s.Repo, target, "/"+e.name, secret, existing, dry)
+			var h ManagedHook
+			h, wrote, err = e.client.EnsureWebhook(cx, s.Repo, target, "/"+e.name, secret, ManagedHook{ID: was.id, Written: was.written}, dry)
+			next.id, next.written = h.ID, h.Written
 			if dry {
 				next.code = "dry_run"
 			}
 			if err == nil && wrote {
 				// GitHub keeps the last delivery's result across a
-				// re-point; a ping replaces it with the new URL's, so the
-				// first read comes soon after one. Without the ping, the
-				// read waits a full interval, for a real delivery to
-				// replace the old URL's result.
-				next.checked = x.now()
+				// write; a ping replaces it with one to the hook as it is
+				// now, so the first read comes soon after one. Without the
+				// ping, the read waits a full interval, for a real
+				// delivery to replace the old result.
+				next.checked, next.delivery, next.failing = x.now(), "", false
 				if perr := e.client.PingWebhook(cx, s.Repo, next.id); perr != nil {
 					if h := x.svc(); h.Log != nil {
 						h.Log.Warn("github hook ping failed; its last delivery is read again later", "name", e.name, "code", CallCode(perr))
@@ -871,6 +878,9 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		r.mu.Lock()
 		r.hooks[s.Namespace] = next
 		r.mu.Unlock()
+		if check && err == nil && !wrote {
+			x.readDelivery(ctx, e, s.Namespace, next.id)
+		}
 	}
 	entries := x.list()
 	r.mu.Lock()
