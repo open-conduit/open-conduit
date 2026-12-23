@@ -1,6 +1,7 @@
 package management
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -92,9 +93,25 @@ func (f workFilter) cheap(w domain.Work) bool {
 		(f.updatedAfter.IsZero() || !w.UpdatedAt.Before(f.updatedAfter))
 }
 
+// scopeNames reads scopes' names in one transaction, each once.
+type scopeNames map[domain.ID]string
+
+// of is what the scope id is called, "" for one that isn't stored.
+func (n scopeNames) of(tx storage.Tx, id domain.ID) (string, error) {
+	if name, ok := n[id]; ok {
+		return name, nil
+	}
+	sc, err := tx.Scope(id)
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return "", err
+	}
+	n[id] = sc.Name
+	return sc.Name, nil
+}
+
 // matches says whether w passes every filter, reading its latest attempt
-// only when the words ask for it.
-func (f workFilter) matches(tx storage.Tx, w domain.Work) (bool, error) {
+// and its scope's name only when the words ask for them.
+func (f workFilter) matches(tx storage.Tx, w domain.Work, names scopeNames) (bool, error) {
 	if !f.cheap(w) || len(f.words) == 0 {
 		return f.cheap(w), nil
 	}
@@ -102,7 +119,11 @@ func (f workFilter) matches(tx storage.Tx, w domain.Work) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	hay := []string{string(w.ID), w.Kind, string(w.ScopeID), string(w.State)}
+	scope, err := names.of(tx, w.ScopeID)
+	if err != nil {
+		return false, err
+	}
+	hay := []string{string(w.ID), w.Kind, string(w.ScopeID), scope, string(w.State)}
 	for _, k := range w.CorrelationKeys {
 		hay = append(hay, k.Source, k.ExternalID)
 	}
@@ -304,14 +325,14 @@ func (s *Server) queryWork(tx storage.Tx, f workFilter, ask map[string]bool) (li
 		// total; the page is the first that pass after the cursor.
 		all := q
 		all.After, all.Limit = nil, workQueryBatch
-		after := q.After
+		after, names := q.After, scopeNames{}
 		for {
 			ws, err := tx.QueryWorks(all)
 			if err != nil {
 				return lw, err
 			}
 			for _, w := range ws {
-				ok, err := f.matches(tx, w)
+				ok, err := f.matches(tx, w, names)
 				if err != nil {
 					return lw, err
 				}

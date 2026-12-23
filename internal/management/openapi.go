@@ -54,7 +54,7 @@ type queryParam struct{ name, description string }
 var filterDescriptions = map[string]string{
 	"with":    "Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history.",
 	"sort":    "The order of the list.",
-	"q":       "Words each Work's title, reference, kind or ID must contain.",
+	"q":       "Words that must all appear in each Work's title, reference, kind, ID, scope (its ID or name), state, keys, requester, links or latest outcome.",
 	"may":     "Keeps only the scopes the caller holds this role in: `view`, `operate`, `configure` or `admin`.",
 	"enabled": "`true` or `false`.",
 	"state":   "A state, or several comma-separated where the list allows.",

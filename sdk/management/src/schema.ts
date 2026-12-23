@@ -4436,7 +4436,7 @@ export interface operations {
         source?: string;
         executor?: string;
         updated_after?: string;
-        /** @description Words each Work's title, reference, kind or ID must contain. */
+        /** @description Words that must all appear in each Work's title, reference, kind, ID, scope (its ID or name), state, keys, requester, links or latest outcome. */
         q?: string;
         /** @description The order of the list. */
         sort?: string;

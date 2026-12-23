@@ -17,11 +17,12 @@ import (
 const WorkKind = "slack.conversation"
 
 // Route is the deterministic `slack` route handler: the start policy for an
-// unowned thread and the input selection for its conversation. It reads only
-// the detached Event, Scope and Work snapshot and its own route config, whose
-// channels narrow the threads it claims. The thread key is the Work's
-// identity, so every later message of the thread reaches the same Work
-// through its owned correlation, across any number of messages and restarts.
+// unowned thread and the input selection for its conversation. It decides
+// from the detached Event, Scope and Work snapshot, its own route config,
+// whose channels narrow the threads it claims, and Book. The thread key is
+// the Work's identity, so every later message of the thread reaches the same
+// Work through its owned correlation, across any number of messages and
+// restarts.
 //
 // Book is where the route reads the entry's start points and the threads
 // found with replies marked by Work this daemon has no record of (the
@@ -30,7 +31,7 @@ const WorkKind = "slack.conversation"
 //
 // Names is what a person in the entry's workspace is called, as ingress last
 // read it, "" when it isn't known; nil knows nobody. It decides only what a
-// Work's display says.
+// Work's display says (extension.RouteDecision.Display).
 type Route struct {
 	Book  StartBook
 	Names func(namespace, user string) string

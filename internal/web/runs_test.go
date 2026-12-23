@@ -53,7 +53,7 @@ func runsWorld() world {
 // reads it: the open Work from the world, and the closed Work the facets
 // leave (as the daemon's query would) with every closed Work's facets.
 func viewOf(wd world, q url.Values) runsData {
-	rq := parseRunsQuery(q)
+	rq, named := parseRunsQuery(q), scopeNamer(wd.Scopes)
 	open := world{Scopes: wd.Scopes, Errs: wd.Errs}
 	cl := closedSet{Want: closedStep, Facets: client.WorkFacets{}}
 	for _, w := range wd.Works {
@@ -64,7 +64,7 @@ func viewOf(wd world, q url.Values) runsData {
 		cl.Facets.Total++
 		cl.Facets.ScopeIDs = append(cl.Facets.ScopeIDs, w.ScopeID)
 		cl.Facets.Sources = append(cl.Facets.Sources, w.Source)
-		if rq.matches(w, runsNow) {
+		if rq.matches(w, named(w.ScopeID), runsNow) {
 			cl.Matching++
 			if rq.showsClosed() {
 				cl.Rows = append(cl.Rows, w)
@@ -100,6 +100,7 @@ func TestRunsFiltersSortsAndGroups(t *testing.T) {
 		{"changed in the last hour", "updated=1h", "1,2,6"},
 		{"search matches every word", "q=reply+thread", "3"},
 		{"search by ref", "q=%235", "5"},
+		{"search by the scope's name", "q=beta&g=all", "4,3,6"},
 		{"recently changed", "sort=updated&by=none", "2,6,1,5,4,3"},
 		{"newest", "sort=created&by=none", "6,2,4,5,1,3"},
 		{"longest in this state", "sort=waiting&by=none", "3,1,4,5,6,2"},

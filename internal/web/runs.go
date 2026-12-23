@@ -211,8 +211,9 @@ func href(q url.Values, kv ...string) string {
 	return "/?" + out.Encode()
 }
 
-// matches says whether w passes the facets (not the state filter).
-func (rq runsQuery) matches(w workView, now time.Time) bool {
+// matches says whether w, whose scope is called scope, passes the facets
+// (not the state filter).
+func (rq runsQuery) matches(w workView, scope string, now time.Time) bool {
 	if rq.Scope != "" && w.ScopeID != rq.Scope {
 		return false
 	}
@@ -228,7 +229,7 @@ func (rq runsQuery) matches(w workView, now time.Time) bool {
 		}
 	}
 	if rq.Q != "" {
-		hay := []string{w.Ref, w.Title, w.ScopeID, w.Summary, w.Disp.Label, w.Disp.Detail, w.Kind, w.ID}
+		hay := []string{w.Ref, w.Title, w.ScopeID, scope, w.Summary, w.Disp.Label, w.Disp.Detail, w.Kind, w.ID}
 		if d := w.Display; d != nil {
 			hay = append(hay, d.Requester)
 			for _, l := range d.Links {
@@ -348,7 +349,7 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 			listed[w.ScopeID] = true
 			d.ScopeOpts = append(d.ScopeOpts, option{V: w.ScopeID, Label: w.ScopeID, On: w.ScopeID == rq.Scope})
 		}
-		if rq.matches(w, now) {
+		if rq.matches(w, named(w.ScopeID), now) {
 			faceted = append(faceted, w)
 		}
 	}
