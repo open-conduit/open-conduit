@@ -226,8 +226,25 @@ func recurrences(xs []*installed) map[string]runtime.RecurrenceFunc {
 	return r
 }
 
-// stopRunning stops every running package (the daemon's shutdown).
-func (d *daemon) stopRunning() { stopAll(d.extensionPackages()) }
+// flushTimeout bounds the wait for the telemetry still queued when the
+// daemon stops.
+const flushTimeout = 5 * time.Second
+
+// stopRunning stops every running package (the daemon's shutdown). flush
+// runs first, while the packages can still receive what it sends. They then
+// leave the running set before their processes stop, so telemetry recorded
+// while they stop still reaches the host's own exporters and is never sent
+// to a stopped package.
+func (d *daemon) stopRunning(flush func(context.Context)) {
+	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+	flush(ctx)
+	cancel()
+	d.external.mu.Lock()
+	stopping := d.external.packages
+	d.external.packages = nil
+	d.external.mu.Unlock()
+	stopAll(stopping)
+}
 
 // stopAll stops packages at once and waits for the slowest, as they start
 // at once: each package's process is told to go and given time to exit,
