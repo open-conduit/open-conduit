@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/slack"
@@ -28,12 +30,17 @@ type scriptedHost struct {
 	state   string
 	dry     bool
 	out     strings.Builder
+	// asked, when set, runs before each prompt is answered.
+	asked func(question string)
 }
 
 func (h *scriptedHost) Printf(format string, args ...any) { fmt.Fprintf(&h.out, format, args...) }
 func (h *scriptedHost) Prompt(q string, p extension.Prompt) (string, error) {
 	if len(h.answers) == 0 {
 		return "", extension.ErrSetupNoInput
+	}
+	if h.asked != nil {
+		h.asked(q)
 	}
 	a := h.answers[0]
 	h.answers = h.answers[1:]
@@ -204,6 +211,50 @@ func TestSlackSetupWarnsAboutMissingScopesAndTakesAnInvitedChannel(t *testing.T)
 	var s supportScope
 	if err = json.Unmarshal(r.Scope, &s); err != nil || s.Extensions[0].Config.Channels[0] != "C0PASTED" || s.Extensions[0].Config.Start != "mention" {
 		t.Fatalf("%v %s", err, r.Scope)
+	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// TestSlackSetupLimitsEachCallNotThePrompt: every API call has its own time
+// limit, so the time the operator takes to invite the bot is not counted.
+func TestSlackSetupLimitsEachCallNotThePrompt(t *testing.T) {
+	fake := slacktest.New("T0123", "xoxb-good")
+	defer fake.Close()
+	fake.AddAppToken("xapp-good")
+	h := &scriptedHost{state: t.TempDir(), answers: []string{"xoxb-good", "xapp-good", ""}, choices: []int{0}}
+	var invited time.Time
+	h.asked = func(question string) {
+		if strings.HasPrefix(question, "Press Enter once it is invited") {
+			fake.AddMember("C0SUPPORT", "support")
+			invited = time.Now()
+		}
+	}
+	real := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = real })
+	after := 0
+	http.DefaultTransport = roundTripper(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		if !ok {
+			t.Errorf("%s has no time limit", r.URL.Path)
+		}
+		if !invited.IsZero() {
+			after++
+			if left := deadline.Sub(invited); left < 30*time.Second {
+				t.Errorf("%s after the prompt had %s left of its 30s", r.URL.Path, left)
+			}
+		}
+		return real.RoundTrip(r)
+	})
+	r, err := slack.Setup{}.Setup(context.Background(), h, []string{"--api-url", fake.URL, "--no-open"})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, h.out.String())
+	}
+	var s supportScope
+	if err = json.Unmarshal(r.Scope, &s); err != nil || after == 0 || s.Extensions[0].Config.Channels[0] != "C0SUPPORT" {
+		t.Fatalf("%v, %d calls after the prompt: %s", err, after, r.Scope)
 	}
 }
 
