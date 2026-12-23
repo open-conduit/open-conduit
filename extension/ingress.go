@@ -60,6 +60,21 @@ type Snapshot struct {
 	// Cursor. The host keeps the generation and asks for the same page at
 	// that time; it is pacing, not a failure.
 	NotBefore time.Time
+	// Unread names items this page came to but the provider could not read,
+	// so that one of them doesn't cost the source all the others. The host
+	// accepts what the scan did read, reports nothing absent, keeps the last
+	// complete checkpoint, shows the items on the source and scans again
+	// after a backoff. Complete then certifies everything but these. A fault
+	// that isn't one item's (credentials, a rate limit, the connection) is
+	// an error from Reconcile, not a page of unread items.
+	Unread []UnreadItem
+}
+
+// UnreadItem is an item a reconcile page could not read. ID names it to an
+// operator, as an Observation's ID does. Code and Message say why, and like
+// an OperationError's must be free of secrets.
+type UnreadItem struct {
+	ID, Code, Message string
 }
 type Ingress interface {
 	Spec() IngressSpec

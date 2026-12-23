@@ -23,7 +23,8 @@ type listHost struct {
 
 	refusesChange   bool // refuses a page whose item changed since an earlier one
 	neverRestarts   bool // keeps asking for a page that fails
-	alwaysCertifies bool // takes a scan that overlapped a change as exhaustive
+	alwaysCertifies bool // takes a scan that overlapped a change or left items unread as exhaustive
+	refusesUnread   bool // refuses a page with an item that couldn't be read
 }
 
 func (h *listHost) Accepted() ([]domain.Event, error) { return h.accepted, nil }
@@ -51,6 +52,10 @@ func (h *listHost) Step() error {
 			h.fail()
 			return nil
 		}
+	}
+	if len(page.Unread) > 0 && h.refusesUnread {
+		h.fail()
+		return nil
 	}
 	known := h.set.Current
 	changed, absent, err := h.set.Page(page)
@@ -105,6 +110,8 @@ func TestWeakenedReconcileIsRejected(t *testing.T) {
 		// Starting again is not enough for a source that is never still.
 		{"item_changes_in_every_scan", "source stuck", func(h *listHost) { h.refusesChange = true }},
 		{"cursor_never_answers_again", "source stuck", func(h *listHost) { h.neverRestarts = true }},
+		{"item_never_readable", "source stuck: a change beside an item", func(h *listHost) { h.refusesUnread = true }},
+		{"item_never_readable", "still in the source reported absent", func(h *listHost) { h.alwaysCertifies = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			found := false

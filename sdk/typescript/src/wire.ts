@@ -1471,12 +1471,28 @@ export const Scan = t.object(
 export type Scan = Infer<typeof Scan>;
 
 /**
+ * An item a reconcile page could not read. id names it as an observation's
+ * id does; code and message say why, and must be free of secrets.
+ */
+export const UnreadItem = t.object(
+  {
+    id: t.string(),
+    code: t.optional(t.string()),
+    message: t.optional(t.string()),
+  },
+  open,
+);
+export type UnreadItem = Infer<typeof UnreadItem>;
+
+/**
  * One page of a reconcile. complete certifies the scan covered the whole
  * source across its pages; false with no next_cursor is a partial scan,
  * never proof that anything is gone. not_before (an RFC 3339 time) says the
  * provider can't answer this page yet, a rate limit say: such a page has no
  * observations, is not complete and repeats the scan's cursor as next_cursor,
  * and the host asks for it again at that time without counting a failure.
+ * unread names items the page came to but could not read: the host accepts
+ * the rest, reports nothing absent and scans again after a backoff.
  */
 export const Snapshot = t.object(
   {
@@ -1486,6 +1502,7 @@ export const Snapshot = t.object(
     complete: t.boolean(),
     checkpoint: t.optional(t.string()),
     not_before: t.optional(t.string()),
+    unread: t.optional(t.array(UnreadItem)),
   },
   open,
 );

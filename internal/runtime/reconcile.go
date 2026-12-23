@@ -141,12 +141,48 @@ func (s *ingressState) endGeneration() {
 	s.PacedSince = time.Time{}
 	s.Overlapped = false
 	s.FailingSince, s.Refusals = time.Time{}, 0
+	s.Unread, s.FirstUnread = 0, nil
 }
 
 // clearFailures forgets the failures of a page the provider has answered.
 func (s *ingressState) clearFailures() {
 	s.LastError, s.Failure, s.Failures = "", nil, 0
 	s.FailingSince, s.Refusals = time.Time{}, 0
+}
+
+// addUnread counts the items a page of the current generation could not read.
+func (s *ingressState) addUnread(items []extension.UnreadItem) {
+	if len(items) == 0 {
+		return
+	}
+	if s.FirstUnread == nil {
+		first := items[0]
+		first.ID = boundFailureText(first.ID, 100)
+		first.Code = boundFailureText(first.Code, 64)
+		first.Message = boundFailureText(first.Message, ingressFailureMessageLimit)
+		s.FirstUnread = &first
+	}
+	s.Unread += len(items)
+}
+
+// inexhaustive is why the current generation, read to its end, still can't
+// say what is absent; nil when it can.
+func (s *ingressState) inexhaustive() *IngressFailure {
+	switch {
+	case s.FirstUnread != nil:
+		why := s.FirstUnread.Message
+		if why == "" {
+			why = s.FirstUnread.Code
+		}
+		message := fmt.Sprintf("%d item(s) could not be read, the rest were accepted; first %s", s.Unread, s.FirstUnread.ID)
+		if why != "" {
+			message += ": " + why
+		}
+		return &IngressFailure{Class: IngressFailureScan, Code: "items_unread", Message: boundFailureText(message, ingressFailureMessageLimit)}
+	case s.Overlapped:
+		return &IngressFailure{Class: IngressFailureScan, Code: "item_changed", Message: "an item changed while the scan read its pages; the changes found were accepted and another scan will confirm what is gone"}
+	}
+	return nil
 }
 
 // addRestart counts a generation that ended without completing.
@@ -326,20 +362,23 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			state.SeenCursors = append(state.SeenCursors, page.NextCursor)
 		}
 		state.NextDue = now
+		state.addUnread(page.Unread)
 		if page.Complete {
-			events, e := i.publishGeneration(tx, r, page.ScanID, !state.Overlapped)
+			cause := state.inexhaustive()
+			events, e := i.publishGeneration(tx, r, page.ScanID, cause == nil)
 			if e != nil {
 				return e
 			}
 			result.Accepted = events
 			state.Exceeded = nil
-			if state.Overlapped {
+			if cause != nil {
 				// An item that moved between pages can have pushed another,
-				// unread, onto a page already read. So the changes stand, but
+				// unread, onto a page already read, and one the provider
+				// couldn't read is still there. So the changes stand, but
 				// nothing is absent and the checkpoint stays until a scan
-				// reads the source without that happening.
+				// reads the whole source.
 				result.Partial = true
-				state.endPartial(now, r.interval, &IngressFailure{Class: IngressFailureScan, Code: "item_changed", Message: "an item changed while the scan read its pages; the changes found were accepted and another scan will confirm what is gone"})
+				state.endPartial(now, r.interval, cause)
 				return putJSON(tx, ns, "state", state)
 			}
 			result.Complete = true
@@ -400,12 +439,17 @@ func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) erro
 	if err != nil || len(encoded) > i.options.MaxPageBytes || len(page.ScanID) > 4096 || len(page.NextCursor) > 4096 || len(page.Checkpoint) > 4096 {
 		return extension.ErrInvalid
 	}
-	if page.ScanID == "" || state.ScanID != "" && state.ScanID != page.ScanID || page.Complete && page.NextCursor != "" || len(page.Observations) > i.options.MaxPageItems {
+	if page.ScanID == "" || state.ScanID != "" && state.ScanID != page.ScanID || page.Complete && page.NextCursor != "" || len(page.Observations) > i.options.MaxPageItems || len(page.Unread) > i.options.MaxPageItems {
 		return extension.ErrInvalid
+	}
+	for _, u := range page.Unread {
+		if u.ID == "" || len(u.ID) > 4096 {
+			return extension.ErrInvalid
+		}
 	}
 	if !page.NotBefore.IsZero() {
 		// A deferred page answers nothing: it asks for the same page later.
-		if page.Complete || len(page.Observations) > 0 || page.NextCursor != state.Cursor {
+		if page.Complete || len(page.Observations) > 0 || len(page.Unread) > 0 || page.NextCursor != state.Cursor {
 			return extension.ErrInvalid
 		}
 		return nil

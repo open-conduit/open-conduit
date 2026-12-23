@@ -227,3 +227,43 @@ func TestIngressScanOverLimitSaysSo(t *testing.T) {
 		})
 	}
 }
+
+// Items a scan could not read are named on the source, wherever in the scan
+// they came, and cost it neither the rest nor its last complete checkpoint.
+func TestIngressUnreadItemsAreNamedOnTheSource(t *testing.T) {
+	clock := &ingressClock{at: ingressTime}
+	_, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "source_a", source, f)
+	f.pages[""] = extension.Snapshot{ScanID: "baseline", Complete: true, Checkpoint: "baseline", Observations: []extension.Observation{fixtureObservation(source, "a", "v1"), fixtureObservation(source, "b", "v1")}}
+	reconcilePage(t, r, "source_a")
+
+	f.pages[""] = extension.Snapshot{ScanID: "holes", NextCursor: "second", Checkpoint: "page", Unread: []extension.UnreadItem{{ID: "a", Code: "http_502", Message: "bad\ngateway"}, {ID: "c"}}}
+	f.pages["second"] = extension.Snapshot{ScanID: "holes", Complete: true, Checkpoint: "holes", Observations: []extension.Observation{fixtureObservation(source, "b", "v2")}}
+	reconcilePage(t, r, "source_a")
+	result := reconcilePage(t, r, "source_a")
+	if !result.Partial || result.Complete || len(result.Accepted) != 1 || result.Accepted[0].Event.DeliveryID != "b/v2" {
+		t.Fatalf("scan with unread items: %+v", result)
+	}
+	s := ingressStatus(t, r, "source_a")
+	if s.Checkpoint != "baseline" || s.LastError != "partial_snapshot" || s.Failure == nil || s.Failure.Code != "items_unread" || s.Failure.Message != "2 item(s) could not be read, the rest were accepted; first a: bad gateway" {
+		t.Fatalf("status: %+v %+v", s, s.Failure)
+	}
+	f.pages[""] = extension.Snapshot{ScanID: "clean", Complete: true, Checkpoint: "clean", Observations: []extension.Observation{fixtureObservation(source, "a", "v1"), fixtureObservation(source, "b", "v2")}}
+	if result := reconcilePage(t, r, "source_a"); !result.Complete || len(result.Accepted) != 0 {
+		t.Fatalf("clean scan: %+v", result)
+	}
+	if s := ingressStatus(t, r, "source_a"); s.LastError != "" || s.Checkpoint != "clean" {
+		t.Fatalf("clean status: %+v", s)
+	}
+	for _, bad := range []extension.Snapshot{
+		{ScanID: "bad", Complete: true, Unread: []extension.UnreadItem{{}}},
+		{ScanID: "bad", NotBefore: clock.Now(), Unread: []extension.UnreadItem{{ID: "a"}}},
+	} {
+		f.pages[""] = bad
+		if _, err := r.Reconcile(context.Background(), "source_a"); !errors.Is(err, extension.ErrInvalid) {
+			t.Fatalf("page %+v: %v", bad, err)
+		}
+	}
+}

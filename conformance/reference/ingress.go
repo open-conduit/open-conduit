@@ -34,13 +34,13 @@ func (i *Ingress) Reconcile(ctx context.Context, s extension.Scan) (extension.Sn
 
 // ObservationSet is a reference diff oracle. Production diffing is 02-02.
 // A generation is staged across pages, then published only on exhaustive
-// finish. One in which an item changed between pages publishes its changes,
-// but can't say what is absent.
+// finish. One in which an item changed between pages, or could not be read,
+// publishes its changes, but can't say what is absent.
 type ObservationSet struct {
 	Current      map[string]extension.Observation
 	staged       map[string]extension.Observation
 	scan, cursor string
-	overlapped   bool
+	inexhaustive bool
 }
 
 func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, absent []string, err error) {
@@ -68,9 +68,12 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 		s.staged = map[string]extension.Observation{}
 	}
 	s.scan, s.cursor = p.ScanID, p.NextCursor
+	if len(p.Unread) > 0 {
+		s.inexhaustive = true
+	}
 	for _, o := range p.Observations {
 		if old, ok := s.staged[o.ID]; ok && old.Version != o.Version {
-			s.overlapped = true
+			s.inexhaustive = true
 		}
 		s.staged[o.ID] = o // the later page was read later
 	}
@@ -86,7 +89,7 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 		if _, ok := s.staged[id]; ok {
 			continue
 		}
-		if s.overlapped {
+		if s.inexhaustive {
 			s.staged[id] = o
 		} else {
 			absent = append(absent, id)
@@ -99,6 +102,6 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 		return changed[i].Source < changed[j].Source
 	})
 	sort.Strings(absent)
-	s.Current, s.staged, s.scan, s.cursor, s.overlapped = s.staged, nil, "", "", false
+	s.Current, s.staged, s.scan, s.cursor, s.inexhaustive = s.staged, nil, "", "", false
 	return changed, absent, nil
 }

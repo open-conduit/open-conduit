@@ -169,6 +169,10 @@ type ingressState struct {
 	// refused.
 	FailingSince time.Time `json:",omitzero"`
 	Refusals     uint32    `json:",omitempty"`
+	// Unread counts the items the current generation's provider could not
+	// read (Snapshot.Unread), and FirstUnread is the first of them.
+	Unread      int                   `json:",omitempty"`
+	FirstUnread *extension.UnreadItem `json:",omitempty"`
 	// Restarts counts the generations that ended without completing since
 	// the last complete one.
 	Restarts uint32 `json:",omitempty"`
