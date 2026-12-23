@@ -161,6 +161,7 @@ The config is strict and validated at load:
 | `headers` | Added to every request, such as OpenRouter's `HTTP-Referer` and `X-Title`. They may not carry credentials: names that look like an authorization, cookie, key, token, secret, session, password or signature header are refused, and so are the executor's own headers. At run time a header whose value holds a selected secret fails the attempt. |
 | `playbook`, `plugin_dir`, `args` | As for Codex. `args` defaults to `{number}`. |
 | `operations` | Narrows which granted operations become tools: names, or `name.*` for a namespace. |
+| `asks` | Which turn statuses leave the Work with a person, and for what: `{status: words}` over the default `{"help": "an answer", "review": "a review"}`. An empty value asks for nothing. The words go in the result as `asks` ([outcomes](../execution-scheduling/#outcomes-handoff-and-retry)). |
 | `max_rounds` | The most requests one attempt makes (default 30, at most 500). |
 | `timeout_seconds` | One request's time limit (default 300, at most 3600). |
 | `handoff_tokens` | See [private continuity](#private-continuity) (default 100000; 0 always carries the conversation on). |

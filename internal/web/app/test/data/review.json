@@ -1,0 +1,185 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-review",
+  "now": 1793188800000,
+  "title": "#225 Speed up the stock page",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-review",
+    "title": "Speed up the stock page",
+    "ref": "#225",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "Priya",
+    "group": "attention",
+    "kind": "asked",
+    "label": "Needs a review",
+    "line": "Opened PR #226; its checks pass.",
+    "since": 1793170800000,
+    "life": {
+      "start": 1793167200000,
+      "end": 0,
+      "ran": 3540000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793167260000,
+          "b": 1793170800000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-review\u0026id=w-review"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-review\u0026id=w-review"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-review\u0026id=w-review",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Open",
+      "href": "/work?id=w-review"
+    },
+    "holdable": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793167200000,
+    "keys": [
+      "acme/shop#225"
+    ],
+    "links": [
+      {
+        "label": "Issue #225",
+        "url": "https://example.com/issues/225"
+      }
+    ],
+    "summary": "Opened PR #226; its checks pass.",
+    "idle": "It runs again when something new comes in from GitHub.",
+    "ask": {
+      "for": "a review",
+      "text": "opened PR #226",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eLoad the stock levels in one query\u003c/p\u003e\u003c/div\u003e",
+      "at": 1793170740000,
+      "links": [
+        {
+          "label": "PR #226",
+          "url": "https://example.com/pull/226"
+        }
+      ],
+      "dismiss": {
+        "label": "Finish without a review",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-review\u0026id=w-review"
+      }
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793167260000,
+        "b": 1793170800000,
+        "tone": "run",
+        "summary": "Opened PR #226; its checks pass."
+      }
+    ],
+    "request": {
+      "who": "Priya",
+      "text": "Speed up the stock page"
+    },
+    "came": {
+      "at": 1793170800000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eOpened PR #226; its checks pass.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793167260000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "said",
+        "at": 1793170740000,
+        "event": "ev-review-pr",
+        "type": "github.pull_request.open",
+        "speaker": "work",
+        "text": "opened PR #226",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eLoad the stock levels in one query\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "PR #226",
+            "url": "https://example.com/pull/226"
+          }
+        ]
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-review/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [
+      {
+        "id": "ev-review-pr",
+        "sequence": "3",
+        "type": "github.pull_request.open",
+        "woke": "Pull request open",
+        "source": "github",
+        "at": 1793170740000,
+        "received_at": 1793170740000,
+        "effect": "routed"
+      }
+    ],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

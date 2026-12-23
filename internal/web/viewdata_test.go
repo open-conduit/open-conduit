@@ -147,6 +147,25 @@ func example(t *testing.T) (*fake, *Server) {
 	says("w-idle-e2", "w-idle", "core.retry.due", 11*d-3*m, &client.EventDescription{Summary: "Tried again after the last run failed"})
 	says("ev-answer", "w-idle", "slack.message.agent", 11*d-3*m-50*time.Second, &client.EventDescription{Speaker: "work", Summary: "replied in Slack", Text: "Go to **Orders**, choose *Last month*, then **Export**.\n\n1. Pick CSV: it opens in Excel and Google Sheets.\n2. Tick *Include VAT* if your accountant needs it.\n\nThe file arrives by email within a minute.", Links: thread})
 
+	// Its turn asked for a log and ended, and another's left a PR to review.
+	declares := func(r client.Run, status, asks string) client.Run {
+		r.Outcome.Data = &client.Payload{Schema: "core.turn.v1", Data: json.RawMessage(`{"status":"` + status + `","asks":"` + asks + `"}`)}
+		return r
+	}
+	help := work("w-help", "ready", "The nightly import stopped", "", 3*h)
+	help.Inputs, help.UpdatedAt, help.Display.Requester = &none, at(2*h), "Alice"
+	help.CorrelationKeys, help.Display.Links = []client.Key{{Source: "slack/T1", ExternalID: "channel/C1/thread/3.4"}}, nil
+	f.work["w-help"] = help
+	f.runs = append(f.runs, declares(done(turn("w-help", 1, "completed", "slack.message", seg(3*h-m, 2*h)), "completed", "Couldn't read the import's logs; asked for the log."), "help", "an answer"))
+	asked := link("Slack thread", "https://example.com/thread/3.4")
+	says("w-help-e1", "w-help", "slack.message.human", 3*h, &client.EventDescription{Speaker: "person", Author: "Alice", Summary: "wrote in Slack", Text: "The nightly import stopped. Can you look?", Links: asked})
+	says("ev-question", "w-help", "slack.message.agent", 2*h+m, &client.EventDescription{Speaker: "work", Summary: "replied in Slack", Text: "Can you send me last night's `import.log`? I can't read that machine.", Links: asked})
+	review := work("w-review", "ready", "Speed up the stock page", "#225", 6*h)
+	review.Inputs, review.UpdatedAt = &none, at(5*h)
+	f.work["w-review"] = review
+	f.runs = append(f.runs, declares(done(turn("w-review", 1, "completed", "github.issue.assigned", seg(6*h-m, 5*h)), "completed", "Opened PR #226; its checks pass."), "review", "a review"))
+	says("ev-review-pr", "w-review", "github.pull_request.open", 5*h+m, &client.EventDescription{Speaker: "work", Summary: "opened PR #226", Text: "Load the stock levels in one query", Links: link("PR #226", "https://example.com/pull/226")})
+
 	// Started by hand, and finished with a report.
 	hand := work("w-hand", "completed", "List the feature flags nobody uses", "", 2*d)
 	hand.UpdatedAt, hand.CorrelationKeys, hand.Display.Links = at(2*d-31*m), []client.Key{{Source: "core.work", ExternalID: "w-hand"}}, nil
@@ -176,7 +195,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Config is the strictly checked binding `config` object. Every field is
@@ -37,6 +38,9 @@ type Config struct {
 	// Structured asks for the turn status with --output-schema (default
 	// true) and maps it to the outcome.
 	Structured *bool `json:"structured,omitempty"`
+	// Asks says which statuses leave the Work with a person and for what,
+	// over the playbooks' own (modelprovider.DefaultAsks).
+	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Branch and WorkspaceMode are the workspace request.
 	Branch        string `json:"branch,omitempty"`
 	WorkspaceMode string `json:"workspace_mode,omitempty"`
@@ -144,6 +148,11 @@ func ParseConfig(data []byte) (Config, error) {
 	if !slices.Contains(sandboxes, c.Sandbox) {
 		return Config{}, configError("sandbox must be read-only, workspace-write or danger-full-access")
 	}
+	asks, err := c.Asks.Resolve()
+	if err != nil {
+		return Config{}, configError(err.Error())
+	}
+	c.Asks = asks
 	if c.Args == "" {
 		c.Args = "{number}"
 	}

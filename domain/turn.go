@@ -1,6 +1,9 @@
 package domain
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // TurnSchema is the outcome data schema an execution uses to declare the
 // status its turn ended in and, optionally, one comment to publish. The core
@@ -22,6 +25,12 @@ const (
 type TurnDeclaration struct {
 	Status  string `json:"status,omitempty"`
 	Comment string `json:"comment,omitempty"`
+	// Asks says the turn left the Work with a person, and for what: a few
+	// words that follow "needs", such as "an answer" or "a sign-off". Empty
+	// asks nothing. Whoever declares the turn decides which of its statuses
+	// ask and in what words; readers show the words (Asked) and give no
+	// status a meaning of their own.
+	Asks string `json:"asks,omitempty"`
 	// Result is what the turn hands back to whoever asked for the Work:
 	// for child Work, the parent receives it in its TypeChildEnded Event
 	// when the turn ends the Work, else in a TypeChildReported Event.
@@ -34,6 +43,19 @@ type TurnDeclaration struct {
 func (d TurnDeclaration) HasResult() bool {
 	r := string(d.Result)
 	return r != "" && r != "null" && r != `""`
+}
+
+// MaxTurnAsks bounds, in characters, what a turn says it asks for.
+const MaxTurnAsks = 80
+
+// Asked is Asks on one line of at most MaxTurnAsks characters, "" when the
+// turn asks nothing of a person.
+func (d TurnDeclaration) Asked() string {
+	s := strings.Join(strings.Fields(d.Asks), " ")
+	if r := []rune(s); len(r) > MaxTurnAsks {
+		s = strings.TrimSpace(string(r[:MaxTurnAsks]))
+	}
+	return s
 }
 
 // TurnEnded is a TypeTurnEnded Event's payload.

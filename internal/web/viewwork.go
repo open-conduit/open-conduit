@@ -24,7 +24,9 @@ type detailView struct {
 	Wait    *waitView `json:"wait,omitempty"`
 	// Idle says what starts the next run of Work whose turn ended without a
 	// Wait.
-	Idle   string    `json:"idle,omitempty"`
+	Idle string `json:"idle,omitempty"`
+	// Ask is what the last turn left a person to do.
+	Ask    *askView  `json:"ask,omitempty"`
 	Hold   *holdView `json:"hold,omitempty"`
 	Repair *fixView  `json:"repair,omitempty"`
 	// Acting are the panels that offer an action; Panels the others.
@@ -54,6 +56,22 @@ type waitView struct {
 	// Types are the Events that end the wait, in words.
 	Types []string `json:"types,omitempty"`
 	Due   int64    `json:"due,omitempty"`
+}
+
+// askView is what a turn that ended asking something of a person left them
+// to do.
+type askView struct {
+	// For is what it asked for, in words that follow "needs".
+	For string `json:"for"`
+	// Text and Body are what the agent last wrote and At when, as in
+	// storyItem; empty when no words of its own are known.
+	Text string `json:"text,omitempty"`
+	Body string `json:"body,omitempty"`
+	At   int64  `json:"at,omitempty"`
+	// Links are where it wrote that, or what it made.
+	Links []client.DisplayLink `json:"links,omitempty"`
+	// Dismiss finishes the Work instead.
+	Dismiss *menuItem `json:"dismiss"`
 }
 
 type holdView struct {
@@ -173,10 +191,10 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 			v.Panels = append(v.Panels, p)
 		}
 	}
-	switch w.Disp.Group {
-	case "waiting":
+	switch asks := w.Disp.Kind == "asked"; {
+	case w.Disp.Group == "waiting", asks && w.Waits():
 		v.Wait = m.wait(w.Wait)
-	case "idle":
+	case w.Disp.Group == "idle", asks:
 		v.Idle = m.next(w)
 	}
 	if h := w.Hold; h != nil {
@@ -197,6 +215,9 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	followed(v.Runs)
 	v.Story = m.story(w, v.Runs)
 	v.Request, v.Came, v.Message = askedOf(w, v.Story), cameOf(v.Story, v.Runs), messageTo(w)
+	if w.Disp.Kind == "asked" {
+		v.Ask, v.Came = m.ask(w, v.Story, v.Runs)
+	}
 	turns := eventTurns(w)
 	for _, e := range w.Events {
 		stuck := !e.Routed

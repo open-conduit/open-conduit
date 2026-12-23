@@ -28,6 +28,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -204,6 +205,8 @@ type turnRecord struct {
 	Total        Tokens `json:"total"`
 	Structured   bool   `json:"structured"`
 	StatusSchema string `json:"status_schema,omitempty"`
+	// Asks is the binding's Config.Asks at launch.
+	Asks modelprovider.Asks `json:"asks,omitempty"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -428,7 +431,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

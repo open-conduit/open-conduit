@@ -422,6 +422,7 @@ func (e *Executor) workLock(id domain.ID) *sync.Mutex {
 // data is a result's data, under ResultSchema or domain.TurnSchema.
 type data struct {
 	Status        string          `json:"status,omitempty"`
+	Asks          string          `json:"asks,omitempty"`
 	Result        json.RawMessage `json:"result,omitempty"`
 	Reason        string          `json:"reason"`
 	Detail        string          `json:"detail,omitempty"`
@@ -451,6 +452,8 @@ type injected struct {
 
 // attemptState is what one attempt accumulates for its result.
 type attemptState struct {
+	// asks is the binding's Config.Asks.
+	asks     modelprovider.Asks
 	d        data
 	consumed []domain.ID
 	// publish writes the conversation as the attempt's transcript, once
@@ -498,6 +501,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	if err != nil {
 		return s.fail(rn, reasonConfig, err.Error(), nil, true)
 	}
+	s.asks = cfg.Asks
 	apiKey := ""
 	if cfg.APIKeySecret != "" {
 		if apiKey = r.Context.Secrets[cfg.APIKeySecret]; apiKey == "" {
@@ -847,7 +851,7 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Resul
 	th.Open, th.Nudged, th.Presented = false, false, nil
 	th.Note = strings.TrimSpace(out.summary)
 	rn.ended = th
-	s.d.Status, s.d.Result = out.status, out.result
+	s.d.Status, s.d.Asks, s.d.Result = out.status, s.asks[out.status], out.result
 	var o domain.Outcome
 	switch out.ended {
 	case extension.Wait:

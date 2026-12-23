@@ -44,7 +44,7 @@ func trackerKitUser(family string) bool {
 
 // modelKitUser names the first-party executors whose turns a model provider
 // answers, allowed to use the shared kit for its refusals
-// (extensions/modelprovider).
+// and what a turn asks of a person (extensions/modelprovider).
 func modelKitUser(family string) bool {
 	return family == "extensions/chatcompletions" || family == "extensions/codex" || family == "extensions/claudecode"
 }

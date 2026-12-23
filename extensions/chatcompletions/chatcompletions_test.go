@@ -342,7 +342,7 @@ func TestToolLoop(t *testing.T) {
 		t.Fatalf("outcome: %+v", res.Outcome)
 	}
 	d := resultData(t, res)
-	if d["status"] != "review" || d["result"] != "note a" || d["reason"] != "declared" || d["tool_calls"] != float64(2) || len(d["rounds"].([]any)) != 2 {
+	if d["status"] != "review" || d["asks"] != "a review" || d["result"] != "note a" || d["reason"] != "declared" || d["tool_calls"] != float64(2) || len(d["rounds"].([]any)) != 2 {
 		t.Fatalf("data: %v", d)
 	}
 	if *res.Usage.InputTokens != 40 || *res.Usage.OutputTokens != 10 || *res.Usage.CachedTokens != 8 || res.Usage.Currency != "USD" || *res.Usage.Cost < 0.0019 {

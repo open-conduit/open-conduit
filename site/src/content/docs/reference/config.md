@@ -292,6 +292,7 @@ Binding `config`:
 | `playbook` |  | the playbook a turn starts on; none (or -) starts it on the rendered Work alone |
 | `plugin_dir` |  | holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default |
 | `args` | `{number}` | the playbook's argument template |
+| `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
 | `operations` |  | narrows which granted operations become tools: names, or name.* for a namespace |
 | `max_rounds` | `30` | the most requests one attempt makes |
 | `timeout_seconds` | `300` | one request's time limit |
@@ -313,6 +314,7 @@ Binding `config`:
 | `plugin_dir` |  |  |
 | `args` | `{number}` | a template of {key}, {number} and {work} |
 | `status_schema` | `core.turn.v1` |  |
+| `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
 | `reply` |  | text: a turn's final text is its reply, and a turn that ends without one is asked for it once One of text. |
 | `branch` |  | the workspace branch template, of {key}, {number} and {work} |
 | `workspace_mode` |  |  |
@@ -357,6 +359,7 @@ Binding `config`:
 | `plugin_dir` |  | holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default |
 | `args` | `{number}` | the playbook's argument template |
 | `structured` | `true` | ask for the turn status with --output-schema |
+| `asks` |  | which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing |
 | `branch` |  |  |
 | `workspace_mode` |  |  |
 | `dir` |  | an absolute folder a workspace-free binding runs in |

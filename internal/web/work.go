@@ -199,7 +199,8 @@ func (v workView) Label() string {
 
 // dispositionOf derives what the Work is doing or waiting for, in order of
 // precedence: closed, held, a person's decision (an awaited action),
-// running, a repair, waiting, idle, queued.
+// running, a repair, what the last turn asked of a person, waiting, idle,
+// queued.
 func dispositionOf(v workView, now time.Time) disposition {
 	last := v.Last()
 	updated := v.Updated
@@ -259,6 +260,9 @@ func dispositionOf(v workView, now time.Time) disposition {
 			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled run " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
 		}
 	}
+	if d, ok := v.leftWithPerson(); ok {
+		return d
+	}
 	if v.Waits() {
 		d := disposition{Group: "waiting", Kind: "waiting", Label: "Waiting", Detail: summary, Since: updated}
 		if wt := v.Wait; wt != nil {
@@ -299,6 +303,49 @@ func dispositionOf(v workView, now time.Time) disposition {
 		d.Since = parseTime(last.FinishedAt)
 	}
 	return d
+}
+
+// declared is what the turn said of how it ended (core.turn.v1), if it did.
+func (t turnInfo) declared() domain.TurnDeclaration {
+	if t.Outcome == nil || t.Outcome.Data == nil {
+		return domain.TurnDeclaration{}
+	}
+	d, _ := domain.TurnOf(&domain.Outcome{Data: domain.Payload{Schema: t.Outcome.Data.Schema, Data: t.Outcome.Data.Data}})
+	return d
+}
+
+// leftWithPerson is the disposition of Work whose last turn ended asking
+// something of a person (domain.TurnDeclaration.Asks), with nothing come in
+// since: neither a Wait nor the lack of one changes who has to act next. The
+// turn's status is never read: what it means is for whoever declared it.
+func (v workView) leftWithPerson() (disposition, bool) {
+	last := v.Last()
+	if last == nil || last.State == "failed" || last.State == "cancelled" {
+		return disposition{}, false
+	}
+	switch {
+	case v.Waits():
+		if v.Inputs != nil && *v.Inputs > 0 {
+			return disposition{}, false
+		}
+	case v.State != "ready" || last.State == "parked" || v.Inputs == nil || *v.Inputs > 0:
+		// Ready Work with a parked turn has been woken.
+		return disposition{}, false
+	}
+	asks := last.declared().Asked()
+	if asks == "" {
+		return disposition{}, false
+	}
+	d := disposition{Group: "attention", Kind: "asked", Label: "Needs " + asks, Detail: v.Summary, Since: v.Updated}
+	if d.Detail == "" {
+		d.Detail = d.Label
+	}
+	if v.Wait != nil {
+		d.Since = parseTime(v.Wait.CreatedAt)
+	} else if at := parseTime(last.FinishedAt); !at.IsZero() {
+		d.Since = at
+	}
+	return d, true
 }
 
 // waitingBehind begins the runtime's note on new Work that waits for its

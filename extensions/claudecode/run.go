@@ -83,8 +83,10 @@ type turnRecord struct {
 	Resume        bool      `json:"resume"`
 	Structured    bool      `json:"structured"`
 	StatusSchema  string    `json:"status_schema"`
-	FollowUps     int       `json:"follow_ups"`
-	InputTypes    []string  `json:"input_types,omitempty"`
+	// Asks is the binding's Config.Asks at launch.
+	Asks       modelprovider.Asks `json:"asks,omitempty"`
+	FollowUps  int                `json:"follow_ups"`
+	InputTypes []string           `json:"input_types,omitempty"`
 	// Asked says the Work is child Work another Work asked for, so an
 	// unstructured turn's final text is its result.
 	Asked bool `json:"asked,omitempty"`
@@ -320,7 +322,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		first = dryRunPrompt(first, cfg.structured())
 	}
-	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, FollowUps: len(inputs), Asked: r.Work.ParentID != ""}
+	turn := turnRecord{ExecutionID: string(r.Execution.ID), WorkID: string(r.Work.ID), ScopeID: string(r.Work.ScopeID), Nonce: nonce, StartedAt: now, Kind: d.Kind, HandoffReason: d.Reason, Resume: d.Resume, Structured: cfg.structured(), StatusSchema: cfg.StatusSchema, Asks: cfg.Asks, FollowUps: len(inputs), Asked: r.Work.ParentID != ""}
 	for _, ev := range inputs {
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
@@ -1206,6 +1208,8 @@ type resultFields struct {
 	// Status is the turn's reported state (building, review, help, done,
 	// finished) for projections; empty without a status.
 	Status string `json:"status,omitempty"`
+	// Asks is what the status asks of a person (domain.TurnDeclaration.Asks).
+	Asks   string `json:"asks,omitempty"`
 	Reason string `json:"reason"`
 	// Detail and Remedy explain a turn the model provider refused: what it
 	// said, with anything credential-shaped hidden, and what to do.
@@ -1454,6 +1458,7 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 	}
 	p.Asked = turn.Asked
 	outcome, hint := mapOutcome(p, &f)
+	f.Asks = turn.Asks[f.Status]
 	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Permanent: p.Permanent}
 	// claude echoed these injected inputs back (--replay-user-messages): the
 	// running turn took them in, so core need not present them again.

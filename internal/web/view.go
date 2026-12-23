@@ -253,6 +253,8 @@ func (m rowMaker) row(w workView) workRow {
 	switch c := primaryControl(w, pinned); {
 	case w.Disp.Kind == "decision":
 		r.Primary = &menuItem{Label: "Answer", Href: workHref(w.ID, 0)}
+	case w.Disp.Kind == "asked":
+		r.Primary = &menuItem{Label: "Open", Href: workHref(w.ID, 0)}
 	case c != nil && c.Enabled:
 		r.Primary = &menuItem{Label: c.Label, Href: confirmHref(c.ID, w, m.back)}
 	}
@@ -427,6 +429,7 @@ func (m rowMaker) list(d runsData) *listView {
 // needsView is Needs you.
 type needsView struct {
 	Decisions []decisionView `json:"decisions"`
+	Asks      []askItem      `json:"asks"`
 	Repairs   []repairItem   `json:"repairs"`
 	Held      []heldItem     `json:"held"`
 	Watch     []workRow      `json:"watch"`
@@ -440,6 +443,19 @@ type decisionView struct {
 	Panels []client.Panel `json:"panels"`
 	// Extra are the actions no panel shows.
 	Extra []client.Action `json:"extra"`
+}
+
+// askItem is Work whose last turn asked something of a person.
+type askItem struct {
+	workRow
+	// Dismiss finishes the Work instead.
+	Dismiss *menuItem `json:"dismiss,omitempty"`
+}
+
+// dismissal finishes Work that asked something of a person without it: the
+// way to clear it from Needs you.
+func (m rowMaker) dismissal(w workView) *menuItem {
+	return &menuItem{Label: "Finish without " + w.Last().declared().Asked(), Href: confirmHref("cancel-work", w, m.back)}
 }
 
 type repairItem struct {
@@ -467,9 +483,12 @@ type receiptItem struct {
 }
 
 func (m rowMaker) needs(d attentionData) *needsView {
-	v := &needsView{Decisions: []decisionView{}, Repairs: []repairItem{}, Held: []heldItem{}, Watch: []workRow{}, Receipts: []receiptItem{}}
+	v := &needsView{Decisions: []decisionView{}, Asks: []askItem{}, Repairs: []repairItem{}, Held: []heldItem{}, Watch: []workRow{}, Receipts: []receiptItem{}}
 	for _, w := range d.Decisions {
 		v.Decisions = append(v.Decisions, decisionView{workRow: m.row(w), Panels: actingPanels(w.Panels), Extra: orEmpty(unshown(w.Actions, w.Panels))})
+	}
+	for _, w := range d.Asks {
+		v.Asks = append(v.Asks, askItem{workRow: m.row(w), Dismiss: m.dismissal(w)})
 	}
 	for _, w := range d.Repairs {
 		t := lastFailed(w)

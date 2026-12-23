@@ -202,6 +202,35 @@ func cameOf(story []storyItem, runs []stretch) cameView {
 	return c
 }
 
+// ask is what w's last turn left a person to do, and what came of the Work
+// besides. The agent's words for it are the last thing it wrote in its latest
+// stretch, else the comment the turn declared; they are told once, as what
+// happens next.
+func (m rowMaker) ask(w workView, story []storyItem, runs []stretch) (*askView, cameView) {
+	d := w.Last().declared()
+	a := &askView{For: d.Asked(), Dismiss: m.dismissal(w)}
+	if len(runs) > 0 {
+		from := runs[len(runs)-1].A
+		for i, it := range slices.Backward(story) {
+			if it.At < from {
+				break
+			}
+			if it.Kind == "said" && it.Speaker == string(extension.SpeakerWork) && it.Body != "" {
+				a.Text, a.Body, a.At, a.Links = it.Text, it.Body, it.At, it.Links
+				story = slices.Delete(slices.Clone(story), i, i+1)
+				break
+			}
+		}
+	}
+	if a.Body == "" && d.Comment != "" {
+		a.Body = string(prose(d.Comment))
+	}
+	if len(a.Links) == 0 && w.Display != nil {
+		a.Links = w.Display.Links
+	}
+	return a, cameOf(story, runs)
+}
+
 // followed says whether a run that failed mattered: what the next one did.
 func followed(runs []stretch) {
 	for i := range runs {

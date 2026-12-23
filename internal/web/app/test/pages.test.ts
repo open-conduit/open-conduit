@@ -194,6 +194,50 @@ test("every state says what is happening and what to do", async () => {
   has(text(await page("missing")), "No such Work");
 });
 
+test("a turn that asked something of a person says who has to act", async () => {
+  const html = await page("help", "/work?id=w-help");
+  const seen = text(html);
+  has(
+    seen,
+    "Needs you",
+    "The agent asked for an answer and is waiting for it",
+    "You can also reply in a message below.",
+    "Finish without an answer",
+  );
+  has(html, 'href="https://example.com/thread/3.4"', "action=cancel-work");
+  // The question is what happens next, not also what came of it.
+  const next = seen.slice(
+    seen.indexOf("What happens next"),
+    seen.indexOf("Conversation"),
+  );
+  has(next, "import.log ? I can");
+  const came = seen.slice(
+    seen.indexOf("What came of it"),
+    seen.indexOf("What happens next"),
+  );
+  assert.ok(!came.includes("Can you send me"), came);
+  assert.ok(!seen.includes("Nothing is left to do"));
+
+  const review = await page("review", "/work?id=w-review");
+  has(
+    text(review),
+    "The agent asked for a review and is waiting for it",
+    "Finish without a review",
+  );
+  has(review, 'href="https://example.com/pull/226"');
+  assert.ok(!text(review).includes("Nothing is left to do"));
+
+  const needs = await page("needs", "/attention");
+  has(
+    text(needs),
+    "Needs an answer",
+    "asked for the log.",
+    "Needs a review",
+    "Finish without an answer",
+  );
+  has(needs, 'href="/work?id=w-help"', 'href="/work?id=w-review"');
+});
+
 test("a launch under way shows its steps", async () => {
   has(
     text(await page("launching")),

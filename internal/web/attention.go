@@ -11,6 +11,10 @@ type attentionData struct {
 	// extension offers, whatever the extension. An action a person may take
 	// at any time does not make one (#518).
 	Decisions []workView
+	// Asks are Work whose last turn asked something of a person and that
+	// offers no action for it: it is answered where the agent asked, or on
+	// the Work's page.
+	Asks []workView
 	// Repairs stopped and need one: retry exhausted or blocked, an
 	// operator-cancelled turn.
 	Repairs []workView
@@ -36,6 +40,8 @@ func attention(works []workView, now time.Time) attentionData {
 	for _, w := range works {
 		if _, ok := w.Awaited(); ok && w.Open() {
 			d.Decisions = append(d.Decisions, w)
+		} else if w.Disp.Kind == "asked" {
+			d.Asks = append(d.Asks, w)
 		}
 		if w.Disp.Kind == "repair" {
 			d.Repairs = append(d.Repairs, w)
