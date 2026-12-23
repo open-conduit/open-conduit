@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -88,6 +89,7 @@ func RuntimeCases() []RuntimeCase {
 		{"retry_cancel_orders", runtimeRetryCancel},
 		{"input_renews_spent_retries", runtimeRenew},
 		{"input_wakes_any_wait", runtimeWake},
+		{"attached_event_wakes_no_wait", runtimeAttachedWait},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
 		{"unmatched_and_contradictory_target", runtimeUnmatched},
@@ -1163,6 +1165,70 @@ func runtimeWake(factory RuntimeFactory) error {
 		}
 		if _, err := f.Driver.Start(runtimeWork); err != nil {
 			return fmt.Errorf("woken work did not start: %w", err)
+		}
+	}
+	return nil
+}
+
+// runtimeAttachedWait: an Event a route only attached (DeliverNone) never
+// wakes a Wait, though the Wait matches it, whether it arrives while the Work
+// waits or during the turn that then waited. Input of the same type does.
+func runtimeAttachedWait(factory RuntimeFactory) error {
+	for _, before := range []bool{false, true} {
+		routes := runtimeRoutes("queue")
+		base := routes[0].Handler
+		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			d, err := base.Match(context.Background(), in)
+			if in.Event.Event.ID == "attached" {
+				d.Deliver = extension.DeliverNone
+			}
+			return d, err
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+		if err != nil {
+			return err
+		}
+		send := func(id domain.ID) error {
+			if err := f.Driver.Accept(runtimeEvent(f, string(id), &runtimeKey)); err != nil {
+				return err
+			}
+			return f.Driver.Route(id)
+		}
+		wait := func() error { return runtimeWait(f, ref, false, 1, false) }
+		steps := []func() error{wait, func() error { return send("attached") }}
+		if before {
+			slices.Reverse(steps)
+		}
+		// Asked again, the Wait still has nothing to wake it.
+		steps = append(steps, func() error { return f.Driver.Wake("wait") })
+		for _, step := range steps {
+			if err := step(); err != nil {
+				return err
+			}
+		}
+		check := func(state domain.WaitState, by domain.ID, diagnostic string) error {
+			return RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Wait("wait")
+				if err != nil {
+					return err
+				}
+				if w.State != state || w.WakeEventID != by {
+					return fmt.Errorf("%s: %s by %q", diagnostic, w.State, w.WakeEventID)
+				}
+				return nil
+			})
+		}
+		if err := check(domain.WaitActive, "", "an attached event woke a wait"); err != nil {
+			return err
+		}
+		if err := send("input"); err != nil {
+			return err
+		}
+		if err := f.Driver.Wake("wait"); err != nil {
+			return err
+		}
+		if err := check(domain.WaitWoken, "input", "input of the attached event's type did not wake the wait"); err != nil {
+			return err
 		}
 	}
 	return nil

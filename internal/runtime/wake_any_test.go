@@ -38,7 +38,17 @@ func wakeFixture(t *testing.T) (*schedulerDriver, func(id string) domain.Accepte
 	if err := driver.Scheduler.Wait(context.Background(), a.Lease, domain.Wait{ID: "wait", AfterSequence: after, Match: domain.EventMatch{Keys: []domain.CorrelationKey{key}, Types: []string{"fixture.applied"}}}, false); err != nil {
 		t.Fatal(err)
 	}
-	accept := func(id string) { t.Helper(); requireAccept(t, f, id, &key) }
+	accept := func(id string) {
+		t.Helper()
+		e := routingEvent(f, id, &key)
+		if strings.HasPrefix(id, "approval/") {
+			// The type the wait matches.
+			e.Type = "fixture.applied"
+		}
+		if err := f.Driver.Accept(e); err != nil {
+			t.Fatal(err)
+		}
+	}
 	event := func(id string) (out domain.AcceptedEvent) {
 		routingRead(t, f, func(tx storage.Tx) (err error) { out, err = tx.Event(domain.ID(id)); return err })
 		return out
@@ -57,11 +67,14 @@ func TestWakingInputWakesAWaitItDoesNotMatch(t *testing.T) {
 	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}
 	accept("approval/1")
 	requireRoute(t, driver, "approval/1")
+	if err := driver.Scheduler.Wake(context.Background(), "wait"); err != nil {
+		t.Fatal(err)
+	}
 	if got := event("approval/1"); got.Disposition != extension.DispositionAttach || wait().State != domain.WaitActive {
 		t.Fatalf("an attached event: %+v, wait %+v", got, wait())
 	}
 	e := event("approval/1").Event
-	e.ID, e.DeliveryID, e.CorrelationKey = "person/trace", "person/trace", &key
+	e.ID, e.DeliveryID, e.Type, e.CorrelationKey = "person/trace", "person/trace", "fixture.changed", &key
 	if trace, err := driver.Router.Trace(context.Background(), "routing-scope", e, nil); err != nil || trace.Effect.Kind != runtime.EffectWake {
 		t.Fatalf("trace: %+v %v", trace.Effect, err)
 	}

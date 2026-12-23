@@ -436,6 +436,10 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 		waking[domain.ID(entry.Value)] = true
 	}
 	for _, a := range events {
+		// A match that only attached the Event (DeliverNone) made it no input.
+		if a.Disposition == extension.DispositionAttach {
+			continue
+		}
 		if matches(w, a) || waking[a.Event.ID] && a.Sequence > w.AfterSequence || timer.ID != "" && a.Event.ID == timer.Event.ID {
 			winner = a.Event.ID
 			break
