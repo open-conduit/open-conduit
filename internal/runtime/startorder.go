@@ -1,0 +1,85 @@
+package runtime
+
+import (
+	"cmp"
+	"context"
+	"slices"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// StartFirst names Work an operator wants started before the rest: Work in
+// a scope or its descendants, Work whose oldest unread input a binding
+// takes, or both. An empty field matches any.
+type StartFirst struct {
+	Scope   domain.ID
+	Binding string
+}
+
+// StartOrderInTx splits the ready Work of works into the Work with unread
+// input, in the order a pass of starts should claim it, and the idle Work
+// with none. The order is by the first StartFirst entry the Work matches,
+// Work that matches none last, and then by when its oldest unread input was
+// accepted. New input therefore joins behind what already waits, so while
+// slots come free everything with no entry before it starts. It reads the
+// queue once, and scopes only when an entry names one.
+func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (ready, idle []domain.ID, err error) {
+	queued, err := QueuedWorkInTx(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	type waiting struct {
+		id    domain.ID
+		rank  int
+		since uint64
+	}
+	var order []waiting
+	chains := map[domain.ID][]domain.ID{}
+	for _, w := range works {
+		if w.State != domain.WorkReady {
+			continue
+		}
+		oldest, ok := queued.Oldest(w.ID)
+		if !ok {
+			idle = append(idle, w.ID)
+			continue
+		}
+		rank := len(s.options.StartFirst)
+		for i, first := range s.options.StartFirst {
+			if first.Binding != "" && first.Binding != oldest.Binding {
+				continue
+			}
+			if first.Scope != "" {
+				chain, ok := chains[w.ScopeID]
+				if !ok {
+					if chain, err = scopeChain(tx, w.ScopeID); err != nil {
+						return nil, nil, err
+					}
+					chains[w.ScopeID] = chain
+				}
+				if !slices.Contains(chain, first.Scope) {
+					continue
+				}
+			}
+			rank = i
+			break
+		}
+		order = append(order, waiting{w.ID, rank, oldest.Sequence})
+	}
+	slices.SortFunc(order, func(a, b waiting) int {
+		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
+	})
+	for _, w := range order {
+		ready = append(ready, w.id)
+	}
+	return ready, idle, nil
+}
+
+// pause gives way between two pieces of housekeeping (SchedulerOptions.Pause).
+func (s *Scheduler) pause(ctx context.Context) error {
+	if s.options.Pause == nil {
+		return ctx.Err()
+	}
+	return s.options.Pause(ctx)
+}

@@ -81,6 +81,7 @@ func TestDisposition(t *testing.T) {
 		{name: "idle with no summary", work: client.Work{State: "ready", Inputs: &zero}, group: "waiting", kind: "waiting", detail: "Waiting for its next event", waiting: "events"},
 		{name: "a retry is queued with no input", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
 		{name: "held back by a limit says so", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "limit reached: agent turns (settings.concurrency) 5/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for a slot: agent turns (settings.concurrency) 5/5 running"},
+		{name: "with a slot free says it is next in turn", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "waiting for its turn: agent turns (settings.concurrency) 1/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for its turn: agent turns (settings.concurrency) 1/5 running"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

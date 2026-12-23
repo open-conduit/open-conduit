@@ -1,0 +1,101 @@
+package runtime
+
+import (
+	"context"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// TestStartOrder: ready Work starts by its oldest unread input, after what
+// StartFirst names by scope (descendants included), binding or both. Idle
+// Work and Work that isn't ready are kept out.
+func TestStartOrder(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	put := func(tx storage.Tx, id, scope domain.ID, binding string, state domain.WorkState, inputs ...uint64) error {
+		if err := tx.PutWork(domain.Work{ID: id, ScopeID: scope, Kind: "fixture.work", State: domain.WorkReady}, 0); err != nil {
+			return err
+		}
+		if state != domain.WorkReady {
+			w, err := tx.Work(id)
+			if err != nil {
+				return err
+			}
+			w.State = state
+			if err = tx.PutWork(w, w.Revision); err != nil {
+				return err
+			}
+		}
+		for _, seq := range inputs {
+			if err := putJSON(tx, queueNamespace, queueKey(id, seq), QueuedInput{EventID: "e", Sequence: seq, Binding: binding}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err = db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		for _, s := range []domain.Scope{{ID: "app", Name: "app"}, {ID: "bot", Name: "bot"}, {ID: "bot-app", Name: "bot-app", ParentID: "bot"}} {
+			if err := tx.PutScope(s, 0); err != nil {
+				return err
+			}
+		}
+		for _, w := range []struct {
+			id, scope domain.ID
+			binding   string
+			state     domain.WorkState
+			inputs    []uint64
+		}{
+			{"a-new", "app", "coder", domain.WorkReady, []uint64{9}},
+			{"b-review", "app", "reviewer", domain.WorkReady, []uint64{8}},
+			{"c-bot", "bot-app", "reviewer", domain.WorkReady, []uint64{7}},
+			{"d-idle", "app", "coder", domain.WorkReady, nil},
+			{"e-running", "app", "coder", domain.WorkRunning, []uint64{1}},
+			// Its newest input is the newest of all; its oldest decides.
+			{"z-old", "app", "coder", domain.WorkReady, []uint64{10, 2}},
+		} {
+			if err := put(tx, w.id, w.scope, w.binding, w.state, w.inputs...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		first []StartFirst
+		want  []domain.ID
+	}{
+		"oldest first":       {nil, []domain.ID{"z-old", "c-bot", "b-review", "a-new"}},
+		"a scope's tree":     {[]StartFirst{{Scope: "bot"}}, []domain.ID{"c-bot", "z-old", "b-review", "a-new"}},
+		"a binding":          {[]StartFirst{{Binding: "reviewer"}}, []domain.ID{"c-bot", "b-review", "z-old", "a-new"}},
+		"both must match":    {[]StartFirst{{Scope: "app", Binding: "reviewer"}}, []domain.ID{"b-review", "z-old", "c-bot", "a-new"}},
+		"entries are ranked": {[]StartFirst{{Scope: "app", Binding: "reviewer"}, {Scope: "bot"}}, []domain.ID{"b-review", "c-bot", "z-old", "a-new"}},
+	} {
+		s := &Scheduler{store: db, now: func() time.Time { return now }, options: SchedulerOptions{StartFirst: c.first}}
+		var ready, idle []domain.ID
+		if err := storage.View(ctx, db, now, func(tx storage.Tx) error {
+			works, err := tx.LiveWorks()
+			if err != nil {
+				return err
+			}
+			ready, idle, err = s.StartOrderInTx(tx, works)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(ready, c.want) || !slices.Equal(idle, []domain.ID{"d-idle"}) {
+			t.Errorf("%s: ready %v, want %v; idle %v", name, ready, c.want, idle)
+		}
+	}
+}

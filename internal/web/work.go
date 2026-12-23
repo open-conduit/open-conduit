@@ -281,7 +281,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 	}
 	d := disposition{Group: "queued", Kind: "queued", Label: "Queued", Detail: "Ready for the next turn", Since: updated}
 	if a, ok := capacityWait(v.Annotations); ok {
-		d.Detail = "Waiting for a slot: " + strings.TrimPrefix(a, "limit reached: ")
+		if turn, ok := strings.CutPrefix(a, "waiting for its turn"); ok {
+			d.Detail = "Waiting for its turn" + turn
+		} else {
+			d.Detail = "Waiting for a slot: " + strings.TrimPrefix(a, "limit reached: ")
+		}
 	}
 	if retrying {
 		d.Detail = "Retrying after turn " + itoa(last.Number) + " failed"

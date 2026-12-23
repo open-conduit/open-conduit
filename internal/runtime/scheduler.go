@@ -92,7 +92,14 @@ type SchedulerOptions struct {
 	ScopeLimits   map[domain.ID]int
 	// AdmissionLimits caps the open Work each scope (with its descendants)
 	// has admitted (#706, admission.go); none means no cap.
-	AdmissionLimits      map[domain.ID]int
+	AdmissionLimits map[domain.ID]int
+	// StartFirst names the Work a host starts before the rest, in order
+	// (StartOrderInTx); none means the longest waiting starts first.
+	StartFirst []StartFirst
+	// Pause is called between the pieces of housekeeping (SweepRetention,
+	// CollectArtifacts), with no transaction open, so a host can give way
+	// to other writers. Its error ends the housekeeping. Nil doesn't pause.
+	Pause                func(context.Context) error
 	Retry                RetryPolicy
 	CausalLimits         CausalLimits
 	AutoContinueHandoff  bool
@@ -1186,13 +1193,83 @@ type PoolUsage struct {
 // Capacity reports every pool's usage, GlobalPool first, then the
 // configured pools by name.
 func (s *Scheduler) Capacity(ctx context.Context) ([]PoolUsage, error) {
-	counts := map[string]int{}
-	err := s.transact(ctx, nil, func(tx storage.Tx) error {
-		clear(counts)
-		return held(tx, func(_ domain.Execution, executor string) error { counts[s.pool(executor)]++; return nil })
+	r, err := s.ReadCapacity(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return r.Usage(), nil
+}
+
+// CapacityReading is one reading of the attempts holding capacity and of the
+// ready Work asked about, so what it says of a Work's wait and the counts it
+// gives agree.
+type CapacityReading struct {
+	s     *Scheduler
+	slots map[domain.ID]heldSlot
+	// chains are the scope chains of the Work asked about that is ready.
+	chains map[domain.ID][]domain.ID
+}
+
+// ReadCapacity reads the attempts holding capacity, and which of works are
+// ready, in one View.
+func (s *Scheduler) ReadCapacity(ctx context.Context, works ...domain.ID) (*CapacityReading, error) {
+	r := &CapacityReading{s: s}
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (e error) {
+		r.chains = map[domain.ID][]domain.ID{}
+		if r.slots, e = heldSlotsInTx(tx); e != nil {
+			return e
+		}
+		for _, id := range works {
+			w, e := tx.Work(id)
+			if errors.Is(e, storage.ErrNotFound) {
+				continue
+			}
+			if e != nil {
+				return e
+			}
+			if w.State != domain.WorkReady {
+				continue
+			}
+			if r.chains[id], e = scopeChain(tx, w.ScopeID); e != nil {
+				return e
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	return r, nil
+}
+
+// Ready reports whether the Work was asked about and is ready.
+func (r *CapacityReading) Ready(work domain.ID) bool {
+	_, ok := r.chains[work]
+	return ok
+}
+
+// ScopeFull is the first scope of the Work's chain at its limit, if any is.
+func (r *CapacityReading) ScopeFull(work domain.ID) (full CapacityError, ok bool) {
+	counts := map[domain.ID]int{}
+	for _, slot := range r.slots {
+		for _, scope := range slot.chain {
+			counts[scope]++
+		}
+	}
+	for _, scope := range r.chains[work] {
+		if limit := r.s.options.ScopeLimits[scope]; limit > 0 && counts[scope] >= limit {
+			return CapacityError{Pool: "scope", Scope: scope, Running: counts[scope], Max: limit}, true
+		}
+	}
+	return CapacityError{}, false
+}
+
+// Usage is every pool's usage, as Capacity reports it.
+func (r *CapacityReading) Usage() []PoolUsage {
+	s := r.s
+	counts := map[string]int{}
+	for _, slot := range r.slots {
+		counts[s.pool(slot.executor)]++
 	}
 	names := map[string]bool{}
 	for _, p := range s.options.ExecutorPools {
@@ -1210,7 +1287,7 @@ func (s *Scheduler) Capacity(ctx context.Context) ([]PoolUsage, error) {
 	for _, p := range sorted {
 		out = append(out, PoolUsage{p, counts[p], s.options.PoolLimits[p]})
 	}
-	return out, nil
+	return out
 }
 func effectiveBinding(tx storage.Tx, scope domain.ID, name string) (domain.Binding, error) {
 	seen := map[domain.ID]bool{}
@@ -2286,7 +2363,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if len(declared.Subscriptions) > 0 {
 			// Best effort: a failure leaves the durable pending entry for the
 			// next ReconcileSubscriptions pass.
-			_ = s.installPendingSubscriptions(ctx, 20)
+			_ = s.installPendingSubscriptions(ctx, 20, func() bool { return true })
 		}
 		return nil
 	}

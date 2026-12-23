@@ -208,7 +208,9 @@ type daemon struct {
 	duties         dutyClock
 	// retaining is set while a retention pass runs. startup is this start's
 	// timing, recorded once its first pass is done.
-	retaining     atomic.Bool
+	retaining atomic.Bool
+	// pace spaces out the pieces of a retention pass (housekeeping.go).
+	pace          pacer
 	startup       startupClock
 	configs       *management.ConfigService
 	resolver      *config.Resolver
@@ -1014,7 +1016,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		Owner: d.owner, LeaseDuration: d.o.LeaseDuration, Generation: c.generation,
 		Executors: executors, HistoricalExecutors: history, EventArchive: d.eventArchive(),
 		GlobalLimit: set.Concurrency, ExecutorPools: pools, PoolLimits: map[string]int{jobPool: set.JobConcurrency},
-		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
+		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
 		Timeout:  time.Duration(set.TimeoutSeconds) * time.Second,
 		Toolbelt: belt, ToolbeltEndpoints: d.endpoints.Serve, ToolbeltDir: d.o.ToolbeltDir, PlaybookDir: d.pluginDir(), Secrets: d.configs.Secrets(d.resolver), Served: &d.served, Environment: d.runEnvironment,
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
@@ -1057,9 +1059,6 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 	return checks
 }
 
-// scopeLimits gives the scheduler each scope whose limits.concurrency
-// narrows its parent's (or settings.concurrency at the root). The scheduler
-// checks every ancestor, so an inherited limit needs no entry of its own.
 // budgets maps settings.budgets onto the runtime's admission budgets.
 func budgets(in []config.Budget) []runtime.Budget {
 	out := make([]runtime.Budget, 0, len(in))
@@ -1069,6 +1068,18 @@ func budgets(in []config.Budget) []runtime.Budget {
 	return out
 }
 
+// startFirst maps settings.start_first onto the runtime's start order.
+func startFirst(s *config.Snapshot) []runtime.StartFirst {
+	out := make([]runtime.StartFirst, 0, len(s.Settings.StartFirst))
+	for _, f := range s.Settings.StartFirst {
+		out = append(out, runtime.StartFirst{Scope: domain.ID(f.Scope), Binding: f.Binding})
+	}
+	return out
+}
+
+// scopeLimits gives the scheduler each scope whose limits.concurrency
+// narrows its parent's (or settings.concurrency at the root). The scheduler
+// checks every ancestor, so an inherited limit needs no entry of its own.
 func scopeLimits(s *config.Snapshot) map[domain.ID]int {
 	out := map[domain.ID]int{}
 	for id, sc := range s.Scopes {

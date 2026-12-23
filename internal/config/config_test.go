@@ -1420,6 +1420,48 @@ func TestBudgets(t *testing.T) {
 	}
 }
 
+func TestStartFirst(t *testing.T) {
+	m := generic(t, example(t, "inheritance"))
+	settings, _ := m["settings"].(map[string]any)
+	if settings == nil {
+		settings = map[string]any{}
+		m["settings"] = settings
+	}
+	settings["start_first"] = []any{map[string]any{"binding": "reviewer"}, map[string]any{"scope": "child", "binding": "coder"}, map[string]any{"scope": "child"}}
+	snap, err := Validate(encode(t, m), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []StartFirst{{Binding: "reviewer"}, {Scope: "child", Binding: "coder"}, {Scope: "child"}}
+	if !slices.Equal(snap.Settings.StartFirst, want) {
+		t.Fatalf("start_first %+v", snap.Settings.StartFirst)
+	}
+	// The stored generation keeps the entries and their order.
+	again, err := Parse(snap.Normalized)
+	if err != nil || !slices.Equal(again.Settings.StartFirst, want) {
+		t.Fatalf("normalized start_first %+v, %v", again, err)
+	}
+	plain, err := Validate(example(t, "inheritance"), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain.Normalized), `"start_first"`) {
+		t.Fatal("a config without start_first normalized it, changing its hash")
+	}
+	for name, list := range map[string][]any{
+		"empty entry":   {map[string]any{}},
+		"unknown scope": {map[string]any{"scope": "nowhere"}},
+		"unknown field": {map[string]any{"kind": "github.issue"}},
+		"repeated":      {map[string]any{"scope": "child"}, map[string]any{"scope": "child"}},
+	} {
+		bad := clone(t, m)
+		bad["settings"].(map[string]any)["start_first"] = list
+		if _, err := Validate(encode(t, bad), registry()); err == nil {
+			t.Fatalf("%s: accepted", name)
+		}
+	}
+}
+
 // TestIsolationRequired: a scope whose authorization requires isolation
 // refuses an unconfined binding, naming the scope that set the requirement;
 // a child inherits the requirement and can't drop it by restating its

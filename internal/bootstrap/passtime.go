@@ -28,6 +28,13 @@ type passTimes struct {
 	mu     sync.Mutex
 	passes window
 	phases map[string]*window
+	// slowest is, beside each duration in passes, the phase that took most
+	// of that pass, and current the pass running now.
+	slowest [passWindow]phaseTime
+	current *pass
+	// housekeeping is how long the latest retention passes took, off the
+	// loop (housekeeping.go).
+	housekeeping window
 	// total counts every pass recorded, beyond the window, and read those
 	// that ran the phases that read storage (idle.go).
 	total, read uint64
@@ -35,6 +42,26 @@ type passTimes struct {
 	phase       metric.Float64Histogram
 	since       func(time.Time) time.Duration
 	nowFor      func() time.Time
+}
+
+// phaseTime is one phase of a pass and how long it took.
+type phaseTime struct {
+	name string
+	took time.Duration
+}
+
+// slowPass is how long a pass takes before it holds back starts enough for
+// doctor to warn: a slot freed during a pass is filled by the next one.
+const slowPass = 5 * time.Second
+
+// offLoop records a retention pass, which runs beside the loop's passes.
+func (p *passTimes) offLoop(d time.Duration) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.housekeeping.add(d)
+	p.mu.Unlock()
 }
 
 // window is a ring of the latest durations.
@@ -93,15 +120,24 @@ type pass struct {
 	t     *passTimes
 	start time.Time
 	took  map[string]time.Duration
+	// at is the phase running now.
+	at string
 }
 
 func (p *passTimes) begin() *pass {
-	return &pass{t: p, start: p.nowFor(), took: map[string]time.Duration{}}
+	x := &pass{t: p, start: p.nowFor(), took: map[string]time.Duration{}}
+	p.mu.Lock()
+	p.current = x
+	p.mu.Unlock()
+	return x
 }
 
 // phase runs fn as the named phase of the pass.
 func (x *pass) phase(name string, fn func()) {
 	start := x.t.nowFor()
+	x.t.mu.Lock()
+	x.at = name
+	x.t.mu.Unlock()
 	fn()
 	x.took[name] += x.t.since(start)
 }
@@ -116,6 +152,14 @@ func (x *pass) done(ctx context.Context, read bool) {
 	if read {
 		p.read++
 	}
+	p.current = nil
+	var slowest phaseTime
+	for name, d := range x.took {
+		if d > slowest.took {
+			slowest = phaseTime{name, d}
+		}
+	}
+	p.slowest[p.passes.at] = slowest
 	p.passes.add(whole)
 	for name, d := range x.took {
 		w := p.phases[name]
@@ -135,9 +179,9 @@ func (x *pass) done(ctx context.Context, read bool) {
 }
 
 // loopCheck summarises the latest passes for doctor: the pass's median,
-// 95th percentile and longest, and the same for each phase. It reports
-// what it measured and judges nothing; how long a pass may take is the
-// operator's to decide.
+// 95th percentile and longest, and the same for each phase. It warns when a
+// pass, the one running now included, took slowPass or longer, and names the
+// phase that took most of the longest: no Work starts until a pass ends.
 func (d *daemon) loopCheck(context.Context) runtime.Check {
 	check := runtime.Check{Name: "loop", Status: runtime.CheckOK, Code: "ok"}
 	p := d.passTimes
@@ -147,29 +191,59 @@ func (d *daemon) loopCheck(context.Context) runtime.Check {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	warn := func(format string, args ...any) {
+		check.Status, check.Code = runtime.CheckWarn, "slow_pass"
+		check.Detail += fmt.Sprintf(format, args...)
+	}
+	running := func() {
+		if x := p.current; x != nil {
+			if so := p.since(x.start); so >= slowPass {
+				warn("; the pass running now has taken %s so far and is in %s, and no Work starts until it ends", round(so), x.at)
+			}
+		}
+	}
 	passes := p.passes.sorted()
 	if len(passes) == 0 {
 		check.Detail = "no pass yet"
+		running()
 		return check
 	}
 	check.Detail = fmt.Sprintf("latest %d of %d passes: %s; %d of the %d read storage", len(passes), p.total, spread(passes), p.read, p.total)
+	slow, longest := 0, 0
+	for i, d := range p.passes.d[:len(passes)] {
+		if d >= slowPass {
+			slow++
+		}
+		if d > p.passes.d[longest] {
+			longest = i
+		}
+	}
+	if slow > 0 {
+		at := p.slowest[longest]
+		warn("; %d took %s or longer, which holds back starts while slots are free: the longest spent %s in %s", slow, slowPass, round(at.took), at.name)
+	}
+	running()
 	for _, name := range passPhases {
 		if w := p.phases[name]; w != nil {
 			check.Items = append(check.Items, name+": "+spread(w.sorted()))
 		}
 	}
+	if took := p.housekeeping.sorted(); len(took) > 0 {
+		check.Items = append(check.Items, "housekeeping, beside the loop: "+spread(took))
+	}
 	return check
 }
 
-func spread(sorted []time.Duration) string {
-	round := func(d time.Duration) time.Duration {
-		switch {
-		case d >= time.Second:
-			return d.Round(time.Millisecond)
-		case d >= time.Millisecond:
-			return d.Round(10 * time.Microsecond)
-		}
-		return d.Round(time.Microsecond)
+func round(d time.Duration) time.Duration {
+	switch {
+	case d >= time.Second:
+		return d.Round(time.Millisecond)
+	case d >= time.Millisecond:
+		return d.Round(10 * time.Microsecond)
 	}
+	return d.Round(time.Microsecond)
+}
+
+func spread(sorted []time.Duration) string {
 	return fmt.Sprintf("median %s, p95 %s, longest %s", round(quantile(sorted, 0.5)), round(quantile(sorted, 0.95)), round(sorted[len(sorted)-1]))
 }

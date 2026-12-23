@@ -286,6 +286,28 @@
             }
           }
         },
+        "start_first": {
+          "description": "Work to start before the rest when slots are short, in order: Work matching an earlier entry starts before Work matching a later one, and Work matching none starts last. Within each, the Work whose unread input has waited longest starts first, which is the whole order when this is unset. It reorders only what is ready and never stops a running turn; a steady flow of Work named here can keep the rest waiting, so bound it with limits.concurrency where that matters. Takes effect when the next config generation is applied with open-conduit config apply; editing the file or restarting serve alone changes nothing.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "scope": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+                "description": "Work in this scope or its descendants."
+              },
+              "binding": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,62}$",
+                "description": "Work whose oldest unread input goes to a binding of this name, such as reviewer."
+              }
+            }
+          }
+        },
         "webhooks": {
           "description": "The webhook listener and tunnel serve starts with; serve flags override it for one run. Without it the daemon is reconcile-only. Takes effect at the next serve start after the generation holding it is applied with open-conduit config apply.",
           "type": "object",

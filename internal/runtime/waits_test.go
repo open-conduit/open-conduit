@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"reflect"
@@ -784,6 +785,19 @@ func TestProductionSubscriptionPollFairnessSurvivesRestart(t *testing.T) {
 	}
 	if len(polled) != 1 {
 		t.Fatalf("one poll consulted %d policies", len(polled))
+	}
+	// A pass out of time scans one and leaves the rest to the next, so two
+	// cover both.
+	covered := map[domain.ID]bool{}
+	for range 2 {
+		pass, err := s.ReconcileSubscriptionsWhile(ctx, 10, func() bool { return false })
+		if err != nil || len(pass.Active) != 2 || len(pass.Scanned) != 1 {
+			t.Fatalf("a pass out of time covered %+v, %v", pass, err)
+		}
+		maps.Copy(covered, pass.Scanned)
+	}
+	if len(covered) != 2 {
+		t.Fatalf("two short passes covered %v, want both", covered)
 	}
 	var readyScope string
 	for scope := range targets {

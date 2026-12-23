@@ -635,23 +635,20 @@ func RetentionInTx(tx storage.Tx, id domain.ID) (RetentionStatus, error) {
 	return RetentionStatus{Expired: true, ExpiredAt: r.ExpiredAt, Reason: r.Reason, ArtifactsReleased: r.ArtifactsReleased, Forgotten: r.Forgotten}, nil
 }
 
-// SweepRetention applies the single retention policy shared by every
-// executor: per Work, the newest KeptExecutions attempts keep their artifact
-// content and executor-private state; older terminal attempts whose resource
-// exclusion is confirmed expire. Once a Work has finished and not changed for
-// KeptFinished, all its attempts expire the same way. Coordination history
-// (records, outcomes, usage and artifact metadata) is never deleted. Expiration is committed
-// first; content deletion and executor Forget follow outside the transaction
-// and are retried by later sweeps until both are released.
-func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result RetentionResult, err error) {
-	if limit < 1 || limit > 1000 {
-		return result, storage.ErrInvalid
-	}
+// retentionPiece is the most attempts one transaction of a sweep expires, so
+// a sweep with many to expire lets other writers in between.
+const retentionPiece = 20
+
+// expireAttempts is one piece of a sweep: it commits the expiration of up to
+// limit attempts and moves the cursors past the Work it settled. more says it
+// reached limit, in what it expired or in the aged Work it read, so there may
+// be more to do.
+func (s *Scheduler) expireAttempts(ctx context.Context, limit int) (expired []domain.ID, more bool, err error) {
 	kept := s.options.KeptExecutions
 	now := s.now()
 	finishedBefore := now.Add(-s.options.KeptFinished)
 	err = s.transact(ctx, nil, func(tx storage.Tx) error {
-		result.Expired = nil
+		expired = nil
 		if e := indexRetentionPending(tx); e != nil {
 			return e
 		}
@@ -684,7 +681,7 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 		}
 		for i, w := range works {
 			work := w.ID
-			if len(result.Expired) >= limit {
+			if len(expired) >= limit {
 				for _, rest := range works[i:] {
 					unsettled[rest.ID] = true
 				}
@@ -729,7 +726,7 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 					allExpired = false
 					continue
 				}
-				if !x.State.Terminal() || len(result.Expired) >= limit {
+				if !x.State.Terminal() || len(expired) >= limit {
 					allExpired, countSettled = false, false
 					continue
 				}
@@ -757,7 +754,7 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 				if e = putJSON(tx, retentionPendingNamespace, retentionKey(x.ID), true); e != nil {
 					return e
 				}
-				result.Expired = append(result.Expired, x.ID)
+				expired = append(expired, x.ID)
 			}
 			counted := w.State.Terminal() && !finished && countSettled
 			switch {
@@ -779,7 +776,7 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 				continue // Live Work is read every sweep.
 			}
 			left := !allExpired && !counted
-			if left && len(result.Expired) >= limit {
+			if left && len(expired) >= limit {
 				// The limit stopped it: the cursors wait for it.
 				unsettled[work] = true
 				continue
@@ -793,10 +790,47 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 		cur.Changed = storage.NextChangeCursor(cur.Changed, now, changed, func(w domain.Work) bool { return unsettled[w.ID] })
 		cur.Aged = nextAgedCursor(cur.Aged, aged, unsettled)
 		cur.Kept = kept
+		more = len(expired) >= limit || len(aged) >= limit
 		return putJSON(tx, retentionCursorNamespace, retentionCursorKey, cur)
 	})
-	if err != nil {
-		return RetentionResult{}, err
+	return expired, more, err
+}
+
+// SweepRetention applies the single retention policy shared by every
+// executor: per Work, the newest KeptExecutions attempts keep their artifact
+// content and executor-private state; older terminal attempts whose resource
+// exclusion is confirmed expire. Once a Work has finished and not changed for
+// KeptFinished, all its attempts expire the same way. Coordination history
+// (records, outcomes, usage and artifact metadata) is never deleted. Expiration is committed
+// first; content deletion and executor Forget follow outside the transaction
+// and are retried by later sweeps until both are released. The sweep works in
+// pieces, each its own transaction, and gives way between them
+// (SchedulerOptions.Pause).
+func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result RetentionResult, err error) {
+	if limit < 1 || limit > 1000 {
+		return result, storage.ErrInvalid
+	}
+	// Each piece reads at most its size in aged Work, so together they read
+	// at most limit.
+	for left := limit; left > 0; {
+		if left < limit {
+			if err = s.pause(ctx); err != nil {
+				return result, err
+			}
+		}
+		piece := min(retentionPiece, left)
+		left -= piece
+		expired, more, e := s.expireAttempts(ctx, piece)
+		if e != nil {
+			return result, e
+		}
+		result.Expired = append(result.Expired, expired...)
+		if !more {
+			break
+		}
+	}
+	if err = s.pause(ctx); err != nil {
+		return result, err
 	}
 	// The holds are read in the transaction that reads what to release
 	// (HoldRetention says why that is enough).
@@ -814,6 +848,9 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 		if len(result.Released) >= limit {
 			result.Pending++
 			continue
+		}
+		if err = s.pause(ctx); err != nil {
+			return result, err
 		}
 		artifactsDone := r.ArtifactsReleased
 		// While a hold is live, content waits; private state does not, as
