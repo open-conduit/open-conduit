@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -171,7 +172,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	} else {
 		checks = append(checks, Check{Name: "retention", Status: CheckOK, Code: "current", Detail: "no pending retention releases"})
 	}
-	checks = append(checks, routingCheck(ctx, store, now, o.UnroutedAge, limit))
+	checks = append(checks, routingCheck(ctx, store, now, o.UnroutedAge, limit), waitsCheck(ctx, store, now, limit))
 	if len(overBudget) > 0 {
 		checks = append(checks, Check{Name: "budgets", Status: CheckWarn, Code: "over_budget", Detail: fmt.Sprintf("%d Work held over budget; raise the limit or release the hold", len(overBudget)), Items: limit(overBudget)})
 	} else {
@@ -274,6 +275,124 @@ func (s *Scheduler) PinnedExecutorCheck(ctx context.Context) Check {
 		return Check{Name: "pinned_executors", Status: CheckFail, Code: "executor_missing", Detail: fmt.Sprintf("%d attempt(s) pin an executor that is not installed", len(missing)), Items: missing}
 	}
 	return Check{Name: "pinned_executors", Status: CheckOK, Code: "installed", Detail: "every live or held attempt has its pinned executor installed"}
+}
+
+// waitsCheck warns about open Work that nothing can carry on: a wait with no
+// timeout, dependency or correlation able to wake it, one whose timeout is
+// gone, one blocked without the hold that would show it, a dependency that
+// could not be installed, and a retry that is due with no Timer to start it.
+func waitsCheck(ctx context.Context, store storage.Store, now time.Time, limit func([]string) []string) Check {
+	var stranded []string
+	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
+		stranded = nil
+		waits, err := tx.ActiveWaits()
+		if err != nil {
+			return err
+		}
+		subscribed := subscribedWaits(tx)
+		for _, w := range waits {
+			work, err := tx.Work(w.WorkID)
+			if err != nil {
+				return err
+			}
+			if work.State.Terminal() {
+				continue
+			}
+			why, err := strandedWaitInTx(tx, w, subscribed)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				stranded = append(stranded, fmt.Sprintf("work %s: %s %s", w.WorkID, w.ID, why))
+			}
+		}
+		works, err := tx.LiveWorks()
+		if err != nil {
+			return err
+		}
+		for _, w := range works {
+			if w.State != domain.WorkReady {
+				continue
+			}
+			lost, err := retryLostInTx(tx, w.ID)
+			if err != nil {
+				return err
+			}
+			if lost {
+				stranded = append(stranded, fmt.Sprintf("work %s: its retry has no timer to start it; open-conduit work retry starts it", w.ID))
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return Check{Name: "waits", Status: CheckFail, Code: "storage_unavailable", Detail: "waits could not be read"}
+	}
+	if len(stranded) > 0 {
+		return Check{Name: "waits", Status: CheckWarn, Code: "stranded", Detail: fmt.Sprintf("%d wait(s) or retries can't carry their Work on as they should", len(stranded)), Items: limit(stranded)}
+	}
+	return Check{Name: "waits", Status: CheckOK, Code: "current", Detail: "everything waiting has something able to wake it"}
+}
+
+// strandedWaitInTx is what is wrong with an active Wait, or "". A blocked one
+// whose Work is held shows its reason there already.
+func strandedWaitInTx(tx storage.Tx, w domain.Wait, subscribed func() (map[domain.ID]bool, error)) (string, error) {
+	var meta waitMetadata
+	if err := getJSON(tx, waitNamespace, identity(string(w.ID)), &meta); errors.Is(err, storage.ErrNotFound) {
+		return "has no record of what wakes it", nil
+	} else if err != nil {
+		return "", err
+	}
+	if meta.Blocked {
+		if _, held, err := HoldInTx(tx, w.WorkID); err != nil || held {
+			return "", err
+		}
+		return "is blocked and its Work isn't held; hold and release the Work to unblock it", nil
+	}
+	able, err := wakeableInTx(tx, w, meta, subscribed)
+	if err != nil {
+		return "", err
+	}
+	if !able {
+		return "has no timer, dependency or correlation able to wake it", nil
+	}
+	if len(meta.Refused) > 0 {
+		names := make([]string, len(meta.Refused))
+		for i, r := range meta.Refused {
+			names[i] = r.String()
+		}
+		return "can't wait on " + strings.Join(names, ", "), nil
+	}
+	lost, err := timerLostInTx(tx, meta.Timer)
+	if err != nil || !lost {
+		return "", err
+	}
+	return "has lost its timeout", nil
+}
+
+// timerLostInTx reports whether timer, armed once, is gone without its Event.
+func timerLostInTx(tx storage.Tx, timer domain.Timer) (bool, error) {
+	if timer.ID == "" {
+		return false, nil
+	}
+	if _, err := tx.Timer(timer.ID); !errors.Is(err, storage.ErrNotFound) {
+		return false, err
+	}
+	_, err := tx.Event(timer.Event.ID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
+}
+
+func retryLostInTx(tx storage.Tx, work domain.ID) (bool, error) {
+	state, ok, err := RetryStateInTx(tx, work)
+	if err != nil || !ok || !state.Blocked || state.Exhausted || state.TimerID == "" {
+		return false, err
+	}
+	if _, held, err := HoldInTx(tx, work); err != nil || held {
+		return false, err
+	}
+	return timerLostInTx(tx, domain.Timer{ID: state.TimerID, Event: domain.Event{ID: state.RetryEventID}})
 }
 
 // routingCheck warns about Events still unrouted after age: each holds the

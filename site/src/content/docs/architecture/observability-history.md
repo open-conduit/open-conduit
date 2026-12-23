@@ -236,6 +236,7 @@ The shell executor's `Forget` removes the execution's run directories. It refuse
 | `resource_holds` | Finished attempts still holding capacity without a confirmed stop, each with the Work it blocks (`<execution> blocks work <work>`). |
 | `retention` | Expired attempts with release pending. |
 | `routing` | Events unrouted for over ten minutes, each holding the Work it targets, with its route failures (`unrouted_events`); `events skip` lets the Work move on ([route failures](../routing-lifecycle/#route-failures)). |
+| `waits` | Open Work that nothing can carry on (`stranded`): a wait with no timer, dependency or correlation able to wake it, one that has lost its timeout or is blocked without a hold, a dependency that could not be installed, and a retry with no timer ([timers and waits](../timers-waits/#resume-and-continuation)). |
 | `reconcile_lag` | Sources that are failing (safe code, and for `provider_failed` the provider's failure class, code and bounded message, or for `scan_over_limit` the limit and what to do), have no complete scan, or are older than two intervals; when none is, each source's last complete scan (or that its first is pending). |
 | `non_rederivable` | Declared delivery families with their loss statements. |
 | `config` | The active generation against the config file: `pending_edit`, invalid, unreadable, `disk_missing`, or `default_config` (info) while the daemon runs on the default configuration with no file. |

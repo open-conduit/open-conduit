@@ -374,7 +374,7 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 		}
 		// A wait the causal limits blocked held the Work; releasing it lets
 		// that wait wake again (on what has already arrived, if anything).
-		return unblockWaitsInTx(tx, c.now(), c.limits, w.ID, event)
+		return resumeRefusedInTx(tx, c.now(), c.limits, w.ID, event)
 	})
 	return
 }
