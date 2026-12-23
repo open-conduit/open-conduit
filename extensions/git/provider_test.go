@@ -39,6 +39,24 @@ func write(t *testing.T, dir, name, body string) {
 	}
 }
 
+// writeProgram writes a program a test can run at once. A process started
+// while the file is open for writing would hold it open too until its own
+// exec, and Linux won't run a file anyone has open for writing (ETXTBSY,
+// golang/go#22315). Parallel tests start processes all the time, so none may
+// start until the file is closed.
+func writeProgram(t *testing.T, path, script string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(path, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func read(t *testing.T, path string) string {
 	t.Helper()
 	b, err := os.ReadFile(path)
