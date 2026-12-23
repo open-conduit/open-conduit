@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -96,14 +97,11 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 		return nil, err
 	}
 	repo, c := src.Settings.Repo, src.Client
-	p, files, err := pullChanges(ctx, c, repo, in.Number)
+	p, diff, err := t.pullChanges(ctx, src, in.Number)
 	if err != nil {
 		return nil, err
 	}
-	base, err := c.MergeBase(ctx, repo, p.Base.SHA, p.Head.SHA)
-	if err != nil {
-		return nil, err
-	}
+	base, files := diff.base, diff.files
 	out := map[string]any{"repo": repo, "pr": p.Number, "head": p.Head.SHA, "base": p.Base.SHA, "base_branch": p.Base.Ref, "merge_base": base}
 	var notes []string
 	unlisted := max(p.ChangedFiles-len(files), 0)
@@ -265,29 +263,112 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 	return out, nil
 }
 
-// pullChanges reads a PR and its changed files at one head and base: GitHub
-// lists the files of the PR's current head, so a push between the two reads
-// would give one commit's files as another's.
-func pullChanges(ctx context.Context, c *Client, repo string, n int) (rawPull, []rawFile, error) {
+// pullChanges reads a PR, its changed files and their merge base at one head
+// and base: GitHub lists the files of the PR's current head, so a push
+// between the two reads would give one commit's files as another's. What a
+// head changes against a base never changes, so a large PR's listing (up to
+// 30 requests) is read once and kept: each later page asks only where the PR
+// is now.
+func (t *Tools) pullChanges(ctx context.Context, src Source, n int) (rawPull, pullDiff, error) {
+	repo, c := src.Settings.Repo, src.Client
 	p, err := c.Pull(ctx, repo, n)
 	if err != nil {
-		return rawPull{}, nil, err
+		return rawPull{}, pullDiff{}, err
 	}
 	for range diffReads {
+		key := diffKey{c, repo, n, p.Head.SHA, p.Base.SHA}
+		if d, ok := t.diffs.get(key); ok {
+			return p, d, nil
+		}
 		files, err := c.PullFiles(ctx, repo, n)
 		if err != nil {
-			return rawPull{}, nil, err
+			return rawPull{}, pullDiff{}, err
 		}
 		now, err := c.Pull(ctx, repo, n)
 		if err != nil {
-			return rawPull{}, nil, err
+			return rawPull{}, pullDiff{}, err
 		}
 		if now.Head.SHA == p.Head.SHA && now.Base.SHA == p.Base.SHA {
-			return now, files, nil
+			base, err := c.MergeBase(ctx, repo, p.Base.SHA, p.Head.SHA)
+			if err != nil {
+				return rawPull{}, pullDiff{}, err
+			}
+			d := pullDiff{base: base, files: files}
+			t.diffs.put(key, d)
+			return now, d, nil
 		}
 		p = now
 	}
-	return rawPull{}, nil, refuse("head_moved", "PR #%d kept changing while its diff was being read; try again", n)
+	return rawPull{}, pullDiff{}, refuse("head_moved", "PR #%d kept changing while its diff was being read; try again", n)
+}
+
+// diffKey is one state of one PR, as one connection reads it.
+type diffKey struct {
+	client     *Client
+	repo       string
+	number     int
+	head, base string
+}
+
+// pullDiff is a PR's changed files against their merge base, base.
+type pullDiff struct {
+	base  string
+	files []rawFile
+}
+
+func (d pullDiff) size() int {
+	n := 0
+	for _, f := range d.files {
+		n += diffFileCost + len(f.Filename) + len(f.Previous) + len(f.Patch)
+	}
+	return n
+}
+
+// maxDiffCache bounds the diffs kept between pages, in bytes.
+const maxDiffCache = 64 << 20
+
+// diffCache keeps the diffs last read, so reading one page by page lists it
+// once. It only saves requests: a diff it has dropped is read again. The
+// caller checks that the Work may read the repository before asking it.
+type diffCache struct {
+	mu    sync.Mutex
+	size  int
+	order []diffKey // least recently used first
+	diffs map[diffKey]pullDiff
+}
+
+func (c *diffCache) get(k diffKey) (pullDiff, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.diffs[k]
+	if ok {
+		c.drop(k)
+		c.order = append(c.order, k)
+	}
+	return d, ok
+}
+
+func (c *diffCache) put(k diffKey, d pullDiff) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	size := d.size()
+	if _, ok := c.diffs[k]; ok || size > maxDiffCache {
+		return
+	}
+	for len(c.order) > 0 && c.size+size > maxDiffCache {
+		old := c.order[0]
+		c.size -= c.diffs[old].size()
+		delete(c.diffs, old)
+		c.drop(old)
+	}
+	if c.diffs == nil {
+		c.diffs = map[diffKey]pullDiff{}
+	}
+	c.diffs[k], c.size, c.order = d, c.size+size, append(c.order, k)
+}
+
+func (c *diffCache) drop(k diffKey) {
+	c.order = slices.DeleteFunc(c.order, func(o diffKey) bool { return o == k })
 }
 
 // under reports whether path is want or a file in the directory want.

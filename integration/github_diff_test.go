@@ -165,7 +165,12 @@ func TestGitHubDiffPagesALargePR(t *testing.T) {
 	seen, bigLines, pages := map[string]bool{}, 0, 0
 	in := map[string]any{"number": pr}
 	for {
+		before := len(e.fake.Requests())
 		out := e.must(a, gh.OpPRDiff, "", in)
+		// Only the first page lists the files; the rest ask where the PR is.
+		if asked := e.fake.Requests()[before:]; pages > 0 && (len(asked) != 1 || !strings.HasSuffix(asked[0], "/pulls/"+itoa(pr))) {
+			t.Fatalf("page %d asked GitHub %v", pages, asked)
+		}
 		if n := len(mustJSON(out)); n > 80<<10 {
 			t.Fatalf("page %d is %d bytes", pages, n)
 		}
@@ -244,12 +249,13 @@ func TestGitHubDiffPagesALargePR(t *testing.T) {
 	for i := range many {
 		many[i] = githubtest.File{Path: fmt.Sprintf("m/%04d", i), Status: "modified"}
 	}
+	e.fake.PushPull(pr, diffFork)
 	e.fake.SetFiles(pr, many...)
 	out = e.must(a, gh.OpPRDiff, "", map[string]any{"number": pr, "paths": []string{"m/0001", "m/3000"}})
 	if out["complete"] != false || !strings.Contains(fmt.Sprint(out["note"]), "lists only 3000 of this PR's 3001") || !strings.Contains(fmt.Sprint(out["note"]), "may be among those") {
 		t.Fatalf("past GitHub's bound: %v", out)
 	}
-	e.fake.SetCompare(diffHead1, diffHead2, diffHead1, many...)
+	e.fake.SetCompare(diffHead1, diffFork, diffHead1, many...)
 	out = e.must(a, gh.OpPRDiff, "", map[string]any{"number": pr, "since": diffHead1, "paths": []string{"m/0001"}})
 	if out["complete"] != false || !strings.Contains(fmt.Sprint(out["note"]), "at most 300") {
 		t.Fatalf("past the comparison's bound: %v", out)

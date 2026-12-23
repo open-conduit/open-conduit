@@ -218,6 +218,8 @@ type ToolsOptions struct {
 type Tools struct {
 	o   ToolsOptions
 	git gitGrants
+	// diffs are the PR diffs being read page by page.
+	diffs diffCache
 }
 
 // NewTools validates options.
