@@ -18,7 +18,8 @@ import (
 // existing Work and never creates Work (a PR belongs to its tracker issue's
 // Work; an unowned PR is only observed). Input: closes and merges, finished
 // checks, human comments and other agents' comments; never edits, bot
-// comments, this Work's own notes, open-state updates or pending checks.
+// comments, this Work's own notes, open-state updates or pending checks. This
+// Work's own notes are kept in its history (DeliverNone).
 type Route struct{}
 
 var _ extension.RouteHandler = Route{}
@@ -79,7 +80,11 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 			return extension.Skip("an edited comment is not news"), nil
 		}
 		if e.Type == TypeCommentAgent && selfAuthored(p.Agent, in.Work) {
-			return extension.Skip("the agent's own comment"), nil
+			if p.Agent.Work == "" {
+				return extension.Skip("the agent's own comment"), nil
+			}
+			// Part of the Work's history, never its input.
+			return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "the agent's own comment"}, nil
 		}
 		return extension.RouteDecision{Match: true, Reason: "a comment for the issue's agent"}, nil
 	}
