@@ -1103,7 +1103,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}
