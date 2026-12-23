@@ -503,11 +503,11 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 		if owner.ID != work.ID {
 			return "", storage.ErrInvalid
 		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, a, "wait_context"); er != nil {
+		if er = queueWaitInput(tx, work.ID, meta.Binding, a, "wait_context", false); er != nil {
 			return "", er
 		}
 	}
-	if err = queueWaitInput(tx, work.ID, meta.Binding, winner, "wake"); err != nil {
+	if err = queueWaitInput(tx, work.ID, meta.Binding, winner, "wake", false); err != nil {
 		return "", err
 	}
 	if wait.TimeoutTimerID != "" {
@@ -772,16 +772,45 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, all []
 	return putJSON(tx, waitNamespace, identity(string(id)), *meta)
 }
 
-// waitWinnerInTx picks, without writing, the first candidate that wakes
-// wait: a matching input the Work has not already consumed, or its timeout.
-// It is empty when none does.
+// waitWinnerInTx picks, without writing, the first input that wakes wait, in
+// acceptance order: a candidate that matches it, its timeout, or queued
+// input whose route wakes the Work from any Wait. It is empty when there is
+// none.
 func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+	matched, err := waitMatchInTx(tx, wait, meta, work, all)
+	if err != nil {
+		return domain.AcceptedEvent{}, err
+	}
+	inputs, err := pendingInputs(tx, work.ID)
+	if err != nil {
+		return domain.AcceptedEvent{}, err
+	}
+	// Input from before the wait's boundary is what the turn already had.
+	first := QueuedInput{}
+	for _, in := range inputs {
+		if in.Wake && in.Sequence > wait.AfterSequence && (first.EventID == "" || in.Sequence < first.Sequence) {
+			first = in
+		}
+	}
+	if first.EventID == "" || matched.Event.ID != "" && matched.Sequence <= first.Sequence {
+		return matched, nil
+	}
+	return tx.Event(first.EventID)
+}
+
+// waitMatchInTx is the first candidate that matches wait and that the Work
+// has not already consumed, or its timeout.
+func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	inherited, err := inheritedKeysInTx(tx, work)
 	if err != nil {
 		return domain.AcceptedEvent{}, err
 	}
 	for _, a := range all {
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
+			continue
+		}
+		// A route that only attached its keys (DeliverNone) made it no input.
+		if a.Disposition == extension.DispositionAttach {
 			continue
 		}
 		if !timeoutMatches(meta, a) {
@@ -813,8 +842,8 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 	}
 	return domain.AcceptedEvent{}, nil
 }
-func queueWaitInput(tx storage.Tx, work domain.ID, binding string, a domain.AcceptedEvent, disposition string) error {
-	if err := putJSON(tx, queueNamespace, queueKey(work, a.Sequence), QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: binding}); err != nil {
+func queueWaitInput(tx storage.Tx, work domain.ID, binding string, a domain.AcceptedEvent, disposition string, wake bool) error {
+	if err := putJSON(tx, queueNamespace, queueKey(work, a.Sequence), QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: binding, Wake: wake}); err != nil {
 		return err
 	}
 	if !a.Routed {
@@ -1409,8 +1438,9 @@ func (s *Scheduler) unansweredInTx(sub *subscription, source domain.AcceptedEven
 // routeWaitingInTx handles predicates before ordinary route policy. It queues
 // input that doesn't wake the Work as context without making it ready, unless
 // skip says no route passes it to the Work: then, unless it matches the wait,
-// it is recorded as skip, as routing a Work that isn't waiting would.
-func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID, skip *RouteRecord) (bool, error) {
+// it is recorded as skip, as routing a Work that isn't waiting would. With
+// wake, the input's route wakes the Work whatever the wait matches.
+func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID, skip *RouteRecord, wake bool) (bool, error) {
 	a, err := tx.Event(id)
 	if err != nil {
 		return false, err
@@ -1442,6 +1472,25 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 	if active == nil {
 		return false, storage.ErrInvalid
 	}
+	var meta waitMetadata
+	if err = getJSON(tx, waitNamespace, identity(string(active.ID)), &meta); err != nil {
+		return false, err
+	}
+	queued := queueKey(work.ID, a.Sequence)
+	if wake {
+		scope, er := scopeForEvent(tx, a)
+		if er != nil {
+			return false, er
+		}
+		if scope != "" && scope != work.ScopeID {
+			return false, storage.ErrConflict
+		}
+		// Queued first, so the wake below picks it up as it does input
+		// queued before the wait.
+		if err = putJSON(tx, queueNamespace, queued, QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: meta.Binding, Wake: true}); err != nil {
+			return false, err
+		}
+	}
 	if _, err = WakeWaitInTx(tx, now, limits, active.ID); err != nil {
 		return false, err
 	}
@@ -1457,10 +1506,11 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		return false, err
 	}
 	if current.State != domain.WorkWaiting {
-		return false, nil
-	}
-	var meta waitMetadata
-	if err = getJSON(tx, waitNamespace, identity(string(active.ID)), &meta); err != nil {
+		// Something earlier woke the Work: this is routed as its ordinary
+		// input next.
+		if wake {
+			err = tx.Delete(queueNamespace, queued)
+		}
 		return false, err
 	}
 	// A matching input that didn't wake the Work (its wake is blocked) stays
@@ -1507,7 +1557,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 		if owner.ID != work.ID {
 			return false, storage.ErrInvalid
 		}
-		if er = queueWaitInput(tx, work.ID, meta.Binding, prior, "wait_context"); er != nil {
+		if er = queueWaitInput(tx, work.ID, meta.Binding, prior, "wait_context", wake && prior.Event.ID == a.Event.ID); er != nil {
 			return false, er
 		}
 	}

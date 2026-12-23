@@ -95,6 +95,9 @@ type QueuedInput struct {
 	EventID  domain.ID
 	Sequence uint64
 	Binding  string
+	// Wake marks input that wakes the Work from any Wait
+	// (extension.RouteDecision.Wake).
+	Wake bool `json:",omitempty"`
 }
 type ControlIntent struct {
 	ID                           string
@@ -742,7 +745,7 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // holds this one, which is routed in the same call.
 func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	for {
-		err := r.route(ctx, id)
+		err := r.route(ctx, id, true)
 		var re *RouteError
 		// A retry not yet due was counted when it failed.
 		if !errors.As(err, &re) || re.Backoff || ctx.Err() != nil {
@@ -758,7 +761,9 @@ func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	}
 }
 
-func (r *Router) route(ctx context.Context, id domain.ID) error {
+// route decides one Event. For waiting Work, earlier says to route the
+// Work's earlier unrouted input first.
+func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -795,6 +800,15 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 				return nil
 			}
 		}
+		if earlier && s.work != nil && s.work.State == domain.WorkWaiting {
+			// Taken in with this Event, earlier input would join as context
+			// without its route being asked whether it wakes the Work.
+			earlier = false
+			if err := r.routeEarlier(ctx, *s.work, s.event.Sequence); err != nil {
+				return err
+			}
+			continue
+		}
 		var wp routePlan
 		var werr error
 		attachOnly := false
@@ -815,7 +829,7 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 			var handled bool
 			err := r.transact(ctx, nil, func(tx storage.Tx) error {
 				var e error
-				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, skip)
+				handled, e = routeWaitingInTx(tx, r.now(), r.options.CausalLimits, id, skip, werr == nil && wp.selected != nil && wp.decision.Wake)
 				if e == nil && handled {
 					e = putDisplayInTx(tx, *s.work, display)
 				}
@@ -1119,6 +1133,26 @@ func (r *Router) route(ctx context.Context, id domain.ID) error {
 	}
 }
 
+// routeEarlier routes waiting Work's unrouted input accepted before sequence
+// before, each on its own and in order. One that can't be routed now is left
+// for the caller's Event to take in as context, as a Wait never holds input
+// up for a route that errs.
+func (r *Router) routeEarlier(ctx context.Context, w domain.Work, before uint64) error {
+	var inputs []domain.AcceptedEvent
+	if err := r.view(ctx, func(tx storage.Tx) (e error) {
+		inputs, e = unroutedInputTo(tx, w, 0, before)
+		return e
+	}); err != nil {
+		return err
+	}
+	for _, a := range inputs {
+		if err := r.route(ctx, a.Event.ID, false); err != nil && ctx.Err() != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // successorWork is the Work a route's Successor decision opens for the
 // Event id, whose owner, predecessor, has finished: new, ready Work in the
 // predecessor's scope with the decision's identity, kind and keys. The
@@ -1220,7 +1254,7 @@ func (r *Router) apply(tx storage.Tx, p routePlan, w *domain.Work, scope domain.
 			rec.Reason = ReasonAddressed
 		}
 		if rec.Policy != "drop" {
-			input := QueuedInput{p.event.Event.ID, p.event.Sequence, route.Binding}
+			input := QueuedInput{EventID: p.event.Event.ID, Sequence: p.event.Sequence, Binding: route.Binding, Wake: p.decision.Wake}
 			if err := putJSON(tx, queueNamespace, queueKey(w.ID, p.event.Sequence), input); err != nil {
 				return err
 			}

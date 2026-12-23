@@ -27,7 +27,7 @@ Bindings are inherited by name with the nearest definition replacing the whole b
 
 ## Active-event policies and acknowledgements
 
-Policy applies when the selected Work has a running attempt. Waiting Work first evaluates active Waits; ordinary nonmatching Events accumulate as context without bypassing a wait. Ready Work queues eligible input. There is one nonterminal attempt per Work, including pending/parked. Scope concurrency and retry eligibility are checked before Claim; storage Claim itself does not implement those policies.
+Policy applies when the selected Work has a running attempt. Waiting Work first evaluates active Waits; ordinary nonmatching Events accumulate as context without bypassing a wait. A match with `RouteDecision.Wake` is the exception: its Event wakes the Work from any Wait, in acceptance order with the input the Wait matches, and so does one queued during the turn that then registered the Wait. An Event a `none` match only attached never wakes a Wait, even one it matches. Ready Work queues eligible input. There is one nonterminal attempt per Work, including pending/parked. Scope concurrency and retry eligibility are checked before Claim; storage Claim itself does not implement those policies.
 
 | Policy | Durable processing acknowledgement | Dispatch/replay and completion |
 | --- | --- | --- |
@@ -159,6 +159,7 @@ Implementation: `checkCausal`/`acceptCausalInTx` in `internal/runtime/causal.go`
 | `lease_loss_adoption_and_stale_result` | Exact expiry, higher epoch on same attempt, failed unverifiable adoption, stale outcome and post-cancel recovery rejected. |
 | `retry_backoff_exhaustion_and_manual_event`, `retry_cancel_orders` | 5/10/15 with explicit four-attempt budget, bounded exhaustion, accepted manual N+1, both cancellation orders. |
 | `input_renews_spent_retries` | A `Renew` match starts Work whose retries are spent, on a fresh budget; the same input without it doesn't, and neither shortens a backoff. |
+| `input_wakes_any_wait` | A `Wake` match wakes Work from a Wait it doesn't match, arriving while the Work waits or during the turn before; the same input without it leaves the Work waiting. |
 | `causal_depth_rate_replay_and_clock`, `concurrent_chain_budget` | Children/timer-typed derived Events share depth/rate, replay costs nothing, driver reconstruction retains bounds, next minute resets only rate. |
 | `attach_without_input` | A `none` match attaches its key and records `attach` against the Work without queueing it, so completion ends the Work; with no Work it creates none. |
 
@@ -166,7 +167,7 @@ Implementation: `checkCausal`/`acceptCausalInTx` in `internal/runtime/causal.go`
 
 Run `go test -race ./...`, `go vet ./...` and `go build ./...`. Tests use explicit clocks and channel barriers; wall-clock deadlines only detect a stalled test.
 
-Twenty-one shared scenarios are executable. They run against the reference coordinator, against it over reopened SQLite ([`storage_runtime_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/storage_runtime_test.go)) and against the production runtime on SQLite in the runtime's own tests ([`TestProductionRuntimeAllSharedCases`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits_test.go), through [`runtimetest`](https://github.com/open-conduit/open-conduit/tree/main/internal/runtime/runtimetest)); the [daemon kill drills](../daemon-core-gate/) exercise the same rules through SQLite reopen and process boundaries. Negative controls run the actual shared cases against a driver suppressing wake, one bypassing causal bounds one that checkpoints late input as terminal without asking a route and routes whose `none` decisions are delivered as input, and require failure diagnostics. The storage suite continues to prove callback rollback, ownership, per-Work ordering and lease fencing separately. Passing the reference alone does not prove process control, throughput, durability or real service behavior.
+Twenty-two shared scenarios are executable. They run against the reference coordinator, against it over reopened SQLite ([`storage_runtime_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/storage_runtime_test.go)) and against the production runtime on SQLite in the runtime's own tests ([`TestProductionRuntimeAllSharedCases`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits_test.go), through [`runtimetest`](https://github.com/open-conduit/open-conduit/tree/main/internal/runtime/runtimetest)); the [daemon kill drills](../daemon-core-gate/) exercise the same rules through SQLite reopen and process boundaries. Negative controls run the actual shared cases against a driver suppressing wake, one bypassing causal bounds one that checkpoints late input as terminal without asking a route and routes whose `none` decisions are delivered as input, and require failure diagnostics. The storage suite continues to prove callback rollback, ownership, per-Work ordering and lease fencing separately. Passing the reference alone does not prove process control, throughput, durability or real service behavior.
 
 ## History
 

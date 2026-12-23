@@ -72,6 +72,15 @@ type RouteDecision struct {
 	// or a causal refusal, and an Event accepted before the failure renews
 	// nothing. On any other Work it means nothing.
 	Renew bool
+	// Wake, on a match that queues the Event, makes it wake the Work from
+	// any Wait, whatever the Wait matches, and also when the Event was
+	// queued during the turn that went on to wait. Without it, input a Wait
+	// doesn't match is kept as context until something else wakes the Work.
+	// A handler sets it for input the Work must always hear, such as an
+	// admitted person's message, so an agent's choice of what to wait for
+	// can't leave them unanswered. It lifts no hold and no causal refusal.
+	// With DeliverNone, or on Work that isn't waiting, it means nothing.
+	Wake bool
 }
 
 // RouteDelivery is what a matching route does with the Event (RouteDecision.Deliver).
