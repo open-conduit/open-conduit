@@ -38,7 +38,7 @@ Every turn runs in the issue's own workspace: a worktree of the project on the i
 
 Every turn ends with a status (the structured result Open Conduit asks for):
 
-- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without), `done` (only a merge or close is left) or `finished` (the PR merged or closed, or the issue closed with no PR).
+- `state`: `building` (you pushed and the checks haven't landed), `review` (something is up for the owner), `help` (you asked something you can't go on without), `done` (only a merge or close is left) or `finished` (the PR merged or closed, or the issue closed with no PR). When you end with `help`, open the comment that asks with the question, in a sentence or two that ends in a question mark, and put the background after it.
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the issue up next: what is pending, the judgement calls you made and why, and what to check next.
 
@@ -56,7 +56,7 @@ Open Conduit sets the issue's labels and moves its workflow status from `state`;
 
 Re-read the issue and the PR before acting, then take the events in order:
 
-- **A comment** on the issue or the PR: make a requested change (commit, push), answer a question, or say briefly why a request can't be done. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
+- **A comment** on the issue or the PR: make a requested change (commit, push), or answer a question. For a request you think is wrong or can't act on, open with what you need from them, as a question, then say why, briefly. Reply where the comment was made (`<tracker>.issue.comment`, `<host>.pr.comment` or `<host>.pr.reply`).
 - **Checks failed**: `<host>.checks` links each failing check. Fix it, push, end with `building`.
 - **Checks passed**: post the report (step 5) if it isn't posted yet, else reply to the feedback you addressed; end with `review`.
 - **PR merged or closed**, or **the issue closed**: end with `finished`.
