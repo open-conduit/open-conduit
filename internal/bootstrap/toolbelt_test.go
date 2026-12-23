@@ -1,9 +1,20 @@
 package bootstrap
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/management"
+	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // TestToolbeltBesideResolvesLinks: the cask and the install script link only
@@ -50,11 +61,11 @@ func TestToolbeltBesideResolvesLinks(t *testing.T) {
 	}
 }
 
-// TestStableToolbeltFollowsUpgrades: executions are given a toolbelt
-// directory in the state directory whose `os` links to the install's, so a
-// run that outlives an upgrade (which removes the versioned install) finds
-// the new `os` once the daemon restarts and re-points the link.
-func TestStableToolbeltFollowsUpgrades(t *testing.T) {
+// TestStableToolbeltOutlivesUpgrades: executions are given a toolbelt
+// directory in the state directory with a copy of the install's `os`, so a
+// run that outlives an upgrade (which removes the versioned install) keeps a
+// working `os` before the daemon restarts, and finds the new one after.
+func TestStableToolbeltOutlivesUpgrades(t *testing.T) {
 	root := t.TempDir()
 	state := filepath.Join(root, "state")
 	install := func(version string) string {
@@ -68,41 +79,127 @@ func TestStableToolbeltFollowsUpgrades(t *testing.T) {
 		return dir
 	}
 	old := install("1.10.0")
-	got, err := stableToolbelt(state, old)
-	if err != nil {
+	// A daemon from before the copy left a link into the install.
+	stable := filepath.Join(state, "toolbelt")
+	if err := os.MkdirAll(stable, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got != filepath.Join(state, "toolbelt") {
-		t.Fatalf("toolbelt dir %q", got)
+	if err := os.Symlink(filepath.Join(old, "os"), filepath.Join(stable, "os")); err != nil {
+		t.Fatal(err)
 	}
-	read := func() string {
-		b, err := os.ReadFile(filepath.Join(got, "os"))
-		if err != nil {
-			t.Fatal(err)
+	start := func(dir string) {
+		t.Helper()
+		if got, err := stableToolbelt(state, dir); err != nil || got != stable {
+			t.Fatalf("toolbelt dir %q, %v", got, err)
 		}
-		return string(b)
 	}
-	if b := read(); b != "#!/bin/sh\necho 1.10.0\n" {
-		t.Fatalf("before the upgrade: %q", b)
+	version := func(when, want string) {
+		t.Helper()
+		out, err := exec.Command(filepath.Join(stable, "os")).Output()
+		if err != nil || string(out) != want+"\n" {
+			t.Fatalf("%s: %q, %v, want %s", when, out, err, want)
+		}
 	}
-	// The upgrade installs the new version and removes the old one; the
-	// next daemon start re-points the same path.
+	start(old)
+	version("before the upgrade", "1.10.0")
+	// The upgrade installs the new version and removes the old one. Until
+	// the next daemon start, the run keeps the old `os`.
 	upgraded := install("1.11.0")
 	if err := os.RemoveAll(old); err != nil {
 		t.Fatal(err)
 	}
-	if again, err := stableToolbelt(state, upgraded); err != nil || again != got {
-		t.Fatalf("after the upgrade: %q, %v", again, err)
+	version("after the upgrade, before the restart", "1.10.0")
+	start(upgraded)
+	version("after the restart", "1.11.0")
+	// Starting again on the same install leaves the file as it is.
+	before, err := os.Stat(filepath.Join(stable, "os"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if b := read(); b != "#!/bin/sh\necho 1.11.0\n" {
-		t.Fatalf("after the upgrade: %q", b)
-	}
-	// Starting again on the same install leaves the link as it is.
-	if again, err := stableToolbelt(state, upgraded); err != nil || again != got {
-		t.Fatalf("restart: %q, %v", again, err)
+	start(upgraded)
+	if after, err := os.Stat(filepath.Join(stable, "os")); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("restart on the same install replaced os: %v", err)
 	}
 	// No toolbelt, no directory.
 	if none, err := stableToolbelt(state, ""); err != nil || none != "" {
 		t.Fatalf("no toolbelt: %q, %v", none, err)
+	}
+}
+
+// heldStore is a store whose transactions, once held, wait for their
+// context to end.
+type heldStore struct {
+	storage.Store
+	held    atomic.Bool
+	entered chan struct{}
+}
+
+func (s *heldStore) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	if s.held.Load() {
+		select {
+		case s.entered <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Store.Transact(ctx, g, fn)
+}
+
+// TestRemovedInstallEndsALongPass: the loop stops with ErrInstallRemoved when
+// the install goes while a pass is stuck, without waiting for the pass.
+func TestRemovedInstallEndsALongPass(t *testing.T) {
+	store := &heldStore{Store: runtimetest.Store(t, "direct"), entered: make(chan struct{}, 1)}
+	d, _, _ := startFixture(t, store, nil)
+	install := filepath.Join(t.TempDir(), "open-conduit")
+	if err := os.WriteFile(install, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d.from = []string{install}
+	var err error
+	if d.endpoints, err = management.NewEndpoints(nil, t.TempDir(), t.TempDir(), func(domain.ID) http.Handler { return http.NotFoundHandler() }); err != nil {
+		t.Fatal(err)
+	}
+	d.git = management.NewGitTransport(nil, nil)
+	// Unbuffered, a nudge is taken only between passes.
+	d.nudge = make(chan struct{})
+	ctx, stop := context.WithCancelCause(d.ctx)
+	defer stop(nil)
+	done := make(chan error, 1)
+	go func() { done <- d.loop(ctx) }()
+	d.nudge <- struct{}{}
+	store.held.Store(true)
+	for stuck := false; !stuck; {
+		select {
+		case d.nudge <- struct{}{}:
+		case <-store.entered:
+			stuck = true
+		}
+	}
+	ticks := make(chan time.Time)
+	go d.watchInstall(ctx, ticks, stop)
+	// With the install there, a check changes nothing. The second tick is
+	// taken only once the first check is over.
+	ticks <- time.Time{}
+	ticks <- time.Time{}
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("control: stopped with the install in place: %v", err)
+	}
+	if err := os.Remove(install); err != nil {
+		t.Fatal(err)
+	}
+	// The check the second tick began may have seen the removal already.
+	select {
+	case ticks <- time.Time{}:
+	case <-ctx.Done():
+	}
+	// The deadline only bounds a failing test.
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrInstallRemoved) {
+			t.Fatalf("the loop ended with %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("the loop waited for the stuck pass")
 	}
 }

@@ -101,14 +101,15 @@ func (d *daemon) loop(ctx context.Context) error {
 		}
 		select {
 		case <-ctx.Done():
+			// watchInstall stops the loop with an error; any other stop is
+			// an ordinary shutdown.
+			if cause := context.Cause(ctx); errors.Is(cause, ErrInstallRemoved) {
+				return cause
+			}
 			return nil
 		case <-ticker.C:
 		case <-d.nudge:
 			nudged = true
-		}
-		if p := removed(d.from); p != "" {
-			d.log.Warn("stopping: the install this daemon runs from is gone", "path", p)
-			return fmt.Errorf("%w (%s)", ErrInstallRemoved, p)
 		}
 	}
 }

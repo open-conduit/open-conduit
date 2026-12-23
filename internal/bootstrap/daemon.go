@@ -7,6 +7,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -29,6 +30,7 @@ import (
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"golang.org/x/sys/unix"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -307,49 +309,60 @@ func toolbeltBeside(self string) string {
 	return ""
 }
 
-// stableToolbelt points <state>/toolbelt/os at the `os` in dir and returns
+// stableToolbelt copies the `os` in dir to <state>/toolbelt/os and returns
 // <state>/toolbelt, the toolbelt directory executions are given. A package
 // manager installs each version in a directory of its own and removes the
 // old one on upgrade (Homebrew's Caskroom/open-conduit/<version>), so a run
-// whose PATH, git transport or MCP server named that directory
-// would lose its toolbelt mid-turn. The link outlives the install; each
-// daemon start re-points it, atomically, at the install it runs from. With
-// no toolbelt (dir is "") it returns "".
+// whose PATH, git transport or MCP server named that directory, or a link
+// into it, would lose its toolbelt mid-turn. The copy outlives the install;
+// each daemon start replaces it, atomically, with the `os` of the install it
+// runs from, so `os` is always the version of the daemon that last started.
+// `os` needs no file beside it. With no toolbelt (dir is "") it returns "".
 func stableToolbelt(stateDir, dir string) (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	target := filepath.Join(dir, "os")
-	if real, err := filepath.EvalSymlinks(target); err == nil {
-		target = real
-	}
-	if !filepath.IsAbs(target) {
-		return "", fmt.Errorf("toolbelt %s is not an absolute path", target)
+	content, err := os.ReadFile(filepath.Join(dir, "os"))
+	if err != nil {
+		return "", err
 	}
 	stable := filepath.Join(stateDir, "toolbelt")
 	if err := os.MkdirAll(stable, 0o755); err != nil {
 		return "", err
 	}
-	link := filepath.Join(stable, "os")
-	if got, err := os.Readlink(link); err == nil && got == target {
-		return stable, nil
+	file := filepath.Join(stable, "os")
+	// Lstat: a daemon from before the copy left a link here.
+	if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o100 != 0 {
+		if got, err := os.ReadFile(file); err == nil && bytes.Equal(got, content) {
+			return stable, runnable(file)
+		}
 	}
-	tmp := link + ".new"
+	tmp := file + ".new"
 	_ = os.Remove(tmp)
-	if err := os.Symlink(target, tmp); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, link); err != nil {
+	if err := os.WriteFile(tmp, content, 0o755); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
-	return stable, nil
+	if err := os.Rename(tmp, file); err != nil {
+		_ = os.Remove(tmp)
+		return "", err
+	}
+	return stable, runnable(file)
+}
+
+// runnable is an error when file can't be executed where it is, as on a
+// state directory mounted noexec.
+func runnable(file string) error {
+	if err := unix.Access(file, unix.X_OK); err != nil {
+		return fmt.Errorf("%s can't be executed: %w", file, err)
+	}
+	return nil
 }
 
 // ErrInstallRemoved reports that the daemon's own executable or its
 // toolbelt went away while it ran, as an upgrade does when it replaces the
-// install directory. The daemon stops rather than give executions a toolbelt
-// that is no longer there; a service manager restarts it on the new install.
+// install directory. The daemon stops rather than run on without the files of
+// its install; a service manager restarts it on the new one.
 var ErrInstallRemoved = errors.New("the installed open-conduit was removed or replaced; restart to run the new version")
 
 // runningFrom is what the daemon runs from: its executable, links resolved,
@@ -375,6 +388,27 @@ func removed(paths []string) string {
 		}
 	}
 	return ""
+}
+
+// installCheckInterval is how often a running daemon looks for its install.
+const installCheckInterval = time.Second
+
+// watchInstall stops the daemon with ErrInstallRemoved once a path it runs
+// from is gone. It looks at each tick, apart from the loop, so a long pass
+// is cut short, as any shutdown does, rather than waited for.
+func (d *daemon) watchInstall(ctx context.Context, ticks <-chan time.Time, stop context.CancelCauseFunc) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticks:
+		}
+		if p := removed(d.from); p != "" {
+			d.log.Warn("stopping: the install this daemon runs from is gone", "path", p)
+			stop(fmt.Errorf("%w (%s)", ErrInstallRemoved, p))
+			return
+		}
+	}
 }
 
 func (o *Options) defaults() error {
@@ -514,9 +548,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err = restoreInterrupted(o.StateDir); err != nil {
 		return err
 	}
-	// Executions get the toolbelt through a link this daemon re-points, so
-	// one still running when an upgrade removes the old install finds the
-	// new `os` once the daemon restarts on it.
+	// Executions get a copy of the toolbelt, so one still running when an
+	// upgrade removes the old install keeps its `os`, and finds the new one
+	// once the daemon restarts on it.
 	if dir, err := stableToolbelt(o.StateDir, o.ToolbeltDir); err != nil {
 		d.log.Warn("executions get the install's own toolbelt directory, which an upgrade removes", "error", err)
 	} else {
@@ -891,7 +925,8 @@ func Serve(ctx context.Context, o Options) (err error) {
 			d.log.Warn("issued this instance an operator credential: its disk held no working token", "token_id", issued, "owner", d.owner, "path", tokenPath)
 		}
 	}
-	loopCtx, stopLoop := context.WithCancel(ctx)
+	loopCtx, endLoop := context.WithCancelCause(ctx)
+	stopLoop := func() { endLoop(nil) }
 	defer stopLoop()
 	d.ctx = loopCtx
 	d.requestStop = stopLoop
@@ -945,6 +980,14 @@ func Serve(ctx context.Context, o Options) (err error) {
 	go func() {
 		defer d.wg.Done()
 		d.exportMetrics(loopCtx, collector)
+	}()
+	//duty:install_watch
+	checks := time.NewTicker(installCheckInterval)
+	defer checks.Stop()
+	d.wg.Add(1)
+	go func() {
+		defer d.wg.Done()
+		d.watchInstall(loopCtx, checks.C, endLoop)
 	}()
 	loopErr := d.loop(loopCtx)
 	d.health.phase.Store(management.PhaseStopping)
