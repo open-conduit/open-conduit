@@ -138,7 +138,7 @@ func refusal(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.As(err, &status) && status.Status >= 400 && status.Status < 500:
-		return refuse("bitbucket_refused", "Bitbucket refused the request (HTTP %d)", status.Status)
+		return refuse("bitbucket_refused", "Bitbucket refused the request (HTTP %d)%s", status.Status, tracker.RefusalReason(err))
 	}
 	return refuse("bitbucket_unavailable", "Bitbucket could not be reached or answered with an error; try again")
 }

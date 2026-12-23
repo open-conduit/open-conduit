@@ -137,9 +137,13 @@ func (t *Tools) refusal(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	}
-	var s *StatusError
-	if errors.As(err, &s) && s.Status >= 400 && s.Status < 500 {
-		return refuse(name+"_refused", "%s refused the request (HTTP %d)", name, s.Status)
+	if Refused(err) {
+		var s *StatusError
+		status := ""
+		if errors.As(err, &s) {
+			status = fmt.Sprintf(" (HTTP %d)", s.Status)
+		}
+		return refuse(name+"_refused", "%s refused the request%s%s", name, status, RefusalReason(err))
 	}
 	return refuse(name+"_unavailable", "%s could not be reached or answered with an error; try again", name)
 }
@@ -296,7 +300,7 @@ func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage
 	}
 	intent := Intent{ID: intentID(ctx, b, t.o.Type+OpIssueComment, data), Work: b.work.ID, Issue: key, Body: in.Body, Durable: true}
 	state, err := b.src.Projector.Deliver(ctx, intent)
-	if err != nil && state != StateAttempted {
+	if err != nil && state != StateAttempted && state != StatePending {
 		return nil, err
 	}
 	out := map[string]any{"state": state}
@@ -308,8 +312,21 @@ func (t *Tools) issueComment(ctx context.Context, b *bound, data json.RawMessage
 		out["state"], out["note"] = "dry_run", "dry run: nothing was posted"
 		return out, nil
 	}
-	out["state"], out["note"] = "pending", "the comment is being confirmed and will appear once; do not post it again"
+	out["state"], out["note"] = "pending", t.pendingNote(err)
 	return out, nil
+}
+
+// pendingNote tells the agent what became of a comment not yet posted, from
+// the failure that left it so: a later pass finishes it either way.
+func (t *Tools) pendingNote(err error) string {
+	var limit *RateLimitError
+	switch {
+	case errors.As(err, &limit):
+		return fmt.Sprintf("the %s rate limit is in force until %s, so the comment isn't posted yet; it will be posted once after that; do not post it again", t.o.Type, limit.Until.UTC().Format(time.RFC3339))
+	case errors.Is(err, ErrCredential):
+		return fmt.Sprintf("the %s connection's credential could not be used, so the comment isn't posted yet; it will be posted once the credential works; report it as a problem and do not post it again", t.o.Type)
+	}
+	return "the comment is being confirmed and will appear once; do not post it again"
 }
 
 func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -353,7 +370,9 @@ type createRecord struct {
 
 // issueCreate opens a follow-up issue once per call identity. An ambiguous
 // creation (the answer was lost) is never repeated: the agent is told to
-// look for it instead.
+// look for it instead. One the tracker refused, or that was never sent, made
+// no issue: it is forgotten, and the agent told why, so the call can be made
+// again.
 type issueCreateInput struct {
 	Title  string   `json:"title" doc:"the new issue's title; must not be empty"`
 	Body   string   `json:"body,omitempty" doc:"the new issue's description, in Markdown"`
@@ -398,6 +417,12 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	}
 	issue, err := b.src.Service.CreateIssue(ctx, NewIssue{Title: in.Title, Body: in.Body, Labels: in.Labels})
 	if err != nil {
+		if !Refused(err) && !Unsent(err) {
+			return nil, refuse("creation_uncertain", "%s's answer was lost, so this issue may have been created; list the issues to find it rather than creating it again", t.o.Type)
+		}
+		if e := t.o.Store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error { return tx.Delete(ns, key) }); e != nil {
+			return nil, e
+		}
 		return nil, err
 	}
 	done := createRecord{State: StatePosted, Key: issue.Key, URL: issue.URL}

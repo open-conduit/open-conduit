@@ -102,7 +102,9 @@ The core knows nothing about GitHub, Slack, Git or Claude. Decision B01 in [pack
 - `RunRuntime` for routing, waits, races and causal limits;
 - `RunReconcile` for a host reading a source that changes, or stops answering, mid-scan;
 - `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunExecutorUsage`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
-- `RunExtensionKV` for an extension's scoped storage.
+- `RunExtensionKV` for an extension's scoped storage;
+- `RunWrites` for an operation that writes something to a service once (a comment, a review, an issue): what it does when the service refuses it, limits it or loses the answer;
+- `RunOutcomeWrites` for a comment that passes publish from a Work's outcome, with no caller to try again: which refusals end it and which are tried again later.
 
 `conformance/reference` has small in-memory doubles for testing the suites themselves. Production code and runtime tests must not use them. Runtime tests run against the runtime under test, and real compositions belong in `integration/`.
 

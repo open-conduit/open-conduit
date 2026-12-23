@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -200,6 +201,7 @@ type Server struct {
 	limitNext                        []limit
 	failNext                         map[string]int
 	loseNext                         map[string]int
+	refuseNext                       []refusal
 	tokenTTL                         time.Duration
 	// expireTokens refuses an installation token once tokenTTL has passed
 	// since it was minted (ExpireInstallationTokens); unauthorized are the
@@ -615,6 +617,19 @@ func (s *Server) Labels(n int) []string {
 
 // Issue returns a copy of an issue.
 func (s *Server) Issue(n int) Issue { s.mu.Lock(); defer s.mu.Unlock(); return *s.issue(n) }
+
+// Issues returns copies of the issues, PRs left out, by number.
+func (s *Server) Issues() []Issue {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Issue
+	for _, n := range slices.Sorted(maps.Keys(s.issues)) {
+		if s.pulls[n] == nil {
+			out = append(out, *s.issues[n])
+		}
+	}
+	return out
+}
 
 // OpenPull creates a pull request (sharing the issue number space).
 func (s *Server) OpenPull(title, body, head, sha string, user User) int {
@@ -1222,6 +1237,14 @@ func (s *Server) RefusePullEdits() { s.mu.Lock(); s.refusePullEdits = true; s.mu
 // connection without Issues write.
 func (s *Server) RefuseLabelEdits() { s.mu.Lock(); s.refuseLabelEdits = true; s.mu.Unlock() }
 
+// TooManyBare answers the next request 429 with nothing to say it is a rate
+// limit or how long it lasts.
+func (s *Server) TooManyBare() {
+	s.mu.Lock()
+	s.limitNext = append(s.limitNext, limit{status: http.StatusTooManyRequests, message: "Slow down"})
+	s.mu.Unlock()
+}
+
 // Forbid makes the next request an ordinary 403 (no access).
 func (s *Server) Forbid() {
 	s.mu.Lock()
@@ -1234,6 +1257,21 @@ func (s *Server) Forbid() {
 func (s *Server) LoseNextResponse(prefix string, count int) {
 	s.mu.Lock()
 	s.loseNext[prefix] += count
+	s.mu.Unlock()
+}
+
+// refusal is a write RefuseNext turns down.
+type refusal struct {
+	path, message string
+	status        int
+}
+
+// RefuseNext turns the next write to path down with status and message, as
+// GitHub says what is wrong (in errors), making nothing. Each call refuses
+// one more write.
+func (s *Server) RefuseNext(path string, status int, message string) {
+	s.mu.Lock()
+	s.refuseNext = append(s.refuseNext, refusal{path: path, status: status, message: message})
 	s.mu.Unlock()
 }
 
@@ -1660,6 +1698,19 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != http.MethodGet {
 		s.writes = append(s.writes, Write{Method: r.Method, Path: r.URL.Path, Token: token, Body: body})
+		for i, x := range s.refuseNext {
+			if x.path != r.URL.Path {
+				continue
+			}
+			s.refuseNext = append(s.refuseNext[:i:i], s.refuseNext[i+1:]...)
+			w.Header().Set("Content-Type", "application/json")
+			if x.status == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			w.WriteHeader(x.status)
+			_, _ = w.Write(mustJSON(map[string]any{"message": "Validation Failed", "errors": []any{map[string]any{"message": x.message}}}))
+			return
+		}
 	}
 	s.header = nil
 	status, out := s.route(r, token, body)

@@ -75,6 +75,16 @@ func NewClient(conn ConnectionConfig, s Settings, secrets tracker.SecretFunc, o 
 	return c, nil
 }
 
+// refusals are the error types (extensions.type) with which Linear turns a
+// request down; the others (internal error, lock timeout, network error)
+// don't say whether it was carried out.
+var refusals = map[string]bool{"invalid input": true, "user error": true, "graphql error": true, "forbidden": true,
+	"feature not accessible": true, "usage limit exceeded": true}
+
+// accessRefusals are the refusals of the connection or its workspace's plan
+// rather than of what was sent.
+var accessRefusals = map[string]bool{"forbidden": true, "feature not accessible": true, "usage limit exceeded": true}
+
 // query runs a GraphQL query or mutation and decodes its data into out.
 // Linear answers a bad query or a rate limit with a 400 and the errors in
 // the body; neither the body nor the messages ever reach an error.
@@ -88,13 +98,28 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 		Errors []struct {
 			Message    string `json:"message"`
 			Extensions struct {
-				Code string `json:"code"`
+				Code      string `json:"code"`
+				Type      string `json:"type"`
+				UserError bool   `json:"userError"`
+				Readable  string `json:"userPresentableMessage"`
 			} `json:"extensions"`
 		} `json:"errors"`
 	}
 	if json.Unmarshal(resp.Body, &res) != nil && (resp.Status < 200 || resp.Status > 299) {
 		return &tracker.StatusError{Status: resp.Status}
 	}
+	// An answer with some data did part of what was asked, so its errors
+	// don't say a mutation was refused.
+	partial := false
+	var roots map[string]json.RawMessage
+	if json.Unmarshal(res.Data, &roots) == nil {
+		for _, v := range roots {
+			partial = partial || string(v) != "null"
+		}
+	}
+	definite := resp.Status >= 400 && resp.Status < 500 && resp.Status != http.StatusRequestTimeout
+	access := definite && tracker.RefusedAccess(resp.Status)
+	var reasons []string
 	for _, e := range res.Errors {
 		switch strings.ToUpper(e.Extensions.Code) {
 		case "RATELIMITED":
@@ -110,11 +135,20 @@ func (c *Client) query(ctx context.Context, q string, vars map[string]any, out a
 			c.cred.Invalidate()
 			return tracker.ErrCredential
 		}
+		definite = definite || e.Extensions.UserError || refusals[strings.ToLower(e.Extensions.Type)]
+		access = access || accessRefusals[strings.ToLower(e.Extensions.Type)]
+		reasons = append(reasons, first(e.Extensions.Readable, e.Message))
+		if partial {
+			continue
+		}
 		if strings.Contains(strings.ToLower(e.Message), "not found") || strings.Contains(strings.ToLower(e.Message), "entity not found") {
 			return tracker.ErrNotFound
 		}
 	}
 	if len(res.Errors) > 0 {
+		if definite && !partial {
+			return &tracker.RefusedError{Message: tracker.Reason(reasons...), Access: access}
+		}
 		return errors.New("linear: the query was refused")
 	}
 	if resp.Status < 200 || resp.Status > 299 {
@@ -496,7 +530,7 @@ func (c *Client) PostComment(ctx context.Context, key, body string, m tracker.Ma
 	}
 	issue, err := c.raw(ctx, key)
 	if err != nil {
-		return tracker.Posted{}, err
+		return tracker.Posted{}, &tracker.UnsentError{Err: err}
 	}
 	var r struct {
 		CommentCreate struct {
@@ -530,7 +564,7 @@ func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.I
 		} `json:"teams"`
 	}
 	if err := c.query(ctx, `query($key: String!) { teams(filter: { key: { eq: $key } }) { nodes { id } } }`, map[string]any{"key": c.s.Teams[0]}, &teams); err != nil {
-		return tracker.Issue{}, err
+		return tracker.Issue{}, &tracker.UnsentError{Err: err}
 	}
 	if len(teams.Teams.Nodes) == 0 {
 		return tracker.Issue{}, tracker.ErrNotFound
@@ -539,12 +573,12 @@ func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.I
 	if len(n.Labels) > 0 {
 		ids, err := c.labelIDs(ctx, false)
 		if err != nil {
-			return tracker.Issue{}, err
+			return tracker.Issue{}, &tracker.UnsentError{Err: err}
 		}
 		for _, l := range n.Labels {
 			if _, ok := ids[strings.ToLower(l)]; !ok {
 				if ids, err = c.labelIDs(ctx, true); err != nil {
-					return tracker.Issue{}, err
+					return tracker.Issue{}, &tracker.UnsentError{Err: err}
 				}
 				break
 			}
@@ -566,7 +600,11 @@ func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.I
 	if err := c.query(ctx, q, map[string]any{"input": input}, &r); err != nil {
 		return tracker.Issue{}, err
 	}
-	return c.issue(r.IssueCreate.Issue), nil
+	created := c.issue(r.IssueCreate.Issue)
+	if created.Key == "" {
+		return tracker.Issue{}, errors.New("linear: the issue was not confirmed")
+	}
+	return created, nil
 }
 
 // ---- labels and workflow ------------------------------------------------------

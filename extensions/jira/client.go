@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -75,7 +77,7 @@ func NewClient(conn ConnectionConfig, s Settings, secrets tracker.SecretFunc, o 
 	c := &Client{conn: conn, s: s, now: o.Now, dryRun: o.DryRun, pageSize: 50,
 		cred:  &tracker.Credential{Name: SecretToken, Secrets: secrets},
 		refRe: regexp.MustCompile(`(?i)\b(?:` + strings.Join(quoted, "|") + `)-\d+\b`)}
-	c.api = &tracker.JSONClient{HTTP: o.HTTP, Now: o.Now, UserAgent: "open-conduit", OnUnauthorized: c.cred.Invalidate,
+	c.api = &tracker.JSONClient{HTTP: o.HTTP, Now: o.Now, UserAgent: "open-conduit", Explain: explain, OnUnauthorized: c.cred.Invalidate,
 		Auth: func(ctx context.Context, r *http.Request) error {
 			token, err := c.cred.Get(ctx)
 			if err != nil {
@@ -92,6 +94,21 @@ func NewClient(conn ConnectionConfig, s Settings, secrets tracker.SecretFunc, o 
 }
 
 func (c *Client) url(path string) string { return c.conn.BaseURL + "/" + strings.TrimPrefix(path, "/") }
+
+// explain is Jira's account of a refusal: its error messages, then what is
+// wrong with each field.
+func explain(body []byte) string {
+	var e struct {
+		Messages []string          `json:"errorMessages"`
+		Errors   map[string]string `json:"errors"`
+	}
+	_ = json.Unmarshal(body, &e)
+	parts := e.Messages
+	for _, field := range slices.Sorted(maps.Keys(e.Errors)) {
+		parts = append(parts, field+": "+e.Errors[field])
+	}
+	return tracker.Reason(parts...)
+}
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {
 	_, err := c.api.Do(ctx, method, c.url(path), in, out)
@@ -552,7 +569,7 @@ func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.I
 	}
 	for _, l := range n.Labels {
 		if strings.ContainsAny(l, " \t") {
-			return tracker.Issue{}, &tracker.StatusError{Status: http.StatusBadRequest}
+			return tracker.Issue{}, &tracker.RefusedError{Message: "labels cannot contain spaces"}
 		}
 	}
 	fields := map[string]any{"project": map[string]string{"key": c.s.Projects[0]}, "summary": n.Title,
@@ -565,6 +582,9 @@ func (c *Client) CreateIssue(ctx context.Context, n tracker.NewIssue) (tracker.I
 	}
 	if err := c.do(ctx, http.MethodPost, "rest/api/2/issue", map[string]any{"fields": fields}, &r); err != nil {
 		return tracker.Issue{}, err
+	}
+	if r.Key == "" {
+		return tracker.Issue{}, errors.New("jira: the issue was not confirmed")
 	}
 	return tracker.Issue{Key: r.Key, Title: n.Title, Body: n.Body, URL: c.IssueURL(r.Key), Labels: n.Labels, Open: true}, nil
 }

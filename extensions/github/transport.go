@@ -332,8 +332,9 @@ func (t *transport) rateLimited(res *http.Response) *RateLimitError {
 		Message string `json:"message"`
 	}
 	_ = json.Unmarshal(data, &body)
-	if until.IsZero() && strings.Contains(strings.ToLower(body.Message), "rate limit") {
-		// GitHub's advice when a secondary limit gives no duration: wait a minute.
+	if until.IsZero() && (res.StatusCode == http.StatusTooManyRequests || strings.Contains(strings.ToLower(body.Message), "rate limit")) {
+		// A 429 is a limit whatever else it says. GitHub's advice when a
+		// secondary limit gives no duration: wait a minute.
 		until, secondary = now.Add(time.Minute), true
 	}
 	if until.IsZero() {

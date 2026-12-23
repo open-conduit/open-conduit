@@ -96,10 +96,14 @@ type intentRecord struct {
 	CommentID   int64     `json:"comment_id,omitempty"`
 	URL         string    `json:"url,omitempty"`
 	// Durable intents (agent tool calls) keep their body, so a pass can
-	// finish an ambiguous delivery after the call returned.
+	// finish an ambiguous delivery after the call returned. So does a
+	// derived one refused for lack of access, for a later pass to try again
+	// whether or not it still reads the Work.
 	Body    string  `json:"body,omitempty"`
 	ReplyTo int64   `json:"reply_to,omitempty"`
 	Review  *Review `json:"review,omitempty"`
+	// Derived is the intent's (Intent.Derived).
+	Derived bool `json:"derived,omitempty"`
 	// Writer is the connection the write goes out as, when it isn't the
 	// entry's own.
 	Writer string `json:"writer,omitempty"`
@@ -109,7 +113,35 @@ const (
 	intentPending   = "pending"
 	intentAttempted = "attempted"
 	intentPosted    = "posted"
+	// intentRefused is a comment GitHub refused that every pass derives
+	// again (an outcome's), kept so a pass doesn't try it again at once. A
+	// record with a body is due again after retryAfter: GitHub refused the
+	// connection, not the comment. Any other refused intent is forgotten.
+	intentRefused = "refused"
 )
+
+// retryAfter is how long a comment refused for lack of access waits after
+// its nth attempt: a minute, doubling up to a day.
+func retryAfter(attempts int) time.Duration {
+	d := time.Minute
+	for ; attempts > 1 && d < 24*time.Hour; attempts-- {
+		d *= 2
+	}
+	return min(d, 24*time.Hour)
+}
+
+// due is when a pass may next try the record: the zero time for one it may
+// try now, and ok false for one that is finished or that no pass finishes
+// from its record.
+func (r intentRecord) due() (at time.Time, ok bool) {
+	if r.State == intentPosted || r.Body == "" && r.Review == nil {
+		return time.Time{}, false
+	}
+	if r.State == intentRefused {
+		at = r.AttemptedAt.Add(retryAfter(r.Attempts))
+	}
+	return at, true
+}
 
 // Intent is one non-re-derivable comment. ID must be stable across retries
 // and restarts (for example "outcome/<execution id>").
@@ -129,6 +161,10 @@ type Intent struct {
 	// delivery whose caller is gone (tool calls); outcome intents are
 	// re-derived from durable outcomes instead.
 	Durable bool
+	// Derived marks an intent with no caller to correct it (an outcome's
+	// comment, the finished notice): a refusal is recorded, and tried again
+	// later unless it was of the content, rather than forgotten.
+	Derived bool
 	// Writer names the binding's own `github` connection to post as
 	// (ProjectorOptions.Writers resolves it); empty posts as the entry's
 	// connection.
@@ -186,21 +222,67 @@ func intentDigest(in Intent) string {
 	return digest(in.Body + "\x00" + string(spec))
 }
 
-// refused reports a write GitHub definitely did not perform: it answered
-// with a client error, so nothing was published and no marker search can
-// find one.
+// refused reports a write GitHub definitely turned down: it answered with a
+// client error, so nothing was published and no marker search can find one.
 func refused(err error) bool {
 	var s *StatusError
-	return errors.As(err, &s) && s.Status >= 400 && s.Status < 500 && s.Status != http.StatusTooManyRequests
+	if !errors.As(err, &s) || unsent(err) {
+		return false
+	}
+	return s.Status >= 400 && s.Status < 500 && s.Status != http.StatusRequestTimeout
+}
+
+// refusedContent reports a refusal of what was written, which the same write
+// would always meet. Any other refusal is of the connection (no permission,
+// or an item it can't see), which someone can put right.
+func refusedContent(err error) bool {
+	return IsStatus(err, http.StatusBadRequest) || IsStatus(err, http.StatusRequestEntityTooLarge) || IsStatus(err, http.StatusUnprocessableEntity)
+}
+
+// unsent reports a write GitHub did not perform for a reason that passes: a
+// rate limit or a credential. It may be made later without a marker search.
+// A failure that is neither refused nor unsent is ambiguous.
+func unsent(err error) bool {
+	var limit *RateLimitError
+	return errors.As(err, &limit) || errors.Is(err, ErrCredential) || IsStatus(err, http.StatusUnauthorized)
+}
+
+// settle records what a failed write left of its intent, whose record edit
+// changes to a state: a refusal is forgotten, or kept as refused when it is
+// derived again on every pass, an unsent write is pending again, and an
+// ambiguous one stays attempted. It returns that state ("" when forgotten).
+// The caller's end must not leave a definite answer looking ambiguous.
+func (p *Projector) settle(ctx context.Context, key string, derived bool, err error, edit func(tx storage.Tx, state string) error) (string, error) {
+	state := intentPending
+	switch {
+	case refused(err) && derived:
+		state = intentRefused
+	case refused(err):
+		state = ""
+	case !unsent(err):
+		// The marker search decides after SearchDelay.
+		return intentAttempted, err
+	}
+	if e := p.transact(context.WithoutCancel(ctx), func(tx storage.Tx) error {
+		if state == "" {
+			return tx.Delete(p.ns, key)
+		}
+		return edit(tx, state)
+	}); e != nil {
+		return intentAttempted, e
+	}
+	return state, err
 }
 
 // Deliver publishes an intent at most once as observed through its marker.
 // It returns the durable record state ("posted", or "attempted"/"pending"
 // when delivery is still in progress, here or by another caller such as a
-// pass, or waiting for its marker search).
+// pass, or waiting for its marker search). An error with "" or "refused"
+// means GitHub turned the intent down: a forgotten one can be delivered
+// again, and Converge tries a refused one again when it is due.
 func (p *Projector) Deliver(ctx context.Context, in Intent) (string, error) {
 	state, err := p.deliver(ctx, in)
-	if (err != nil || state != intentPosted) && p.o.Wake != nil {
+	if (state == intentPending || state == intentAttempted) && p.o.Wake != nil {
 		p.o.Wake() // left for a later pass, which may be asleep
 	}
 	return state, err
@@ -219,7 +301,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return err
 		}
 		if !found {
-			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Writer: in.Writer}
+			rec = intentRecord{ID: in.ID, Work: in.Work, Repo: repo, Number: in.Number, BodyDigest: bodyDigest, State: intentPending, CreatedAt: p.o.Now().UTC(), ReplyTo: in.ReplyTo, Derived: in.Derived, Writer: in.Writer}
 			if in.Durable {
 				rec.Body, rec.Review = in.Body, in.Review
 			}
@@ -232,6 +314,11 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	})
 	if err != nil || rec.State == intentPosted {
 		return rec.State, err
+	}
+	if rec.State == intentRefused {
+		if at, ok := rec.due(); !ok || p.o.Now().Before(at) {
+			return rec.State, nil
+		}
 	}
 	marker := markerID(in.ID)
 	if rec.State == intentAttempted {
@@ -295,23 +382,26 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	switch {
 	case in.Review != nil:
 		posted, err = writer.CreateReview(ctx, repo, in.Number, markReview(in, marker))
-		if refused(err) {
-			// GitHub refused the review (a line outside the diff, the
-			// connection's own PR): nothing was posted, so forget the intent
-			// and let a corrected call try again.
-			if e := p.transact(ctx, func(tx storage.Tx) error { return tx.Delete(p.ns, key) }); e != nil {
-				return intentAttempted, e
-			}
-			return "", err
-		}
 	case in.ReplyTo != 0:
 		posted, err = writer.ReplyReview(ctx, repo, in.Number, in.ReplyTo, WithMarker(in.Body, string(in.Work), marker))
 	default:
 		posted, err = writer.Comment(ctx, repo, in.Number, WithMarker(in.Body, string(in.Work), marker))
 	}
 	if err != nil {
-		// Ambiguous: the marker search decides after SearchDelay.
-		return intentAttempted, err
+		return p.settle(ctx, key, in.Derived, err, func(tx storage.Tx, state string) error {
+			var cur intentRecord
+			if found, err := p.get(tx, key, &cur); err != nil || !found || cur.State != intentAttempted {
+				return err // settled by another caller
+			}
+			cur.State = state
+			if state == intentRefused {
+				cur.Body, cur.Derived = in.Body, true
+				if refusedContent(err) {
+					cur.Body = ""
+				}
+			}
+			return p.put(tx, key, cur)
+		})
 	}
 	if p.o.AfterPost != nil {
 		p.o.AfterPost(in.ID)
@@ -502,7 +592,7 @@ func (p *Projector) snapshot(ctx context.Context) (pass, error) {
 					item.latest = &x
 				}
 				if d, ok := declaration(&x); ok && strings.TrimSpace(d.Comment) != "" {
-					item.intents = append(item.intents, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Number: number, Body: d.Comment})
+					item.intents = append(item.intents, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Number: number, Body: d.Comment, Derived: true})
 				}
 			}
 			if n := len(xs); n > 0 && (xs[n-1].State == domain.ExecutionPending || xs[n-1].State == domain.ExecutionRunning) {
@@ -715,14 +805,16 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if err != nil {
 				return res, err
 			}
-			if state == intentPosted {
-				continue
+			if state == intentPosted || state == intentRefused {
+				continue // a refused one that is due is finished below
 			}
 			intents++
 			state, err = p.Deliver(ctx, in)
 			switch {
 			case err != nil:
-				unsettled[in.Work] = true
+				if state != intentRefused { // the record says whether it is tried again
+					unsettled[in.Work] = true
+				}
 				if stop := fail("comment", err); stop != nil {
 					return res, stop
 				}
@@ -740,14 +832,19 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			return res, err
 		}
 	}
-	// Durable intents (agent tool calls) whose delivery is unfinished.
+	// Intents whose delivery is unfinished and whose record keeps the body:
+	// agent tool calls, finished notices, and outcome comments refused for
+	// lack of access.
 	var pending []intentRecord
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		pending = nil
 		rows, err := tx.List(p.ns, "intent/")
 		for _, row := range rows {
 			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && (rec.Body != "" || rec.Review != nil) && rec.State != intentPosted {
+			if json.Unmarshal(row.Value, &rec) != nil {
+				continue
+			}
+			if at, ok := rec.due(); ok && !p.o.Now().Before(at) {
 				pending = append(pending, rec)
 			}
 		}
@@ -760,7 +857,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			break
 		}
 		intents++
-		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Writer: rec.Writer})
+		state, err := p.Deliver(ctx, Intent{ID: rec.ID, Work: rec.Work, Number: rec.Number, Body: rec.Body, ReplyTo: rec.ReplyTo, Review: rec.Review, Durable: true, Derived: rec.Derived, Writer: rec.Writer})
 		switch {
 		case err != nil:
 			if stop := fail("comment", err); stop != nil {
@@ -772,10 +869,8 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			res.Posted++
 		}
 	}
-	if err := p.redriveIssues(ctx, limit); err != nil {
-		if stop := fail("issue", err); stop != nil {
-			return res, stop
-		}
+	if err := p.redriveIssues(ctx, limit, func(err error) error { return fail("issue", err) }); err != nil {
+		return res, err
 	}
 	reacted, err := p.acknowledge(ctx, 200)
 	res.Reacted = reacted
@@ -789,14 +884,14 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 
 // Quiet says whether the projector has nothing to do until Work changes or a
 // comment arrives: no live issue Work (its labels are verified on a clock),
-// no delivery unfinished, and no comment left to acknowledge.
-func (p *Projector) Quiet(ctx context.Context) (bool, error) {
+// no delivery unfinished, and no comment left to acknowledge. next is when a
+// refused comment is due another try, zero when none is.
+func (p *Projector) Quiet(ctx context.Context) (quiet bool, next time.Time, err error) {
 	if p.o.Settings.Projection.Disabled {
-		return true, nil
+		return true, time.Time{}, nil
 	}
-	quiet := false
-	err := p.transact(ctx, func(tx storage.Tx) error {
-		quiet = false
+	err = p.transact(ctx, func(tx storage.Tx) error {
+		quiet, next = false, time.Time{}
 		live, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), States: storage.LiveWorkStates})
 		if err != nil {
 			return err
@@ -817,8 +912,16 @@ func (p *Projector) Quiet(ctx context.Context) (bool, error) {
 		}
 		for _, row := range rows {
 			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && (rec.Body != "" || rec.Review != nil) && rec.State != intentPosted {
+			if json.Unmarshal(row.Value, &rec) != nil {
+				continue
+			}
+			at, ok := rec.due()
+			switch {
+			case !ok:
+			case !p.o.Now().Before(at):
 				return nil
+			case next.IsZero() || at.Before(next):
+				next = at
 			}
 		}
 		if rows, err = tx.List(p.ns, "issue-intent/"); err != nil {
@@ -852,7 +955,7 @@ func (p *Projector) Quiet(ctx context.Context) (bool, error) {
 		quiet = true
 		return nil
 	})
-	return quiet, err
+	return quiet, next, err
 }
 
 // FinishedNotice is posted once on an issue that is still open when its
@@ -861,7 +964,7 @@ const FinishedNotice = "The agent's work on this issue has finished, so nothing 
 	"a comment won't reach an agent. To have an agent pick the issue up again, close and reopen it."
 
 func finishedIntent(item projected) Intent {
-	return Intent{ID: "finished/" + string(item.work.ID), Work: item.work.ID, Number: item.number, Body: FinishedNotice, Durable: true}
+	return Intent{ID: "finished/" + string(item.work.ID), Work: item.work.ID, Number: item.number, Body: FinishedNotice, Durable: true, Derived: true}
 }
 
 func (p *Projector) state(ctx context.Context, intent string) (string, error) {

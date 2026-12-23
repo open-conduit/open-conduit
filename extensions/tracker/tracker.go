@@ -23,7 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // Issue is one tracker issue as the Service reads it.
@@ -172,12 +174,129 @@ var (
 )
 
 // StatusError is a service answer with an unexpected HTTP status. It never
-// carries the response body.
+// carries the response body, only what the service says is wrong.
 type StatusError struct {
 	Status int
+	// Message is the service's own account of the refusal (Reason), "" when
+	// it gave none.
+	Message string
 }
 
-func (e *StatusError) Error() string { return fmt.Sprintf("tracker service answered %d", e.Status) }
+func (e *StatusError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("tracker service answered %d", e.Status)
+	}
+	return fmt.Sprintf("tracker service answered %d: %s", e.Status, e.Message)
+}
+
+// RefusedError is a service's definite refusal of a request that no HTTP
+// status tells (a GraphQL error on a 200 answer).
+type RefusedError struct {
+	Message string
+	// Access means the service refused the connection (a permission, a plan's
+	// limit), not what was sent, so the same request may succeed later.
+	Access bool
+}
+
+func (e *RefusedError) Error() string { return "tracker service refused: " + e.Message }
+
+// UnsentError is a failure before a write was sent (a lookup it needs), so
+// the write was not made.
+type UnsentError struct{ Err error }
+
+func (e *UnsentError) Error() string { return e.Err.Error() }
+func (e *UnsentError) Unwrap() error { return e.Err }
+
+// Refused reports a write the service definitely turned down: it was not
+// made.
+func Refused(err error) bool {
+	var refused *RefusedError
+	var s *StatusError
+	switch {
+	case errors.As(err, &refused), errors.Is(err, ErrNotFound):
+		return true
+	case errors.As(err, &s):
+		return s.Status >= 400 && s.Status < 500 && s.Status != http.StatusRequestTimeout && s.Status != http.StatusTooManyRequests
+	}
+	return false
+}
+
+// RefusedContent reports a refusal of what was written, which the same write
+// would always meet. Any other refusal is of the connection (no permission, or
+// an item it can't see), which someone can put right.
+func RefusedContent(err error) bool {
+	var refused *RefusedError
+	if errors.As(err, &refused) {
+		return !refused.Access
+	}
+	var s *StatusError
+	return errors.As(err, &s) && !RefusedAccess(s.Status)
+}
+
+// RefusedAccess reports whether a refusal's HTTP status is about the
+// connection rather than what was sent.
+func RefusedAccess(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+		return false
+	}
+	return true
+}
+
+// Unsent reports a write that was not made for a reason that passes (a rate
+// limit, a credential, a lookup that failed first), so it may be made later
+// without looking for it. Any failure that is neither Refused nor Unsent is
+// ambiguous: the answer was lost and the write may have been made.
+func Unsent(err error) bool {
+	var limit *RateLimitError
+	var unsent *UnsentError
+	return errors.As(err, &limit) || errors.Is(err, ErrCredential) || errors.As(err, &unsent) || IsStatus(err, http.StatusTooManyRequests)
+}
+
+// maxReason bounds what of a service's refusal is passed on, in characters.
+const maxReason = 300
+
+// Reason joins the parts of a service's own error message into one short
+// printable line.
+func Reason(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		p = strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if unicode.IsSpace(r) {
+				return ' '
+			}
+			if !unicode.IsPrint(r) {
+				return -1
+			}
+			return r
+		}, p)), " ")
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	line := []rune(strings.Join(out, "; "))
+	if len(line) > maxReason {
+		line = append(line[:maxReason-1], '…')
+	}
+	return string(line)
+}
+
+// RefusalReason is what the service said about a refusal, as ": <reason>"
+// to end a sentence with, or "" when it said nothing.
+func RefusalReason(err error) string {
+	var refused *RefusedError
+	var s *StatusError
+	msg := ""
+	if errors.As(err, &refused) {
+		msg = refused.Message
+	} else if errors.As(err, &s) {
+		msg = s.Message
+	}
+	if msg == "" {
+		return ""
+	}
+	return ": " + msg
+}
 
 // IsStatus reports whether err is a StatusError with that status.
 func IsStatus(err error, status int) bool {
@@ -210,6 +329,7 @@ func Digest(parts ...string) string { return digest(parts...) }
 func ErrorCode(err error) string {
 	var s *StatusError
 	var limit *RateLimitError
+	var refused *RefusedError
 	switch {
 	case err == nil:
 		return ""
@@ -221,6 +341,8 @@ func ErrorCode(err error) string {
 		return "not_found"
 	case errors.As(err, &s):
 		return fmt.Sprintf("http_%d", s.Status)
+	case errors.As(err, &refused):
+		return "refused"
 	case errors.Is(err, ErrIntentConflict):
 		return "intent_conflict"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
