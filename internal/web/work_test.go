@@ -34,6 +34,8 @@ func TestDisposition(t *testing.T) {
 	exhausted.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
 	retrying := failed
 	retrying.Retry = &client.RetryStatus{FailureCount: 1, EligibleAt: at0(3 * time.Hour)}
+	unarmed := failed
+	unarmed.Retry = &client.RetryStatus{FailureCount: 1}
 	handoff := turnRun(1, "handoff", time.Hour, 2*time.Hour)
 	handoff.Outcome = &client.Outcome{Kind: "handoff", Summary: "Opened PR #12; waiting on checks"}
 	limited := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
@@ -68,6 +70,8 @@ func TestDisposition(t *testing.T) {
 		{name: "an awaited action beside a standing one", work: client.Work{State: "waiting", Actions: append([]client.Action{message}, ask...), Panels: append(thread, panel...)}, wait: wait, group: "attention", kind: "decision", label: "The agent asks", detail: "May I refund?"},
 		{name: "running", work: client.Work{State: "running"}, runs: []client.Run{turnRun(1, "running", time.Hour, 0)}, group: "running", kind: "running", detail: "Turn 1"},
 		{name: "retries exhausted is a repair", work: client.Work{State: "ready"}, runs: []client.Run{exhausted}, group: "attention", kind: "repair", detail: "workspace setup failed"},
+		{name: "a failure with no retry armed is a repair", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{unarmed}, group: "attention", kind: "repair", label: "Failed", detail: "workspace setup failed"},
+		{name: "a failure with input queued for the next run is queued", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{unarmed}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "retries left is queued", work: client.Work{State: "ready"}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
 		{name: "an operator-cancelled turn is a repair", work: client.Work{State: "ready"}, runs: []client.Run{turnRun(1, "cancelled", time.Hour, 2*time.Hour)}, group: "attention", kind: "repair", label: "Run cancelled"},
 		{name: "a turn ended at its time limit carries on", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{limited}, group: "queued", kind: "queued", detail: "Ready for the next turn"},

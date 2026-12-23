@@ -247,9 +247,14 @@ func dispositionOf(v workView, now time.Time) disposition {
 		return d
 	}
 	if v.State == "ready" && last != nil {
-		if r := last.Retry; last.State == "failed" && r != nil && (r.Exhausted || r.Blocked) {
+		// A failure needs a person when retry policy stopped, and when no
+		// retry was armed (standing Work's never is) and no input is queued
+		// to start its next run.
+		r := last.Retry
+		stopped := r != nil && (r.Exhausted || r.Blocked)
+		if last.State == "failed" && (stopped || v.nothingQueued() && !last.retryArmed()) {
 			detail := last.outcomeText()
-			if r.Blocked && r.BlockedReason != "" {
+			if stopped && r.Blocked && r.BlockedReason != "" {
 				detail = r.BlockedReason
 			}
 			return disposition{Group: "attention", Kind: "repair", Label: "Failed", Detail: detail, Since: parseTime(last.FinishedAt)}
@@ -277,11 +282,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 		}
 		return d
 	}
-	retrying := last != nil && last.State == "failed" && last.Retry != nil && last.Retry.EligibleAt != ""
+	retrying := last != nil && last.retryArmed()
 	// Ready Work with no queued input ended its turn without a Wait. It needs
 	// nothing and has nothing to wake: its next event (a reply, say) starts
 	// its next turn. It is not waiting for a slot either (#201).
-	if v.State == "ready" && v.Inputs != nil && *v.Inputs == 0 && !retrying {
+	if v.State == "ready" && v.nothingQueued() && !retrying {
 		detail := summary
 		if detail == "" {
 			detail = "Its next event starts a run"
@@ -346,6 +351,15 @@ func (v workView) leftWithPerson() (disposition, bool) {
 		d.Since = at
 	}
 	return d, true
+}
+
+// nothingQueued says whether the Work is known to have no queued input.
+func (v workView) nothingQueued() bool { return v.Inputs != nil && *v.Inputs == 0 }
+
+// retryArmed says whether the turn failed and the runtime is due to try it
+// again by itself.
+func (t turnInfo) retryArmed() bool {
+	return t.State == "failed" && t.Retry != nil && t.Retry.EligibleAt != ""
 }
 
 // waitingBehind begins the runtime's note on new Work that waits for its

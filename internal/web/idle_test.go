@@ -73,13 +73,54 @@ func TestWorkWhoseTurnEndedWithoutAWait(t *testing.T) {
 	}
 }
 
-// TestIdleWorkThatFailedIsWorthALook: being idle doesn't hide a failure.
-func TestIdleWorkThatFailedIsWorthALook(t *testing.T) {
+// TestStandingWorkThatFailedNeedsYou: a scheduled job's failure arms no
+// retry, so it needs a person until a later run succeeds (#1233).
+func TestStandingWorkThatFailedNeedsYou(t *testing.T) {
+	f, s, h := setup(t)
 	none := 0
-	r := boundRun("w1", 1, "failed", "agent")
-	w := newWork(client.Work{ID: "w1", State: "ready", Inputs: &none, UpdatedAt: "2026-10-28T02:00:00Z"}, []client.Run{r}, nil, testNow)
-	if d := attention([]workView{w}, testNow); w.Disp.Group != "idle" || len(d.Watch) != 1 {
-		t.Fatalf("%+v: watch %d", w.Disp, len(d.Watch))
+	failed := boundRun("job", 1, "failed", "agent")
+	failed.Outcome = &client.Outcome{Kind: "failed", Summary: "The report's query timed out"}
+	// What the daemon reports of standing Work's failure without a hint.
+	failed.Retry = &client.RetryStatus{FailureCount: 1}
+	f.runs = []client.Run{failed}
+	f.work = map[string]client.Work{"job": {ID: "job", Kind: "schedule.job", ScopeID: "sc", State: "ready", Revision: "1", Inputs: &none, UpdatedAt: "2026-10-28T01:00:00Z", Display: &client.Display{Title: "Weekly report"}, CorrelationKeys: []client.Key{{Source: "schedule", ExternalID: "job/weekly"}}}}
+	count := func() int {
+		s.cachedWorld(t.Context(), true)
+		return s.needsYou(t.Context())
+	}
+	group := func() string {
+		t.Helper()
+		gs := viewAt(t, h, s, "/").List.Groups
+		if len(gs) != 1 || len(gs[0].Rows) != 1 {
+			t.Fatalf("list %+v", gs)
+		}
+		return gs[0].Rows[0].Group
+	}
+
+	d := viewAt(t, h, s, "/attention").Needs
+	if len(d.Repairs) != 1 || len(d.Watch) != 0 {
+		t.Fatalf("repairs %+v, watch %+v", d.Repairs, d.Watch)
+	}
+	if r := d.Repairs[0]; r.ID != "job" || r.Label != "Failed" || r.Failure == nil || r.Failure.Summary != "The report's query timed out" || r.Primary == nil || r.Primary.Label != "Run again" {
+		t.Errorf("repair %+v", r)
+	}
+	if n, g := count(), group(); n != 1 || g != "attention" {
+		t.Errorf("count %d, listed under %q", n, g)
+	}
+	if body := do(h, "GET", "/", nil, s).Body.String(); !strings.Contains(body, "<title>(1) ") {
+		t.Error("no count in the title")
+	}
+	w := viewAt(t, h, s, "/work?id=job").Work
+	if w.Repair == nil || !strings.HasPrefix(w.Repair.Policy, "No retry is due. It runs again when something new comes in from ") || w.Idle != "" {
+		t.Errorf("page: repair %+v, idle %q", w.Repair, w.Idle)
+	}
+
+	ok := boundRun("job", 2, "completed", "agent")
+	ok.Outcome = &client.Outcome{Kind: "completed", Summary: "Sent the report"}
+	f.runs = append(f.runs, ok)
+	d = viewAt(t, h, s, "/attention").Needs
+	if n, g := count(), group(); len(d.Repairs)+len(d.Watch) != 0 || n != 0 || g != "idle" {
+		t.Errorf("after a run that succeeds: repairs %+v, watch %+v, count %d, listed under %q", d.Repairs, d.Watch, n, g)
 	}
 }
 

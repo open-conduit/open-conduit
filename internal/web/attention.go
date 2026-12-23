@@ -15,13 +15,13 @@ type attentionData struct {
 	// offers no action for it: it is answered where the agent asked, or on
 	// the Work's page.
 	Asks []workView
-	// Repairs stopped and need one: retry exhausted or blocked, an
-	// operator-cancelled turn.
+	// Repairs stopped and need one: a failed turn whose retry is exhausted
+	// or blocked, or that armed none, or an operator-cancelled turn.
 	Repairs []workView
 	Held    []workView
 	// Watch is not blocked on anyone but worth a look: long waits that
-	// nothing is due to end, and waiting or idle Work whose latest turn
-	// failed. Idle Work needs nothing however long it has been so.
+	// nothing is due to end, and waiting Work whose latest turn failed.
+	// Idle Work needs nothing however long it has been so.
 	Watch    []workView
 	Receipts []receiptView
 }
@@ -49,12 +49,12 @@ func attention(works []workView, now time.Time) attentionData {
 		if w.Hold != nil {
 			d.Held = append(d.Held, w)
 		}
-		waiting, idle := w.Disp.Group == "waiting", w.Disp.Group == "idle"
+		waiting := w.Disp.Group == "waiting"
 		last := w.Last()
 		// A Wait with a time to come ends by itself, such as an answered
 		// thread kept open a week for a reply.
 		stuck := waiting && now.Sub(w.Disp.Since) > watchAfter && (w.Wait == nil || !parseTime(w.Wait.DueAt).After(now))
-		if stuck || (waiting || idle) && last != nil && last.State == "failed" {
+		if stuck || waiting && last != nil && last.State == "failed" {
 			d.Watch = append(d.Watch, w)
 		}
 	}
