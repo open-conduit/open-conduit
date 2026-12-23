@@ -378,6 +378,46 @@ func TestGitHubReconcileOnlyRecoversMissedWebhooks(t *testing.T) {
 	_ = comment
 }
 
+// A PR that names a transferred issue, and one whose issue can't be read,
+// cost the repository's reconcile neither its other events nor its claims.
+func TestGitHubReconcileGetsPastItemsItCannotRead(t *testing.T) {
+	e := newGitHubEnv(t)
+	gone := e.fake.OpenIssue("Moved away", "", ghAlice, "backlog")
+	e.fake.OpenPull("Refers to it", "Refs #"+strconv.Itoa(gone), "topic", "sha-1", ghAlice)
+	e.fake.TransferIssue(gone)
+	n := e.fake.OpenIssue("Header wobbles", "", ghAlice, "bug")
+	e.reconcile() // completes
+	e.route()
+	if _, ok := e.workFor("issue/" + strconv.Itoa(n)); !ok {
+		t.Fatal("an issue beside a transferred one was not claimed")
+	}
+
+	broken := e.fake.OpenPull("Broken", "", "topic-2", "sha-2", ghAlice)
+	later := e.fake.OpenIssue("Footer wobbles", "", ghAlice, "bug")
+	e.fake.FailNext("/repos/"+ghRepo+"/pulls/"+strconv.Itoa(broken)+"/reviews", 1000)
+	partial := false
+	for i := 0; i < 200 && !partial; i++ {
+		res, err := e.ingress.Reconcile(context.Background(), ghSource)
+		if err != nil || res.Complete {
+			t.Fatalf("reconcile: %+v %v", res, err)
+		}
+		partial = res.Partial
+	}
+	e.route()
+	if _, ok := e.workFor("issue/" + strconv.Itoa(later)); !ok {
+		t.Fatal("an issue beside an unreadable PR was not claimed")
+	}
+	statuses, err := e.ingress.Inspect(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range statuses {
+		if s.Name == ghSource && (s.Failure == nil || s.Failure.Code != "items_unread" || !strings.Contains(s.Failure.Message, "pr/"+strconv.Itoa(broken)+"/review")) {
+			t.Fatalf("the source doesn't name the item: %+v", s.Failure)
+		}
+	}
+}
+
 func TestGitHubWebhookAndReconcileOverlapDeduplicates(t *testing.T) {
 	e := newGitHubEnv(t)
 	fk := e.fake

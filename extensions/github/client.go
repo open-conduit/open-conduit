@@ -44,6 +44,10 @@ func IsStatus(err error, status int) bool {
 	return errors.As(err, &s) && s.Status == status
 }
 
+// errUnreadable marks an answer to a read that arrived but can't be used,
+// so asking again gives the same: one item's fault, not the connection's.
+var errUnreadable = errors.New("github: unusable answer")
+
 // ClientOptions are test/host seams.
 type ClientOptions struct {
 	// HTTP supplies the base round tripper/timeout (default http.DefaultClient).
@@ -566,7 +570,7 @@ func (c *Client) raw(ctx context.Context, authorization, method, path string, bo
 	}
 	if out != nil && len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, out); err != nil {
-			return res, fmt.Errorf("github: decoding %s: %w", redactPath(path), err)
+			return res, fmt.Errorf("%w: decoding %s: %w", errUnreadable, redactPath(path), err)
 		}
 	}
 	return res, nil
@@ -615,7 +619,7 @@ func all[T any](ctx context.Context, c *Client, repo, path string) ([]T, error) 
 			return out, nil
 		}
 	}
-	return nil, errors.New("github: listing exceeds the page bound")
+	return nil, fmt.Errorf("%w: listing exceeds the page bound", errUnreadable)
 }
 
 // ---- API shapes -----------------------------------------------------------
@@ -744,11 +748,29 @@ func repoPath(repo, format string, args ...any) string {
 	return "/repos/" + repo + fmt.Sprintf(format, args...)
 }
 
-// Issue reads one issue (or the issue face of a PR).
+// transferred turns the 301 GitHub answers for an issue moved to another
+// repository into the 410 it answers for a deleted one: either way the issue
+// is gone from repo, and everything that reads issues treats it so. A renamed
+// repository answers 301 for all its issues, which are not gone, so the
+// repository is asked too, and err stands when it has moved itself.
+func (c *Client) transferred(ctx context.Context, repo string, err error) error {
+	if !IsStatus(err, http.StatusMovedPermanently) {
+		return err
+	}
+	if _, repoErr := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, ""), nil, nil); IsStatus(repoErr, http.StatusMovedPermanently) {
+		return err
+	} else if repoErr != nil {
+		return repoErr
+	}
+	return &StatusError{Status: http.StatusGone, Message: "the issue was transferred to another repository"}
+}
+
+// Issue reads one issue (or the issue face of a PR). One transferred to
+// another repository is a 410.
 func (c *Client) Issue(ctx context.Context, repo string, n int) (rawIssue, error) {
 	var i rawIssue
 	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/issues/%d", n), nil, &i)
-	return i, err
+	return i, c.transferred(ctx, repo, err)
 }
 
 // CollaboratorPermission reads a user's permission on a repository: admin,
@@ -777,7 +799,7 @@ func (c *Client) Pull(ctx context.Context, repo string, n int) (rawPull, error) 
 func (c *Client) reopenings(ctx context.Context, repo string, n int) ([]rawIssueEvent, error) {
 	events, err := all[rawIssueEvent](ctx, c, repo, repoPath(repo, "/issues/%d/events", n))
 	if err != nil {
-		return nil, err
+		return nil, c.transferred(ctx, repo, err)
 	}
 	var out []rawIssueEvent
 	for _, e := range events {
@@ -836,7 +858,7 @@ func (c *Client) checkRuns(ctx context.Context, repo, sha string) ([]rawCheckRun
 			break
 		}
 		if n == 20 {
-			return nil, errors.New("github: check runs exceed the page bound")
+			return nil, fmt.Errorf("%w: check runs exceed the page bound", errUnreadable)
 		}
 	}
 	return runs, nil
@@ -874,7 +896,7 @@ func (c *Client) workflowRuns(ctx context.Context, repo, sha string) ([]rawCheck
 			break
 		}
 		if n == 20 {
-			return nil, errors.New("github: workflow runs exceed the page bound")
+			return nil, fmt.Errorf("%w: workflow runs exceed the page bound", errUnreadable)
 		}
 	}
 	return runs, nil
