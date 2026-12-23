@@ -183,6 +183,7 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"input_renews_spent_retries", "ordinary input renewed spent retries", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return alwaysRenews{h} })},
 		{"input_wakes_any_wait", "waking input did not wake the wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, false} })},
 		{"input_wakes_any_wait", "ordinary input woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, true} })},
+		{"attached_event_wakes_no_wait", "an attached event woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			found := false
