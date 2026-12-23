@@ -307,7 +307,10 @@ func ensureDir(dir string, write []string, mode fs.FileMode, pinned map[string]b
 // what was there. A file whose content has the SHA-256 unchanged (when not
 // "") is left as it is.
 func writeFile(path string, r io.Reader, mode fs.FileMode, mtime time.Time, unchanged string) error {
-	tmp := filepath.Join(filepath.Dir(path), ".open-conduit-"+filepath.Base(path)+".tmp")
+	// Named by a digest, so a file whose name is as long as a name may be
+	// has one too; the same each time, so one left behind is replaced.
+	name := sha256.Sum256([]byte(filepath.Base(path)))
+	tmp := filepath.Join(filepath.Dir(path), ".open-conduit-"+hex.EncodeToString(name[:16])+".tmp")
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode&0o777)
 	if err != nil {

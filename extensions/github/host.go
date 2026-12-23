@@ -561,13 +561,13 @@ func (x *Extension) deliver(ctx context.Context, to []*entry, d extension.Delive
 		if h.DeliverAdded == nil {
 			out.Duplicate = false
 			if err := h.Deliver(ctx, e.name, d); err != nil {
-				failed = err
+				failed = extension.WorstRefusal(failed, err)
 			}
 			continue
 		}
 		accepted, added, err := h.DeliverAdded(ctx, e.name, d)
 		if err != nil {
-			failed = err
+			failed = extension.WorstRefusal(failed, err)
 			if h.Log != nil {
 				h.Log.Warn("github delivery not accepted", "name", e.name, "delivery", d.ID)
 			}
@@ -654,13 +654,14 @@ func (x *Extension) wakeTask(task string) {
 	}
 }
 
-// planProjection sleeps until Work changes or a comment arrives once every
-// entry is quiet. A pass that did anything, or left a code, keeps the pace.
+// planProjection sleeps until Work changes, a comment arrives or a refused
+// comment is due another try once every entry is quiet. A pass that did anything, or left a code, keeps the pace.
 func (x *Extension) planProjection(ctx context.Context) (inproc.TaskPlan, error) {
 	if err := x.project(ctx); err != nil {
 		return inproc.TaskPlan{}, err
 	}
 	entries := x.list()
+	var next time.Time
 	x.own.mu.Lock()
 	busy := x.own.projected
 	x.own.mu.Unlock()
@@ -674,11 +675,15 @@ func (x *Extension) planProjection(ctx context.Context) (inproc.TaskPlan, error)
 		if code != "" {
 			return inproc.TaskPlan{}, nil
 		}
-		if quiet, err := e.projector.Quiet(ctx); err != nil || !quiet {
+		quiet, at, err := e.projector.Quiet(ctx)
+		if err != nil || !quiet {
 			return inproc.TaskPlan{}, nil
 		}
+		if !at.IsZero() && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
 	}
-	return inproc.TaskPlan{Families: []string{TypeCommentHuman}, Work: true}, nil
+	return inproc.TaskPlan{Next: next, Families: []string{TypeCommentHuman}, Work: true}, nil
 }
 
 // planHooks sleeps until a managed hook's retry or delivery read is due,

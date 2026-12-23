@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	bb "github.com/open-conduit/open-conduit/extensions/bitbucket"
@@ -39,8 +40,12 @@ type trackerFake struct {
 	move                                    func(key, status string)
 	snapshot                                func(key string) (labels []string, status string, bodies []string)
 	loseComment                             func()
-	open, review, done                      string
-	close                                   func()
+	// answerWrite sets how the next comment or issue creation is answered;
+	// titled counts the issues with a title.
+	answerWrite        func(conformance.WriteAnswer)
+	titled             func(title string) int
+	open, review, done string
+	close              func()
 }
 
 func linearFake(t *testing.T, clock *ghClock) *trackerFake {
@@ -76,7 +81,18 @@ func linearFake(t *testing.T, clock *ghClock) *trackerFake {
 			return labels, state, bodies
 		},
 		loseComment: func() { f.LoseCommentResponse = 1 },
-		close:       f.Close}
+		answerWrite: func(a conformance.WriteAnswer) {
+			f.RefuseWrite, f.WriteReason, f.LoseWrite = a.Status, refusalReason, a.Lost
+		},
+		titled: func(title string) (n int) {
+			for _, i := range f.Issues {
+				if i.Title == title {
+					n++
+				}
+			}
+			return n
+		},
+		close: f.Close}
 }
 
 func jiraFake(t *testing.T, clock *ghClock) *trackerFake {
@@ -116,7 +132,18 @@ func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories
 			return labels, state, bodies
 		},
 		loseComment: func() { f.LoseCommentResponse = 1 },
-		close:       f.Close}
+		answerWrite: func(a conformance.WriteAnswer) {
+			f.RefuseWrite, f.WriteReason, f.LoseWrite = a.Status, refusalReason, a.Lost
+		},
+		titled: func(title string) (n int) {
+			for _, i := range f.Issues {
+				if i.Summary == title {
+					n++
+				}
+			}
+			return n
+		},
+		close: f.Close}
 }
 
 type trEnv struct {

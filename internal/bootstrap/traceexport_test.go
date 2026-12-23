@@ -1,16 +1,19 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/observability"
 )
 
@@ -51,5 +54,31 @@ func TestExportSpansIsolatesAFailingPackage(t *testing.T) {
 	d.exportSpansTo(ctx, spans, targets)
 	if len(bad.got) != 2 || d.reportedCode("traces", "bad") != "" {
 		t.Fatalf("recovery: got %d, reported %q", len(bad.got), d.reportedCode("traces", "bad"))
+	}
+}
+
+// The log says why a package's export failed when the package authored a
+// reason, and nothing of an error it didn't.
+func TestExportSpansLogsWhyAPackageFailed(t *testing.T) {
+	ctx := context.Background()
+	recorded := tracetest.NewSpanRecorder()
+	_, span := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorded)).Tracer("test").Start(ctx, "execution.started")
+	span.End()
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"authored":   {&extension.OperationError{Code: "connection_closed", Message: "collector:4318: closed"}, `cause="connection_closed: collector:4318: closed"`},
+		"unauthored": {errors.New("collector detail"), "code=export_failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			d := &daemon{log: slog.New(slog.NewTextHandler(&log, nil)), now: time.Now, reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+			err := tc.err
+			d.exportSpansTo(ctx, recorded.Ended(), map[string]observability.SpanExporter{"otlp": &fakeSpanExporter{err: err}})
+			if got := log.String(); !strings.Contains(got, tc.want) || strings.Contains(got, "collector detail") {
+				t.Fatalf("log = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

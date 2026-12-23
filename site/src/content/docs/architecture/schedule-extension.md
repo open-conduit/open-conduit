@@ -30,10 +30,10 @@ A scope's `schedule` extension entry declares its jobs. Run settings are not her
 | `jobs[].name` | `[a-z][a-z0-9_-]{0,62}`. |
 | `every_minutes` | An interval job. Not with `at`/`cron`. |
 | `at` | UTC times of day, `HH:MM`. Not with `cron`. |
-| `cron`, `time_zone` | A standard five-field cron (`robfig/cron/v3`) read in an IANA zone, UTC when empty. The zone goes in `time_zone`, never a `TZ=` prefix; `time_zone` is only for `cron`. |
+| `cron`, `time_zone` | A standard five-field cron (`robfig/cron/v3`) read in an IANA zone, UTC when empty. The zone goes in `time_zone`, never a `TZ=` prefix; `time_zone` is only for `cron`. `@every` is refused (`interval_in_cron`): an interval is `every_minutes`. |
 | `on.events` | Code-host event names, optionally with an action (`push`, `release.published`). |
-| `on.branches` | Branch globs for ref-carrying events. A check suite or run carries its head branch. |
-| `on.paths` | GitHub Actions path rules for pushes (`*` within a folder, `**` across, `!` takes back). |
+| `on.branches` | Branch patterns for ref-carrying events, matched as `on.paths` are: `releases/*` takes `releases/a`, `releases/**` also `releases/a/b`. A check suite or run carries its head branch. |
+| `on.paths` | GitHub Actions path rules for pushes (`*` within a folder, `**` across, `!` takes back). `?` is one character within a folder, `[...]` a class, and `\` takes the next character literally. A pattern that can't be read (`invalid_path`, `invalid_branch`) and a list with only `!` patterns (`only_negated`) are refused. |
 | `on.conclusions` | Conclusions a finished check suite or run must end in, case-insensitive: GitHub's `success`, `failure`, `neutral`, `cancelled`, `skipped`, `timed_out`, `action_required`, `stale` or `startup_failure`. Anything else is refused at validation, naming the allowed values. Other events carry none, so they never match a job that lists any. |
 | `on.webhook` | Custom POSTs to the job's signed URL. |
 

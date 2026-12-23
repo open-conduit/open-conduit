@@ -2,6 +2,7 @@ package conformance_test
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -820,6 +821,52 @@ func (b poisonedByRefusalTx) Put(namespace, key string, value []byte) error {
 	return b.Tx.Put(namespace, key, value)
 }
 
+// unmappedBounds refuses an Event the bounds refuse with its own error, as
+// a database whose limit isn't mapped would: a caller takes it for a
+// failure to retry.
+type unmappedBounds struct{ storage.Store }
+type unmappedBoundsTx struct{ storage.Tx }
+
+func (b unmappedBounds) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(unmappedBoundsTx{tx}) })
+}
+func (b unmappedBoundsTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
+	a, added, err := b.Tx.AcceptEvent(e)
+	if len(e.DeliveryID) > storage.MaxTextBytes && errors.Is(err, storage.ErrInvalid) {
+		err = errors.New("index row size exceeds maximum")
+	}
+	return a, added, err
+}
+
+// unboundedDepth stores a payload however deep it nests, by cutting it
+// short.
+type unboundedDepth struct{ storage.Store }
+type unboundedDepthTx struct{ storage.Tx }
+
+func (b unboundedDepth) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(unboundedDepthTx{tx}) })
+}
+func (b unboundedDepthTx) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, error) {
+	if !storage.ValidDepth(e.Data.Data) {
+		e.Data.Data = []byte("[]")
+	}
+	return b.Tx.AcceptEvent(e)
+}
+
+// narrowIndex can't index a key as long as the bound allows.
+type narrowIndex struct{ storage.Store }
+type narrowIndexTx struct{ storage.Tx }
+
+func (b narrowIndex) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(narrowIndexTx{tx}) })
+}
+func (b narrowIndexTx) Put(namespace, key string, value []byte) error {
+	if len(namespace)+len(key) > storage.MaxTextBytes {
+		return storage.ErrInvalid
+	}
+	return b.Tx.Put(namespace, key, value)
+}
+
 // uncountedCommits says it counts commits and never does.
 type uncountedCommits struct{ storage.Store }
 
@@ -898,6 +945,9 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"audit_ledger_numbers_chains_and_pages", "changed in storage", func() storage.Store { return viaLostAudit{reference.New()} }},
 		{"identifiers_are_utf8_without_nul", "a KV namespace with a NUL byte", func() storage.Store { return escapedNamespace{reference.New()} }},
 		{"identifiers_are_utf8_without_nul", "the transaction after refusing a NUL byte", func() storage.Store { return &poisonedByRefusal{Store: reference.New()} }},
+		{"identifiers_and_payloads_are_bounded", "an event source and delivery ID past its bound: got index row size", func() storage.Store { return unmappedBounds{reference.New()} }},
+		{"identifiers_and_payloads_are_bounded", "an event payload's depth past its bound: got <nil>", func() storage.Store { return unboundedDepth{reference.New()} }},
+		{"identifiers_and_payloads_are_bounded", "a KV namespace at its bound", func() storage.Store { return narrowIndex{reference.New()} }},
 		{"committed_changes_counted_once_and_reads_never", "committed write was counted 0 times", func() storage.Store { return uncountedCommits{reference.New()} }},
 		{"committed_changes_counted_once_and_reads_never", "was not woken", func() storage.Store { return &unwokenCommits{Memory: reference.New()} }},
 		{"committed_changes_counted_once_and_reads_never", "counted as a change", func() storage.Store { return &everyTransactCounted{Memory: reference.New()} }},

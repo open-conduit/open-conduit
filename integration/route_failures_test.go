@@ -319,6 +319,20 @@ func TestManagementEventSkipAndReroute(t *testing.T) {
 	if again != rerouted {
 		t.Fatalf("retried reroute differs: %+v %+v", again, rerouted)
 	}
+	// The same keys on another event are refused, not answered as done.
+	if err := h.store.Transact(ctx, storage.Guard{Now: h.clock.Now()}, func(tx storage.Tx) error {
+		other := domain.CorrelationKey{Source: "fixture", ExternalID: "request/10"}
+		_, _, e := runtime.AcceptInTx(tx, "ops", domain.Event{ID: "stuck-2", Type: "fixture.approved", Source: "fixture/source", DeliveryID: "stuck-2", OccurredAt: now, ReceivedAt: now, CorrelationKey: &other})
+		return e
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.operatorClient().SkipEvent(ctx, "stuck-2", "", "s1"); !isStatus(err, 409) {
+		t.Fatalf("skip under a used key: %v", err)
+	}
+	if _, err := h.operatorClient().RerouteEvent(ctx, "stuck-2", "", "r1"); !isStatus(err, 409) {
+		t.Fatalf("reroute under a used key: %v", err)
+	}
 	if err := h.router.Route(ctx, domain.ID(rerouted.RoutedEventID)); err != nil {
 		t.Fatal(err)
 	}

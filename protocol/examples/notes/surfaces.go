@@ -65,7 +65,7 @@ func webhook(name string) http.Handler {
 		h := sdk.HostFrom(r.Context())
 		accepted, err := h.Deliver(r.Context(), name, protocol.Delivery{ID: r.Header.Get("X-Notes-Delivery"), ReceivedAt: extension.WebhookReceivedAt(r, time.Now), Body: body})
 		if err != nil {
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)

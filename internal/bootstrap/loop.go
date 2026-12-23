@@ -59,7 +59,8 @@ func (d *daemon) loop(ctx context.Context) error {
 		// The pass keeps the phases that only read and write storage. Those
 		// that wait on another process (a provider's page, an executor's
 		// inject or interrupt, a package's task, a container runtime) only
-		// hand their work to workers of their own here (workers.go).
+		// hand their work to workers of their own here (workers.go), as
+		// housekeeping does (housekeeping.go).
 		pass := d.passTimes.begin()
 		// The phases that read storage run only when it may hold something
 		// for them (idle.go).
@@ -72,9 +73,7 @@ func (d *daemon) loop(ctx context.Context) error {
 			pass.phase("start", func() { d.startReady(ctx) })
 			pass.phase("controls", func() { d.dispatchControls(ctx, c) })
 			pass.phase("subscriptions", func() {
-				if err := c.scheduler.ReconcileSubscriptions(ctx, passLimit); ctx.Err() == nil {
-					d.reportSubscriptions(err)
-				}
+				d.reconcileSubscriptions(ctx, c)
 			})
 			pass.phase("ingress", func() { d.reconcileIngress(ctx) })
 		}
@@ -141,114 +140,6 @@ func (d *daemon) pollPass(ctx context.Context, c *components) {
 	}
 }
 
-// retentionPass runs the retention sweep and artifact collection once
-// RetentionInterval has passed since the last sweep, by its durable due time
-// (duties.go), so a daemon restarted more often still sweeps. It runs during a
-// backup too: the backup's retention hold defers the sweep's deletes
-// (runtime.HoldRetention), and collection never deletes content an attempt
-// references. It reports whether it ran.
-func (d *daemon) retentionPass(ctx context.Context, c *components) bool {
-	if !d.dutyDue(dutyRetention) {
-		return false
-	}
-	d.retaining.Store(true)
-	defer d.retaining.Store(false)
-	if _, err := c.scheduler.SweepRetention(ctx, passLimit); err != nil && ctx.Err() == nil {
-		d.report("retention", "", errorCode(err))
-	} else {
-		d.clear("retention", "")
-		d.dutyRan(ctx, dutyRetention, d.now().Add(d.o.RetentionInterval))
-	}
-	d.archiveEvents(ctx, c)
-	d.compactDatabase(ctx)
-	d.collectArtifacts(ctx, c)
-	d.pruneReported()
-	if c.toolbelt != nil {
-		if _, err := c.toolbelt.SweepToolbelt(ctx, toolbeltGrace, passLimit); ctx.Err() == nil {
-			d.report("toolbelt_sweep", "", errorCode(err))
-		}
-	}
-	if c.server != nil {
-		if _, err := c.server.SweepOperators(ctx, toolbeltGrace, passLimit); ctx.Err() == nil {
-			d.report("operator_sweep", "", errorCode(err))
-		}
-	}
-	return true
-}
-
-// archivePages bounds how many pages of the live log one retention pass
-// looks at, so a long backlog moves over several passes and never holds up
-// the host loop.
-const archivePages = 10
-
-// archiveEvents moves finished history to the event archive when
-// settings.archive_finished_days turns it on, and leaves a trail of what
-// moved and what stayed.
-func (d *daemon) archiveEvents(ctx context.Context, c *components) {
-	if d.events == nil || d.configs == nil {
-		return
-	}
-	if s, _ := d.configs.Current(); s != nil {
-		d.runArchivePass(ctx, c.scheduler, s.Settings)
-	}
-}
-
-// eventArchiver is the runtime's archive pass.
-type eventArchiver interface {
-	ArchiveEvents(context.Context, runtime.ArchivePolicy, int) (runtime.ArchivePass, error)
-}
-
-// archivePolicy is what the settings let leave the live log at now, and
-// whether they turn archiving on.
-func archivePolicy(s config.Settings, now time.Time) (runtime.ArchivePolicy, bool) {
-	if s.ArchiveFinishedDays == 0 {
-		return runtime.ArchivePolicy{}, false
-	}
-	unmatched := s.ArchiveUnmatchedDays
-	if unmatched == 0 {
-		unmatched = s.ArchiveFinishedDays
-	}
-	return runtime.ArchivePolicy{FinishedBefore: now.Add(-keptFinished(s.ArchiveFinishedDays)), UnmatchedBefore: now.Add(-keptFinished(unmatched))}, true
-}
-
-func (d *daemon) runArchivePass(ctx context.Context, archiver eventArchiver, s config.Settings) {
-	policy, on := archivePolicy(s, d.now())
-	if !on {
-		return
-	}
-	// An archive on this host's disk, or one that can't say, would take
-	// Events retired from the shared log out of reach of a successor on
-	// another host and lose them with this one, so they stay live.
-	if d.archiveOnThisHost() {
-		return
-	}
-	var scanned, archived int
-	kept := map[string]int{}
-	for range archivePages {
-		pass, err := archiver.ArchiveEvents(ctx, policy, passLimit)
-		if err != nil {
-			if ctx.Err() == nil {
-				d.report("event_archive", "", errorCode(err))
-			}
-			break
-		}
-		d.clear("event_archive", "")
-		scanned += pass.Scanned
-		archived += pass.Archived
-		for why, n := range pass.Kept {
-			kept[why] += n
-		}
-		if pass.Wrapped {
-			break
-		}
-	}
-	if scanned == 0 {
-		return
-	}
-	d.log.Info("event archive pass", "scanned", scanned, "archived", archived, "kept", kept)
-	d.capture(ctx, "events.archived", map[string]any{"scanned": scanned, "archived": archived, "kept": kept})
-}
-
 // How the database's free space is given back. SQLite reuses free pages
 // before growing, so a margin stays free rather than being returned and
 // allocated again, and one pass moves a bounded amount so it never holds
@@ -273,37 +164,6 @@ func reclaimBytes(s storage.Space) int64 {
 // enough free space to justify the one rewrite that lets it.
 func rebuildDue(s storage.Space) bool {
 	return !s.Incremental && s.FreeBytes >= rebuildMinFree && s.FreeBytes*rebuildFreeShare >= s.TotalBytes
-}
-
-// compactDatabase returns free space to the disk once archiving is on.
-func (d *daemon) compactDatabase(ctx context.Context) {
-	if d.compactor == nil || d.configs == nil {
-		return
-	}
-	if s, _ := d.configs.Current(); s == nil || s.Settings.ArchiveFinishedDays == 0 {
-		return
-	}
-	d.runCompaction(ctx, d.compactor)
-}
-
-func (d *daemon) runCompaction(ctx context.Context, c storage.Compactor) {
-	space, err := c.Space(ctx)
-	if err == nil {
-		var returned int64
-		if want := reclaimBytes(space); want > 0 {
-			if returned, err = c.Reclaim(ctx, want); err == nil && returned > 0 {
-				d.log.Info("database space returned", "bytes", returned, "file_bytes", space.TotalBytes-returned)
-				d.capture(ctx, "database.compacted", map[string]any{"kind": "incremental", "bytes": returned, "file_bytes": space.TotalBytes - returned})
-			}
-		}
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			d.report("database_compaction", "", errorCode(err))
-		}
-		return
-	}
-	d.clear("database_compaction", "")
 }
 
 // A rebuild's attempt is on record from before it starts until it succeeds, so
@@ -654,27 +514,16 @@ func (d *daemon) startReady(ctx context.Context) {
 		if err != nil {
 			return err
 		}
-		queued, err := runtime.QueuedWorkInTx(tx)
-		if err != nil {
-			return err
-		}
-		for _, w := range works {
-			if w.State != domain.WorkReady {
-				continue
-			}
+		if d.o.DryRun {
 			// A dry run starts no scheduled job; its triggers wait.
-			if d.o.DryRun && timed[w.Kind] {
-				continue
-			}
-			// Idle Work (handed back with no input yet) waits quietly for
-			// its next event instead of reporting invalid_state every pass.
-			if queued.HasQueued(w.ID) {
-				ready = append(ready, w.ID)
-			} else {
-				idle = append(idle, w.ID)
-			}
+			works = slices.DeleteFunc(works, func(w domain.Work) bool { return timed[w.Kind] })
 		}
-		return nil
+		// The longest waiting comes first (after what settings.start_first
+		// names), so a slot goes to it and newer Work never passes it over.
+		// Idle Work (handed back with no input yet) waits quietly for its
+		// next event instead of reporting invalid_state every pass.
+		ready, idle, err = d.current.Load().scheduler.StartOrderInTx(tx, works)
+		return err
 	})
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1002,13 +851,27 @@ func (d *daemon) releaseAll(ctx context.Context) {
 	}
 }
 
-// errorCode maps runtime errors to safe stable diagnostic codes.
+// subscriptionBudget is how long one pass goes on scanning subscriptions,
+// so many of them, or slow storage, hold up routing, timers and starts no
+// longer. The next pass carries on from where it stopped.
+const subscriptionBudget = time.Second
+
+func (d *daemon) reconcileSubscriptions(ctx context.Context, c *components) {
+	began := time.Now()
+	pass, err := c.scheduler.ReconcileSubscriptionsWhile(ctx, passLimit, func() bool { return time.Since(began) < subscriptionBudget })
+	if ctx.Err() != nil {
+		return
+	}
+	d.reportSubscriptions(pass, err)
+}
+
 // reportSubscriptions reports a subscription pass. Each dependency a filter
 // couldn't answer about is its own diagnostic, with its Wait as the subject
 // and the namespace, dependency and Event as the cause, so the held Work can
-// be found; one that answers again is cleared. Any other failure is the
+// be found; one that answers again, or whose dependency has ended, is
+// cleared, and one this pass didn't reach stands. Any other failure is the
 // pass's own.
-func (d *daemon) reportSubscriptions(err error) {
+func (d *daemon) reportSubscriptions(pass runtime.SubscriptionPass, err error) {
 	held := map[domain.ID]bool{}
 	var rest []error
 	for _, e := range joined(err) {
@@ -1028,8 +891,12 @@ func (d *daemon) reportSubscriptions(err error) {
 	d.mu.Lock()
 	var cleared []domain.ID
 	for key, code := range d.reported {
-		if id, ok := strings.CutPrefix(key, "subscription\x00"); ok && code == "dependency_filter_unavailable" && !held[domain.ID(id)] {
-			cleared = append(cleared, domain.ID(id))
+		id, ok := strings.CutPrefix(key, "subscription\x00")
+		if !ok || code != "dependency_filter_unavailable" || held[domain.ID(id)] {
+			continue
+		}
+		if wait := domain.ID(id); pass.Scanned[wait] || !pass.Active[wait] {
+			cleared = append(cleared, wait)
 		}
 	}
 	d.mu.Unlock()
@@ -1052,6 +919,7 @@ func joined(err error) []error {
 	return []error{err}
 }
 
+// errorCode maps runtime errors to safe stable diagnostic codes.
 func errorCode(err error) string {
 	var capacity *runtime.CapacityError
 	var route *runtime.RouteError
@@ -1110,19 +978,6 @@ func errorCode(err error) string {
 		return "invalid_state"
 	}
 	return "internal"
-}
-
-// collectArtifacts removes artifact content no attempt references once it
-// is older than ArtifactGrace (Scheduler.CollectArtifacts).
-func (d *daemon) collectArtifacts(ctx context.Context, c *components) {
-	if d.artifacts == nil {
-		return
-	}
-	if _, err := c.scheduler.CollectArtifacts(ctx, d.artifacts, d.now().Add(-d.o.ArtifactGrace)); err != nil && ctx.Err() == nil {
-		d.report("artifacts", "", errorCode(err))
-		return
-	}
-	d.clear("artifacts", "")
 }
 
 // reconcileEndpoints stops serving the toolbelt socket of every execution

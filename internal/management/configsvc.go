@@ -1,6 +1,7 @@
 package management
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -395,7 +396,8 @@ func (c *ConfigService) includes(previous []byte) config.Includes {
 }
 
 // Apply fully revalidates, checks hash and generation, saves the file
-// atomically (keeping last-good), then publishes the generation durably.
+// atomically (keeping last-good), then publishes the generation durably. A
+// publish that is refused or fails puts both files back as they were.
 //
 // hash is the candidate's FileHash and expected the generation it was
 // based on. Fragment applies to submitted includes don't stale either: a
@@ -427,9 +429,13 @@ func (c *ConfigService) Apply(ctx context.Context, data []byte, hash string, exp
 			c.mu.Unlock()
 			continue
 		}
-		err = config.SaveAtomic(c.path, data)
+		undo, err := config.SaveUndoable(c.path, data)
 		if err == nil {
-			err = c.publishLocked(ctx, snapshot, c.generation, record)
+			if err = c.publishLocked(ctx, snapshot, c.generation, record); err != nil && !c.committed(ctx, c.generation+1, snapshot) {
+				if uerr := undo(); uerr != nil {
+					err = errors.Join(err, fmt.Errorf("put the config file back: %w", uerr))
+				}
+			}
 		}
 		if err == nil {
 			c.fileGeneration = c.generation
@@ -445,6 +451,18 @@ func (c *ConfigService) Apply(ctx context.Context, data []byte, hash string, exp
 		return next, snapshot.Hash, nil
 	}
 	return 0, "", ErrGenerationConflict
+}
+
+// committed reports whether a publish that returned an error may have taken
+// effect all the same (a connection lost during the commit): the store holds
+// s as generation, or can't say. The saved file then stays, as it does after
+// a crash.
+func (c *ConfigService) committed(ctx context.Context, generation uint64, s *config.Snapshot) bool {
+	// A canceled request is no reason to leave a refused file behind.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	stored, normalized, err := StoredGeneration(ctx, c.store, c.now)
+	return err != nil || stored == generation && bytes.Equal(normalized, s.Normalized)
 }
 
 // Fragment reads the submitted include name from the committed generation.
@@ -581,6 +599,11 @@ func (c *ConfigService) publishLocked(ctx context.Context, s *config.Snapshot, e
 			return err
 		}
 		if err = tx.Put(configNamespace, "generation/"+u64(next), s.Normalized); err != nil {
+			return err
+		}
+		// The old admission_limit default is only in generations published
+		// before this version: a 10 in this one is the operator's.
+		if err = tx.Put(configNamespace, admissionDefaultMigrated, []byte("true")); err != nil {
 			return err
 		}
 		b, _ := json.Marshal(activation{Generation: next, Hash: s.Hash, ActivatedAt: c.now()})

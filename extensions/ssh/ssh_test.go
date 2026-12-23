@@ -332,6 +332,30 @@ func TestApplyComparesContent(t *testing.T) {
 	}
 }
 
+// A file whose name is as long as a name may be comes back (#1180).
+func TestApplyTakesALongName(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	ws := filepath.Join(tmp, "ws")
+	if err := os.Mkdir(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	long := filepath.Join(ws, strings.Repeat("n", 255))
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "." + long, Typeflag: tar.TypeReg, Size: 4, Mode: 0o644, ModTime: time.Unix(1_700_000_000, 0), Format: tar.FormatPAX})
+	_, _ = tw.Write([]byte("data"))
+	_ = tw.Close()
+	if err := Apply(&buf, map[string]bool{ws: true, long: true}, map[string]Entry{}, []string{ws}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, long); got != "data" {
+		t.Errorf("the file holds %q", got)
+	}
+	if entries, _ := os.ReadDir(ws); len(entries) != 1 {
+		t.Errorf("Apply left %v, want the one file", entries)
+	}
+}
+
 func TestStopAndRecover(t *testing.T) {
 	f := newFakeRemote(t)
 	ctx := context.Background()

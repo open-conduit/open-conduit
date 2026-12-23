@@ -23,8 +23,8 @@ func (d *daemon) act(kind string) func(context.Context, extension.ActRequest) (e
 		submit: func(ctx context.Context, name string, p extension.ActionProvider, call extension.ActionCall, key string) (domain.AcceptedEvent, bool, string, error) {
 			return d.current.Load().control.Act(ctx, name, p, call, key)
 		},
-		prior: func(ctx context.Context, scope domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error) {
-			return d.current.Load().control.PriorAction(ctx, scope, provider, action, key)
+		prior: func(ctx context.Context, scope, work domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error) {
+			return d.current.Load().control.PriorAction(ctx, scope, work, provider, action, key)
 		}}
 	return h.act(kind)
 }
@@ -62,7 +62,7 @@ type actHost struct {
 	submit    func(ctx context.Context, name string, p extension.ActionProvider, call extension.ActionCall, key string) (domain.AcceptedEvent, bool, string, error)
 	// prior is the Event an earlier request with the same provider,
 	// action and key produced (runtime.Control.PriorAction).
-	prior func(ctx context.Context, scope domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error)
+	prior func(ctx context.Context, scope, work domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error)
 	poke  func()
 }
 
@@ -92,7 +92,7 @@ func (h actHost) act(kind string) func(context.Context, extension.ActRequest) (e
 				sort.Strings(names)
 			}
 			for _, n := range names {
-				old, ok, err := h.prior(ctx, t.Scope.ID, n, r.Action, key)
+				old, ok, err := h.prior(ctx, t.Scope.ID, r.Work, n, r.Action, key)
 				if err != nil {
 					return extension.ActResult{}, err
 				}

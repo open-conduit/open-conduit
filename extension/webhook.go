@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"regexp"
 	"strings"
@@ -108,4 +109,25 @@ func VerifyForwardSignature(secret, method, target, forwardedAt, forwardID strin
 		return false
 	}
 	return hmac.Equal([]byte(sig), []byte(ForwardSignature(secret, method, target, forwardedAt, forwardID, body)))
+}
+
+// WebhookRefusal is the status to answer a webhook request with whose
+// delivery the host did not accept: 422 when err is ErrInvalid, since the
+// same delivery would be refused again however often it is sent, and
+// otherwise 503, so the sender tries again.
+func WebhookRefusal(err error) int {
+	if errors.Is(err, ErrInvalid) {
+		return http.StatusUnprocessableEntity
+	}
+	return http.StatusServiceUnavailable
+}
+
+// WorstRefusal is the error to answer a delivery handed to several sources
+// with, given the failure so far (nil for none) and another's: one worth
+// sending again for outranks one that isn't.
+func WorstRefusal(failed, err error) error {
+	if err == nil || failed != nil && WebhookRefusal(failed) == http.StatusServiceUnavailable {
+		return failed
+	}
+	return err
 }

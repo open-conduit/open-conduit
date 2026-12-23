@@ -270,12 +270,14 @@ func (p *Provider) pull(ctx context.Context, dctx string, f *pull) {
 // checks from inside it, with the gateway image's probe, that the gateway
 // alias resolves, no outside name does, and neither the network's bridge
 // address, the default bridge's nor host.docker.internal reaches a port the
-// host is listening on. It fails if the daemon gives the network IPv6.
+// host is listening on. It fails if the daemon gives the network IPv6. It
+// removes what it made, and what an earlier one cut short left.
 func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	name := "oc-preflight-" + hex.EncodeToString(b)
-	labels := map[string]string{extension.ContainerLabelHost: p.o.Host}
+	p.sweepPreflights(ctx, dctx)
+	labels := map[string]string{extension.ContainerLabelHost: p.o.Host, labelPreflight: strconv.FormatInt(p.o.Now().Unix(), 10)}
 	if err := p.createNetwork(ctx, dctx, networkArgs(name, labels, true)); err != nil {
 		return "preflight_failed", fmt.Errorf("could not make an internal network: %v", err)
 	}
@@ -324,6 +326,9 @@ func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 	}
 	user := fmt.Sprintf("%d:%d", p.o.UID, p.o.GID)
 	hard := []string{"--rm", "--network", name, "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", user}
+	for _, k := range sortedKeys(labels) {
+		hard = append(hard, "--label", k+"="+labels[k])
+	}
 	if _, err := p.docker(ctx, dctx, append(append([]string{"run", "-d", "--name", name + "-gw", "--network-alias", GatewayAlias}, hard...), p.o.Gateway, "serve", "--listen", ":"+GatewayPort)...); err != nil {
 		return "preflight_failed", fmt.Errorf("could not start the gateway image: %v", err)
 	}
@@ -346,6 +351,37 @@ func (p *Provider) Preflight(ctx context.Context, dctx string) (string, error) {
 		return "preflight_failed", fmt.Errorf("an internal network is not closed: a container reached a host port")
 	}
 	return "", nil
+}
+
+// sweepPreflights removes this host's preflight containers and networks that
+// a preflight cut short (its process killed) left behind. A failure is left
+// for the next preflight: it says nothing about whether this one passes.
+func (p *Provider) sweepPreflights(ctx context.Context, dctx string) {
+	stale := func(stamp string) bool {
+		at, err := strconv.ParseInt(stamp, 10, 64)
+		return err == nil && p.o.Now().Sub(time.Unix(at, 0)) > preflightStale
+	}
+	for _, host := range p.hostLabels() {
+		out, err := p.docker(ctx, dctx, "ps", "--all", "--filter", "label="+extension.ContainerLabelHost+"="+host, "--filter", "label="+labelPreflight,
+			"--format", "{{.ID}}|{{.Label \""+labelPreflight+"\"}}")
+		if err != nil {
+			return
+		}
+		for _, line := range strings.Fields(string(out)) {
+			if id, stamp, _ := strings.Cut(line, "|"); stale(stamp) {
+				_, _ = p.docker(ctx, dctx, "rm", "--force", id)
+			}
+		}
+	}
+	networks, err := p.objects(ctx, dctx, objectNetwork, "label="+labelPreflight)
+	if err != nil {
+		return
+	}
+	for _, n := range networks {
+		if p.hosts().Owns(n.labels[extension.ContainerLabelHost]) && stale(n.labels[labelPreflight]) {
+			_, _ = p.docker(ctx, dctx, "network", "rm", n.name)
+		}
+	}
 }
 
 // sharedPath writes a file into dir from a container running as the

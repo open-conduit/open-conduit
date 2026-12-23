@@ -226,8 +226,25 @@ func recurrences(xs []*installed) map[string]runtime.RecurrenceFunc {
 	return r
 }
 
-// stopRunning stops every running package (the daemon's shutdown).
-func (d *daemon) stopRunning() { stopAll(d.extensionPackages()) }
+// flushTimeout bounds the wait for the telemetry still queued when the
+// daemon stops.
+const flushTimeout = 5 * time.Second
+
+// stopRunning stops every running package (the daemon's shutdown). flush
+// runs first, while the packages can still receive what it sends. They then
+// leave the running set before their processes stop, so telemetry recorded
+// while they stop still reaches the host's own exporters and is never sent
+// to a stopped package.
+func (d *daemon) stopRunning(flush func(context.Context)) {
+	ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+	flush(ctx)
+	cancel()
+	d.external.mu.Lock()
+	stopping := d.external.packages
+	d.external.packages = nil
+	d.external.mu.Unlock()
+	stopAll(stopping)
+}
 
 // stopAll stops packages at once and waits for the slowest, as they start
 // at once: each package's process is told to go and given time to exit,
@@ -257,24 +274,26 @@ func (d *daemon) configurePackages(ctx context.Context) {
 // own registration names, and only producing its own Event families. A
 // source's namespace is the operator's to choose (a schedule entry's
 // `namespace`); the ingress refuses one another source holds. A source the
-// package declared before and no longer declares is unregistered first, so
-// an entry the generation renamed or moved to another scope hands its
-// namespace to its new name at this boundary. A source still declared keeps
-// its registration until restart or until its package stops
-// (detachPackages), which unregisters it.
+// package declared before and no longer declares, or now declares for
+// another namespace or scope, is unregistered first, so an entry the
+// generation renamed, moved to another scope or pointed at another account
+// is handed over at this boundary. A source declared as before keeps its
+// registration until restart or until its package stops (detachPackages),
+// which unregisters it.
 func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 	if d.ingress == nil {
 		return
 	}
 	name := x.Name()
-	declared := make(map[string]bool, len(sources))
+	keep := make(map[string]bool, len(sources))
+	declared := make(map[string]extension.Source, len(sources))
 	for _, s := range sources {
-		declared[s.Name] = true
+		keep[s.Name], declared[s.Name] = true, s.Source
 	}
 	d.external.mu.Lock()
 	var dropped []string
-	for registered := range d.external.sources {
-		if protocol.SourceNamespace(name, registered) && !declared[registered] {
+	for registered, source := range d.external.sources {
+		if protocol.SourceNamespace(name, registered) && (!keep[registered] || declared[registered] != source) {
 			dropped = append(dropped, registered)
 			delete(d.external.sources, registered)
 		}
@@ -282,10 +301,11 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 	d.external.mu.Unlock()
 	for _, s := range dropped {
 		d.ingress.Unregister(s)
-		d.log.Info("extension ingress unregistered: the generation no longer declares it", "extension", name, "name", s)
+		d.log.Info("extension ingress unregistered: the generation no longer declares this source", "extension", name, "name", s)
 	}
 	// A refusal of a source no longer declared is over too.
-	d.clearIngressRefusals(name, declared)
+	d.clearIngressRefusals(name, keep)
+	var pending []ingressSource
 	for _, s := range sources {
 		if !protocol.SourceNamespace(name, s.Name) || s.Ingress == nil || !ownFamilies(x, s.Ingress.Spec()) {
 			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID}, "not_own")
@@ -293,31 +313,62 @@ func (d *daemon) registerSources(x *installed, sources []ingressSource) {
 		}
 		d.external.mu.Lock()
 		if d.external.sources == nil {
-			d.external.sources = map[string]bool{}
+			d.external.sources = map[string]extension.Source{}
 		}
-		done := d.external.sources[s.Name]
-		d.external.sources[s.Name] = true
+		_, done := d.external.sources[s.Name]
+		if !done {
+			d.external.sources[s.Name] = s.Source
+		}
 		d.external.mu.Unlock()
-		if done {
+		if !done {
+			pending = append(pending, s)
+		}
+	}
+	// A name is refused while it is stored for a namespace another entry
+	// declares. That entry's own registration, later in the list, moves the
+	// namespace to its name and frees this one, so what was refused is tried
+	// again for as long as others register.
+	for progress := true; progress && len(pending) > 0; {
+		progress = false
+		var refused []ingressSource
+		var refusals []error
+		for _, s := range pending {
+			err := d.registerSource(name, s)
+			if err != nil {
+				refused, refusals = append(refused, s), append(refusals, err)
+				continue
+			}
+			progress = true
+		}
+		pending = refused
+		if progress {
 			continue
 		}
-		interval := s.Interval
-		if interval < time.Second {
-			interval = time.Minute
-			if snapshot, _ := d.extensionSnapshot(); snapshot != nil && snapshot.Settings.ReconcileSeconds > 0 {
-				interval = time.Duration(snapshot.Settings.ReconcileSeconds) * time.Second
-			}
-		}
-		if err := d.ingress.Register(d.lifetime(), s.Name, s.Source, s.Ingress, interval); err != nil {
+		for n, s := range refused {
 			d.external.mu.Lock()
 			delete(d.external.sources, s.Name)
 			d.external.mu.Unlock()
-			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID, detail: ingressConflict(err)}, errorCode(err), err.Error())
-			continue
+			d.reportIn("extension_ingress", domain.ID(s.Name), diagnosis{scope: s.Source.ScopeID, detail: ingressConflict(refusals[n])}, errorCode(refusals[n]), refusals[n].Error())
 		}
-		d.clear("extension_ingress", domain.ID(s.Name))
-		d.log.Info("extension ingress registered", "extension", name, "name", s.Name, "namespace", s.Source.Namespace)
 	}
+}
+
+// registerSource registers one of a package's sources with the ingress, at
+// the host's reconcile interval when it declares none.
+func (d *daemon) registerSource(pkg string, s ingressSource) error {
+	interval := s.Interval
+	if interval < time.Second {
+		interval = time.Minute
+		if snapshot, _ := d.extensionSnapshot(); snapshot != nil && snapshot.Settings.ReconcileSeconds > 0 {
+			interval = time.Duration(snapshot.Settings.ReconcileSeconds) * time.Second
+		}
+	}
+	if err := d.ingress.Register(d.lifetime(), s.Name, s.Source, s.Ingress, interval); err != nil {
+		return err
+	}
+	d.clear("extension_ingress", domain.ID(s.Name))
+	d.log.Info("extension ingress registered", "extension", pkg, "name", s.Name, "namespace", s.Source.Namespace)
+	return nil
 }
 
 // clearIngressRefusals clears the ingress refusals reported for a
@@ -337,17 +388,16 @@ func (d *daemon) clearIngressRefusals(pkg string, keep map[string]bool) {
 	}
 }
 
-// sourceDeclared reports whether a running package's latest configure
-// result declares the ingress source name: whether the active generation
-// still has the entry. The ingress moves a namespace stored for another
-// scope only away from a name it doesn't declare.
-func (d *daemon) sourceDeclared(name string) bool {
+// declaredSources are the ingress sources the running packages' latest
+// configure results declare, each name with its namespace: the active
+// generation's entries. The ingress passes on only what the store holds for
+// an entry that isn't among them.
+func (d *daemon) declaredSources() map[string]string {
+	out := map[string]string{}
 	for _, x := range d.extensionPackages() {
-		if protocol.SourceNamespace(x.Name(), name) && x.declares(name) {
-			return true
-		}
+		x.declared(out)
 	}
-	return false
+	return out
 }
 
 // sourceMoved records an ingress namespace that passed to a renamed or
@@ -356,6 +406,14 @@ func (d *daemon) sourceDeclared(name string) bool {
 func (d *daemon) sourceMoved(m runtime.IngressMove) {
 	d.log.Info("extension ingress moved", "namespace", m.Namespace, "from", m.From, "to", m.To, "from_scope", string(m.FromScope), "to_scope", string(m.ToScope))
 	d.capture(d.lifetime(), "ingress.moved", map[string]any{"namespace": m.Namespace, "from": m.From, "to": m.To, "from_scope": string(m.FromScope), "to_scope": string(m.ToScope)})
+}
+
+// sourceReassigned records an entry's name that passed to another
+// namespace: from now on the entry's Events are the new account's, and the
+// old one's checkpoint and history wait for an entry that declares it.
+func (d *daemon) sourceReassigned(r runtime.IngressReassignment) {
+	d.log.Info("extension ingress reassigned", "name", r.Name, "from", r.From.Namespace, "to", r.To.Namespace, "from_scope", string(r.From.ScopeID), "to_scope", string(r.To.ScopeID))
+	d.capture(d.lifetime(), "ingress.reassigned", map[string]any{"name": r.Name, "from": r.From.Namespace, "to": r.To.Namespace, "from_scope": string(r.From.ScopeID), "to_scope": string(r.To.ScopeID)})
 }
 
 // ownFamilies reports whether an ingress produces only the package's own

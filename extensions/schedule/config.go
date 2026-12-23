@@ -88,8 +88,8 @@ type Job struct {
 
 // Trigger runs a job on deliveries. Events are the code host's event names,
 // optionally with an action ("push", "release.published"); Branches limits
-// ref-carrying events to branch globs; Paths limits a push to those changing
-// a matching file (GitHub Actions rules, ! negates); Conclusions limits a
+// ref-carrying events to matching branches and Paths a push to those changing
+// a matching file (both by GitHub Actions rules, ! negates); Conclusions limits a
 // finished check suite or run to those ending one of these ways ("failure",
 // "timed_out"). Webhook accepts custom POSTs at the job's signed URL.
 type Trigger struct {
@@ -266,6 +266,8 @@ func (j Job) Validate() *extension.ConfigError {
 	if j.Cron != "" {
 		if strings.HasPrefix(j.Cron, "TZ=") || strings.HasPrefix(j.Cron, "CRON_TZ=") {
 			ce.Add("/cron", "time_zone_in_cron", "set the time zone with time_zone, not in cron")
+		} else if strings.HasPrefix(strings.TrimSpace(j.Cron), "@every") {
+			ce.Add("/cron", "interval_in_cron", "cron takes no @every; for an interval set every_minutes instead, such as every_minutes: 420 for every 7 hours")
 		} else if _, err := j.Schedule(); err != nil {
 			ce.Add("/cron", "invalid_cron", "cron must be a standard five-field schedule (minute hour day-of-month month day-of-week), such as 0 9 * * 1-5")
 		}
@@ -288,16 +290,8 @@ func (j Job) Validate() *extension.ConfigError {
 				ce.Add(extension.ConfigPointer("on", "events", i), "empty_event", "an event is a code-host event name, optionally with an action, such as push or release.published")
 			}
 		}
-		for i, b := range j.On.Branches {
-			if b == "" {
-				ce.Add(extension.ConfigPointer("on", "branches", i), "empty_branch", "a branch pattern must not be empty")
-			}
-		}
-		for i, p := range j.On.Paths {
-			if strings.TrimPrefix(p, "!") == "" {
-				ce.Add(extension.ConfigPointer("on", "paths", i), "empty_path", "a path pattern must not be empty")
-			}
-		}
+		validateGlobs(ce, "branches", "branch", j.On.Branches)
+		validateGlobs(ce, "paths", "path", j.On.Paths)
 		for i, c := range j.On.Conclusions {
 			if !slices.Contains(Conclusions, strings.ToLower(c)) {
 				ce.Add(extension.ConfigPointer("on", "conclusions", i), "unknown_conclusion", "not a check conclusion; use "+strings.Join(Conclusions, ", "))
@@ -308,6 +302,24 @@ func (j Job) Validate() *extension.ConfigError {
 		}
 	}
 	return ce
+}
+
+// validateGlobs adds what is wrong with the patterns of on.<field>, each of
+// which names a branch or a path (noun).
+func validateGlobs(ce *extension.ConfigError, field, noun string, patterns []string) {
+	takes := len(patterns) == 0
+	for i, p := range patterns {
+		glob, neg := strings.CutPrefix(p, "!")
+		takes = takes || !neg
+		if glob == "" {
+			ce.Add(extension.ConfigPointer("on", field, i), "empty_"+noun, "a "+noun+" pattern must not be empty")
+		} else if _, err := globRe(glob); err != nil {
+			ce.Add(extension.ConfigPointer("on", field, i), "invalid_"+noun, "this "+noun+" pattern can't be read: close each [ with ], put characters or a forward range such as a-z in it, and don't end with a backslash")
+		}
+	}
+	if !takes {
+		ce.Add(extension.ConfigPointer("on", field), "only_negated", "every pattern starts with !, so none takes a "+noun+"; put one that does first, such as **")
+	}
 }
 
 // ParseExtension decodes and validates an entry. secretNames are the entry's

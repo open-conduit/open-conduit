@@ -668,6 +668,11 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 		if d.Match && !d.Deliver.Valid() {
 			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: unknown delivery %q", extension.ErrInvalid, d.Deliver)}
 		}
+		if d.Match && !storable(s, d) {
+			// It would be refused again: fail the Event now rather than
+			// each time its Work is stored.
+			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: a Work ID, kind, correlation key or context that can't be stored", extension.ErrInvalid)}
+		}
 		if d.Match {
 			// A display is optional: one over the limits is dropped and
 			// recorded, never allowed to stop the Work receiving input.
@@ -688,6 +693,23 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 		}
 	}
 	return
+}
+
+// storable reports whether the Work d describes can be stored
+// (storage.CheckNewWork), leaving out what is stored already: the Work the
+// Event is for, that Work's keys and the Event's own.
+func storable(s routeSnapshot, d extension.RouteDecision) bool {
+	w := domain.Work{ID: d.CreateID, Kind: d.Kind, Context: d.Context}
+	if s.work != nil && s.work.ID == d.CreateID {
+		w.ID = ""
+	}
+	for _, k := range d.AttachKeys {
+		if own := s.event.Event.CorrelationKey; own != nil && *own == k || s.work != nil && containsKey(*s.work, k) {
+			continue
+		}
+		w.CorrelationKeys = append(w.CorrelationKeys, k)
+	}
+	return storage.CheckNewWork(w) == nil
 }
 
 // setDisplay replaces the Work's display with a route's, when it gave one.
@@ -1397,11 +1419,11 @@ func pendingInputs(tx storage.Tx, work domain.ID) (out []QueuedInput, err error)
 	return out, nil
 }
 
-// QueuedWork is the set of Work with input queued, keyed by the identity
-// queueKey files each Work's input under. HasQueued answers for one Work.
-type QueuedWork map[string]bool
+// QueuedWork is the oldest input queued for each Work that has any, keyed by
+// the identity queueKey files the Work's input under.
+type QueuedWork map[string]QueuedInput
 
-// QueuedWorkInTx reads which Work has input queued in one List of the
+// QueuedWorkInTx reads each Work's oldest queued input in one List of the
 // queue, however many Work there are, where PendingInputsInTx for each
 // would be a read per Work (#1033). It never consumes input.
 func QueuedWorkInTx(tx storage.Tx) (QueuedWork, error) {
@@ -1411,14 +1433,26 @@ func QueuedWorkInTx(tx storage.Tx) (QueuedWork, error) {
 	}
 	out := QueuedWork{}
 	for _, entry := range entries {
-		if i := strings.IndexByte(entry.Key, '/'); i > 0 {
-			out[entry.Key[:i]] = true
+		i := strings.IndexByte(entry.Key, '/')
+		if i <= 0 {
+			continue
+		}
+		var input QueuedInput
+		if err = json.Unmarshal(entry.Value, &input); err != nil {
+			return nil, err
+		}
+		if oldest, ok := out[entry.Key[:i]]; !ok || input.Sequence < oldest.Sequence {
+			out[entry.Key[:i]] = input
 		}
 	}
 	return out, nil
 }
 
-func (q QueuedWork) HasQueued(work domain.ID) bool { return q[identity(string(work))] }
+// Oldest is the Work's oldest unread input, if it has any.
+func (q QueuedWork) Oldest(work domain.ID) (QueuedInput, bool) {
+	input, ok := q[identity(string(work))]
+	return input, ok
+}
 func (r *Router) PendingInputs(ctx context.Context, work domain.ID) (out []QueuedInput, err error) {
 	err = r.transact(ctx, nil, func(tx storage.Tx) error { var e error; out, e = pendingInputs(tx, work); return e })
 	return

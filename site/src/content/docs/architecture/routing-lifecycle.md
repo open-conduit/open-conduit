@@ -20,7 +20,7 @@ One Event whose route fails must not hold its Work for ever: unrouted input bloc
 | `handler_missing` | the route's handler isn't registered (its extension was removed) | no |
 | `binding_invalid` | the route's binding is gone or can't take its policy | no |
 | `policy_invalid` | the route's active policy is unknown, or unsupported with no fallback | no |
-| `handler_invalid` | the handler said the input is malformed (`extension.ErrInvalid`) | no |
+| `handler_invalid` | the handler said the input is malformed (`extension.ErrInvalid`), or its decision names a Work ID, kind, key or context that can't be stored (`storage.CheckNewWork`) | no |
 | `handler_failed` | the handler returned another error (an installed extension restarting) | yes |
 | `handler_timeout` | no decision within `RouterOptions.RouteTimeout` (default 5s; the daemon's `serve --call-timeout`) | yes |
 | `handler_panic` | the handler panicked; the error carries the panic and its stack | no |

@@ -364,6 +364,24 @@ func newFlags(name string, names ...string) *flags {
 }
 func (f *flags) get(n string) string { return *f.values[n] }
 
+// given is the flags that were set, as arguments with their parsed values,
+// leaving out the names in except.
+func (f *flags) given(except ...string) []string {
+	var out []string
+	f.fs.Visit(func(g *flag.Flag) {
+		if slices.Contains(except, g.Name) {
+			return
+		}
+		if b, ok := g.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+			// A boolean takes its value only after "=".
+			out = append(out, "--"+g.Name+"="+g.Value.String())
+			return
+		}
+		out = append(out, "--"+g.Name, g.Value.String())
+	})
+	return out
+}
+
 // repeated is a flag given once per value, in order (--artifacts-arg).
 func (f *flags) repeated(n string) *[]string {
 	var out []string

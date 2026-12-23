@@ -78,10 +78,12 @@ A request that gets no usable reply ends the attempt as failed, and the loop nev
 | `5xx` or `408` without one, no connection, no reply within `timeout_seconds`, a reply that isn't a Chat Completions object | `provider_unavailable`, `timeout`, `malformed_reply` | An ordinary failure, retried on the runtime's retry delays |
 | A refusal naming the context length | `context_limit` | An ordinary failure. The next turn starts a fresh conversation from the note. |
 | `401`, `403` or `404`, or an error in a 200 body with one of those codes | `auth`, `not_found` | `Permanent`: the key or the model is wrong, so no retry is armed |
-| `402`, an error in a 200 body with that code, or a refusal whose message names the quota, credit balance or billing | `no_credit` | `Permanent` for a `401`, `402` or `403`. A quota refused as a `429` is retried as a rate limit is. |
+| `402`, an error in a 200 body with that code, or a refusal whose message names the quota, credit balance or billing | `no_credit` | `Permanent`, except that a quota refused as a `429` is retried as a rate limit is, since some providers word a per-minute quota that way. |
 | Any other `4xx` | `request_refused` | An ordinary failure |
 | Interrupt or stop | `interrupted`, `stopped` | As the control decides |
 | A bad config, an unresolved key or a header holding a selected secret | `invalid_config` | `Permanent` |
+
+What makes a refusal a rate limit, no credit or a refused key, and its wording, is in `extensions/modelprovider`, which the Codex and Claude Code executors share.
 
 A rate limit or outage that says nothing about when to come back carries no hint: core waits 30 minutes for a hint with no reset time, which is right for a usage limit and wrong for a moment's 429 or 503. On standing Work, such as a scheduled job, an ordinary failure arms no retry, so its next trigger is its retry.
 

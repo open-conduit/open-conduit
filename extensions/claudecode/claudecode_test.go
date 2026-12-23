@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,6 +26,58 @@ func TestSharedExecutorConformance(t *testing.T) {
 	h.mode("review")
 	r, _ := h.request("work/c", "exec-conformance", 1, nil)
 	conformance.RunExecutor(t, func() extension.Executor { return h.executor() }, r)
+}
+
+// TestSharedUsageConformance: claude counts input read from and written to
+// the prompt cache apart from the rest, and a session's running totals.
+func TestSharedUsageConformance(t *testing.T) {
+	h := newHarness(t)
+	h.mode("review")
+	env := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_USAGE": fmt.Sprint(conformance.UsageUncached, conformance.UsageOutput, conformance.UsageCacheRead, conformance.UsageCacheWrite)}}
+	var turns []extension.RunRequest
+	for i := range 3 {
+		r, _ := h.request("work/u", "exec-usage-"+strconv.Itoa(i), 1, env)
+		turns = append(turns, r)
+	}
+	conformance.RunExecutorUsage(t, conformance.UsageFixture{Executor: func() extension.Executor { return h.executor() }, Requests: turns})
+}
+
+// TestProviderRefusals: a brief rate limit is retried on the runtime's
+// delays and holds no other turn; no credit and a bad key are for a person,
+// so they say so and spend no retries. Versions of claude that don't give
+// the HTTP status name the error instead.
+func TestProviderRefusals(t *testing.T) {
+	for _, old := range []string{"", "1"} {
+		for _, c := range []struct {
+			mode, reason, summary string
+			permanent             bool
+		}{
+			{"ratelimit", "rate_limit", "The model provider's rate limit was reached", false},
+			{"credit", "no_credit", "The model provider's account is out of credit", true},
+			{"badkey", "auth", "The model provider refused the API key", true},
+		} {
+			t.Run(c.mode+old, func(t *testing.T) {
+				h := newHarness(t)
+				h.mode(c.mode)
+				e := h.executor()
+				env := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_OLD": old}}
+				r, _ := h.request("work/r", "exec-r", 1, env)
+				res := h.run(e, r)
+				var d struct{ Reason, Detail, Remedy string }
+				if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Summary != c.summary || d.Reason != c.reason || d.Detail == "" || d.Remedy == "" || res.RetryHint != nil || res.Permanent != c.permanent {
+					t.Fatalf("%+v %s, hint %v, permanent %v", res.Outcome, res.Outcome.Data.Data, res.RetryHint, res.Permanent)
+				}
+				h.mode("review")
+				next, _ := h.request("work/other", "exec-other", 1, env)
+				if res := h.run(e, next); res.Outcome.Kind != domain.OutcomeHandoff {
+					t.Fatalf("the refusal held another turn: %+v", res.Outcome)
+				}
+			})
+		}
+	}
 }
 
 // TestSharedStateSweeperConformance: a segment directory of an execution
@@ -228,7 +281,7 @@ func TestTurnInvocationEnvironmentAndResult(t *testing.T) {
 	if strings.Contains(string(res.Outcome.Data.Data), "note 1") || strings.Contains(string(res.Outcome.Data.Data), "session") {
 		t.Fatalf("private continuity leaked into the outcome: %s", res.Outcome.Data.Data)
 	}
-	if res.Usage.Cost == nil || *res.Usage.Cost != 0.5 || res.Usage.Currency != "USD" || *res.Usage.InputTokens != 10 || *res.Usage.CachedTokens != 100 {
+	if res.Usage.Cost == nil || *res.Usage.Cost != 0.5 || res.Usage.Currency != "USD" || *res.Usage.InputTokens != 113 || *res.Usage.CachedTokens != 100 {
 		t.Fatalf("usage %+v", res.Usage)
 	}
 	if d.Transcript == "" || len(res.Artifacts) == 0 || !strings.Contains(string(h.art.data[d.Transcript]), `"type":"result"`) {

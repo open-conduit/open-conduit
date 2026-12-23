@@ -416,6 +416,11 @@ func validateDocument(doc *Document, reg Registry, mode policyMode) (*Snapshot, 
 			v.fail(ptr("settings/budgets", i)+"/scope", "unknown_scope", "budget names a scope that is not defined; use a scope id")
 		}
 	}
+	for i, f := range doc.Settings.StartFirst {
+		if _, ok := v.index[f.Scope]; f.Scope != "" && !ok {
+			v.fail(ptr("settings/start_first", i)+"/scope", "unknown_scope", "start_first names a scope that is not defined; use a scope id")
+		}
+	}
 	v.submittedIncludes()
 	v.tunnel(doc.Settings.Webhooks.Tunnel)
 	v.backupDestinations(doc.Settings.Backup.Destinations)
@@ -1389,6 +1394,7 @@ func (v *validator) snapshot() *Snapshot {
 		redacted: canonical(v.doc.normalized(true))}
 	s.Settings.RetryDelaysSeconds = slices.Clone(s.Settings.RetryDelaysSeconds)
 	s.Settings.Budgets = slices.Clone(s.Settings.Budgets)
+	s.Settings.StartFirst = slices.Clone(s.Settings.StartFirst)
 	s.Settings.Backup.TrustKeys = slices.Clone(s.Settings.Backup.TrustKeys)
 	s.Settings.Backup.Destinations = slices.Clone(s.Settings.Backup.Destinations)
 	s.Settings.SecretStore.Config = slices.Clone(s.Settings.SecretStore.Config)

@@ -40,7 +40,7 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show the Bitbucket repository, this Work's issue and branch, how a PR refers to the issue and the base branch.",
 			Input: extension.InputSchema[struct{}]()},
-		{Name: OpPRList, Summary: "List this Work's pull requests in any state: those from its branch or that mention its issue.",
+		{Name: OpPRList, Summary: "List this Work's pull requests in any state: those from its branch or whose description names its issue.",
 			Input: extension.InputSchema[struct{}]()},
 		{Name: OpPRView, Summary: "Read a pull request with its description and every comment, inline comments included.",
 			Input: extension.InputSchema[prViewInput]()},
@@ -138,7 +138,7 @@ func refusal(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	case errors.As(err, &status) && status.Status >= 400 && status.Status < 500:
-		return refuse("bitbucket_refused", "Bitbucket refused the request (HTTP %d)", status.Status)
+		return refuse("bitbucket_refused", "Bitbucket refused the request (HTTP %d)%s", status.Status, tracker.RefusalReason(err))
 	}
 	return refuse("bitbucket_unavailable", "Bitbucket could not be reached or answered with an error; try again")
 }
@@ -238,6 +238,7 @@ func viewPull(p rawPR) pullView {
 	return pullView{Number: p.ID, Title: p.Title, State: state, Head: p.Source.Branch.Name, Base: p.Destination.Branch.Name, SHA: p.Source.Commit.Hash, URL: p.Links.HTML.Href}
 }
 
+// pulls lists the Work's PRs in any state.
 func (t *Tools) pulls(ctx context.Context, b *bound) ([]rawPR, error) {
 	if b.issue == "" {
 		p, err := b.src.Client.Pull(ctx, b.src.Settings, b.pr)
@@ -246,7 +247,28 @@ func (t *Tools) pulls(ctx context.Context, b *bound) ([]rawPR, error) {
 		}
 		return []rawPR{p}, nil
 	}
-	return b.src.Client.PullsFor(ctx, b.src.Settings, b.branch(), b.issue)
+	found, err := b.src.Client.PullsFor(ctx, b.src.Settings, b.branch(), b.issue)
+	if err != nil {
+		return nil, err
+	}
+	// The search matches text, so PROJ-1 also finds a PR that mentions
+	// PROJ-12, or one of another issue that only mentions this one.
+	var out []rawPR
+	for _, p := range found {
+		if b.owns(p) {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// owns reports whether a PR belongs to the Work: its issue is the Work's, by
+// the rule that keys the PR's news, or it is the Work's own PR.
+func (b *bound) owns(p rawPR) bool {
+	if b.issue == "" {
+		return p.ID == b.pr
+	}
+	return b.src.Settings.IssueOf(p.Source.Branch.Name, p.Title, p.Description) == b.issue
 }
 
 func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -274,10 +296,10 @@ func (t *Tools) owned(ctx context.Context, b *bound, number int) (rawPR, error) 
 	if err != nil {
 		return rawPR{}, err
 	}
-	if b.issue != "" && b.src.Settings.IssueOf(p.Source.Branch.Name, p.Title, p.Description) != b.issue {
-		return rawPR{}, refuse("not_this_issue", "PR #%d does not belong to %s", number, b.issue)
-	}
-	if b.issue == "" && number != b.pr {
+	if !b.owns(p) {
+		if b.issue != "" {
+			return rawPR{}, refuse("not_this_issue", "PR #%d does not belong to %s", number, b.issue)
+		}
 		return rawPR{}, refuse("not_this_issue", "PR #%d is not this Work's", number)
 	}
 	return p, nil

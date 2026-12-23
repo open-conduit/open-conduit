@@ -93,11 +93,26 @@ func projectAdditions(root, playbook string) string {
 	if playbook == "" || playbook == "-" || root == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(root, AdditionsDir, playbook+".md"))
+	data, err := os.ReadFile(filepath.Join(root, additionsFile(playbook)))
 	if err != nil {
 		return ""
 	}
 	return stripFrontmatter(string(data))
+}
+
+// additionsFile is a playbook's additions, relative to the checkout.
+func additionsFile(playbook string) string {
+	return filepath.ToSlash(filepath.Join(AdditionsDir, playbook+".md"))
+}
+
+// siteAdditions are a playbook's additions as the provider read them from
+// a workspace at a site (extension.Resource.Files), which the host can't
+// read itself.
+func siteAdditions(files map[string]string, playbook string) string {
+	if playbook == "" || playbook == "-" {
+		return ""
+	}
+	return stripFrontmatter(files[additionsFile(playbook)])
 }
 
 // withAdditions adds a project's additions to a turn's body.

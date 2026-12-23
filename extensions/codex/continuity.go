@@ -36,6 +36,10 @@ type thread struct {
 	// ended. Only then does its absence later mean the session is gone: the
 	// file is codex's own, and a codex that keeps it elsewhere still resumes.
 	Filed bool `json:"filed,omitempty"`
+	// Total is the thread's running token total when the last turn ended, so
+	// the next is charged only what it adds. Nil in a record an earlier
+	// version wrote.
+	Total *Tokens `json:"total,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
 }
@@ -128,37 +132,38 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 	return t, err
 }
 
-// saveThread records the thread a segment ran on, the context it ended
-// with and whether its session file was there, and the turn's handoff note
-// when it gave one (a turn without a status keeps the earlier note). A
-// segment superseded by a later attempt or epoch that has recorded its own
-// changes nothing.
-func (e *Executor) saveThread(ctx context.Context, work, scope domain.ID, by writer, id, note string, context int64, filed bool) error {
+// saveThread records the thread a segment ran on as the turn left it: its
+// context, running total and whether its session file was there, and the
+// turn's handoff note when it gave one (a turn without a status keeps the
+// earlier note). A segment superseded by a later attempt or epoch that has
+// recorded its own changes nothing.
+func (e *Executor) saveThread(ctx context.Context, ended thread) error {
 	now := e.o.Now()
+	ended.At = now.UTC()
 	var onDisk bool
 	err := e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		var t thread
 		var err error
-		if t, onDisk, err = e.readThread(tx, work); err != nil {
+		if t, onDisk, err = e.readThread(tx, ended.Work); err != nil {
 			return err
 		}
-		if by.before(t.By) {
+		if ended.By.before(t.By) {
 			return nil
 		}
-		if scope != "" {
-			t.Scope = scope
+		next := ended
+		if next.Scope == "" {
+			next.Scope = t.Scope
 		}
-		if note != "" {
-			t.Handoff = note
+		if next.Handoff == "" {
+			next.Handoff = t.Handoff
 		}
-		t.Thread, t.At, t.Context, t.Filed, t.By = id, now.UTC(), context, filed, by
-		return putThread(tx, t)
+		return putThread(tx, next)
 	})
 	if err != nil {
 		return fmt.Errorf("record the Work's codex thread: %w", err)
 	}
 	if onDisk {
-		_ = os.Remove(e.threadPath(work))
+		_ = os.Remove(e.threadPath(ended.Work))
 	}
 	return nil
 }

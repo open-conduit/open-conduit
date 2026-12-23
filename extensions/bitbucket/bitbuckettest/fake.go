@@ -57,6 +57,10 @@ type Fake struct {
 	Hooks    map[string]map[string]any
 	Calls    map[string]int
 	PageSize int
+	// RefuseWrite turns the next comment down with this status (429 with
+	// Retry-After) and WriteReason, making nothing.
+	RefuseWrite int
+	WriteReason string
 	// LoseCommentResponse creates the next comments but answers 502.
 	LoseCommentResponse int
 	seq                 int
@@ -258,6 +262,13 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case len(rest) == 1:
 			f.write(w, 200, f.prJSON(pr))
+		case len(rest) == 2 && rest[1] == "comments" && r.Method == http.MethodPost && f.RefuseWrite != 0:
+			status := f.RefuseWrite
+			f.RefuseWrite = 0
+			if status == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			f.write(w, status, map[string]any{"type": "error", "error": map[string]any{"message": "Bad request", "fields": map[string]any{"content": []string{f.WriteReason}}}})
 		case len(rest) == 2 && rest[1] == "comments" && r.Method == http.MethodPost:
 			f.Calls["comment"]++
 			f.seq++

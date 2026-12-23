@@ -353,10 +353,9 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 		n++
 		text := plainLine(line)
 		err := p.o.Client.UpdateMessage(ctx, Update{Channel: o.rec.Channel, TS: o.rec.TS, Text: text, Blocks: closedBlocks(o.rec.Shown, line)})
-		var refused *APIError
 		var rate *RateLimitError
 		switch {
-		case errors.As(err, &refused) && (refused.Code == "message_not_found" || refused.Code == "channel_not_found"):
+		case messageGone(err):
 			// Deleted in Slack: nothing is left to change.
 		case errors.As(err, &rate):
 			return n, append(codes, "prompt:rate_limited"), err

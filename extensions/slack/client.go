@@ -43,6 +43,14 @@ type APIError struct{ Method, Code, Detail string }
 
 func (e *APIError) Error() string { return "slack " + e.Method + ": " + e.Code }
 
+// messageGone reports whether Slack refused a call because the message it
+// names, or its channel, was deleted: nothing is left to change, and asking
+// again changes nothing.
+func messageGone(err error) bool {
+	var a *APIError
+	return errors.As(err, &a) && (a.Code == "message_not_found" || a.Code == "channel_not_found")
+}
+
 // StatusError is a non-2xx HTTP answer that was not a rate limit.
 type StatusError struct {
 	Method string

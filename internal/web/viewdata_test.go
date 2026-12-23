@@ -229,6 +229,40 @@ func (unreadable) WorksWithRuns(context.Context, url.Values, bool) (client.Page[
 	return client.Page[client.Work]{}, errUnreadable
 }
 
+// fillShell gives the example what its Admin pages and an extension's page
+// show, with names as long as real ones, so a narrow screen shows what
+// doesn't fit.
+func fillShell(f *fake) {
+	at := func(ago time.Duration) string { return exampleNow.Add(-ago).Format(time.RFC3339) }
+	f.config = &client.Config{Generation: "12", Hash: "sha256:abc", Connections: []client.ConfigConnection{{ID: "github", Type: "github"}}, Scopes: []client.ConfigScope{ghScope()}}
+	f.secrets = []client.Secret{
+		{Name: "openrouter", Store: "keyring", Reference: "keyring:openrouter", Resolves: true, ReferencedBy: []string{"/scopes/2/secret_refs/openrouter"}, Removable: true},
+		{Name: "github_app_private_key", Store: "file", Reference: "file:github_app_private_key", ReferencedBy: []string{"/connections/github/secret_refs/private_key"}, Failure: "permission denied", Removable: true},
+		{Name: "slack-bot-token", Store: "file", Reference: "file:slack-bot-token", Resolves: true, Removable: true},
+	}
+	f.operators = []client.Operator{
+		{TokenID: "tok-1", Name: "priya@acme.example", Role: "admin", CreatedAt: at(24 * time.Hour)},
+		{TokenID: "tok-2", Name: "local", Role: "admin", CreatedAt: at(50 * time.Hour), ExpiresAt: at(-24 * time.Hour), RevokedAt: at(time.Hour)},
+	}
+	f.doctor = &client.Doctor{State: "degraded", Checks: []client.Check{
+		{Name: "storage.transaction_hold", Status: "ok", Code: "transaction_hold_ok", Detail: "The longest write transaction took 12ms"},
+		{Name: "connection.github.credentials", Status: "warning", Code: "secret_unresolved", Detail: "A secret this connection uses doesn't resolve", Items: []string{"/connections/github/secret_refs/private_key"}},
+	}}
+	f.pages = []client.ExtensionPage{{Extension: "setup", ID: "setup", Title: "Setup", Summary: "Change what Open Conduit does with an agent's help.", Entry: "setup", WorkKind: "setup.session", Start: "start", Compose: []string{"message"}, Route: "setup"}}
+	f.config.Scopes[0].Extensions = append(f.config.Scopes[0].Extensions, client.ConfigExtension{Name: "setup", Type: "setup"})
+	const id = "setup/shop/abc"
+	f.work[id] = client.Work{ID: id, Kind: "setup.session", ScopeID: f.config.Scopes[0].ID, State: "waiting", Revision: "3", CreatedAt: at(time.Hour), UpdatedAt: at(time.Minute)}
+	act := func(id, label string) client.Action {
+		return client.Action{Provider: f.config.Scopes[0].ID + "/setup", ID: id, Label: label, Prompt: label}
+	}
+	f.actions[id] = []client.Action{act("message", "Send the agent a message"), act("approve_c1", "Approve c1"), act("reject_c1", "Reject c1")}
+	f.panels[id] = []client.Panel{{Provider: f.config.Scopes[0].ID + "/setup", ID: "access", Title: "Model and access", Sections: []client.PanelSection{
+		{Table: &client.PanelTable{Columns: []string{"Repository", "Permission", "Granted by"}, Rows: [][]string{{"acme/storefront-checkout-service", "contents:write, pull_requests:write", "priya@acme.example"}}}}}}}
+	f.candidate = &client.ConfigCandidate{BaseGeneration: "12", Changes: []client.CandidateChange{
+		{ID: "c1", Op: "add", Pointer: "/scopes/shop/bindings/agent/environment/OPENROUTER_BASE_URL", State: "proposed", Why: "Send the agent's model calls through the gateway", After: json.RawMessage(`"https://gateway.acme.example/openrouter/v1/chat/completions"`), Approve: "approve_c1", Reject: "reject_c1"},
+	}}
+}
+
 // TestServeExample serves the example to a browser, signed in, for looking
 // at the pages: OPEN_CONDUIT_WEB_EXAMPLE=127.0.0.1:7499 go test -run
 // ServeExample -timeout 0 ./internal/web
@@ -241,8 +275,9 @@ func TestServeExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, s := example(t)
-	f.config = &client.Config{Generation: "12", Hash: "sha256:abc", Connections: []client.ConfigConnection{{ID: "github", Type: "github"}}, Scopes: []client.ConfigScope{ghScope()}}
 	f.operable = f.scopes
+	fillShell(f)
+	s.opts.Name, s.opts.PortalURL, s.opts.PortalLabel = "Acme agents", "/", "Portal"
 	l, err := net.Listen("tcp", listen)
 	if err != nil {
 		t.Fatal(err)

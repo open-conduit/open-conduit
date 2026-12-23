@@ -57,7 +57,8 @@ The executor adds no core state. The structured status uses `--json-schema` (sta
 | `finished` | completed | completed |
 | `building`, `review`, `help`, `done` | handoff (completed for a `RunOnce` Work kind) | ready: the next accepted input starts attempt N+1 |
 | The agent called `wait` through MCP | waiting (core converts the result and keeps its data) | parked; the wake resumes the same attempt as a new `--resume` segment |
-| Error, no result, no status, interrupt | failed | retry policy |
+| Error, no result, no status, interrupt, a brief rate limit (`rate_limit`) | failed | retry policy |
+| The account is out of credit (`no_credit`), or the key or login is refused (`auth`) | failed, `Permanent` | no retry: a person has to fix it |
 | Usage limit | failed with `Result.RetryHint{ResetAt}` | retried core's margin after the hold ends, two minutes past the reset (or after 30 minutes if unknown) |
 
 The outcome data schema is the binding's optional `status_schema`. The default is `core.turn.v1`, which every projector reads and from which the host publishes the turn-ended Event; a source-named `<source>.status.v1` that earlier setups wrote in their config is read as `core.turn.v1`. The five states are this executor's default vocabulary, not the core's: the host publishes a turn's end for any status. A config that cannot be read fails under `open-conduit.claudecode.result.v1`. The projector maps `help`, `review` and `done` to labels. `building` and `finished` project no status label. The other data fields are:
@@ -74,9 +75,11 @@ The outcome data schema is the binding's optional `status_schema`. The default i
 - `workspace` `{ref, schema, data}`
 - `tasks_unwatched`: how many of the Work's [tasks](#background-tasks) were still running when the turn ended without parking on them, when any were
 
-The data never carries the session or the handoff note. Usage maps to `extension.Usage`, with cost in USD and `CachedTokens` holding the cache-read count. A resumed session reports cumulative totals, so the per-turn delta subtracts the session's previous totals, which are kept in continuity. Totals that went backwards (a fork) are left as reported.
+The data never carries the session or the handoff note. Usage maps to `extension.Usage`, with cost in USD. Claude counts uncached input, cache reads and cache writes apart; `InputTokens` is all three and `CachedTokens` the cache reads. A resumed session reports cumulative totals, so the per-turn delta subtracts the session's previous totals, which are kept in continuity. Totals that went backwards (a fork) are left as reported.
 
 **Usage limits.** The executor detects a limit from `api_error: usage_limit_reached`, the `rate_limit_event`/`api_error_params` reset, or claude's wording ("resets 9:40am (Europe/London)"). A limit records a hold for the whole executor until the reset plus the grace period. While the hold lasts, `Run` returns a failed result with the same hint and launches nothing. The hint names the end of the hold, which is when the limit lifts for this executor, so a retry never lands inside it whatever margin core leaves. `extension.Result.RetryHint` lets a structured failed result carry the hint. Core treats it like a `RetryHintProvider` error, but the observed result also proves the attempt finished, so no uncertain hold remains. A hint on any other outcome is invalid. A hinted failure still uses the bounded failure budget.
+
+**Refusals.** Any other refusal by the model provider is classified by the rules [Chat Completions](../chat-completions-executor/#failures-and-retries) uses (`extensions/modelprovider`), from the result's `api_error_status`, or claude's name for the error (`rate_limit`, `billing_error`, `authentication_failed`) in versions without it. The outcome's summary says it in plain words, with `detail` and `remedy` in its data. None of them holds other turns.
 
 ## Private continuity
 

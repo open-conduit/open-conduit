@@ -479,8 +479,7 @@ func (p *Projector) closeRequestMessage(ctx context.Context, rec requestMessage)
 		blocks = append(append([]json.RawMessage{}, blocks...), raw(map[string]any{"type": "context", "elements": []map[string]any{{"type": "mrkdwn", "text": "<" + rec.Link + "|Open the conversation it was asked in>"}}}))
 	}
 	err = p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: rec.TS, Text: truncate(text, 3000), Blocks: closedBlocks(blocks, line)})
-	var refused *APIError
-	if errors.As(err, &refused) && (refused.Code == "message_not_found" || refused.Code == "channel_not_found") {
+	if messageGone(err) {
 		// Deleted in Slack: nothing is left to change.
 		err = nil
 	}

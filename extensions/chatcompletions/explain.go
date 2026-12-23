@@ -1,8 +1,9 @@
 package chatcompletions
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // explain is a failed attempt's reason in plain words: the outcome's
@@ -10,11 +11,11 @@ import (
 // stays the stable code in the result's data; these are for people, so a
 // view shows them as given and never has to know this executor's codes.
 func explain(reason, detail string) (summary, remedy string) {
+	if summary, remedy = modelprovider.Explain(reason, "Set the key again (the secret the binding's api_key_secret names)"); summary != "" {
+		return summary, remedy
+	}
 	d := strings.ToLower(detail)
 	switch reason {
-	case failCredit:
-		return "The model provider's account is out of credit",
-			"Add credit or raise the spending limit on the provider's account, then run the turn again."
 	case reasonConfig:
 		if strings.Contains(d, "api_key_secret did not resolve") {
 			return "No API key resolved for the model provider",
@@ -22,15 +23,9 @@ func explain(reason, detail string) (summary, remedy string) {
 		}
 		return "The binding's configuration is not valid",
 			"Correct the binding's config as the detail says and apply it, then run the turn again."
-	case failAuth:
-		return "The model provider refused the API key",
-			"Set the key again (the secret the binding's api_key_secret names), then run the turn again."
 	case failNotFound:
 		return "The model provider doesn't know the model or the endpoint",
 			"Check the binding's model and base_url, then run the turn again."
-	case failRateLimit:
-		return "The model provider's rate limit was reached",
-			"Nothing to do: the turn is tried again when the limit resets."
 	case failProvider:
 		return "The model provider was unavailable",
 			"Nothing to do unless it persists: the turn is tried again. If it keeps failing, check the provider's status and the binding's base_url."
@@ -67,43 +62,3 @@ func explain(reason, detail string) (summary, remedy string) {
 	}
 	return "The turn failed", ""
 }
-
-// outOfCredit reports a refusal that says the account has no credit left
-// (OpenAI's insufficient_quota, Anthropic's credit balance, OpenRouter's
-// insufficient credits), whatever status it came with.
-func outOfCredit(d string) bool {
-	for _, s := range []string{"insufficient_quota", "exceeded your current quota", "credit balance", "insufficient credit", "insufficient funds", "billing"} {
-		if strings.Contains(d, s) {
-			return true
-		}
-	}
-	return false
-}
-
-// Credential-shaped text a provider's message can quote back.
-var (
-	credLabelled = regexp.MustCompile(`(?i)(api[ _-]?key[^:\n]{0,24}:\s*)[^\s,;]+`)
-	credBearer   = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	credPrefixed = regexp.MustCompile(`\b(?:sk|pk|rk|gsk|xai|ghp|gho|ghs|ghu|github_pat|glpat|hf|r8)[-_][A-Za-z0-9_*.\-]{6,}|\bAIza[A-Za-z0-9_\-]{20,}`)
-	credLong     = regexp.MustCompile(`[A-Za-z0-9_\-]{32,}`)
-)
-
-// redact replaces anything credential-shaped in a failure's detail, so a
-// provider that quotes the key it was given ("Incorrect API key provided:
-// sk-…") never has it stored or shown. The host already scrubs the exact
-// secret values the run was served; this catches a masked or partial key
-// and one the run was never served. It errs towards hiding: a long token
-// of letters and digits, such as a request ID, is hidden too.
-func redact(s string) string {
-	s = credLabelled.ReplaceAllString(s, "${1}[redacted]")
-	s = credBearer.ReplaceAllString(s, "$1 [redacted]")
-	s = credPrefixed.ReplaceAllString(s, "[redacted]")
-	return credLong.ReplaceAllStringFunc(s, func(t string) string {
-		if strings.ContainsAny(t, "0123456789") && strings.IndexFunc(t, isLetter) >= 0 {
-			return "[redacted]"
-		}
-		return t
-	})
-}
-
-func isLetter(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') }

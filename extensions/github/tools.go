@@ -317,6 +317,30 @@ func refuse(code, format string, args ...any) error {
 	return &extension.OperationError{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
+// reason is what GitHub said about a refusal, as ": <message>" to end a
+// sentence with, or "" when it said nothing.
+func reason(err error) string {
+	var s *StatusError
+	if !errors.As(err, &s) || s.Message == "" {
+		return ""
+	}
+	return ": " + s.Message
+}
+
+// pendingNote tells the agent what became of a write (what: "comment") not
+// yet confirmed, from the failure that left it so: a later pass finishes it
+// either way, so the agent need not retry.
+func pendingNote(what string, err error) string {
+	var limit *RateLimitError
+	switch {
+	case errors.As(err, &limit):
+		return fmt.Sprintf("GitHub's rate limit is in force until %s, so the %s isn't sent yet; it will be sent once after that; do not send it again", limit.Until.UTC().Format(time.RFC3339), what)
+	case errors.Is(err, ErrCredential), IsStatus(err, http.StatusUnauthorized):
+		return fmt.Sprintf("GitHub wouldn't take the connection's credential, so the %s isn't sent yet; it will be sent once GitHub does; report it as a problem and do not send it again", what)
+	}
+	return fmt.Sprintf("the %s is being confirmed and will appear once; do not send it again", what)
+}
+
 // refusal maps service failures onto safe refusals: the agent learns what to
 // do next, never a token, a reference or a raw service body.
 func refusal(err error) error {
@@ -331,7 +355,7 @@ func refusal(err error) error {
 		return refuse("github_rate_limited", "GitHub's rate limit is in force until %s; try again after that", limit.Until.UTC().Format(time.RFC3339))
 	case errors.Is(err, ErrWriter):
 		return refuse("github_writer", "this binding's own GitHub connection can't be written as (removed, invalid, or another GitHub than the repository's); report it as a problem")
-	case errors.Is(err, ErrCredential):
+	case errors.Is(err, ErrCredential), IsStatus(err, http.StatusUnauthorized):
 		return refuse("github_credential", "the GitHub connection's credential could not be used; report it as a problem")
 	case IsStatus(err, http.StatusNotFound), IsStatus(err, http.StatusGone):
 		return refuse("not_found", "GitHub has no such item (or this connection cannot see it)")
@@ -342,9 +366,11 @@ func refusal(err error) error {
 				return refuse("github_forbidden", "GitHub refused the request for this connection: it says it needs %s", needs)
 			}
 		}
-		return refuse("github_forbidden", "GitHub refused the request for this connection")
+		return refuse("github_forbidden", "GitHub refused the request for this connection%s", reason(err))
 	case IsStatus(err, http.StatusUnprocessableEntity):
-		return refuse("github_unprocessable", "GitHub rejected the request as invalid")
+		return refuse("github_unprocessable", "GitHub rejected the request as invalid%s", reason(err))
+	case refused(err):
+		return refuse("github_refused", "GitHub refused the request%s", reason(err))
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	}
@@ -771,7 +797,7 @@ func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (
 	}
 	intent.Writer = writer
 	state, err := src.Projector.Deliver(ctx, intent)
-	if err != nil && state != intentAttempted {
+	if errors.Is(err, ErrWriter) || err != nil && state != intentAttempted && state != intentPending {
 		return nil, err
 	}
 	out := map[string]any{"state": state}
@@ -784,10 +810,11 @@ func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (
 		out["note"] = "dry run: nothing was posted"
 		return out, nil
 	}
-	// An ambiguous post is confirmed through its marker by the projector, so
-	// it is never repeated; the agent need not retry.
-	out["state"] = "pending"
-	out["note"] = "the comment is being confirmed and will appear once; do not post it again"
+	what := "comment"
+	if intent.Review != nil {
+		what = "review"
+	}
+	out["state"], out["note"] = "pending", pendingNote(what, err)
 	return out, nil
 }
 
@@ -993,7 +1020,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 		labels = []string{src.Settings.Labels.Scheduled}
 	}
 	issue, state, err := src.Projector.CreateIssue(ctx, IssueIntent{ID: intentID(ctx, b, OpIssueCreate, data), Work: b.work.ID, Title: in.Title, Body: body, Labels: labels})
-	if err != nil && state != intentAttempted {
+	if err != nil && state != intentAttempted && state != intentPending {
 		return nil, err
 	}
 	out := map[string]any{"state": state}
@@ -1002,7 +1029,7 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	} else if src.Settings.Projection.DryRun {
 		out["state"], out["note"] = "dry_run", "dry run: nothing was opened"
 	} else {
-		out["state"], out["note"] = "pending", "the issue is being confirmed and will be opened once; do not open it again"
+		out["state"], out["note"] = "pending", pendingNote("issue", err)
 	}
 	if held {
 		out["held"] = h.Waiting()
@@ -1558,7 +1585,7 @@ func (t *Tools) prReview(ctx context.Context, b *bound, data json.RawMessage) (a
 	case errors.As(err, &status) && status.Status == http.StatusUnprocessableEntity && strings.Contains(strings.ToLower(status.Message), "own pull request"):
 		return nil, refuse("own_pull_request", "GitHub doesn't let the account that opened PR #%d approve it or request changes on it, and this binding writes as that account; submit a comment review instead, or ask a person to review it", in.Number)
 	case IsStatus(err, http.StatusUnprocessableEntity):
-		return nil, refuse("github_unprocessable", "GitHub rejected the review: each inline comment must be on a line of the PR's diff (side RIGHT for the new file, LEFT for the old), and the PR must be open; nothing was posted")
+		return nil, refuse("github_unprocessable", "GitHub rejected the review: each inline comment must be on a line of the PR's diff (side RIGHT for the new file, LEFT for the old), and the PR must be open; nothing was posted%s", reason(err))
 	case IsStatus(err, http.StatusForbidden):
 		_, c, cerr := t.bindingClient(b, src)
 		if cerr != nil {
@@ -1572,9 +1599,6 @@ func (t *Tools) prReview(ctx context.Context, b *bound, data json.RawMessage) (a
 		if id, ok := m["comment_id"]; ok {
 			delete(m, "comment_id")
 			m["review_id"] = id
-		}
-		if m["state"] == "pending" {
-			m["note"] = "the review is being confirmed and will appear once; do not submit it again"
 		}
 	}
 	return out, nil

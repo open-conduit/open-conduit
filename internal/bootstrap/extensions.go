@@ -78,11 +78,11 @@ type externalState struct {
 	draining       bool
 	drained        time.Time
 	failed         []extproc.Diagnostic
-	sources        map[string]bool      // registered ingress names
-	tasks          map[string]time.Time // last start by package/task
-	running        map[string]bool      // task in flight
-	clock          taskClock            // tasks that handed their waiting back
-	public         string               // public URL last sent in configure
+	sources        map[string]extension.Source // registered ingress sources by name
+	tasks          map[string]time.Time        // last start by package/task
+	running        map[string]bool             // task in flight
+	clock          taskClock                   // tasks that handed their waiting back
+	public         string                      // public URL last sent in configure
 	// startGrants are the package grants (settings.extensions) the
 	// packages start with before a generation is published: the
 	// committed generation's, or the config file's on a first start.
@@ -555,7 +555,7 @@ func (d *daemon) openExtensions(ctx context.Context) {
 	x.byName, x.tasks, x.running = map[string]*installed{}, map[string]time.Time{}, map[string]bool{}
 	x.found, x.order, x.retiring = map[string]extproc.Found{}, map[string]int{}, map[string]*retiring{}
 	if x.sources == nil {
-		x.sources = map[string]bool{}
+		x.sources = map[string]extension.Source{}
 	}
 	d.publishRunning()
 	found, errs := discoverUnder(d.o.ConfigPath, "", d.startPolicy(ctx), func(name, msg string) {
@@ -1335,7 +1335,7 @@ func ingressFix(code string) string {
 	case "ingress_namespace_owned":
 		return "another entry the configuration declares holds its namespace; give one of them its own namespace or remove the other"
 	case "ingress_name_taken":
-		return "its name is stored for another namespace; give the entry another name"
+		return "its name is stored for a namespace another entry declares; give the entry another name, or remove the other entry and add it back once this one is registered"
 	case "not_own":
 		return "the package declared a source outside its own names or Event families; report it to the package's author"
 	}

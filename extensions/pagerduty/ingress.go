@@ -126,7 +126,7 @@ func WebhookHandler(secret func(context.Context) (string, error), push func(cont
 			return
 		}
 		if err := push(r.Context(), d); err != nil {
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		}
 		w.WriteHeader(http.StatusOK)

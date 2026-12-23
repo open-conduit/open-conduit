@@ -3,11 +3,14 @@ package bitbucket
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,7 +37,7 @@ func NewClient(conn ConnectionConfig, secrets tracker.SecretFunc, o ClientOption
 		o.Now = time.Now
 	}
 	c := &Client{conn: conn, now: o.Now, cred: &tracker.Credential{Name: SecretToken, Secrets: secrets}}
-	c.api = &tracker.JSONClient{HTTP: o.HTTP, Now: o.Now, UserAgent: "open-conduit", OnUnauthorized: c.cred.Invalidate,
+	c.api = &tracker.JSONClient{HTTP: o.HTTP, Now: o.Now, UserAgent: "open-conduit", Explain: explain, OnUnauthorized: c.cred.Invalidate,
 		Auth: func(ctx context.Context, r *http.Request) error {
 			token, err := c.cred.Get(ctx)
 			if err != nil {
@@ -48,6 +51,36 @@ func NewClient(conn ConnectionConfig, secrets tracker.SecretFunc, o ClientOption
 			return nil
 		}}
 	return c
+}
+
+// explain is Bitbucket's account of a refusal: its message, its detail, then
+// what is wrong with each field.
+func explain(body []byte) string {
+	var e struct {
+		Error struct {
+			Message string                     `json:"message"`
+			Detail  json.RawMessage            `json:"detail"`
+			Fields  map[string]json.RawMessage `json:"fields"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(body, &e)
+	var detail string
+	_ = json.Unmarshal(e.Error.Detail, &detail)
+	parts := []string{e.Error.Message, detail}
+	for _, field := range slices.Sorted(maps.Keys(e.Error.Fields)) {
+		// A field's errors are a list of messages, or one.
+		var one string
+		var many []string
+		if json.Unmarshal(e.Error.Fields[field], &one) == nil {
+			many = []string{one}
+		} else {
+			_ = json.Unmarshal(e.Error.Fields[field], &many)
+		}
+		if len(many) > 0 {
+			parts = append(parts, field+": "+strings.Join(many, ", "))
+		}
+	}
+	return tracker.Reason(parts...)
 }
 
 func (c *Client) repoPath(s Settings, format string, args ...any) string {

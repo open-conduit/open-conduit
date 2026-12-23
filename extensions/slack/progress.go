@@ -85,6 +85,10 @@ type progressRecord struct {
 	// Failed: the run last showed as failed, which stays its last state
 	// once a later message begins the next one.
 	Failed bool `json:"failed,omitempty"`
+	// Gone: the progress message was deleted in Slack, so it is not updated
+	// again. MessageGone: the person's message was, so it gets no reaction.
+	Gone        bool `json:"gone,omitempty"`
+	MessageGone bool `json:"message_gone,omitempty"`
 }
 
 type progressStep struct {
@@ -630,31 +634,48 @@ func (p *Projector) syncRun(ctx context.Context, v *runView) (int, error) {
 			return changed, err
 		}
 	}
-	if st.State == IntentPosted && rec.Digest != d {
-		if err := p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: st.TS, Text: pl.title, Blocks: raws(blocks)}); err != nil {
+	if st.State == IntentPosted && rec.Digest != d && !rec.Gone {
+		err := p.o.Client.UpdateMessage(ctx, Update{Channel: rec.Channel, TS: st.TS, Text: pl.title, Blocks: raws(blocks)})
+		switch {
+		case messageGone(err):
+			// Deleted in Slack: it is not posted again. The reaction still
+			// says how the run went.
+			rec.Gone = true
+		case err != nil:
 			return changed, err
+		default:
+			rec.Digest, changed = d, changed+1
 		}
-		rec.Digest, changed = d, changed+1
 	}
 	if err := p.saveRun(ctx, *rec); err != nil {
 		return changed, err
 	}
-	if rec.Reaction != pl.reaction && rec.Message != "" {
-		if rec.Reaction != "" {
-			if err := p.o.Client.RemoveReaction(ctx, rec.Channel, rec.Message, rec.Reaction); err != nil {
-				return changed, err
-			}
-		}
-		if err := p.o.Client.AddReaction(ctx, rec.Channel, rec.Message, pl.reaction); err != nil {
+	if rec.Reaction != pl.reaction && rec.Message != "" && !rec.MessageGone {
+		err := p.react(ctx, *rec, pl.reaction)
+		switch {
+		case messageGone(err):
+			// The person deleted their message: nothing carries a reaction.
+			rec.MessageGone = true
+		case err != nil:
 			return changed, err
+		default:
+			rec.Reaction, changed = pl.reaction, changed+1
 		}
-		rec.Reaction = pl.reaction
-		changed++
 	}
 	if !pl.live && (rec.Ended || v.work.State.Terminal()) {
 		rec.Done = true
 	}
 	return changed, p.saveRun(ctx, *rec)
+}
+
+// react replaces the reaction last set on the person's message with name.
+func (p *Projector) react(ctx context.Context, rec progressRecord, name string) error {
+	if rec.Reaction != "" {
+		if err := p.o.Client.RemoveReaction(ctx, rec.Channel, rec.Message, rec.Reaction); err != nil {
+			return err
+		}
+	}
+	return p.o.Client.AddReaction(ctx, rec.Channel, rec.Message, name)
 }
 
 func (p *Projector) saveRun(ctx context.Context, rec progressRecord) error {

@@ -1369,6 +1369,8 @@ const (
 	idleInTransactionTimeout = "25P03"
 	integrityClass           = "23"
 	dataExceptionClass       = "22"
+	// programLimitExceeded is a value too long for the index that holds it.
+	programLimitExceeded = "54000"
 )
 
 func mapError(err error) error {
@@ -1394,11 +1396,12 @@ func mapError(err error) error {
 			return fmt.Errorf("%w: a pooler refused the session settings the store connects with (%s); poolers that can't carry them are not supported: connect to the server directly", storage.ErrInvalid, e.Message)
 		case len(e.Code) == 5 && e.Code[:2] == integrityClass:
 			return fmt.Errorf("%w: database constraint: %s", storage.ErrConflict, e.Message)
-		case len(e.Code) == 5 && e.Code[:2] == dataExceptionClass:
+		case len(e.Code) == 5 && e.Code[:2] == dataExceptionClass, e.Code == programLimitExceeded:
 			// The server refused a value it can't store: the input is
 			// invalid here, and nothing committed. Text with a NUL byte or
-			// bytes that aren't UTF-8 never gets this far
-			// (storage.CheckText).
+			// bytes that aren't UTF-8, and text over
+			// storage.MaxTextBytes, never get this far from a write
+			// (storage.CheckText); an import's records may.
 			return fmt.Errorf("%w: the database can't store a value: %s (SQLSTATE %s)", storage.ErrInvalid, e.Message, e.Code)
 		}
 	}

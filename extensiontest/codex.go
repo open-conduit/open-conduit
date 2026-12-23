@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -199,7 +200,17 @@ func fakeCodexMain(dir string, args []string, stdin io.Reader, stdout, stderr io
 	if summary == "" {
 		summary = fmt.Sprintf("turn %d", n)
 	}
-	_ = out.Encode(map[string]any{"type": "turn.completed", "usage": map[string]int{"input_tokens": 1, "cached_input_tokens": 0, "output_tokens": 1}})
+	// Each turn uses one token in and one out; codex reports the thread's
+	// running total.
+	total, totalFile := 0, filepath.Join(dir, "thread-total")
+	if b, err := os.ReadFile(totalFile); err == nil && resume {
+		total, _ = strconv.Atoi(string(b))
+	}
+	total++
+	if err = os.WriteFile(totalFile, []byte(strconv.Itoa(total)), 0o600); err != nil {
+		return fail(err)
+	}
+	_ = out.Encode(map[string]any{"type": "turn.completed", "usage": map[string]int{"input_tokens": total, "cached_input_tokens": 0, "output_tokens": total}})
 	status, _ := json.Marshal(map[string]string{"state": turn.State, "summary": summary, "handoff": turn.Handoff, "report": ""})
 	if err = os.WriteFile(last, status, 0o600); err != nil {
 		return fail(err)

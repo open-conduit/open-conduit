@@ -302,3 +302,57 @@ func TestCodexVersionProbe(t *testing.T) {
 func (*fakeBroker) Reattach(context.Context, string) (extension.SandboxPlan, error) {
 	return extension.SandboxPlan{}, extension.ErrNotAdoptable
 }
+
+// siteBroker is a container at a site: the wrapper runs in the run
+// directory, since the workspace isn't on the host.
+type siteBroker struct{ fakeBroker }
+
+func (b *siteBroker) Launch(ctx context.Context, n extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, error) {
+	p, err := b.fakeBroker.Launch(ctx, n, l)
+	p.Dir = l.RunDir
+	return p, err
+}
+
+// siteWorkspace is a workspace at a site: its directory isn't on the host,
+// and the files the run asked for come back read there.
+type siteWorkspace struct {
+	dir   string
+	asked *[]string
+}
+
+func (w siteWorkspace) Acquire(_ context.Context, r extension.ResourceRequest) (extension.Resource, error) {
+	*w.asked = r.Files
+	return extension.Resource{Kind: "workspace", Ref: "lease", Dir: w.dir, Site: "ssh/runner", Files: map[string]string{
+		".open-conduit/playbooks/work-issue.md": "---\nx: 1\n---\n- Read at the site.\n"}}, nil
+}
+func (w siteWorkspace) Lookup(ctx context.Context, _ string) (extension.Resource, error) {
+	return w.Acquire(ctx, extension.ResourceRequest{})
+}
+
+// TestCodexWorkspaceAtSite (#1180): the host can't read a workspace at the
+// container's site, so the turn asks the provider for the playbook's
+// additions and takes them from what it read there.
+func TestCodexWorkspaceAtSite(t *testing.T) {
+	f := newFixture(t)
+	home, plugins := t.TempDir(), t.TempDir()
+	skill := filepath.Join(plugins, "skills", "work-issue")
+	if err := os.MkdirAll(skill, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Work the issue."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var asked []string
+	r := request("work-s", "exec-s", f.config(map[string]any{"playbook": "work-issue", "plugin_dir": plugins}, nil))
+	r.Context.Container, r.Context.ContainerHome = &siteBroker{}, home
+	r.Context.Resources = siteWorkspace{dir: filepath.Join(f.fake, "at-site", "ws"), asked: &asked}
+	if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+		t.Fatalf("%+v", res.Outcome)
+	}
+	if !slices.Equal(asked, []string{".open-conduit/playbooks/work-issue.md"}) {
+		t.Errorf("asked for %v, want the playbook's additions", asked)
+	}
+	if got := f.read("stdin-1"); !strings.Contains(got, "- Read at the site.") || strings.Contains(got, "x: 1") {
+		t.Errorf("prompt %q, want the site's additions without frontmatter", got)
+	}
+}

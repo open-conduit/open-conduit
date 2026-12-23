@@ -2470,7 +2470,16 @@ export class TestHost {
             value: base64(v),
             version: kvVersion(v),
           }));
-        return { entries };
+        if (!p.paged) return { entries };
+        const after = p.after ?? "";
+        const rest = entries.filter((e) => after === "" || e.key > after);
+        let size = 0;
+        for (const [i, e] of rest.entries()) {
+          size += 6 * Buffer.byteLength(e.key) + e.value.length + 128;
+          if (i > 0 && size > MaxKVPageBytes)
+            return { entries: rest.slice(0, i), next: rest[i - 1]?.key };
+        }
+        return { entries: rest };
       }
       case "kv.commit": {
         const p = params(KVCommitParams, raw);
@@ -3345,6 +3354,9 @@ const workStates = [
   "failed",
   "cancelled",
 ];
+
+/** About what one kv.list page's entries take up (protocol.MaxKVPageBytes). */
+const MaxKVPageBytes = 8 << 20;
 
 /** The most Work one state.works page holds (protocol.MaxWorksPage). */
 const MaxWorksPage = 1000;

@@ -125,6 +125,25 @@ func TestSecondaryRateLimitWaitsForRetryAfter(t *testing.T) {
 	}
 }
 
+// A 429 is a rate limit even when nothing in it says so or for how long, so a
+// write it stopped is never put down to the credential.
+func TestBareTooManyRequestsIsARateLimit(t *testing.T) {
+	fake := githubtest.New("octo/widgets", "tok")
+	defer fake.Close()
+	fake.OpenIssue("One", "", githubtest.User{Login: "alice", Type: "User"})
+	c := &clock{t: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)}
+	client := tokenClient(t, fake, c, "tok")
+	fake.TooManyBare()
+	_, err := client.Comment(context.Background(), "octo/widgets", 1, "Hello")
+	var limit *RateLimitError
+	if !errors.As(err, &limit) || !limit.Until.Equal(c.now().Add(time.Minute)) {
+		t.Fatalf("bare 429: %v", err)
+	}
+	if note := pendingNote("comment", err); !strings.Contains(note, "rate limit") || strings.Contains(note, "credential") {
+		t.Fatalf("note: %s", note)
+	}
+}
+
 func TestForbiddenWithoutRateLimitIsAnOrdinaryError(t *testing.T) {
 	fake := githubtest.New("octo/widgets", "tok")
 	defer fake.Close()

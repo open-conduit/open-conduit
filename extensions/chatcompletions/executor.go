@@ -24,6 +24,7 @@ import (
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -892,7 +893,7 @@ func (s *attemptState) cancelled(rn *run, cause error) extension.Result {
 // what happened with anything credential-shaped hidden, and its summary
 // and remedy the reason in plain words and what to do about it.
 func (s *attemptState) fail(rn *run, reason, detail string, hint *extension.RetryHint, permanent bool) extension.Result {
-	detail = truncate(redact(detail), 1000)
+	detail = truncate(modelprovider.Redact(detail), 1000)
 	summary, remedy := explain(reason, detail)
 	s.d.Reason, s.d.Detail, s.d.Remedy = reason, detail, remedy
 	return s.result(rn, domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, hint, permanent && hint == nil)
@@ -992,12 +993,7 @@ func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 	if finished {
 		return nil, extension.ErrNotLive
 	}
-	b := encodeTranscript(system, messages)
-	size := int64(len(b))
-	if tail > 0 && size > tail {
-		b = b[size-tail:]
-	}
-	return []extension.LiveOutput{{Name: "transcript", MediaType: TranscriptMediaType, Size: size, Content: b}}, nil
+	return []extension.LiveOutput{tailed("transcript", TranscriptMediaType, encodeTranscript(system, messages), tail)}, nil
 }
 
 func firstNonEmpty(s ...string) string {

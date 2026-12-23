@@ -35,6 +35,20 @@ func TestJobValidate(t *testing.T) {
 		{sc.Job{Name: "j", EveryMinutes: 5, Cron: "0 9 * * *"}, "/every_minutes: conflicting_fields"},
 		{sc.Job{Name: "j", Cron: "CRON_TZ=Europe/London 0 9 * * *"}, "/cron: time_zone_in_cron"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Paths: []string{"a", "!"}}}, "/on/paths/1: empty_path"},
+		// An interval is every_minutes: @every counts from whenever it is
+		// read, so it has no slots to catch up or name.
+		{sc.Job{Name: "j", Cron: "@every 7h"}, "/cron: interval_in_cron: cron takes no @every; for an interval set every_minutes"},
+		{sc.Job{Name: "j", Cron: "@every 1h"}, "/cron: interval_in_cron"},
+		{sc.Job{Name: "j", Cron: "@daily"}, ""},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"releases/**", "!releases/old/**", "v[0-9]", "[!a-c]x"}}}, ""},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"main", ""}}}, "/on/branches/1: empty_branch"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"main", "release/[0-9"}}}, "/on/branches/1: invalid_branch"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"v[9-0]"}}}, "/on/branches/0: invalid_branch"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"v[]"}}}, "/on/branches/0: invalid_branch"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{`main\`}}}, "/on/branches/0: invalid_branch"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: []string{"!main"}}}, "/on/branches: only_negated"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Paths: []string{"data/[ab"}}}, "/on/paths/0: invalid_path"},
+		{sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Paths: []string{"!docs/**"}}}, "/on/paths: only_negated"},
 		{sc.Job{Name: "j", On: &sc.Trigger{}}, "/on: missing_trigger"},
 		{sc.Job{Name: "j", On: &sc.Trigger{Webhook: true, Branches: []string{"main"}}}, "/on/events: filter_without_events"},
 		{sc.Job{Name: "Post reels"}, "/name: invalid_name"},
@@ -145,6 +159,31 @@ func TestJobMatches(t *testing.T) {
 	}
 }
 
+// TestJobBranches checks that branches follow the rules paths do.
+func TestJobBranches(t *testing.T) {
+	for i, c := range []struct {
+		patterns []string
+		branch   string
+		want     bool
+	}{
+		{[]string{"releases/**"}, "releases/a", true},
+		{[]string{"releases/**"}, "releases/a/b", true},
+		{[]string{"releases/**"}, "main", false},
+		{[]string{"releases/*"}, "releases/a/b", false},
+		{[]string{"**"}, "agent/issue-1", true},
+		{[]string{"**", "!agent/**"}, "agent/issue-1", false},
+		{[]string{"**", "!agent/**", "agent/keep"}, "agent/keep", true},
+		{[]string{"v[0-9].x"}, "v2.x", true},
+		{[]string{"v[!0-9].x"}, "v2.x", false},
+		{[]string{"v2.x"}, "v2ax", false},
+	} {
+		j := sc.Job{Name: "j", On: &sc.Trigger{Events: []string{"push"}, Branches: c.patterns}}
+		if got := j.Matches(sc.Delivery{Event: "push", Ref: "refs/heads/" + c.branch}); got != c.want {
+			t.Errorf("case %d: %v on %s = %v", i, c.patterns, c.branch, got)
+		}
+	}
+}
+
 // TestPathsMatch checks path pattern matching.
 func TestPathsMatch(t *testing.T) {
 	reels := []string{"data/reels/*.json", "!data/reels/posted.json"}
@@ -164,6 +203,9 @@ func TestPathsMatch(t *testing.T) {
 		{[]string{"data/[ab].json"}, []string{"data/b.json"}, true},
 		{[]string{"data/?.json"}, []string{"data/ab.json"}, false},
 		{[]string{"!a.txt"}, []string{"a.txt", "b.txt"}, false},
+		{[]string{"données/*.json"}, []string{"données/a.json"}, true},
+		{[]string{`docs/\[id\].md`}, []string{"docs/[id].md"}, true},
+		{[]string{`docs/\[id\].md`}, []string{"docs/i.md"}, false},
 	} {
 		if got := sc.PathsMatch(c.patterns, c.files); got != c.want {
 			t.Errorf("case %d: %v", i, got)

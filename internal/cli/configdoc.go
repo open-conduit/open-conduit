@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // ConfigDoc is an order-preserving config document for the full-screen
@@ -158,10 +160,23 @@ func setting(ptr, value string) ([]string, *node, error) {
 	if err != nil {
 		return nil, nil, errors.New("the value must be JSON (quote strings: \"text\")")
 	}
-	if len(parts) >= 2 && parts[len(parts)-2] == "secret_refs" && (v.kind != 's' || !refPattern.MatchString(strings.Trim(string(v.scalar), `"`))) {
-		return nil, nil, errors.New("a secret_refs value is a reference (stored:, keyring:, file:, env:, cmd:); store values with open-conduit secret set")
+	if err := checkSecretRef(parts, v); err != nil {
+		return nil, nil, err
 	}
 	return parts, v, nil
+}
+
+// checkSecretRef refuses a value for a secret_refs entry that isn't a
+// reference, by the same rule the config is validated with.
+func checkSecretRef(parts []string, v *node) error {
+	if len(parts) < 2 || parts[len(parts)-2] != "secret_refs" {
+		return nil
+	}
+	var ref string
+	if v.kind != 's' || json.Unmarshal(v.scalar, &ref) != nil || !extension.ValidSecretRef(ref) {
+		return errors.New("a secret_refs value is a reference (stored:, keyring:, file:, env:, cmd: or a provider's own scheme); store values with open-conduit secret set")
+	}
+	return nil
 }
 
 // Unset removes the value at pointer.

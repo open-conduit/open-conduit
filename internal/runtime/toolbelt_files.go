@@ -133,9 +133,9 @@ func (t *Toolbelt) PutFile(ctx context.Context, token, name, mediaType string, c
 	}
 	execution := record.Authority.ExecutionID
 	sent := extension.FileOf(stored, name)
-	same := false
+	same, recorded := false, false
 	err = t.store.Transact(ctx, storage.Guard{Now: t.now(), Lease: &ref}, func(tx storage.Tx) error {
-		out, same = sent, false
+		out, same, recorded = sent, false, false
 		if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
 			return e
 		}
@@ -159,9 +159,18 @@ func (t *Toolbelt) PutFile(ctx context.Context, token, name, mediaType string, c
 		if e := putJSON(tx, fileNamespace+".content", contentKey(execution, sent), sent.ID); e != nil {
 			return e
 		}
-		return t.holdFileInTx(tx, execution, sent)
+		if e := t.holdFileInTx(tx, execution, sent); e != nil {
+			return e
+		}
+		recorded = true
+		return nil
 	})
-	if err != nil || same {
+	// An error once the record was written may come from a commit that took
+	// effect all the same (storage.ErrTransient alone says it didn't), so
+	// the record may name the content: it stays, and if nothing names it,
+	// collection takes it.
+	unclear := err != nil && recorded && !errors.Is(err, storage.ErrTransient)
+	if (err != nil || same) && !unclear {
 		// Nothing names the content, so it goes now rather than at the
 		// next collection.
 		_ = t.options.Artifacts.Delete(context.WithoutCancel(ctx), stored)

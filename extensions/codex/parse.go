@@ -4,10 +4,17 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"iter"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Turn states, as Claude Code's executor reports them, so every projector
@@ -56,7 +63,9 @@ type Status struct {
 	Report  string `json:"report,omitempty"`
 }
 
-// Tokens are a segment's token counts, summed over its turns.
+// Tokens are token counts: a segment's, summed over its turns, or a
+// thread's running total. Input includes the cached tokens, as codex counts
+// it and extension.Usage defines it.
 type Tokens struct {
 	Input     int64 `json:"input"`
 	Output    int64 `json:"output"`
@@ -65,11 +74,14 @@ type Tokens struct {
 
 // parsed is what a segment's `codex exec --json` events say.
 type parsed struct {
-	Thread    string
-	Turns     int
-	Failed    bool
-	Error     string
-	Tokens    *Tokens
+	Thread string
+	Turns  int
+	Failed bool
+	Error  string
+	// Tokens are the segment's own, nil when no turn reported any.
+	Tokens *Tokens
+	// Total is the thread's running total once the segment ended.
+	Total     Tokens
 	ToolCalls int
 	Text      string
 }
@@ -93,19 +105,20 @@ type codexEvent struct {
 }
 
 // parseEvents reads the events of every turn the segment ran. A turn
-// that fails after an earlier one succeeded fails the segment.
-func parseEvents(path string) parsed {
-	var p parsed
+// that fails after an earlier one succeeded fails the segment. Codex
+// reports a thread's usage as its running total, whichever process ran the
+// earlier turns, so each turn is charged what it added: thread is the one
+// the segment resumed (empty for a new one) and total its total before.
+func parseEvents(path, thread string, total Tokens) parsed {
+	p := parsed{Total: total}
 	f, err := os.Open(path)
 	if err != nil {
 		return p
 	}
 	defer f.Close()
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for s.Scan() {
+	for line := range lines(f) {
 		var ev codexEvent
-		if json.Unmarshal(s.Bytes(), &ev) != nil {
+		if json.Unmarshal(line, &ev) != nil {
 			continue
 		}
 		switch ev.Type {
@@ -113,12 +126,17 @@ func parseEvents(path string) parsed {
 			if p.Thread == "" {
 				p.Thread = ev.ThreadID
 			}
+			if ev.ThreadID != thread {
+				thread, p.Total = ev.ThreadID, Tokens{}
+			}
 		case "turn.started":
 			p.Turns++
 			p.Failed, p.Error = false, ""
 		case "turn.completed":
 			if ev.Usage != nil {
-				p.Tokens = p.Tokens.add(ev.Usage.InputTokens, ev.Usage.OutputTokens, ev.Usage.CachedInputTokens)
+				now := Tokens{Input: ev.Usage.InputTokens, Output: ev.Usage.OutputTokens, CacheRead: ev.Usage.CachedInputTokens}
+				p.Tokens = p.Tokens.add(now.since(p.Total))
+				p.Total = now
 			}
 		case "turn.failed":
 			p.Failed = true
@@ -144,15 +162,43 @@ func parseEvents(path string) parsed {
 	return p
 }
 
-func (t *Tokens) add(in, out, cached int64) *Tokens {
-	n := &Tokens{}
-	if t != nil {
-		*n = *t
+// lines are r's lines, however long: codex puts a command's whole output
+// on one, and what follows a long one still counts. The last may lack its
+// newline. Each is valid until the next.
+func lines(r io.Reader) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		b := bufio.NewReaderSize(r, 64<<10)
+		var line []byte
+		for {
+			part, err := b.ReadSlice('\n')
+			line = append(line, part...)
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			if len(line) > 0 && !yield(line) || err != nil {
+				return
+			}
+			line = line[:0]
+		}
 	}
-	n.Input += in
-	n.Output += out
-	n.CacheRead += cached
-	return n
+}
+
+// since is what a running total grew by from an earlier one. A total that
+// went down started again, so all of it is new.
+func (t Tokens) since(before Tokens) Tokens {
+	if t.Input < before.Input || t.Output < before.Output || t.CacheRead < before.CacheRead {
+		return t
+	}
+	return Tokens{Input: t.Input - before.Input, Output: t.Output - before.Output, CacheRead: t.CacheRead - before.CacheRead}
+}
+
+func (t *Tokens) add(u Tokens) *Tokens {
+	if t != nil {
+		u.Input += t.Input
+		u.Output += t.Output
+		u.CacheRead += t.CacheRead
+	}
+	return &u
 }
 
 // readStatus reads a structured turn's last message: the status object,
@@ -173,33 +219,59 @@ func readStatus(path string) *Status {
 	return nil
 }
 
-// limited reports a usage or rate limit in codex's error text.
+// limited reports a subscription's usage limit in codex's error text. Its
+// end can be hours away, unlike a rate limit's.
 func limited(text string) bool {
-	t := strings.ToLower(text)
-	return strings.Contains(t, "usage limit") || strings.Contains(t, "rate limit") || strings.Contains(t, "quota")
+	return strings.Contains(strings.ToLower(text), "usage limit")
 }
 
-// threadContext is the context a thread's last model call left, in tokens:
-// the last token_count event in the session file codex keeps under
+// How codex words a provider's refusal: with the HTTP status ("unexpected
+// status 401 Unauthorized: …", "exceeded retry limit, last status: 429 Too
+// Many Requests"), or in words of its own.
+var (
+	refusedStatus = regexp.MustCompile(`(?:unexpected status|last status:) (\d{3})\b`)
+	refusedCredit = regexp.MustCompile(`(?i)quota exceeded|insufficient_quota|exceeded your current quota|out of credits`)
+	refusedLogin  = regexp.MustCompile(`(?i)please log out and sign in again`)
+	refusedRate   = regexp.MustCompile(`(?i)rate limit`)
+)
+
+// refusal is why the model provider refused a turn, from the error codex
+// reported (modelprovider's reasons), and whether only a person can fix it.
+// It is "" for any other error.
+func refusal(text string) (reason string, permanent bool) {
+	status := 0
+	switch m := refusedStatus.FindStringSubmatch(text); {
+	case m != nil:
+		status, _ = strconv.Atoi(m[1])
+		reason = modelprovider.Classify(status, text)
+	case refusedCredit.MatchString(text):
+		reason = modelprovider.NoCredit
+	case refusedLogin.MatchString(text):
+		reason = modelprovider.Auth
+	case refusedRate.MatchString(text):
+		reason = modelprovider.RateLimit
+	}
+	return reason, modelprovider.Permanent(reason, status)
+}
+
+// threadUsage is the context a thread's last model call left, in tokens,
+// and the thread's running total (nil when unknown), from the last
+// token_count event in the session file codex keeps under
 // <home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl. The file is
-// codex's own, not an interface, so anything missing or unreadable is 0,
-// which never hands a thread off.
-func threadContext(home, thread string) int64 {
+// codex's own, not an interface, so a context that is missing or unreadable
+// is 0, which never hands a thread off.
+func threadUsage(home, thread string) (context int64, total *Tokens) {
 	files := sessionFiles(home, thread)
 	if len(files) == 0 {
-		return 0
+		return 0, nil
 	}
 	sort.Strings(files)
 	f, err := os.Open(files[len(files)-1])
 	if err != nil {
-		return 0
+		return 0, nil
 	}
 	defer f.Close()
-	var n int64
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
+	for line := range lines(f) {
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
 			continue
 		}
@@ -210,14 +282,25 @@ func threadContext(home, thread string) int64 {
 					Last *struct {
 						Total int64 `json:"total_tokens"`
 					} `json:"last_token_usage"`
+					Total *struct {
+						Input  int64 `json:"input_tokens"`
+						Cached int64 `json:"cached_input_tokens"`
+						Output int64 `json:"output_tokens"`
+					} `json:"total_token_usage"`
 				} `json:"info"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &ev) == nil && ev.Payload.Type == "token_count" && ev.Payload.Info != nil && ev.Payload.Info.Last != nil {
-			n = ev.Payload.Info.Last.Total
+		if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "token_count" || ev.Payload.Info == nil {
+			continue
+		}
+		if last := ev.Payload.Info.Last; last != nil {
+			context = last.Total
+		}
+		if t := ev.Payload.Info.Total; t != nil {
+			total = &Tokens{Input: t.Input, Output: t.Output, CacheRead: t.Cached}
 		}
 	}
-	return n
+	return context, total
 }
 
 // sessionFiles are the session files codex keeps for a thread in its home.

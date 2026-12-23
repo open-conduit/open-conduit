@@ -55,7 +55,8 @@ func Families() []extension.EventFamily {
 
 // IssuePayload is SchemaIssue: only fields that change with the issue's
 // state, so a new event on the issue never changes its observation and push
-// equals reconcile.
+// equals reconcile. Substatus is set only on a regressed issue, whose type
+// it decides, and FirstSeen is in UTC (RFC 3339, with Z).
 type IssuePayload struct {
 	Org       string `json:"org"`
 	Issue     string `json:"issue"`
@@ -151,7 +152,7 @@ func WebhookHandler(secret func(context.Context) (string, error), push func(cont
 			return
 		}
 		if err := push(r.Context(), d); err != nil {
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		}
 		w.WriteHeader(http.StatusOK)
@@ -177,7 +178,10 @@ func (in *Ingress) watches(project string) bool {
 // payload), so any change Sentry makes to a field it carries (a new
 // culprit or level, a move to another project) is a new version rather
 // than a conflicting one. Its time is when the issue was first seen, which
-// push and reconcile both know.
+// push and reconcile both know; the payload carries the parsed time, since
+// Sentry writes it with +00:00 in webhooks and Z in its API. A substatus
+// Sentry changes on its own as an issue ages (new to ongoing) is left out:
+// only one that decides the Event's type is carried.
 func Observe(org, namespace string, i Issue, received time.Time) (extension.Observation, bool) {
 	var typ string
 	switch {
@@ -196,8 +200,15 @@ func Observe(org, namespace string, i Issue, received time.Time) (extension.Obse
 		return extension.Observation{}, false
 	}
 	occurred := timeOr(i.FirstSeen, time.Unix(0, 0))
-	data, _ := json.Marshal(IssuePayload{Org: org, Issue: i.ID, ShortID: i.ShortID, Title: i.Title, Culprit: i.Culprit, Level: i.Level,
-		Status: i.Status, Substatus: i.Substatus, Project: i.Project.Slug, URL: i.Permalink, FirstSeen: i.FirstSeen})
+	p := IssuePayload{Org: org, Issue: i.ID, ShortID: i.ShortID, Title: i.Title, Culprit: i.Culprit, Level: i.Level,
+		Status: i.Status, Project: i.Project.Slug, URL: i.Permalink}
+	if !occurred.Equal(time.Unix(0, 0)) {
+		p.FirstSeen = occurred.Format(time.RFC3339Nano)
+	}
+	if typ == TypeRegressed {
+		p.Substatus = i.Substatus
+	}
+	data, _ := json.Marshal(p)
 	version := digest(typ, occurred.Format(time.RFC3339Nano), SchemaIssue, string(data))[:32]
 	delivery := "issue/" + i.ID + "@" + version
 	return extension.Observation{ID: i.ID, Version: version, Event: domain.Event{

@@ -3,6 +3,7 @@ package slack_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -148,10 +149,10 @@ func TestWebhookVerificationAndStatuses(t *testing.T) {
 		t.Fatalf("verified delivery: %+v %v", v, err)
 	}
 	var pushed []extension.Delivery
-	fail := false
+	fail, failure := false, errors.New("busy")
 	h := slack.WebhookHandler(func(context.Context) (string, error) { return secret, nil }, func(_ context.Context, d extension.Delivery) error {
 		if fail {
-			return extension.ErrInvalid
+			return failure
 		}
 		pushed = append(pushed, d)
 		return nil
@@ -181,8 +182,12 @@ func TestWebhookVerificationAndStatuses(t *testing.T) {
 		t.Fatalf("app_rate_limited: %d", w.Code)
 	}
 	fail = true
-	if w := serve(body, slacktest.Headers(secret, body, now)); w.Code != http.StatusServiceUnavailable {
+	if w := serve(body, slacktest.Headers(secret, body, now)); w.Code != http.StatusServiceUnavailable || w.Header().Get("X-Slack-No-Retry") != "" {
 		t.Fatalf("unaccepted delivery must not be acknowledged: %d", w.Code)
+	}
+	failure = extension.ErrInvalid
+	if w := serve(body, slacktest.Headers(secret, body, now)); w.Code != http.StatusUnprocessableEntity || w.Header().Get("X-Slack-No-Retry") != "1" {
+		t.Fatalf("a delivery that can never be accepted must not be retried: %d %v", w.Code, w.Header())
 	}
 	bad := []byte(`{"type":"event_callback","event_id":"not-an-id"}`)
 	if w := serve(bad, slacktest.Headers(secret, bad, now)); w.Code != http.StatusBadRequest {

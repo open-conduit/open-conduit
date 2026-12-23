@@ -262,7 +262,7 @@ func (s *secrets) call(ctx context.Context, id, target string, in map[string]any
 		endpoint = s.getenv("AWS_ENDPOINT_URL")
 	}
 	if endpoint == "" {
-		endpoint = "https://secretsmanager." + region + ".amazonaws.com"
+		endpoint = "https://" + regionalHost("secretsmanager", region)
 	}
 	body, _ := json.Marshal(in)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(endpoint, "/")+"/", bytes.NewReader(body))

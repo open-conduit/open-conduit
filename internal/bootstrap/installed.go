@@ -478,12 +478,16 @@ func (x *installed) Sources() []ingressSource {
 	return out
 }
 
-// declares reports whether the package's latest configure result declares
-// the source name.
-func (x *installed) declares(name string) bool {
+// declared adds the sources the package's latest configure result declares
+// to out, each name with its namespace.
+func (x *installed) declared(out map[string]string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return slices.ContainsFunc(x.sources, func(s protocol.SourceDecl) bool { return s.Name == name })
+	for _, s := range x.sources {
+		if protocol.SourceNamespace(x.Name(), s.Name) {
+			out[s.Name] = s.Source.Namespace
+		}
+	}
 }
 
 // Webhook is the handler of a path under /<name>/ that a configure result

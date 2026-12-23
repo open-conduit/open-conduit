@@ -1111,6 +1111,73 @@ func TestProductionToolbeltFileOutlivesArtifactGrace(t *testing.T) {
 	}
 }
 
+// unclearStore commits a transaction and then, while unclear is set, says
+// it failed, as a backend whose connection drops during COMMIT does.
+type unclearStore struct {
+	storage.Store
+	unclear func(call int) error
+	calls   int
+}
+
+func (s *unclearStore) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	err := s.Store.Transact(ctx, g, fn)
+	s.calls++
+	if err == nil {
+		err = s.unclear(s.calls)
+	}
+	return err
+}
+
+// TestProductionToolbeltFileKeptWhenItsCommitIsUnclear (#1180): when the
+// store can't say whether the file's record was committed, its content
+// stays, since the record may name it: sending the file again answers with
+// that record, and it can be read. The control: a send that is refused
+// leaves no content.
+func TestProductionToolbeltFileKeptWhenItsCommitIsUnclear(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	ctx := context.Background()
+	lost := errors.New("connection lost during commit")
+	failing := true
+	store := &unclearStore{Store: h.f.Store, unclear: func(int) error { return nil }}
+	belt, err := runtime.NewToolbelt(store, h.f.Clock.Now, h.f.Driver.(*schedulerDriver).Router, runtime.ToolbeltOptions{Artifacts: h.files})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("report archive")
+	put := func() (extension.File, error) {
+		return belt.PutFile(ctx, h.token, "report.tgz", "application/gzip", bytes.NewReader(content))
+	}
+	// The record's transaction is the last of a send: fail that one.
+	if _, err := belt.PutFile(ctx, h.token, "probe", "", bytes.NewReader([]byte("probe"))); err != nil {
+		t.Fatal(err)
+	}
+	last := store.calls
+	store.calls = 0
+	store.unclear = func(call int) error {
+		if failing && call == last {
+			return lost
+		}
+		return nil
+	}
+	if _, err := put(); !errors.Is(err, lost) {
+		t.Fatalf("an unclear commit: %v", err)
+	}
+	failing = false
+	held, err := put()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, r, err := belt.OpenFile(ctx, h.token, held.ID)
+	if err != nil {
+		t.Fatalf("the file's record names content that is gone: %v", err)
+	}
+	got, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || !bytes.Equal(got, content) {
+		t.Fatalf("read %q %v", got, err)
+	}
+}
+
 // TestProductionToolbeltSweepDropsDeadRecords: once an execution has finished
 // and its token is revoked, the retention pass's toolbelt sweep deletes the
 // token and the execution's replay records after the grace. Within the grace,

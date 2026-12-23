@@ -1337,6 +1337,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if c.Outcome == nil {
 				return extension.ErrInvalid
 			}
+			if !storage.ValidDepth(c.Outcome.Data.Data) {
+				return storage.ErrInvalid
+			}
 			if e = extension.ValidateResult(extension.Result{Outcome: *c.Outcome}); e != nil {
 				return e
 			}

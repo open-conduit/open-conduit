@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Message is one Chat Completions message as the executor keeps it in a
@@ -86,12 +88,12 @@ type roundUsage struct {
 
 // Why a request failed, as the attempt's reason.
 const (
-	failRateLimit = "rate_limit"
+	failRateLimit = modelprovider.RateLimit
 	failProvider  = "provider_unavailable"
 	failTimeout   = "timeout"
 	failContext   = "context_limit"
-	failAuth      = "auth"
-	failCredit    = "no_credit"
+	failAuth      = modelprovider.Auth
+	failCredit    = modelprovider.NoCredit
 	failNotFound  = "not_found"
 	failRequest   = "request_refused"
 	failMalformed = "malformed_reply"
@@ -215,29 +217,20 @@ func classify(code int, detail string) string {
 		return failContext
 	case code == http.StatusNotFound:
 		return failNotFound
-	case code == http.StatusPaymentRequired || outOfCredit(strings.ToLower(detail)):
-		return failCredit
-	case code == http.StatusTooManyRequests:
-		return failRateLimit
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
-		return failAuth
-	case code == 0:
+	}
+	if reason := modelprovider.Classify(code, detail); reason != "" {
+		return reason
+	}
+	if code == 0 {
 		return failProvider
 	}
 	return failRequest
 }
 
-// permanent reports a refusal trying again won't cure: the credentials, an
-// account the provider refuses for its credit, or an unknown model. A quota
-// refused as a rate limit (429) is tried again.
+// permanent reports a refusal trying again won't cure: an unknown model, or
+// one only a person can fix (modelprovider.Permanent).
 func (e *requestError) permanent() bool {
-	switch e.Reason {
-	case failAuth, failNotFound:
-		return true
-	case failCredit:
-		return e.Status == http.StatusPaymentRequired || e.Status == http.StatusUnauthorized || e.Status == http.StatusForbidden
-	}
-	return false
+	return e.Reason == failNotFound || modelprovider.Permanent(e.Reason, e.Status)
 }
 
 // contextLimit reports a refusal that names the model's context length.

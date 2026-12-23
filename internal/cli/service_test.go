@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -351,4 +352,89 @@ func TestServiceInstallReloadsAJobThatIsNotRunning(t *testing.T) {
 	if !fake.running || !strings.Contains(fake.definition, "new.json") {
 		t.Fatalf("running %v on:\n%s", fake.running, fake.definition)
 	}
+}
+
+// The service runs from $HOME with its own environment, so the unit carries
+// each path resolved where install ran, once, and the shell's telemetry
+// opt-out.
+func TestServiceInstallKeepsWhatTheShellMeant(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	install := func(t *testing.T, env map[string]string, args ...string) []string {
+		t.Helper()
+		env["HOME"] = home
+		var out, errOut bytes.Buffer
+		host := &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit", Run: (&fakeServiceManager{}).run,
+			LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+		e := Env{Getenv: func(k string) string { return env[k] }, Cwd: cwd, Service: host}
+		if code := RunOperator("test", "abc", append([]string{"service", "install", "--no-start"}, args...), e, &out, &errOut); code != 0 {
+			t.Fatalf("install: %d %s", code, errOut.String())
+		}
+		unit, err := os.ReadFile(filepath.Join(home, ".config", "systemd", "user", systemdUnit))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line, _ := strings.Cut(string(unit), "ExecStart=")
+		line, _, _ = strings.Cut(line, "\n")
+		words := strings.Split(strings.Trim(line, `"`), `" "`)
+		at := slices.Index(words, "serve")
+		if at < 0 {
+			t.Fatalf("no serve in %q", line)
+		}
+		return words[at+1:]
+	}
+	// parsed is what the daemon makes of the unit's arguments in $HOME.
+	parsed := func(t *testing.T, args []string) ServeRequest {
+		t.Helper()
+		var errOut bytes.Buffer
+		o := &operator{errOut: &errOut, env: Env{Cwd: home, Getenv: func(k string) string { return map[string]string{"HOME": home}[k] }}}
+		r, code := o.parseServe(args)
+		if code >= 0 {
+			t.Fatalf("the unit's arguments don't parse: %v: %s", args, errOut.String())
+		}
+		return r
+	}
+
+	t.Run("paths", func(t *testing.T) {
+		var args []string
+		for _, name := range servePathFlags {
+			if strings.HasPrefix(name, "restore") {
+				continue // install refuses a restore
+			}
+			args = append(args, "--"+name, "rel/"+name)
+		}
+		args = append(args, "--web-subject-header", "X-User", "--backups-kept=3", "--web", "--poll-interval", "2s")
+		got := install(t, map[string]string{}, args...)
+		for _, name := range servePathFlags {
+			if strings.HasPrefix(name, "restore") {
+				continue
+			}
+			i := slices.Index(got, "--"+name)
+			if i < 0 || got[i+1] != filepath.Join(cwd, "rel", name) || slices.Contains(got[i+1:], "--"+name) {
+				t.Errorf("--%s isn't given once, resolved: %q", name, got)
+			}
+		}
+		r := parsed(t, got)
+		if r.PolicyPath != filepath.Join(cwd, "rel/policy") || r.BackupDir != filepath.Join(cwd, "rel/backup-dir") ||
+			r.BackupsKept != 3 || !r.Web || r.PollInterval != 2*time.Second || r.WebSubjectHeader != "X-User" {
+			t.Fatalf("the service would run %+v", r)
+		}
+	})
+	t.Run("telemetry", func(t *testing.T) {
+		for _, c := range []struct {
+			name, value string
+			args        []string
+			off         bool
+		}{
+			{"DO_NOT_TRACK", "1", nil, true},
+			{"OPEN_CONDUIT_NO_TELEMETRY", "1", nil, true},
+			{"DO_NOT_TRACK", "1", []string{"--no-telemetry=false"}, true},
+			{"", "", []string{"--no-telemetry"}, true},
+			{"DO_NOT_TRACK", "0", nil, false},
+			{"", "", nil, false},
+		} {
+			if r := parsed(t, install(t, map[string]string{c.name: c.value}, c.args...)); r.NoTelemetry != c.off {
+				t.Errorf("%s=%s %v: telemetry off %v, want %v", c.name, c.value, c.args, r.NoTelemetry, c.off)
+			}
+		}
+	})
 }

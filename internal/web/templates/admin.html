@@ -22,11 +22,11 @@
     <button type="submit" class="btn btn-primary">Store secret</button>
   </form>
   {{- if $d.Secrets}}
-  <table class="xpanel-table"><thead><tr><th>Name</th><th>Stored in</th><th>Resolves</th><th>Used by</th><th></th></tr></thead><tbody>
+  <table class="xpanel-table stack-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Name</th><th role="columnheader">Stored in</th><th role="columnheader">Resolves</th><th role="columnheader">Used by</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">
   {{- range $d.Secrets}}
-    <tr><td><code>{{.Name}}</code></td><td>{{.Store}}</td><td>{{if .Resolves}}Yes{{else}}No{{with .Failure}} ({{.}}){{end}}{{end}}</td>
-    <td>{{range .ReferencedBy}}<code>{{.}}</code> {{else}}<span class="quiet">nothing</span>{{end}}</td>
-    <td>{{if .Removable}}<form method="post" action="/secrets/remove"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-quiet"{{if .ReferencedBy}} disabled title="The active config uses this secret"{{end}}>Remove</button></form>{{end}}</td></tr>
+    <tr role="row"><td role="cell" data-label="Name"><div><code>{{.Name}}</code></div></td><td role="cell" data-label="Stored in"><div>{{.Store}}</div></td><td role="cell" data-label="Resolves"><div>{{if .Resolves}}Yes{{else}}No{{with .Failure}} ({{.}}){{end}}{{end}}</div></td>
+    <td role="cell" data-label="Used by"><div>{{range .ReferencedBy}}<code>{{.}}</code> {{else}}<span class="quiet">nothing</span>{{end}}</div></td>
+    <td role="cell">{{if .Removable}}<form method="post" action="/secrets/remove"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="name" value="{{.Name}}"><button type="submit" class="btn btn-quiet"{{if .ReferencedBy}} disabled title="The active config uses this secret"{{end}}>Remove</button></form>{{end}}</td></tr>
   {{- end}}
   </tbody></table>
   {{- else}}<div class="empty"><p>No secrets stored yet.</p></div>{{end}}
@@ -41,18 +41,18 @@
     <label class="field"><span>Expires after</span><input name="ttl" placeholder="never, or 8h"></label>
     <button type="submit" class="btn btn-primary">Issue credential</button>
   </form>
-  <table class="xpanel-table"><thead><tr><th>Name</th><th>Role</th><th>Created</th><th>Expires</th><th>State</th><th></th></tr></thead><tbody>
+  <table class="xpanel-table stack-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Name</th><th role="columnheader">Role</th><th role="columnheader">Created</th><th role="columnheader">Expires</th><th role="columnheader">State</th><th role="columnheader"></th></tr></thead><tbody role="rowgroup">
   {{- range $d.Operators}}
-    <tr><td>{{.Name}}</td><td>{{or .Role "grants"}}</td><td>{{ago .CreatedAt}}</td><td>{{or .ExpiresAt "never"}}</td><td>{{if .RevokedAt}}revoked{{else}}active{{end}}</td>
-    <td>{{if not .RevokedAt}}<form method="post" action="/operators/revoke"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="token_id" value="{{.TokenID}}"><button type="submit" class="btn btn-quiet">Revoke</button></form>{{end}}</td></tr>
+    <tr role="row"><td role="cell" data-label="Name"><div>{{.Name}}</div></td><td role="cell" data-label="Role"><div>{{or .Role "grants"}}</div></td><td role="cell" data-label="Created"><div>{{ago .CreatedAt}}</div></td><td role="cell" data-label="Expires"><div>{{or .ExpiresAt "never"}}</div></td><td role="cell" data-label="State"><div>{{if .RevokedAt}}revoked{{else}}active{{end}}</div></td>
+    <td role="cell">{{if not .RevokedAt}}<form method="post" action="/operators/revoke"><input type="hidden" name="csrf" value="{{$csrf}}"><input type="hidden" name="token_id" value="{{.TokenID}}"><button type="submit" class="btn btn-quiet">Revoke</button></form>{{end}}</td></tr>
   {{- end}}
   </tbody></table>
   {{- else}}
   <form method="post" action="/doctor" class="row-gap"><input type="hidden" name="csrf" value="{{$csrf}}"><button type="submit" class="btn btn-primary">Check with secrets</button></form>
   {{- with $d.Doctor}}
   <p>{{if $d.Checked}}Checked with secrets: {{else}}Without secrets: {{end}}<b>{{.State}}</b></p>
-  <table class="xpanel-table"><thead><tr><th>Check</th><th>Status</th><th>Code</th><th>Detail</th></tr></thead><tbody>
-  {{- range .Checks}}<tr><td>{{.Name}}</td><td>{{.Status}}</td><td><code>{{.Code}}</code></td><td>{{.Detail}}{{range .Items}}<br><span class="quiet small">{{.}}</span>{{end}}</td></tr>{{end}}
+  <table class="xpanel-table stack-table" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">Check</th><th role="columnheader">Status</th><th role="columnheader">Code</th><th role="columnheader">Detail</th></tr></thead><tbody role="rowgroup">
+  {{- range .Checks}}<tr role="row"><td role="cell" data-label="Check"><div>{{.Name}}</div></td><td role="cell" data-label="Status"><div>{{.Status}}</div></td><td role="cell" data-label="Code"><div><code>{{.Code}}</code></div></td><td role="cell" data-label="Detail"><div>{{.Detail}}{{range .Items}}<br><span class="quiet small">{{.}}</span>{{end}}</div></td></tr>{{end}}
   </tbody></table>
   {{- end}}
   {{- end}}

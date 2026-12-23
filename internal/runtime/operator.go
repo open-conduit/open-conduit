@@ -284,6 +284,10 @@ func (c *Control) ClearContinuity(ctx context.Context, workID domain.ID, expecte
 		event = ""
 		old, dup, e := prior(tx, delivery)
 		if e != nil || dup {
+			// Another request may have taken the key while clear ran.
+			if e == nil && old.Event.WorkID != workID {
+				return storage.ErrConflict
+			}
 			event = old.Event.ID
 			return e
 		}

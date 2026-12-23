@@ -127,6 +127,12 @@
   }
 }
 
+/* The narrow shell has no status line (views.css). */
+@media (max-width: 860px) {
+  :root {
+    --status-h: 0px;
+  }
+}
 @media (max-width: 720px) {
   :root {
     --gutter: 16px;

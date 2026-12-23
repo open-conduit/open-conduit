@@ -10,10 +10,10 @@ takes []panelView, "panel" one panelView, "action-control" one actionView. */}}
     {{- with .Title}}<h3>{{.}}</h3>{{end}}
     {{- with .Text}}<div class="{{if and (eq $i 0) (not $s.Title)}}xpanel-lead{{else}}xpanel-text{{end}}">{{range paras .}}<p>{{.}}</p>{{end}}</div>{{end}}
     {{- with .Fields}}<dl class="xpanel-fields">{{range .}}<div><dt>{{.Name}}</dt><dd>{{.Value}}</dd></div>{{end}}</dl>{{end}}
-    {{- with .Table}}<table class="xpanel-table">
+    {{- with .Table}}<div class="scroll-x"><table class="xpanel-table">
       <thead><tr>{{range .Columns}}<th>{{.}}</th>{{end}}</tr></thead>
       <tbody>{{range .Rows}}<tr>{{range .}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody>
-    </table>{{end}}
+    </table></div>{{end}}
     {{- with .Links}}<p class="xpanel-links">{{range .}}<a href="{{.URL}}" target="_blank" rel="noopener noreferrer">{{.Label}} ↗</a>{{end}}</p>{{end}}
     {{- range .Actions}}{{template "action-control" (actionIn . $v)}}{{end}}
   </div>

@@ -77,7 +77,7 @@ func txOutcome(x storage.TransactionTiming) string {
 }
 
 // transactionsCheck summarises the latest write transactions for doctor. It
-// reports what it measured and judges nothing, as the loop check does.
+// reports what it measured and judges nothing.
 func (d *daemon) transactionsCheck(context.Context) runtime.Check {
 	check := runtime.Check{Name: "transactions", Status: runtime.CheckOK, Code: "ok"}
 	t := d.txTimes

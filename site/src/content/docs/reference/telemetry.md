@@ -9,7 +9,7 @@ A release build of the daemon sends a few anonymous events to the project's Post
 
 Any one of these turns it off:
 
-- `open-conduit serve --no-telemetry`, or `open-conduit service install --no-telemetry` for the background service (the flag goes into the service's command line);
+- `open-conduit serve --no-telemetry`, or `open-conduit service install --no-telemetry` for the background service (the flag goes into the service's command line, and `service install` adds it when either variable below is set in your shell);
 - `OPEN_CONDUIT_NO_TELEMETRY=1` in the daemon's environment;
 - `DO_NOT_TRACK=1` in the daemon's environment.
 

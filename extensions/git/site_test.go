@@ -238,6 +238,82 @@ func TestCloneAtSite(t *testing.T) {
 	}
 }
 
+// A clone made before its repository was renamed follows the config's new
+// URL at the Work's next run, which pushes the same branch there.
+func TestCloneFollowsRenamedRepository(t *testing.T) {
+	f := newSiteFixture(t)
+	acquire := func(execution, origin string) (extension.Resource, string) {
+		t.Helper()
+		var log strings.Builder
+		r, err := f.acquireAt("ssh/one", owner("W1", execution), repoCfg(origin, nil), extension.ResourceRequest{Log: &log, Sandboxed: true})
+		if err != nil {
+			t.Fatalf("%v\n%s", err, log.String())
+		}
+		return r, log.String()
+	}
+	r, _ := acquire("x1", f.origin)
+	write(t, r.Dir, "work.txt", "committed")
+	runGit(t, r.Dir, "add", "work.txt")
+	runGit(t, r.Dir, "commit", "-qm", "work")
+	write(t, r.Dir, "a.txt", "editing")
+	head, branch := runGit(t, r.Dir, "rev-parse", "HEAD"), syncOf(t, r).Branch
+
+	renamed := f.origin + "-renamed"
+	if err := os.Rename(f.origin, renamed); err != nil {
+		t.Fatal(err)
+	}
+	again, log := acquire("x2", renamed)
+	if w := syncOf(t, again); again.Ref != r.Ref || !w.Reused || w.Branch != branch || w.Dirty != 1 {
+		t.Fatalf("reuse: %+v", w)
+	}
+	if !strings.Contains(log, "pointed the clone's remote origin at it") {
+		t.Fatalf("the run's log doesn't say the remote moved:\n%s", log)
+	}
+	if runGit(t, r.Dir, "rev-parse", "HEAD") != head || read(t, filepath.Join(r.Dir, "a.txt")) != "editing" {
+		t.Fatal("following the rename changed the clone's commits or edits")
+	}
+	runGit(t, r.Dir, "push", "-q", "origin", "HEAD")
+	if got := runGit(t, renamed, "rev-parse", "refs/heads/"+branch); got != head {
+		t.Fatalf("the renamed repository has %s at %s, want %s", got, branch, head)
+	}
+	if _, log := acquire("x3", renamed); strings.Contains(log, "repository is now") {
+		t.Fatalf("the rename was handled again:\n%s", log)
+	}
+}
+
+// A remote someone changed in the clone is left as it is.
+func TestRenamedRepositoryLeavesAChangedRemote(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"another URL", []string{"remote", "set-url", "origin", "file:///srv/fork"}},
+		{"a push URL", []string{"remote", "set-url", "--push", "origin", "file:///srv/fork"}},
+		{"a second URL", []string{"remote", "set-url", "--add", "origin", "file:///srv/fork"}},
+		{"removed", []string{"remote", "remove", "origin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSiteFixture(t)
+			r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, r.Dir, tc.args...)
+			before := read(t, filepath.Join(r.Dir, ".git", "config"))
+			var log strings.Builder
+			if _, err := f.acquireAt("ssh/one", owner("W1", "x2"), repoCfg(f.origin+"-renamed", nil), extension.ResourceRequest{Log: &log}); err != nil {
+				t.Fatal(err)
+			}
+			if after := read(t, filepath.Join(r.Dir, ".git", "config")); after != before {
+				t.Fatalf("the clone's config changed:\n%s\nwas\n%s", after, before)
+			}
+			if !strings.Contains(log.String(), "left it as it is") {
+				t.Fatalf("the run's log doesn't say the remote was left:\n%s", log.String())
+			}
+		})
+	}
+}
+
 // A new branch starts at the remote's HEAD and is set to push to its own
 // name; setup runs at the site once per change of its inputs.
 func TestSetupAtSite(t *testing.T) {

@@ -148,6 +148,7 @@ func TestServerAbortsAreTransient(t *testing.T) {
 		"53300": storage.ErrTransient,
 		"22021": storage.ErrInvalid,
 		"22P02": storage.ErrInvalid,
+		"54000": storage.ErrInvalid,
 	} {
 		if got := postgres.MapError(&pgconn.PgError{Code: code}); !errors.Is(got, want) {
 			t.Errorf("SQLSTATE %s: %v, want %v", code, got, want)

@@ -43,6 +43,11 @@ func (s *Scheduler) CollectArtifacts(ctx context.Context, artifacts storage.Arti
 		if err != nil || len(page) == 0 {
 			return result, err
 		}
+		if after != "" {
+			if err = s.pause(ctx); err != nil {
+				return result, err
+			}
+		}
 		after = page[len(page)-1].Ref.ID
 		result.Listed += len(page)
 		var aged []string

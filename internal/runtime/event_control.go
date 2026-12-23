@@ -55,6 +55,19 @@ func (c *Control) eventControlInTx(ctx context.Context, tx storage.Tx, a domain.
 	return accepted.Event.ID, work, tx.MarkRouted(accepted.Event.ID, "", "control")
 }
 
+// priorEventControl is what old, an earlier control under the same key,
+// recorded, or ErrConflict when it acted on another Event.
+func priorEventControl(old domain.AcceptedEvent, event domain.ID) (eventControlPayload, error) {
+	var p eventControlPayload
+	if err := json.Unmarshal(old.Event.Data.Data, &p); err != nil {
+		return p, err
+	}
+	if p.EventID != event {
+		return p, storage.ErrConflict
+	}
+	return p, nil
+}
+
 // SkipEvent routes an unrouted Event as skipped, so the Work it holds can
 // take its later input. The routes are not asked about it again.
 func (c *Control) SkipEvent(ctx context.Context, event domain.ID, reason, key string) (control domain.ID, err error) {
@@ -64,8 +77,14 @@ func (c *Control) SkipEvent(ctx context.Context, event domain.ID, reason, key st
 	delivery := "skip-event/" + key
 	err = c.transact(ctx, func(tx storage.Tx) error {
 		if old, dup, e := prior(tx, delivery); e != nil || dup {
+			if e == nil {
+				_, e = priorEventControl(old, event)
+			}
+			if e != nil {
+				return e
+			}
 			control = old.Event.ID
-			return e
+			return nil
 		}
 		a, e := tx.Event(event)
 		if e != nil {
@@ -110,8 +129,10 @@ func (c *Control) RerouteEvent(ctx context.Context, event domain.ID, reason, key
 			if e != nil {
 				return e
 			}
-			var p eventControlPayload
-			_ = json.Unmarshal(old.Event.Data.Data, &p)
+			p, e := priorEventControl(old, event)
+			if e != nil {
+				return e
+			}
 			control, routed = old.Event.ID, p.RoutedAs
 			if routed == "" {
 				routed = p.EventID

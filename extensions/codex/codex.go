@@ -195,7 +195,13 @@ type turnRecord struct {
 	HandoffReason string `json:"handoff_reason,omitempty"`
 	// CodexHome is where codex keeps its sessions, for the context the
 	// turn ended with.
-	CodexHome    string `json:"codex_home,omitempty"`
+	CodexHome string `json:"codex_home,omitempty"`
+	// Thread is the thread the turn resumed (empty for a new one) and Total
+	// its running token total at launch, which the turn's usage is measured
+	// from. Kept with the turn, it stays the same however often the turn is
+	// finalized.
+	Thread       string `json:"thread,omitempty"`
+	Total        Tokens `json:"total"`
 	Structured   bool   `json:"structured"`
 	StatusSchema string `json:"status_schema,omitempty"`
 }
@@ -262,6 +268,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	}
 	defer log.Close()
 	workdir := cfg.Dir
+	// A workspace at the container's site isn't on the host, so what the
+	// turn reads of it came back with the acquisition.
+	var site string
+	var siteFiles map[string]string
 	var layer map[string]string
 	var remade bool
 	var lost string
@@ -270,6 +280,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "invalid_config", "codex dir conflicts with the binding's workspace")
 		}
 		req := extension.ResourceRequest{Mode: ResourceMode(r.Context.Config.Data), Log: log}
+		if cfg.Playbook != "" && cfg.Playbook != "-" {
+			req.Files = []string{additionsFile(cfg.Playbook)}
+		}
 		if cfg.Branch != "" {
 			params, _ := json.Marshal(map[string]string{"branch": expand(cfg.Branch, r.Work)})
 			req.Params = domain.Payload{Schema: "open-conduit.git.request.v1", Data: params}
@@ -291,6 +304,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
 		workdir, layer, remade = res.Dir, res.Env, res.Remade
+		site, siteFiles = res.Site, res.Files
 		lost = res.RemadeNote
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
@@ -368,6 +382,18 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	}
 	home := codexHome(env)
 	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
+	var total Tokens
+	if thread != "" {
+		// A record an earlier version wrote has no total; codex's own file
+		// for the session may.
+		known := rec.Total
+		if known == nil {
+			_, known = threadUsage(home, thread)
+		}
+		if known != nil {
+			total = *known
+		}
+	}
 	plugins := cfg.PluginDir
 	if plugins == "" {
 		plugins = r.Context.PlaybookDir
@@ -380,7 +406,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
 	}
-	text = withAdditions(text, projectAdditions(workdir, cfg.Playbook))
+	additions := projectAdditions(workdir, cfg.Playbook)
+	if site != "" {
+		additions = siteAdditions(siteFiles, cfg.Playbook)
+	}
+	text = withAdditions(text, additions)
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
@@ -398,7 +428,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

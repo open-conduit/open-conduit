@@ -3,7 +3,55 @@ package extension
 import (
 	"context"
 	"regexp"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
+
+var (
+	secretName   = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	secretEnvVar = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// ValidSecretRef reports whether ref is an accepted secret reference; it
+// never classifies a literal as a reference. Besides the built-in forms
+// (stored:, keyring:, file:, env: and cmd:), a reference may name a
+// provider scheme ("vault:secret/app#token"): only its syntax is checked
+// here, not whether an installed package declares the scheme.
+func ValidSecretRef(ref string) bool {
+	scheme, rest, ok := strings.Cut(ref, ":")
+	switch {
+	case !ok:
+		return false
+	case scheme == "stored", scheme == "keyring", scheme == "file":
+		return secretName.MatchString(rest)
+	case scheme == "env":
+		return secretEnvVar.MatchString(rest)
+	case scheme == "cmd":
+		return rest != "" && !strings.ContainsAny(rest, "\r\n")
+	case secretName.MatchString(scheme):
+		return validProviderReference(rest)
+	}
+	return false
+}
+
+// maxProviderReference bounds a provider reference's text after the scheme.
+const maxProviderReference = 1024
+
+// validProviderReference is a provider reference's text after the scheme:
+// nonempty, at most maxProviderReference bytes, without spaces or control
+// characters, so it is one token the provider parses as its own.
+func validProviderReference(rest string) bool {
+	if rest == "" || len(rest) > maxProviderReference || !utf8.ValidString(rest) {
+		return false
+	}
+	for _, r := range rest {
+		if r <= ' ' || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
+			return false
+		}
+	}
+	return true
+}
 
 // SecretRequest is one secret reference the host asks a provider to
 // resolve: Scheme is one the provider declared (manifest secret_schemes)

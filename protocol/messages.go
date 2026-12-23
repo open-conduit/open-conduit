@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -451,12 +452,46 @@ type KVGetResult struct {
 	Found bool    `json:"found"`
 	Entry KVEntry `json:"entry"`
 }
+
+// KVListParams lists the entries under Prefix in lexical key order. With
+// Paged the host answers a page of them (MaxKVPageBytes), those after the
+// key After, and Next when there are more. Without it, as a caller that
+// predates pages asks, the answer is every entry, and is refused when they
+// don't fit one message.
 type KVListParams struct {
 	Namespace string `json:"namespace"`
 	Prefix    string `json:"prefix,omitempty"`
+	Paged     bool   `json:"paged,omitempty"`
+	After     string `json:"after,omitempty"`
 }
+
+// KVListResult is a page of entries. Next, when set, is the After of the
+// next page; a host that predates pages answers every entry and no Next.
 type KVListResult struct {
 	Entries []KVEntry `json:"entries"`
+	Next    string    `json:"next,omitempty"`
+}
+
+// Page is the answer to p from every entry under its prefix, in key order.
+func (p KVListParams) Page(entries []KVEntry) KVListResult {
+	if !p.Paged {
+		return KVListResult{Entries: entries}
+	}
+	from := sort.Search(len(entries), func(i int) bool { return entries[i].Key > p.After })
+	if p.After == "" {
+		from = 0
+	}
+	entries = entries[from:]
+	size := 0
+	for i, e := range entries {
+		// A key byte is at most six once escaped, a value is base64, and
+		// the rest is the version and the field names.
+		size += 6*len(e.Key) + (len(e.Value)+2)/3*4 + 128
+		if i > 0 && size > MaxKVPageBytes {
+			return KVListResult{Entries: entries[:i], Next: entries[i-1].Key}
+		}
+	}
+	return KVListResult{Entries: entries}
 }
 
 // KVCheck is a precondition: the key holds Version, or is absent.
