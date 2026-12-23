@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/conformance"
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -14,7 +15,7 @@ import (
 // wakeFixture is Work parked on a wait for "fixture.applied", whose route
 // wakes it for "person/" input, only attaches "approval/" input and passes
 // the rest on.
-func wakeFixture(t *testing.T) (*schedulerDriver, func(id string) domain.AcceptedEvent, func(id string), func() domain.Wait) {
+func wakeFixture(t *testing.T) (*schedulerDriver, func(id string) domain.AcceptedEvent, func(id string), func() domain.Wait, conformance.RuntimeFixture) {
 	t.Helper()
 	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 		d, err := routingDecision(in)
@@ -46,13 +47,13 @@ func wakeFixture(t *testing.T) (*schedulerDriver, func(id string) domain.Accepte
 		routingRead(t, f, func(tx storage.Tx) (err error) { out, err = tx.Wait("wait"); return err })
 		return out
 	}
-	return driver, event, accept, wait
+	return driver, event, accept, wait, f
 }
 
 // The trace says what routing then does: a message wakes the Work from a
 // wait it doesn't match, and an attached Event doesn't.
 func TestWakingInputWakesAWaitItDoesNotMatch(t *testing.T) {
-	driver, event, accept, wait := wakeFixture(t)
+	driver, event, accept, wait, _ := wakeFixture(t)
 	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "thread"}
 	accept("approval/1")
 	requireRoute(t, driver, "approval/1")
@@ -74,7 +75,7 @@ func TestWakingInputWakesAWaitItDoesNotMatch(t *testing.T) {
 // A message still unrouted when a later Event is routed is asked about
 // itself, not swept in behind that Event as context.
 func TestWakingInputIsNotSweptInAsContext(t *testing.T) {
-	driver, event, accept, wait := wakeFixture(t)
+	driver, event, accept, wait, _ := wakeFixture(t)
 	accept("person/1")
 	accept("news/1")
 	requireRoute(t, driver, "news/1")
@@ -83,5 +84,31 @@ func TestWakingInputIsNotSweptInAsContext(t *testing.T) {
 	}
 	if got := event("news/1"); !got.Routed || got.Disposition != "queue" {
 		t.Fatalf("the later event: %+v", got)
+	}
+}
+
+// A person's message to the Work wakes it from any wait, though its route
+// didn't ask for that. Another operator Event that names the Work is kept as context, as the
+// wait decides.
+func TestOperatorMessageWakesAnyWait(t *testing.T) {
+	driver, event, _, wait, f := wakeFixture(t)
+	control, err := runtime.NewControl(f.Store, f.Clock.Now, driver.Router, driver.Scheduler, runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(typ string) domain.AcceptedEvent {
+		t.Helper()
+		a, _, err := control.SubmitEvent(context.Background(), runtime.ManualEvent{ScopeID: "routing-scope", WorkID: wait().WorkID, Type: typ, DeliveryID: typ, Data: domain.Payload{Schema: extension.SchemaOperatorMessage, Data: []byte(`{"text":"any news?"}`)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return event(string(a.Event.ID))
+	}
+	if got := send("operator.note"); got.Disposition != "wait_context" || wait().State != domain.WaitActive {
+		t.Fatalf("an operator's other event: %+v, wait %+v", got, wait())
+	}
+	a := send(extension.TypeOperatorMessage)
+	if w := wait(); w.State != domain.WaitWoken || w.WakeEventID != a.Event.ID {
+		t.Fatalf("the message did not wake the Work: %+v", w)
 	}
 }

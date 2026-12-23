@@ -692,6 +692,10 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 			p.selected, p.addressed = &domain.Route{Binding: s.addressed}, true
 		}
 	}
+	if e := s.event.Event; p.selected != nil && e.Source == ManualSource && e.Type == extension.TypeOperatorMessage {
+		// Whoever takes a person's message to the Work, the Work hears it.
+		p.decision.Wake = true
+	}
 	return
 }
 

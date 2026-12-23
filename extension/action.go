@@ -30,6 +30,23 @@ const ActionSource = "core.action"
 // management API, including the creation of Work an operator starts.
 const ManualSource = "core.manual"
 
+// TypeOperatorMessage is a message a person writes to Work from an operator
+// surface: an ordinary operator Event (POST /events) that names the Work,
+// with an OperatorMessage under SchemaOperatorMessage. Like any operator Event
+// no route takes, it is input on the binding the Work runs on. Unlike the
+// others, and whether or not a route takes it, it also wakes the Work from any
+// Wait, as RouteDecision.Wake does: a person's message is never left unanswered
+// by what an executor chose to wait for.
+const (
+	TypeOperatorMessage   = "operator.message"
+	SchemaOperatorMessage = "operator.message.v1"
+)
+
+// OperatorMessage is a TypeOperatorMessage Event's payload.
+type OperatorMessage struct {
+	Text string `json:"text"`
+}
+
 // CallerOperator is the kind of an operator of the management API.
 const CallerOperator = "operator"
 
