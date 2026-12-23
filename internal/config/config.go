@@ -13,8 +13,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -65,45 +63,10 @@ func invalid(diags []Diagnostic) error {
 	return &ValidationError{Diagnostics: out}
 }
 
-// ValidSecretRef reports whether ref is an accepted reference form; it never
-// classifies a literal as a reference. Besides the built-in forms, a
-// reference may name a provider scheme ("vault:secret/app#token"): its
-// syntax is checked here, and whether an installed package declares the
-// scheme is checked against the Registry (Registry.SecretSchemes).
-func ValidSecretRef(ref string) bool {
-	scheme, rest, ok := strings.Cut(ref, ":")
-	switch {
-	case !ok:
-		return false
-	case scheme == StoredScheme, scheme == "keyring", scheme == "file":
-		return idPattern.MatchString(rest)
-	case scheme == "env":
-		return envPattern.MatchString(rest)
-	case scheme == "cmd":
-		return rest != "" && !strings.ContainsAny(rest, "\r\n")
-	case idPattern.MatchString(scheme):
-		return validProviderReference(rest)
-	}
-	return false
-}
-
-// maxProviderReference bounds a provider reference's text after the scheme.
-const maxProviderReference = 1024
-
-// validProviderReference is a provider reference's text after the scheme:
-// nonempty, at most maxProviderReference bytes, without spaces or control
-// characters, so it is one token the provider parses as its own.
-func validProviderReference(rest string) bool {
-	if rest == "" || len(rest) > maxProviderReference || !utf8.ValidString(rest) {
-		return false
-	}
-	for _, r := range rest {
-		if r <= ' ' || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return true
-}
+// ValidSecretRef is extension.ValidSecretRef. Whether an installed package
+// declares a provider reference's scheme is checked against the Registry
+// (Registry.SecretSchemes).
+func ValidSecretRef(ref string) bool { return extension.ValidSecretRef(ref) }
 
 // ProviderScheme returns the scheme of a valid reference that a package
 // resolves (not stored:, keyring:, file:, env: or cmd:), or "".
