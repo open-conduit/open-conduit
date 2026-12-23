@@ -385,20 +385,30 @@ type groupView struct {
 	Rows  []workRow `json:"rows"`
 }
 
+func (c railCell) tab() tabView {
+	return tabView{Label: c.Label, Href: c.Href, N: c.N, On: c.On}
+}
+
+// tabs are the Work list's, which need none of its rows.
+func (d runsData) tabs() []tabView {
+	var out []tabView
+	for _, c := range d.Rail {
+		out = append(out, c.tab())
+	}
+	return out
+}
+
 func (m rowMaker) list(d runsData) *listView {
 	filters := slices.Concat(d.Facets, d.Orders)
 	for i := range filters {
 		filters[i].Opts = orEmpty(filters[i].Opts)
 	}
 	v := &listView{Query: d.Query.Q, Filters: filters, Tokens: d.Tokens, Clear: d.ClearHref, All: d.AllHref, More: d.MoreHref, Shown: d.Shown, Closed: d.Closed, Empty: d.Empty, Faceted: d.Faceted, State: d.GroupLabel, Start: d.Start, Groups: []groupView{}}
-	tab := func(c railCell) tabView { return tabView{Label: c.Label, Href: c.Href, N: c.N, On: c.On} }
-	for _, c := range d.Rail {
-		v.Tabs = append(v.Tabs, tab(c))
-	}
+	v.Tabs = d.tabs()
 	if d.Query.G == "waiting" && len(d.Sub) > 1 {
-		v.Waiting = append(v.Waiting, tab(d.SubAny))
+		v.Waiting = append(v.Waiting, d.SubAny.tab())
 		for _, c := range d.Sub {
-			v.Waiting = append(v.Waiting, tab(c))
+			v.Waiting = append(v.Waiting, c.tab())
 		}
 	}
 	for _, sec := range d.Sections {

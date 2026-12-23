@@ -94,8 +94,8 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		if p.Err == "" && len(errs) > 0 {
 			p.Err = errs[0]
 		}
-		list := s.rows(ctx, r, wd.Scopes).list(runsView(wd, cl, nil, s.opts.Now(), s.labeler(ctx)))
-		needs.Tabs = needsTab(list.Tabs, s.needsYou(ctx), true)
+		d := runsView(wd, cl, nil, s.opts.Now(), s.labeler(ctx))
+		needs.Tabs = needsTab(d.tabs(), s.needsYou(ctx), true)
 	}
 	s.showView(w, r, p, view{Needs: needs, Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }
