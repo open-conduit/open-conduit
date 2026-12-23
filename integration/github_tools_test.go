@@ -1685,6 +1685,8 @@ func TestGitHubWorkWithoutAnIssueOpensAndKeepsItsPR(t *testing.T) {
 	}
 	_, err = e.call(a, gh.OpPREdit, "", map[string]any{"number": pr, "body": "Fixes #3"})
 	refused(t, err, "issue_link")
+	_, err = e.call(a, gh.OpPREdit, "", map[string]any{"number": pr, "closes_issue": true})
+	refused(t, err, "no_issue")
 	e.finish(a, nil)
 
 	// Its checks and comments reach it.
@@ -2044,7 +2046,7 @@ func TestGitHubPREditChangesOnlyTheWorksOwnPR(t *testing.T) {
 
 	// A rewrite that only refers to the issue keeps it closing on merge.
 	e.must(a, gh.OpPREdit, "refs", map[string]any{"number": number, "body": "Refs #" + itoa(n) + "\n\nSteadies the header on desktop and mobile."})
-	if body := e.fake.Issue(number).Body; !strings.HasPrefix(body, "Closes #"+itoa(n)+"\n\nRefs #"+itoa(n)) {
+	if body := e.fake.Issue(number).Body; !strings.HasPrefix(body, "Closes #"+itoa(n)+"\n\nSteadies the header") {
 		t.Fatalf("a rewrite dropped the closing link: %q", body)
 	}
 
@@ -2113,6 +2115,39 @@ func TestGitHubPREditChangesOnlyTheWorksOwnPR(t *testing.T) {
 	e.fake.CloseIssue(number, "")
 	_, err = e.call(a, gh.OpPREdit, "", map[string]any{"number": number, "title": "Too late"})
 	refused(t, err, "pull_request_closed")
+	e.finish(a, nil)
+}
+
+// An agent stops a PR it opened closing its issue, and that holds through
+// later edits until it says otherwise.
+func TestGitHubPREditChangesWhetherThePRClosesItsIssue(t *testing.T) {
+	e := newToolsEnv(t)
+	n, w := e.claim("Header wobbles", "", "bug")
+	a := e.start(w.ID)
+	closes, refs := "Closes #"+itoa(n)+"\n\n", "Refs #"+itoa(n)+"\n\n"
+	pr := e.must(a, gh.OpPRCreate, "pr", map[string]any{"title": "Fix the wobble", "body": "Steadies the header."})
+	number := int(pr["number"].(float64))
+	step := func(id string, in map[string]any, state, want string) {
+		t.Helper()
+		in["number"] = number
+		if out := e.must(a, gh.OpPREdit, id, in); out["state"] != state {
+			t.Fatalf("%s: %v", id, out)
+		}
+		body := e.fake.Issue(number).Body
+		if !strings.HasPrefix(body, want) || strings.Contains(body, "Closes") != strings.HasPrefix(want, "Closes") || strings.Count(body, "<!-- open-conduit:agent") != 1 {
+			t.Fatalf("%s: %q", id, body)
+		}
+	}
+	if body := e.fake.Issue(number).Body; !strings.HasPrefix(body, closes) {
+		t.Fatalf("created PR body: %q", body)
+	}
+	step("off", map[string]any{"closes_issue": false}, "edited", refs+"Steadies the header.")
+	step("off-again", map[string]any{"closes_issue": false}, "unchanged", refs+"Steadies the header.")
+	step("body", map[string]any{"body": "Only the desktop header."}, "edited", refs+"Only the desktop header.")
+	step("stale-body", map[string]any{"body": closes + "Only the header."}, "edited", refs+"Only the header.")
+	step("on", map[string]any{"closes_issue": true}, "edited", closes+"Only the header.")
+	step("body-closing", map[string]any{"body": "Both headers."}, "edited", closes+"Both headers.")
+	step("off-with-body", map[string]any{"closes_issue": false, "body": "One header."}, "edited", refs+"One header.")
 	e.finish(a, nil)
 }
 

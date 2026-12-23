@@ -124,7 +124,7 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prReplyInput]()},
 		{Name: OpPRResolve, Summary: "Resolve the inline review thread a PR comment is in, once its point is addressed.",
 			Input: extension.InputSchema[prResolveInput]()},
-		{Name: OpPREdit, Summary: "Change the title, description or draft state of an open PR this Work opened.",
+		{Name: OpPREdit, Summary: "Change the title, description or draft state of an open PR this Work opened, or whether its merge closes the issue; an edit keeps the closing line unless closes_issue is false.",
 			Input: extension.InputSchema[prEditInput]()},
 		{Name: OpPRReview, Summary: "Submit one review of a PR: approve, request changes or comment, with optional inline comments.",
 			Input: extension.InputSchema[prReviewInput]()},
@@ -1313,7 +1313,8 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 // one from the Work's branch in the repository itself (not a fork) whose
 // body carries the marker github.pr.create put there; any other PR,
 // and a closed or merged one, is refused. A new body gets the marker back,
-// and keeps the link to the Work's issue when it drops it. Only what differs
+// and keeps the link to the Work's issue, closing it on merge or not as
+// before, unless closes_issue changes that. Only what differs
 // from the PR is sent, so a retry changes nothing. Title and body go
 // through REST, draft state through GraphQL (REST can't change it), both
 // as the connection that opened the PR. The issue's Work never hears its
@@ -1321,9 +1322,11 @@ func (t *Tools) prCreate(ctx context.Context, b *bound, data json.RawMessage) (a
 type prEditInput struct {
 	Number int     `json:"number" doc:"the PR to edit: an open one this Work opened"`
 	Title  *string `json:"title,omitempty" doc:"the new title; not empty"`
-	Body   *string `json:"body,omitempty" doc:"the new description, in Markdown; not empty, and the link to this Work's issue is kept"`
+	Body   *string `json:"body,omitempty" doc:"the new description, in Markdown; not empty, and the link to this Work's issue is kept, closing or not, as the PR has it"`
 	Draft  *bool   `json:"draft,omitempty" doc:"true to mark the PR as a draft, false to mark it ready for review"`
-	Repo   string  `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
+	// ClosesIssue left out keeps what the PR does now.
+	ClosesIssue *bool  `json:"closes_issue,omitempty" doc:"whether merging the PR closes this Work's issue: false takes the closing line out and later edits keep it out, true puts it back; left out, the PR stays as it is"`
+	Repo        string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
 }
 
 func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1334,11 +1337,14 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 	if in.Number <= 0 {
 		return nil, refuse("missing_field", "number (the PR) is required")
 	}
-	if in.Title == nil && in.Body == nil && in.Draft == nil {
-		return nil, refuse("missing_field", "give at least one of title, body and draft")
+	if in.Title == nil && in.Body == nil && in.Draft == nil && in.ClosesIssue == nil {
+		return nil, refuse("missing_field", "give at least one of title, body, draft and closes_issue")
 	}
 	if in.Title != nil && strings.TrimSpace(*in.Title) == "" || in.Body != nil && strings.TrimSpace(*in.Body) == "" {
 		return nil, refuse("missing_field", "title and body can't be empty")
+	}
+	if in.ClosesIssue != nil && b.number == 0 {
+		return nil, noIssueToClose()
 	}
 	src, err := t.pullSource(b, in.Repo)
 	if err != nil {
@@ -1372,15 +1378,13 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 		fields["title"] = *in.Title
 		changed = append(changed, "title")
 	}
-	if in.Body != nil {
-		body := *in.Body
+	if in.Body != nil || in.ClosesIssue != nil {
+		body := p.Body
+		if in.Body != nil {
+			body = *in.Body
+		}
 		if b.number > 0 {
-			for _, l := range bodyLinks(src.Settings, p.Body) {
-				if l.number == b.number {
-					body = keepLink(src.Settings, b.number, body, l.closes)
-					break
-				}
-			}
+			body = editLink(src.Settings, b.number, p.Body, body, in.ClosesIssue)
 		} else if err := noIssueLink(src, body); err != nil {
 			return nil, err
 		}
@@ -1416,20 +1420,31 @@ func (t *Tools) prEdit(ctx context.Context, b *bound, data json.RawMessage) (any
 	return out, nil
 }
 
-// keepLink keeps a PR's link to its issue through a new body: the body
-// gets the link back when it drops it, and a closing link stays closing
-// when the new body only refers to the issue (`Refs #N`), so a rewrite
-// can't stop the merge from closing the issue.
-func keepLink(s Settings, number int, body string, closes bool) string {
-	if !closes {
-		return linkBody(s, number, body, false)
+// editLink gives a PR's edited body its link to the issue. closes is
+// closes_issue as the agent gave it; left out, the PR stays as was, its
+// body before the edit, has it: closing the issue on merge or not, whatever
+// keyword the new body uses. The body is the only record of that choice, so
+// a PR that doesn't close its issue says `Refs #N`, and one whose link a
+// person took out isn't linked again unless closes_issue asks for it.
+func editLink(s Settings, number int, was, body string, closes *bool) string {
+	body = strings.ReplaceAll(body, "\r\n", "\n")
+	closing := closesIssue(s, number, was)
+	linked := closing || slices.Contains(bodyRefs(s, was), number)
+	if closes != nil {
+		closing, linked = *closes, true
 	}
-	for _, l := range bodyLinks(s, body) {
-		if l.number == number && l.closes {
+	if closing {
+		if closesIssue(s, number, body) {
 			return body
 		}
+		return issueRef(s, "Closes", number) + "\n\n" + rewriteLinks(s, number, body, refsLine, "")
 	}
-	return issueRef(s, "Closes", number) + "\n\n" + body
+	body = rewriteLinks(s, number, body, closingLine, "")
+	body = rewriteLinks(s, number, body, closingPattern, issueRef(s, "Refs", number))
+	if linked {
+		body = linkBody(s, number, body, false)
+	}
+	return body
 }
 
 // sameBody reports whether two PR bodies read the same; GitHub may hand a

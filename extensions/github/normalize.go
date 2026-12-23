@@ -787,32 +787,60 @@ func (n *normalizer) pullIssue(p rawPull) (int, bool) {
 // reference keyword (`Closes #N`, `Refs #N`), in order.
 func bodyRefs(s Settings, body string) []int {
 	var out []int
-	for _, l := range bodyLinks(s, body) {
-		out = append(out, l.number)
-	}
-	return out
-}
-
-// bodyLink is one tracker issue a PR body names, and whether its keyword
-// closes the issue on merge (`Closes`, `Fixes`, `Resolves`) or only refers
-// to it (`Refs`).
-type bodyLink struct {
-	number int
-	closes bool
-}
-
-// bodyLinks is every tracker issue a PR body names with a keyword, in order.
-func bodyLinks(s Settings, body string) []bodyLink {
-	var out []bodyLink
 	for _, m := range refsPattern.FindAllStringSubmatch(body, -1) {
-		if s.SharedTracker && !strings.EqualFold(m[1], s.TrackerRepo) || !s.SharedTracker && m[1] != "" && !strings.EqualFold(m[1], s.Repo) {
-			continue
-		}
-		if v, ok := parseNumber(m[2]); ok {
-			out = append(out, bodyLink{number: v, closes: !strings.HasPrefix(strings.ToLower(m[0]), "ref")})
+		if v, ok := parseNumber(m[2]); ok && inTracker(s, m[1]) {
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// closingRef matches what makes GitHub close an issue on merge: a closing
+// keyword, with or without a colon, then the issue as #N, owner/repo#N or
+// its link. Its groups are the repository (one for each form) and the number.
+const closingRef = `\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(?:([\w.-]+/[\w.-]+)?#|https?://[^/\s]+/([\w.-]+/[\w.-]+)/issues/)(\d+)\b`
+
+var (
+	closingPattern = regexp.MustCompile(`(?i)` + closingRef)
+	// A line that holds nothing but the link, with the blank lines after it.
+	closingLine = regexp.MustCompile(`(?im)^[ \t]*` + closingRef + `\.?[ \t]*(?:\n+|\z)`)
+	refsLine    = regexp.MustCompile(`(?im)^[ \t]*\brefs?[ \t]+([\w.-]+/[\w.-]+)?()#(\d+)\b\.?[ \t]*(?:\n+|\z)`)
+)
+
+// namesIssue reports whether a match of one of those patterns names the
+// tracker's issue number, by the same rule as bodyRefs.
+func namesIssue(s Settings, m []string, number int) bool {
+	v, ok := parseNumber(m[3])
+	return ok && v == number && inTracker(s, m[1]+m[2])
+}
+
+// inTracker reports whether an issue reference naming repo ("" for a bare
+// #N) is to the tracker: a bare one names the PR's own repository.
+func inTracker(s Settings, repo string) bool {
+	if s.SharedTracker {
+		return strings.EqualFold(repo, s.TrackerRepo)
+	}
+	return repo == "" || strings.EqualFold(repo, s.Repo)
+}
+
+// closesIssue reports whether merging a PR with this body closes the issue.
+func closesIssue(s Settings, number int, body string) bool {
+	for _, m := range closingPattern.FindAllStringSubmatch(body, -1) {
+		if namesIssue(s, m, number) {
+			return true
+		}
+	}
+	return false
+}
+
+// rewriteLinks replaces each match of pattern that names the issue.
+func rewriteLinks(s Settings, number int, body string, pattern *regexp.Regexp, with string) string {
+	return pattern.ReplaceAllStringFunc(body, func(match string) string {
+		if namesIssue(s, pattern.FindStringSubmatch(match), number) {
+			return with
+		}
+		return match
+	})
 }
 
 // pullKey correlates a PR (and everything on it) with its tracker issue's
