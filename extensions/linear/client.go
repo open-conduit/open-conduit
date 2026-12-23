@@ -476,7 +476,12 @@ func (c *Client) comment(r rawComment) tracker.Comment {
 	out := tracker.Comment{ID: r.ID, Body: r.Body, URL: r.URL, CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 	if r.User != nil {
 		out.Author = first(r.User.DisplayName, r.User.Name)
-		if a := c.conn.AgentAccount; a != "" && (a == r.User.ID || strings.EqualFold(a, r.User.Name) || strings.EqualFold(a, r.User.DisplayName) || strings.EqualFold(a, r.User.Email)) {
+		if a := c.conn.AgentAccount; a != "" {
+			if a != r.User.ID && !strings.EqualFold(a, r.User.Name) && !strings.EqualFold(a, r.User.DisplayName) && !strings.EqualFold(a, r.User.Email) {
+				// Someone other than the agents' account: a mark in their
+				// comment isn't an agent's.
+				return out
+			}
 			out.Agent = &tracker.Agent{}
 		}
 	}
