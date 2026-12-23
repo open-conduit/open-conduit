@@ -1672,6 +1672,13 @@ export interface components {
       event_id: string;
       routed_event_id: string;
     };
+    EventDescription: {
+      author?: string;
+      links?: components["schemas"]["Link"][];
+      speaker?: string;
+      summary: string;
+      text?: string;
+    };
     EventRoute: {
       attempts?: number;
       binding?: string;
@@ -1695,6 +1702,7 @@ export interface components {
       correlation_key?: components["schemas"]["Key"];
       data?: components["schemas"]["Payload"];
       delivery_id: string;
+      description?: components["schemas"]["EventDescription"];
       disposition?: string;
       execution_id?: string;
       id: string;
@@ -3245,7 +3253,7 @@ export interface operations {
         work_id?: string;
         type?: string;
         after_sequence?: string;
-        /** @description Adds to each item what its own endpoint returns, comma-separated. */
+        /** @description Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history. */
         with?: string;
       };
       header?: {
@@ -4413,7 +4421,7 @@ export interface operations {
         q?: string;
         /** @description The order of the list. */
         sort?: string;
-        /** @description Adds to each item what its own endpoint returns, comma-separated. */
+        /** @description Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history. */
         with?: string;
       };
       header?: {
