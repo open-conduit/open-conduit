@@ -1,5 +1,5 @@
-# Blacksmith runner labels, which actionlint does not know about.
+# GitHub's standard runner labels that the pinned actionlint does not know
+# about yet.
 self-hosted-runner:
   labels:
-    - blacksmith-4vcpu-ubuntu-2404
-    - blacksmith-4vcpu-ubuntu-2604
+    - ubuntu-26.04
