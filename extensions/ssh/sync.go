@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/open-conduit/open-conduit/extension"
 )
 
@@ -150,7 +153,7 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 		if h.Typeflag == tar.TypeSymlink {
 			links.symlinks[name] = h.Linkname
 		}
-		if !allowed(name) || pinned[name] && h.Typeflag != tar.TypeDir {
+		if !allowed(name) || respells(name, keep, pinned) || pinned[name] && h.Typeflag != tar.TypeDir {
 			if h.Typeflag == tar.TypeReg {
 				// A later entry may be another name for it.
 				content := sha256.New()
@@ -354,6 +357,46 @@ func fileSum(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(content.Sum(nil)), nil
+}
+
+// respells reports whether path goes through another spelling of a kept or
+// pinned path: one the host's disk takes for the same file (.GIT for .git
+// where case is ignored, or another Unicode form). Where the kept path
+// isn't there to compare, a name that folds to it counts.
+func respells(path string, keep []string, pinned map[string]bool) bool {
+	kept := map[string][]string{} // by directory
+	for _, k := range keep {
+		kept[filepath.Dir(k)] = append(kept[filepath.Dir(k)], k)
+	}
+	for p := range pinned {
+		kept[filepath.Dir(p)] = append(kept[filepath.Dir(p)], p)
+	}
+	for cur := path; cur != "/" && cur != "."; cur = filepath.Dir(cur) {
+		near := kept[filepath.Dir(cur)]
+		if len(near) == 0 || slices.Contains(near, cur) {
+			continue
+		}
+		at, err := os.Lstat(cur)
+		for _, k := range near {
+			was, kerr := os.Lstat(k)
+			switch {
+			case err == nil && kerr == nil:
+				if os.SameFile(at, was) {
+					return true
+				}
+			case errors.Is(err, fs.ErrNotExist) != errors.Is(kerr, fs.ErrNotExist):
+				// One is there and the other isn't: two files.
+			case foldName(filepath.Base(cur)) == foldName(filepath.Base(k)):
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// foldName is name without its case or Unicode form.
+func foldName(name string) string {
+	return norm.NFD.String(cases.Fold().String(norm.NFD.String(name)))
 }
 
 // safeParent checks every directory from path's write root down to its
