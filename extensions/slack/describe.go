@@ -16,10 +16,23 @@ var _ extension.EventDescriber = (*Extension)(nil)
 
 // DescribeEvents says what a thread's messages are to a person reading
 // work's history, with names as ingress last read them.
-func (x *Extension) DescribeEvents(_ context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+func (x *Extension) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
 	out := map[domain.ID]extension.EventDescription{}
 	for _, e := range events {
-		if d, ok := DescribeEvent(work, e, func(user string) string { return x.knownName(e.Source, user) }); ok {
+		var failed error
+		d, ok := DescribeEvent(work, e, func(user string) string { return x.knownName(e.Source, user) }, func(p MessagePayload) (by domain.ID) {
+			x.mu.Lock()
+			s := x.sources[e.Source]
+			x.mu.Unlock()
+			if s != nil {
+				by, failed = s.projector.PostedBy(ctx, p.Agent, p.Channel, p.TS)
+			}
+			return by
+		})
+		if failed != nil {
+			return nil, failed
+		}
+		if ok {
 			out[e.ID] = d
 		}
 	}
@@ -27,8 +40,10 @@ func (x *Extension) DescribeEvents(_ context.Context, work domain.Work, events [
 }
 
 // DescribeEvent describes one Slack Event in work's history; name is what a
-// user goes by, "" when it isn't known.
-func DescribeEvent(work domain.Work, e domain.Event, name func(user string) string) (extension.EventDescription, bool) {
+// user goes by, "" when it isn't known, and postedBy the Work that posted a
+// marked message (Projector.PostedBy), "" when none did: a marker alone
+// proves nothing, so a message nobody's Work posted is another app's.
+func DescribeEvent(work domain.Work, e domain.Event, name func(user string) string, postedBy func(MessagePayload) domain.ID) (extension.EventDescription, bool) {
 	var d extension.EventDescription
 	switch e.Type {
 	case TypeMessageHuman, TypeMessageAgent, TypeMessageBot:
@@ -40,12 +55,13 @@ func DescribeEvent(work domain.Work, e domain.Event, name func(user string) stri
 		if p.Root {
 			d.Summary = "wrote in Slack"
 		}
+		by := postedBy(p)
 		switch {
 		case e.Type == TypeMessageHuman:
 			d.Speaker, d.Author = extension.SpeakerPerson, called(p.User, name)
-		case p.Agent != nil && p.Agent.Work == string(work.ID):
+		case by != "" && by == work.ID:
 			d.Speaker, d.Summary = extension.SpeakerWork, "replied in Slack"
-		case p.Agent != nil:
+		case by != "":
 			d.Speaker, d.Author = extension.SpeakerOther, "Another agent"
 		default:
 			d.Speaker, d.Author = extension.SpeakerOther, "A bot"

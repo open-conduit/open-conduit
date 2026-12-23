@@ -100,10 +100,23 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 		t.Fatal("bot comments are never input")
 	}
 	mine := domain.Work{ID: "w1"}
-	if d, ok := DescribeEvent("linear", mine, event(t, tt.CommentAgent, tt.SchemaComment, CommentPayload{Issue: "ENG-1", Body: "Done.", Agent: &Agent{Work: "w1"}}, "issue/ENG-1").Event); !ok || d.Validate() != nil || d.Speaker != extension.SpeakerWork || d.Text != "Done." {
-		t.Fatalf("own note described %+v", d)
+	posted := func(_ *Agent, id string) domain.ID { return map[string]domain.ID{"c2": "w1", "c3": "w9"}[id] }
+	for name, c := range map[string]struct {
+		id, author, work string
+		speaker          extension.EventSpeaker
+		as               string
+	}{
+		"own note":            {"c2", "Robot", "w1", extension.SpeakerWork, ""},
+		"another Work's":      {"c3", "Robot", "w9", extension.SpeakerOther, "Another agent"},
+		"a copied mark":       {"c5", "Mallory", "w1", extension.SpeakerPerson, "Mallory"},
+		"the agent's account": {"c6", "Robot", "", extension.SpeakerOther, "Robot"},
+	} {
+		p := CommentPayload{Issue: "ENG-1", ID: c.id, Author: c.author, Body: "Done.", Agent: &Agent{Work: c.work}}
+		if d, ok := DescribeEvent("linear", mine, event(t, tt.CommentAgent, tt.SchemaComment, p, "issue/ENG-1").Event, posted); !ok || d.Validate() != nil || d.Speaker != c.speaker || d.Author != c.as || d.Text != "Done." {
+			t.Errorf("%s described %+v", name, d)
+		}
 	}
-	if d, ok := DescribeEvent("linear", mine, event(t, tt.IssueOpen, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", Author: "Ada", URL: "https://linear.app/x"}, "issue/ENG-1").Event); !ok || d.Validate() != nil || d.Author != "Ada" || d.Summary != "opened ENG-1" || d.Text != "Fix it" || len(d.Links) != 1 {
+	if d, ok := DescribeEvent("linear", mine, event(t, tt.IssueOpen, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", Author: "Ada", URL: "https://linear.app/x"}, "issue/ENG-1").Event, posted); !ok || d.Validate() != nil || d.Author != "Ada" || d.Summary != "opened ENG-1" || d.Text != "Fix it" || len(d.Links) != 1 {
 		t.Fatalf("issue described %+v", d)
 	}
 	// A manual claim overrides labels but only an operator makes one.

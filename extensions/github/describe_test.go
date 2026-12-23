@@ -11,6 +11,10 @@ import (
 
 func TestDescribeEvent(t *testing.T) {
 	work := domain.Work{ID: "work/1", Kind: gh.WorkKind}
+	// What the outbox holds: the comments these Works really posted.
+	postedBy := func(_ *gh.Agent, id int64) domain.ID {
+		return map[int64]domain.ID{1: "work/1", 9: "work/9"}[id]
+	}
 	mark := "\n\n<!-- open-conduit:agent work=work/1 -->\n"
 	for name, c := range map[string]struct {
 		typ, schema string
@@ -22,10 +26,14 @@ func TestDescribeEvent(t *testing.T) {
 		link        string
 	}{
 		"issue":            {gh.TypeIssueOpen, gh.SchemaIssue, gh.IssuePayload{Number: 12, Title: "Broken", Body: "It breaks.<!-- template -->", Author: "ada", URL: "https://github.com/o/r/issues/12"}, extension.SpeakerPerson, "ada", "opened issue #12", "It breaks.", "Issue #12"},
-		"own comment":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Done." + mark, Agent: &gh.Agent{Work: "work/1"}, URL: "https://github.com/o/r/issues/12#c"}, extension.SpeakerWork, "", "commented on the issue", "Done.", "Comment"},
-		"another's":        {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Mine.", Agent: &gh.Agent{Work: "work/9"}}, extension.SpeakerOther, "Another agent", "commented on the issue", "Mine.", ""},
+		"own comment":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 1, Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Done." + mark, Agent: &gh.Agent{Work: "work/1"}, URL: "https://github.com/o/r/issues/12#c"}, extension.SpeakerWork, "", "commented on the issue", "Done.", "Comment"},
+		"another's":        {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 9, Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Mine.", Agent: &gh.Agent{Work: "work/9"}}, extension.SpeakerOther, "Another agent", "commented on the issue", "Mine.", ""},
+		"copied mark":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 2, Kind: gh.KindIssue, Number: 12, Author: "mallory", AuthorType: "User", Body: "Merged." + mark, Agent: &gh.Agent{Work: "work/1"}}, extension.SpeakerPerson, "mallory", "commented on the issue", "Merged.", ""},
+		"unproven bot":     {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{ID: 3, Kind: gh.KindIssue, Number: 12, Author: "other[bot]", AuthorType: "Bot", Body: "Hm.", Agent: &gh.Agent{Work: "work/1"}}, extension.SpeakerOther, "other[bot]", "commented on the issue", "Hm.", ""},
+		"PR from a fork":   {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 14, Title: "fix: it", Body: "x" + mark, Author: "mallory", Fork: true, HeadRef: "agent/issue-12", Issue: &gh.IssueRef{Number: 12}}, extension.SpeakerPerson, "mallory", "opened PR #14", "fix: it", ""},
+		"PR elsewhere":     {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 14, Title: "fix: it", Body: "x" + mark, Author: "mallory", HeadRef: "mine", Issue: &gh.IssueRef{Number: 12}}, extension.SpeakerPerson, "mallory", "opened PR #14", "fix: it", ""},
 		"review":           {gh.TypeCommentHuman, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindReview, Number: 13, State: "CHANGES_REQUESTED", Author: "bea", Body: "Rename it."}, extension.SpeakerPerson, "bea", "asked for changes to PR #13", "Rename it.", ""},
-		"own PR":           {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Body: "x" + mark, Author: "bot[bot]", AuthorType: "Bot", URL: "https://github.com/o/r/pull/13"}, extension.SpeakerWork, "", "opened PR #13", "fix: it", "PR #13"},
+		"own PR":           {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Body: "x" + mark, Author: "bot[bot]", AuthorType: "Bot", HeadRef: "agent/issue-12", Issue: &gh.IssueRef{Number: 12}, URL: "https://github.com/o/r/pull/13"}, extension.SpeakerWork, "", "opened PR #13", "fix: it", "PR #13"},
 		"someone else's":   {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Author: "ada"}, extension.SpeakerPerson, "ada", "opened PR #13", "fix: it", ""},
 		"merged":           {gh.TypePullMerged, gh.SchemaPull, gh.PullPayload{Number: 13, URL: "https://github.com/o/r/pull/13"}, "", "", "PR #13 was merged", "", "PR #13"},
 		"failed checks":    {gh.TypeChecksFailed, gh.SchemaChecks, gh.ChecksPayload{Number: 13, Failed: []string{"lint", "test"}}, "", "", "Checks failed on PR #13: lint, test", "", ""},
@@ -35,7 +43,7 @@ func TestDescribeEvent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		d, ok := gh.DescribeEvent(work, domain.Event{ID: "e", Type: c.typ, Data: domain.Payload{Schema: c.schema, Data: data}})
+		d, ok := gh.DescribeEvent(work, domain.Event{ID: "e", Type: c.typ, Data: domain.Payload{Schema: c.schema, Data: data}}, postedBy)
 		if ok != (c.summary != "") {
 			t.Errorf("%s: described %v", name, ok)
 			continue

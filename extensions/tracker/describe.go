@@ -14,10 +14,24 @@ var _ extension.EventDescriber = (*Extension)(nil)
 
 // DescribeEvents says what a tracker's news is to a person reading work's
 // history.
-func (x *Extension) DescribeEvents(_ context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+func (x *Extension) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+	projectors := map[string]*Projector{}
+	for _, s := range x.list() {
+		projectors[s.settings.Namespace] = s.projector
+	}
 	out := map[domain.ID]extension.EventDescription{}
 	for _, e := range events {
-		if d, ok := DescribeEvent(x.k.Type, work, e); ok {
+		var failed error
+		d, ok := DescribeEvent(x.k.Type, work, e, func(a *Agent, id string) (by domain.ID) {
+			if p := projectors[e.Source]; p != nil {
+				by, failed = p.PostedBy(ctx, a, id)
+			}
+			return by
+		})
+		if failed != nil {
+			return nil, failed
+		}
+		if ok {
 			out[e.ID] = d
 		}
 	}
@@ -39,7 +53,11 @@ func linkTo(label, url string) []domain.Link {
 }
 
 // DescribeEvent describes one Event of the tracker typ in work's history.
-func DescribeEvent(typ string, work domain.Work, e domain.Event) (extension.EventDescription, bool) {
+// postedBy is the Work that posted a comment carrying a mark
+// (Projector.PostedBy), "" when none did: a mark alone proves nothing, and
+// neither does the agent account, which other Works and people may share, so
+// a comment nobody's Work posted is its author's.
+func DescribeEvent(typ string, work domain.Work, e domain.Event, postedBy func(a *Agent, comment string) domain.ID) (extension.EventDescription, bool) {
 	var d extension.EventDescription
 	t := TypesOf(typ)
 	switch e.Type {
@@ -64,12 +82,13 @@ func DescribeEvent(typ string, work domain.Work, e domain.Event) (extension.Even
 			return d, false
 		}
 		d.Speaker, d.Author = extension.SpeakerPerson, extension.Clip(p.Author, extension.MaxEventAuthor)
-		switch {
-		case p.Agent != nil && (p.Agent.Work == string(work.ID) || p.Agent.Work == ""):
+		switch by := postedBy(p.Agent, p.ID); {
+		case by != "" && by == work.ID:
 			d.Speaker, d.Author = extension.SpeakerWork, ""
-		case p.Agent != nil:
+		case by != "":
 			d.Speaker, d.Author = extension.SpeakerOther, "Another agent"
-		case p.Bot:
+		case p.Bot, p.Agent != nil && p.Agent.Work == "":
+			// A bot, or the connection's agent account.
 			d.Speaker = extension.SpeakerOther
 		}
 		d.Summary = "commented on " + strings.TrimSpace(p.Issue)

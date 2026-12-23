@@ -196,6 +196,31 @@ func (p *Projector) transact(ctx context.Context, fn func(storage.Tx) error) err
 
 func markerID(intent string) string { return "i" + digest(intent)[:32] }
 
+var markerPattern = regexp.MustCompile(`^i[0-9a-f]{32}$`)
+
+// PostedBy is the Work that posted comment or review id carrying a's marker,
+// "" when none did. Anyone can copy a marker into a comment of their own, so
+// the marker only finds the intent's record, whose key it begins; the record
+// holds the ID of the one comment the intent published.
+func (p *Projector) PostedBy(ctx context.Context, a *Agent, id int64) (domain.ID, error) {
+	if a == nil || id == 0 || !markerPattern.MatchString(a.Intent) {
+		return "", nil
+	}
+	var work domain.ID
+	err := p.transact(ctx, func(tx storage.Tx) error {
+		work = ""
+		rows, err := tx.List(p.ns, "intent/"+a.Intent[1:])
+		for _, row := range rows {
+			var rec intentRecord
+			if json.Unmarshal(row.Value, &rec) == nil && rec.State == intentPosted && rec.CommentID == id {
+				work = rec.Work
+			}
+		}
+		return err
+	})
+	return work, err
+}
+
 // Review is a pull request review an intent submits: its event (APPROVE,
 // REQUEST_CHANGES or COMMENT) and any inline comments, which GitHub
 // publishes with the review as one.

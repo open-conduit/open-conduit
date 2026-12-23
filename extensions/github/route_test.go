@@ -165,17 +165,23 @@ func TestRouteInputSelection(t *testing.T) {
 	// What the Work itself said and made stays in its history; an unmarked
 	// note, or a PR another Work opened, doesn't.
 	mark := func(work string) gh.PullPayload {
-		return gh.PullPayload{Number: 6, Title: "x", Body: "b\n\n<!-- open-conduit:agent work=" + work + " -->\n"}
+		return gh.PullPayload{Number: 6, Title: "x", HeadRef: "agent/issue-5", Issue: &gh.IssueRef{Repo: repo, Number: 5}, Body: "b\n\n<!-- open-conduit:agent work=" + work + " -->\n"}
 	}
+	forked := mark("work/1")
+	forked.Fork = true
+	elsewhere := mark("work/1")
+	elsewhere.HeadRef = "patch-1"
 	for name, tc := range map[string]struct {
 		typ, schema string
 		p           any
 		kept        bool
 	}{
-		"own note":     {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}, true},
-		"unmarked":     {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "a note", Agent: &gh.Agent{}}, false},
-		"own PR":       {gh.TypePullOpen, gh.SchemaPull, mark("work/1"), true},
-		"another's PR": {gh.TypePullOpen, gh.SchemaPull, mark("work/9"), false},
+		"a fork's PR with a copied mark":   {gh.TypePullOpen, gh.SchemaPull, forked, false},
+		"a branch's PR with a copied mark": {gh.TypePullOpen, gh.SchemaPull, elsewhere, false},
+		"own note":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "my note", Agent: &gh.Agent{Work: "work/1"}}, true},
+		"unmarked":                         {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "a note", Agent: &gh.Agent{}}, false},
+		"own PR":                           {gh.TypePullOpen, gh.SchemaPull, mark("work/1"), true},
+		"another's PR":                     {gh.TypePullOpen, gh.SchemaPull, mark("work/9"), false},
 	} {
 		d := match(t, scope, event(tc.typ, "issue/5", tc.schema, tc.p), work)
 		if d.Match != tc.kept || tc.kept && d.Deliver != extension.DeliverNone {

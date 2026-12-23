@@ -15,10 +15,24 @@ var _ extension.EventDescriber = (*Extension)(nil)
 
 // DescribeEvents says what GitHub's news is to a person reading work's
 // history.
-func (*Extension) DescribeEvents(_ context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+func (x *Extension) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+	projectors := map[string]*Projector{}
+	for _, e := range x.list() {
+		projectors[e.ingress.Settings().Namespace] = e.projector
+	}
 	out := map[domain.ID]extension.EventDescription{}
 	for _, e := range events {
-		if d, ok := DescribeEvent(work, e); ok {
+		var failed error
+		d, ok := DescribeEvent(work, e, func(a *Agent, id int64) (by domain.ID) {
+			if p := projectors[e.Source]; p != nil {
+				by, failed = p.PostedBy(ctx, a, id)
+			}
+			return by
+		})
+		if failed != nil {
+			return nil, failed
+		}
+		if ok {
 			out[e.ID] = d
 		}
 	}
@@ -40,14 +54,20 @@ func linkTo(label, url string) []domain.Link {
 	return []domain.Link{{Label: extension.Clip(label, extension.MaxDisplayLinkLabel), URL: url}}
 }
 
-// openedBy reports whether a PR's body carries the mark that work opened it.
+// openedBy reports whether work, an issue's, opened a PR. The mark in the
+// body names the Work, but anyone who opens a PR can copy it, so the head
+// proves it, as for github.pr.edit: the issue's own branch in the repository
+// itself, which only someone who can push there makes.
 func openedBy(p PullPayload, work domain.ID) bool {
 	a := ParseAgent(p.Body)
-	return a != nil && work != "" && a.Work == string(work)
+	return a != nil && work != "" && a.Work == string(work) && !p.Fork && p.Issue != nil && p.HeadRef == issueBranch(p.Issue.Number)
 }
 
-// DescribeEvent describes one GitHub Event in work's history.
-func DescribeEvent(work domain.Work, e domain.Event) (extension.EventDescription, bool) {
+// DescribeEvent describes one GitHub Event in work's history. postedBy is
+// the Work that posted a comment carrying a mark (Projector.PostedBy), ""
+// when none did: a mark alone proves nothing, so a comment nobody's Work
+// posted is its author's.
+func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, comment int64) domain.ID) (extension.EventDescription, bool) {
 	var d extension.EventDescription
 	// who names an author: a bot is not a person.
 	who := func(login, kind string) {
@@ -111,10 +131,11 @@ func DescribeEvent(work domain.Work, e domain.Event) (extension.EventDescription
 			return d, false
 		}
 		who(p.Author, p.AuthorType)
-		switch {
-		case p.Agent != nil && p.Agent.Work == string(work.ID):
+		switch by := postedBy(p.Agent, p.ID); {
+		case by == "":
+		case by == work.ID:
 			d.Speaker, d.Author = extension.SpeakerWork, ""
-		case p.Agent != nil:
+		default:
 			d.Speaker, d.Author = extension.SpeakerOther, "Another agent"
 		}
 		d.Summary, d.Text = commented(p), shown(p.Body)

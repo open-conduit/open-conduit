@@ -13,13 +13,14 @@ func TestDescribeEventSaysWhoWroteWhat(t *testing.T) {
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	names := func(user string) string { return map[string]string{alice: "Alice"}[user] }
 	work := domain.Work{ID: "w1", Kind: slack.WorkKind}
+	posted := map[string]domain.ID{"1.1": "w1", "2.2": "w2"}
 	msg := slack.MessagePayload{Team: "T0TEAM", Channel: chanA, TS: slack.TS(at), Thread: slack.TS(at), Root: true, User: alice, Text: "<@" + alice + "> asked: is a &lt; b? See <https://example.com/x|the doc> and <https://example.com/y>"}
 	describe := func(typ string, edit func(*slack.MessagePayload)) extension.EventDescription {
 		p := msg
 		if edit != nil {
 			edit(&p)
 		}
-		d, ok := slack.DescribeEvent(work, event(t, typ, p, at).Event, names)
+		d, ok := slack.DescribeEvent(work, event(t, typ, p, at).Event, names, func(p slack.MessagePayload) domain.ID { return posted[p.TS] })
 		if !ok || d.Validate() != nil {
 			t.Fatalf("%s: %+v %v %v", typ, d, ok, d.Validate())
 		}
@@ -30,13 +31,21 @@ func TestDescribeEventSaysWhoWroteWhat(t *testing.T) {
 		d.Text != "@Alice asked: is a < b? See [the doc](https://example.com/x) and https://example.com/y" {
 		t.Errorf("a person's message: %+v", d)
 	}
-	own := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) { p.Root, p.Agent = false, &slack.Agent{Work: "w1", Intent: "i"} })
+	own := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) {
+		p.TS, p.Root, p.Agent = "1.1", false, &slack.Agent{Work: "w1", Intent: "i"}
+	})
 	if own.Speaker != extension.SpeakerWork {
 		t.Errorf("the Work's own reply: %+v", own)
 	}
-	other := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) { p.Root, p.Agent = false, &slack.Agent{Work: "w2", Intent: "i"} })
+	other := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) {
+		p.TS, p.Root, p.Agent = "2.2", false, &slack.Agent{Work: "w2", Intent: "i"}
+	})
 	if other.Speaker != extension.SpeakerOther {
 		t.Errorf("another Work's reply: %+v", other)
+	}
+	forged := describe(slack.TypeMessageAgent, func(p *slack.MessagePayload) { p.Root, p.Agent = false, &slack.Agent{Work: "w1", Intent: "i"} })
+	if forged.Speaker != extension.SpeakerOther || forged.Author != "A bot" {
+		t.Errorf("another app's message with a copied marker: %+v", forged)
 	}
 	if stranger := describe(slack.TypeMessageHuman, func(p *slack.MessagePayload) { p.User = "U0NOBODY" }); stranger.Author != "U0NOBODY" {
 		t.Errorf("a person without a known name: %+v", stranger)

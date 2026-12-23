@@ -628,6 +628,13 @@ func TestSlackAmbiguousReplyIsRecoveredByMarker(t *testing.T) {
 	if !agent[0].Routed || agent[0].Disposition != extension.DispositionAttach || agent[0].RoutedWorkID != w.ID {
 		t.Fatalf("own reply disposition %q work %q", agent[0].Disposition, agent[0].RoutedWorkID)
 	}
+	// The outbox proves it is the Work's: the same marker on another message
+	// proves nothing.
+	for ts, want := range map[string]domain.ID{p.TS: w.ID, root: ""} {
+		if by, err := e.projector.PostedBy(context.Background(), p.Agent, p.Channel, ts); err != nil || by != want {
+			t.Fatalf("message %s posted by %q, want %q (%v)", ts, by, want, err)
+		}
+	}
 }
 
 func TestSlackReplyCrashAfterPostIsRecoveredOnRestart(t *testing.T) {
