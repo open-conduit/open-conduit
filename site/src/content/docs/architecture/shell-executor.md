@@ -115,7 +115,7 @@ The scheduler preserves executor outcome data when it converts a declared wait i
 
 A run's files stay in its run directory until retention releases it, so a failing artifact store need not cost a run its log. The Claude Code and Codex executors publish the same way (`storage.Publisher`).
 
-- A failed publish is tried again, up to seven times over about sixteen seconds. The tries are the run's, not each file's.
+- A failed publish is tried again, up to seven times over about sixteen seconds. The tries are the run's, not each file's. A refusal, such as a host with no artifact store (`storage.ErrUnsupported`), is not tried again.
 - When the daemon stops observing before the files are published, no result is recorded. The next `Recover` finalizes the segment, including one that ended before it started a process (`preset.json`).
 - When the store stays down, the result is recorded with its outcome, and `Result.OutputError` (`artifact_error` in the data) names what is missing. A later recovery of the segment tries the missing files again and adds what the store then takes.
 

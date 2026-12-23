@@ -93,9 +93,11 @@ func TestPublisherStopsWithItsContext(t *testing.T) {
 }
 
 func TestPublisherDoesNotRetryARefusal(t *testing.T) {
-	s := &downStore{down: 1000, fail: func(int) error { return storage.ErrInvalid }}
-	p := storage.Publisher{Artifacts: s, Retry: storage.RetryPolicy{Attempts: 3}}
-	if _, err := p.Publish(context.Background(), "x", "", text("x")); !errors.Is(err, storage.ErrInvalid) || s.tries != 1 || p.Err() == "" {
-		t.Fatalf("%v, %q after %d tries", err, p.Err(), s.tries)
+	for _, refusal := range []error{storage.ErrInvalid, storage.ErrUnsupported} {
+		s := &downStore{down: 1000, fail: func(int) error { return refusal }}
+		p := storage.Publisher{Artifacts: s, Retry: storage.RetryPolicy{Attempts: 3}}
+		if _, err := p.Publish(context.Background(), "x", "", text("x")); !errors.Is(err, refusal) || s.tries != 1 || p.Err() == "" {
+			t.Fatalf("%v, %q after %d tries", err, p.Err(), s.tries)
+		}
 	}
 }

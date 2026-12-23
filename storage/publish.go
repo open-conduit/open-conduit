@@ -79,8 +79,8 @@ func (p *Publisher) Publish(ctx context.Context, name, mediaType string, open fu
 
 // Do runs once, one call or more on the store, again under the run's
 // attempts while it fails. What trying again can't cure (ErrInvalid,
-// ErrNotFound, ErrCorrupt) is returned at once, and so is ctx's error once
-// ctx has ended, whatever once answered.
+// ErrNotFound, ErrCorrupt, ErrUnsupported) is returned at once, and so is
+// ctx's error once ctx has ended, whatever once answered.
 func (p *Publisher) Do(ctx context.Context, once func() error) error {
 	policy := p.Retry
 	if policy.Attempts == 0 {
@@ -97,7 +97,7 @@ func (p *Publisher) Do(ctx context.Context, once func() error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrCorrupt) {
+		if errors.Is(err, ErrInvalid) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrCorrupt) || errors.Is(err, ErrUnsupported) {
 			return err
 		}
 		if p.failed++; p.failed >= policy.Attempts {
