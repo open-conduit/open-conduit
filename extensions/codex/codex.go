@@ -195,7 +195,13 @@ type turnRecord struct {
 	HandoffReason string `json:"handoff_reason,omitempty"`
 	// CodexHome is where codex keeps its sessions, for the context the
 	// turn ended with.
-	CodexHome    string `json:"codex_home,omitempty"`
+	CodexHome string `json:"codex_home,omitempty"`
+	// Thread is the thread the turn resumed (empty for a new one) and Total
+	// its running token total at launch, which the turn's usage is measured
+	// from. Kept with the turn, it stays the same however often the turn is
+	// finalized.
+	Thread       string `json:"thread,omitempty"`
+	Total        Tokens `json:"total"`
 	Structured   bool   `json:"structured"`
 	StatusSchema string `json:"status_schema,omitempty"`
 }
@@ -368,6 +374,18 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	}
 	home := codexHome(env)
 	thread, kind, reason := rec.next(cfg, e.o.Now(), func(id string) bool { return sessionFiled(home, id) })
+	var total Tokens
+	if thread != "" {
+		// A record an earlier version wrote has no total; codex's own file
+		// for the session may.
+		known := rec.Total
+		if known == nil {
+			_, known = threadUsage(home, thread)
+		}
+		if known != nil {
+			total = *known
+		}
+	}
 	plugins := cfg.PluginDir
 	if plugins == "" {
 		plugins = r.Context.PlaybookDir
@@ -398,7 +416,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err = writeJSON(filepath.Join(dir, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

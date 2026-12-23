@@ -38,7 +38,9 @@ func TestMain(m *testing.M) {
 // review) written to --output-last-message, with the handoff "note N". A
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
-// ends with a token_count of that context.
+// ends with a token_count of that context. Each turn uses FAKE_USAGE ("input
+// cached output", 10 4 3 by default) and reports the thread's running total,
+// as codex does, kept in total-THREAD.
 const fakeCodex = `#!/bin/sh
 d="$FAKE_DIR"
 n=1; while [ -e "$d/call-$n" ]; do n=$((n+1)); done
@@ -70,7 +72,12 @@ if [ -n "$FAKE_FAIL" ]; then
 fi
 echo '{"type":"item.completed","item":{"type":"mcp_tool_call"}}'
 echo '{"type":"item.completed","item":{"type":"agent_message","text":"done"}}'
-echo '{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":4,"output_tokens":3}}'
+[ $resume = 0 ] && rm -f "$d/total-$thread"
+read -r in cached out 2>/dev/null < "$d/total-$thread" || { in=0; cached=0; out=0; }
+set -- ${FAKE_USAGE:-10 4 3}
+in=$((in+$1)); cached=$((cached+$2)); out=$((out+$3))
+echo "$in $cached $out" > "$d/total-$thread"
+printf '{"type":"turn.completed","usage":{"input_tokens":%s,"cached_input_tokens":%s,"output_tokens":%s}}\n' $in $cached $out
 printf '{"state":"%s","summary":"turn %s","handoff":"note %s","report":""}' "${FAKE_STATE:-review}" "$n" "$n" > "$last"
 `
 
@@ -309,6 +316,120 @@ func TestColdThreadHandsOff(t *testing.T) {
 func TestExecutorConformance(t *testing.T) {
 	f := newFixture(t)
 	conformance.RunExecutor(t, func() extension.Executor { return f.executor() }, request("work-c", "exec-c", f.config(nil, nil)))
+}
+
+// TestUsageConformance: the shared usage case, each turn from an executor
+// on a state directory of its own, as after a move to another host.
+func TestUsageConformance(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config(nil, map[string]string{"FAKE_USAGE": fmt.Sprint(conformance.UsageInput, conformance.UsageCacheRead, conformance.UsageOutput)})
+	n := 0
+	conformance.RunExecutorUsage(t, conformance.UsageFixture{
+		Executor: func() extension.Executor {
+			n++
+			f.state = filepath.Join(filepath.Dir(f.state), "state-"+strconv.Itoa(n))
+			return f.executor()
+		},
+		Requests: []extension.RunRequest{request("work-t", "exec-t-1", cfg), request("work-t", "exec-t-2", cfg), request("work-t", "exec-t-3", cfg)},
+	})
+}
+
+// TestThreadUsageIsEachTurnsOwn: codex reports a thread's running total, and
+// each turn is charged what it added to it: three equal turns on one thread,
+// the last after a restart, add up to the thread's total. A segment with a
+// follow-up turn is charged both turns; a total that went down starts again.
+func TestThreadUsageIsEachTurnsOwn(t *testing.T) {
+	f := newFixture(t)
+	cfg := f.config(nil, map[string]string{"FAKE_USAGE": "1000 0 10"})
+	e := f.executor()
+	var in, out uint64
+	turn := func(id string, wantIn, wantOut uint64) {
+		t.Helper()
+		u := run(t, e, request("work-u", id, cfg)).Usage
+		if u.InputTokens == nil || *u.InputTokens != wantIn || *u.OutputTokens != wantOut {
+			t.Fatalf("%s: usage %+v, want %d and %d", id, u, wantIn, wantOut)
+		}
+		in, out = in+*u.InputTokens, out+*u.OutputTokens
+	}
+	turn("exec-u-1", 1000, 10)
+	turn("exec-u-2", 1000, 10)
+	e = f.executor()
+	turn("exec-u-3", 1000, 10)
+	if in != 3000 || out != 30 || strings.TrimSpace(f.read("total-thread-1")) != "3000 0 30" {
+		t.Fatalf("recorded %d and %d for a thread of %s", in, out, f.read("total-thread-1"))
+	}
+	if n := strings.Count(f.read("call-3"), "resume"); n != 1 {
+		t.Fatalf("the third turn didn't resume the thread:\n%s", f.read("call-3"))
+	}
+	// The thread's total starts again.
+	if err := os.WriteFile(filepath.Join(f.fake, "total-thread-1"), []byte("5 0 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn("exec-u-4", 1005, 11)
+	turn("exec-u-5", 1000, 10)
+}
+
+// TestThreadWithoutATotal: a thread an earlier version recorded has no
+// total, so the next turn is measured from the one in codex's session file.
+func TestThreadWithoutATotal(t *testing.T) {
+	f := newFixture(t)
+	home := filepath.Join(f.fake, "home")
+	cfg := f.config(nil, map[string]string{"CODEX_HOME": home, "FAKE_USAGE": "1000 0 10"})
+	run(t, f.executor(), request("work-o", "exec-o-1", cfg))
+	if err := f.store.Transact(context.Background(), storage.Guard{Now: time.Now()}, func(tx storage.Tx) error {
+		return tx.Put("codex", "work/work-o", []byte(`{"work":"work-o","thread":"thread-1"}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	day := filepath.Join(home, "sessions", "2026", "11", "03")
+	if err := os.MkdirAll(day, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":0,"output_tokens":10,"total_tokens":1010},"last_token_usage":{"total_tokens":1010}}}}` + "\n"
+	if err := os.WriteFile(filepath.Join(day, "rollout-2026-11-03T00-00-00-thread-1.jsonl"), []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if u := run(t, f.executor(), request("work-o", "exec-o-2", cfg)).Usage; *u.InputTokens != 1000 || *u.OutputTokens != 10 {
+		t.Fatalf("usage %d and %d, want the turn's own 1000 and 10", *u.InputTokens, *u.OutputTokens)
+	}
+}
+
+// TestProviderRefusals: what codex 0.164.0 says for each refusal. A brief
+// limit is retried on the runtime's delays, a usage limit waits, and what
+// only a person can fix says so and spends no retries.
+func TestProviderRefusals(t *testing.T) {
+	f := newFixture(t)
+	e := f.executor()
+	for i, c := range []struct {
+		name, says, reason string
+		hint, permanent    bool
+	}{
+		{"brief rate limit", "exceeded retry limit, last status: 429 Too Many Requests", "rate_limit", false, false},
+		{"brief rate limit mid-stream", "stream disconnected before completion: Rate limit reached for gpt-5 on tokens per min", "rate_limit", false, false},
+		{"out of quota", "Quota exceeded. Check your plan and billing details.", "no_credit", false, true},
+		{"out of credit", "unexpected status 402 Payment Required: Insufficient credits, url: http://127.0.0.1/v1/responses", "no_credit", false, true},
+		{"bad key", "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-abcd1234., url: http://127.0.0.1/v1/responses", "auth", false, true},
+		{"usage limit", "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:46 PM.", "usage_limit", true, false},
+		{"server error", "unexpected status 503 Service Unavailable: billing is down, url: http://127.0.0.1/v1/responses", "error", false, false},
+		{"another error", "could not read billing/quota.go", "error", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := run(t, e, request("work-r-"+strconv.Itoa(i), "exec-r-"+strconv.Itoa(i), f.config(nil, map[string]string{"FAKE_FAIL": c.says})))
+			var d struct{ Reason, Detail, Remedy string }
+			if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome.Kind != domain.OutcomeFailed || d.Reason != c.reason || (res.RetryHint != nil) != c.hint || res.Permanent != c.permanent {
+				t.Fatalf("%+v, hint %v, permanent %v", res.Outcome, res.RetryHint, res.Permanent)
+			}
+			if explained := c.reason != "error" && c.reason != "usage_limit"; (d.Remedy != "") != explained || (d.Detail != "") != explained {
+				t.Fatalf("detail %q, remedy %q", d.Detail, d.Remedy)
+			}
+			if strings.Contains(string(res.Outcome.Data.Data)+res.Outcome.Summary, "abcd1234") {
+				t.Fatalf("the outcome holds the key: %+v", res.Outcome)
+			}
+		})
+	}
 }
 
 // TestStateSweeperConformance: a run directory of an execution the host

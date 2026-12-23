@@ -22,6 +22,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -1180,6 +1181,10 @@ type resultFields struct {
 	// finished) for projections; empty without a status.
 	Status string `json:"status,omitempty"`
 	Reason string `json:"reason"`
+	// Detail and Remedy explain a turn the model provider refused: what it
+	// said, with anything credential-shaped hidden, and what to do.
+	Detail string `json:"detail,omitempty"`
+	Remedy string `json:"remedy,omitempty"`
 	// Report is the status's write-up for the operator, shown with the turn.
 	Report string `json:"report,omitempty"`
 	// Result is the turn's answer to the Work that asked for this one
@@ -1240,6 +1245,11 @@ func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint
 		if p.Limited {
 			f.Reason, f.Limited, f.ResetsAt = "usage_limit", true, p.ResetsAt
 			hint = limitHint(p.ResetsAt)
+		} else if p.Refusal != "" {
+			f.Reason, f.Detail = p.Refusal, truncate(modelprovider.Redact(p.Error), 1000)
+			var summary string
+			summary, f.Remedy = modelprovider.Explain(p.Refusal, "Set the key or token the binding gives claude again, or sign claude in again")
+			return domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}, nil
 		}
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(p.Error, 300)}, hint
 	}
@@ -1265,10 +1275,13 @@ func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint
 // maxReport bounds a status report kept with the turn's outcome.
 const maxReport = 20000
 
+// usageOf is the turn's usage as extension.Usage defines it. Claude counts
+// the input it read from the prompt cache and wrote to it apart from the
+// rest, and all three are input.
 func usageOf(p parsed) extension.Usage {
 	var u extension.Usage
 	if p.Tokens != nil {
-		in, out, cached := uint64(max(p.Tokens.Input, 0)), uint64(max(p.Tokens.Output, 0)), uint64(max(p.Tokens.CacheRead, 0))
+		in, out, cached := uint64(max(p.Tokens.Input+p.Tokens.CacheRead+p.Tokens.CacheCreation, 0)), uint64(max(p.Tokens.Output, 0)), uint64(max(p.Tokens.CacheRead, 0))
 		u.InputTokens, u.OutputTokens, u.CachedTokens = &in, &out, &cached
 	}
 	if p.Cost != nil && *p.Cost >= 0 {
@@ -1339,7 +1352,7 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 	stdout, stderr := readText(filepath.Join(rn.dir, "out.jsonl")), readText(filepath.Join(rn.dir, "err.log"))
 	p := parse(stdout, stderr, f.ExitCode, turn.Structured, now)
 	if stopped {
-		p.OK, p.Status, p.Limited, p.Error = false, nil, false, "claude turn "+stop.Reason
+		p.OK, p.Status, p.Limited, p.Refusal, p.Permanent, p.Error = false, nil, false, "", false, "claude turn "+stop.Reason
 		var proc processRecord
 		_ = readJSON(filepath.Join(rn.dir, "process.json"), &proc)
 		if f.Interrupt = proc.Signals; f.Interrupt == extension.SandboxKill {
@@ -1415,7 +1428,7 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 	}
 	p.Asked = turn.Asked
 	outcome, hint := mapOutcome(p, &f)
-	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint}
+	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Permanent: p.Permanent}
 	// claude echoed these injected inputs back (--replay-user-messages): the
 	// running turn took them in, so core need not present them again.
 	seen := map[domain.ID]bool{}

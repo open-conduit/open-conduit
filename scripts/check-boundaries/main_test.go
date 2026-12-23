@@ -73,6 +73,11 @@ func TestDependencyClosures(t *testing.T) {
 		{"kit_cannot_reach_github", []pkg{project("extensions/tracker", "extensions/github")}, "extensions/github"},
 		{"slack_cannot_use_kit", []pkg{project("extensions/slack", "extensions/tracker")}, "extensions/tracker"},
 		{"linear_cannot_reach_jira", []pkg{project("extensions/linear", "extensions/jira")}, "extensions/jira"},
+		// The model provider kit (#1176) is public-only; only the executors
+		// a model provider answers may use it.
+		{"model_executors_use_model_kit", []pkg{project("extensions/codex", "extensions/modelprovider"), project("extensions/claudecode", "extensions/modelprovider"), project("extensions/chatcompletions", "extensions/modelprovider"), project("extensions/modelprovider", "domain")}, ""},
+		{"model_kit_cannot_reach_codex", []pkg{project("extensions/modelprovider", "extensions/codex")}, "extensions/codex"},
+		{"shell_cannot_use_model_kit", []pkg{project("extensions/shell", "extensions/modelprovider")}, "extensions/modelprovider"},
 		{"runtime_cannot_import_kit", []pkg{project("internal/runtime", "extensions/tracker")}, "extensions/tracker"},
 		// The kit's package entry point serves a tracker over the protocol
 		// (#428); the kit itself still may not.

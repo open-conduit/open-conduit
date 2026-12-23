@@ -93,6 +93,13 @@ type RunRequest struct {
 // derives the rest from the typed fields. What counts as a cost stays with
 // each executor; core only adds the amounts up and compares them with limits.
 type Usage struct {
+	// InputTokens is every token the segment's model calls read, cached or
+	// not: those served from a prompt cache and those written to one count
+	// in full. OutputTokens is every token they produced, reasoning
+	// included. CachedTokens is the part of InputTokens served from a
+	// cache, never an addition to it. All are the segment's own: an executor
+	// whose tool reports a conversation's running total reports what the
+	// segment added to it. conformance.CheckExecutorUsage checks this.
 	InputTokens, OutputTokens, CachedTokens *uint64
 	Cost                                    *float64
 	Currency                                string

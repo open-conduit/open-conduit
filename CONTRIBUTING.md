@@ -89,7 +89,7 @@ The core knows nothing about GitHub, Slack, Git or Claude. Decision B01 in [pack
 
 - `domain`, `extension`, `storage`, `observability` and `protocol` are the public contracts.
 - `internal/runtime` uses only the public contracts. It never imports an extension, executor, SQLite, config or management code. Its tests may run it over SQLite through `internal/runtime/runtimetest`, which production code can't import.
-- Extensions (`extensions/<name>`, executors included: an executor is an extension that declares one) use the public contracts, `client` and the protocol SDK they are served with, never the runtime, SQLite or each other. The one exception is the shared tracker kit, which Linear, Jira and Bitbucket may use.
+- Extensions (`extensions/<name>`, executors included: an executor is an extension that declares one) use the public contracts, `client` and the protocol SDK they are served with, never the runtime, SQLite or each other. The exceptions are the shared tracker kit, which Linear, Jira and Bitbucket may use, and the shared model provider kit (`extensions/modelprovider`), which the Chat Completions, Codex and Claude Code executors may use.
 - `internal/bootstrap` and `cmd/open-conduit` are the composition root that wires implementations together.
 
 `scripts/check-boundaries` (`make boundaries`) enforces these rules over Go's resolved production and test dependency graph, so a test import can't bring in an adapter either. It also checks the core's source. The public contracts and `internal/runtime` import only the standard library (and not `database/sql`) unless the checker's `thirdParty` allowlist names a module. Their code, comments aside, names no service, executor or workflow (`github`, `slack`, `claude`, issue, review, pull request). No production file in `internal/bootstrap` imports an extension or executor: bootstrap composes only packages. Only an extension's own code, the SDKs that serve it (`protocol/sdk`) and `integration`'s tests import `extension/inproc`. A new top-level package is refused until it has a rule. Add the rule to `scripts/check-boundaries/main.go`, add a case to its tests, and record the ownership in `site/src/content/docs/architecture/packages.md`.
@@ -100,7 +100,7 @@ The core knows nothing about GitHub, Slack, Git or Claude. Decision B01 in [pack
 
 - `RunStorage` for coordination storage;
 - `RunRuntime` for routing, waits, races and causal limits;
-- `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
+- `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunExecutorUsage`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
 - `RunExtensionKV` for an extension's scoped storage.
 
 `conformance/reference` has small in-memory doubles for testing the suites themselves. Production code and runtime tests must not use them. Runtime tests run against the runtime under test, and real compositions belong in `integration/`.

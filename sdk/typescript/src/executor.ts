@@ -87,8 +87,14 @@ export type OutcomeKind = "completed" | "failed" | "waiting" | "handoff";
  * ("model", "machine"), for a reader to price it.
  */
 export interface UsageRecord {
+  /**
+   * Every input token of the segment's own model calls, those read from or
+   * written to a prompt cache included. Not a conversation's running total.
+   */
   inputTokens?: number;
+  /** Every output token, reasoning included. */
   outputTokens?: number;
+  /** The part of inputTokens read from a cache. */
   cachedTokens?: number;
   cost?: number;
   currency?: string;

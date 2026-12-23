@@ -48,6 +48,8 @@ An executor can't report these three units: a result that does is refused.
 Any other unit is what the executor reports. What counts as a cost is up to each executor:
 
 - Claude Code reports its cost in `usd` and the input plus output `tokens`.
+- Codex reports the input plus output `tokens`.
+- Input `tokens` include those read from or written to a prompt cache, whichever executor reports them, so a long conversation uses many more than its new text.
 - The shell executor reports the command's wall time in `minutes`.
 - An installed executor can report any unit it likes, such as `usd`, `tokens`, `minutes` or `builds`, on its result's usage.
 

@@ -42,6 +42,13 @@ func trackerKitUser(family string) bool {
 	return family == "extensions/linear" || family == "extensions/jira" || family == "extensions/bitbucket"
 }
 
+// modelKitUser names the first-party executors whose turns a model provider
+// answers, allowed to use the shared kit for its refusals
+// (extensions/modelprovider).
+func modelKitUser(family string) bool {
+	return family == "extensions/chatcompletions" || family == "extensions/codex" || family == "extensions/claudecode"
+}
+
 // runtimeFixtures is the test-only package that drives the production
 // runtime over SQLite (internal/runtime/runtimetest).
 const runtimeFixtures = "internal/runtime/runtimetest"
@@ -197,6 +204,9 @@ func allowed(owner, dependency string, test bool) bool {
 	case under(owner, "extensions/tracker"):
 		// The shared tracker kit (06-01) is public contracts only.
 		return public(dependency) || under(dependency, "extensions/tracker")
+	case under(owner, "extensions/modelprovider"):
+		// The shared model provider kit (#1176) is public contracts only.
+		return public(dependency)
 	case under(owner, "extensions"):
 		// An extension (an executor is one that declares an executor) lives
 		// in extensions/<name>: its library, its package entry point and
@@ -204,10 +214,14 @@ func allowed(owner, dependency string, test bool) bool {
 		// management client, the egress gateway and the protocol and SDK a
 		// third party would serve it with, never the protocol's examples,
 		// another implementation or the host. The tracker extensions share
-		// the public-only tracker kit.
+		// the public-only tracker kit, and the model executors the
+		// public-only model provider kit.
 		parts := strings.Split(owner, "/")
 		family := strings.Join(parts[:min(len(parts), 2)], "/")
 		if trackerKitUser(family) && under(dependency, "extensions/tracker") {
+			return true
+		}
+		if modelKitUser(family) && under(dependency, "extensions/modelprovider") {
 			return true
 		}
 		return public(dependency) || under(dependency, "client") || under(dependency, "gateway") || under(dependency, family) || (under(dependency, "protocol") && !under(dependency, "protocol/examples"))

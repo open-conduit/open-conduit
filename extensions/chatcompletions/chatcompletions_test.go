@@ -297,6 +297,18 @@ func TestConformance(t *testing.T) {
 	}, extension.RunRequest{Work: domain.Work{ID: "w"}, Execution: domain.Execution{ID: "x", Lease: domain.Lease{Epoch: 1}}, Context: extension.ExecutionContext{Config: domain.Payload{Data: raw}}})
 }
 
+func TestUsageConformance(t *testing.T) {
+	reply := answer{body: fmt.Sprintf(`{"model":"fake-1","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d}}}`,
+		conformance.UsageInput, conformance.UsageOutput, conformance.UsageCacheRead)}
+	h := newHarness(t, reply, reply)
+	turn := func() extension.RunRequest {
+		r := h.request(nil)
+		r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken = "", ""
+		return r
+	}
+	conformance.RunExecutorUsage(t, conformance.UsageFixture{Executor: func() extension.Executor { return h.host("") }, Requests: []extension.RunRequest{turn(), turn()}})
+}
+
 func TestInjectConformance(t *testing.T) {
 	gate := make(chan struct{})
 	ep := newEndpoint(t, answer{body: text("first").body, gate: gate}, text("took it in"))
@@ -487,6 +499,7 @@ func TestFailuresClassified(t *testing.T) {
 		{"no credit in a 200", answer{body: `{"error":{"code":402,"message":"Payment required"}}`}, "no_credit", false, true},
 		{"bad key in a 200", answer{body: `{"error":{"code":401,"message":"bad key"}}`}, "auth", false, true},
 		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota"}}`}, "no_credit", false, false},
+		{"no credit on a 400", answer{status: 400, body: `{"error":{"message":"Your credit balance is too low"}}`}, "no_credit", false, true},
 		{"model", answer{status: 404, body: `{"error":{"message":"no such model"}}`}, "not_found", false, true},
 		{"credit named on a 401", answer{status: 401, body: `{"error":{"message":"insufficient credit balance"}}`}, "no_credit", false, true},
 		{"credit named on a 401 in a 200", answer{body: `{"error":{"code":401,"message":"insufficient credit balance"}}`}, "no_credit", false, true},
