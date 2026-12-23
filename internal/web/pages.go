@@ -46,6 +46,27 @@ type page struct {
 	Name, PortalURL, PortalLabel string
 }
 
+// Here is the name of the navigation item the page is under, which the
+// narrow screen's menu shows; a page under none goes by its own title.
+func (p *page) Here() string {
+	switch p.Nav {
+	case "runs":
+		return "Work"
+	case "attention":
+		return "Needs you"
+	case "config":
+		return "Configuration"
+	case "admin":
+		return "Admin"
+	}
+	for _, x := range p.Pages {
+		if p.Nav == "page:"+x.ID {
+			return x.Title
+		}
+	}
+	return p.Title
+}
+
 // pageNames are the page templates; each is parsed with the shared ones.
 var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start"}
 

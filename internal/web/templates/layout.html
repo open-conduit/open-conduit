@@ -26,19 +26,37 @@
     <span class="deployment">{{.}}</span>
     {{- end}}
     <nav class="nav" aria-label="Primary">
-      <a href="/" class="nav-item{{if eq .Page.Nav "runs"}} is-on{{end}}"{{if eq .Page.Nav "runs"}} aria-current="page"{{end}} title="g then r">Work</a>
-      <a href="/attention" class="nav-item{{if eq .Page.Nav "attention"}} is-on{{end}}"{{if eq .Page.Nav "attention"}} aria-current="page"{{end}} title="g then a">Needs you{{with .Page.NeedsYou}}<span class="nav-count" aria-label="{{.}} items">{{.}}</span>{{end}}</a>
-      <a href="/config" class="nav-item{{if eq .Page.Nav "config"}} is-on{{end}}"{{if eq .Page.Nav "config"}} aria-current="page"{{end}} title="g then c">Configuration</a>
-      <a href="/secrets" class="nav-item{{if eq .Page.Nav "admin"}} is-on{{end}}"{{if eq .Page.Nav "admin"}} aria-current="page"{{end}}>Admin</a>
-      {{- range .Page.Pages}}{{$on := eq $.Page.Nav (print "page:" .ID)}}
-      <a href="{{.Href}}" class="nav-item{{if $on}} is-on{{end}}"{{if $on}} aria-current="page"{{end}}>{{.Title}}</a>
-      {{- end}}
+      {{- template "nav-links" .Page}}
+    </nav>
+    {{- /* On a narrow screen the links are a menu named after the page it is
+    on. It also carries what the bar's far end and the status line do on a
+    wide one. */}}
+    <nav class="nav-menu" aria-label="Primary">
+      <details class="menu-wrap">
+        <summary class="nav-now"><span class="nav-here">{{.Page.Here}}</span>{{with .Page.NeedsYou}}<span class="nav-dot" role="img" aria-label="{{.}} need you"></span>{{end}}<svg class="nav-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></summary>
+        <div class="menu menu-start">
+          {{- template "nav-links" .Page}}
+          {{- if or .Page.Update .Page.PortalURL .Page.SignOut}}
+          <div class="nav-more">
+            {{- with .Page.Update}}
+            <a class="nav-item" href="/update">v{{.Version}} available</a>
+            {{- end}}
+            {{- with .Page.PortalURL}}
+            <a class="nav-item" href="{{.}}"><span aria-hidden="true">←</span> {{$.Page.PortalLabel}}</a>
+            {{- end}}
+            {{- if .Page.SignOut}}{{with .Page.CSRF}}
+            <form method="post" action="/signout"><input type="hidden" name="csrf" value="{{.}}"><button type="submit" class="nav-item">Sign out everywhere</button></form>
+            {{- end}}{{end}}
+          </div>
+          {{- end}}
+        </div>
+      </details>
     </nav>
     <div class="bar-tools">
       {{- with .Page.PortalURL}}
       <a class="portal-link" href="{{.}}"><span aria-hidden="true">←</span> {{$.Page.PortalLabel}}</a>
       {{- end}}
-      <button type="button" class="jump" data-palette hidden><span>Jump to Work</span><kbd class="kbd">⌘K</kbd></button>
+      <button type="button" class="jump" data-palette hidden aria-label="Jump to Work"><svg class="jump-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.5 10.5 3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span>Jump to Work</span><kbd class="kbd">⌘K</kbd></button>
       <button type="button" class="btn btn-quiet btn-icon" data-theme-toggle hidden aria-label="Switch theme" title="Theme">☾</button>
     </div>
   </header>
@@ -129,4 +147,14 @@
     <ul class="palette-list" id="palette-list" role="listbox" aria-label="Results"></ul>
   </div>
 </dialog>
+{{end}}
+
+{{define "nav-links"}}
+      <a href="/" class="nav-item{{if eq .Nav "runs"}} is-on{{end}}"{{if eq .Nav "runs"}} aria-current="page"{{end}} title="g then r">Work</a>
+      <a href="/attention" class="nav-item{{if eq .Nav "attention"}} is-on{{end}}"{{if eq .Nav "attention"}} aria-current="page"{{end}} title="g then a">Needs you{{with .NeedsYou}}<span class="nav-count" aria-label="{{.}} items">{{.}}</span>{{end}}</a>
+      <a href="/config" class="nav-item{{if eq .Nav "config"}} is-on{{end}}"{{if eq .Nav "config"}} aria-current="page"{{end}} title="g then c">Configuration</a>
+      <a href="/secrets" class="nav-item{{if eq .Nav "admin"}} is-on{{end}}"{{if eq .Nav "admin"}} aria-current="page"{{end}}>Admin</a>
+      {{- range .Pages}}{{$on := eq $.Nav (print "page:" .ID)}}
+      <a href="{{.Href}}" class="nav-item{{if $on}} is-on{{end}}"{{if $on}} aria-current="page"{{end}}>{{.Title}}</a>
+      {{- end}}
 {{end}}

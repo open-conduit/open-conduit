@@ -1967,6 +1967,32 @@ a.token {
   font-size: var(--t-small);
 }
 @media (max-width: 1100px) {
+  /* Jump to is an icon, and a long deployment name gives way to the links. */
+  .jump span,
+  .jump .kbd {
+    display: none;
+  }
+  .jump-icon {
+    display: block;
+  }
+  .jump {
+    min-width: 0;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+  .bar .deployment {
+    display: block;
+    align-self: center;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .deployment::before {
+    display: inline-block;
+    vertical-align: middle;
+  }
   .facts {
     position: static;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1993,18 +2019,16 @@ a.token {
   .bar {
     gap: 12px;
   }
-  .jump span {
-    display: none;
-  }
-  .jump {
-    min-width: 0;
-  }
+  /* The links, the portal and what the status line offers are in one menu. */
+  .nav,
+  .bar .portal-link,
   .wordmark span,
-  .deployment {
+  .bar .deployment,
+  .status {
     display: none;
   }
-  .nav-item {
-    padding: 0 8px;
+  .nav-menu {
+    display: flex;
   }
   .c-act {
     grid-area: act;
@@ -2018,11 +2042,18 @@ a.token {
   }
   .cfg-nav {
     position: static;
-    grid-auto-flow: column;
-    overflow-x: auto;
+    display: flex;
+    flex-wrap: wrap;
   }
-  .cfg-nav-k,
-  .cfg-add {
+  .cfg-nav a {
+    min-width: 0;
+    align-content: center;
+    overflow-wrap: anywhere;
+  }
+  .cfg-nav .cfg-add {
+    margin-top: 0;
+  }
+  .cfg-nav-k {
     display: none;
   }
   .returning,
@@ -2055,9 +2086,6 @@ a.token {
   .stages li.is-on .stage-l {
     display: inline;
   }
-  .st-wide {
-    display: none;
-  }
   .log li {
     grid-template-columns: 1fr;
     gap: 2px;
@@ -2067,9 +2095,6 @@ a.token {
   }
 }
 @media (max-width: 560px) {
-  .nav {
-    overflow-x: auto;
-  }
   .search {
     width: 100%;
   }
@@ -2100,7 +2125,6 @@ a.token {
   grid-template-columns: 170px minmax(0, 1fr);
 }
 
-/* phone: the bar scrolls its nav, tools shrink to icons */
 .nav-item {
   white-space: nowrap;
 }
@@ -2112,19 +2136,11 @@ a.token {
     gap: 8px;
     padding-right: 8px;
   }
-  .nav {
-    overflow-x: auto;
-    scrollbar-width: none;
-    min-width: 0;
-    flex: 1;
-  }
   .bar-tools {
-    margin-left: 0;
     gap: 2px;
   }
-  .jump {
-    padding: 0 6px;
-    gap: 0;
+  .change-acts {
+    flex-wrap: wrap;
   }
   .page {
     padding-top: 18px;
@@ -2136,33 +2152,6 @@ a.token {
     display: none;
   }
 }
-@media (max-width: 560px) {
-  .status .st-item:nth-child(n + 3):not(.st-help):not(.st-update) {
-    display: none;
-  }
-  .st-proto .sim-tag + * {
-    display: none;
-  }
-  .st-proto {
-    font-size: 0;
-  }
-  .st-proto .sim-tag {
-    font-size: 10.5px;
-  }
-}
-@media (max-width: 560px) {
-  .status > a.st-item {
-    display: none;
-  }
-  /* A newer release stays in view on a phone. */
-  .status > a.st-item.st-update {
-    display: flex;
-  }
-  .status .st-item {
-    padding: 0 8px;
-  }
-}
-
 .decision-meta {
   font-size: var(--t-small);
   color: var(--ink-3);
@@ -2268,6 +2257,57 @@ a.token {
 .xpanel-table td {
   padding: 5px 16px 5px 0;
   border-bottom: 1px solid var(--rule);
+}
+/* A long value breaks before its table outgrows the page. */
+.xpanel-table td {
+  overflow-wrap: anywhere;
+}
+.xpanel-table .btn {
+  white-space: nowrap;
+}
+/* On a phone a stack-table's rows are each a block of labelled values, and
+   its header row is left to screen readers. */
+@media (max-width: 720px) {
+  .stack-table,
+  .stack-table tbody,
+  .stack-table tr {
+    display: block;
+  }
+  .stack-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .stack-table tr {
+    padding: 10px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .stack-table tbody tr:first-child {
+    border-top: 1px solid var(--rule);
+  }
+  .stack-table td {
+    display: grid;
+    grid-template-columns: 84px minmax(0, 1fr);
+    gap: 12px;
+    padding: 3px 0;
+    border: 0;
+  }
+  .stack-table td::before {
+    content: attr(data-label);
+    color: var(--ink-3);
+  }
+  .stack-table td:empty {
+    display: none;
+  }
+  .stack-table td > form {
+    grid-column: 2;
+  }
+  /* A quiet button's words line up with the values above it. */
+  .stack-table .btn-quiet {
+    margin-left: -14px;
+  }
 }
 .xpanel-links {
   display: flex;
@@ -3132,16 +3172,6 @@ a.btn {
     overflow-wrap: anywhere;
   }
 }
-@media (max-width: 1100px) {
-  /* The scope list scrolls sideways; names keep to one line. */
-  .cfg-nav {
-    grid-auto-columns: max-content;
-  }
-  .cfg-nav a {
-    white-space: nowrap;
-  }
-}
-
 /* The terminal page: the session takes all the room the shell leaves. */
 .terminal-page {
   display: flex;
@@ -3149,7 +3179,7 @@ a.btn {
   gap: 12px;
   /* The viewport less the bar above and the status line below, so fitting
      the grid to its box can never grow the box. */
-  height: calc(100dvh - 84px);
+  height: calc(100dvh - var(--bar-h) - var(--status-h));
   min-height: 360px;
   padding: 16px var(--gutter);
   box-sizing: border-box;
@@ -3201,6 +3231,8 @@ a.btn {
 
 .admin-form .field {
   min-width: 180px;
+  max-width: 100%;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .admin-issued {
