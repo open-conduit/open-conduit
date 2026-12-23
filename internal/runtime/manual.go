@@ -426,7 +426,8 @@ func (c *Control) CancelExecution(ctx context.Context, executionID domain.ID, ex
 
 // RetryWork accepts core.manual.retry for ready Work with no live or parked
 // attempt after a failure/exhaustion/operator cancellation, then lets retry
-// policy queue it. Replaying the same key completes an interrupted request.
+// policy queue it. Once accepted the request is durable: Poll applies one this
+// call didn't get to, and so does replaying the same key.
 func (c *Control) RetryWork(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) {
 		return "", storage.ErrInvalid
@@ -475,11 +476,11 @@ func (c *Control) RetryWork(ctx context.Context, workID domain.ID, expected doma
 			if er != nil {
 				return er
 			}
-			if a.Event.Type == "core.manual.retry" {
+			if a.Event.Type == typeManualRetry {
 				return storage.ErrConflict
 			}
 		}
-		accepted, _, e := c.acceptInTx(ctx, tx, w.ScopeID, ManualEvent{WorkID: w.ID, DeliveryID: delivery, Data: controlData("core.manual.retry.v1", reason, "", acted)}, "core.manual.retry")
+		accepted, _, e := c.acceptInTx(ctx, tx, w.ScopeID, ManualEvent{WorkID: w.ID, DeliveryID: delivery, Data: controlData("core.manual.retry.v1", reason, "", acted)}, typeManualRetry)
 		event = accepted.Event.ID
 		return e
 	})

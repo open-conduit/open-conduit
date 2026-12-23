@@ -430,9 +430,9 @@ func pollDiagnostic(err error) string {
 	return ""
 }
 
-// Poll performs bounded host-driven passes for due timers, accepted retry/timeout
-// Events, active Waits, expired leases and the stop follow-ups of finished,
-// unconfirmed attempts. Each pass uses a durable fair cursor.
+// Poll performs bounded host-driven passes for due timers, the scheduler's
+// own accepted Events (SchedulerEvent), active Waits, expired leases and the
+// stop follow-ups of finished, unconfirmed attempts. Each pass uses a durable fair cursor.
 // Recovered handles are returned for host observation; Poll never blocks in Wait.
 func (s *Scheduler) Poll(ctx context.Context, timers *Timers, limit int) (SchedulerPoll, error) {
 	return s.poll(ctx, timers, limit, true)
@@ -471,7 +471,7 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 			}
 			switch phase {
 			case "events":
-				events, e := tx.UnroutedOfType([]string{retryDueType, typeCapacityDue, domain.TypeExecutionTimeout})
+				events, e := tx.UnroutedOfType(schedulerEventTypes)
 				if e != nil {
 					return e
 				}
@@ -522,14 +522,7 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 				var a domain.AcceptedEvent
 				itemErr = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var e error; a, e = tx.Event(id); return e })
 				if itemErr == nil {
-					switch a.Event.Type {
-					case retryDueType:
-						itemErr = s.ProcessRetry(ctx, id)
-					case typeCapacityDue:
-						itemErr = s.ProcessCapacityDue(ctx, id)
-					default:
-						itemErr = s.ProcessExecutionTimeout(ctx, id)
-					}
+					itemErr = s.processEvent(ctx, a.Event)
 				}
 			case "waits":
 				itemErr = s.Wake(ctx, id)
