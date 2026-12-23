@@ -454,6 +454,68 @@ func TestShipmentRetryIsAnObligation(t *testing.T) {
 	}
 }
 
+// beforeTransact runs a function before the store's next transaction.
+type beforeTransact struct {
+	storage.Store
+	next func()
+}
+
+func (s *beforeTransact) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	if next := s.next; next != nil {
+		s.next = nil
+		next()
+	}
+	return s.Store.Transact(ctx, g, fn)
+}
+
+// A shipment with nowhere to go ends as soon as its bundle is published,
+// while the bundle's own due time is still being stored. Stored after the
+// shipment's, that time would be overdue for good, and the daemon never
+// quiescent.
+func TestShipmentEndingWhileItsDueTimeIsStoredIsNotOwed(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	d := quietDaemon(f)
+	d.o.BackupInterval, d.o.BackupDir = 24*time.Hour, t.TempDir()
+	if err := d.startBackups("test", fakeDatabase{}); err != nil {
+		t.Fatal(err)
+	}
+	d.dutyRan(ctx, dutyRetention, f.Clock.Now().Add(time.Hour))
+	d.dutyRan(ctx, dutyBackup, f.Clock.Now().Add(time.Hour))
+
+	ended := make(chan struct{})
+	end := func() {
+		defer close(ended)
+		d.backups.mu.Lock()
+		d.backups.shipDue = time.Time{}
+		d.backups.mu.Unlock()
+		d.storeShipDue(ctx)
+	}
+	d.coord = &beforeTransact{Store: d.coord, next: func() {
+		// Where the bundle's write doesn't keep the shipment's waiting,
+		// the shipment's lands first.
+		if d.backups.storingDue.TryLock() {
+			d.backups.storingDue.Unlock()
+			end()
+			return
+		}
+		go end()
+	}}
+	d.backups.mu.Lock()
+	d.backups.shipDue = f.Clock.Now()
+	d.backups.mu.Unlock()
+	d.storeShipDue(ctx)
+	<-ended
+
+	q, err := d.quiescence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !q.Quiescent {
+		t.Fatalf("a shipment that ended is still owed: %+v, %+v", q.Reasons, q.Obligations)
+	}
+}
+
 // fakeDatabase stands for a store whose backups these tests don't take.
 type fakeDatabase struct{ storage.Database }
 
