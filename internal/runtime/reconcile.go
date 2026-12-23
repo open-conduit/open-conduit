@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -93,7 +94,7 @@ type ReconcileResult struct {
 	Accepted          []domain.AcceptedEvent
 	Complete, Partial bool
 	ScanID, ErrorCode string
-	// Failure is what the provider reported when ErrorCode is provider_failed.
+	// Failure says more about ErrorCode, as IngressStatus.Failure does.
 	Failure *IngressFailure
 	// Deferred is when the provider asked to be asked for this page again
 	// (Snapshot.NotBefore); zero otherwise.
@@ -106,6 +107,41 @@ const (
 	maxDefer = 24 * time.Hour
 	minDefer = time.Second
 )
+
+// maxPageFailures is how many times in a row one page of a generation may
+// fail before the generation is abandoned and the next call starts a new
+// one: a provider may never answer that cursor again.
+const maxPageFailures = 5
+
+// errScanOverLimit is a scan that outgrew one of its limits.
+const errScanOverLimit = "scan_over_limit"
+
+// scanLimitError is a scan that outgrew a limit. A new scan would outgrow
+// it too, so only the operator can fix it.
+type scanLimitError struct{ code, message string }
+
+func (e *scanLimitError) Error() string { return e.code }
+func (e *scanLimitError) Unwrap() error { return extension.ErrInvalid }
+
+func scanLimit(code string, limit int, unit string) error {
+	return &scanLimitError{code, fmt.Sprintf("one scan lists more than %d %s; narrow what this source's config entry watches", limit, unit)}
+}
+
+// endGeneration forgets the current generation's progress. Its staging is
+// the caller's to delete.
+func (s *ingressState) endGeneration() {
+	s.ScanID, s.Cursor, s.PageCheckpoint = "", "", ""
+	s.SeenCursors = nil
+	s.PacedSince = time.Time{}
+	s.Overlapped = false
+}
+
+// addRestart counts a generation that ended without completing.
+func (s *ingressState) addRestart() {
+	if s.Restarts < 32 {
+		s.Restarts++
+	}
+}
 
 func (i *Ingress) Reconcile(ctx context.Context, name string) (ReconcileResult, error) {
 	return i.reconcile(ctx, name, false)
@@ -162,8 +198,8 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 	}
 	// Shape checks precede staging; semantic checks and checkpoints join acceptance.
 	if err = i.validatePage(claimed, page); err != nil {
-		result.ErrorCode = "invalid_snapshot"
-		return result, i.finishFailure(ctx, r, token, result.ErrorCode, nil, err)
+		result.ErrorCode, result.Failure = classifyPageFailure(err)
+		return result, i.finishFailure(ctx, r, token, result.ErrorCode, result.Failure, err)
 	}
 	result.ScanID = page.ScanID
 	if !page.NotBefore.IsZero() {
@@ -233,30 +269,27 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			}
 			versions[o.ID] = o.Version
 		}
+		inPage := map[string]string{}
 		for _, o := range page.Observations {
-			if previous, ok := versions[o.ID]; ok && previous != o.Version {
+			if previous, ok := inPage[o.ID]; ok && previous != o.Version {
 				return extension.ErrConflict
+			}
+			inPage[o.ID] = o.Version
+			if previous, ok := versions[o.ID]; ok && previous != o.Version {
+				// The item changed after an earlier page was read. This page
+				// was read later, so its version is the newer one.
+				state.Overlapped = true
 			}
 			versions[o.ID] = o.Version
 			if e = validateObservation(tx, r, o); e != nil {
 				return e
 			}
-			key := prefix + identity(o.ID)
-			var previous extension.Observation
-			e = getJSON(tx, ns, key, &previous)
-			if e == nil {
-				if previous.Version != o.Version {
-					return extension.ErrConflict
-				}
-			} else if !errors.Is(e, storage.ErrNotFound) {
-				return e
-			}
-			if e = putJSON(tx, ns, key, o); e != nil {
+			if e = putJSON(tx, ns, prefix+identity(o.ID), o); e != nil {
 				return e
 			}
 		}
 		if len(versions) > i.options.MaxScanItems {
-			return scanError("scan_item_limit")
+			return scanLimit("scan_item_limit", i.options.MaxScanItems, "items")
 		}
 		stagedEntries, listErr := tx.List(ns, prefix)
 		if listErr != nil {
@@ -267,7 +300,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			stagedBytes += len(entry.Value)
 		}
 		if stagedBytes > i.options.MaxScanBytes {
-			return scanError("scan_byte_limit")
+			return scanLimit("scan_byte_limit", i.options.MaxScanBytes, "bytes")
 		}
 
 		state.ScanID = page.ScanID
@@ -283,24 +316,31 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		}
 		state.NextDue = now
 		if page.Complete {
-			events, e := i.publishGeneration(tx, r, page.ScanID)
+			events, e := i.publishGeneration(tx, r, page.ScanID, !state.Overlapped)
 			if e != nil {
 				return e
 			}
 			result.Accepted = events
+			state.Exceeded = nil
+			if state.Overlapped {
+				// An item that moved between pages can have pushed another,
+				// unread, onto a page already read. So the changes stand, but
+				// nothing is absent and the checkpoint stays until a scan
+				// reads the source without that happening.
+				result.Partial = true
+				state.endPartial(now, r.interval, &IngressFailure{Class: IngressFailureScan, Code: "item_changed", Message: "an item changed while the scan read its pages; the changes found were accepted and another scan will confirm what is gone"})
+				return putJSON(tx, ns, "state", state)
+			}
 			result.Complete = true
+			state.Restarts = 0
 			state.Checkpoint = page.Checkpoint
 			state.LastComplete = now
-			state.PacedSince = time.Time{}
 			state.NextDue = now.Add(r.interval)
 			if state.Requests != state.GenerationRequests {
 				// An operator request arrived during this generation.
 				state.NextDue = now
 			}
-			state.ScanID = ""
-			state.Cursor = ""
-			state.PageCheckpoint = ""
-			state.SeenCursors = nil
+			state.endGeneration()
 		} else if page.NextCursor == "" {
 			// An exhausted partial generation cannot certify absence. Keep its canonical
 			// identity ownership but discard only staging; begin afresh after backoff.
@@ -308,15 +348,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 				return e
 			}
 			result.Partial = true
-			state.ScanID = ""
-			state.Cursor = ""
-			state.PageCheckpoint = ""
-			state.SeenCursors = nil
-			state.PacedSince = time.Time{}
-			state.LastError = "partial_snapshot"
-			state.Failure = nil
-			state.NextDue = now.Add(retryDelay(1, r.interval))
-			state.Failures = 1
+			state.endPartial(now, r.interval, nil)
 		}
 		return putJSON(tx, ns, "state", state)
 	})
@@ -324,15 +356,34 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		result.Accepted = nil
 		result.Complete = false
 		result.Partial = false
-		result.ErrorCode = "invalid_snapshot"
 		if errors.Is(err, ErrScanLeaseLost) {
 			result.ErrorCode = "scan_lease_lost"
 			return result, err
 		}
-		return result, i.finishFailure(ctx, r, token, result.ErrorCode, nil, err)
+		result.ErrorCode, result.Failure = classifyPageFailure(err)
+		return result, i.finishFailure(ctx, r, token, result.ErrorCode, result.Failure, err)
 	}
 	return result, nil
 }
+
+// endPartial ends a generation that can't certify the whole source. The
+// next one starts after a backoff that grows until one completes.
+func (s *ingressState) endPartial(now time.Time, interval time.Duration, cause *IngressFailure) {
+	s.endGeneration()
+	s.addRestart()
+	s.LastError, s.Failure, s.Failures = "partial_snapshot", cause, s.Restarts
+	s.NextDue = now.Add(retryDelay(s.Restarts, interval))
+}
+
+// classifyPageFailure names why the host refused a page.
+func classifyPageFailure(err error) (string, *IngressFailure) {
+	var over *scanLimitError
+	if errors.As(err, &over) {
+		return errScanOverLimit, &IngressFailure{Class: IngressFailureScan, Code: over.code, Message: over.message}
+	}
+	return "invalid_snapshot", nil
+}
+
 func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) error {
 	encoded, err := json.Marshal(page)
 	if err != nil || len(encoded) > i.options.MaxPageBytes || len(page.ScanID) > 4096 || len(page.NextCursor) > 4096 || len(page.Checkpoint) > 4096 {
@@ -349,7 +400,7 @@ func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) erro
 		return nil
 	}
 	if len(state.SeenCursors) >= i.options.MaxScanPages {
-		return scanError("scan_page_limit")
+		return scanLimit("scan_page_limit", i.options.MaxScanPages, "pages")
 	}
 	if page.NextCursor != "" {
 		if page.NextCursor == state.Cursor {
@@ -363,6 +414,12 @@ func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) erro
 	}
 	return nil
 }
+
+// finishFailure records a failed page and when to try again. The page is
+// asked for again, except when its generation can't go on: one over a limit
+// ends at once and the next waits a full interval, as it reads the source
+// from the start, and one whose page failed maxPageFailures times in a row
+// is given up for a new one.
 func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, token, code string, failure *IngressFailure, cause error) error {
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		var state ingressState
@@ -381,7 +438,22 @@ func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, toke
 		if state.Failures < 32 {
 			state.Failures++
 		}
-		state.NextDue = now.Add(retryDelay(state.Failures, r.interval))
+		// Restarts keeps the backoff growing over generations that each get
+		// a page further and fail again.
+		state.NextDue = now.Add(retryDelay(state.Failures+state.Restarts, r.interval))
+		abandon := state.ScanID != "" && state.Failures >= maxPageFailures
+		if code == errScanOverLimit {
+			state.Exceeded = failure
+			state.NextDue = now.Add(r.interval)
+			abandon = true
+		}
+		if abandon {
+			if e := deletePrefix(tx, ns, "stage/"+identity(state.ScanID)+"/"); e != nil {
+				return e
+			}
+			state.endGeneration()
+			state.addRestart()
+		}
 		return putJSON(tx, ns, "state", state)
 	})
 	if err != nil {
@@ -419,7 +491,10 @@ type observationHead struct {
 	WorkID         domain.ID
 }
 
-func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string) ([]domain.AcceptedEvent, error) {
+// publishGeneration accepts a generation's changes and drops its staging.
+// Only an exhaustive one says what is absent; after any other, an item it
+// didn't list keeps the head it had.
+func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string, exhaustive bool) ([]domain.AcceptedEvent, error) {
 	ns := sourceNamespace(r.source)
 	prefix := "stage/" + identity(scanID) + "/"
 	staged, err := tx.List(ns, prefix)
@@ -461,6 +536,9 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 		if err = putJSON(tx, ns, "current/"+identity(o.ID), observationHead{ID: o.ID, Version: o.Version, CorrelationKey: o.Event.CorrelationKey, WorkID: o.Event.WorkID}); err != nil {
 			return nil, err
 		}
+	}
+	if !exhaustive {
+		clear(old)
 	}
 	absent := make([]string, 0, len(old))
 	for id := range old {
@@ -611,11 +689,7 @@ func (i *Ingress) RestartScan(ctx context.Context, name, expectedScanID string) 
 				return err
 			}
 		}
-		state.ScanID = ""
-		state.Cursor = ""
-		state.PageCheckpoint = ""
-		state.SeenCursors = nil
-		state.PacedSince = time.Time{}
+		state.endGeneration()
 		state.LeaseToken = ""
 		state.LeaseUntil = time.Time{}
 		state.NextDue = now

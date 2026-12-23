@@ -33,11 +33,14 @@ func (i *Ingress) Reconcile(ctx context.Context, s extension.Scan) (extension.Sn
 }
 
 // ObservationSet is a reference diff oracle. Production diffing is 02-02.
-// A generation is staged across pages, then published only on exhaustive finish.
+// A generation is staged across pages, then published only on exhaustive
+// finish. One in which an item changed between pages publishes its changes,
+// but can't say what is absent.
 type ObservationSet struct {
 	Current      map[string]extension.Observation
 	staged       map[string]extension.Observation
 	scan, cursor string
+	overlapped   bool
 }
 
 func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, absent []string, err error) {
@@ -60,16 +63,16 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 			return nil, nil, extension.ErrConflict
 		}
 		pageVersions[o.ID] = o.Version
-		if old, ok := s.staged[o.ID]; ok && old.Version != o.Version {
-			return nil, nil, extension.ErrConflict
-		}
 	}
 	if s.staged == nil {
 		s.staged = map[string]extension.Observation{}
 	}
 	s.scan, s.cursor = p.ScanID, p.NextCursor
 	for _, o := range p.Observations {
-		s.staged[o.ID] = o
+		if old, ok := s.staged[o.ID]; ok && old.Version != o.Version {
+			s.overlapped = true
+		}
+		s.staged[o.ID] = o // the later page was read later
 	}
 	if !p.Complete {
 		return nil, nil, nil
@@ -79,8 +82,13 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 			changed = append(changed, o.Event)
 		}
 	}
-	for id := range s.Current {
-		if _, ok := s.staged[id]; !ok {
+	for id, o := range s.Current {
+		if _, ok := s.staged[id]; ok {
+			continue
+		}
+		if s.overlapped {
+			s.staged[id] = o
+		} else {
 			absent = append(absent, id)
 		}
 	}
@@ -91,6 +99,6 @@ func (s *ObservationSet) Page(p extension.Snapshot) (changed []domain.Event, abs
 		return changed[i].Source < changed[j].Source
 	})
 	sort.Strings(absent)
-	s.Current, s.staged, s.scan, s.cursor = s.staged, nil, "", ""
+	s.Current, s.staged, s.scan, s.cursor, s.overlapped = s.staged, nil, "", "", false
 	return changed, absent, nil
 }
