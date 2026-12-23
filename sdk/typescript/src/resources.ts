@@ -200,6 +200,12 @@ export interface ReconcileReport {
   lost?: ResourceLossReport[];
   /** Sites that answered Code.SiteGone and that the provider keeps nothing at any more. */
   gone?: string[];
+  /**
+   * The pass also failed for some leases. Return this rather than throwing
+   * when there is something in lost or gone: a throw discards the report,
+   * and a loss is said only once. The host counts the pass as failed.
+   */
+  failed?: boolean;
 }
 
 /** The context of a resource provider's call. */
@@ -595,6 +601,7 @@ function reportOut(r: ReconcileReport): ResourceReport {
         }
       : {}),
     ...(r.gone?.length ? { gone: [...r.gone] } : {}),
+    ...(r.failed ? { failed: true } : {}),
   };
 }
 

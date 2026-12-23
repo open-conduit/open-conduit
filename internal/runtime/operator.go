@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -519,16 +520,43 @@ type WorkspaceLoss struct {
 	Reason, Summary string
 }
 
+// SiteProvider is a resource provider and a site it was given.
+type SiteProvider struct{ Provider, Site string }
+
+// ServedAtSiteInTx records that the host gives an attempt a resource
+// provider at a site, before the provider makes anything there.
+func ServedAtSiteInTx(tx storage.Tx, execution domain.ID, by SiteProvider) error {
+	state, err := attemptState(tx, execution)
+	if err != nil || slices.Contains(state.Served, by) {
+		return err
+	}
+	state.Served = append(state.Served, by)
+	if n := len(state.Served); n > MaxLosses {
+		state.Served = state.Served[n-MaxLosses:]
+	}
+	return putAttemptState(tx, state)
+}
+
 // RecordLossInTx records what an attempt lost with its resource's site, for
-// history. A loss whose owner names another Work or scope than the
-// attempt's is storage.ErrNotFound: a provider can't write on a run it
-// never served.
-func RecordLossInTx(tx storage.Tx, now time.Time, loss extension.ResourceLoss) error {
+// history, on the word of provider. A loss whose owner names another Work
+// or scope than the attempt's, or that comes from a provider the attempt
+// didn't have at that site, is storage.ErrNotFound: a provider can't write
+// on a run it never served. bound is the provider the attempt's binding
+// names, which answers for an attempt with no record of the ones it had
+// (one from before the host kept it).
+func RecordLossInTx(tx storage.Tx, now time.Time, provider string, loss extension.ResourceLoss, bound string) error {
 	state, err := attemptState(tx, loss.Owner.ExecutionID)
 	if err != nil {
 		return err
 	}
 	if state.WorkID != loss.Owner.WorkID || state.ScopeID != loss.Owner.ScopeID {
+		return storage.ErrNotFound
+	}
+	if len(state.Served) == 0 {
+		if provider == "" || bound != provider {
+			return storage.ErrNotFound
+		}
+	} else if !slices.Contains(state.Served, SiteProvider{Provider: provider, Site: loss.Site}) {
 		return storage.ErrNotFound
 	}
 	state.Losses = append(state.Losses, WorkspaceLoss{At: now.UTC(), Ref: loss.Ref, Site: loss.Site, Reason: loss.Reason, Summary: extension.Clip(loss.Summary, maxLossSummary)})

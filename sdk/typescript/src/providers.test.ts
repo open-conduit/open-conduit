@@ -525,6 +525,8 @@ test("reconcile and sweep read owner status from the host while they run", async
           },
         ],
         gone: ["pool/m1"],
+        // The pass failed for another lease; the loss crosses all the same.
+        failed: true,
       }),
     }),
   );
@@ -553,6 +555,7 @@ test("reconcile and sweep read owner status from the host while they run", async
       },
     ],
     gone: ["pool/m1"],
+    failed: true,
   });
 });
 

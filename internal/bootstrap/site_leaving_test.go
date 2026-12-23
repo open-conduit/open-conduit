@@ -132,6 +132,12 @@ func TestMachineGoesAfterItsWorkspaceIsSettled(t *testing.T) {
 	pool.labels = map[string]string{extension.ContainerLabelHost: d.containerHost(), extension.ContainerLabelExecution: string(a.Lease.ExecutionID), extension.ContainerLabelSegment: "1"}
 	ws := &siteWorkspaces{pool: pool, owner: extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: a.Lease.ExecutionID}}
 	d.resources.providers.set(map[string]extension.ResourceProvider{"scratch": ws})
+	served := runtime.SiteProvider{Provider: "scratch", Site: "pool/m1"}
+	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		return runtime.ServedAtSiteInTx(tx, a.Lease.ExecutionID, served)
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, site := range []string{"pool/m1", "pool/m2"} {
 		if err := d.sites.give("scratch", site); err != nil {
 			t.Fatal(err)
@@ -164,10 +170,57 @@ func TestMachineGoesAfterItsWorkspaceIsSettled(t *testing.T) {
 	if !slices.Equal(run.Losses, []runtime.WorkspaceLoss{{At: f.Clock.Now().UTC(), Ref: "clone-1", Site: "pool/m1", Reason: extension.LossUncommitted, Summary: "lost 1 uncommitted path"}}) {
 		t.Fatalf("the run's losses are %+v", run.Losses)
 	}
-	// A provider can't write on a run of another Work.
-	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
-		return runtime.RecordLossInTx(tx, f.Clock.Now(), extension.ResourceLoss{Owner: extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: "work/other", ExecutionID: a.Lease.ExecutionID}})
-	}); !errors.Is(err, storage.ErrNotFound) {
-		t.Fatalf("a loss against another Work: %v, want not found", err)
+	// A provider can't write on a run of another Work, one another provider
+	// served, or one it served at another site.
+	other := ws.owner
+	other.WorkID = "work/other"
+	for name, c := range map[string]struct {
+		provider, bound, site string
+		owner                 extension.ResourceOwner
+	}{
+		"another Work":                      {"scratch", "", "pool/m1", other},
+		"another provider":                  {"rogue", "", "pool/m1", ws.owner},
+		"another provider the config names": {"rogue", "rogue", "pool/m1", ws.owner},
+		"another site":                      {"scratch", "scratch", "pool/m2", ws.owner},
+	} {
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+			return runtime.RecordLossInTx(tx, f.Clock.Now(), c.provider, extension.ResourceLoss{Owner: c.owner, Site: c.site}, c.bound)
+		}); !errors.Is(err, storage.ErrNotFound) {
+			t.Errorf("a loss from %s: %v, want not found", name, err)
+		}
+	}
+}
+
+// An attempt with no record of the providers it had, from before the host
+// kept one, takes a loss only from the provider its binding names.
+func TestLossOfAnUnrecordedAttempt(t *testing.T) {
+	ctx := context.Background()
+	f, executor := runtimetest.SchedulerFixture(t, runtimetest.Store(t, "direct"), runtimetest.Options(runtimetest.HandlerFunc(runtimetest.Decision), "queue"))
+	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "old"}
+	runtimetest.RequireAccept(t, f, "trigger/old", &key)
+	runtimetest.RequireRoute(t, f.Driver, "trigger/old")
+	s := runtimetest.NewScheduler(t, f, runtime.SchedulerOptions{Owner: "daemon", LeaseDuration: time.Minute, Generation: "fixture-generation", Executors: map[string]extension.Executor{"fixture": executor}})
+	a, err := s.Start(ctx, "work/old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := s.InspectAttempt(ctx, a.Lease.ExecutionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loss := extension.ResourceLoss{Owner: extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}, Site: "pool/m1"}
+	record := func(provider, bound string) error {
+		return f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+			return runtime.RecordLossInTx(tx, f.Clock.Now(), provider, loss, bound)
+		})
+	}
+	if err := record("rogue", "scratch"); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("a loss from another provider: %v, want not found", err)
+	}
+	if err := record("scratch", ""); !errors.Is(err, storage.ErrNotFound) {
+		t.Errorf("a loss with no binding to answer for it: %v, want not found", err)
+	}
+	if err := record("scratch", "scratch"); err != nil {
+		t.Errorf("a loss from the binding's provider: %v", err)
 	}
 }

@@ -341,6 +341,10 @@ type AttemptState struct {
 	// Losses are what the attempt left in a resource whose site has since
 	// gone (extension.ResourceLoss). Only the last MaxLosses are kept.
 	Losses []WorkspaceLoss `json:",omitempty"`
+	// Served are the resource providers the host gave the attempt at a
+	// site, so only they can say what was lost there. Only the last
+	// MaxLosses are kept.
+	Served []SiteProvider `json:",omitempty"`
 	// EarlierUsage sums the usage of the segments before the current one.
 	// Result holds only the latest segment's result, so a resume, or a
 	// timeout replacing a parked result, moves its usage here; Usage reports the two together as the attempt's usage.

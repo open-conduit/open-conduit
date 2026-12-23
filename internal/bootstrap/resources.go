@@ -128,6 +128,13 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		if err := d.sites.give(desc.Provider, site.ID()); err != nil {
 			return nil, fmt.Errorf("%w: recording the site: %v", extension.ErrSandboxUnavailable, err)
 		}
+		// And with the attempt, so only this provider can say what the run
+		// lost there (recordLoss).
+		if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+			return runtime.ServedAtSiteInTx(tx, state.ExecutionID, runtime.SiteProvider{Provider: desc.Provider, Site: site.ID()})
+		}); err != nil {
+			return nil, fmt.Errorf("%w: recording the run's site: %v", extension.ErrSandboxUnavailable, err)
+		}
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
@@ -292,17 +299,37 @@ func (d *daemon) reconcileProviders(ctx context.Context, c *components, leaving 
 
 // recordLoss puts work that went with a resource's site in the history of
 // the run that left it there, and in the log. It is written even as the
-// daemon stops: the provider doesn't say it twice.
+// daemon stops: the provider doesn't say it twice. One from a provider the
+// run never had there is refused, and only logged.
 func (d *daemon) recordLoss(ctx context.Context, provider string, loss extension.ResourceLoss) {
 	d.log.Warn("work was lost with the machine it was on", "provider", provider, "work", loss.Owner.WorkID, "execution", loss.Owner.ExecutionID, "ref", loss.Ref, "site", loss.Site, "reason", loss.Reason, "summary", loss.Summary)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
+	bound := d.boundProvider(ctx, loss.Owner.ExecutionID)
 	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
-		return runtime.RecordLossInTx(tx, d.now(), loss)
+		return runtime.RecordLossInTx(tx, d.now(), provider, loss, bound)
 	})
 	if err != nil {
-		d.log.Error("couldn't record lost work in its run's history", "execution", loss.Owner.ExecutionID, "error", err.Error())
+		d.log.Error("couldn't record lost work in its run's history", "provider", provider, "execution", loss.Owner.ExecutionID, "error", err.Error())
 	}
+}
+
+// boundProvider is the resource provider the binding of an attempt names,
+// for one with no record of those it was given at a site; "" for none. The
+// config is read outside a transaction: a pinned one may need its own.
+func (d *daemon) boundProvider(ctx context.Context, execution domain.ID) string {
+	var state runtime.AttemptState
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (err error) {
+		state, err = runtime.AttemptStateInTx(tx, execution)
+		return err
+	}); err != nil || len(state.Served) > 0 {
+		return ""
+	}
+	desc, err := d.configs.Resource(state)
+	if err != nil || desc == nil {
+		return ""
+	}
+	return desc.Provider
 }
 
 func providerNames(m map[string]extension.ResourceProvider) []string {
