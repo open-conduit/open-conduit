@@ -41,7 +41,9 @@ const siteTimeout = 10 * time.Minute
 // included, as distrust does on the host. g runs git there.
 const siteDistrust = `export GIT_DIR="$dir/.git" GIT_COMMON_DIR="$dir/.git" GIT_WORK_TREE="$dir" GIT_OPTIONAL_LOCKS=0 GIT_PROTOCOL_FROM_USER=0
 over="-c core.fsmonitor=false -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never -c protocol.file.allow=always"
-names=$(git config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null | awk -F'\t' '$1!="global" && $1!="system" && $1!="command" {print $2}' | sed 's/^filter\.//; s/\.[^.]*$//' | sort -u)
+names=$(git config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null)
+case $? in 0|1) ;; *) echo "git couldn't read the clone's config" >&2; exit 3;; esac
+names=$(printf '%s\n' "$names" | awk -F'\t' '$1!="global" && $1!="system" && $1!="command" {print $2}' | sed 's/^filter\.//; s/\.[^.]*$//' | sort -u)
 nl='
 '
 old=$IFS; IFS=$nl
@@ -85,15 +87,23 @@ mkdir -p .git/hooks .git/info
 printf '%s\n' "$base"
 `
 	// siteScriptInfo <dir>: whether dir is still a clone of its own (exit
-	// 2 when it isn't), and its head, branch, uncommitted paths and
-	// commits no remote-tracking branch has.
+	// 2 when nothing is there, 5 when something else is), and its head,
+	// branch, uncommitted paths and commits no remote-tracking branch has.
+	// Any other exit code means git couldn't say, never that there is
+	// nothing.
 	siteScriptInfo = `dir=$1
-cd -- "$dir" 2>/dev/null || exit 2
-[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || exit 2
+[ -d "$dir" ] || exit 2
+cd -- "$dir" 2>/dev/null || exit 4
+[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || {
+	[ -n "$(ls -A . 2>&1)" ] || exit 2
+	exit 5
+}
 ` + siteDistrust + `mkdir -p .git/hooks .git/info
-g rev-parse -q --verify HEAD >/dev/null 2>&1 && head=$(g rev-parse --short HEAD) || head=
+head=$(g rev-parse -q --verify --short HEAD)
+case $? in 0) ;; 1) head= ;; *) exit 4;; esac
 branch=$(g symbolic-ref -q --short HEAD || true)
-dirty=$(g status --porcelain --ignore-submodules=all -- . | wc -l | tr -d ' ') || exit 4
+changes=$(g status --porcelain --ignore-submodules=all -- .) || exit 4
+if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
 if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
 printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" "$unpushed"
 `
@@ -101,14 +111,21 @@ printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" 
 	// from old to new in the clone's own config, and nothing else. It
 	// prints moved, same when it is new already, or left when the remote
 	// isn't as the provider made it (another URL, several, a push URL or
-	// gone).
+	// gone). Any exit code but 0 means git couldn't say, and the remote is
+	// as it was.
 	siteScriptRepoint = `dir=$1 remote=$2 from=$3 to=$4
-` + siteDistrust + `url=$(g config --local --get-all "remote.$remote.url" || true)
-push=$(g config --local --get-all "remote.$remote.pushurl" || true)
+` + siteDistrust + `url=$(g config --local --get-all "remote.$remote.url") || [ $? -eq 1 ] || exit 4
+push=$(g config --local --get-all "remote.$remote.pushurl") || [ $? -eq 1 ] || exit 4
 if [ "$url" = "$to" ]; then echo same
 elif [ "$url" != "$from" ] || [ -n "$push" ]; then echo left
 else g config --local "remote.$remote.url" "$to" && echo moved
 fi
+`
+	// siteScriptAside <dir> <to>: what is at dir moved to to. It prints
+	// moved when there was anything.
+	siteScriptAside = `[ -e "$1" ] || [ -L "$1" ] || exit 0
+rmdir -- "$1" 2>/dev/null && exit 0
+[ ! -e "$2" ] && mv -- "$1" "$2" && echo moved
 `
 	// siteScriptRemove <dir>: the workspace gone.
 	siteScriptRemove = `rm -rf -- "$1"`
@@ -205,12 +222,15 @@ type siteInfo struct {
 
 // info reads a workspace at a site. An error means the site couldn't be
 // reached; a workspace that isn't a clone of its own is !valid, and one
-// git can't read is unreadable.
+// git can't read is unreadable. What is there but isn't the clone is both:
+// it may hold work, and nothing can say what.
 func (p *Provider) info(ctx context.Context, site extension.Site, path string) (siteInfo, error) {
 	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptInfo, path)
 	switch exitCode(err) {
 	case 2:
 		return siteInfo{}, nil
+	case 5:
+		return siteInfo{unreadable: true}, nil
 	case 0:
 		if err != nil {
 			return siteInfo{}, err
@@ -302,6 +322,9 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		if ok && l.Site != "" && l.Site != site.ID() {
 			p.leaveAt(ctx, l, log)
 		}
+		if err = p.setAsideAt(ctx, cfg, site, ref, a.Owner, ok && l.Site == site.ID(), l, log); err != nil {
+			return extension.Resource{}, err
+		}
 		l = newLease(ref, ModeClone, cfg, "", a.Owner)
 		l.Repository, l.Site, l.Branch = cfg.Repository, site.ID(), branch
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
@@ -383,6 +406,38 @@ func (p *Provider) repointAtSite(ctx context.Context, cfg Config, site extension
 	}
 	l.Repository = cfg.Repository
 	return p.save(l)
+}
+
+// setAsideAt is makeWay at a site: what is at the path a new clone of ref is
+// made at, but isn't the Work's clone any more, is moved beside it. It gets a
+// lease of its own, retained for retain_failed_seconds as set_aside, so
+// Reconcile reports it and removes it as any workspace at a site. l is the
+// lease that held the path, when held.
+func (p *Provider) setAsideAt(ctx context.Context, cfg Config, site extension.Site, ref string, o extension.ResourceOwner, held bool, l lease, log io.Writer) error {
+	path := filepath.Join(p.o.StateDir, "workspaces", ref)
+	now := p.o.Now()
+	left := newLease(leftRef(ref, fmt.Sprintf("%s\x00%d", site.ID(), now.UnixNano())), ModeClone, cfg, "", o)
+	left.Repository, left.Site = cfg.Repository, site.ID()
+	if held {
+		left.Owner, left.Branch, left.Base, left.Repository, left.CreatedAt = l.Owner, l.Branch, l.Base, l.Repository, l.CreatedAt
+	}
+	left.Path = filepath.Join(p.o.StateDir, "workspaces", left.Ref)
+	left.State, left.Code = stateRetained, stateSetAside
+	left.RetainUntil = now.Add(time.Duration(left.RetainSeconds) * time.Second).UTC()
+	defer p.lock(left.Ref)()
+	// Recorded first, so an answer that never came leaves it findable.
+	if err := p.save(&left); err != nil {
+		return err
+	}
+	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptAside, path, left.Path)
+	if err != nil {
+		return fmt.Errorf("couldn't set aside what is at %s: %w", path, err)
+	}
+	if strings.TrimSpace(out) != "moved" {
+		return p.drop(left.Ref)
+	}
+	logf(log, "what was at %s at %s is no longer this Work's clone; kept it at %s until %s", path, site.ID(), left.Path, left.RetainUntil.Format(time.RFC3339))
+	return nil
 }
 
 // createAtSite clones the repository at the site, after checking its disk
@@ -638,8 +693,8 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 			return "", err
 		}
 		l.Checked = checked(info)
-		if !info.valid {
-			// Nothing of the provider's is there any more.
+		if !info.valid && !info.unreadable {
+			// Nothing is there any more.
 			return "", nil
 		}
 		if kept := info.kept(); kept != "" {

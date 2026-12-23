@@ -23,34 +23,51 @@ var identityKeys = []string{"user.name", "user.email", "user.signingkey", "gpg.f
 // the checkout's, and it is on the Work's branch.
 func (p *Provider) createClone(ctx context.Context, cfg Config, checkout string, l *lease, log io.Writer) error {
 	defer p.lock("repo:" + checkout)()
-	p.clearStale(ctx, checkout, l.Path)
-	l.Base = p.base(ctx, cfg, checkout)
+	var err error
+	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
+		return err
+	}
+	has, err := p.hasRemote(ctx, checkout, cfg.Remote)
+	if err != nil {
+		return err
+	}
 	var url, pushURL string
-	if p.hasRemote(ctx, checkout, cfg.Remote) {
+	if has {
 		if _, err := p.git(ctx, checkout, "fetch", "-q", cfg.Remote); err != nil {
+			if !answered(err) {
+				return err
+			}
 			logf(log, "fetch failed, carrying on: %s", firstLine(err.Error()))
 		}
-		url, _ = p.git(ctx, checkout, "config", "--get", "remote."+cfg.Remote+".url")
-		pushURL, _ = p.git(ctx, checkout, "config", "--get", "remote."+cfg.Remote+".pushurl")
+		if url, err = p.setting(ctx, checkout, "remote."+cfg.Remote+".url"); err != nil {
+			return err
+		}
+		if pushURL, err = p.setting(ctx, checkout, "remote."+cfg.Remote+".pushurl"); err != nil {
+			return err
+		}
 		if u, pu := withoutUserinfo(url), withoutUserinfo(pushURL); u != url || pu != pushURL {
 			url, pushURL = u, pu
 			logf(log, "left the credentials in the remote URL out of the clone; it uses your credential helpers")
 		}
 	}
+	from, err := p.startOf(ctx, cfg, checkout, l)
+	if err != nil {
+		return err
+	}
 	// What the branch starts from, as in createWork; local is a branch of the
 	// checkout the clone needs too.
 	var start, local, tracking, done string
 	switch {
-	case p.refExists(ctx, checkout, "refs/heads/"+l.Branch):
+	case from.local:
 		start, local = l.Branch, l.Branch
 		done = fmt.Sprintf("cloned the checkout on its existing branch %s in %s", l.Branch, l.Path)
-	case p.refExists(ctx, checkout, "refs/remotes/"+cfg.Remote+"/"+l.Branch):
+	case from.remote:
 		start = cfg.Remote + "/" + l.Branch
 		tracking = start
 		done = fmt.Sprintf("cloned the checkout on %s from %s in %s", l.Branch, cfg.Remote, l.Path)
 	default:
 		start = cfg.Remote + "/" + l.Base
-		if !p.refExists(ctx, checkout, "refs/remotes/"+start) {
+		if !from.remoteBase {
 			start, local = l.Base, l.Base
 		}
 		done = fmt.Sprintf("cloned the checkout and created %s from %s in %s", l.Branch, start, l.Path)
@@ -85,7 +102,11 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout string,
 		return err
 	}
 	for _, key := range identityKeys {
-		if v, err := p.git(ctx, checkout, "config", "--get", key); err == nil && v != "" {
+		v, err := p.setting(ctx, checkout, key)
+		if err != nil {
+			return err
+		}
+		if v != "" {
 			if _, err := p.git(ctx, l.Path, "config", key, v); err != nil {
 				return err
 			}
@@ -119,18 +140,26 @@ func withoutUserinfo(url string) string { return credentialURL.ReplaceAllString(
 
 // validClone reports whether path is a repository of its own: the root of
 // its work tree, with its git directory inside it and no alternates, so
-// nothing it writes lands in another repository.
-func (p *Provider) validClone(ctx context.Context, path string) bool {
+// nothing it writes lands in another repository. An error means git couldn't
+// say.
+func (p *Provider) validClone(ctx context.Context, path string) (bool, error) {
 	if _, err := p.toplevel(ctx, path); err != nil {
-		return false
+		return false, unlessNotRepository(err)
 	}
 	common, err := p.git(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
-		return false
+		return false, unlessNotRepository(err)
 	}
-	got, err1 := filepath.EvalSymlinks(common)
-	want, err2 := filepath.EvalSymlinks(filepath.Join(path, ".git"))
-	return err1 == nil && err2 == nil && got == want && !exists(filepath.Join(want, "objects", "info", "alternates"))
+	got, err := filepath.EvalSymlinks(common)
+	if err != nil {
+		return false, unlessMissing(err)
+	}
+	want, err := filepath.EvalSymlinks(filepath.Join(path, ".git"))
+	if err != nil {
+		return false, unlessMissing(err)
+	}
+	borrows, err := present(filepath.Join(want, "objects", "info", "alternates"))
+	return got == want && !borrows && err == nil, err
 }
 
 func isClone(l lease) bool {
@@ -140,18 +169,32 @@ func isClone(l lease) bool {
 // saveBranch keeps a clone's branch when the clone goes, as a worktree's
 // branch is kept: when it has commits no remote-tracking branch has, they
 // are fetched into the checkout's branch of that name, or, when that can't
-// take them (it has moved on, or is checked out), into <branch>-<ref>.
+// take them (it has moved on, or is checked out), into <branch>-<ref>. Nil
+// means nothing is lost by removing the clone: an error, that git couldn't
+// say or the commits couldn't be kept, so the clone must stay.
 func (p *Provider) saveBranch(ctx context.Context, l lease) error {
-	if l.Branch == "" || l.Checkout == "" || !exists(l.Checkout) || !p.refExists(ctx, l.Path, "refs/heads/"+l.Branch) {
+	if l.Branch == "" || l.Checkout == "" {
 		return nil
 	}
+	// Without a git directory there are no commits to keep.
+	if has, err := present(filepath.Join(l.Path, ".git")); err != nil || !has {
+		return err
+	}
+	if has, err := p.refExists(ctx, l.Path, "refs/heads/"+l.Branch); err != nil || !has {
+		return err
+	}
 	count, err := p.git(ctx, l.Path, "rev-list", "--count", "refs/heads/"+l.Branch, "--not", "--remotes")
-	if n, cerr := strconv.Atoi(count); err != nil || cerr != nil || n == 0 {
+	if err != nil {
+		return err
+	}
+	if n, err := strconv.Atoi(count); err != nil {
+		return fmt.Errorf("git rev-list: unexpected count %q", firstLine(count))
+	} else if n == 0 {
 		return nil
 	}
 	src := "refs/heads/" + l.Branch
-	if _, err := p.git(ctx, l.Checkout, "fetch", "-q", "--no-tags", l.Path, src+":"+src); err == nil {
-		return nil
+	if _, err := p.git(ctx, l.Checkout, "fetch", "-q", "--no-tags", l.Path, src+":"+src); err == nil || !answered(err) {
+		return err
 	}
 	_, err = p.git(ctx, l.Checkout, "fetch", "-q", "--no-tags", l.Path, "+"+src+":"+src+"-"+l.Ref)
 	return err

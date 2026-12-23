@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -559,4 +560,142 @@ func mustDeadline(t *testing.T, ctx context.Context) time.Time {
 		t.Fatal("a lease's site commands have no deadline")
 	}
 	return d
+}
+
+// killSiteGit puts a git before the site's own. The function it returns makes
+// that git's nth command from then on be killed; with 0, none starts.
+func killSiteGit(t *testing.T, f *siteFixture) func(n int) {
+	t.Helper()
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin, count := filepath.Join(f.dir, "bin"), filepath.Join(f.dir, "count")
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return func(n int) {
+		t.Helper()
+		script := "#!/bin/sh\nexit 127\n"
+		if n > 0 {
+			script = fmt.Sprintf("#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -eq %d ] && kill -9 $$\nexec %s \"$@\"\n", count, count, n, real)
+		}
+		_ = os.Remove(count)
+		if err := os.RemoveAll(filepath.Join(bin, "git")); err != nil {
+			t.Fatal(err)
+		}
+		write(t, bin, "git", script)
+		if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Whatever git command of reading a clone at a site is killed, or git not
+// being there at all, the clone's work is never read as nothing: it is
+// neither removed with it nor made again over it.
+func TestSiteSurvivesGitNotAnswering(t *testing.T) {
+	f := newSiteFixture(t)
+	o := owner("W1", "x1")
+	r, err := f.acquireAt("ssh/one", o, repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, "work.txt", "x")
+	runGit(t, r.Dir, "add", "work.txt")
+	runGit(t, r.Dir, "commit", "-qm", "unpushed")
+	l, _, err := f.provider.load(r.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kill := killSiteGit(t, f)
+	for n := 0; n <= 5; n++ {
+		kill(n)
+		kept, err := f.provider.removeAtSite(context.Background(), &l, false)
+		if err == nil && kept == "" || !exists(filepath.Join(r.Dir, "work.txt")) {
+			t.Fatalf("git command %d killed: kept %q, %v", n, kept, err)
+		}
+	}
+}
+
+// A remote someone changed stays theirs when git can't say what it is, and
+// the rename is tried again at the next acquisition.
+func TestRenamedRepositorySurvivesGitNotAnswering(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, r.Dir, "remote", "set-url", "--push", "origin", "file:///srv/fork")
+	before := read(t, filepath.Join(r.Dir, ".git", "config"))
+	l, _, err := f.provider.load(r.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, was := Config{Repository: "file://" + f.origin + "-renamed"}, l.Repository
+	kill := killSiteGit(t, f)
+	for n := 0; n <= 3; n++ {
+		kill(n)
+		var log strings.Builder
+		if err := f.provider.repointAtSite(context.Background(), c, f.sites["ssh/one"], &l, &log); err != nil {
+			t.Fatal(err)
+		}
+		if after := read(t, filepath.Join(r.Dir, ".git", "config")); after != before || l.Repository != was {
+			t.Fatalf("git command %d killed: the lease records %s, the clone's config is\n%s", n, l.Repository, after)
+		}
+		if !strings.Contains(log.String(), "couldn't point the remote") {
+			t.Fatalf("git command %d killed: %s", n, log.String())
+		}
+	}
+}
+
+// What is at a clone's path at a site but isn't the clone any more is kept
+// under a lease of its own until its retention is over.
+func TestBrokenCloneAtSiteIsSetAside(t *testing.T) {
+	f := newSiteFixture(t)
+	c, o := repoCfg(f.origin, nil), owner("W1", "x1")
+	r, err := f.acquireAt("ssh/one", o, c, extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, "a.txt", "editing")
+	write(t, r.Dir, ".git/commondir", "elsewhere")
+	again, err := f.acquireAt("ssh/one", o, c, extension.ResourceRequest{})
+	if err != nil || !again.Created || again.Dir != r.Dir || read(t, filepath.Join(r.Dir, "a.txt")) != "v1" {
+		t.Fatalf("made again: %+v, %v", again, err)
+	}
+	f.set("x1", extension.ResourceOwnerStatus{Known: true})
+	a := f.reconcile().Attention
+	if len(a) != 1 || a[0].Code != "set_aside" || a[0].RetainUntil.IsZero() {
+		t.Fatalf("attention %+v", a)
+	}
+	kept := filepath.Join(f.provider.o.StateDir, "workspaces", a[0].Ref)
+	if read(t, filepath.Join(kept, "a.txt")) != "editing" {
+		t.Fatal("the edit wasn't kept")
+	}
+	f.advance(25 * time.Hour)
+	if f.reconcile(); exists(kept) || !exists(r.Dir) {
+		t.Fatal("retention over removed the wrong clone")
+	}
+}
+
+// A finished Work's directory that isn't its clone any more may still hold
+// work, so it is kept, and tracked, until its retention is over.
+func TestBrokenCloneAtSiteIsRetained(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, ".git/commondir", "elsewhere")
+	f.set("x1", extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, ExecutionSucceeded: true, WorkDone: true, WorkSucceeded: true})
+	for range 2 {
+		a := f.reconcile().Attention
+		if len(a) != 1 || a[0].Ref != r.Ref || a[0].State != stateRetained || a[0].Code != keptUnreadable || !exists(r.Dir) {
+			t.Fatalf("attention %+v", a)
+		}
+	}
+	f.advance(25 * time.Hour)
+	f.reconcile()
+	if _, ok, _ := f.provider.load(r.Ref); ok || exists(r.Dir) {
+		t.Fatal("still there after its retention")
+	}
 }

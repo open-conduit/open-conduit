@@ -42,6 +42,9 @@ const (
 	stateSetupFailed   = "setup_failed"
 	stateRetained      = "retained"
 	stateCleanupFailed = "cleanup_failed"
+	// stateSetAside is a workspace moved out of its lease's way (setAside),
+	// which no lease holds and nothing removes.
+	stateSetAside = "set_aside"
 )
 
 // Options configure one provider registration.
@@ -73,6 +76,9 @@ type Provider struct {
 	// reconcileBound replaces the deadline of one lease's site commands in
 	// Reconcile, so a test can end it without waiting on real time.
 	reconcileBound func(context.Context) (context.Context, context.CancelFunc)
+	// stopWithin stops what runs from a workspace that is about to go
+	// (killWithin), so a test of other things needn't list every process.
+	stopWithin func(path string)
 }
 
 var refName = regexp.MustCompile(`^(shared|work|fresh|clone)-[0-9a-f]{32}$`)
@@ -102,7 +108,7 @@ func New(o Options) (*Provider, error) {
 	if o.DiskSpace == nil {
 		o.DiskSpace = diskSpace
 	}
-	return &Provider{o: o, locks: map[string]*sync.Mutex{}}, nil
+	return &Provider{o: o, locks: map[string]*sync.Mutex{}, stopWithin: killWithin}, nil
 }
 
 // lock serializes work on one key (a lease or a repository).
@@ -208,7 +214,10 @@ func (p *Provider) load(ref string) (lease, bool, error) {
 	// A state directory that was moved carries its workspaces, while the
 	// ledger still names where they were.
 	if l.Site == "" && l.Path != "" && l.Mode != extension.ResourceShared && !p.owned(l.Path) {
-		if here := filepath.Join(p.o.StateDir, "workspaces", ref); exists(here) {
+		here := filepath.Join(p.o.StateDir, "workspaces", ref)
+		if has, err := present(here); err != nil {
+			return l, false, err
+		} else if has {
 			l.Path, l.moved = here, true
 		}
 	}
@@ -217,34 +226,27 @@ func (p *Provider) load(ref string) (lease, bool, error) {
 
 // reattach makes a moved workspace usable where it now is. A clone stands
 // alone. A worktree's links to its checkout hold absolute paths, which git
-// repairs while the checkout still has the worktree's record.
-func (p *Provider) reattach(ctx context.Context, checkout string, l *lease) bool {
-	if p.valid(ctx, l.Mode, checkout, l.Path) {
-		return true
+// repairs while the checkout still has the worktree's record. It reports
+// false when the workspace can't be reattached; an error means git couldn't
+// say.
+func (p *Provider) reattach(ctx context.Context, checkout string, l *lease) (bool, error) {
+	ok, err := p.valid(ctx, l.Mode, checkout, l.Path)
+	if ok || err != nil {
+		return ok, err
 	}
-	if l.Mode == ModeClone || !exists(checkout) {
-		return false
+	if l.Mode == ModeClone {
+		return false, nil
+	}
+	if has, err := present(checkout); err != nil || !has {
+		return false, err
 	}
 	if _, err := p.git(ctx, checkout, "worktree", "repair", l.Path); err != nil {
-		return false
+		if answered(err) {
+			return false, nil
+		}
+		return false, err
 	}
 	return p.valid(ctx, l.Mode, checkout, l.Path)
-}
-
-// keepMoved sets aside a moved workspace that can't be reattached, so making
-// a new one at its path can't destroy what it holds. It is never deleted: the
-// operator recovers from it by hand.
-func (p *Provider) keepMoved(l *lease, log io.Writer) error {
-	dir := filepath.Join(p.o.StateDir, "moved")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	aside := filepath.Join(dir, fmt.Sprintf("%s-%d", l.Ref, p.o.Now().UnixNano()))
-	if err := os.Rename(l.Path, aside); err != nil {
-		return err
-	}
-	logf(log, "the workspace moved with the state directory but can't be reattached to its checkout; kept at %s", aside)
-	return nil
 }
 
 // save writes a lease atomically and durably.
@@ -325,7 +327,10 @@ func (p *Provider) checkout(ctx context.Context, cfg Config) (string, error) {
 	}
 	top, err := p.toplevel(ctx, filepath.Clean(dir))
 	if err != nil {
-		return "", fmt.Errorf("%w: checkout is not the root of a git work tree", extension.ErrInvalid)
+		if notRepository(err) {
+			return "", fmt.Errorf("%w: checkout is not the root of a git work tree", extension.ErrInvalid)
+		}
+		return "", fmt.Errorf("couldn't read the checkout: %w", err)
 	}
 	return top, nil
 }
@@ -479,7 +484,10 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 	if !ok {
 		l = newLease(ref, extension.ResourceShared, cfg, checkout, a.Owner)
 	}
-	l.State, l.Path, l.Base = stateActive, checkout, p.base(ctx, cfg, checkout)
+	l.State, l.Path = stateActive, checkout
+	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
+		return extension.Resource{}, err
+	}
 	if err = p.save(&l); err != nil {
 		return extension.Resource{}, err
 	}
@@ -503,7 +511,10 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 	} else {
 		w.Sync = p.catchUp(ctx, checkout, cfg.Remote, l.Base)
 	}
-	w.Head, w.Dirty = p.head(ctx, checkout), p.dirty(ctx, checkout, nil)
+	w.Head = p.head(ctx, checkout)
+	if w.Dirty, err = p.dirty(ctx, checkout, nil); err != nil {
+		return extension.Resource{}, err
+	}
 	log := a.Request.Log
 	switch {
 	case w.Updated > 0:
@@ -530,15 +541,17 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 		return extension.Resource{}, err
 	}
 	var w workspace
-	if ok && l.moved && !p.reattach(ctx, checkout, &l) {
-		if err = p.keepMoved(&l, log); err != nil {
-			return extension.Resource{}, err
-		}
+	reuse, err := p.reusable(ctx, extension.ResourceFresh, checkout, ok, &l)
+	if err != nil {
+		return extension.Resource{}, err
 	}
-	if ok && l.Path != "" && p.validWorktree(ctx, checkout, l.Path) {
+	if reuse {
 		w.Reused = true
 		logf(log, "reusing %s", l.Path)
 	} else {
+		if err = p.makeWay(ctx, ref, extension.ResourceFresh, checkout, ok, l, log); err != nil {
+			return extension.Resource{}, err
+		}
 		l = newLease(ref, extension.ResourceFresh, cfg, checkout, a.Owner)
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
 		if err = p.save(&l); err != nil {
@@ -556,8 +569,10 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 
 func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout string, l *lease) error {
 	defer p.lock("repo:" + checkout)()
-	p.clearStale(ctx, checkout, l.Path)
-	l.Base = p.base(ctx, cfg, checkout)
+	var err error
+	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
+		return err
+	}
 	if _, err := p.git(ctx, checkout, "fetch", "-q", cfg.Remote, l.Base); err != nil {
 		return err
 	}
@@ -565,7 +580,7 @@ func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout string,
 	if err := p.roomFor(ctx, cfg, l, start); err != nil {
 		return err
 	}
-	_, err := p.git(ctx, checkout, "worktree", "add", "-q", "--detach", l.Path, start)
+	_, err = p.git(ctx, checkout, "worktree", "add", "-q", "--detach", l.Path, start)
 	return err
 }
 
@@ -585,12 +600,11 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		branch = strings.NewReplacer("{work}", sanitize(string(a.Owner.WorkID)), "{scope}", sanitize(string(a.Owner.ScopeID))).Replace(cfg.BranchTemplate)
 	}
 	var w workspace
-	if ok && l.moved && !p.reattach(ctx, checkout, &l) {
-		if err = p.keepMoved(&l, log); err != nil {
-			return extension.Resource{}, err
-		}
+	reuse, err := p.reusable(ctx, mode, checkout, ok, &l)
+	if err != nil {
+		return extension.Resource{}, err
 	}
-	if ok && l.Path != "" && p.valid(ctx, mode, checkout, l.Path) {
+	if reuse {
 		w.Reused = true
 		if branch != l.Branch {
 			logf(log, "keeping the existing branch %s (requested %s)", l.Branch, branch)
@@ -598,16 +612,27 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		logf(log, "reusing %s on %s", l.Path, l.Branch)
 		l.Owner = a.Owner
 	} else {
-		if !ok {
-			l = newLease(ref, mode, cfg, checkout, a.Owner)
+		if err = p.makeWay(ctx, ref, mode, checkout, ok, l, log); err != nil {
+			return extension.Resource{}, err
 		}
-		l.State, l.Owner, l.Branch = stateAcquiring, a.Owner, branch
+		holders, created := l.Holders, l.CreatedAt
+		l = newLease(ref, mode, cfg, checkout, a.Owner)
+		l.Holders, l.CreatedAt, l.Branch = holders, created, branch
 		l.Path = filepath.Join(p.o.StateDir, "workspaces", ref)
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
 		took, err := p.takeOver(ctx, cfg, checkout, &l, log)
-		if err == nil && !took {
+		if err != nil {
+			// Nothing was made, so anything at the path is the other Work's
+			// workspace: the lease stays with it.
+			logf(log, "%s", err)
+			if has, perr := present(l.Path); perr == nil && !has {
+				_ = p.drop(l.Ref)
+			}
+			return extension.Resource{}, err
+		}
+		if !took {
 			if mode == ModeClone {
 				err = p.createClone(ctx, cfg, checkout, &l, log)
 			} else {
@@ -624,7 +649,9 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)
 	}
 	l.Sign, l.DotEnv, l.Copy, l.RetainSeconds = cfg.Sign, cfg.DotEnv, cfg.Copy, cfg.RetainFailedSeconds
-	w.Dirty = p.dirty(ctx, l.Path, cfg.Copy)
+	if w.Dirty, err = p.dirty(ctx, l.Path, cfg.Copy); err != nil {
+		return extension.Resource{}, err
+	}
 	if w.Dirty > 0 {
 		logf(log, "the workspace has %d uncommitted path(s) from earlier runs; they were kept", w.Dirty)
 	}
@@ -657,25 +684,31 @@ func (p *Provider) takeOver(ctx context.Context, cfg Config, checkout string, l 
 func (p *Provider) takeOverFrom(ctx context.Context, cfg Config, checkout, ref string, l *lease, log io.Writer) (bool, error) {
 	defer p.lock(ref)()
 	x, ok, err := p.load(ref)
-	if err != nil || !ok || x.Path == "" || !p.owned(x.Path) || !p.valid(ctx, x.Mode, checkout, x.Path) {
+	if err != nil || !ok || x.Path == "" || !p.owned(x.Path) {
 		return false, err
 	}
-	if head, err := p.git(ctx, x.Path, "symbolic-ref", "-q", "HEAD"); err != nil || head != "refs/heads/"+l.Branch {
+	if ok, err := p.valid(ctx, x.Mode, checkout, x.Path); err != nil || !ok {
+		return false, err
+	}
+	if head, err := p.git(ctx, x.Path, "symbolic-ref", "-q", "HEAD"); err != nil && !answered(err) {
+		return false, err
+	} else if err != nil || head != "refs/heads/"+l.Branch {
 		return false, nil
 	}
 	if x.State != stateRetained {
 		return false, fmt.Errorf("branch %s is checked out in the workspace of work %s (%s)", l.Branch, x.Owner.WorkID, x.State)
 	}
-	killWithin(x.Path)
 	defer p.lock("repo:" + checkout)()
-	p.clearStale(ctx, checkout, l.Path)
-	l.Base = p.base(ctx, cfg, checkout)
+	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
+		return false, err
+	}
+	p.stopWithin(x.Path)
 	if x.Mode == ModeClone {
 		if err := os.Rename(x.Path, l.Path); err != nil {
 			return false, err
 		}
 	} else if _, err := p.git(ctx, checkout, "worktree", "move", x.Path, l.Path); err != nil {
-		return false, err
+		return false, errors.Join(err, p.undoMove(ctx, checkout, x.Path, l.Path))
 	}
 	logf(log, "took over the retained workspace of work %s on %s, moved to %s", x.Owner.WorkID, l.Branch, l.Path)
 	// The old lease now names a path that is gone, so if dropping it fails,
@@ -686,28 +719,39 @@ func (p *Provider) takeOverFrom(ctx context.Context, cfg Config, checkout, ref s
 
 func (p *Provider) createWork(ctx context.Context, cfg Config, checkout string, l *lease, log io.Writer) error {
 	defer p.lock("repo:" + checkout)()
-	p.clearStale(ctx, checkout, l.Path)
-	l.Base = p.base(ctx, cfg, checkout)
-	if p.hasRemote(ctx, checkout, cfg.Remote) {
+	var err error
+	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
+		return err
+	}
+	if has, err := p.hasRemote(ctx, checkout, cfg.Remote); err != nil {
+		return err
+	} else if has {
 		if _, err := p.git(ctx, checkout, "fetch", "-q", cfg.Remote); err != nil {
+			if !answered(err) {
+				return err
+			}
 			logf(log, "fetch failed, carrying on: %s", firstLine(err.Error()))
 		}
+	}
+	from, err := p.startOf(ctx, cfg, checkout, l)
+	if err != nil {
+		return err
 	}
 	// start is what the checkout is made from; tracking, a remote branch it
 	// follows.
 	var start, tracking, done string
 	var args []string
 	switch {
-	case p.refExists(ctx, checkout, "refs/heads/"+l.Branch):
+	case from.local:
 		start, args = l.Branch, []string{l.Path, l.Branch}
 		done = fmt.Sprintf("checked out the existing branch %s in %s", l.Branch, l.Path)
-	case p.refExists(ctx, checkout, "refs/remotes/"+cfg.Remote+"/"+l.Branch):
+	case from.remote:
 		start = cfg.Remote + "/" + l.Branch
 		tracking, args = start, []string{"-b", l.Branch, l.Path, start}
 		done = fmt.Sprintf("checked out %s from %s in %s", l.Branch, cfg.Remote, l.Path)
 	default:
 		start = cfg.Remote + "/" + l.Base
-		if !p.refExists(ctx, checkout, "refs/remotes/"+start) {
+		if !from.remoteBase {
 			start = l.Base
 		}
 		args = []string{"--no-track", "-b", l.Branch, l.Path, start}
@@ -726,6 +770,32 @@ func (p *Provider) createWork(ctx context.Context, cfg Config, checkout string, 
 	return nil
 }
 
+// starts says what the checkout has for a new workspace's branch to start
+// from.
+type starts struct {
+	// local and remote are a branch of that name in the checkout or on its
+	// remote, and remoteBase the remote's base branch.
+	local, remote, remoteBase bool
+}
+
+func (p *Provider) startOf(ctx context.Context, cfg Config, checkout string, l *lease) (starts, error) {
+	var s starts
+	for _, c := range []struct {
+		ref string
+		has *bool
+	}{
+		{"refs/heads/" + l.Branch, &s.local},
+		{"refs/remotes/" + cfg.Remote + "/" + l.Branch, &s.remote},
+		{"refs/remotes/" + cfg.Remote + "/" + l.Base, &s.remoteBase},
+	} {
+		var err error
+		if *c.has, err = p.refExists(ctx, checkout, c.ref); err != nil {
+			return s, err
+		}
+	}
+	return s, nil
+}
+
 // prepare copies files and runs setup, then records the lease's outcome. A
 // setup failure keeps the workspace (retained under the failure policy once
 // its owner finishes) and returns it with ErrResourceSetup.
@@ -733,6 +803,10 @@ func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspac
 	copyFiles(log, l.Checkout, l.Path, cfg.Copy)
 	ran, err := p.runSetup(ctx, log, cfg, l.Path, environment(l.Checkout, l.DotEnv, l.Sign))
 	w.SetupRan, w.Head = ran, p.head(ctx, l.Path)
+	if git := (*gitError)(nil); errors.As(err, &git) {
+		// Setup didn't run, so it didn't fail: the next attempt runs it.
+		return extension.Resource{}, err
+	}
 	if err != nil {
 		logf(log, "%s; the workspace is kept for inspection", err)
 		l.State, l.Code = stateSetupFailed, "setup_failed"
@@ -748,51 +822,28 @@ func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspac
 	return resource(*l, w), nil
 }
 
-// valid reports whether path is still the workspace a lease of mode made.
-func (p *Provider) valid(ctx context.Context, mode, checkout, path string) bool {
+// valid reports whether path is still the workspace a lease of mode made. An
+// error means git couldn't say, and nothing may be made or removed there.
+func (p *Provider) valid(ctx context.Context, mode, checkout, path string) (bool, error) {
 	if mode == ModeClone {
 		return p.validClone(ctx, path)
 	}
 	return p.validWorktree(ctx, checkout, path)
 }
 
-// registered reports whether checkout has a worktree on record at path.
-func (p *Provider) registered(ctx context.Context, checkout, path string) bool {
-	// git lists the path it resolved when it made the worktree.
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		path = filepath.Join(dir, filepath.Base(path))
-	}
-	out, err := p.git(ctx, checkout, "worktree", "list", "--porcelain")
-	return err == nil && slices.Contains(strings.Split(out, "\n"), "worktree "+path)
-}
-
-// clearStale removes a leftover directory at a workspace path that is not a
-// valid worktree or clone (a crash between ledger write and creation), inside
-// the provider's own workspace root only.
-func (p *Provider) clearStale(ctx context.Context, checkout, path string) {
-	if !p.owned(path) {
-		return
-	}
-	if !exists(path) {
-		// A checkout that outlived the state directory still has the lost
-		// worktree on record, and git won't make another at its path.
-		if checkout != "" && p.registered(ctx, checkout, path) {
-			_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)
-		}
-		return
-	}
-	_, _ = p.git(ctx, checkout, "worktree", "remove", "--force", path)
-	_ = os.RemoveAll(path)
-	_, _ = p.git(ctx, checkout, "worktree", "prune")
-}
-
 // abandon cleans up a creation that failed before the workspace was usable
 // (refused for disk space, or a checkout git left half-made by a full disk),
-// so it is never reused as if it were whole, and drops the lease. If that
-// cleanup fails the lease is recorded as cleanup_failed for Reconcile.
+// so it is never reused as if it were whole, and drops the lease. No run ever
+// had it (makeWay left nothing at its path), so there is nothing to save. The
+// cleanup goes on when ctx has ended. If it fails the lease is recorded as
+// cleanup_failed for Reconcile.
 func (p *Provider) abandon(ctx context.Context, l *lease, log io.Writer, cause error) {
 	logf(log, "%s", cause)
-	if err := p.removeWorkspace(ctx, *l); err != nil {
+	ctx, cancel := afterwards(ctx)
+	defer cancel()
+	unmade := *l
+	unmade.Branch = ""
+	if err := p.removeWorkspace(ctx, unmade); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
 		logf(log, "couldn't clear the unfinished workspace; it will be removed later")
@@ -818,12 +869,16 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
 	if l.Path == "" || !p.owned(l.Path) {
 		return nil // Shared leases (the main checkout) are never removed.
 	}
-	if exists(l.Path) {
-		killWithin(l.Path)
+	there, err := present(l.Path)
+	if err != nil {
+		return err
+	}
+	if there {
+		p.stopWithin(l.Path)
 	}
 	defer p.lock("repo:" + l.Checkout)()
 	if isClone(l) {
-		if exists(l.Path) {
+		if there {
 			if err := p.saveBranch(ctx, l); err != nil {
 				return err
 			}
@@ -831,7 +886,7 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
 		}
 		return nil
 	}
-	if exists(l.Path) {
+	if there {
 		_, _ = p.git(ctx, l.Checkout, "worktree", "remove", "--force", l.Path)
 		if err := os.RemoveAll(l.Path); err != nil {
 			return err
@@ -856,13 +911,22 @@ func (p *Provider) Lookup(ctx context.Context, o extension.ResourceOwner, ref st
 		return extension.Resource{}, err
 	}
 	owned := ok && l.Owner.ScopeID == o.ScopeID && l.Owner.WorkID == o.WorkID && (perWork(l.Mode) || l.Owner.ExecutionID == o.ExecutionID)
-	// A workspace at a site is checked there by the launch placed at it.
-	if !owned || (l.State != stateActive && l.State != stateSetupFailed) || (l.Site == "" && !exists(l.Path)) {
+	if !owned || (l.State != stateActive && l.State != stateSetupFailed) {
 		return extension.Resource{}, extension.ErrResourceNotFound
+	}
+	// A workspace at a site is checked there by the launch placed at it.
+	if l.Site == "" {
+		if has, err := present(l.Path); err != nil {
+			return extension.Resource{}, err
+		} else if !has {
+			return extension.Resource{}, extension.ErrResourceNotFound
+		}
 	}
 	// One that can't be reattached is for Acquire, which sets it aside.
 	if l.moved {
-		if !p.reattach(ctx, l.Checkout, &l) {
+		if ok, err := p.reattach(ctx, l.Checkout, &l); err != nil {
+			return extension.Resource{}, err
+		} else if !ok {
 			return extension.Resource{}, extension.ErrResourceNotFound
 		}
 		if err = p.save(&l); err != nil {
@@ -908,6 +972,13 @@ func (p *Provider) Reconcile(ctx context.Context, status extension.ResourceStatu
 	if err := p.forgetSites(&report); err != nil {
 		errs = append(errs, err)
 	}
+	aside, err := p.setAsides()
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, a := range aside {
+		report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: a.ref, Mode: a.mode, State: stateSetAside, Code: stateSetAside})
+	}
 	return report, errors.Join(errs...)
 }
 
@@ -920,7 +991,9 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 	// A moved workspace that can't be reattached may hold the only copy of
 	// its work, so nothing here removes it: an operator decides.
 	if l.moved {
-		if !p.reattach(ctx, l.Checkout, &l) {
+		if ok, err := p.reattach(ctx, l.Checkout, &l); err != nil {
+			return err
+		} else if !ok {
 			report.Attention = append(report.Attention, extension.ResourceLeaseReport{Ref: l.Ref, Mode: l.Mode, State: l.State, Code: "moved_unattached"})
 			return nil
 		}
