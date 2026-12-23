@@ -609,7 +609,7 @@ func TestSiteSurvivesGitNotAnswering(t *testing.T) {
 	kill := killSiteGit(t, f)
 	for n := 0; n <= 5; n++ {
 		kill(n)
-		kept, err := f.provider.removeAtSite(context.Background(), l, false)
+		kept, err := f.provider.removeAtSite(context.Background(), &l, false)
 		if err == nil && kept == "" || !exists(filepath.Join(r.Dir, "work.txt")) {
 			t.Fatalf("git command %d killed: kept %q, %v", n, kept, err)
 		}

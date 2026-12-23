@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -49,6 +50,10 @@ func TestSiteGoneReportsWhatWent(t *testing.T) {
 		t.Fatalf("while the site leaves: %+v", report)
 	}
 	f.sites["ssh/one"].setGone()
+	// The fixture's sites share a disk: the machine's part goes with it.
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
 	f.set("x1", extension.ResourceOwnerStatus{Known: true})
 	report := f.pass(t)
 	if report.Active != 1 || len(report.Attention) != 0 || len(report.Lost) != 1 || len(report.Gone) != 1 {
@@ -73,15 +78,48 @@ func TestSiteGoneReportsWhatWent(t *testing.T) {
 	}
 }
 
+// A directory that isn't the Work's clone any more may hold work nothing
+// can count, so a machine that takes it is a loss: both where the clone was
+// and once it has been set aside.
+func TestSiteGoneWithABrokenClone(t *testing.T) {
+	for _, aside := range []bool{false, true} {
+		f := newSiteFixture(t)
+		c, o := repoCfg(f.origin, nil), owner("W1", "x1")
+		r, err := f.acquireAt("ssh/one", o, c, extension.ResourceRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, r.Dir, "a.txt", "editing")
+		write(t, r.Dir, ".git/commondir", "elsewhere")
+		if aside {
+			if _, err := f.acquireAt("ssh/one", o, c, extension.ResourceRequest{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.set("x1", extension.ResourceOwnerStatus{Known: true, SiteLeaving: true})
+		f.pass(t)
+		f.sites["ssh/one"].setGone()
+		f.set("x1", extension.ResourceOwnerStatus{Known: true})
+		if report := f.pass(t); len(report.Lost) != 1 || report.Lost[0].Reason != extension.LossUnreadable {
+			t.Fatalf("set aside %v: report %+v", aside, report)
+		}
+	}
+}
+
 // A machine the Work's next attempt finds gone, before any pass did, is
 // settled by the next pass, which says the work was never checked.
 func TestSiteGoneBeforeTheWorkMoves(t *testing.T) {
 	f := newSiteFixture(t)
 	c := repoCfg(f.origin, nil)
-	if _, err := f.acquireAt("ssh/one", owner("W1", "x1"), c, extension.ResourceRequest{}); err != nil {
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), c, extension.ResourceRequest{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	f.sites["ssh/one"].setGone()
+	// The fixture's sites share a disk: the machine's part goes with it.
+	if err := os.RemoveAll(r.Dir); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := f.acquireAt("ssh/two", owner("W1", "x2"), c, extension.ResourceRequest{}); err != nil {
 		t.Fatal(err)
 	}

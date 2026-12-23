@@ -87,13 +87,17 @@ mkdir -p .git/hooks .git/info
 printf '%s\n' "$base"
 `
 	// siteScriptInfo <dir>: whether dir is still a clone of its own (exit
-	// 2 when it isn't), and its head, branch, uncommitted paths and
-	// commits no remote-tracking branch has. Any other exit code means git
-	// couldn't say, never that there is nothing.
+	// 2 when nothing is there, 5 when something else is), and its head,
+	// branch, uncommitted paths and commits no remote-tracking branch has.
+	// Any other exit code means git couldn't say, never that there is
+	// nothing.
 	siteScriptInfo = `dir=$1
 [ -d "$dir" ] || exit 2
 cd -- "$dir" 2>/dev/null || exit 4
-[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || exit 2
+[ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || {
+	[ -n "$(ls -A . 2>&1)" ] || exit 2
+	exit 5
+}
 ` + siteDistrust + `mkdir -p .git/hooks .git/info
 head=$(g rev-parse -q --verify --short HEAD)
 case $? in 0) ;; 1) head= ;; *) exit 4;; esac
@@ -218,12 +222,15 @@ type siteInfo struct {
 
 // info reads a workspace at a site. An error means the site couldn't be
 // reached; a workspace that isn't a clone of its own is !valid, and one
-// git can't read is unreadable.
+// git can't read is unreadable. What is there but isn't the clone is both:
+// it may hold work, and nothing can say what.
 func (p *Provider) info(ctx context.Context, site extension.Site, path string) (siteInfo, error) {
 	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptInfo, path)
 	switch exitCode(err) {
 	case 2:
 		return siteInfo{}, nil
+	case 5:
+		return siteInfo{unreadable: true}, nil
 	case 0:
 		if err != nil {
 			return siteInfo{}, err
