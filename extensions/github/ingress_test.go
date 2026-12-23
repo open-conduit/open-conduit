@@ -1312,3 +1312,26 @@ func TestUnreadableItemDoesNotStopTheScan(t *testing.T) {
 		})
 	}
 }
+
+// A shared tracker the connection can't read, or that was renamed, would
+// leave every PR unread, so it fails the page with GitHub's answer instead
+// of being put down to one PR.
+func TestUnreadableTrackerFailsTheScan(t *testing.T) {
+	for _, status := range []int{403, 301} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newFixture(t, `,"track_issues":false,"tracker":{"repo":"octo/tracker","namespace":"github/github.com/octo/tracker"}`)
+			f.fake.OpenPull("Fix", "Closes octo/tracker#7", "topic", "sha-1", alice)
+			f.fake.Answer("/repos/octo/tracker", status)
+			page, err := f.in.Reconcile(context.Background(), extension.Scan{Source: src})
+			for err == nil && !page.Complete {
+				page, err = f.in.Reconcile(context.Background(), extension.Scan{Source: src, ScanID: page.ScanID, Cursor: page.NextCursor, Checkpoint: page.Checkpoint})
+			}
+			if !gh.IsStatus(err, status) {
+				t.Fatalf("scan with a tracker answering %d: %v, unread %v", status, err, page.Unread)
+			}
+			if e := protocol.Encode(err); e.Code != "http_"+strconv.Itoa(status) {
+				t.Fatalf("crossed as %+v", e)
+			}
+		})
+	}
+}

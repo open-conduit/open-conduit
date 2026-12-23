@@ -200,6 +200,7 @@ type Server struct {
 	notMod                           int
 	limitNext                        []limit
 	failNext                         map[string]int
+	answers                          map[string]int
 	loseNext                         map[string]int
 	refuseNext                       []refusal
 	tokenTTL                         time.Duration
@@ -331,7 +332,7 @@ type limit struct {
 func New(repo string, tokens ...string) *Server {
 	s := &Server{Repo: repo, now: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), nextID: 1000, issues: map[int]*Issue{}, pulls: map[int]*Pull{},
 		events: map[int][]IssueEvent{}, checks: map[string][]CheckRun{}, superseded: map[string][]CheckRun{}, statuses: map[string][]Status{}, tokens: map[string]bool{},
-		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
+		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, answers: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
 		commits: map[string]time.Time{}, contents: map[string][]byte{}, branches: map[string]bool{}, onBranch: map[string]map[string]bool{}, files: map[string]string{}, fileData: map[string][]byte{},
 		protection: map[string][]string{}, rulesets: map[string][]string{}, resolved: map[int64]string{}, threadPage: 100}
 	for _, t := range tokens {
@@ -1333,6 +1334,14 @@ func (s *Server) FailNext(prefix string, count int) {
 	s.mu.Unlock()
 }
 
+// Answer makes every request whose path has prefix answer status, such as a
+// 403 for a repository the connection can't read.
+func (s *Server) Answer(prefix string, status int) {
+	s.mu.Lock()
+	s.answers[prefix] = status
+	s.mu.Unlock()
+}
+
 // ---- webhook payloads --------------------------------------------------------
 
 // Sign returns headers for a signed delivery.
@@ -1697,6 +1706,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if n > 0 && strings.HasPrefix(r.URL.Path, prefix) {
 			s.failNext[prefix] = n - 1
 			http.Error(w, `{"message":"Bad gateway"}`, http.StatusBadGateway)
+			return
+		}
+	}
+	for prefix, status := range s.answers {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, `{"message":"`+http.StatusText(status)+`"}`, status)
 			return
 		}
 	}

@@ -480,14 +480,15 @@ var errGone = errors.New("github object gone")
 
 // skip reports whether err is the fault of the one item being read, and if
 // so records it as unread, so the page carries on without it. A rate limit,
-// a refused credential or a failed connection would meet every item, so it
-// fails the page instead.
+// a refusal (401, or 403 for a repository the connection can't read), a
+// renamed repository (the 301 Client.transferred keeps) or a failed
+// connection would meet every item, so it fails the page instead.
 func (n *normalizer) skip(item string, err error) bool {
 	u := extension.UnreadItem{ID: item, Code: "unreadable"}
 	var status *StatusError
 	var limit *RateLimitError
 	switch {
-	case errors.As(err, &limit), IsStatus(err, http.StatusUnauthorized):
+	case errors.As(err, &limit), IsStatus(err, http.StatusUnauthorized), IsStatus(err, http.StatusForbidden), IsStatus(err, http.StatusMovedPermanently):
 		return false
 	case errors.As(err, &status):
 		u.Code, u.Message = "http_"+strconv.Itoa(status.Status), status.Error()
