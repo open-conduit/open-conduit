@@ -18,7 +18,8 @@ import (
 // call the host left unanswered, or refused because its time was up while it
 // still ran, ends as a handoff nobody can act on (#1191). It is failed as the
 // host's fault, with a retry due. One whose call was answered since, whose
-// caller gave up early, or which has no retry left, ends as it says.
+// caller gave up early, which has no retry left, or which completed its work
+// all the same, ends as it says.
 func TestProductionTurnCutOffByTheHostIsTriedAgain(t *testing.T) {
 	const op = "fixture.read"
 	for _, c := range []struct {
@@ -28,19 +29,21 @@ func TestProductionTurnCutOffByTheHostIsTriedAgain(t *testing.T) {
 		patience time.Duration
 		after    func(f func(time.Duration), call func(time.Duration) error)
 		attempts int
+		ends     domain.OutcomeKind
 		retried  bool
 	}{
-		{"unanswered", time.Minute, nil, 3, true},
-		{"answered since", time.Minute, func(_ func(time.Duration), call func(time.Duration) error) { _ = call(0) }, 3, false},
-		{"given up early", 10 * time.Second, nil, 3, false},
-		{"answered", 0, nil, 3, false},
+		{"unanswered", time.Minute, nil, 3, domain.OutcomeHandoff, true},
+		{"answered since", time.Minute, func(_ func(time.Duration), call func(time.Duration) error) { _ = call(0) }, 3, domain.OutcomeHandoff, false},
+		{"given up early", 10 * time.Second, nil, 3, domain.OutcomeHandoff, false},
+		{"answered", 0, nil, 3, domain.OutcomeHandoff, false},
 		{"out of time", 0, func(advance func(time.Duration), call func(time.Duration) error) {
 			advance(2 * time.Hour)
 			if err := call(0); !errors.Is(err, extension.ErrUnauthorized) {
 				t.Errorf("a call past the token's end: %v, want refused", err)
 			}
-		}, 3, true},
-		{"no retry left", time.Minute, nil, 1, false},
+		}, 3, domain.OutcomeHandoff, true},
+		{"no retry left", time.Minute, nil, 1, domain.OutcomeHandoff, false},
+		{"completed all the same", time.Minute, nil, 3, domain.OutcomeCompleted, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -92,7 +95,7 @@ func TestProductionTurnCutOffByTheHostIsTriedAgain(t *testing.T) {
 			if c.after != nil {
 				c.after(f.Clock.Advance, call)
 			}
-			if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "not merged: could not read PR"}}); err != nil {
+			if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: c.ends, Summary: "not merged: could not read PR"}}); err != nil {
 				t.Fatal(err)
 			}
 			routingRead(t, f, func(tx storage.Tx) error {
@@ -112,8 +115,8 @@ func TestProductionTurnCutOffByTheHostIsTriedAgain(t *testing.T) {
 					t.Errorf("a retry due within a minute: %v, want %v", due, c.retried)
 				}
 				if !c.retried {
-					if x.State != domain.ExecutionHandoff || x.Outcome.Summary != "not merged: could not read PR" {
-						t.Errorf("ended %s (%s), want the handoff it reported", x.State, x.Outcome.Summary)
+					if x.Outcome.Kind != c.ends || x.Outcome.Summary != "not merged: could not read PR" {
+						t.Errorf("ended %s (%s), want the %s it reported", x.State, x.Outcome.Summary, c.ends)
 					}
 					return nil
 				}

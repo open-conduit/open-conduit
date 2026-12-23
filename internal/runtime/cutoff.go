@@ -12,13 +12,12 @@ import (
 )
 
 // A run whose toolbelt stops answering can't push, comment or declare what it
-// did, and an agent in that position ends its turn as best it can: as a
-// handoff that needs help, or a merge not made (#1191). Nothing in such a
-// result says that the host was at fault. The host knows: it saw the run's
-// last call go unanswered, or refused it an authority the run should still
-// have had. CutOffs keeps that, per execution, until a later call is answered
-// or the turn ends, and Complete then has the turn tried again instead of
-// taking the result at its word.
+// did, so it hands its turn back unfinished: it needs help, or a merge wasn't
+// made (#1191). Nothing in such a handoff says that the host was at fault.
+// The host knows: it saw the run's last call go unanswered, or refused it an
+// authority the run should still have had. CutOffs keeps that, per execution,
+// until a later call is answered or the turn ends, and Complete then has a
+// turn handed back tried again instead of passing it on to a person.
 //
 // It is kept in memory, since the state's writer may be what isn't answering.
 // A daemon that restarts forgets it, and the result stands as before.
@@ -104,13 +103,14 @@ func (c *CutOffs) forget(execution domain.ID) {
 	delete(c.at, execution)
 }
 
-// retryCutOff fails a turn that ended after the host stopped answering it, so
-// that the retry policy runs it again, and reports whether it did. A turn
-// that failed by itself is the policy's already, and one that declared how it
-// ended was answered. With no retry left the result stands: a person hears
+// retryCutOff fails a turn handed back after the host stopped answering it, so
+// that the retry policy runs it again, and reports whether it did. Only a
+// handoff is: a turn that completed did its work, whatever became of its last
+// call, and running it again would repeat it. One that failed by itself is
+// the policy's already, and one that declared how it ended was answered. With no retry left the result stands: a person hears
 // what the agent managed to say, which a failure would hide.
 func (s *Scheduler) retryCutOff(ctx context.Context, ref domain.LeaseRef, result extension.Result) (bool, error) {
-	if s.options.Toolbelt == nil || result.Outcome.Kind != domain.OutcomeHandoff && result.Outcome.Kind != domain.OutcomeCompleted {
+	if s.options.Toolbelt == nil || result.Outcome.Kind != domain.OutcomeHandoff {
 		return false, nil
 	}
 	cut, ok := s.options.Toolbelt.options.CutOffs.of(ref.ExecutionID)
