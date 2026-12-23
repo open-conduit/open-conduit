@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -281,6 +281,10 @@ load-scheduler:
 load-contention:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadContention$$' ./integration
 	$(GO) test -timeout $(LOAD_TIMEOUT) -count=1 -run '^$$' -bench 'BenchmarkTransactEmpty|BenchmarkAcceptEvent|BenchmarkListEvents' -benchmem ./internal/storage/sqlite
+# The writer's holds on state the size of a long-lived daemon's: OC_LOAD_MB of
+# Events (1700, which takes several minutes to seed) for OC_LOAD_SECONDS (40).
+load-writer:
+	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadWriter$$' ./internal/runtime
 load-recovery:
 	$(GO) test -tags loadtest -timeout $(LOAD_TIMEOUT) -count=1 -v -run '^TestLoadRecovery$$' ./integration
 load-idle:

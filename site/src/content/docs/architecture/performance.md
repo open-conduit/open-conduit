@@ -162,6 +162,19 @@ Retained history doesn't change the step latencies: a million Events cost the sa
 
 Alongside them 1,199 webhook deliveries were acknowledged. Over the latest 600 of 68,546 write transactions (doctor), a transaction waited a median 2.75 ms for the writer (p95 14.3 ms, longest 28.8 ms) and held it a median 0.63 ms (p95 2.6 ms, longest 14.1 ms). Reads on the reader connections stay in single milliseconds while the writer is busy, and no write waited as long as 30 ms.
 
+`make load-writer` measures the writer on a large database: events of 8 KB, with archiving, retention, compaction, a backup, new dependencies on the whole history, webhook deliveries, toolbelt calls and finishing runs at once, over the runtime and SQLite without a daemon. It fails when a write holds the database for a second. Both sizes were run on an 8-CPU Mac already at a load average of about 30, and the first column is the code before [#1191](https://github.com/open-conduit/open-conduit/issues/1191), whose longest hold grows with the log:
+
+| Longest | 200 MB, before | 200 MB | 1.7 GB |
+| --- | --- | --- | --- |
+| Hold of the writer | 4.8 s | 0.50 s | 0.50 s |
+| Wait for the writer | 7.1 s | 2.3 s (compaction's) | 1.2 s |
+| Toolbelt call | 7.1 s | 0.16 s | 0.33 s |
+| Git sign-in | 12.0 s | 0.15 s | 0.29 s |
+| Webhook delivery | 6.8 s | 0.48 s | 0.70 s |
+| Finished run | 6.7 s | 0.28 s | 0.41 s |
+
+The backup of the 1.7 GB database ran for all of its window and past it (92 s).
+
 [`TestConcurrentFirstOpen`](https://github.com/open-conduit/open-conduit/blob/main/internal/storage/sqlite/store_test.go) (4 concurrent opens) and [`TestProductionSchedulerCapacityAcrossInstances`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_test.go) prove correctness under competing handles, not timing.
 
 ### To measure
