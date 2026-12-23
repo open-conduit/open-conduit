@@ -51,6 +51,12 @@ const (
 	// labelRole marks a launch's gateway container ("gateway"), which an
 	// execution's listing leaves out: it is not the launch's container.
 	labelRole = "dev.open-conduit.role"
+	// labelPreflight marks what a preflight makes, which belongs to no
+	// execution, with when it began (Unix seconds, by this host's clock).
+	labelPreflight = "dev.open-conduit.preflight"
+	// preflightStale is how old a preflight's leavings are before another
+	// removes them: none runs nearly so long.
+	preflightStale = 30 * time.Minute
 	// GatewayAlias is the gateway's name on the execution's network, and
 	// GatewayPort its proxy's port.
 	GatewayAlias = "gateway"
@@ -784,7 +790,7 @@ func networkArgs(name string, labels map[string]string, internal bool) []string 
 		role = "execution"
 	}
 	for _, k := range sortedKeys(labels) {
-		if k == extension.ContainerLabelHost || k == extension.ContainerLabelExecution || k == extension.ContainerLabelSegment {
+		if k == extension.ContainerLabelHost || k == extension.ContainerLabelExecution || k == extension.ContainerLabelSegment || k == labelPreflight {
 			args = append(args, "--label", k+"="+labels[k])
 		}
 	}
