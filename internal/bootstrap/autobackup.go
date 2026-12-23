@@ -54,6 +54,8 @@ type backupState struct {
 	// shipDue is when the newest bundle is next offered to the destinations;
 	// zero when no shipment is owed.
 	shipDue time.Time
+	// storingDue is held from reading shipDue until it is stored.
+	storingDue sync.Mutex
 	// shipping is the bundle a shipment has in flight, which pruning leaves
 	// alone. Shipping never shares running: a destination that hangs can't
 	// hold up the local backup.
@@ -189,8 +191,12 @@ func (d *daemon) planShipment(ctx context.Context, hasBundle bool) error {
 // storeShipDue records when a shipment is next owed (zero: none is), so a
 // failed upload's retry survives a restart and shows in the quiescence answer,
 // and when a shipment was lost with the backup directory, which owes nothing
-// but stays in doctor's answer until a shipment lands.
+// but stays in doctor's answer until a shipment lands. A new bundle and the
+// shipment of it that ends at once both store it, so one goes at a time: a
+// time read before the shipment ended, stored after, would be owed for good.
 func (d *daemon) storeShipDue(ctx context.Context) {
+	d.backups.storingDue.Lock()
+	defer d.backups.storingDue.Unlock()
 	d.backups.mu.Lock()
 	due, lost := d.backups.shipDue, d.backups.lostShipment
 	d.backups.mu.Unlock()

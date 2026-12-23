@@ -61,11 +61,14 @@ func TestDaemonStopsWhileQuiescent(t *testing.T) {
 	d := newDrill(t)
 	d.start("")
 	var out client.QuiescenceStop
-	d.until("stopped while quiescent", 30*time.Second, func() bool {
-		var err error
-		out, err = d.c.StopIfQuiescent(context.Background())
-		return err == nil && out.Stopped
-	})
+	var stopErr error
+	if !eventually(30*time.Second, func() bool {
+		out, stopErr = d.c.StopIfQuiescent(context.Background())
+		return stopErr == nil && out.Stopped
+	}) {
+		answer, _ := json.Marshal(out.Quiescence)
+		t.Fatalf("timed out waiting for stopped while quiescent; the last answer was %s, %v\n%s", answer, stopErr, d.describe())
+	}
 	if out.Record == nil || out.Record.Until == nil || out.Quiescence.Until == nil || !out.Record.Until.Equal(*out.Quiescence.Until) {
 		t.Fatalf("stop answer: %+v", out)
 	}

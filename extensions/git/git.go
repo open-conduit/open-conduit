@@ -143,7 +143,9 @@ var errNotRoot = errors.New("not the root of a git work tree")
 // notRepository reports whether err is git saying there is no usable work
 // tree where it was run. Git exits 128 for that and for every other fatal
 // error (one that ran out of memory or files included), so only its message
-// (stable under LC_ALL=C) tells them apart.
+// (untranslated under LC_ALL=C) tells them apart. Git 2.56 reworded the one
+// for a worktree whose record is gone, from "not a git repository" to
+// "gitfile does not point to a valid repository".
 func notRepository(err error) bool {
 	if errors.Is(err, errNotRoot) {
 		return true
@@ -152,7 +154,7 @@ func notRepository(err error) bool {
 		return false
 	}
 	msg := err.Error()
-	for _, s := range []string{"not a git repository", "must be run in a work tree", "invalid gitfile format"} {
+	for _, s := range []string{"not a git repository", "must be run in a work tree", "invalid gitfile format", "no path in gitfile", "gitfile does not point to a valid repository"} {
 		if strings.Contains(msg, s) {
 			return true
 		}
