@@ -410,8 +410,7 @@
 .life .is-muted {
   background: var(--ink-3);
 }
-.life .is-live,
-.story > .woke.is-live::before {
+.life .is-live {
   animation: live 1.6s ease-in-out infinite alternate;
 }
 @keyframes live {
@@ -440,27 +439,57 @@
   color: var(--ink-3);
   font-size: var(--t-small);
 }
-.lifetime {
-  margin-bottom: 16px;
+/* what was asked, what came of it, what happens next */
+.part {
+  display: grid;
+  grid-template-columns: 136px minmax(0, 1fr);
+  gap: 6px 24px;
+  padding: 18px 20px;
 }
-.figures {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 36px;
-  margin: 0;
+.part + .part {
+  border-top: 1px solid var(--rule);
 }
-.figures dt {
-  color: var(--ink-3);
-  font-size: var(--t-small);
+.part > h2 {
+  padding-top: 1px;
+  font-size: var(--t-body);
+  font-weight: 500;
+  letter-spacing: 0;
+  color: var(--ink-2);
 }
-.figures dd {
-  margin: 0;
-  font-size: 20px;
+.by {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.by b {
+  color: var(--ink);
   font-weight: 600;
+}
+.by time {
+  color: var(--ink-3);
+  font: inherit;
   font-variant-numeric: tabular-nums;
 }
-
-/* what it waits for, and what asks a person */
+.wrote {
+  overflow-wrap: anywhere;
+}
+.wrote ul,
+.wrote ol {
+  margin: 6px 0 8px;
+  padding-left: 24px;
+  list-style-position: outside;
+}
+.wrote pre {
+  overflow-x: auto;
+}
+.clamp {
+  max-height: 186px; /* eight lines of prose */
+  overflow: hidden;
+}
+.made {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
 .q {
   font-size: 17px;
   font-weight: 600;
@@ -501,88 +530,105 @@
   background: none;
 }
 
-/* history: a filled rail where an agent ran, dotted where the Work waited */
+/* the conversation: what people and the agent said, its runs, and the waits */
 .story {
   margin: 0;
-  padding: 8px 16px 20px;
+  padding: 8px 20px 20px;
   list-style: none;
 }
 .story > li {
-  position: relative;
   display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  gap: 0 34px;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 2px 20px;
+  padding: 8px 0;
 }
-.story > li::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-}
-.story > .woke {
-  padding: 2px 0;
+.entry {
   scroll-margin: 80px;
 }
-.story > .woke::before {
-  left: 110px;
-  width: 6px;
-  border-radius: 3px;
-  background: var(--run);
-}
-.story > .woke.is-fail::before {
-  background: var(--fail);
-}
-.story > .woke.is-muted::before {
-  background: var(--ink-3);
-}
-.woke:focus-visible,
-.woke.is-focus {
+.entry:focus-visible,
+.entry.is-focus {
   outline: 0;
 }
-.woke time {
-  padding-top: 2px;
+.entry > time {
+  padding-top: 1px;
   color: var(--ink-3);
   font: var(--t-small) var(--font-sans);
   font-variant-numeric: tabular-nums;
-  text-align: right;
 }
-.woke h3 {
-  font-size: var(--t-read);
+.entry > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
 }
-.woke p {
+.entry p {
   max-width: 76ch;
-  margin-top: 2px;
-  color: var(--ink-2);
   overflow-wrap: anywhere;
 }
-.woke .fail-detail {
-  margin-top: 6px;
+.entry .wrote {
+  max-width: 80ch;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
 }
-.woke-f {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;
-  margin-top: 5px;
-  color: var(--ink-3);
-  font-size: var(--t-small);
+.by-work .wrote {
+  background: var(--sunk);
+  border-color: transparent;
+}
+.entry.is-run,
+.entry.is-note {
+  color: var(--ink-2);
+}
+.entry.is-run .link-btn {
+  white-space: nowrap;
+}
+.entry.is-fail > div > .by {
+  color: var(--fail);
+}
+.entry .report .wrote {
+  margin-top: 8px;
 }
 .story > .nap {
-  align-items: center;
   color: var(--ink-3);
-  font-size: var(--t-small);
-}
-.story > .nap::before {
-  left: 112px;
-  border-left: 2px dotted var(--rule-2);
 }
 .nap span {
   grid-column: 2;
 }
+.sheet-head-more {
+  padding: 12px 20px 0;
+}
+.tell {
+  display: grid;
+  justify-content: stretch;
+  gap: 10px;
+  padding: 16px 20px;
+}
+.tell .field,
+.tell .xaction {
+  margin: 0;
+}
+.tell textarea {
+  width: 100%;
+  height: auto;
+  min-height: 60px;
+  max-height: 40vh;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-2);
+  border-radius: var(--radius);
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.45;
+  field-sizing: content;
+  resize: vertical;
+}
+.tell-foot {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
 .report {
   margin-top: 6px;
-}
-.report .prose {
-  margin-top: 8px;
 }
 .acts-note {
   margin: 8px 0;
@@ -590,9 +636,6 @@
 }
 .story > .acts-note {
   display: block;
-}
-.story > .acts-note::before {
-  content: none;
 }
 
 /* what the agent did in one run */
@@ -796,21 +839,17 @@
     margin-top: 8px;
     text-align: left;
   }
+  .part {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+  }
+  .story,
+  .tell {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
   .story > li {
     grid-template-columns: minmax(0, 1fr);
-    padding-left: 20px;
-  }
-  .story > .woke {
-    padding-left: 20px;
-  }
-  .story > .woke::before {
-    left: 0;
-  }
-  .story > .nap::before {
-    left: 2px;
-  }
-  .woke time {
-    text-align: left;
   }
   .nap span {
     grid-column: 1;

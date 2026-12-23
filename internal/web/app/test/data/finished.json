@@ -107,6 +107,35 @@
         "summary": "Merged in #203."
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Show the VAT number on invoices"
+    },
+    "came": {
+      "at": 1792929600000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eMerged in #203.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "story": [
+      {
+        "kind": "run",
+        "at": 1792843260000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "wait",
+        "at": 1792844520000,
+        "text": "Waited 24 hours"
+      },
+      {
+        "kind": "run",
+        "at": 1792929300000,
+        "text": "Woken by an event",
+        "turn": 1,
+        "segment": 2
+      }
+    ],
     "turns": [
       {
         "n": 1,

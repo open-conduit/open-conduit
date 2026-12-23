@@ -132,7 +132,11 @@ func (s *Server) workData(ctx context.Context, work client.Work) (workData, []st
 	go func() {
 		defer wg.Done()
 		var err error
-		events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsWithRoutes)
+		events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsDescribed)
+		if badFilter(err) {
+			// A daemon that can't describe Events: they go by their types.
+			events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsWithRoutes)
+		}
 		if tooOld(err) || badFilter(err) {
 			// A daemon older than the list form: the first event's route
 			// names the Work's route, and the others go unexplained.

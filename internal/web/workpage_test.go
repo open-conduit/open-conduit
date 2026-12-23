@@ -107,7 +107,7 @@ func TestHistoryIsOneEntryForEachStretch(t *testing.T) {
 	want := []struct{ woke, summary, then, tone string }{
 		{"Ticket opened", "", "Waiting for checks on PR #7", "run"},
 		{"Checks failed", "", "Waiting until Mon 09:00", "run"},
-		{"Recovered after a lost lease", "", "", "run"},
+		{"Carried on after the daemon lost touch with it", "", "", "run"},
 		{"Woken by an event", "Tests failed", "", "fail"},
 		{"Retry", "", "", "run"},
 	}

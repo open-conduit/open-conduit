@@ -113,6 +113,26 @@
         }
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Update the tax tables"
+    },
+    "came": {
+      "since": "The model provider refused the API key",
+      "failed": true
+    },
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793170860000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
     "turns": [
       {
         "n": 1,

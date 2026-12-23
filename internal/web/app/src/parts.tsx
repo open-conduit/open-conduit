@@ -432,6 +432,11 @@ export function ActionForm({ action, work }: { action: Action; work: string }) {
   );
 }
 
+/** Whether an action a person may take at any time asks for words of their
+ * own: a box to write to the Work, by its extension (story.go). */
+export const takesText = (a: Action) =>
+  !a.awaited && !!a.prompt && !a.choices?.length && !a.secret;
+
 /**
  * A panel's key: the panel, and when it asks a person something, what it
  * asks and when. A new question is a new form, so an answer picked for one is

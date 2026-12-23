@@ -35,6 +35,12 @@ export function share(ran: number, open: number): string {
   return p < 1 ? "<1%" : `${Math.round(p)}%`;
 }
 
+/** A duration that reads in a sentence: 60s, 1h 31m, 11 days. */
+export function spell(ms: number): string {
+  const m = Math.round(ms / MIN);
+  return m < 2880 ? long(ms) : count(Math.round(m / 1440), "day");
+}
+
 export function count(n: number, one: string): string {
   return `${n.toLocaleString("en-GB")} ${one}${n === 1 ? "" : "s"}`;
 }

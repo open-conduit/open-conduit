@@ -80,6 +80,12 @@
     "panels": [],
     "extra": [],
     "runs": [],
+    "request": {
+      "who": "Priya",
+      "text": "Rename the orders table"
+    },
+    "came": {},
+    "story": [],
     "turns": [],
     "events": [],
     "related": [],

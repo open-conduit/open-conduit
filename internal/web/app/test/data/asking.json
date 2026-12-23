@@ -160,6 +160,20 @@
         "then": "Waiting for an answer"
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Drop support for the old checkout"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793016060000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
     "turns": [
       {
         "n": 1,

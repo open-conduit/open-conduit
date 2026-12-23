@@ -1,0 +1,78 @@
+package web
+
+import (
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/client"
+)
+
+// TestSendMessage: what a person writes goes to the Work as an operator's
+// message, and nothing blank or too long does.
+func TestSendMessage(t *testing.T) {
+	f, s := example(t)
+	h := s.Handler(addr)
+	post := func(text string) string {
+		return do(h, "POST", "/work/message", url.Values{"csrf": {s.csrf}, "work": {"w-wait"}, "text": {text}, "back": {"/work?id=w-wait"}}, s).Body.String()
+	}
+	post(" Any news? ")
+	const want = `event:operator.message shop/w-wait {"text":"Any news?"}`
+	if len(f.controls) != 1 || f.controls[0] != want {
+		t.Fatalf("sent %q", f.controls)
+	}
+	post("  ")
+	post(strings.Repeat("x", 20_000))
+	if len(f.controls) != 1 {
+		t.Fatalf("a refused message was sent: %d", len(f.controls))
+	}
+}
+
+// TestMessageBoxIsOfferedWhereItIsRead: the box shows only where writing
+// reaches the Work, and says when.
+func TestMessageBoxIsOfferedWhereItIsRead(t *testing.T) {
+	_, s := example(t)
+	h := s.Handler(addr)
+	for id, want := range map[string]string{
+		"w-wait": "starts a run", "w-idle": "starts a run", "w-run": "when this run ends", "w-queue": "when its next run starts", "w-fail": "starts a run",
+		"w-ask": "", "w-held": "", "w-done": "",
+	} {
+		m := viewAt(t, h, s, "/work?id="+id).Work.Message
+		if (m == nil) != (want == "") || m != nil && !strings.Contains(m.Note, want) {
+			t.Errorf("%s: %+v, want %q", id, m, want)
+		}
+	}
+}
+
+func TestCameOf(t *testing.T) {
+	said := storyItem{Kind: "said", Speaker: "work", At: 15, Text: "replied", Body: "answer"}
+	for name, c := range map[string]struct {
+		story []storyItem
+		runs  []stretch
+		want  cameView
+	}{
+		"nothing yet":            {nil, []stretch{{A: 10}}, cameView{}},
+		"answered in its run":    {[]storyItem{said}, []stretch{{A: 10, B: 20, Summary: "Answered."}}, cameView{At: 15, Text: "replied", Body: "answer"}},
+		"a later run":            {[]storyItem{said}, []stretch{{A: 10, B: 20}, {A: 30, B: 40, Summary: "Merged."}}, cameView{At: 15, Text: "replied", Body: "answer", Since: "Merged."}},
+		"a later failure":        {[]storyItem{said}, []stretch{{A: 10, B: 20}, {A: 30, B: 40, Tone: "fail", Summary: "No key."}}, cameView{At: 15, Text: "replied", Body: "answer", Since: "No key.", Failed: true}},
+		"an old failure is past": {nil, []stretch{{A: 10, B: 20, Tone: "fail", Summary: "No key."}, {A: 30, B: 40}}, cameView{}},
+	} {
+		got := cameOf(c.story, c.runs)
+		if got.At != c.want.At || got.Text != c.want.Text || got.Body != c.want.Body || got.Since != c.want.Since || got.Failed != c.want.Failed {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+func TestStoryWithoutDescriptions(t *testing.T) {
+	// A daemon or extension that describes nothing: today's labels, for the
+	// Events that started something.
+	w := newWork(client.Work{ID: "w", State: "ready"}, nil, nil, testNow)
+	w.Events = []client.Event{{ID: "e1", Type: "acme.order.placed", OccurredAt: testNow.Format(time.RFC3339)}, {ID: "e2", Type: "acme.order.seen"}}
+	w.Turns = []turnInfo{{Run: client.Run{Trigger: &client.Trigger{ID: "e1"}}, Number: 1}}
+	m := rowMaker{label: func(s string) string { return s }}
+	if got := m.story(w, nil); len(got) != 1 || got[0].Text != "Order placed" || got[0].Kind != "note" {
+		t.Fatalf("%+v", got)
+	}
+}

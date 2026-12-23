@@ -162,6 +162,22 @@ export interface Stretch {
   then?: string;
   failure?: Failure;
   report?: string;
+  /** What became of a run that failed. */
+  followed?: string;
+}
+/** One entry of a Work's conversation; body is HTML the server escaped. */
+export interface StoryItem {
+  kind: "said" | "note" | "run" | "wait";
+  at: number;
+  event?: string;
+  type?: string;
+  speaker?: "person" | "work" | "other";
+  who?: string;
+  text: string;
+  body?: string;
+  links?: Link[];
+  turn?: number;
+  segment?: number;
 }
 export interface Turn {
   n: number;
@@ -233,6 +249,23 @@ export interface Detail extends Row {
   acting: Panel[];
   panels: Panel[];
   extra: Action[];
+  request: {
+    who?: string;
+    at?: number;
+    text?: string;
+    body?: string;
+    more?: number;
+  };
+  came: {
+    at?: number;
+    text?: string;
+    body?: string;
+    since?: string;
+    failed?: boolean;
+    links?: Link[];
+  };
+  story: StoryItem[];
+  message?: { note: string };
   runs: Stretch[];
   dropped?: number;
   turns: Turn[];

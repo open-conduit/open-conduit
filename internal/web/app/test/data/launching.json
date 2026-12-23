@@ -90,6 +90,23 @@
         "tone": "run"
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Cache the product images"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793188740000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "message": {
+      "note": "The agent reads it when this run ends."
+    },
     "turns": [
       {
         "n": 1,

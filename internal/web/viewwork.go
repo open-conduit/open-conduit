@@ -31,13 +31,20 @@ type detailView struct {
 	Acting []client.Panel `json:"acting"`
 	Panels []client.Panel `json:"panels"`
 	// Extra are the actions no panel shows.
-	Extra   []client.Action `json:"extra"`
-	Runs    []stretch       `json:"runs"`
-	Dropped int             `json:"dropped,omitempty"`
-	Turns   []turnView      `json:"turns"`
-	Events  []eventView     `json:"events"`
-	Related []workRow       `json:"related"`
-	Facts   factsView       `json:"facts"`
+	Extra []client.Action `json:"extra"`
+	Runs  []stretch       `json:"runs"`
+	// Request is what was asked, Came what came of it and Story everything
+	// between, oldest first.
+	Request askedView   `json:"request"`
+	Came    cameView    `json:"came"`
+	Story   []storyItem `json:"story"`
+	// Message offers a box to write to the Work, when it can take one.
+	Message *messageView `json:"message,omitempty"`
+	Dropped int          `json:"dropped,omitempty"`
+	Turns   []turnView   `json:"turns"`
+	Events  []eventView  `json:"events"`
+	Related []workRow    `json:"related"`
+	Facts   factsView    `json:"facts"`
 }
 
 // waitView is what waiting Work waits for. Said is empty when its last run
@@ -83,6 +90,10 @@ type stretch struct {
 	Failure *failureNote `json:"failure,omitempty"`
 	// Report is the write-up the run left, as HTML.
 	Report string `json:"report,omitempty"`
+	// Followed says what became of a run that failed.
+	Followed string `json:"followed,omitempty"`
+	// event is the Event that woke it, when one is known.
+	event string
 }
 
 // turnView is a run's record: what it ran on and what it used.
@@ -183,6 +194,9 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 		v.Runs = append(v.Runs, m.stretches(t, types, d.Waits)...)
 		v.Turns = append(v.Turns, turnOf(t, m.now))
 	}
+	followed(v.Runs)
+	v.Story = m.story(w, v.Runs)
+	v.Request, v.Came, v.Message = askedOf(w, v.Story), cameOf(v.Story, v.Runs), messageTo(w)
 	turns := eventTurns(w)
 	for _, e := range w.Events {
 		stuck := !e.Routed
@@ -199,7 +213,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	return v
 }
 
-// next says what starts idle Work's next run: an event from a source it has a
+// next says what starts idle Work's next run: news from a source it has a
 // correlation key of.
 func (m rowMaker) next(w workView) string {
 	var from []string
@@ -212,9 +226,9 @@ func (m rowMaker) next(w workView) string {
 		}
 	}
 	if len(from) == 0 {
-		return "Its next event starts a run."
+		return "It runs again when something new comes in for it."
 	}
-	return "The next " + strings.Join(from, " or ") + " event for it starts a run."
+	return "It runs again when something new comes in from " + strings.Join(from, " or ") + "."
 }
 
 func (m rowMaker) wait(w *client.Wait) *waitView {
@@ -268,16 +282,19 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 		}
 		switch {
 		case g.Relaunched:
-			x.Woke = "Launched again after a lost lease"
+			x.Woke = "Started again after its process was lost"
 		case g.Recovered:
-			x.Woke = "Recovered after a lost lease"
+			x.Woke = "Carried on after the daemon lost touch with it"
 		case i == 0 && t.SegmentsDropped == 0:
 			first := t
 			first.CurrentTrigger = nil
 			x.Type = wakeType(first)
 			x.Woke = m.woke(x.Type)
+			if first.Trigger != nil {
+				x.event = first.Trigger.ID
+			}
 		case types[g.WakeEventID] != "":
-			x.Type = types[g.WakeEventID]
+			x.Type, x.event = types[g.WakeEventID], g.WakeEventID
 			x.Woke = m.woke(x.Type)
 		default:
 			x.Woke = "Woken by an event"

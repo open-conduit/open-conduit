@@ -45,7 +45,7 @@
       {
         "label": "Finished",
         "href": "/?g=closed",
-        "n": 1
+        "n": 2
       }
     ],
     "query": "",
@@ -73,6 +73,10 @@
           {
             "v": "slack",
             "label": "Slack"
+          },
+          {
+            "v": "core",
+            "label": "Core"
           }
         ]
       },
@@ -579,12 +583,13 @@
         "n": 1,
         "rows": [
           {
-            "asked": "1.1",
+            "asked": "2.1",
             "id": "w-idle",
             "title": "How do I export last month's orders?",
             "ref": "Slack",
             "scope": "shop",
-            "requester": "Priya",
+            "scope_name": "Shop",
+            "requester": "Alice",
             "group": "idle",
             "kind": "idle",
             "label": "Idle",
@@ -593,13 +598,20 @@
             "life": {
               "start": 1792238400000,
               "end": 0,
-              "ran": 60000,
+              "ran": 80000,
               "spans": [
                 {
                   "turn": 1,
                   "segment": 1,
                   "a": 1792238460000,
-                  "b": 1792238520000,
+                  "b": 1792238480000,
+                  "tone": "fail"
+                },
+                {
+                  "turn": 2,
+                  "segment": 1,
+                  "a": 1792238580000,
+                  "b": 1792238640000,
                   "tone": "run"
                 }
               ]
@@ -705,10 +717,10 @@
       }
     ],
     "open_for": 1453560000,
-    "ran": 10020000,
+    "ran": 10040000,
     "shown": 0,
-    "closed": 1,
-    "faceted": 9,
+    "closed": 2,
+    "faceted": 10,
     "state": "open",
     "start": false
   }

@@ -5,12 +5,13 @@
   "title": "How do I export last month's orders?",
   "needs_you": 0,
   "work": {
-    "asked": "1.1",
+    "asked": "2.1",
     "id": "w-idle",
     "title": "How do I export last month's orders?",
     "ref": "Slack",
     "scope": "shop",
-    "requester": "Priya",
+    "scope_name": "Shop",
+    "requester": "Alice",
     "group": "idle",
     "kind": "idle",
     "label": "Idle",
@@ -19,13 +20,20 @@
     "life": {
       "start": 1792238400000,
       "end": 0,
-      "ran": 60000,
+      "ran": 80000,
       "spans": [
         {
           "turn": 1,
           "segment": 1,
           "a": 1792238460000,
-          "b": 1792238520000,
+          "b": 1792238480000,
+          "tone": "fail"
+        },
+        {
+          "turn": 2,
+          "segment": 1,
+          "a": 1792238580000,
+          "b": 1792238640000,
           "tone": "run"
         }
       ]
@@ -72,7 +80,7 @@
     ],
     "links": [],
     "summary": "Answered in the thread with the export steps.",
-    "idle": "The next Slack event for it starts a run.",
+    "idle": "It runs again when something new comes in from Slack.",
     "acting": [],
     "panels": [],
     "extra": [],
@@ -83,15 +91,105 @@
         "woke": "Slack message",
         "type": "slack.message",
         "a": 1792238460000,
-        "b": 1792238520000,
+        "b": 1792238480000,
+        "tone": "fail",
+        "summary": "The container was unavailable",
+        "failure": {
+          "summary": "The container was unavailable"
+        },
+        "followed": "It was tried again 2 minutes later, and that run finished."
+      },
+      {
+        "turn": 2,
+        "segment": 1,
+        "woke": "Retry",
+        "type": "core.retry.due",
+        "a": 1792238580000,
+        "b": 1792238640000,
         "tone": "run",
         "summary": "Answered in the thread with the export steps."
       }
     ],
+    "request": {
+      "who": "Alice",
+      "at": 1792238400000,
+      "text": "wrote in Slack",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eHow do I export last month\u0026#39;s orders? I need them as a spreadsheet for the accountant.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "came": {
+      "at": 1792238630000,
+      "text": "replied in Slack",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eGo to \u003cstrong\u003eOrders\u003c/strong\u003e, choose \u003cstrong\u003eLast month\u003c/strong\u003e, then \u003cstrong\u003eExport\u003c/strong\u003e.\u003c/p\u003e\u003col\u003e\u003cli\u003ePick CSV: it opens in Excel and Google Sheets.\u003c/li\u003e\u003cli\u003eTick \u003cstrong\u003eInclude VAT\u003c/strong\u003e if your accountant needs it.\u003c/li\u003e\u003c/ol\u003e\u003cp\u003eThe file arrives by email within a minute.\u003c/p\u003e\u003c/div\u003e",
+      "links": [
+        {
+          "label": "Slack thread",
+          "url": "https://example.com/thread/1.2"
+        }
+      ]
+    },
+    "story": [
+      {
+        "kind": "said",
+        "at": 1792238400000,
+        "event": "w-idle-e1",
+        "type": "slack.message.human",
+        "speaker": "person",
+        "who": "Alice",
+        "text": "wrote in Slack",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eHow do I export last month\u0026#39;s orders? I need them as a spreadsheet for the accountant.\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Slack thread",
+            "url": "https://example.com/thread/1.2"
+          }
+        ]
+      },
+      {
+        "kind": "run",
+        "at": 1792238460000,
+        "text": "",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "run",
+        "at": 1792238580000,
+        "text": "",
+        "turn": 2,
+        "segment": 1
+      },
+      {
+        "kind": "said",
+        "at": 1792238630000,
+        "event": "ev-answer",
+        "type": "slack.message.agent",
+        "speaker": "work",
+        "text": "replied in Slack",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eGo to \u003cstrong\u003eOrders\u003c/strong\u003e, choose \u003cstrong\u003eLast month\u003c/strong\u003e, then \u003cstrong\u003eExport\u003c/strong\u003e.\u003c/p\u003e\u003col\u003e\u003cli\u003ePick CSV: it opens in Excel and Google Sheets.\u003c/li\u003e\u003cli\u003eTick \u003cstrong\u003eInclude VAT\u003c/strong\u003e if your accountant needs it.\u003c/li\u003e\u003c/ol\u003e\u003cp\u003eThe file arrives by email within a minute.\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Slack thread",
+            "url": "https://example.com/thread/1.2"
+          }
+        ]
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
     "turns": [
       {
         "n": 1,
         "id": "w-idle/1",
+        "state": "failed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      },
+      {
+        "n": 2,
+        "id": "w-idle/2",
         "state": "completed",
         "binding": "agent",
         "executor": "claude-code",
@@ -99,15 +197,48 @@
         "tokens": "9k out"
       }
     ],
-    "events": [],
+    "events": [
+      {
+        "id": "w-idle-e1",
+        "sequence": "3",
+        "type": "slack.message.human",
+        "woke": "Message human",
+        "source": "slack",
+        "at": 1792238400000,
+        "received_at": 1792238400000,
+        "effect": "routed",
+        "turn": 1
+      },
+      {
+        "id": "w-idle-e2",
+        "sequence": "3",
+        "type": "core.retry.due",
+        "woke": "Retry",
+        "source": "core",
+        "at": 1792238580000,
+        "received_at": 1792238580000,
+        "effect": "routed",
+        "turn": 2
+      },
+      {
+        "id": "ev-answer",
+        "sequence": "3",
+        "type": "slack.message.agent",
+        "woke": "Message agent",
+        "source": "slack",
+        "at": 1792238630000,
+        "received_at": 1792238630000,
+        "effect": "routed"
+      }
+    ],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "generation": "12",
       "binding": "agent",
       "executor": "claude-code",
-      "cost": "$1.84",
-      "reported": 1
+      "cost": "$3.68",
+      "reported": 2
     }
   }
 }

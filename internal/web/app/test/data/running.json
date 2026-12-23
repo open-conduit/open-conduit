@@ -90,6 +90,23 @@
         "tone": "run"
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Add a retry to the payment webhook"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793188320000,
+        "text": "Slack message",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "message": {
+      "note": "The agent reads it when this run ends."
+    },
     "turns": [
       {
         "n": 1,

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // The Start Work page is a form in front of POST /v1/work, the route the
@@ -216,6 +217,36 @@ func (s *Server) startWork(w http.ResponseWriter, r *http.Request) {
 	scopes, _ := s.operableScopes(ctx)
 	flashWith(w, flashNote{Text: "Started " + v.Kind + " Work in " + scopeNamer(scopes)(scope) + " on " + binding, Call: "POST /v1/work · Idempotency-Key", Event: out.EventID})
 	http.Redirect(w, r, workHref(out.Work.ID, 0), http.StatusSeeOther)
+}
+
+// sendMessage sends what a person wrote on a Work's page to the Work, as an
+// operator's message (extension.TypeOperatorMessage).
+func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := call(r)
+	defer cancel()
+	text := strings.TrimSpace(r.PostFormValue("text"))
+	switch {
+	case text == "":
+		s.done(w, r, "", errors.New("write a message to send"))
+		return
+	case len(text) > extension.MaxEventText:
+		s.done(w, r, "", errors.New("the message is too long to send; shorten it"))
+		return
+	}
+	work, err := s.src.Work(ctx, r.PostFormValue("work"))
+	if err != nil {
+		s.done(w, r, "", err)
+		return
+	}
+	data, err := json.Marshal(extension.OperatorMessage{Text: text})
+	if err != nil {
+		s.done(w, r, "", err)
+		return
+	}
+	key := s.opts.NewKey()
+	label := workName(newWork(work, nil, nil, s.opts.Now()))
+	e, err := s.src.SubmitEvent(ctx, client.EventRequest{ScopeID: work.ScopeID, WorkID: work.ID, Type: extension.TypeOperatorMessage, DeliveryID: "web/" + key, Data: &client.Payload{Schema: extension.SchemaOperatorMessage, Data: data}}, key)
+	s.record(w, r, "Sent your message to "+label+".", receipt{WorkID: work.ID, Work: label, Call: "POST /v1/events", Summary: "Message", Event: e.ID}, err)
 }
 
 // limitStartForm caps the form's body before anything reads it.
