@@ -693,8 +693,8 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 			return "", err
 		}
 		l.Checked = checked(info)
-		if !info.valid {
-			// Nothing of the provider's is there any more.
+		if !info.valid && !info.unreadable {
+			// Nothing is there any more.
 			return "", nil
 		}
 		if kept := info.kept(); kept != "" {

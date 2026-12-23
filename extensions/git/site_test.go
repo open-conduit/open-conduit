@@ -676,3 +676,26 @@ func TestBrokenCloneAtSiteIsSetAside(t *testing.T) {
 		t.Fatal("retention over removed the wrong clone")
 	}
 }
+
+// A finished Work's directory that isn't its clone any more may still hold
+// work, so it is kept, and tracked, until its retention is over.
+func TestBrokenCloneAtSiteIsRetained(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, ".git/commondir", "elsewhere")
+	f.set("x1", extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, ExecutionSucceeded: true, WorkDone: true, WorkSucceeded: true})
+	for range 2 {
+		a := f.reconcile().Attention
+		if len(a) != 1 || a[0].Ref != r.Ref || a[0].State != stateRetained || a[0].Code != keptUnreadable || !exists(r.Dir) {
+			t.Fatalf("attention %+v", a)
+		}
+	}
+	f.advance(25 * time.Hour)
+	f.reconcile()
+	if _, ok, _ := f.provider.load(r.Ref); ok || exists(r.Dir) {
+		t.Fatal("still there after its retention")
+	}
+}
