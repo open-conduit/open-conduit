@@ -108,10 +108,16 @@ const (
 	minDefer = time.Second
 )
 
-// maxPageFailures is how many times in a row one page of a generation may
-// fail before the generation is abandoned and the next call starts a new
-// one: a provider may never answer that cursor again.
-const maxPageFailures = 5
+// A generation is abandoned, and the next call starts a new one, when a page
+// of it can't be got past. The host refusing maxPageFailures answers in a
+// row is enough, as asking again rarely mends one. A provider that fails may
+// only be down for a while, and a long scan's progress is worth keeping, so
+// it must also have failed for maxPageOutage: by then it may never answer
+// that cursor again.
+const (
+	maxPageFailures = 5
+	maxPageOutage   = time.Hour
+)
 
 // errScanOverLimit is a scan that outgrew one of its limits.
 const errScanOverLimit = "scan_over_limit"
@@ -134,6 +140,13 @@ func (s *ingressState) endGeneration() {
 	s.SeenCursors = nil
 	s.PacedSince = time.Time{}
 	s.Overlapped = false
+	s.FailingSince, s.Refusals = time.Time{}, 0
+}
+
+// clearFailures forgets the failures of a page the provider has answered.
+func (s *ingressState) clearFailures() {
+	s.LastError, s.Failure, s.Failures = "", nil, 0
+	s.FailingSince, s.Refusals = time.Time{}, 0
 }
 
 // addRestart counts a generation that ended without completing.
@@ -219,7 +232,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 			}
 			state.ScanID = page.ScanID
 			state.LeaseToken, state.LeaseUntil = "", time.Time{}
-			state.LastError, state.Failure, state.Failures = "", nil, 0
+			state.clearFailures()
 			if state.PacedSince.IsZero() {
 				state.PacedSince = now
 			}
@@ -308,9 +321,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		state.PageCheckpoint = page.Checkpoint
 		state.LeaseToken = ""
 		state.LeaseUntil = time.Time{}
-		state.LastError = ""
-		state.Failure = nil
-		state.Failures = 0
+		state.clearFailures()
 		if page.NextCursor != "" {
 			state.SeenCursors = append(state.SeenCursors, page.NextCursor)
 		}
@@ -418,7 +429,7 @@ func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) erro
 // finishFailure records a failed page and when to try again. The page is
 // asked for again, except when its generation can't go on: one over a limit
 // ends at once and the next waits a full interval, as it reads the source
-// from the start, and one whose page failed maxPageFailures times in a row
+// from the start, and one stuck on its page (maxPageFailures, maxPageOutage)
 // is given up for a new one.
 func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, token, code string, failure *IngressFailure, cause error) error {
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
@@ -438,10 +449,19 @@ func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, toke
 		if state.Failures < 32 {
 			state.Failures++
 		}
+		if state.FailingSince.IsZero() {
+			state.FailingSince = now
+		}
+		if code == "provider_failed" {
+			state.Refusals = 0
+		} else {
+			state.Refusals++
+		}
 		// Restarts keeps the backoff growing over generations that each get
 		// a page further and fail again.
 		state.NextDue = now.Add(retryDelay(state.Failures+state.Restarts, r.interval))
-		abandon := state.ScanID != "" && state.Failures >= maxPageFailures
+		stuck := state.Refusals >= maxPageFailures || state.Failures >= maxPageFailures && now.Sub(state.FailingSince) >= maxPageOutage
+		abandon := state.ScanID != "" && stuck
 		if code == errScanOverLimit {
 			state.Exceeded = failure
 			state.NextDue = now.Add(r.interval)
@@ -693,9 +713,7 @@ func (i *Ingress) RestartScan(ctx context.Context, name, expectedScanID string) 
 		state.LeaseToken = ""
 		state.LeaseUntil = time.Time{}
 		state.NextDue = now
-		state.LastError = ""
-		state.Failure = nil
-		state.Failures = 0
+		state.clearFailures()
 		return putJSON(tx, ns, "state", state)
 	})
 }

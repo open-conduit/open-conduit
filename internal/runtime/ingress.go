@@ -149,6 +149,11 @@ type ingressState struct {
 	// Overlapped is set once an item turned up on two pages of the current
 	// generation with different versions: the source changed under it.
 	Overlapped bool `json:",omitempty"`
+	// FailingSince is when the current page first failed, zero when it
+	// hasn't, and Refusals how many of its answers in a row the host
+	// refused.
+	FailingSince time.Time `json:",omitzero"`
+	Refusals     uint32    `json:",omitempty"`
 	// Restarts counts the generations that ended without completing since
 	// the last complete one.
 	Restarts uint32 `json:",omitempty"`

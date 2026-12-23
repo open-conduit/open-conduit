@@ -88,9 +88,55 @@ func TestIngressOverlappedScanIsPartial(t *testing.T) {
 	}
 }
 
-// A page that keeps failing costs its scan after a few tries, not before,
+// A provider that is down for a while pauses its scan; one that doesn't
+// answer a page for an hour costs it.
+func TestIngressProviderOutageKeepsItsScan(t *testing.T) {
+	ctx := context.Background()
+	clock := &ingressClock{at: ingressTime}
+	_, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "source_a", source, f)
+	f.pages[""] = extension.Snapshot{ScanID: "long", NextCursor: "second", Observations: []extension.Observation{fixtureObservation(source, "a", "v1")}}
+	f.pages["second"] = extension.Snapshot{ScanID: "long", NextCursor: "third"}
+	// down fails every page call until the source has been failing for d.
+	down := func(d time.Duration) {
+		t.Helper()
+		f.failure = errIngressFailure
+		for start := clock.Now(); ; clock.Set(ingressStatus(t, r, "source_a").NextDue) {
+			if _, err := r.Reconcile(ctx, "source_a"); !errors.Is(err, runtime.ErrIngressProvider) {
+				t.Fatal(err)
+			}
+			if failing := clock.Now().Sub(start); failing >= d {
+				break
+			} else if s := ingressStatus(t, r, "source_a"); s.ScanID != "long" {
+				t.Fatalf("scan given up after %s", failing)
+			}
+		}
+		f.failure = nil
+	}
+	reconcilePage(t, r, "source_a")
+	// Two outages an answer apart don't add up.
+	down(50 * time.Minute)
+	reconcilePage(t, r, "source_a")
+	if scan := f.lastScan(t); scan.ScanID != "long" || scan.Cursor != "second" {
+		t.Fatalf("resumed with %+v", scan)
+	}
+	down(50 * time.Minute)
+	if s := ingressStatus(t, r, "source_a"); s.ScanID != "long" || s.Cursor != "third" {
+		t.Fatalf("after a second outage: %+v", s)
+	}
+	f.pages["third"] = extension.Snapshot{ScanID: "long", NextCursor: "fourth"}
+	reconcilePage(t, r, "source_a")
+	down(time.Hour)
+	if s := ingressStatus(t, r, "source_a"); s.ScanID != "" {
+		t.Fatalf("scan kept after an hour without an answer: %+v", s)
+	}
+}
+
+// A page the host keeps refusing costs its scan after a few tries, not before,
 // and the new scan starts from the last complete checkpoint.
-func TestIngressFailingPageRestartsItsScan(t *testing.T) {
+func TestIngressRefusedPageRestartsItsScan(t *testing.T) {
 	ctx := context.Background()
 	clock := &ingressClock{at: ingressTime}
 	_, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)

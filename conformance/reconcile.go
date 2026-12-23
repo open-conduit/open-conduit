@@ -54,7 +54,8 @@ const (
 	reconcileFamily = "fixture.changed.v1"
 	reconcileAbsent = "core.ingress.absent"
 	// reconcileSteps bounds the page calls a host may take to get through.
-	reconcileSteps = 40
+	// A host may wait out an outage before it gives a cursor up.
+	reconcileSteps = 200
 )
 
 var reconcileSource = extension.Source{Namespace: "fixture/list", ScopeID: "scope"}
