@@ -59,6 +59,17 @@ export function Mark({ kind, size = 12 }: { kind: string; size?: number }) {
         strokeDasharray="2 1.6"
       />,
     ],
+    idle: [
+      "muted",
+      <circle
+        cx={c}
+        cy={c}
+        r="5"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+      />,
+    ],
     waiting: [
       "wait",
       <>

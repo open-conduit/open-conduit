@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import type { View } from "./types.ts";
+import type { Status, View } from "./types.ts";
 
 /** How often a visible page reads its data again. */
 const REFRESH = 10_000;
@@ -71,6 +71,7 @@ export function useView(first: View): Page {
         setView(next);
         setStale("");
         showCount(next.needs_you);
+        if (next.status) showStatus(next.status);
       } else {
         setStale(next.error ?? "");
       }
@@ -110,6 +111,26 @@ export function useView(first: View): Page {
   }, [read, refresh]);
 
   return { view, stale, busy, go, refresh };
+}
+
+/** Keeps the status bar, which the server drew. */
+function showStatus(s: Status): void {
+  const item = (key: string) =>
+    document.querySelector(`.status [data-status="${key}"]`);
+  const set = (el: Element | null | undefined, text: string) => {
+    if (el && el.textContent !== text) el.textContent = text;
+  };
+  const daemon = item("daemon");
+  const dot = daemon?.querySelector(".st-dot");
+  dot?.classList.toggle("is-up", s.ready);
+  dot?.classList.toggle("is-wait", !s.ready);
+  set(daemon?.lastElementChild, s.daemon);
+  set(item("generation"), s.generation);
+  for (const p of s.slots ?? []) {
+    const used = item(`slots-${p.pool}`)?.querySelector("b");
+    set(used, String(p.in_use));
+    set(used?.nextElementSibling, p.rest);
+  }
 }
 
 /** Keeps the count in the page's header and title, which the server drew. */

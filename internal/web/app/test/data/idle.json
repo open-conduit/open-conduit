@@ -1,0 +1,113 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-idle",
+  "now": 1793188800000,
+  "title": "How do I export last month's orders?",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-idle",
+    "title": "How do I export last month's orders?",
+    "ref": "Slack",
+    "scope": "shop",
+    "requester": "Priya",
+    "group": "idle",
+    "kind": "idle",
+    "label": "Idle",
+    "line": "Answered in the thread with the export steps.",
+    "since": 1792238520000,
+    "life": {
+      "start": 1792238400000,
+      "end": 0,
+      "ran": 60000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1792238460000,
+          "b": 1792238520000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-idle\u0026id=w-idle"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Idle Work has no wait to wake; its next event starts a run"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-idle\u0026id=w-idle"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-idle\u0026id=w-idle",
+        "destructive": true
+      }
+    ],
+    "holdable": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1792238400000,
+    "keys": [
+      "channel/C1/thread/1.2"
+    ],
+    "links": [],
+    "summary": "Answered in the thread with the export steps.",
+    "idle": "The next Slack event for it starts a run.",
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Slack message",
+        "type": "slack.message",
+        "a": 1792238460000,
+        "b": 1792238520000,
+        "tone": "run",
+        "summary": "Answered in the thread with the export steps."
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-idle/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

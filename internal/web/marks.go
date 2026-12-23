@@ -28,6 +28,9 @@ func markSVG(kind string, size int, title string) template.HTML {
 	case "pending", "queued":
 		class = "mark-muted"
 		body = fmt.Sprintf(`<circle cx="%s" cy="%s" r="%s" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 1.6"/>`, f(c), f(c), f(c-1))
+	case "idle":
+		class = "mark-muted"
+		body = fmt.Sprintf(`<circle cx="%s" cy="%s" r="%s" fill="none" stroke="currentColor" stroke-width="1.4"/>`, f(c), f(c), f(c-1))
 	case "waiting", "parked", "handoff":
 		class = "mark-wait"
 		body = fmt.Sprintf(`<circle cx="%s" cy="%s" r="%s" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M%s 0.9 A%s %s 0 0 0 %s %sZ" fill="currentColor"/>`, f(c), f(c), f(c-0.9), f(c), f(c-0.9), f(c-0.9), f(c), f(s-0.9))

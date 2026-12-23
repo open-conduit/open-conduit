@@ -9,7 +9,7 @@
       {
         "label": "Open",
         "href": "/",
-        "n": 7,
+        "n": 8,
         "on": true
       },
       {
@@ -30,6 +30,11 @@
       {
         "label": "Waiting",
         "href": "/?g=waiting",
+        "n": 1
+      },
+      {
+        "label": "Idle",
+        "href": "/?g=idle",
         "n": 1
       },
       {
@@ -64,6 +69,10 @@
           {
             "v": "github",
             "label": "GitHub"
+          },
+          {
+            "v": "slack",
+            "label": "Slack"
           }
         ]
       },
@@ -559,6 +568,73 @@
         ]
       },
       {
+        "key": "idle",
+        "label": "Idle",
+        "n": 1,
+        "rows": [
+          {
+            "asked": "1.1",
+            "id": "w-idle",
+            "title": "How do I export last month's orders?",
+            "ref": "Slack",
+            "scope": "shop",
+            "requester": "Priya",
+            "group": "idle",
+            "kind": "idle",
+            "label": "Idle",
+            "line": "Answered in the thread with the export steps.",
+            "since": 1792238520000,
+            "life": {
+              "start": 1792238400000,
+              "end": 0,
+              "ran": 60000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1792238460000,
+                  "b": 1792238520000,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Hold",
+                "href": "/work/confirm?action=hold\u0026back=%2F\u0026id=w-idle"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Idle Work has no wait to wake; its next event starts a run"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-idle"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-idle",
+                "destructive": true
+              }
+            ],
+            "holdable": true
+          }
+        ]
+      },
+      {
         "key": "held",
         "label": "Held",
         "n": 1,
@@ -621,11 +697,11 @@
         ]
       }
     ],
-    "open_for": 503160000,
-    "ran": 9960000,
+    "open_for": 1453560000,
+    "ran": 10020000,
     "shown": 0,
     "closed": 1,
-    "faceted": 8,
+    "faceted": 9,
     "state": "open",
     "start": false
   }

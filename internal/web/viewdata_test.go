@@ -118,6 +118,13 @@ func example(t *testing.T) (*fake, *Server) {
 	launching := turn("w-launch", 1, "pending", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "workspace", StartedAt: at(m)}}})
 	f.runs = append(f.runs, launching)
 	work("w-queue", "ready", "Sort the search results by price", "#222", 4*m)
+	// Its turn ended with an answer and no Wait.
+	none := 0
+	idle := work("w-idle", "ready", "How do I export last month's orders?", "", 11*d)
+	idle.Inputs, idle.UpdatedAt = &none, at(11*d-2*m)
+	idle.CorrelationKeys, idle.Display.Links = []client.Key{{Source: "slack/T1", ExternalID: "channel/C1/thread/1.2"}}, nil
+	f.work["w-idle"] = idle
+	f.runs = append(f.runs, done(turn("w-idle", 1, "completed", "slack.message", seg(11*d-m, 11*d-2*m)), "completed", "Answered in the thread with the export steps."))
 	ended := work("w-done", "completed", "Show the VAT number on invoices", "#201", 4*d)
 	ended.UpdatedAt = at(3 * d)
 	f.work["w-done"] = ended
@@ -138,7 +145,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "finished": "/work?id=w-done", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "finished": "/work?id=w-done", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

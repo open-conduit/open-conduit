@@ -93,10 +93,13 @@ func controls(w workView, pinned string) []control {
 		}
 		out = append(out, h)
 	}
-	wake := control{ID: "wake", Label: "Send a wake event…", Enabled: w.State == "waiting" && w.Hold == nil}
-	if w.State != "waiting" {
+	wake := control{ID: "wake", Label: "Send a wake event…", Enabled: w.Waits() && w.Hold == nil}
+	switch {
+	case w.Disp.Group == "idle":
+		wake.Why = "Idle Work has no wait to wake; its next event starts a run"
+	case !w.Waits():
 		wake.Why = "Only waiting Work has a wait to wake"
-	} else if w.Hold != nil {
+	case w.Hold != nil:
 		wake.Why = "Release the hold first"
 	}
 	out = append(out, wake)
