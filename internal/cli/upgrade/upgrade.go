@@ -492,7 +492,8 @@ func extract(data []byte, dir string) (map[string]string, error) {
 
 // extractBundled writes one file of the archive's extensions/ directory
 // under the staged bundled directory, made on first use. A path that would
-// leave the directory is refused. The file keeps its executable bit.
+// leave the directory is refused. The file keeps its executable bit, and it
+// and its directories are readable by every user, as the binaries are.
 func extractBundled(r io.Reader, h *tar.Header, dir string, staged map[string]string) error {
 	rel := strings.TrimPrefix(h.Name, bundled+"/")
 	if rel == "" || strings.HasSuffix(rel, "/") {
@@ -513,6 +514,16 @@ func extractBundled(r io.Reader, h *tar.Header, dir string, staged map[string]st
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("staging %s: %w", h.Name, err)
 	}
+	// MkdirTemp makes a private directory and the umask can narrow the
+	// others, but the daemon may run as another user than the upgrade.
+	for d := filepath.Dir(path); ; d = filepath.Dir(d) {
+		if err := os.Chmod(d, 0o755); err != nil {
+			return fmt.Errorf("staging %s: %w", h.Name, err)
+		}
+		if d == root {
+			break
+		}
+	}
 	mode := os.FileMode(0o644)
 	if h.FileInfo().Mode().Perm()&0o111 != 0 {
 		mode = 0o755
@@ -524,6 +535,9 @@ func extractBundled(r io.Reader, h *tar.Header, dir string, staged map[string]st
 	_, err = io.Copy(f, io.LimitReader(r, 512<<20))
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(path, mode)
 	}
 	if err != nil {
 		return fmt.Errorf("staging %s: %w", h.Name, err)

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -173,9 +174,36 @@ func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 
 // NetworkServer is the http.Server for the management listener: header,
 // read, write and idle timeouts the owner-only socket never needed, and a
-// header cap with room for an identity provider's bearer.
+// header cap with room for an identity provider's bearer. The write timeout
+// covers a whole response, except an artifact's content (extendingWriter).
 func NetworkServer(handler http.Handler) *http.Server {
 	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: 5 * time.Minute, IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10}
+}
+
+// extendingWriter is c's response writer for a body of any size: each write
+// gets the server's WriteTimeout afresh, so a long download ends only when
+// its client stops reading, not once the whole of it has taken that long. A
+// server without the timeout (the owner-only socket's) is written to as is.
+func extendingWriter(c *call) io.Writer {
+	srv, _ := c.r.Context().Value(http.ServerContextKey).(*http.Server)
+	if srv == nil || srv.WriteTimeout <= 0 {
+		return c.w
+	}
+	return &deadlineWriter{w: c.w, rc: http.NewResponseController(c.w), timeout: srv.WriteTimeout}
+}
+
+type deadlineWriter struct {
+	w       io.Writer
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	// The connection's deadline is real time, whatever the server's clock.
+	if err := d.rc.SetWriteDeadline(time.Now().Add(d.timeout)); err != nil {
+		return 0, err
+	}
+	return d.w.Write(p)
 }
 
 // Network marks the requests of the management listener: they come from
