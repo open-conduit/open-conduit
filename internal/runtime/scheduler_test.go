@@ -835,6 +835,35 @@ func TestProductionSchedulerManualRetryCannotPredateFailure(t *testing.T) {
 	}
 }
 
+// A result whose data nests too deep to be stored still ends the attempt,
+// as a failure that says so, rather than leaving it running.
+func TestProductionSchedulerResultTooDeepFails(t *testing.T) {
+	f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	work := seedSchedulerWork(t, f, "deep")
+	s := newTestScheduler(t, f, schedulerDefaultOptions(f, executor))
+	a, err := s.Start(context.Background(), work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := storage.MaxPayloadDepth + 1
+	deep := domain.Payload{Schema: "fixture.deep.v1", Data: []byte(strings.Repeat("[", n) + strings.Repeat("]", n))}
+	if err = s.Complete(context.Background(), a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Data: deep}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Store.Transact(context.Background(), storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		x, err := tx.Execution(a.Lease.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if x.Outcome == nil || x.Outcome.Kind != domain.OutcomeFailed || x.Outcome.Summary != runtime.UnstorableResultSummary {
+			t.Errorf("outcome %+v", x.Outcome)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProductionSchedulerTimeoutAndHandoff(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
 		f, executor := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))

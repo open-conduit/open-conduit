@@ -189,7 +189,7 @@ func WebhookHandler(namespace string, secret func(context.Context) (string, erro
 		}
 		envelope, _ := json.Marshal(webhookEnvelope{Job: name, ContentType: r.Header.Get("Content-Type"), Body: body})
 		if err := push(r.Context(), extension.Delivery{ID: id, ReceivedAt: received, ContentType: WebhookContentType, Body: envelope}); err != nil {
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)

@@ -2235,11 +2235,23 @@ type resultHint struct{ hint RetryHint }
 func (h resultHint) Error() string        { return "executor retry hint" }
 func (h resultHint) RetryHint() RetryHint { return h.hint }
 
+// UnstorableResultSummary is the summary of an attempt failed because what
+// it answered nests too deep to be stored (storage.MaxPayloadDepth).
+const UnstorableResultSummary = "The result's data is nested too deeply to be stored."
+
 // Complete applies the attempt's result. One the attempt can no longer
 // take, because it ended while its turn ran (a fence took the lease), still
 // keeps what that turn wrote up to the stop (RecordStopped, #647), and the
 // refusal is returned.
 func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
+	if !storage.ValidDepth(result.Outcome.Data.Data) {
+		// The store would refuse it each time, and the run would never
+		// finish. The rest of the result is recorded.
+		result.Outcome.Data = domain.Payload{}
+		if result.Outcome.Kind == domain.OutcomeCompleted {
+			result.Outcome.Kind, result.Outcome.Summary = domain.OutcomeFailed, UnstorableResultSummary
+		}
+	}
 	if result.Outcome.Kind == domain.OutcomeFailed {
 		var refused *extension.NoCapacityError
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {

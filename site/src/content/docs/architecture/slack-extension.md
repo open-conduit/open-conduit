@@ -149,7 +149,7 @@ The TLS connection opened with the app token is the authentication boundary. The
 
 - It checks `X-Slack-Signature` (HMAC-SHA256 over `v0:<timestamp>:<body>`, in constant time; an empty secret never verifies) and rejects a timestamp more than 5 minutes from receipt (the replay guard). This happens before anything is parsed, so a bad signature is 401 before any entry sees the callback.
 - It echoes `url_verification`.
-- It answers 200 only after every entry the callback is for durably accepted it, with a receipt `{"entries": n, "duplicate": bool}` (`duplicate` when every entry had already accepted it, a retry); 400 for a malformed body; 503 when an entry didn't accept it (Slack retries); and 421 Misdirected Request with `X-Slack-No-Retry: 1` when no entry is for it.
+- It answers 200 only after every entry the callback is for durably accepted it, with a receipt `{"entries": n, "duplicate": bool}` (`duplicate` when every entry had already accepted it, a retry); 400 for a malformed body; 503 when an entry didn't accept it (Slack retries); 422 with `X-Slack-No-Retry: 1` when the only refusals were that it is invalid, and always would be; and 421 Misdirected Request with `X-Slack-No-Retry: 1` when no entry is for it.
 - It acknowledges `app_rate_limited` and other callbacks.
 
 A callback is for an entry when its `team_id` is the entry's `team` and its event's channel is one the entry watches, or a DM it takes. An entry's own route answers 421 for a callback from another workspace or channel rather than acknowledging and dropping it, and an event in no channel (`team_join`, `app_uninstalled`) is for no entry.

@@ -688,7 +688,8 @@ func TestSignatureSettings(t *testing.T) {
 	}
 }
 
-// A delivery the host didn't accept is answered 503, naming the host's
+// A delivery the host didn't accept is answered 503, or 422 when the host
+// says it is invalid and would be again, naming the host's
 // protocol code when the host authored the failure, so the sender's log
 // says why; an unauthored failure's own text never reaches the sender.
 func TestNotAcceptedNamesTheHostsCode(t *testing.T) {
@@ -698,10 +699,12 @@ func TestNotAcceptedNamesTheHostsCode(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		err  error
+		code int
 		want string
 	}{
-		{protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight"), "not accepted: overloaded\n"},
-		{errors.New("store: token=abc"), "not accepted\n"},
+		{protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight"), http.StatusServiceUnavailable, "not accepted: overloaded\n"},
+		{protocol.Errorf(protocol.CodeInvalid, "invalid"), http.StatusUnprocessableEntity, "not accepted: invalid\n"},
+		{errors.New("store: token=abc"), http.StatusServiceUnavailable, "not accepted\n"},
 	} {
 		push := func(context.Context, extension.Delivery) (webhook.Receipt, error) { return webhook.Receipt{}, tc.err }
 		h := webhook.WebhookHandler(webhook.FixtureSource, settings, func(context.Context, string) (string, error) { return "s", nil }, push, func() time.Time { return sdktest.Start })
@@ -709,7 +712,7 @@ func TestNotAcceptedNamesTheHostsCode(t *testing.T) {
 		req.Header = http.Header{"Content-Type": {"application/json"}, "X-Delivery-Id": {"d-1"}}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
-		if w.Code != http.StatusServiceUnavailable || w.Body.String() != tc.want {
+		if w.Code != tc.code || w.Body.String() != tc.want {
 			t.Fatalf("%v: %d %q, want 503 %q", tc.err, w.Code, w.Body.String(), tc.want)
 		}
 	}

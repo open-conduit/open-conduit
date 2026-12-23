@@ -136,7 +136,7 @@ func RoutedHandler(secret func(context.Context) (string, error), route func(cont
 		switch {
 		case err != nil:
 			// Not acknowledged: GitHub may redeliver, and reconcile recovers state.
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		case routed.Entries == 0 && !routed.Acknowledged:
 			http.Error(w, "no configured entry is for this delivery", http.StatusMisdirectedRequest)
