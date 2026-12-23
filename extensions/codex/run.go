@@ -287,6 +287,8 @@ type resultFields struct {
 	// finished) for projections; empty without a status.
 	Status string `json:"status,omitempty"`
 	Reason string `json:"reason"`
+	// total is the thread's running token total once the segment ended.
+	total Tokens
 	// Report is the status's write-up for the operator.
 	Report    string  `json:"report,omitempty"`
 	Kind      string  `json:"kind,omitempty"`
@@ -350,10 +352,10 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 			f.ExitCode = &code
 		}
 	}
-	p := parseEvents(filepath.Join(rn.dir, eventsFile))
-	f.Turns, f.ToolCalls, f.Tokens = p.Turns, p.ToolCalls, p.Tokens
 	var turn turnRecord
 	_ = readJSON(filepath.Join(rn.dir, "turn.json"), &turn)
+	p := parseEvents(filepath.Join(rn.dir, eventsFile), turn.Thread, turn.Total)
+	f.Turns, f.ToolCalls, f.Tokens, f.total = p.Turns, p.ToolCalls, p.Tokens, p.Total
 	f.Kind = turn.Kind
 	failed := func(summary string) (domain.Outcome, resultFields, *extension.RetryHint, error) {
 		return domain.Outcome{Kind: domain.OutcomeFailed, Summary: truncate(summary, 300)}, f, nil, nil
@@ -450,24 +452,24 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 		if f.Status != "" && turn.StatusSchema != "" {
 			schema = turn.StatusSchema
 		}
-		thread := threadOf(filepath.Join(rn.dir, eventsFile))
-		if thread == "" {
+		id := threadOf(filepath.Join(rn.dir, eventsFile))
+		if id == "" {
 			// A resumed turn may not announce its thread again.
 			var spec segmentSpec
 			if readJSON(filepath.Join(rn.dir, specFile), &spec) == nil {
-				thread = spec.Thread
+				id = spec.Thread
 			}
 		}
-		if thread != "" && turn.Work != "" {
+		if id != "" && turn.Work != "" {
 			note := ""
 			if s := readStatus(filepath.Join(rn.dir, lastFile)); s != nil {
 				note = s.Handoff
 			}
-			f.Context = threadContext(turn.CodexHome, thread)
+			f.Context, _ = threadUsage(turn.CodexHome, id)
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, turn.Work, turn.Scope, by, thread, note, f.Context, sessionFiled(turn.CodexHome, thread)); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, By: by}); err != nil {
 				return extension.Result{}, err
 			}
 		}

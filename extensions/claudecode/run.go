@@ -1268,13 +1268,16 @@ const maxReport = 20000
 func usageOf(p parsed) extension.Usage {
 	var u extension.Usage
 	if p.Tokens != nil {
-		in, out, cached := uint64(max(p.Tokens.Input, 0)), uint64(max(p.Tokens.Output, 0)), uint64(max(p.Tokens.CacheRead, 0))
+		in, out, cached := uint64(max(p.Tokens.Input+p.Tokens.CacheRead+p.Tokens.CacheCreation, 0)), uint64(max(p.Tokens.Output, 0)), uint64(max(p.Tokens.CacheRead, 0))
 		u.InputTokens, u.OutputTokens, u.CachedTokens = &in, &out, &cached
 	}
 	if p.Cost != nil && *p.Cost >= 0 {
 		cost := *p.Cost
 		u.Cost, u.Currency = &cost, "USD"
 	}
+	// usageOf is the turn's usage as extension.Usage defines it. Claude counts
+	// the input it read from the prompt cache and wrote to it apart from the
+	// rest, and all three are input.
 	if len(p.Models) > 0 {
 		models := slices.Sorted(slices.Values(p.Models))
 		if v := strings.Join(models, ","); len(v) <= extension.MaxAttributionValue {

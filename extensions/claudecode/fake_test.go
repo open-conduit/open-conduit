@@ -25,8 +25,9 @@ import (
 // echoes each stream-json user message back as a replay (as
 // --replay-user-messages does), writes the session transcript where claude
 // keeps it, and ends with a result whose totals are cumulative for the session
-// (0.50 USD, 10 input and 100 cache-read tokens per turn so far). The mode
-// file selects review, finished, limit, error or wait (block until released);
+// (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
+// cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
+// selects review, finished, limit, error or wait (block until released);
 // the context file, the context its last main-thread call reports (1000 by
 // default).
 const fakeClaude = `#!/bin/sh
@@ -83,7 +84,8 @@ esac
 ctx=$(cat "$f/context" 2>/dev/null || echo 1000)
 echo '{"type":"assistant","parent_tool_use_id":"toolu_sub","message":{"content":[],"usage":{"input_tokens":1,"cache_read_input_tokens":999999,"output_tokens":1}}}'
 echo '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Bash"},{"type":"tool_use","name":"Read"}],"usage":{"input_tokens":2,"cache_read_input_tokens":'"$((ctx-12))"',"cache_creation_input_tokens":5,"output_tokens":5}}}'
-printf '{"type":"result","subtype":"success","is_error":false,"result":"all done","session_id":"%s","num_turns":2,"total_cost_usd":%s.%02d,"structured_output":{"state":"%s","summary":"turn %s","handoff":"note %s"},"modelUsage":{"claude-x":{"inputTokens":%s,"outputTokens":%s,"cacheReadInputTokens":%s,"cacheCreationInputTokens":%s}}}\n' "$session" $((cost/100)) $((cost%100)) "$state" "$turns" "$turns" $((turns*10)) $((turns*5)) $((turns*100)) $((turns*3))
+set -- ${FAKE_USAGE:-10 5 100 3}
+printf '{"type":"result","subtype":"success","is_error":false,"result":"all done","session_id":"%s","num_turns":2,"total_cost_usd":%s.%02d,"structured_output":{"state":"%s","summary":"turn %s","handoff":"note %s"},"modelUsage":{"claude-x":{"inputTokens":%s,"outputTokens":%s,"cacheReadInputTokens":%s,"cacheCreationInputTokens":%s}}}\n' "$session" $((cost/100)) $((cost%100)) "$state" "$turns" "$turns" $((turns*$1)) $((turns*$2)) $((turns*$3)) $((turns*$4))
 `
 
 // memStore is a small serializable public-contract store: namespaced KV plus

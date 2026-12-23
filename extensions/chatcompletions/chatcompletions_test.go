@@ -297,6 +297,18 @@ func TestConformance(t *testing.T) {
 	}, extension.RunRequest{Work: domain.Work{ID: "w"}, Execution: domain.Execution{ID: "x", Lease: domain.Lease{Epoch: 1}}, Context: extension.ExecutionContext{Config: domain.Payload{Data: raw}}})
 }
 
+func TestUsageConformance(t *testing.T) {
+	reply := answer{body: fmt.Sprintf(`{"model":"fake-1","choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d}}}`,
+		conformance.UsageInput, conformance.UsageOutput, conformance.UsageCacheRead)}
+	h := newHarness(t, reply, reply)
+	turn := func() extension.RunRequest {
+		r := h.request(nil)
+		r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken = "", ""
+		return r
+	}
+	conformance.RunExecutorUsage(t, conformance.UsageFixture{Executor: func() extension.Executor { return h.host("") }, Requests: []extension.RunRequest{turn(), turn()}})
+}
+
 func TestInjectConformance(t *testing.T) {
 	gate := make(chan struct{})
 	ep := newEndpoint(t, answer{body: text("first").body, gate: gate}, text("took it in"))

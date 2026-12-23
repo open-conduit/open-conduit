@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -25,6 +26,20 @@ func TestSharedExecutorConformance(t *testing.T) {
 	h.mode("review")
 	r, _ := h.request("work/c", "exec-conformance", 1, nil)
 	conformance.RunExecutor(t, func() extension.Executor { return h.executor() }, r)
+}
+
+// TestSharedUsageConformance: claude counts input read from and written to
+// the prompt cache apart from the rest, and a session's running totals.
+func TestSharedUsageConformance(t *testing.T) {
+	h := newHarness(t)
+	h.mode("review")
+	env := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_USAGE": fmt.Sprint(conformance.UsageUncached, conformance.UsageOutput, conformance.UsageCacheRead, conformance.UsageCacheWrite)}}
+	var turns []extension.RunRequest
+	for i := range 3 {
+		r, _ := h.request("work/u", "exec-usage-"+strconv.Itoa(i), 1, env)
+		turns = append(turns, r)
+	}
+	conformance.RunExecutorUsage(t, conformance.UsageFixture{Executor: func() extension.Executor { return h.executor() }, Requests: turns})
 }
 
 // TestSharedStateSweeperConformance: a segment directory of an execution
@@ -228,7 +243,7 @@ func TestTurnInvocationEnvironmentAndResult(t *testing.T) {
 	if strings.Contains(string(res.Outcome.Data.Data), "note 1") || strings.Contains(string(res.Outcome.Data.Data), "session") {
 		t.Fatalf("private continuity leaked into the outcome: %s", res.Outcome.Data.Data)
 	}
-	if res.Usage.Cost == nil || *res.Usage.Cost != 0.5 || res.Usage.Currency != "USD" || *res.Usage.InputTokens != 10 || *res.Usage.CachedTokens != 100 {
+	if res.Usage.Cost == nil || *res.Usage.Cost != 0.5 || res.Usage.Currency != "USD" || *res.Usage.InputTokens != 113 || *res.Usage.CachedTokens != 100 {
 		t.Fatalf("usage %+v", res.Usage)
 	}
 	if d.Transcript == "" || len(res.Artifacts) == 0 || !strings.Contains(string(h.art.data[d.Transcript]), `"type":"result"`) {

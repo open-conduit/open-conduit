@@ -876,9 +876,14 @@ func (r RunRequest) Extension() extension.RunRequest {
 	return extension.RunRequest{Work: r.Work.Domain(), Execution: r.Execution.Domain(), Trigger: r.Trigger.Domain(), Inputs: ToEvents(r.Inputs), Context: extension.ExecutionContext{Config: r.Context.Config.Domain(), Secrets: r.Context.Secrets, ContainerHome: r.Context.ContainerHome, ToolbeltEndpoint: r.Context.ToolbeltEndpoint, ToolbeltToken: r.Context.ToolbeltToken, ToolbeltTokenFile: r.Context.ToolbeltTokenFile, ToolbeltDir: r.Context.ToolbeltDir, PlaybookDir: r.Context.PlaybookDir, Env: r.Context.Env, HostEnv: r.Context.HostEnv}}
 }
 
+// Usage is what one segment of an attempt consumed (extension.Usage).
 type Usage struct {
-	InputTokens  *uint64  `json:"input_tokens,omitempty"`
-	OutputTokens *uint64  `json:"output_tokens,omitempty"`
+	// InputTokens is every input token of the segment's own model calls,
+	// those read from or written to a prompt cache included.
+	InputTokens *uint64 `json:"input_tokens,omitempty"`
+	// OutputTokens is every output token, reasoning included.
+	OutputTokens *uint64 `json:"output_tokens,omitempty"`
+	// CachedTokens is the part of InputTokens read from a cache.
 	CachedTokens *uint64  `json:"cached_tokens,omitempty"`
 	Cost         *float64 `json:"cost,omitempty"`
 	Currency     string   `json:"currency,omitempty"`

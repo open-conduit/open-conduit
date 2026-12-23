@@ -80,7 +80,7 @@ A turn with a status records its data under `core.turn.v1`, which every projecto
 - `status`, `reason` and `kind` (`start` or `events`)
 - `report`, at most 20,000 bytes
 - `turns` and `tool_calls` (command, MCP, file-change and web-search items)
-- `tokens` (input, output and cached input, summed over the segment's turns), which also map to `extension.Usage`
+- `tokens` (input, output and cached input, summed over the segment's turns), which also map to `extension.Usage`. Codex's `turn.completed` carries the thread's running total, so each turn is charged what it added: the total at launch is kept with the turn, and the total it ended with goes in the Work's thread record. A new thread, or a total that went down, starts again from nothing. A thread an earlier version recorded without a total is measured from the last `total_token_usage` in codex's session file, when it can be read
 - `limited`, `exit_code`, `signal` and `injected`
 - the `transcript` (`application/x-ndjson`, codex's events) and `log` (stderr) artifact IDs
 - `workspace`
@@ -175,7 +175,7 @@ The config is strict and validated at load. Every field is optional:
   - the shared executor and inject conformance cases (the injected Event is taken in by a resume turn, and no further turn runs)
   - the first turn on the playbook text, its arguments and inputs, and a later turn resuming the thread on the events since
   - the host's playbook directory when the binding names none
-  - per-segment usage
+  - per-segment usage, the shared usage case (`TestUsageConformance`), and three turns on one thread adding up to its total across a restart (`TestThreadUsageIsEachTurnsOwn`)
   - the MCP overrides, with no token in codex's arguments or environment
   - failures, a usage limit, a missing binary, a missing status and an unstructured turn
   - adoption by a second instance without a second launch, interrupt and lower-epoch refusal

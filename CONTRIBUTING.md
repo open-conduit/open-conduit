@@ -100,7 +100,7 @@ The core knows nothing about GitHub, Slack, Git or Claude. Decision B01 in [pack
 
 - `RunStorage` for coordination storage;
 - `RunRuntime` for routing, waits, races and causal limits;
-- `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
+- `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunExecutorUsage`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
 - `RunExtensionKV` for an extension's scoped storage.
 
 `conformance/reference` has small in-memory doubles for testing the suites themselves. Production code and runtime tests must not use them. Runtime tests run against the runtime under test, and real compositions belong in `integration/`.
