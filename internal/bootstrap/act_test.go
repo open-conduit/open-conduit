@@ -53,7 +53,7 @@ func TestActPinsTheCallerToTheExtension(t *testing.T) {
 	}
 	submitted := map[string]domain.AcceptedEvent{}
 	h := actHost{store: store, now: now,
-		prior: func(_ context.Context, _ domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error) {
+		prior: func(_ context.Context, _, _ domain.ID, provider, action, key string) (domain.AcceptedEvent, bool, error) {
 			old, ok := submitted[provider+"/"+action+"/"+key]
 			return old, ok, nil
 		},

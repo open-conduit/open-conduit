@@ -89,6 +89,9 @@ func TestProductionOperatorInterruptKeepsTheWork(t *testing.T) {
 	if err != nil || again != event || againExecution != execution {
 		t.Fatalf("replay: %s %s %v, want %s %s", again, againExecution, err, event, execution)
 	}
+	if _, _, err := r.control.InterruptWork(ctx, "work/other", rev, "read my messages", "interrupt-1"); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("the key reused on other Work: %v", err)
+	}
 	if _, _, _, interrupts := r.e.Counts(); interrupts != 1 {
 		t.Fatalf("replay interrupted again: %d", interrupts)
 	}

@@ -171,7 +171,7 @@ func (h *humanHarness) answer(t *testing.T, caller extension.Caller, input, key 
 		return domain.AcceptedEvent{}, err
 	}
 	// The plan names the ask key, so the host addresses the Event by it.
-	a, _, err := h.control.SubmitAction(context.Background(), runtime.ActionEvent{ScopeID: tg.Scope.ID, Provider: "decisions", Action: hu.ActionAnswer, Key: key, Event: plan.Event})
+	a, _, err := h.control.SubmitAction(context.Background(), runtime.ActionEvent{ScopeID: tg.Scope.ID, Target: tg.Work.ID, Provider: "decisions", Action: hu.ActionAnswer, Key: key, Event: plan.Event})
 	return a, err
 }
 
@@ -337,7 +337,7 @@ func TestHumanAskFirstAnswerWins(t *testing.T) {
 	}
 	var accepted []domain.AcceptedEvent
 	for i, plan := range plans {
-		a, _, err := h.control.SubmitAction(ctx, runtime.ActionEvent{ScopeID: tg.Scope.ID, Provider: "decisions", Action: hu.ActionAnswer, Key: []string{"r1", "r2"}[i], Event: plan.Event})
+		a, _, err := h.control.SubmitAction(ctx, runtime.ActionEvent{ScopeID: tg.Scope.ID, Target: tg.Work.ID, Provider: "decisions", Action: hu.ActionAnswer, Key: []string{"r1", "r2"}[i], Event: plan.Event})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -979,7 +979,7 @@ func TestActReplayReturnsTheFirstAnswer(t *testing.T) {
 	// A new request is a second answer, which the provider refuses.
 	_, _, _, err = h.control.Act(ctx, "decisions", h.actions, call, "github:issue_comment/8")
 	refusedWith(t, err, "not_outstanding")
-	if old, ok, err := h.control.PriorAction(ctx, h.target(t).Scope.ID, "decisions", hu.ActionAnswer, "github:issue_comment/7"); err != nil || !ok || old.Event.ID != first.Event.ID {
+	if old, ok, err := h.control.PriorAction(ctx, h.target(t).Scope.ID, h.target(t).Work.ID, "decisions", hu.ActionAnswer, "github:issue_comment/7"); err != nil || !ok || old.Event.ID != first.Event.ID {
 		t.Fatalf("prior: %+v %v %v", old, ok, err)
 	}
 }
