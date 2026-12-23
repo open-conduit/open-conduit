@@ -411,6 +411,11 @@ func TestApplyHardLinks(t *testing.T) {
 	entry(kept, tar.TypeReg, "", "changed by the run")
 	entry(ws+"/d", tar.TypeLink, "."+kept, "")
 	entry(ws+"/e", tar.TypeLink, "."+outside, "")
+	// GNU tar's: a path given twice, and a second name for a symbolic link.
+	entry(ws+"/a", tar.TypeLink, "."+ws+"/a", "")
+	entry(ws+"/s", tar.TypeSymlink, "a", "")
+	entry(ws+"/s", tar.TypeLink, "."+ws+"/s", "")
+	entry(ws+"/s2", tar.TypeLink, "."+ws+"/s", "")
 	entry(ws+"/last", tar.TypeReg, "", "after")
 	_ = tw.Close()
 	err := Apply(&buf, map[string]bool{}, map[string]Entry{}, []string{ws, out}, []string{kept})
@@ -431,6 +436,11 @@ func TestApplyHardLinks(t *testing.T) {
 	}
 	if !os.SameFile(info(ws+"/a"), info(ws+"/b")) || os.SameFile(info(ws+"/a"), info(out+"/c")) {
 		t.Error("a link belongs within a write root, and a copy across them")
+	}
+	for _, name := range []string{"s", "s2"} {
+		if where, err := os.Readlink(filepath.Join(ws, name)); err != nil || where != "a" {
+			t.Errorf("%s leads to %q, %v", name, where, err)
+		}
 	}
 	for _, lost := range []string{"d", "e"} {
 		if _, err := os.Lstat(filepath.Join(ws, lost)); !os.IsNotExist(err) {

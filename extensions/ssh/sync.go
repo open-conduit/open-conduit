@@ -134,7 +134,7 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 	// Every directory holding a kept path is pinned: it may only stay a
 	// directory, so a run can't replace .git to get round .git/config.
 	pinned := pinnedDirs(keep)
-	links := linker{write: write, pinned: pinned, placed: map[string]bool{}, kept: map[string]string{}}
+	links := linker{write: write, pinned: pinned, placed: map[string]bool{}, kept: map[string]string{}, symlinks: map[string]string{}}
 	var missing []error
 	tr := tar.NewReader(archive)
 	for {
@@ -147,6 +147,9 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 		}
 		name := archived(h.Name)
 		mode := fs.FileMode(h.Mode).Perm()
+		if h.Typeflag == tar.TypeSymlink {
+			links.symlinks[name] = h.Linkname
+		}
 		if !allowed(name) || pinned[name] && h.Typeflag != tar.TypeDir {
 			if h.Typeflag == tar.TypeReg {
 				// A later entry may be another name for it.
@@ -186,13 +189,7 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 					continue
 				}
 			}
-			if err := safeParent(name, write, pinned); err != nil {
-				return err
-			}
-			if err := removeAny(name); err != nil {
-				return err
-			}
-			if err := os.Symlink(h.Linkname, name); err != nil {
+			if err := links.symlink(name, h.Linkname); err != nil {
 				return err
 			}
 		case tar.TypeLink:
@@ -262,17 +259,38 @@ type linker struct {
 	// kept are the SHA-256 of the regular files the archive has and Apply
 	// doesn't write (a protected path's).
 	kept map[string]string
+	// symlinks are where the archive's symbolic links lead, written or not.
+	symlinks map[string]string
+}
+
+// symlink makes name a symbolic link to where, replacing what is there.
+func (l linker) symlink(name, where string) error {
+	if err := safeParent(name, l.write, l.pinned); err != nil {
+		return err
+	}
+	if err := removeAny(name); err != nil {
+		return err
+	}
+	return os.Symlink(where, name)
 }
 
 // link makes name another name for target. Both are in one write root when
 // they are linked: a link across roots would tie a workspace to a file
 // outside it, so that is a copy, as is one the file system refuses. A
 // protected target is never linked, which would give a run a way to write
-// it: name is a copy of it while the run left it as the host has it. lost
+// it: name is a copy of it while the run left it as the host has it. A
+// second name for a symbolic link is another symbolic link. GNU tar sends a
+// path it is given twice as a link to itself, which says nothing new. lost
 // says why the content can't be had.
 func (l linker) link(name, target string, mode fs.FileMode, mtime time.Time) (lost, err error) {
 	gone := func(why string) (error, error) {
 		return fmt.Errorf("%s was not brought back: it is a hard link to %s, %s", name, target, why), nil
+	}
+	if name == target {
+		return nil, nil
+	}
+	if where, ok := l.symlinks[target]; ok {
+		return nil, l.symlink(name, where)
 	}
 	sum, kept := l.kept[target]
 	switch {
