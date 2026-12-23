@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 	"time"
 
@@ -98,5 +99,56 @@ func TestCancelledTransactReleasesWriteLock(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A read cancelled as its first row arrives must not leave its statement open.
+// That keeps a read transaction: a View on the same pooled connection then
+// reads the state as it was, and the WAL can't be reset (#1235). The driver
+// leaked the statement before v1.40.1.
+func TestCancelledReadLeavesNoSnapshotBehind(t *testing.T) {
+	bg := context.Background()
+	s, err := Open(bg, filepath.Join(t.TempDir(), "conduit.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	// The driver hears of the cancellation on a goroutine of its own, so
+	// several reads give it the chance to before the row is returned.
+	for range 10 {
+		blocking.started = make(chan struct{})
+		blocking.release = make(chan struct{})
+		ctx, cancel := context.WithCancel(bg)
+		go func() {
+			<-blocking.started
+			cancel()
+			for range 1000 {
+				runtime.Gosched()
+			}
+			close(blocking.release)
+		}()
+		var name, value string
+		err := s.readers.QueryRowContext(ctx, "SELECT key, test_block() FROM metadata").Scan(&name, &value)
+		cancel()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatalf("cancelled read: %v", err)
+		}
+	}
+	if err := s.Transact(bg, storage.Guard{Now: time.Unix(1, 0)}, func(tx storage.Tx) error {
+		return tx.Put("test", "key", []byte("{}"))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Only a reader still on an older snapshot stops this checkpoint.
+	db := s.checkpoints.db
+	if _, err := db.ExecContext(bg, "PRAGMA busy_timeout=0"); err != nil {
+		t.Fatal(err)
+	}
+	var busy, log, copied int
+	if err := db.QueryRowContext(bg, "PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &log, &copied); err != nil {
+		t.Fatal(err)
+	}
+	if busy != 0 {
+		t.Fatal("a cancelled read left its read transaction open")
 	}
 }
