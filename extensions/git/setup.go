@@ -147,7 +147,11 @@ func (p *Provider) runSetup(ctx context.Context, log io.Writer, cfg Config, path
 		return false, nil
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
-	stamp := filepath.Join(p.gitDir(ctx, path), setupStamp)
+	dir, err := p.gitDir(ctx, path)
+	if err != nil {
+		return false, fmt.Errorf("couldn't find the setup stamp: %w", err)
+	}
+	stamp := filepath.Join(dir, setupStamp)
 	if old, err := os.ReadFile(stamp); err == nil && strings.TrimSpace(string(old)) == sum {
 		return false, nil
 	}

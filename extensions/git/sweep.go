@@ -23,6 +23,7 @@ const (
 	keptInUse       = "in_use"
 	keptUnreadable  = "unreadable"
 	keptFailed      = "remove_failed"
+	keptSetAside    = "set_aside"
 )
 
 // spareIdle is how long a workspace no lease or record holds is left before
@@ -99,7 +100,9 @@ func (p *Provider) Unsaved(ctx context.Context) ([]extension.ResourceUnsaved, er
 			out = append(out, item)
 			continue
 		}
-		if !exists(l.Path) {
+		if has, err := present(l.Path); err != nil {
+			return out, err
+		} else if !has {
 			continue
 		}
 		// A process in it doesn't make its work unsaved: the drain report
@@ -107,6 +110,13 @@ func (p *Provider) Unsaved(ctx context.Context) ([]extension.ResourceUnsaved, er
 		if item.Kept = p.keep(ctx, l.Path, l.Copy, nil); item.Kept != "" && item.Kept != keptInUse {
 			out = append(out, item)
 		}
+	}
+	aside, err := p.setAsides()
+	if err != nil {
+		return out, err
+	}
+	for _, a := range aside {
+		out = append(out, extension.ResourceUnsaved{Ref: a.ref, Mode: a.mode, Path: a.path, Kept: keptSetAside})
 	}
 	return out, nil
 }
@@ -160,7 +170,10 @@ func (p *Provider) sweepOrphan(ctx context.Context, ref string, report *extensio
 	defer p.lock(ref)()
 	path := filepath.Join(p.o.StateDir, "workspaces", ref)
 	// A lease written since the listing, or one that can't be read, holds it.
-	if exists(p.leasePath(ref)) || !exists(path) || !p.idle(path) {
+	if held, err := present(p.leasePath(ref)); err != nil || held {
+		return err
+	}
+	if !exists(path) || !p.idle(path) {
 		return nil
 	}
 	mode, _, _ := strings.Cut(ref, "-")

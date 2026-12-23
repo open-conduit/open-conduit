@@ -88,13 +88,76 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 	cmd.Env = env
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		msg := redact(strings.TrimSpace(string(out)))
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("git %s: %s%s", args[0], msg, authHint(msg, env))
+		return "", newGitError(ctx, args[0], string(out), err, env)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// gitError is a git command that didn't succeed. A check that decides to
+// remove something, make it again or give up must tell git's own answer
+// (answered) from no answer: git was killed, was cancelled or didn't start,
+// which says nothing about what was asked.
+type gitError struct {
+	msg string
+	// code is git's exit code, -1 when it gave none of its own.
+	code int
+	// cause is what kept git from answering, nil when it answered.
+	cause error
+}
+
+func newGitError(ctx context.Context, name, out string, err error, env []string) *gitError {
+	msg := redact(strings.TrimSpace(out))
+	if msg == "" {
+		msg = err.Error()
+	}
+	e := &gitError{msg: fmt.Sprintf("git %s: %s%s", name, msg, authHint(msg, env)), code: -1, cause: err}
+	var exit *exec.ExitError
+	switch {
+	case ctx.Err() != nil:
+		e.cause = ctx.Err()
+	case errors.As(err, &exit) && exit.ExitCode() >= 0:
+		e.code, e.cause = exit.ExitCode(), nil
+	}
+	return e
+}
+
+func (e *gitError) Error() string { return e.msg }
+func (e *gitError) Unwrap() error { return e.cause }
+
+// answered reports whether git ran to its end, so err is its own answer.
+func answered(err error) bool {
+	var e *gitError
+	return errors.As(err, &e) && e.code >= 0
+}
+
+// saysNo reports whether git answered a yes-or-no question with the exit
+// code that means no. Any other failure is no answer to it.
+func saysNo(err error, code int) bool {
+	var e *gitError
+	return errors.As(err, &e) && e.code == code
+}
+
+// errNotRoot is a directory that isn't the root of a git work tree.
+var errNotRoot = errors.New("not the root of a git work tree")
+
+// notRepository reports whether err is git saying there is no usable work
+// tree where it was run. Git exits 128 for that and for every other fatal
+// error (one that ran out of memory or files included), so only its message
+// (stable under LC_ALL=C) tells them apart.
+func notRepository(err error) bool {
+	if errors.Is(err, errNotRoot) {
+		return true
+	}
+	if !saysNo(err, 128) {
+		return false
+	}
+	msg := err.Error()
+	for _, s := range []string{"not a git repository", "must be run in a work tree", "invalid gitfile format"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return strings.Contains(msg, "cannot change to") && (strings.Contains(msg, "No such file or directory") || strings.Contains(msg, "Not a directory"))
 }
 
 // authHint says how to fix a remote git couldn't authenticate to when the
@@ -140,9 +203,17 @@ func (p *Provider) inClone(dir string) bool {
 // what it includes) defines, emptied so status never runs it. Reading config
 // runs nothing. A driver name -c can't express makes the command fail.
 func (p *Provider) distrust(ctx context.Context, dir string) ([]string, error) {
+	env := append(p.gitEnv(ctx), cloneDirs(dir)...)
 	cmd := exec.CommandContext(ctx, p.o.Git, "-C", dir, "config", "--show-scope", "--name-only", "--get-regexp", `^filter\.`)
-	cmd.Env = append(p.gitEnv(ctx), cloneDirs(dir)...)
-	out, _ := cmd.Output() // exit 1: no filters
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		// Exit 1: no filters. Anything else leaves them unknown, and a
+		// command run without turning them off could run one.
+		if e := newGitError(ctx, "config", "", err, nil); !saysNo(e, 1) {
+			return nil, e
+		}
+	}
 	over := slices.Clone(distrusted)
 	seen := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -168,18 +239,38 @@ func (p *Provider) distrust(ctx context.Context, dir string) ([]string, error) {
 	return over, nil
 }
 
-func (p *Provider) refExists(ctx context.Context, dir, ref string) bool {
+// refExists reports whether dir's repository has ref. An error means git
+// couldn't say.
+func (p *Provider) refExists(ctx context.Context, dir, ref string) (bool, error) {
 	_, err := p.git(ctx, dir, "show-ref", "--verify", "-q", ref)
-	return err == nil
+	if saysNo(err, 1) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
-func (p *Provider) hasRemote(ctx context.Context, dir, remote string) bool {
+// hasRemote reports whether dir's repository has remote. An error means git
+// couldn't say.
+func (p *Provider) hasRemote(ctx context.Context, dir, remote string) (bool, error) {
 	_, err := p.git(ctx, dir, "remote", "get-url", remote)
-	return err == nil
+	// Exit 2; 128 before git 2.30.
+	if saysNo(err, 2) || saysNo(err, 128) && strings.Contains(err.Error(), "No such remote") {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// setting is a config value of dir's repository, "" when it is unset.
+func (p *Provider) setting(ctx context.Context, dir, key string) (string, error) {
+	v, err := p.git(ctx, dir, "config", "--get", key)
+	if err != nil && !answered(err) {
+		return "", err
+	}
+	return v, nil
 }
 
 // toplevel is the canonical work-tree root of dir, or an error when dir is not
-// the root of a git work tree. It asks whether git's root and dir name the same
+// the root of a git work tree (notRepository) or git couldn't say. It asks whether git's root and dir name the same
 // directory, not whether their spellings match: on a case-insensitive or
 // normalising file system a configured path may differ from the on-disk one
 // in case or Unicode form and still name the root. The result is the on-disk
@@ -193,20 +284,28 @@ func (p *Provider) toplevel(ctx context.Context, dir string) (string, error) {
 	}
 	got, err := filepath.EvalSymlinks(top)
 	if err != nil {
-		return "", err
+		return "", rootError(err)
 	}
 	a, err := os.Stat(got)
 	if err != nil {
-		return "", err
+		return "", rootError(err)
 	}
 	b, err := os.Stat(dir)
 	if err != nil {
-		return "", err
+		return "", rootError(err)
 	}
 	if !os.SameFile(a, b) {
-		return "", errors.New("not the root of a git work tree")
+		return "", errNotRoot
 	}
 	return onDisk(got), nil
+}
+
+// rootError is errNotRoot for a path that isn't there, else err.
+func rootError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return errNotRoot
+	}
+	return err
 }
 
 // onDisk respells an absolute, symlink-free path with each component's name
@@ -255,50 +354,77 @@ func listedName(parent, name string) string {
 }
 
 // validWorktree reports whether path is a work tree of the checkout's
-// repository (not some other repository that happens to live there).
-func (p *Provider) validWorktree(ctx context.Context, checkout, path string) bool {
+// repository (not some other repository that happens to live there). An
+// error means git couldn't say.
+func (p *Provider) validWorktree(ctx context.Context, checkout, path string) (bool, error) {
 	if _, err := p.toplevel(ctx, path); err != nil {
-		return false
+		return false, unlessNotRepository(err)
 	}
-	a, err1 := p.git(ctx, path, "rev-parse", "--git-common-dir")
-	b, err2 := p.git(ctx, checkout, "rev-parse", "--git-common-dir")
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	abs := func(dir, d string) string {
+	var common [2]string
+	for i, dir := range []string{path, checkout} {
+		d, err := p.git(ctx, dir, "rev-parse", "--git-common-dir")
+		if err != nil {
+			return false, unlessNotRepository(err)
+		}
 		if !filepath.IsAbs(d) {
 			d = filepath.Join(dir, d)
 		}
-		if r, err := filepath.EvalSymlinks(d); err == nil {
-			return r
+		if common[i], err = filepath.EvalSymlinks(d); err != nil {
+			return false, unlessMissing(err)
 		}
-		return filepath.Clean(d)
 	}
-	return abs(path, a) == abs(checkout, b)
+	return common[0] == common[1], nil
 }
 
-// base is the configured base branch, else the remote's HEAD, else main.
-func (p *Provider) base(ctx context.Context, cfg Config, checkout string) string {
+// unlessNotRepository is nil when err says there is no usable work tree,
+// else err.
+func unlessNotRepository(err error) error {
+	if notRepository(err) {
+		return nil
+	}
+	return err
+}
+
+// unlessMissing is nil when err says a path isn't there, else err.
+func unlessMissing(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+// base is the configured base branch, else the remote's HEAD, else main. An
+// error means git couldn't say; a remote that can't be reached is not one.
+func (p *Provider) base(ctx context.Context, cfg Config, checkout string) (string, error) {
 	if cfg.BaseBranch != "" {
-		return cfg.BaseBranch
+		return cfg.BaseBranch, nil
 	}
-	if ref, err := p.git(ctx, checkout, "symbolic-ref", "-q", "--short", "refs/remotes/"+cfg.Remote+"/HEAD"); err == nil {
+	ref, err := p.git(ctx, checkout, "symbolic-ref", "-q", "--short", "refs/remotes/"+cfg.Remote+"/HEAD")
+	if err == nil {
 		if b := strings.TrimPrefix(ref, cfg.Remote+"/"); b != ref && validRef(b) {
-			return b
+			return b, nil
 		}
+	} else if !answered(err) {
+		return "", err
 	}
-	if p.hasRemote(ctx, checkout, cfg.Remote) {
-		if out, err := p.git(ctx, checkout, "ls-remote", "--symref", cfg.Remote, "HEAD"); err == nil {
-			for _, line := range strings.Split(out, "\n") {
-				if rest, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
-					if b, _, _ := strings.Cut(rest, "\t"); validRef(b) {
-						return b
-					}
+	has, err := p.hasRemote(ctx, checkout, cfg.Remote)
+	if err != nil {
+		return "", err
+	}
+	if has {
+		out, err := p.git(ctx, checkout, "ls-remote", "--symref", cfg.Remote, "HEAD")
+		if err != nil && !answered(err) {
+			return "", err
+		}
+		for _, line := range strings.Split(out, "\n") {
+			if rest, ok := strings.CutPrefix(line, "ref: refs/heads/"); ok {
+				if b, _, _ := strings.Cut(rest, "\t"); validRef(b) {
+					return b, nil
 				}
 			}
 		}
 	}
-	return "main"
+	return "main", nil
 }
 
 // Sync is how a shared checkout stood against the base branch's remote head
@@ -317,18 +443,26 @@ type Sync struct {
 // to compare with.
 func (p *Provider) behind(ctx context.Context, checkout, remote, base string) Sync {
 	var got Sync
-	if !p.hasRemote(ctx, checkout, remote) {
+	has, err := p.hasRemote(ctx, checkout, remote)
+	if err != nil {
+		got.Stale = "couldn't read the remote: " + firstLine(err.Error())
+	}
+	if !has {
 		return got
 	}
 	if _, err := p.git(ctx, checkout, "fetch", "-q", remote, base); err != nil {
 		got.Stale = "couldn't fetch: " + firstLine(err.Error())
 	}
 	head := remote + "/" + base
-	if !p.refExists(ctx, checkout, "refs/remotes/"+head) {
-		return got
+	has, err = p.refExists(ctx, checkout, "refs/remotes/"+head)
+	if has {
+		var count string
+		if count, err = p.git(ctx, checkout, "rev-list", "--count", "HEAD.."+head); err == nil {
+			got.Behind, _ = strconv.Atoi(count)
+		}
 	}
-	if count, err := p.git(ctx, checkout, "rev-list", "--count", "HEAD.."+head); err == nil {
-		got.Behind, _ = strconv.Atoi(count)
+	if err != nil && got.Stale == "" {
+		got.Stale = "couldn't compare with " + head + ": " + firstLine(err.Error())
 	}
 	return got
 }
@@ -342,7 +476,11 @@ func (p *Provider) catchUp(ctx context.Context, checkout, remote, base string) S
 		return got
 	}
 	head := remote + "/" + base
-	branch, _ := p.git(ctx, checkout, "symbolic-ref", "-q", "--short", "HEAD")
+	branch, err := p.git(ctx, checkout, "symbolic-ref", "-q", "--short", "HEAD")
+	if err != nil && !answered(err) {
+		got.Stale = "couldn't read the branch: " + firstLine(err.Error())
+		return got
+	}
 	if branch != base {
 		if branch == "" {
 			branch = "a detached HEAD"
@@ -366,17 +504,21 @@ func (p *Provider) catchUp(ctx context.Context, checkout, remote, base string) S
 }
 
 // dirty counts uncommitted paths, so a reused workspace explains local edits.
-// Files the provider copies in (such as .env) are not the run's edits.
-func (p *Provider) dirty(ctx context.Context, dir string, copied []string) int {
+// Files the provider copies in (such as .env) are not the run's edits. An
+// error means git didn't answer.
+func (p *Provider) dirty(ctx context.Context, dir string, copied []string) (int, error) {
 	args := []string{"status", "--porcelain", "--", "."}
 	for _, name := range copied {
 		args = append(args, ":(exclude,literal)"+name)
 	}
 	out, err := p.git(ctx, dir, args...)
-	if err != nil || out == "" {
-		return 0
+	if err != nil && !answered(err) {
+		return 0, err
 	}
-	return len(strings.Split(out, "\n"))
+	if out == "" {
+		return 0, nil
+	}
+	return len(strings.Split(out, "\n")), nil
 }
 
 func (p *Provider) head(ctx context.Context, dir string) string {
@@ -386,14 +528,18 @@ func (p *Provider) head(ctx context.Context, dir string) string {
 
 // gitDir is a work tree's own git directory, where the setup stamp lives out
 // of the work tree.
-func (p *Provider) gitDir(ctx context.Context, path string) string {
-	if d, err := p.git(ctx, path, "rev-parse", "--absolute-git-dir"); err == nil {
-		return d
-	}
-	return filepath.Join(path, ".git")
+func (p *Provider) gitDir(ctx context.Context, path string) (string, error) {
+	return p.git(ctx, path, "rev-parse", "--absolute-git-dir")
 }
 
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// present is exists for a check that decides to remove or make something:
+// an error means the file system couldn't say.
+func present(path string) (bool, error) {
+	_, err := os.Lstat(path)
+	return err == nil, unlessMissing(err)
 }

@@ -221,8 +221,9 @@ type ResourceSweeper interface {
 }
 
 // ResourceUnsaved is a resource holding work that exists only where it is:
-// Kept says why (uncommitted, unpushed, unreadable, or at_site for one at a
-// remote site the provider didn't inspect). Path is where it is.
+// Kept says why (uncommitted, unpushed, unreadable, at_site for one at a
+// remote site the provider didn't inspect, or set_aside for one no lease
+// holds any more). Path is where it is.
 type ResourceUnsaved struct {
 	Ref, Mode, Path, Site, Kept string
 }
