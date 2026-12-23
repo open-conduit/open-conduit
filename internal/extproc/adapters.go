@@ -443,9 +443,13 @@ func (r *Remote) Render(ctx context.Context, e domain.Event) (string, bool) {
 // DescribeEvents asks the package what its own Events say to a person
 // reading work's history (event.describe). One whose payload the manifest
 // can't read isn't asked about, one it wasn't asked about is dropped, and so
-// is one that can't be shown (extension.EventDescription.Validate).
+// is one that can't be shown (extension.EventDescription.Validate). It is
+// asked only about Work in scopes the package is configured for.
 func (r *Remote) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
 	if !r.m.Provides.DescribeEvents {
+		return nil, nil
+	}
+	if r.s == nil || r.s.deps.Scopes == nil || !r.s.allowedScopes()[work.ScopeID] {
 		return nil, nil
 	}
 	out := map[domain.ID]extension.EventDescription{}

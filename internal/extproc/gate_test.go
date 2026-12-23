@@ -84,3 +84,18 @@ func TestInstalledTargetsStayInScope(t *testing.T) {
 		t.Fatalf("a target outside the package's scopes resolved: %+v %v %v", key, types, ok)
 	}
 }
+
+// An installed package describes Events only of Work in scopes it is
+// configured for: other Work never reaches the process.
+func TestInstalledDescriptionsStayInScope(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{1}, Name: "jobs", Version: "1", Command: []string{"./jobs"}, Provides: protocol.Provides{DescribeEvents: true}}
+	s, err := NewService(m, Deps{Now: time.Now, Scopes: func() []domain.ID { return []domain.ID{"mine"} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// There is no process here: reaching it would panic.
+	got, err := (&Remote{m: m, s: s}).DescribeEvents(context.Background(), domain.Work{ID: "w", ScopeID: "theirs"}, []domain.Event{{ID: "e", Type: "jobs.done"}})
+	if len(got) != 0 || err != nil {
+		t.Fatalf("Work outside the package's scopes was described: %+v %v", got, err)
+	}
+}
