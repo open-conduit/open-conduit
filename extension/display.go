@@ -3,6 +3,7 @@ package extension
 import (
 	"fmt"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -99,7 +100,7 @@ func Clip(s string, limit int) string {
 		switch {
 		case r == '\t':
 			return ' '
-		case r < 0x20 || r == 0x7f || r == utf8.RuneError:
+		case unicode.IsControl(r) || r == utf8.RuneError:
 			return -1
 		}
 		return r

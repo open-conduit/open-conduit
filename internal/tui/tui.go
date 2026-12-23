@@ -744,7 +744,7 @@ func (m Model) View() string {
 		b.WriteString(boldS.Render("Log "+m.logTitle) + dimS.Render("  ↑/↓ pgup/pgdn scroll · t next output · esc/q back") + "\n")
 		end := min(m.offset+m.page(), len(m.log))
 		for _, l := range m.log[m.offset:end] {
-			b.WriteString(l + "\n")
+			b.WriteString(runview.Printable(l) + "\n")
 		}
 	}
 	switch {
@@ -755,10 +755,10 @@ func (m Model) View() string {
 	case m.ask != nil:
 		b.WriteString(boldS.Render(m.ask.label+": "+m.ask.text+"▏") + dimS.Render("  enter submit · esc cancel") + "\n")
 	case m.notice != "":
-		b.WriteString(dimS.Render(m.notice) + "\n")
+		b.WriteString(dimS.Render(runview.Printable(m.notice)) + "\n")
 	}
 	if m.err != "" {
-		b.WriteString(errS.Render("error: "+m.err) + "\n")
+		b.WriteString(errS.Render("error: "+runview.Printable(m.err)) + "\n")
 	}
 	return b.String()
 }
