@@ -1621,7 +1621,7 @@ export type RouteInput = Infer<typeof RouteInput>;
  * kind open new Work; attach_keys add correlation keys to it; display
  * replaces what the Work shows. deliver is absent to queue the Event on
  * the route's binding, "none" to only attach, "current" to queue it on the
- * binding the Work runs on.
+ * binding the Work runs on. wake wakes waiting Work whatever it waits for.
  */
 export const RouteDecision = t.object(
   {
@@ -1636,6 +1636,7 @@ export const RouteDecision = t.object(
     successor: t.optional(t.boolean()),
     deliver: t.optional(t.string()),
     renew: t.optional(t.boolean()),
+    wake: t.optional(t.boolean()),
   },
   open,
 );

@@ -86,6 +86,7 @@ func RuntimeCases() []RuntimeCase {
 		{"retry_backoff_exhaustion_and_manual_event", runtimeRetries},
 		{"retry_cancel_orders", runtimeRetryCancel},
 		{"input_renews_spent_retries", runtimeRenew},
+		{"input_wakes_any_wait", runtimeWake},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
 		{"unmatched_and_contradictory_target", runtimeUnmatched},
@@ -996,6 +997,72 @@ func runtimeRenew(factory RuntimeFactory) error {
 		}
 		return nil
 	})
+}
+
+// runtimeWake: input whose route asks for it (RouteDecision.Wake) wakes Work
+// from a Wait it doesn't match, whether it arrives while the Work waits or
+// was queued during the turn that then waited. The same input without it
+// leaves the Work waiting.
+func runtimeWake(factory RuntimeFactory) error {
+	for _, before := range []bool{false, true} {
+		routes := runtimeRoutes("queue")
+		base := routes[0].Handler
+		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			d, err := base.Match(context.Background(), in)
+			d.Wake = in.Event.Event.Type == "fixture.person"
+			return d, err
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+		if err != nil {
+			return err
+		}
+		send := func(id domain.ID, typ string) error {
+			e := runtimeEvent(f, string(id), &runtimeKey)
+			e.Type = typ
+			if err := f.Driver.Accept(e); err != nil {
+				return err
+			}
+			return f.Driver.Route(e.ID)
+		}
+		wait := func() error { return runtimeWait(f, ref, false, 1, false) }
+		if !before {
+			if err := wait(); err != nil {
+				return err
+			}
+		}
+		if err := send("news", "fixture.news"); err != nil {
+			return err
+		}
+		if !before {
+			if _, err := f.Driver.Start(runtimeWork); err == nil {
+				return fmt.Errorf("ordinary input woke a wait it does not match")
+			}
+		}
+		if err := send("person", "fixture.person"); err != nil {
+			return err
+		}
+		if before {
+			if err := wait(); err != nil {
+				return err
+			}
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			w, err := tx.Wait("wait")
+			if err != nil {
+				return err
+			}
+			if w.State != domain.WaitWoken || w.WakeEventID != "person" {
+				return fmt.Errorf("waking input did not wake the wait: %s by %q", w.State, w.WakeEventID)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if _, err := f.Driver.Start(runtimeWork); err != nil {
+			return fmt.Errorf("woken work did not start: %w", err)
+		}
+	}
+	return nil
 }
 func runtimeRetryCancel(factory RuntimeFactory) error {
 	for _, cancelFirst := range []bool{false, true} {

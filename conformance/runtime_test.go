@@ -80,6 +80,19 @@ func (h alwaysRenews) Match(ctx context.Context, in extension.RouteInput) (exten
 	return d, err
 }
 
+// setsWake is a router that takes every decision's RouteDecision.Wake as
+// wake: never waking, or waking for any input.
+type setsWake struct {
+	extension.RouteHandler
+	wake bool
+}
+
+func (h setsWake) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
+	d, err := h.RouteHandler.Match(ctx, in)
+	d.Wake = h.wake
+	return d, err
+}
+
 // withHandlers wraps every route's handler.
 func withHandlers(wrap func(extension.RouteHandler) extension.RouteHandler) func(conformance.RuntimeOptions) conformance.RuntimeOptions {
 	return func(o conformance.RuntimeOptions) conformance.RuntimeOptions {
@@ -106,6 +119,8 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"attach_without_input", "attach audit missing", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 		{"input_renews_spent_retries", "did not start work whose retries are spent", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return neverRenews{h} })},
 		{"input_renews_spent_retries", "ordinary input renewed spent retries", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return alwaysRenews{h} })},
+		{"input_wakes_any_wait", "waking input did not wake the wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, false} })},
+		{"input_wakes_any_wait", "ordinary input woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, true} })},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			found := false
