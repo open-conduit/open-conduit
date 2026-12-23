@@ -15,9 +15,9 @@ type attentionData struct {
 	// operator-cancelled turn.
 	Repairs []workView
 	Held    []workView
-	// Watch is not blocked on anyone but worth a look: long waits, and
-	// waiting or idle Work whose latest turn failed. Idle Work needs nothing
-	// however long it has been so.
+	// Watch is not blocked on anyone but worth a look: long waits that
+	// nothing is due to end, and waiting or idle Work whose latest turn
+	// failed. Idle Work needs nothing however long it has been so.
 	Watch    []workView
 	Receipts []receiptView
 }
@@ -45,7 +45,10 @@ func attention(works []workView, now time.Time) attentionData {
 		}
 		waiting, idle := w.Disp.Group == "waiting", w.Disp.Group == "idle"
 		last := w.Last()
-		if waiting && now.Sub(w.Disp.Since) > watchAfter || (waiting || idle) && last != nil && last.State == "failed" {
+		// A Wait with a time to come ends by itself, such as an answered
+		// thread kept open a week for a reply.
+		stuck := waiting && now.Sub(w.Disp.Since) > watchAfter && (w.Wait == nil || !parseTime(w.Wait.DueAt).After(now))
+		if stuck || (waiting || idle) && last != nil && last.State == "failed" {
 			d.Watch = append(d.Watch, w)
 		}
 	}

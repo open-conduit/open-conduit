@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -96,6 +97,27 @@ func TestRefreshCarriesTheStatusBar(t *testing.T) {
 	for _, want := range []string{`"ready":true`, `"daemon":"daemon ready · v0.9.0"`, `"generation":"generation 4"`, `{"pool":"agents","in_use":1,"rest":"/2"}`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("refresh lacks %q: %s", want, got)
+		}
+	}
+}
+
+// TestALongWaitWithATimeToComeNeedsNobody: an answered thread kept open for a
+// reply ends by itself, so only a wait nothing is due to end is worth a look.
+func TestALongWaitWithATimeToComeNeedsNobody(t *testing.T) {
+	at := func(d time.Duration) string { return testNow.Add(d).Format(time.RFC3339) }
+	for _, c := range []struct {
+		name, due, run string
+		watch          int
+	}{
+		{"no end", "", "waiting", 1},
+		{"ends later", at(96 * time.Hour), "waiting", 0},
+		{"overdue", at(-time.Hour), "waiting", 1},
+		{"ends later but failed", at(96 * time.Hour), "failed", 1},
+	} {
+		wait := &client.Wait{State: "active", CreatedAt: at(-72 * time.Hour), DueAt: c.due, Match: client.Match{Types: []string{"slack.message.human"}}}
+		w := newWork(client.Work{ID: "w1", State: "waiting"}, []client.Run{boundRun("w1", 1, c.run, "agent")}, wait, testNow)
+		if d := attention([]workView{w}, testNow); w.Disp.Group != "waiting" || len(d.Watch) != c.watch {
+			t.Errorf("%s: %s, watch %d, want %d", c.name, w.Disp.Group, len(d.Watch), c.watch)
 		}
 	}
 }
