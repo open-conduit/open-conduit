@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // run is one launched segment. done/state exist only in the instance that
@@ -32,9 +34,6 @@ type run struct {
 	pid      int
 	done     chan struct{}
 	state    *os.ProcessState
-	// permanent marks a preset failure that trying again cannot cure (see
-	// extension.Result.Permanent).
-	permanent bool
 }
 
 type intent struct {
@@ -231,8 +230,10 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 	ticker := time.NewTicker(e.o.PollInterval)
 	defer ticker.Stop()
 	for {
-		if result, ok, err := readResult(rn.dir); err != nil || ok {
+		if result, ok, err := readResult(rn.dir); err != nil {
 			return result, err
+		} else if ok {
+			return e.republish(ctx, rn, result)
 		}
 		alive, err := e.leaderAlive(rn)
 		if err != nil {
@@ -435,14 +436,41 @@ func lastLine(path string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, error) {
-	return e.finalizeWith(ctx, rn, nil)
+// presetRecord is a segment that ended before it started a process, kept so
+// that a later Recover can finish recording it.
+type presetRecord struct {
+	Outcome domain.Outcome `json:"outcome"`
+	// Permanent marks a failure that trying again cannot cure (see
+	// extension.Result.Permanent).
+	Permanent bool `json:"permanent,omitempty"`
 }
 
-// finalizeWith records the Work's thread, publishes the transcript and log
-// and durably records the result exactly once across instances; a later
-// Recover returns this identical result.
-func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Outcome) (extension.Result, error) {
+const presetFile = "preset.json"
+
+// finalize records the Work's thread, publishes the transcript and log and
+// durably records the result exactly once across instances; a later Recover
+// returns this identical result, unless output it lost can be published by
+// then (republish). When ctx ends first nothing is recorded, so a later
+// Recover finalizes it.
+func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, error) {
+	if result, ok, err := readResult(rn.dir); err != nil || ok {
+		return result, err
+	}
+	var preset presetRecord
+	err := readJSON(filepath.Join(rn.dir, presetFile), &preset)
+	ended := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return extension.Result{}, err
+	}
+	var output resultFields
+	var artifacts []domain.ArtifactRef
+	if e.o.Artifacts != nil {
+		// Before the lock, which Inject waits for: a store that is down
+		// holds only this up.
+		if artifacts, err = e.publishOutput(ctx, rn, &output, nil); err != nil {
+			return extension.Result{}, err
+		}
+	}
 	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
@@ -458,9 +486,9 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 	var f resultFields
 	var hint *extension.RetryHint
 	var result extension.Result
-	if preset != nil {
-		outcome = *preset
-		_ = json.Unmarshal(preset.Data.Data, &f)
+	if ended {
+		outcome = preset.Outcome
+		_ = json.Unmarshal(outcome.Data.Data, &f)
 	} else {
 		if outcome, f, hint, err = e.outcome(rn); err != nil {
 			return extension.Result{}, err
@@ -497,20 +525,8 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 		}
 		result.Usage = u
 	}
-	if e.o.Artifacts != nil {
-		for _, a := range []struct {
-			file, media string
-			field       *string
-		}{{eventsFile, TranscriptMediaType, &f.Transcript}, {errFile, LogMediaType, &f.Log}} {
-			ref, err := e.publish(ctx, filepath.Join(rn.dir, a.file), a.media)
-			if err == nil {
-				*a.field = ref.ID
-				result.Artifacts = append(result.Artifacts, ref)
-			} else if !errors.Is(err, os.ErrNotExist) {
-				f.ArtifactError = "artifact store unavailable"
-			}
-		}
-	}
+	f.Transcript, f.Log, f.ArtifactError = output.Transcript, output.Log, output.ArtifactError
+	result.Artifacts, result.OutputError = artifacts, output.ArtifactError
 	var ws workspaceRecord
 	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		f.Workspace = &ws
@@ -522,7 +538,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 	}
 	outcome.Data = resultData(schema, f)
 	result.Outcome = outcome
-	result.Permanent = f.permanent || preset != nil && rn.permanent
+	result.Permanent = f.permanent || preset.Permanent
 	result.RetryHint = hint
 	if err = writeJSON(filepath.Join(rn.dir, "result.json"), result); err != nil {
 		return extension.Result{}, err
@@ -532,28 +548,77 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 	return result, err
 }
 
-func (e *Executor) publish(ctx context.Context, path, media string) (domain.ArtifactRef, error) {
+// publishOutput publishes the segment's transcript and log, but for those f
+// names already, whose refs are in had, and returns every ref in order. f
+// gets their IDs, and in ArtifactError what the store would not take. The
+// only error is ctx's, once it has ended.
+func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, had []domain.ArtifactRef) ([]domain.ArtifactRef, error) {
+	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
+	var out []domain.ArtifactRef
+	for _, a := range []struct {
+		name, file, media string
+		id                *string
+	}{{"the transcript", eventsFile, TranscriptMediaType, &f.Transcript}, {"the log", errFile, LogMediaType, &f.Log}} {
+		ref, ok := refOf(had, *a.id)
+		if !ok {
+			var err error
+			if ref, err = store.Publish(ctx, a.name, a.media, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.dir, a.file)) }); err != nil {
+				*a.id = ""
+				continue
+			}
+		}
+		*a.id = ref.ID
+		out = append(out, ref)
+	}
+	f.ArtifactError = store.Err()
+	return out, ctx.Err()
+}
+
+// republish gives a recorded result, first trying again to publish what the
+// artifact store would not take when it was recorded: the files are still in
+// the run directory. A result that lost nothing is given as it is.
+func (e *Executor) republish(ctx context.Context, rn *run, result extension.Result) (extension.Result, error) {
+	var f resultFields
+	if result.OutputError == "" || e.o.Artifacts == nil || json.Unmarshal(result.Outcome.Data.Data, &f) != nil {
+		return result, nil
+	}
+	artifacts, err := e.publishOutput(ctx, rn, &f, result.Artifacts)
+	if err != nil {
+		return extension.Result{}, err
+	}
+	if f.ArtifactError == result.OutputError {
+		return result, nil
+	}
+	result.Artifacts, result.OutputError = artifacts, f.ArtifactError
+	result.Outcome.Data = resultData(result.Outcome.Data.Schema, f)
+	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	if err != nil {
+		return extension.Result{}, err
+	}
+	defer unlock()
+	return result, writeJSON(filepath.Join(rn.dir, "result.json"), result)
+}
+
+// refOf is the ref of had with id, if any.
+func refOf(had []domain.ArtifactRef, id string) (domain.ArtifactRef, bool) {
+	i := slices.IndexFunc(had, func(r domain.ArtifactRef) bool { return id != "" && r.ID == id })
+	if i < 0 {
+		return domain.ArtifactRef{}, false
+	}
+	return had[i], true
+}
+
+// openRegular opens a regular, non-empty file of the run directory; anything else there
+// is no output (fs.ErrNotExist).
+func openRegular(path string) (io.ReadCloser, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
-		return domain.ArtifactRef{}, err
+		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 {
-		return domain.ArtifactRef{}, os.ErrNotExist
+		return nil, os.ErrNotExist
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return domain.ArtifactRef{}, err
-	}
-	defer f.Close()
-	w, err := e.o.Artifacts.Create(ctx, media)
-	if err != nil {
-		return domain.ArtifactRef{}, err
-	}
-	if _, err = io.Copy(w, f); err != nil {
-		w.Close()
-		return domain.ArtifactRef{}, err
-	}
-	return w.Commit(ctx)
+	return os.Open(path)
 }
 
 func readResult(dir string) (extension.Result, bool, error) {

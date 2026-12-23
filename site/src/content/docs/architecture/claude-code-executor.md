@@ -71,7 +71,7 @@ The outcome data schema is the binding's optional `status_schema`. The default i
 - `models`, `model_calls`, `tool_calls` and `tokens` (input, output, cache read, cache creation)
 - `limited` and `resets_at`
 - `exit_code` and `injected`
-- the `transcript` and `log` artifact IDs
+- the `transcript` and `log` artifact IDs, and `artifact_error` when the artifact store [would not take one](../shell-executor/#output-the-store-wont-take)
 - `workspace` `{ref, schema, data}`
 - `tasks_unwatched`: how many of the Work's [tasks](#background-tasks) were still running when the turn ended without parking on them, when any were
 

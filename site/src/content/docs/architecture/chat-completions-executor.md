@@ -97,7 +97,7 @@ Each result's data (`open-conduit.chat-completions.result.v1`, or `core.turn.v1`
 - `rounds`: each request's model, prompt and completion tokens, cached tokens and, when the provider reports it (OpenRouter's `usage.cost`), its cost
 - `model`, `tokens` (summed) and `cost`, which also map to `extension.Usage` (cost in `USD`), so budgets count them
 - `tool_calls`, `injected: {accepted, consumed}` and `context_tokens`
-- `transcript`, the artifact ID of the conversation as `application/x-ndjson`, system message first
+- `transcript`, the artifact ID of the conversation as `application/x-ndjson`, system message first, or `artifact_error` when the artifact store stayed down
 - `status` and `result`, when declared
 
 Every tool call is an ordinary `toolbelt.*` record linked to the Work and the Execution.

@@ -109,6 +109,12 @@ export interface ExecutorResult {
   /** Artifacts the attempt published (host.createArtifact's refs). */
   artifacts?: ArtifactRef[];
   /**
+   * What the attempt wrote that `artifacts` leaves out and why, in one line
+   * for people (the artifact store stayed down). The run's history shows it
+   * with the turn's artifacts, so never leave output out without it.
+   */
+  outputError?: string;
+  /**
    * A failed outcome that is a retryable limit, with when it resets. Open
    * Conduit retries shortly after `resetAt`, or after thirty minutes without
    * one. For a passing refusal that names no time, leave `retry` out, so the
@@ -615,6 +621,7 @@ export function wireResult(r: ExecutorResult): Result {
     usage,
   };
   if (r.artifacts?.length) out.artifacts = r.artifacts.map((a) => ({ ...a }));
+  if (r.outputError) out.output_error = r.outputError;
   if (r.retry !== undefined) {
     out.retry_after = true;
     const at = r.retry.resetAt;
@@ -649,6 +656,7 @@ export function fromWireResult(r: Result): ExecutorResult {
     usage,
   };
   if (r.artifacts?.length) out.artifacts = r.artifacts;
+  if (r.output_error) out.outputError = r.output_error;
   if (r.retry_after)
     out.retry = r.retry_reset_at ? { resetAt: r.retry_reset_at } : {};
   if (r.permanent) out.permanent = true;

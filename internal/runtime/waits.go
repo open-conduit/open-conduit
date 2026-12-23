@@ -513,7 +513,7 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 		// process. It releases scheduling capacity while preserving the same attempt.
 		state.Excluded = true
 		state.Result, state.landedAt = &result, s.now()
-		state.turnArtifacts(result.Artifacts)
+		state.turnOutput(result)
 		declared := state.Declaration
 		state.Declaration = nil
 		if err = putAttemptState(tx, state); err != nil {
@@ -1850,7 +1850,7 @@ func (s *Scheduler) acknowledgeWaiting(ctx context.Context, ref domain.LeaseRef,
 			return storage.ErrConflict
 		}
 		state.Result, state.landedAt = &result, s.now()
-		state.turnArtifacts(result.Artifacts)
+		state.turnOutput(result)
 		return putAttemptState(tx, state)
 	})
 }

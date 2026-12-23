@@ -96,7 +96,7 @@ The production scheduler requires `PersistRecovery` to succeed before it accepts
 2. Durably record the result for later recovery.
 3. Delete the token file.
 
-Outcome data (`open-conduit.shell.result.v1`) carries `reason`, plus `exit_code`, `signal`, `timeout_seconds`, `log`, `outputs` (name → artifact ID) and `artifact_error` when applicable. Artifact store failure does not lose the outcome. The reasons map as follows:
+Outcome data (`open-conduit.shell.result.v1`) carries `reason`, plus `exit_code`, `signal`, `timeout_seconds`, `log`, `outputs` (name → artifact ID) and `artifact_error` when applicable. Artifact store failure does not lose the outcome: see [output the store won't take](#output-the-store-wont-take). The reasons map as follows:
 
 | Reason | Outcome | Summary |
 | --- | --- | --- |
@@ -110,6 +110,14 @@ Outcome data (`open-conduit.shell.result.v1`) carries `reason`, plus `exit_code`
 The scheduler preserves executor outcome data when it converts a declared wait into the waiting outcome.
 
 `Interrupt(execution)` acts only on a segment this instance holds. It verifies identity and epoch, records the stop reason and sends SIGTERM to the group; escalation happens during observation. Success means delivered, not stopped. `Stop(execution, epoch)` (the public optional `extension.StopExecutor`) is trusted host cleanup for a fenced attempt, for example after operator cancel, a scheduler deadline, `ErrNotAdoptable` or an observation error. It terminates any verified live segment and returns nil only when every segment's tree is verified gone. The host then calls `Scheduler.ConfirmStopped(execution, epoch)`. A toolbelt outcome declaration is never stop evidence. An observed structured result is, because the tree has been drained before `Wait` returns.
+
+### Output the store won't take
+
+A run's files stay in its run directory until retention releases it, so a failing artifact store need not cost a run its log. The Claude Code and Codex executors publish the same way (`storage.Publisher`).
+
+- A failed publish is tried again, up to seven times over about sixteen seconds. The tries are the run's, not each file's.
+- When the daemon stops observing before the files are published, no result is recorded. The next `Recover` finalizes the segment, including one that ended before it started a process (`preset.json`).
+- When the store stays down, the result is recorded with its outcome, and `Result.OutputError` (`artifact_error` in the data) names what is missing. A later recovery of the segment tries the missing files again and adds what the store then takes.
 
 ## Retention and logs
 

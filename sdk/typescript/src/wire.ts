@@ -2354,6 +2354,8 @@ export const Result = t.object(
     outcome: Outcome,
     usage: Usage,
     artifacts: t.optional(t.array(ArtifactRef)),
+    // What the attempt wrote that artifacts leaves out, and why.
+    output_error: t.optional(t.string()),
     retry_after: t.optional(t.boolean()),
     retry_reset_at: t.optional(t.string()),
     permanent: t.optional(t.boolean()),

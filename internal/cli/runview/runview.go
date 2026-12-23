@@ -178,6 +178,9 @@ func Detail(r client.Run, attempts []client.Run, now time.Time) string {
 		}
 		line(label, LaunchPhases(g.Launch, now))
 	}
+	for _, g := range r.Segments {
+		line("missing output", g.OutputError)
+	}
 	line("inputs", strconv.Itoa(r.Inputs))
 	line("wait", r.WaitID)
 	if rt := r.Retry; rt != nil {

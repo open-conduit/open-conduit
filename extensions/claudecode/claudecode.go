@@ -93,6 +93,10 @@ type Options struct {
 	Namespace string
 	// Artifacts receives each turn's transcript and stderr. Optional.
 	Artifacts storage.Artifacts
+	// PublishRetry is how long a failing artifact store is tried again for
+	// before a result is given without what it could not take (default
+	// storage.DefaultPublishRetry).
+	PublishRetry storage.RetryPolicy
 	// ToolbeltDir contains the `os` binary that serves MCP. Defaults to the
 	// running executable's directory when it contains `os`.
 	ToolbeltDir string

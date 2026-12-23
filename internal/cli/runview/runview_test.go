@@ -1,7 +1,9 @@
 package runview
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -26,5 +28,13 @@ func TestWorkLabel(t *testing.T) {
 		if got := WorkLabel(c.w); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+// #1177: a run's detail says what output it could not keep.
+func TestDetailSaysWhatWasLost(t *testing.T) {
+	r := client.Run{Execution: client.Execution{ID: "r"}, Segments: []client.RunSegment{{OutputError: "the log could not be stored"}, {}}}
+	if got := Detail(r, nil, time.Now()); !strings.Contains(got, "missing output     the log could not be stored\n") {
+		t.Errorf("detail:\n%s", got)
 	}
 }

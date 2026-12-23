@@ -86,7 +86,7 @@ A turn with a status records its data under `core.turn.v1`, which every projecto
 - `tokens` (input, output and cached input, summed over the segment's turns), which also map to `extension.Usage`. Codex's `turn.completed` carries the thread's running total, so each turn is charged what it added: the total at launch is kept with the turn, and the total it ended with goes in the Work's thread record. A new thread, or a total that went down, starts again from nothing. A thread an earlier version recorded without a total is measured from the last `total_token_usage` in codex's session file, when it can be read
 - `detail` and `remedy`, for a `rate_limit`, `no_credit` or `auth` failure: what the provider said, with anything credential-shaped hidden, and what to do. The rules are the ones [Chat Completions](../chat-completions-executor/#failures-and-retries) uses (`extensions/modelprovider`), applied to the HTTP status and wording in the turn's error
 - `limited`, `exit_code`, `signal` and `injected`
-- the `transcript` (`application/x-ndjson`, codex's events) and `log` (stderr) artifact IDs
+- the `transcript` (`application/x-ndjson`, codex's events) and `log` (stderr) artifact IDs, and `artifact_error` when the artifact store [would not take one](../shell-executor/#output-the-store-wont-take)
 - `workspace`
 
 An unstructured binding (`structured: false`) completes with codex's last agent message as its summary.

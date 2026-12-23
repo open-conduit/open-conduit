@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"sort"
@@ -327,13 +328,15 @@ func sameResult(a, b extension.Result) bool {
 
 // scrubResult replaces each of values in r's outcome and artifacts. An
 // artifact that holds one is replaced by a scrubbed copy, and the original
-// deleted. One that cannot be read or rewritten is dropped from the result
-// (and deleted), so nothing unscrubbed is published.
-func scrubResult(ctx context.Context, artifacts storage.Artifacts, r extension.Result, values []string) extension.Result {
+// deleted. A store that fails is tried again under retry. An artifact that
+// still cannot be read or rewritten is dropped from the result (and
+// deleted), so nothing unscrubbed is published, and OutputError says so.
+func scrubResult(ctx context.Context, artifacts storage.Artifacts, retry storage.RetryPolicy, r extension.Result, values []string) extension.Result {
 	if len(values) == 0 {
 		return r
 	}
 	r.Outcome.Summary = ScrubString(r.Outcome.Summary, values)
+	r.OutputError = ScrubString(r.OutputError, values)
 	if b, changed := scrubBytes(r.Outcome.Data.Data, values); changed && json.Valid(b) {
 		r.Outcome.Data.Data = b
 	} else if changed {
@@ -348,12 +351,16 @@ func scrubResult(ctx context.Context, artifacts storage.Artifacts, r extension.R
 	}
 	refs := make([]domain.ArtifactRef, 0, len(r.Artifacts))
 	data := r.Outcome.Data.Data
+	store := &storage.Publisher{Artifacts: artifacts, Retry: retry}
+	dropped := 0
 	for _, ref := range r.Artifacts {
 		if artifacts == nil {
-			continue // cannot check it, so it is not published
+			dropped++ // cannot check it, so it is not published
+			continue
 		}
-		scrubbed, ok := scrubArtifact(ctx, artifacts, ref, values)
+		scrubbed, ok := scrubArtifact(ctx, store, ref, values)
 		if !ok {
+			dropped++
 			continue
 		}
 		refs = append(refs, scrubbed)
@@ -363,41 +370,38 @@ func scrubResult(ctx context.Context, artifacts storage.Artifacts, r extension.R
 			data = bytes.ReplaceAll(data, []byte(ref.ID), []byte(scrubbed.ID))
 		}
 	}
+	if dropped > 0 {
+		lost := fmt.Sprintf("%d of the turn's %d artifacts could not be cleared of secrets, so they were not kept", dropped, len(r.Artifacts))
+		if r.OutputError != "" {
+			lost = r.OutputError + "; " + lost
+		}
+		r.OutputError = lost
+	}
 	r.Artifacts = refs
 	r.Outcome.Data.Data = data
 	return r
 }
 
-func scrubArtifact(ctx context.Context, artifacts storage.Artifacts, ref domain.ArtifactRef, values []string) (domain.ArtifactRef, bool) {
-	drop := func() (domain.ArtifactRef, bool) {
-		_ = artifacts.Delete(context.WithoutCancel(ctx), ref)
+func scrubArtifact(ctx context.Context, store *storage.Publisher, ref domain.ArtifactRef, values []string) (domain.ArtifactRef, bool) {
+	discard := func() { _ = store.Artifacts.Delete(context.WithoutCancel(ctx), ref) }
+	var content []byte
+	if err := store.Do(ctx, func() error {
+		rc, err := store.Artifacts.Open(ctx, ref)
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		content, err = io.ReadAll(rc)
+		return err
+	}); err != nil {
+		discard()
 		return domain.ArtifactRef{}, false
-	}
-	rc, err := artifacts.Open(ctx, ref)
-	if err != nil {
-		return drop()
-	}
-	content, err := io.ReadAll(rc)
-	rc.Close()
-	if err != nil {
-		return drop()
 	}
 	content, changed := scrubBytes(content, values)
 	if !changed {
 		return ref, true
 	}
-	w, err := artifacts.Create(ctx, ref.MediaType)
-	if err != nil {
-		return drop()
-	}
-	if _, err = w.Write(content); err != nil {
-		w.Close()
-		return drop()
-	}
-	scrubbed, err := w.Commit(ctx)
-	if err != nil {
-		return drop()
-	}
-	_ = artifacts.Delete(context.WithoutCancel(ctx), ref)
-	return scrubbed, true
+	scrubbed, err := store.Publish(ctx, ref.ID, ref.MediaType, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(content)), nil })
+	discard()
+	return scrubbed, err == nil
 }

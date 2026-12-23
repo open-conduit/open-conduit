@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -20,16 +21,19 @@ func publishArtifacts(x *domain.Execution, refs []domain.ArtifactRef) {
 	x.Artifacts = append([]domain.ArtifactRef(nil), refs...)
 }
 
-// turnArtifacts records refs as published by the attempt's open (or last)
-// segment, the turn whose result carried them. A repeated result adds
-// nothing.
-func (state *AttemptState) turnArtifacts(refs []domain.ArtifactRef) {
+// turnOutput records what result published, and what it says it could not,
+// on the attempt's open (or last) segment, the turn whose result it is. A
+// repeated result adds nothing.
+func (state *AttemptState) turnOutput(result extension.Result) {
 	n := len(state.Segments)
 	if n == 0 {
 		return
 	}
 	g := &state.Segments[n-1]
-	for _, ref := range refs {
+	if result.OutputError != "" {
+		g.OutputError = result.OutputError
+	}
+	for _, ref := range result.Artifacts {
 		if !hasArtifact(g.Artifacts, ref.ID) {
 			g.Artifacts = append(g.Artifacts, ref)
 		}

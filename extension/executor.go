@@ -192,6 +192,12 @@ type Result struct {
 	Outcome   domain.Outcome
 	Usage     Usage
 	Artifacts []domain.ArtifactRef
+	// OutputError says, in one line for people, what the attempt wrote that
+	// Artifacts leaves out and why (the artifact store stayed down), ""
+	// when nothing is missing. The run's history shows it with the turn's
+	// artifacts, whatever the outcome and whoever declared it: an executor
+	// never leaves output out without it.
+	OutputError string `json:",omitempty"`
 	// RetryHint optionally classifies a structured failed outcome as a
 	// retryable executor limit (for example a usage limit with its reset).
 	// Core treats it like a RetryHintProvider error, except that the observed

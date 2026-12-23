@@ -25,13 +25,14 @@ import (
 // once the execution has ended, and only until its stop is confirmed
 // (AttemptState.Excluded): from then on retention may release the
 // attempt's content, and the segment's artifacts are final. A repeated
-// result adds nothing, and one without artifacts records nothing. It
+// result adds nothing, and one with neither artifacts nor an account of
+// output it lost records nothing. It
 // reports whether the attempt took the record.
 func (s *Scheduler) RecordStopped(ctx context.Context, ref domain.LeaseRef, result extension.Result) (bool, error) {
 	if err := extension.ValidateResult(result); err != nil {
 		return false, err
 	}
-	if len(result.Artifacts) == 0 {
+	if len(result.Artifacts) == 0 && result.OutputError == "" {
 		// Nothing to keep: a refused handoff, or a turn that wrote
 		// nothing. The segment stays pending until the stop is confirmed.
 		return false, nil
@@ -54,13 +55,15 @@ func (s *Scheduler) RecordStopped(ctx context.Context, ref domain.LeaseRef, resu
 		if err = withoutReleased(tx, x.ID, &result); err != nil {
 			return err
 		}
-		if len(result.Artifacts) == 0 {
+		if len(result.Artifacts) == 0 && result.OutputError == "" {
 			return nil
 		}
-		if err = tx.PublishFinishedArtifacts(x.ID, result.Artifacts); err != nil {
-			return err
+		if len(result.Artifacts) > 0 {
+			if err = tx.PublishFinishedArtifacts(x.ID, result.Artifacts); err != nil {
+				return err
+			}
 		}
-		state.turnArtifacts(result.Artifacts)
+		state.turnOutput(result)
 		state.StoppedTurnRecorded = true
 		recorded = true
 		return putAttemptState(tx, state)
