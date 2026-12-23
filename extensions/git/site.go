@@ -97,6 +97,19 @@ dirty=$(g status --porcelain --ignore-submodules=all -- . | wc -l | tr -d ' ') |
 if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
 printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" "$unpushed"
 `
+	// siteScriptRepoint <dir> <remote> <old> <new>: remote's URL changed
+	// from old to new in the clone's own config, and nothing else. It
+	// prints moved, same when it is new already, or left when the remote
+	// isn't as the provider made it (another URL, several, a push URL or
+	// gone).
+	siteScriptRepoint = `dir=$1 remote=$2 from=$3 to=$4
+` + siteDistrust + `url=$(g config --local --get-all "remote.$remote.url" || true)
+push=$(g config --local --get-all "remote.$remote.pushurl" || true)
+if [ "$url" = "$to" ]; then echo same
+elif [ "$url" != "$from" ] || [ -n "$push" ]; then echo left
+else g config --local "remote.$remote.url" "$to" && echo moved
+fi
+`
 	// siteScriptRemove <dir>: the workspace gone.
 	siteScriptRemove = `rm -rf -- "$1"`
 	// siteScriptDisk <path>: the size and free space, in KiB, of the
@@ -280,6 +293,9 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		}
 		logf(log, "reusing %s on %s at %s", l.Path, l.Branch, site.ID())
 		l.Owner = a.Owner
+		if err = p.repointAtSite(ctx, cfg, site, &l, log); err != nil {
+			return extension.Resource{}, err
+		}
 	} else {
 		if ok && l.Site != "" && l.Site != site.ID() {
 			p.leaveAt(ctx, l, log)
@@ -334,6 +350,37 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		return extension.Resource{}, err
 	}
 	return res, nil
+}
+
+// repointAtSite makes a reused clone's remote follow the config's
+// repository when that is no longer the one the lease records, as after a
+// rename. Only the remote's URL changes, and only while it is still the one
+// the provider set: a remote someone changed is theirs. The lease keeps the
+// old repository until the remote has the new one, so a clone that couldn't
+// be changed is tried again at the next acquisition. An error means the site
+// couldn't be reached.
+func (p *Provider) repointAtSite(ctx context.Context, cfg Config, site extension.Site, l *lease, log io.Writer) error {
+	if l.Repository == cfg.Repository {
+		return nil
+	}
+	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptRepoint, l.Path, l.Remote, l.Repository, cfg.Repository)
+	if err != nil {
+		if exitCode(err) == 0 {
+			return err
+		}
+		logf(log, "couldn't point the remote %s at %s, carrying on: %s", l.Remote, cfg.Repository, err)
+		return nil
+	}
+	switch strings.TrimSpace(out) {
+	case "moved":
+		logf(log, "the repository is now %s (was %s); pointed the clone's remote %s at it", cfg.Repository, l.Repository, l.Remote)
+	case "same":
+	default:
+		logf(log, "the repository is now %s, but the clone's remote %s was changed since it was cloned; left it as it is", cfg.Repository, l.Remote)
+		return nil
+	}
+	l.Repository = cfg.Repository
+	return p.save(l)
 }
 
 // createAtSite clones the repository at the site, after checking its disk
