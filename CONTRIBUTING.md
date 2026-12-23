@@ -100,6 +100,7 @@ The core knows nothing about GitHub, Slack, Git or Claude. Decision B01 in [pack
 
 - `RunStorage` for coordination storage;
 - `RunRuntime` for routing, waits, races and causal limits;
+- `RunReconcile` for a host reading a source that changes, or stops answering, mid-scan;
 - `RunIngress`, `RunExecutor`, `RunInjectExecutor`, `RunExecutorUsage`, `RunToolbelt` and `RunObserver` for extensions, executors, the toolbelt and telemetry;
 - `RunExtensionKV` for an extension's scoped storage.
 

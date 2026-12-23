@@ -814,6 +814,9 @@ func (r *recorder) ingressRecords(add func(observability.Record), before *ingres
 			name = "ingress.scan_partial"
 		}
 		attrs := map[string]string{"ingress.error": after.LastError, "ingress.failures": strconv.FormatUint(uint64(after.Failures), 10), "ingress.next_due": timeAttr(after.NextDue)}
+		if before.ScanID != "" && after.ScanID == "" {
+			attrs["ingress.restarting"] = "true"
+		}
 		if f := after.Failure; f != nil {
 			attrs["ingress.error_class"] = f.Class
 			if f.Code != "" {

@@ -133,8 +133,8 @@ type ingressState struct {
 	LeaseToken                                 string
 	Failures                                   uint32
 	LastError                                  string
-	// Failure is what the provider reported when LastError is
-	// provider_failed; nil otherwise and in state written before it.
+	// Failure says more about LastError (IngressStatus.Failure); nil in
+	// state written before it.
 	Failure      *IngressFailure `json:",omitempty"`
 	LastComplete time.Time
 	// PacedSince is when the provider first deferred a page of the current
@@ -146,6 +146,20 @@ type ingressState struct {
 	// way through its pages) may not be reflected in the generation, so its
 	// completion leaves the source due instead of waiting a full interval.
 	Requests, GenerationRequests uint64
+	// Overlapped is set once an item turned up on two pages of the current
+	// generation with different versions: the source changed under it.
+	Overlapped bool `json:",omitempty"`
+	// FailingSince is when the current page first failed, zero when it
+	// hasn't, and Refusals how many of its answers in a row the host
+	// refused.
+	FailingSince time.Time `json:",omitzero"`
+	Refusals     uint32    `json:",omitempty"`
+	// Restarts counts the generations that ended without completing since
+	// the last complete one.
+	Restarts uint32 `json:",omitempty"`
+	// Exceeded is the limit the source's scan outgrew. It outlives the next
+	// generation's good pages, until one reads to its end.
+	Exceeded *IngressFailure `json:",omitempty"`
 }
 
 func (i *Ingress) Register(ctx context.Context, name string, source extension.Source, adapter extension.Ingress, interval time.Duration) error {
@@ -398,7 +412,9 @@ type IngressStatus struct {
 	Checkpoint, ScanID, Cursor string
 	NextDue                    time.Time
 	LastError                  string
-	// Failure is the provider's failure behind a provider_failed LastError.
+	// Failure says more about LastError: the provider's failure behind
+	// provider_failed, the limit behind scan_over_limit, or why a scan that
+	// read every page is a partial_snapshot. Nil when there is no more to say.
 	Failure         *IngressFailure
 	LastComplete    time.Time
 	LimitedRecovery bool
@@ -429,6 +445,9 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 				return err
 			}
 			status := IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince}
+			if state.Exceeded != nil && status.LastError == "" {
+				status.LastError, status.Failure, status.Failures = errScanOverLimit, state.Exceeded, 1
+			}
 			scopeState, err := ScopeStateInTx(tx, r.source.ScopeID)
 			if err != nil {
 				return err
@@ -454,4 +473,3 @@ func randomToken() (string, error) {
 	}
 	return hex.EncodeToString(b[:]), nil
 }
-func scanError(code string) error { return fmt.Errorf("%w: %s", extension.ErrInvalid, code) }

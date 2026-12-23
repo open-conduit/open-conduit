@@ -29,14 +29,19 @@ const (
 	// IngressFailureProvider: the provider authored its own code (an
 	// extension.OperationError), such as an upstream API refusal.
 	IngressFailureProvider = "provider"
+	// IngressFailureScan: the provider answered, but the host can't take
+	// the scan as the whole source: it outgrew a limit, or an item changed
+	// while it was read.
+	IngressFailureScan = "scan"
 )
 
 // ingressFailureMessageLimit bounds a recorded failure message.
 const ingressFailureMessageLimit = 256
 
 // IngressFailure is what a provider reported when its reconcile page
-// failed: its class, its code and a bounded message. Code and Message come
-// only from authored errors (protocol.Encode), which are secret-free by
+// failed, or what the host found wrong with the scan (IngressFailureScan):
+// its class, its code and a bounded message. A provider's Code and Message
+// come only from authored errors (protocol.Encode), which are secret-free by
 // contract; an unauthored error's own text is never recorded.
 type IngressFailure struct {
 	Class   string `json:"class"`
