@@ -382,11 +382,24 @@ func (c *ConfigService) DiskStatus() string {
 // their folders; a folder that has gone keeps the committed generation's
 // scopes, disabled.
 func (c *ConfigService) Validate(data []byte) (*config.Snapshot, error) {
+	return c.validate(data, false)
+}
+
+// ValidateCommitted is Validate for a caller who may not apply config: it
+// reads no included folder but those the committed generation has scopes
+// from.
+func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error) {
+	return c.validate(data, true)
+}
+
+func (c *ConfigService) validate(data []byte, committedOnly bool) (*config.Snapshot, error) {
 	var previous []byte
 	if current, _ := c.Current(); current != nil {
 		previous = current.Normalized
 	}
-	return config.ValidateFile(data, c.registry, c.includes(previous))
+	inc := c.includes(previous)
+	inc.CommittedOnly = committedOnly
+	return config.ValidateFile(data, c.registry, inc)
 }
 
 // includes resolves include paths against the config file's directory, as

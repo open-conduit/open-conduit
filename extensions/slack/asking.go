@@ -1,10 +1,12 @@
 package slack
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -42,8 +44,10 @@ type asked struct {
 }
 
 // laidOut is a request's message: its notification text, its blocks, and
-// the blocks without its buttons, kept to say how it ended.
+// the blocks without its buttons, kept to say how it ended. id is the
+// prompt's intent ID.
 type laidOut struct {
+	id     string
 	text   string
 	blocks []map[string]any
 	shown  []map[string]any
@@ -97,6 +101,16 @@ func mentionAll(people []string) string {
 		return strings.Join(ms, "")
 	}
 	return strings.Join(ms[:len(ms)-1], ", ") + " and " + ms[len(ms)-1]
+}
+
+// name is what a asks, in one line: what the agent wants to do, its
+// question, or the offer's label.
+func (a asked) name() string {
+	s := a.offer.Label
+	if a.request != nil && a.request.Wording != nil {
+		s = cmp.Or(a.request.Wording.Wants, a.request.Wording.Question, s)
+	}
+	return extension.Clip(s, 200)
 }
 
 // layout is the message for a: false when it can't be prompted (no
@@ -182,9 +196,18 @@ func (a asked) layout() (laidOut, bool) {
 		for i, c := range o.Choices {
 			labels[i] = "*" + escape(clipRunes(w.ChoiceWording(c).Label, 75)) + "*"
 		}
-		line := "Reply in this thread with " + orAll(labels) + " to answer."
-		blocks = append(blocks, map[string]any{"type": "context", "elements": []map[string]any{{"type": "mrkdwn", "text": clipRunes(line, 2000)}}})
-		return laidOut{text: clipRunes(text, maxSection), blocks: blocks, shown: shown}, true
+		context := func(line string) []map[string]any {
+			return append(slices.Clone(blocks), map[string]any{"type": "context", "elements": []map[string]any{{"type": "mrkdwn", "text": clipRunes(line, 2000)}}})
+		}
+		// The ID is of the prompt with this shorter line, as releases before
+		// the code was shown laid it out, so an upgrade doesn't post an open
+		// prompt again. The line posted names what the reply answers, and
+		// the code that says which prompt a reply means when the thread has
+		// more than one open.
+		id := a.promptID(context("Reply in this thread with " + orAll(labels) + " to answer."))
+		code := replyCode(id)
+		line := "Reply in this thread with " + orAll(labels) + " to answer “" + escape(a.name()) + "”. If more than one request is open here, add this one's code: *" + escape(clipRunes(w.ChoiceWording(o.Choices[0]).Label, 75)) + " " + code + "*."
+		return laidOut{id: id, text: clipRunes(text, maxSection), blocks: context(line), shown: shown}, true
 	}
 	var buttons []map[string]any
 	for i, c := range o.Choices {
@@ -214,7 +237,7 @@ func (a asked) layout() (laidOut, bool) {
 		buttons = append(buttons, button)
 	}
 	blocks = append(blocks, map[string]any{"type": "actions", "elements": buttons})
-	return laidOut{text: clipRunes(text, maxSection), blocks: blocks, shown: shown}, true
+	return laidOut{id: a.promptID(blocks), text: clipRunes(text, maxSection), blocks: blocks, shown: shown}, true
 }
 
 // answerer is who settled a request, as Slack shows them: a Slack person
@@ -370,7 +393,7 @@ func (p *Projector) closePrompts(ctx context.Context, limit int) (int, []string,
 			if found, err := p.get(tx, o.key, &cur); err != nil || !found {
 				return err
 			}
-			cur.Closed = true
+			cur.Closed, cur.SettledAt = true, p.o.Now().UTC()
 			return p.put(tx, o.key, cur)
 		}); err != nil {
 			return n, codes, err

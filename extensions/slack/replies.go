@@ -1,11 +1,15 @@
 package slack
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -16,7 +20,11 @@ import (
 // names its choices and asks for a reply in the thread. A person's reply
 // there that says one of them, and nothing else, answers the prompt's
 // action through Host.Act as that person, slack:<user>, exactly as a press
-// would. The action's provider still decides whether they may. They are
+// would. When the reply could answer more than one prompt open in the
+// thread, it answers none, and its author is told what to say to answer
+// each: a prompt's choice with the prompt's code (replyCode), which its
+// message shows too. The action's provider still decides whether they may.
+// They are
 // told the outcome in a message only they see. The reply is still the
 // thread's message, delivered to the Work as any other.
 //
@@ -28,9 +36,11 @@ import (
 // promptReplies is the action a prompt without buttons is answered through,
 // and its choices.
 type promptReplies struct {
-	Provider string         `json:"provider"`
-	Action   string         `json:"action"`
-	Choices  []promptChoice `json:"choices"`
+	Provider string `json:"provider"`
+	Action   string `json:"action"`
+	// Name is what the prompt asks, in one line.
+	Name    string         `json:"name,omitempty"`
+	Choices []promptChoice `json:"choices"`
 }
 
 // promptChoice is one of a prompt's choices: the input it answers with and
@@ -60,23 +70,111 @@ func replyWords(text, botUser string) string {
 	return strings.ToLower(strings.Trim(text, " \t\r\n.!*_`\"'"))
 }
 
-// choose is the choice text names, by its label or its input; false when
-// it names none, or more than one.
-func (r *promptReplies) choose(text, botUser string) (promptChoice, bool) {
-	said := replyWords(text, botUser)
+// replyCode is the short code that tells a prompt, by its intent ID, from
+// the others in its thread.
+func replyCode(id string) string { return digest(id)[:4] }
+
+// choose is the choice text names, by its label or its input, alone or
+// followed by code (coded); false when it names none, or more than one.
+func (r *promptReplies) choose(text, botUser, code string) (c promptChoice, coded, ok bool) {
+	said := strings.Join(strings.Fields(replyWords(text, botUser)), " ")
 	if said == "" {
-		return promptChoice{}, false
+		return promptChoice{}, false, false
 	}
-	var found []promptChoice
-	for _, c := range r.Choices {
-		if replyWords(c.Label, "") == said || replyWords(c.Input, "") == said {
-			found = append(found, c)
+	n := 0
+	for _, x := range r.Choices {
+		label, input := replyWords(x.Label, ""), replyWords(x.Input, "")
+		if with := said == label+" "+code || said == input+" "+code; with || said == label || said == input {
+			c, coded = x, with
+			n++
 		}
 	}
-	if len(found) != 1 {
-		return promptChoice{}, false
+	return c, coded && n == 1, n == 1
+}
+
+// openPrompt is a prompt a reply may answer, or one settled since the reply
+// was written.
+type openPrompt struct {
+	key string
+	rec intentRecord
+}
+
+func (o *openPrompt) settled() bool { return o.rec.Answered || o.rec.Closed }
+
+// target is the action an answer to a prompt goes to.
+type target struct {
+	work             domain.ID
+	provider, action string
+}
+
+// match is a prompt a reply names a choice of.
+type match struct {
+	prompt *openPrompt
+	choice promptChoice
+}
+
+// matches are the prompts a message could answer: those its thread had open
+// when it was written and one of whose choices it says, or only the one
+// whose code it gives. A prompt settled since counts, as the message may
+// have meant it. Of the prompts for one action of one Work only the latest
+// does, since the action answers whatever that Work asks now.
+func matches(prompts []openPrompt, pl MessagePayload, botUser string) []match {
+	latest := map[target]*openPrompt{}
+	for i := range prompts {
+		o := &prompts[i]
+		if o.rec.Channel != pl.Channel || o.rec.Thread != pl.Thread || o.rec.TS != "" && !tsAfter(pl.TS, o.rec.TS) ||
+			o.settled() && tsAfter(pl.TS, slackTS(o.rec.SettledAt)) {
+			continue
+		}
+		t := target{o.rec.Work, o.rec.Replies.Provider, o.rec.Replies.Action}
+		if was := latest[t]; was == nil || o.rec.CreatedAt.After(was.rec.CreatedAt) {
+			latest[t] = o
+		}
 	}
-	return found[0], true
+	var bare, coded []match
+	for i := range prompts {
+		o := &prompts[i]
+		if latest[target{o.rec.Work, o.rec.Replies.Provider, o.rec.Replies.Action}] != o {
+			continue
+		}
+		c, code, ok := o.rec.Replies.choose(pl.Text, botUser, replyCode(o.rec.ID))
+		switch {
+		case ok && code:
+			coded = append(coded, match{o, c})
+		case ok:
+			bare = append(bare, match{o, c})
+		}
+	}
+	if len(coded) > 0 {
+		return coded
+	}
+	return bare
+}
+
+// slackTS is t as a Slack timestamp.
+func slackTS(t time.Time) string {
+	return fmt.Sprintf("%d.%06d", t.Unix(), t.Nanosecond()/1000)
+}
+
+// askWhich tells a reply's author that it could answer more than one
+// prompt, so it answered none, and what to say to answer each still open.
+func (p *Projector) askWhich(ctx context.Context, pl MessagePayload, found []match) error {
+	lines := []string{"That could answer more than one request in this thread, so it answered none. Reply with the one you mean:"}
+	for _, m := range found {
+		if m.prompt.settled() {
+			continue
+		}
+		r, code := m.prompt.rec.Replies, replyCode(m.prompt.rec.ID)
+		says := make([]string, len(r.Choices))
+		for i, c := range r.Choices {
+			says[i] = "*" + escape(clipRunes(c.Label, 75)) + " " + code + "*"
+		}
+		lines = append(lines, "• "+orAll(says)+": "+escape(cmp.Or(r.Name, r.Action)))
+	}
+	if p.o.Settings.Projection.DryRun {
+		return nil
+	}
+	return p.o.Client.PostEphemeral(ctx, Ephemeral{Channel: pl.Channel, User: pl.User, ThreadTS: pl.Thread, Text: clipRunes(strings.Join(lines, "\n"), maxSection)})
 }
 
 // tsAfter reports whether Slack timestamp a is later than b.
@@ -106,14 +204,11 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 	if p.o.Settings.Presses() || p.o.Act == nil || limit <= 0 {
 		return 0, nil, nil
 	}
-	type open struct {
-		key string
-		rec intentRecord
-	}
-	var prompts []open
+	var prompts []openPrompt
 	var cur sequenceCursor
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		prompts, cur = nil, sequenceCursor{}
+		waiting := false
 		if _, err := p.get(tx, repliesCursor, &cur); err != nil {
 			return err
 		}
@@ -130,13 +225,19 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 		// attempted, and holds it.
 		for _, row := range rows {
 			var rec intentRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Replies != nil && !rec.Answered && !rec.Closed && rec.State != IntentFailed && rec.State != IntentPending {
-				prompts = append(prompts, open{row.Key, rec})
+			if json.Unmarshal(row.Value, &rec) == nil && rec.Replies != nil && rec.State != IntentFailed && rec.State != IntentPending {
+				o := openPrompt{row.Key, rec}
+				if o.settled() && rec.SettledAt.IsZero() {
+					continue // Settled by a release that didn't say when.
+				}
+				prompts = append(prompts, o)
+				waiting = waiting || !o.settled()
 			}
 		}
-		if len(prompts) > 0 {
+		if waiting {
 			return nil
 		}
+		prompts = nil
 		// With no prompt open, no reply read so far can answer one: a
 		// prompt is answered only by a reply after it. The cursor moves to
 		// the head, so a prompt that opens later reads only what comes
@@ -174,34 +275,35 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 				cur.After = a.Sequence
 				continue
 			}
-			for i := range prompts {
-				o := &prompts[i]
-				if o.rec.Answered || o.rec.Channel != pl.Channel || o.rec.Thread != pl.Thread || o.rec.TS != "" && !tsAfter(pl.TS, o.rec.TS) {
-					continue
-				}
-				c, ok := o.rec.Replies.choose(pl.Text, p.o.Settings.BotUser)
-				if !ok {
-					continue
-				}
-				n++
-				v := buttonValue{Work: o.rec.Work, Provider: o.rec.Replies.Provider, Action: o.rec.Replies.Action, Input: c.Input}
-				taken, err := p.answer(ctx, v, pl.User, pl.Channel, pl.Thread, "reply/"+pl.User+"/"+pl.TS, "")
+			found := matches(prompts, pl, p.o.Settings.BotUser)
+			if len(found) == 0 || !slices.ContainsFunc(found, func(m match) bool { return !m.prompt.settled() }) {
+				cur.After = a.Sequence
+				continue
+			}
+			n++
+			var taken bool
+			var err error
+			if len(found) > 1 {
+				taken, err = true, p.askWhich(ctx, pl, found)
+			} else {
+				o := found[0].prompt
+				v := buttonValue{Work: o.rec.Work, Provider: o.rec.Replies.Provider, Action: o.rec.Replies.Action, Input: found[0].choice.Input}
+				taken, err = p.answer(ctx, v, pl.User, pl.Channel, pl.Thread, "reply/"+pl.User+"/"+pl.TS, "")
 				if taken {
-					o.rec.Answered = true
-					if e := p.markAnswered(ctx, o.key); e != nil {
+					o.rec.Answered, o.rec.SettledAt = true, p.o.Now().UTC()
+					if e := p.markAnswered(ctx, o.key, o.rec.SettledAt); e != nil {
 						return n, codes, e
 					}
 				}
-				if err != nil {
-					var rate *RateLimitError
-					if errors.As(err, &rate) || errors.Is(err, ErrCredential) || !taken {
-						// Not taken, or Slack is refusing for now: the
-						// reply is read again next pass.
-						return n, append(codes, "prompt_reply:"+ErrorCode(err)), save()
-					}
-					codes = append(codes, "prompt_reply:"+ErrorCode(err))
+			}
+			if err != nil {
+				var rate *RateLimitError
+				if errors.As(err, &rate) || errors.Is(err, ErrCredential) || !taken {
+					// Not taken, or Slack is refusing for now: the reply is
+					// read again next pass.
+					return n, append(codes, "prompt_reply:"+ErrorCode(err)), save()
 				}
-				break
+				codes = append(codes, "prompt_reply:"+ErrorCode(err))
 			}
 			cur.After = a.Sequence
 		}
@@ -212,14 +314,14 @@ func (p *Projector) answerReplies(ctx context.Context, limit int) (int, []string
 	return n, codes, save()
 }
 
-// markAnswered records that a reply answered the prompt at key.
-func (p *Projector) markAnswered(ctx context.Context, key string) error {
+// markAnswered records that a reply answered the prompt at key, and when.
+func (p *Projector) markAnswered(ctx context.Context, key string, at time.Time) error {
 	return p.transact(ctx, func(tx storage.Tx) error {
 		var rec intentRecord
 		if found, err := p.get(tx, key, &rec); err != nil || !found {
 			return err
 		}
-		rec.Answered = true
+		rec.Answered, rec.SettledAt = true, at
 		return p.put(tx, key, rec)
 	})
 }

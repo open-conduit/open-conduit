@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -920,5 +921,36 @@ func TestUnsavedNamesWorkThatExistsOnlyHere(t *testing.T) {
 	}
 	if len(got) != 2 || got[committed.Ref] != keptUnpushed || got[edited.Ref] != keptUncommitted {
 		t.Fatalf("unsaved %+v (clean is %s)", found, clean.Ref)
+	}
+}
+
+// A pipe or a link out of the workspace where a copied or watched file goes
+// neither holds the acquisition nor is read; a watched link still counts by
+// where it points.
+func TestWorkspaceFilesAreNotTrusted(t *testing.T) {
+	f := newFixture(t)
+	write(t, f.root, ".env.local", "A=1")
+	c := cfg(map[string]any{"mode": "work", "copy": []string{".env.local"}, "setup": "echo ran >> setup.log", "setup_when": []string{"lock.txt"}})
+	r, err := f.acquire(owner("w1", "x1"), c, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".env.local", "lock.txt"} {
+		if err := os.Remove(filepath.Join(r.Dir, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(filepath.Join(r.Dir, name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { _, err := f.acquire(owner("w1", "x2"), c, "", nil); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("a pipe in the workspace held the acquisition")
 	}
 }

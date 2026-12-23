@@ -11,7 +11,7 @@ import (
 // marked by a line people can read, naming the Work and the intent, by which
 // an ambiguous post is found again.
 var (
-	conduitMark = regexp.MustCompile(`^(?:[^\w>]|_)*open-conduit((?: [a-z]+=[A-Za-z0-9_.:/@-]+)+)[\W_]*$`)
+	conduitMark = regexp.MustCompile(`^[\s*_\\]*open-conduit((?: [a-z]+=[A-Za-z0-9_.:/@-]+)+)[\s*_\\]*$`)
 	markAttr    = regexp.MustCompile(`([a-z]+)=([A-Za-z0-9_.:/@-]+)`)
 	markValue   = regexp.MustCompile(`^[A-Za-z0-9_.:/@-]{1,200}$`)
 )

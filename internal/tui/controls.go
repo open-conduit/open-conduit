@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/internal/cli"
+	"github.com/open-conduit/open-conduit/internal/cli/runview"
 )
 
 // Controls are the operator actions the view offers when its source
@@ -391,7 +393,7 @@ func StuckText(stuck []client.Event) string {
 				state += fmt.Sprintf(" after %d attempt(s)", r.Attempts)
 			}
 		}
-		fmt.Fprintf(&b, "  %-18s %s %s\n", e.Type, e.ID, state)
+		fmt.Fprintf(&b, "  %-18s %s %s\n", e.Type, e.ID, printable(state))
 	}
 	return b.String()
 }
@@ -444,13 +446,13 @@ func WorkContext(w *client.Work, waits []client.Wait) string {
 	var b strings.Builder
 	b.WriteString("\nWork " + w.ID + "  " + w.State + "  revision " + w.Revision + "\n")
 	for _, k := range w.CorrelationKeys {
-		fmt.Fprintf(&b, "  %-18s %s\n", "key", k.Source+" "+k.ExternalID)
+		fmt.Fprintf(&b, "  %-18s %s\n", "key", printable(k.Source+" "+k.ExternalID))
 	}
 	if w.Hold != nil {
-		fmt.Fprintf(&b, "  %-18s %s\n", "held", strings.TrimSpace(w.Hold.Reason+" since "+w.Hold.At))
+		fmt.Fprintf(&b, "  %-18s %s\n", "held", printable(strings.TrimSpace(w.Hold.Reason+" since "+w.Hold.At)))
 	}
 	for _, a := range w.Annotations {
-		fmt.Fprintf(&b, "  %-18s %s\n", a.Name, a.Value)
+		fmt.Fprintf(&b, "  %-18s %s\n", printable(a.Name), printable(a.Value))
 	}
 	sort.SliceStable(waits, func(i, j int) bool { return waits[i].CreatedAt < waits[j].CreatedAt })
 	for _, wt := range waits {
@@ -474,18 +476,18 @@ func WorkContext(w *client.Work, waits []client.Wait) string {
 func PanelText(panels []client.Panel, actions []targeted) string {
 	var b strings.Builder
 	for _, p := range panels {
-		b.WriteString("\n" + boldS.Render(p.Title) + dimS.Render("  "+p.Provider) + "\n")
+		b.WriteString("\n" + boldS.Render(printable(p.Title)) + dimS.Render("  "+p.Provider) + "\n")
 		for _, sec := range p.Sections {
 			if sec.Title != "" {
-				b.WriteString("  " + boldS.Render(sec.Title) + "\n")
+				b.WriteString("  " + boldS.Render(printable(sec.Title)) + "\n")
 			}
 			if sec.Text != "" {
 				for _, l := range strings.Split(sec.Text, "\n") {
-					b.WriteString("  " + l + "\n")
+					b.WriteString("  " + printable(l) + "\n")
 				}
 			}
 			for _, f := range sec.Fields {
-				fmt.Fprintf(&b, "  %-18s %s\n", f.Name, f.Value)
+				fmt.Fprintf(&b, "  %-18s %s\n", printable(f.Name), printable(f.Value))
 			}
 			if t := sec.Table; t != nil {
 				b.WriteString(tableText(*t))
@@ -495,22 +497,22 @@ func PanelText(panels []client.Panel, actions []targeted) string {
 				if who == "" {
 					who = map[string]string{"operator": "You", "participant": "Agent", "agent": "Agent", "note": "Note"}[m.From]
 				}
-				b.WriteString("  " + boldS.Render(who) + "\n")
+				b.WriteString("  " + boldS.Render(printable(who)) + "\n")
 				for _, l := range strings.Split(m.Text, "\n") {
-					b.WriteString("    " + l + "\n")
+					b.WriteString("    " + printable(l) + "\n")
 				}
 				if m.Chosen != "" {
-					b.WriteString("    " + dimS.Render("answered: "+m.Chosen) + "\n")
+					b.WriteString("    " + dimS.Render("answered: "+printable(m.Chosen)) + "\n")
 				}
 			}
 			for _, l := range sec.Links {
-				b.WriteString("  " + l.Label + "  " + dimS.Render(l.URL) + "\n")
+				b.WriteString("  " + printable(l.Label) + "  " + dimS.Render(printable(l.URL)) + "\n")
 			}
 			var keys []string
 			for _, a := range sec.Actions {
 				for i, it := range actions {
 					if i < 9 && it.action.Provider == a.Provider && it.action.ID == a.ID {
-						keys = append(keys, fmt.Sprintf("%d %s", i+1, a.Label))
+						keys = append(keys, fmt.Sprintf("%d %s", i+1, printable(a.Label)))
 					}
 				}
 			}
@@ -522,8 +524,22 @@ func PanelText(panels []client.Panel, actions []targeted) string {
 	return b.String()
 }
 
+// printable is text from an agent or a service, safe to print.
+func printable(s string) string { return runview.Printable(s) }
+
 // tableText lays a panel table out in padded columns.
 func tableText(t client.PanelTable) string {
+	clean := func(cells []string) []string {
+		out := make([]string, len(cells))
+		for i, c := range cells {
+			out[i] = printable(c)
+		}
+		return out
+	}
+	t.Columns, t.Rows = clean(t.Columns), slices.Clone(t.Rows)
+	for i, r := range t.Rows {
+		t.Rows[i] = clean(r)
+	}
 	width := make([]int, len(t.Columns))
 	for i, c := range t.Columns {
 		width[i] = len([]rune(c))

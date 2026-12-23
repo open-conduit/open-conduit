@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -247,19 +248,67 @@ type callMark struct {
 	Schema  string          `json:"schema,omitempty"`
 	Kept    bool            `json:"kept,omitempty"`
 	Task    string          `json:"task,omitempty"`
+	// Input is the hash of the call's input, so another call under its
+	// request ID isn't answered with its result.
+	Input string `json:"input,omitempty"`
 }
 
 const maxKeptOutput = 256 << 10
 
+// markKey is a call's mark: request IDs are each Work's own.
 func markKey(c Call) string {
-	sum := sha256.Sum256([]byte(string(c.Scope) + "\x00" + c.Entry + "\x00" + c.Operation + "\x00" + c.RequestID))
+	return hashParts(string(c.Scope), c.Entry, c.Operation, c.RequestID, string(c.Work))
+}
+
+// earlierMarkKey is a call's mark as releases before the key named the Work
+// kept it.
+func earlierMarkKey(c Call) string {
+	return hashParts(string(c.Scope), c.Entry, c.Operation, c.RequestID)
+}
+
+// errMarked and errUnmarked end an Update that only looks for a mark,
+// writing nothing.
+var errMarked, errUnmarked = errors.New("marked"), errors.New("unmarked")
+
+func hashParts(parts ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(sum[:])
+}
+
+// inputHash identifies a call's input, whatever its whitespace or key order.
+func inputHash(in domain.Payload) string {
+	data := in.Data
+	var v any
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if d.Decode(&v) == nil {
+		if b, err := json.Marshal(v); err == nil {
+			data = b
+		}
+	}
+	return hashParts(in.Schema, string(data))
 }
 
 // mark records that a call is being sent, before it is. A request already
 // marked isn't sent again: done reports that, with the answer it had, or
 // a refusal when its outcome was never recorded or not kept.
 func (b *Bridge) mark(ctx context.Context, h Host, c Call) (out domain.Payload, err error, done bool) {
+	// A call an earlier release sent may be this one, or another Work's
+	// under the same request ID. Its mark doesn't say, so it is neither
+	// answered from nor sent. Such marks are swept within days.
+	switch err := h.Update(ctx, CallsNamespace, earlierMarkKey(c), func(_ []byte, found bool) ([]byte, error) {
+		if found {
+			return nil, errMarked
+		}
+		return nil, errUnmarked
+	}); {
+	case errors.Is(err, errUnmarked):
+	case !errors.Is(err, errMarked):
+		return domain.Payload{}, refuse("server_unavailable", "the call couldn't be checked before it was sent, so it wasn't sent"), true
+	default:
+		return domain.Payload{}, refuse("unknown_outcome", "a call under this request ID was sent before the daemon was upgraded, and whether it was this one isn't known, so it isn't sent again. Check the system it acts on before asking again with a new request"), true
+	}
+	input := inputHash(c.Input)
 	var prior *callMark
 	uerr := h.Update(ctx, CallsNamespace, markKey(c), func(old []byte, found bool) ([]byte, error) {
 		if found {
@@ -271,13 +320,15 @@ func (b *Bridge) mark(ctx context.Context, h Host, c Call) (out domain.Payload, 
 			return old, nil
 		}
 		prior = nil
-		return json.Marshal(callMark{At: b.o.Now().UTC().Format(time.RFC3339)})
+		return json.Marshal(callMark{At: b.o.Now().UTC().Format(time.RFC3339), Input: input})
 	})
 	switch {
 	case uerr != nil:
 		return domain.Payload{}, refuse("server_unavailable", "the call couldn't be recorded before it was sent, so it wasn't sent"), true
 	case prior == nil:
 		return domain.Payload{}, nil, false
+	case prior.Input != input:
+		return domain.Payload{}, refuse("request_id_reused", "this request ID was used for the same tool with a different input, so this call wasn't sent; ask again with a new request ID"), true
 	case !prior.Done:
 		return domain.Payload{}, refuse("unknown_outcome", "this call was sent to the MCP server once already and its outcome wasn't recorded; the tool isn't marked retry_safe, so it isn't sent again. Check the system it acts on before asking again with a new request"), true
 	case prior.Code != "":
@@ -299,7 +350,7 @@ func (b *Bridge) settle(ctx context.Context, h Host, c Call, out domain.Payload,
 	if err != nil && (!errors.As(err, &oe) || oe.Code == "server_unavailable") {
 		return
 	}
-	m := callMark{At: b.o.Now().UTC().Format(time.RFC3339), Done: true}
+	m := callMark{At: b.o.Now().UTC().Format(time.RFC3339), Done: true, Input: inputHash(c.Input)}
 	if oe != nil {
 		m.Code, m.Message = oe.Code, oe.Message
 	} else if len(out.Data) <= maxKeptOutput {

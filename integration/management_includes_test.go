@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/config"
 )
 
 // includesConfig attaches two submitted includes, web and api, under the
@@ -224,4 +226,45 @@ func mustValidate(t *testing.T, c *client.Client, text []byte) string {
 		t.Fatal(err)
 	}
 	return v.CandidateHash
+}
+
+// A viewer's validate reads no folder of the caller's choosing: an include
+// the active config has no scopes from is refused alike whether or not the
+// folder is there, though an administrator may validate it.
+func TestManagementViewerValidatesOnlyActiveIncludes(t *testing.T) {
+	h := newManagementHarnessWith(t, managementConfig, nil)
+	ctx := context.Background()
+	owner := h.operatorClient()
+	cred, err := owner.AddOperator(ctx, "vera", "view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vera, err := client.New(h.endpoint, cred.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(t.TempDir(), "web")
+	if err := os.MkdirAll(filepath.Join(folder, ".open-conduit"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fragment := `{"version": 1, "scopes": [{"id": "web", "name": "Web",
+		"bindings": [{"name": "run", "executor": "fixture", "requires": {"toolbelt": "cli"}, "operations": ["emit"], "secret_names": ["api"], "config": {}}],
+		"routes": [{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": {}}]}]}`
+	if err := os.WriteFile(filepath.Join(folder, config.FragmentFile), []byte(fragment), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	with := func(path string) json.RawMessage {
+		return json.RawMessage(strings.Replace(managementConfig, `"connections": [],`, `"connections": [], "includes": [{"path": "`+path+`", "parent": "ops"}],`, 1))
+	}
+	if v, err := owner.ValidateConfig(ctx, with(folder)); err != nil || !v.Valid {
+		t.Fatalf("the owner's validate: %+v %v", v, err)
+	}
+	if v, err := vera.ValidateConfig(ctx, json.RawMessage(managementConfig)); err != nil || !v.Valid {
+		t.Fatalf("a viewer's validate without includes: %+v %v", v, err)
+	}
+	_, there := vera.ValidateConfig(ctx, with(folder))
+	_, absent := vera.ValidateConfig(ctx, with(folder+"-absent"))
+	if there == nil || absent == nil || there.Error() != absent.Error() {
+		t.Fatalf("a viewer's include: %v, and one that isn't there: %v", there, absent)
+	}
 }

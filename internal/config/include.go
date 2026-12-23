@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,15 @@ type Includes struct {
 	// Previous is the committed generation's normalized document. Its scopes
 	// from a folder that has gone stand in for it, disabled.
 	Previous json.RawMessage
+	// CommittedOnly reads no folder but those Previous has scopes from,
+	// for a caller who may not choose what the daemon reads. Any other is
+	// refused alike, whether or not it is there.
+	CommittedOnly bool
+}
+
+// committed reports whether doc has scopes from folder.
+func committed(doc *Document, folder string) bool {
+	return doc != nil && slices.ContainsFunc(doc.Scopes, func(sc ScopeConfig) bool { return sc.Source == folder })
 }
 
 // FolderConfigurer is optionally implemented by an executor registration
@@ -117,6 +127,10 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 		folder, ok := includeFolder(in.Path, inc.Base)
 		if !ok {
 			c.fail(p+"/path", "invalid_value", "use an absolute folder, or one relative to the config file's directory")
+			continue
+		}
+		if inc.CommittedOnly && !committed(previous, folder) {
+			c.fail(p+"/path", "forbidden", "this folder isn't in the active config; validating a new include needs the configure role")
 			continue
 		}
 		if seen[folder] {

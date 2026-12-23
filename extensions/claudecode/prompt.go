@@ -2,8 +2,8 @@ package claudecode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -187,6 +187,9 @@ func renderEvent(e domain.Event) string {
 // checkout: <dir>/<playbook>.md.
 const AdditionsDir = ".open-conduit/playbooks"
 
+// maxAdditions is the most of a project's additions a turn is given.
+const maxAdditions = 128 << 10
+
 // projectAdditions reads a project's additions to a playbook from the turn's
 // working directory, without any frontmatter; empty when it has none. They
 // only ever add to the built-in playbook, never replace it.
@@ -194,7 +197,11 @@ func projectAdditions(root, playbook string) string {
 	if playbook == "" || playbook == "-" || root == "" {
 		return ""
 	}
-	data, err := os.ReadFile(filepath.Join(root, additionsFile(playbook)))
+	name := additionsFile(playbook)
+	data, err := extension.ReadWorkspaceFile(root, name, maxAdditions)
+	if errors.Is(err, extension.ErrFileTooLarge) {
+		return fmt.Sprintf("(Not loaded: %s is over the limit of %d KiB.)", name, maxAdditions>>10)
+	}
 	if err != nil {
 		return ""
 	}

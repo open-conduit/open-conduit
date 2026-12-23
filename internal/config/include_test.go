@@ -240,3 +240,32 @@ func TestStoredAndFileFormsStayApart(t *testing.T) {
 		t.Fatalf("includes accepted without the file: %v", err)
 	}
 }
+
+// CommittedOnly composes only the folders the committed generation has
+// scopes from, and refuses any other alike, whether or not it is there.
+func TestCommittedOnlyReadsNoOtherFolder(t *testing.T) {
+	base := t.TempDir()
+	in, other := filepath.Join(base, "in"), filepath.Join(base, "other")
+	writeFragment(t, in, fragment, 0o644)
+	writeFragment(t, other, strings.ReplaceAll(fragment, `"web"`, `"secret"`), 0o644)
+	reg := includeRegistry()
+	active, err := ValidateFile(central(in), reg, Includes{Base: base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := Includes{Base: base, Previous: active.Normalized, CommittedOnly: true}
+	if _, err = ValidateFile(central(in), reg, inc); err != nil {
+		t.Fatalf("the active include: %v", err)
+	}
+	refusal := func(folder string) Diagnostic {
+		_, err := ValidateFile(central(folder), reg, inc)
+		ds := diagnostics(t, err)
+		if len(ds) != 1 || ds[0].Code != "forbidden" {
+			t.Fatalf("%s: %+v", folder, ds)
+		}
+		return ds[0]
+	}
+	if there, absent := refusal(other), refusal(filepath.Join(base, "absent")); there != absent {
+		t.Fatalf("the refusal tells the folders apart: %+v %+v", there, absent)
+	}
+}

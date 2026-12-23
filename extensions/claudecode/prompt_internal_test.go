@@ -114,3 +114,28 @@ func TestSiteAdditions(t *testing.T) {
 		t.Fatal("additions without a file or a playbook")
 	}
 }
+
+// Additions are read only from the workspace itself, whatever a link there
+// says, and only up to a limit, past which the turn is told.
+func TestProjectAdditionsStayInTheWorkspace(t *testing.T) {
+	root, host := t.TempDir(), filepath.Join(t.TempDir(), "secret")
+	dir := filepath.Join(root, AdditionsDir)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(host, []byte("host only"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(host, filepath.Join(dir, "work-issue.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectAdditions(root, "work-issue"); got != "" {
+		t.Fatalf("read through a link: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "long.md"), []byte(strings.Repeat("x", maxAdditions+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := projectAdditions(root, "long"); !strings.HasPrefix(got, "(Not loaded: ") {
+		t.Fatalf("over the limit: %d bytes", len(got))
+	}
+}

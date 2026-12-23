@@ -137,17 +137,22 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 	return out, nil
 }
 
-// intent is a's prompt in a thread. It is keyed by what it shows, not by
-// the Wait: the same open question is prompted once however often the Work
-// waits, and a new question (new words, options or responders) is
-// prompted afresh.
+// promptID is the intent ID of a's prompt with these blocks. It is keyed by
+// what it shows, not by the Wait: the same open question is prompted once
+// however often the Work waits, and a new question (new words, options or
+// responders) is prompted afresh.
+func (a asked) promptID(blocks []map[string]any) string {
+	raw, _ := json.Marshal(blocks)
+	return "prompt/" + string(a.work) + "/" + a.offer.Provider + "/" + a.offer.ID + "/" + digest(string(raw))[:16]
+}
+
+// intent is a's prompt in a thread.
 func (a asked) intent(channel, thread, binding string) (Intent, bool) {
 	l, ok := a.layout()
 	if !ok {
 		return Intent{}, false
 	}
-	shown, _ := json.Marshal(l.blocks)
-	in := Intent{ID: "prompt/" + string(a.work) + "/" + a.offer.Provider + "/" + a.offer.ID + "/" + digest(string(shown))[:16],
+	in := Intent{ID: l.id,
 		Work: a.work, Channel: channel, Thread: thread, Text: l.text, Blocks: l.blocks, Binding: binding, Shown: l.shown}
 	if a.request != nil {
 		in.Asks = &promptAsks{Provider: a.offer.Provider, Request: a.request.ID}
@@ -157,7 +162,7 @@ func (a asked) intent(channel, thread, binding string) (Intent, bool) {
 		if a.request != nil {
 			w = a.request.Wording
 		}
-		r := &promptReplies{Provider: a.offer.Provider, Action: a.offer.ID}
+		r := &promptReplies{Provider: a.offer.Provider, Action: a.offer.ID, Name: a.name()}
 		for _, c := range a.offer.Choices {
 			r.Choices = append(r.Choices, promptChoice{Input: c, Label: w.ChoiceWording(c).Label})
 		}
