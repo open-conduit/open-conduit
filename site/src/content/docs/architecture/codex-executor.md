@@ -72,7 +72,10 @@ A structured turn (the default) passes `--output-schema` with the status schema:
 | The agent called `wait` through MCP | waiting (core converts the result and keeps its data); the wake resumes the thread as a new segment |
 | A status that isn't one of these, or none | failed (`no_status`) |
 | `turn.failed`, an error or a non-zero exit | failed (`error`) |
-| An error naming a usage, rate or quota limit | failed with `Result.RetryHint` and no reset time (`usage_limit`) |
+| An error naming a usage limit | failed with `Result.RetryHint` and no reset time (`usage_limit`) |
+| A brief rate limit (a 429) | failed (`rate_limit`), retried on the runtime's retry delays |
+| An exhausted quota or no credit | failed (`no_credit`), `Permanent` |
+| A refused key or login (a 401 or 403) | failed (`auth`), `Permanent` |
 | Interrupt or timeout | failed (`interrupted`, `timeout`) |
 
 A turn with a status records its data under `core.turn.v1`, which every projector reads and from which the host publishes the turn-ended Event. Any other result uses `open-conduit.codex.result.v1`. The fields are:
@@ -81,6 +84,7 @@ A turn with a status records its data under `core.turn.v1`, which every projecto
 - `report`, at most 20,000 bytes
 - `turns` and `tool_calls` (command, MCP, file-change and web-search items)
 - `tokens` (input, output and cached input, summed over the segment's turns), which also map to `extension.Usage`. Codex's `turn.completed` carries the thread's running total, so each turn is charged what it added: the total at launch is kept with the turn, and the total it ended with goes in the Work's thread record. A new thread, or a total that went down, starts again from nothing. A thread an earlier version recorded without a total is measured from the last `total_token_usage` in codex's session file, when it can be read
+- `detail` and `remedy`, for a `rate_limit`, `no_credit` or `auth` failure: what the provider said, with anything credential-shaped hidden, and what to do. The rules are the ones [Chat Completions](../chat-completions-executor/#failures-and-retries) uses (`extensions/modelprovider`), applied to the HTTP status and wording in the turn's error
 - `limited`, `exit_code`, `signal` and `injected`
 - the `transcript` (`application/x-ndjson`, codex's events) and `log` (stderr) artifact IDs
 - `workspace`
@@ -176,6 +180,7 @@ The config is strict and validated at load. Every field is optional:
   - the first turn on the playbook text, its arguments and inputs, and a later turn resuming the thread on the events since
   - the host's playbook directory when the binding names none
   - per-segment usage, the shared usage case (`TestUsageConformance`), and three turns on one thread adding up to its total across a restart (`TestThreadUsageIsEachTurnsOwn`)
+  - each provider refusal (`TestProviderRefusals`)
   - the MCP overrides, with no token in codex's arguments or environment
   - failures, a usage limit, a missing binary, a missing status and an unstructured turn
   - adoption by a second instance without a second launch, interrupt and lower-epoch refusal

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Status is the structured result a structured turn ends with: the state
@@ -125,7 +127,12 @@ type parsed struct {
 	Subtype  string
 	Limited  bool
 	ResetsAt *time.Time
-	Totals   *Totals
+	// Refusal is why the model provider refused the turn (modelprovider's
+	// reasons), "" when it didn't, and Permanent whether only a person can
+	// fix it.
+	Refusal   string
+	Permanent bool
+	Totals    *Totals
 }
 
 type result struct {
@@ -133,6 +140,7 @@ type result struct {
 	Subtype          string                    `json:"subtype"`
 	IsError          bool                      `json:"is_error"`
 	APIError         string                    `json:"api_error"`
+	APIErrorStatus   any                       `json:"api_error_status"`
 	Result           any                       `json:"result"`
 	SessionID        string                    `json:"session_id"`
 	TotalCostUSD     *float64                  `json:"total_cost_usd"`
@@ -374,7 +382,9 @@ func parse(stdout, stderr string, code *int, structured bool, now time.Time) par
 	p.Final = finalText(stdout)
 	p.Tokens, p.Models = usage(models, nil)
 	if r.IsError || (code != nil && *code != 0) {
-		p.Limited, p.ResetsAt = limitHit(r, stdout, now)
+		if p.Limited, p.ResetsAt = limitHit(r, stdout, now); !p.Limited && r.IsError {
+			p.Refusal, p.Permanent = refusal(r, stdout)
+		}
 		text := truncate(p.Text, 300)
 		// claude marks some failed turns "success", a limit hit among them: the
 		// text alone says what went wrong.
@@ -466,6 +476,51 @@ func limitHit(r *result, stdout string, now time.Time) (bool, *time.Time) {
 		resets = resetFromText(text, now)
 	}
 	return true, resets
+}
+
+// refusal is why the model provider refused the turn, "" when it didn't,
+// and whether only a person can fix it. The result carries the HTTP status;
+// claude's own name for the error, on its stand-in message, covers versions
+// that don't.
+func refusal(r *result, stdout string) (reason string, permanent bool) {
+	text, _ := r.Result.(string)
+	status := 0
+	if f, ok := r.APIErrorStatus.(float64); ok {
+		status = int(f)
+	}
+	if status != 0 {
+		reason = modelprovider.Classify(status, text)
+	} else {
+		switch apiErrorName(stdout) {
+		case "rate_limit":
+			reason = modelprovider.RateLimit
+		case "billing_error":
+			reason = modelprovider.NoCredit
+		case "authentication_failed":
+			reason = modelprovider.Auth
+		}
+	}
+	return reason, modelprovider.Permanent(reason, status)
+}
+
+// apiErrorName is claude's name for the API error that ended the turn: the
+// error on its last main-thread message, "" when that is no error.
+func apiErrorName(stdout string) string {
+	lines := strings.Split(stdout, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if !strings.Contains(lines[i], `"assistant"`) {
+			continue
+		}
+		var m struct {
+			Type   string  `json:"type"`
+			Parent *string `json:"parent_tool_use_id"`
+			Error  string  `json:"error"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &m) == nil && m.Type == "assistant" && m.Parent == nil {
+			return m.Error
+		}
+	}
+	return ""
 }
 
 type rateLimit struct {

@@ -42,6 +42,44 @@ func TestSharedUsageConformance(t *testing.T) {
 	conformance.RunExecutorUsage(t, conformance.UsageFixture{Executor: func() extension.Executor { return h.executor() }, Requests: turns})
 }
 
+// TestProviderRefusals: a brief rate limit is retried on the runtime's
+// delays and holds no other turn; no credit and a bad key are for a person,
+// so they say so and spend no retries. Versions of claude that don't give
+// the HTTP status name the error instead.
+func TestProviderRefusals(t *testing.T) {
+	for _, old := range []string{"", "1"} {
+		for _, c := range []struct {
+			mode, reason, summary string
+			permanent             bool
+		}{
+			{"ratelimit", "rate_limit", "The model provider's rate limit was reached", false},
+			{"credit", "no_credit", "The model provider's account is out of credit", true},
+			{"badkey", "auth", "The model provider refused the API key", true},
+		} {
+			t.Run(c.mode+old, func(t *testing.T) {
+				h := newHarness(t)
+				h.mode(c.mode)
+				e := h.executor()
+				env := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_OLD": old}}
+				r, _ := h.request("work/r", "exec-r", 1, env)
+				res := h.run(e, r)
+				var d struct{ Reason, Detail, Remedy string }
+				if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
+					t.Fatal(err)
+				}
+				if res.Outcome.Kind != domain.OutcomeFailed || res.Outcome.Summary != c.summary || d.Reason != c.reason || d.Detail == "" || d.Remedy == "" || res.RetryHint != nil || res.Permanent != c.permanent {
+					t.Fatalf("%+v %s, hint %v, permanent %v", res.Outcome, res.Outcome.Data.Data, res.RetryHint, res.Permanent)
+				}
+				h.mode("review")
+				next, _ := h.request("work/other", "exec-other", 1, env)
+				if res := h.run(e, next); res.Outcome.Kind != domain.OutcomeHandoff {
+					t.Fatalf("the refusal held another turn: %+v", res.Outcome)
+				}
+			})
+		}
+	}
+}
+
 // TestSharedStateSweeperConformance: a segment directory of an execution
 // the host doesn't know is released, and a known one is kept.
 func TestSharedStateSweeperConformance(t *testing.T) {

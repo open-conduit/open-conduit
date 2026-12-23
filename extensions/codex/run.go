@@ -16,6 +16,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // run is one launched segment. done/state exist only in the instance that
@@ -287,6 +288,12 @@ type resultFields struct {
 	// finished) for projections; empty without a status.
 	Status string `json:"status,omitempty"`
 	Reason string `json:"reason"`
+	// Detail and Remedy explain a turn the model provider refused: what it
+	// said, with anything credential-shaped hidden, and what to do.
+	Detail string `json:"detail,omitempty"`
+	Remedy string `json:"remedy,omitempty"`
+	// permanent marks a failure trying again cannot cure.
+	permanent bool
 	// total is the thread's running token total once the segment ended.
 	total Tokens
 	// Report is the status's write-up for the operator.
@@ -388,6 +395,15 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 			f.Reason, f.Limited = "usage_limit", true
 			out, f, _, _ := failed(msg)
 			return out, f, &extension.RetryHint{}, nil
+		}
+		// Only what codex reported as the turn's error is the provider's; a
+		// line on stderr can be anyone's.
+		if reason, permanent := refusal(p.Error); reason != "" {
+			f.Reason, f.permanent = reason, permanent
+			f.Detail = truncate(modelprovider.Redact(msg), 1000)
+			var summary string
+			summary, f.Remedy = modelprovider.Explain(reason, "Set the key the binding gives codex again, or sign codex in again (codex login)")
+			return failed(summary)
 		}
 		return failed(msg)
 	}
@@ -506,7 +522,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 	}
 	outcome.Data = resultData(schema, f)
 	result.Outcome = outcome
-	result.Permanent = preset != nil && rn.permanent
+	result.Permanent = f.permanent || preset != nil && rn.permanent
 	result.RetryHint = hint
 	if err = writeJSON(filepath.Join(rn.dir, "result.json"), result); err != nil {
 		return extension.Result{}, err

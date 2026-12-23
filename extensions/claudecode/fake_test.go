@@ -27,7 +27,7 @@ import (
 // keeps it, and ends with a result whose totals are cumulative for the session
 // (0.50 USD and, by default, 10 uncached input, 5 output, 100 cache-read and 3
 // cache-write tokens per turn so far; FAKE_USAGE sets the four). The mode file
-// selects review, finished, limit, error or wait (block until released);
+// selects review, finished, limit, ratelimit, credit, badkey, error or wait (block until released);
 // the context file, the context its last main-thread call reports (1000 by
 // default).
 const fakeClaude = `#!/bin/sh
@@ -72,12 +72,23 @@ fi
 echo '{"type":"user","timestamp":"2026-10-25T10:00:00Z"}' >> "$t/$session.jsonl"
 turns=$(wc -l < "$t/$session.jsonl" | tr -d ' ')
 cost=$((turns * 50))
+# A refusal as claude 2 reports one; FAKE_OLD leaves out the HTTP status.
+refuse() {
+  status='"api_error_status":'$1','
+  [ -n "$FAKE_OLD" ] && status=
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"'"$3"'"}]},"error":"'"$2"'"}'
+  echo '{"type":"result","subtype":"success","is_error":true,'"$status"'"num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"'"$3"'"}'
+  exit 1
+}
 case "$mode" in
   error) echo "boom" >&2; exit 1 ;;
   limit)
     echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"${FAKE_RESET:-4102444800}"',"rateLimitType":"five_hour"}}'
     echo '{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"You have hit the limit"}'
     exit 1 ;;
+  ratelimit) refuse 429 rate_limit 'API Error: Request rejected (429) · This request would exceed your organization rate limit' ;;
+  credit) refuse 400 billing_error 'Credit balance is too low' ;;
+  badkey) refuse 401 authentication_failed 'Invalid API key · Fix external API key' ;;
   finished) state=finished ;;
   *) state=review ;;
 esac

@@ -499,6 +499,7 @@ func TestFailuresClassified(t *testing.T) {
 		{"no credit in a 200", answer{body: `{"error":{"code":402,"message":"Payment required"}}`}, "no_credit", false, true},
 		{"bad key in a 200", answer{body: `{"error":{"code":401,"message":"bad key"}}`}, "auth", false, true},
 		{"quota", answer{status: 429, body: `{"error":{"message":"You exceeded your current quota"}}`}, "no_credit", false, false},
+		{"no credit on a 400", answer{status: 400, body: `{"error":{"message":"Your credit balance is too low"}}`}, "no_credit", false, true},
 		{"model", answer{status: 404, body: `{"error":{"message":"no such model"}}`}, "not_found", false, true},
 		{"credit named on a 401", answer{status: 401, body: `{"error":{"message":"insufficient credit balance"}}`}, "no_credit", false, true},
 		{"credit named on a 401 in a 200", answer{body: `{"error":{"code":401,"message":"insufficient credit balance"}}`}, "no_credit", false, true},

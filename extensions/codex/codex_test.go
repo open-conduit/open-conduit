@@ -394,6 +394,44 @@ func TestThreadWithoutATotal(t *testing.T) {
 	}
 }
 
+// TestProviderRefusals: what codex 0.164.0 says for each refusal. A brief
+// limit is retried on the runtime's delays, a usage limit waits, and what
+// only a person can fix says so and spends no retries.
+func TestProviderRefusals(t *testing.T) {
+	f := newFixture(t)
+	e := f.executor()
+	for i, c := range []struct {
+		name, says, reason string
+		hint, permanent    bool
+	}{
+		{"brief rate limit", "exceeded retry limit, last status: 429 Too Many Requests", "rate_limit", false, false},
+		{"brief rate limit mid-stream", "stream disconnected before completion: Rate limit reached for gpt-5 on tokens per min", "rate_limit", false, false},
+		{"out of quota", "Quota exceeded. Check your plan and billing details.", "no_credit", false, true},
+		{"out of credit", "unexpected status 402 Payment Required: Insufficient credits, url: http://127.0.0.1/v1/responses", "no_credit", false, true},
+		{"bad key", "unexpected status 401 Unauthorized: Incorrect API key provided: sk-proj-abcd1234., url: http://127.0.0.1/v1/responses", "auth", false, true},
+		{"usage limit", "You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:46 PM.", "usage_limit", true, false},
+		{"server error", "unexpected status 503 Service Unavailable: billing is down, url: http://127.0.0.1/v1/responses", "error", false, false},
+		{"another error", "could not read billing/quota.go", "error", false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			res := run(t, e, request("work-r-"+strconv.Itoa(i), "exec-r-"+strconv.Itoa(i), f.config(nil, map[string]string{"FAKE_FAIL": c.says})))
+			var d struct{ Reason, Detail, Remedy string }
+			if err := json.Unmarshal(res.Outcome.Data.Data, &d); err != nil {
+				t.Fatal(err)
+			}
+			if res.Outcome.Kind != domain.OutcomeFailed || d.Reason != c.reason || (res.RetryHint != nil) != c.hint || res.Permanent != c.permanent {
+				t.Fatalf("%+v, hint %v, permanent %v", res.Outcome, res.RetryHint, res.Permanent)
+			}
+			if explained := c.reason != "error" && c.reason != "usage_limit"; (d.Remedy != "") != explained || (d.Detail != "") != explained {
+				t.Fatalf("detail %q, remedy %q", d.Detail, d.Remedy)
+			}
+			if strings.Contains(string(res.Outcome.Data.Data)+res.Outcome.Summary, "abcd1234") {
+				t.Fatalf("the outcome holds the key: %+v", res.Outcome)
+			}
+		})
+	}
+}
+
 // TestStateSweeperConformance: a run directory of an execution the host
 // doesn't know is released, and a known one is kept.
 func TestStateSweeperConformance(t *testing.T) {

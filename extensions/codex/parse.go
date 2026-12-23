@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Turn states, as Claude Code's executor reports them, so every projector
@@ -193,10 +197,39 @@ func readStatus(path string) *Status {
 	return nil
 }
 
-// limited reports a usage or rate limit in codex's error text.
+// limited reports a subscription's usage limit in codex's error text. Its
+// end can be hours away, unlike a rate limit's.
 func limited(text string) bool {
-	t := strings.ToLower(text)
-	return strings.Contains(t, "usage limit") || strings.Contains(t, "rate limit") || strings.Contains(t, "quota")
+	return strings.Contains(strings.ToLower(text), "usage limit")
+}
+
+// How codex words a provider's refusal: with the HTTP status ("unexpected
+// status 401 Unauthorized: …", "exceeded retry limit, last status: 429 Too
+// Many Requests"), or in words of its own.
+var (
+	refusedStatus = regexp.MustCompile(`(?:unexpected status|last status:) (\d{3})\b`)
+	refusedCredit = regexp.MustCompile(`(?i)quota exceeded|insufficient_quota|exceeded your current quota|out of credits`)
+	refusedLogin  = regexp.MustCompile(`(?i)please log out and sign in again`)
+	refusedRate   = regexp.MustCompile(`(?i)rate limit`)
+)
+
+// refusal is why the model provider refused a turn, from the error codex
+// reported (modelprovider's reasons), and whether only a person can fix it.
+// It is "" for any other error.
+func refusal(text string) (reason string, permanent bool) {
+	status := 0
+	switch m := refusedStatus.FindStringSubmatch(text); {
+	case m != nil:
+		status, _ = strconv.Atoi(m[1])
+		reason = modelprovider.Classify(status, text)
+	case refusedCredit.MatchString(text):
+		reason = modelprovider.NoCredit
+	case refusedLogin.MatchString(text):
+		reason = modelprovider.Auth
+	case refusedRate.MatchString(text):
+		reason = modelprovider.RateLimit
+	}
+	return reason, modelprovider.Permanent(reason, status)
 }
 
 // threadUsage is the context a thread's last model call left, in tokens,
