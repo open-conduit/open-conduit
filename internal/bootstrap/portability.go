@@ -36,7 +36,7 @@ var pathKeys = map[string]bool{"checkout": true, "dir": true, "read": true, "wri
 // portability is GET /portability.
 func (d *daemon) portability(ctx context.Context) (management.Portability, error) {
 	out := management.Portability{Secrets: []management.PortableSecret{}, Paths: []management.PortablePath{}, Workspaces: []management.PortableWorkspace{}, Packages: []management.PortablePackage{}, Directories: []management.PortableDirectory{}}
-	if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) (err error) {
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (err error) {
 		out.Drain, err = runtime.DrainStatusInTx(tx)
 		return err
 	}); err != nil {

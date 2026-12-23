@@ -110,7 +110,7 @@ type dutyClock struct {
 func (d *daemon) loadDuty(ctx context.Context, name string, at time.Time, interval time.Duration) (dutyRecord, error) {
 	r := dutyRecord{NextDue: at}
 	if d.coord != nil {
-		err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 			raw, e := tx.Get(dutyNamespace, name)
 			if errors.Is(e, storage.ErrNotFound) {
 				return nil
@@ -216,7 +216,7 @@ func (d *daemon) quiescence(ctx context.Context) (management.Quiescence, error) 
 	var timer time.Time
 	stored := map[string]dutyRecord{}
 	sleeps := map[string]taskSleep{}
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		clear(stored)
 		clear(sleeps)
 		q.Startup = nil

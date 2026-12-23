@@ -242,7 +242,7 @@ func issuedPrincipal(r issuerRecord, v verified, token string) principal {
 // their credentials.
 func IssuerTypes(ctx context.Context, store storage.Store, now func() time.Time) ([]string, error) {
 	var out []string
-	err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, store, now(), func(tx storage.Tx) error {
 		issuers, err := listIssuers(tx)
 		for _, r := range issuers {
 			if !slices.Contains(out, r.Type) {

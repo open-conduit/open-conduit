@@ -196,7 +196,7 @@ type rebuildRecord struct {
 }
 
 func (d *daemon) rebuildAttempt(ctx context.Context) (r rebuildRecord, found bool, err error) {
-	err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		r, found = rebuildRecord{}, false
 		raw, e := tx.Get(compactionNamespace, rebuildKey)
 		if errors.Is(e, storage.ErrNotFound) {
@@ -345,7 +345,7 @@ func (d *daemon) eventArchiveCheck(ctx context.Context) runtime.Check {
 		return runtime.Check{Name: name, Status: runtime.CheckInfo, Code: "off", Detail: "settings.archive_finished_days is unset, so Events stay in the live database"}
 	}
 	var r runtime.ArchiveRecord
-	if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		var err error
 		r, err = runtime.ArchiveRecordInTx(tx)
 		return err

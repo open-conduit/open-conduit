@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -71,7 +72,7 @@ func TestDependencyScanLeavesTheWriterFree(t *testing.T) {
 	timer.TimeTransactions(func(x storage.TransactionTiming) {
 		mu.Lock()
 		defer mu.Unlock()
-		if x.Rows > most.Rows {
+		if strings.HasPrefix(x.Name, "runtime.") && x.Rows > most.Rows {
 			most = x
 		}
 	})

@@ -80,7 +80,7 @@ func (r *Router) BackfillDisplays(ctx context.Context) (int, error) {
 	var done bool
 	var needs map[domain.ID]domain.Work
 	var keys map[domain.CorrelationKey]domain.ID
-	err := r.transact(ctx, nil, func(tx storage.Tx) error {
+	err := storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		needs, keys = map[domain.ID]domain.Work{}, map[domain.CorrelationKey]domain.ID{}
 		var marked struct{}
 		e := getJSON(tx, displayBackfillNamespace, marker, &marked)
@@ -111,7 +111,7 @@ func (r *Router) BackfillDisplays(ctx context.Context) (int, error) {
 	firsts := map[domain.ID]domain.ID{}
 	for after := uint64(0); len(needs) > 0; {
 		var page []domain.AcceptedEvent
-		if err = r.transact(ctx, nil, func(tx storage.Tx) error { var e error; page, e = tx.Events(after, 500); return e }); err != nil {
+		if err = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error { var e error; page, e = tx.Events(after, 500); return e }); err != nil {
 			return 0, err
 		}
 		if len(page) == 0 {
@@ -177,7 +177,7 @@ func (r *Router) BackfillDisplays(ctx context.Context) (int, error) {
 func (r *Router) historyDisplay(ctx context.Context, w domain.Work, events []domain.ID) *domain.WorkDisplay {
 	ask := func(id domain.ID, d *domain.WorkDisplay) *domain.WorkDisplay {
 		var s routeSnapshot
-		err := r.transact(ctx, nil, func(tx storage.Tx) error {
+		err := storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 			s = routeSnapshot{}
 			var e error
 			if s.event, e = tx.Event(id); e != nil {

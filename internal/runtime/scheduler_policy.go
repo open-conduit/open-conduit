@@ -417,6 +417,6 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 	})
 }
 func (s *Scheduler) RetryStatus(ctx context.Context, work domain.ID) (state RetryState, err error) {
-	err = s.transact(ctx, nil, func(tx storage.Tx) error { var er error; state, er = retryState(tx, work); return er })
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var er error; state, er = retryState(tx, work); return er })
 	return
 }

@@ -213,7 +213,7 @@ func VerifyBundle(ctx context.Context, bundle string, o cli.RestoreOptions) (cli
 
 func scopeIDs(ctx context.Context, store storage.Store) ([]string, error) {
 	var out []string
-	err := store.Transact(ctx, storage.Guard{Now: time.Now().UTC()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, store, time.Now().UTC(), func(tx storage.Tx) error {
 		out = nil
 		scopes, err := tx.ListScopes()
 		for _, s := range scopes {

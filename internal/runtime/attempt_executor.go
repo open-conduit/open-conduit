@@ -23,7 +23,7 @@ const executorBackfillPage = 200
 func (r *Router) BackfillExecutors(ctx context.Context) (int, error) {
 	const marker = "v1"
 	done := false
-	if err := r.transact(ctx, nil, func(tx storage.Tx) error {
+	if err := storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		var marked struct{}
 		e := getJSON(tx, executorBackfillNamespace, marker, &marked)
 		if done = e == nil; done || errors.Is(e, storage.ErrNotFound) {

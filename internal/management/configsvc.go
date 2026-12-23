@@ -241,7 +241,7 @@ func HasStoredGeneration(tx storage.Tx) (bool, error) {
 func StoredGeneration(ctx context.Context, store storage.Store, now func() time.Time) (uint64, []byte, error) {
 	var generation uint64
 	var normalized []byte
-	err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, store, now(), func(tx storage.Tx) error {
 		var err error
 		generation, normalized, err = StoredGenerationIn(tx)
 		return err
@@ -739,7 +739,7 @@ func (c *ConfigService) snapshotFor(generation string) *config.Snapshot {
 		return s
 	}
 	var data []byte
-	if c.store.Transact(context.Background(), storage.Guard{Now: c.now()}, func(tx storage.Tx) error {
+	if storage.View(context.Background(), c.store, c.now(), func(tx storage.Tx) error {
 		var e error
 		data, e = tx.Get(configNamespace, "generation/"+u64(n))
 		return e

@@ -1303,7 +1303,7 @@ func (s *Service) cancelTimer(ctx context.Context, p protocol.TimerCancelParams)
 		return protocol.Errorf(protocol.CodeUnsupported, "timers")
 	}
 	var own bool
-	err := s.deps.Store.Transact(ctx, storage.Guard{Now: s.deps.Now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
 		t, err := tx.Timer(domain.ID(p.ID))
 		if errors.Is(err, storage.ErrNotFound) {
 			own = true // cancelling an absent timer is a no-op
@@ -1326,7 +1326,7 @@ func (s *Service) cancelWork(ctx context.Context, p protocol.WorkCancelParams) (
 		return protocol.WorkCancelResult{}, protocol.Errorf(protocol.CodeUnsupported, "work.cancel")
 	}
 	var w domain.Work
-	err := s.deps.Store.Transact(ctx, storage.Guard{Now: s.deps.Now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
 		var err error
 		w, err = tx.Work(domain.ID(p.WorkID))
 		return err

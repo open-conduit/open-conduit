@@ -146,7 +146,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 	var s routeSnapshot
 	var waiting *traceWait
 	var wakes []traceWait
-	err := r.transact(ctx, nil, func(tx storage.Tx) error {
+	err := storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		s, waiting, wakes = routeSnapshot{}, nil, nil
 		if candidate != nil {
 			tx = candidateTx{Tx: tx, scopes: candidate}
@@ -268,7 +268,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 			if p.decision.Deliver == extension.DeliverCurrent {
 				// The successor runs where its predecessor did
 				// (deliveryRouteInTx).
-				if e = r.transact(ctx, nil, func(tx storage.Tx) error {
+				if e = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 					binding = p.selected.Binding
 					b, e := workBindingInTx(tx, *s.work)
 					if e == nil && b == "" {
@@ -339,7 +339,7 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 	var policy, reason string
 	var target *domain.Execution
 	var renews bool
-	if err = r.transact(ctx, nil, func(tx storage.Tx) error {
+	if err = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		var e error
 		if route, e = r.deliveryRouteInTx(tx, p, w, s.scope); e != nil {
 			return e
@@ -585,7 +585,7 @@ func (r *Router) SamplesCandidate(ctx context.Context, scopeID domain.ID, scopes
 
 func (r *Router) samples(ctx context.Context, scopeID domain.ID, candidate map[domain.ID]domain.Scope) ([]TraceSample, error) {
 	var s routeSnapshot
-	if err := r.transact(ctx, nil, func(tx storage.Tx) error {
+	if err := storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		s = routeSnapshot{}
 		if candidate != nil {
 			tx = candidateTx{Tx: tx, scopes: candidate}

@@ -53,7 +53,7 @@ func (d *WaitDriver) Derive(e domain.Event) error {
 func (d *WaitDriver) Retry(work, event domain.ID, manual bool) error {
 	if event == "" && !manual {
 		var found domain.Timer
-		err := d.Store.Transact(context.Background(), storage.Guard{Now: d.Clock.Now()}, func(tx storage.Tx) error {
+		err := storage.View(context.Background(), d.Store, d.Clock.Now(), func(tx storage.Tx) error {
 			timers, err := tx.ListTimers()
 			if err != nil {
 				return err

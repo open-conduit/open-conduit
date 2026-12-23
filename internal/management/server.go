@@ -1082,7 +1082,7 @@ func (s *Server) idempotent(c *call, rt *route) error {
 		return h[:]
 	}())
 	var prior *idemRecord
-	if err = s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+	if err = storage.View(c.ctx, s.o.Store, s.o.Now(), func(tx storage.Tx) error {
 		prior = nil
 		b, e := tx.Get(idempotencyNamespace, slot)
 		if errors.Is(e, storage.ErrNotFound) {

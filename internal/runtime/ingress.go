@@ -507,7 +507,7 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 	i.mu.RUnlock()
 	sort.Slice(regs, func(a, b int) bool { return regs[a].name < regs[b].name })
 	var out []IngressStatus
-	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, i.store, i.now(), func(tx storage.Tx) error {
 		out = []IngressStatus{}
 		for _, r := range regs {
 			var state ingressState

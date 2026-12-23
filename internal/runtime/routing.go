@@ -1458,11 +1458,11 @@ func (q QueuedWork) Oldest(work domain.ID) (QueuedInput, bool) {
 	return input, ok
 }
 func (r *Router) PendingInputs(ctx context.Context, work domain.ID) (out []QueuedInput, err error) {
-	err = r.transact(ctx, nil, func(tx storage.Tx) error { var e error; out, e = pendingInputs(tx, work); return e })
+	err = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error { var e error; out, e = pendingInputs(tx, work); return e })
 	return
 }
 func (r *Router) Intents(ctx context.Context, work domain.ID) (out []ControlIntent, err error) {
-	err = r.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		out = nil
 		entries, e := tx.List(intentNamespace, "")
 		if e != nil {
@@ -1495,7 +1495,7 @@ func RouteDecisionInTx(tx storage.Tx, event domain.ID) (RouteRecord, bool, error
 }
 
 func (r *Router) Decision(ctx context.Context, event domain.ID) (out RouteRecord, err error) {
-	err = r.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, r.store, r.now(), func(tx storage.Tx) error {
 		out = RouteRecord{}
 		return getJSON(tx, routeNamespace, identity(string(event)), &out)
 	})

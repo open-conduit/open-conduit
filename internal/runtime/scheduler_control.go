@@ -31,7 +31,7 @@ func controlState(tx storage.Tx, id string) (ControlState, error) {
 	return state, err
 }
 func (s *Scheduler) ControlStatus(ctx context.Context, id string) (state ControlState, err error) {
-	err = s.transact(ctx, nil, func(tx storage.Tx) error { var er error; state, er = controlState(tx, id); return er })
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var er error; state, er = controlState(tx, id); return er })
 	return
 }
 

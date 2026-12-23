@@ -120,7 +120,7 @@ func (h actHost) act(kind string) func(context.Context, extension.ActRequest) (e
 // target reads a scope, and Work in it when work is set.
 func (h actHost) target(ctx context.Context, scope, work domain.ID) (extension.ActionTarget, error) {
 	var t extension.ActionTarget
-	err := h.store.Transact(ctx, storage.Guard{Now: h.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, h.store, h.now(), func(tx storage.Tx) error {
 		if work != "" {
 			w, err := tx.Work(work)
 			if err != nil {

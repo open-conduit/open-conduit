@@ -347,7 +347,7 @@ func providerNames(m map[string]extension.ResourceProvider) []string {
 func (d *daemon) ownerStatus(ctx context.Context, c *components, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 	var st extension.ResourceOwnerStatus
 	var x domain.Execution
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		w, err := tx.Work(o.WorkID)
 		if err != nil {
 			return err

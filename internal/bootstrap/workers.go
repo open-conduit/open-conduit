@@ -115,7 +115,7 @@ func (d *daemon) reconcileIngress(ctx context.Context) {
 // an interrupted attempt reaches the pass through its holder.
 func (d *daemon) dispatchControls(ctx context.Context, c *components) {
 	running := map[domain.ID]bool{}
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		clear(running)
 		works, err := tx.LiveWorks()
 		for _, w := range works {

@@ -803,7 +803,7 @@ func (t *Toolbelt) revokeInTx(tx storage.Tx, digest string) (time.Time, error) {
 // Known reports whether a bearer belongs to the execution credential class,
 // without validating it. Management uses it only for class separation.
 func (t *Toolbelt) Known(ctx context.Context, token string) (known bool, err error) {
-	err = t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, t.store, t.now(), func(tx storage.Tx) error {
 		known = false
 		_, e := tx.Get(tokenNamespace, TokenDigest(token))
 		if errors.Is(e, storage.ErrNotFound) {
@@ -816,7 +816,7 @@ func (t *Toolbelt) Known(ctx context.Context, token string) (known bool, err err
 }
 
 func (t *Toolbelt) load(ctx context.Context, token string) (record tokenRecord, err error) {
-	err = t.store.Transact(ctx, storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, t.store, t.now(), func(tx storage.Tx) error {
 		record = tokenRecord{}
 		return getJSON(tx, tokenNamespace, TokenDigest(token), &record)
 	})
@@ -884,7 +884,7 @@ func (t *Toolbelt) recoveringRefusal(ctx context.Context, record tokenRecord, er
 	}
 	a := record.Authority
 	adoptable := false
-	_ = t.store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
+	_ = storage.View(context.WithoutCancel(ctx), t.store, t.now(), func(tx storage.Tx) error {
 		adoptable = false
 		x, e := tx.Execution(a.ExecutionID)
 		if e != nil {
@@ -970,7 +970,7 @@ func (t *Toolbelt) observeCall(ctx context.Context, record tokenRecord, operatio
 	// this one record stable across exporter retries without colliding.
 	nonce, _ := randomToken()
 	rec.Attributes["record_id"] = identity(name, string(a.ExecutionID), strconv.FormatUint(a.Lease.Epoch, 10), operation, requestID, nonce)
-	if err := t.store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: t.now()}, func(tx storage.Tx) error {
+	if err := storage.View(context.WithoutCancel(ctx), t.store, t.now(), func(tx storage.Tx) error {
 		x, e := tx.Execution(a.ExecutionID)
 		if e != nil {
 			return e
@@ -1120,8 +1120,10 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		var held extension.File
 		// Extension handlers run outside storage after a fenced authority check
 		// and replay lookup; their committed result is recorded under the fence.
+		// It only reads, and authorizedInTx checks the lease itself, so a
+		// call never waits for the writer to be allowed (#1191).
 		var replay *toolbeltReplay
-		err = t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, func(tx storage.Tx) error {
+		err = storage.View(ctx, t.store, now, func(tx storage.Tx) error {
 			if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
 				return e
 			}
@@ -1233,7 +1235,16 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		takenIn = t.takenIn(ctx, a.ExecutionID)
 	}
 	var refusal error
-	err = t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, func(tx storage.Tx) error {
+	transact := func(fn func(storage.Tx) error) error {
+		return t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, fn)
+	}
+	if c.Operation == extension.ReadContext {
+		// Reading the context changes nothing, so it needs neither the
+		// writer nor a record to replay: made again, it reads again.
+		replayKey = ""
+		transact = func(fn func(storage.Tx) error) error { return storage.View(ctx, t.store, now, fn) }
+	}
+	err = transact(func(tx storage.Tx) error {
 		out, refusal = extension.ToolResult{}, nil
 		_, x, w, state, e := t.authorizedInTx(tx, digest)
 		if e != nil {

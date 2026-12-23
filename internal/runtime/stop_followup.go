@@ -70,7 +70,7 @@ func stopFollowupDelay(n int) time.Duration {
 // StopFollowupStatus is the follow-up recorded for an attempt (ok false
 // when there is none).
 func (s *Scheduler) StopFollowupStatus(ctx context.Context, id domain.ID) (f StopFollowup, ok bool, err error) {
-	err = s.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		f, ok = StopFollowup{}, false
 		e := getJSON(tx, stopFollowupNamespace, identity(string(id)), &f)
 		if errors.Is(e, storage.ErrNotFound) {

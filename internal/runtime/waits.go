@@ -228,7 +228,18 @@ func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int, 
 		}
 		var refused []RefusedDependency
 		var requests []SubscriptionRequest
-		for len(p.Requests) > 0 {
+		var active bool
+		if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+			w, er := tx.Wait(p.WaitID)
+			active = er == nil && w.State == domain.WaitActive
+			if errors.Is(er, storage.ErrNotFound) {
+				return nil
+			}
+			return er
+		}); err != nil {
+			return err
+		}
+		for active && len(p.Requests) > 0 {
 			err := s.Subscribe(ctx, p.Requests[0])
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
@@ -1193,7 +1204,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 	var sub subscription
 	var scopes []domain.Scope
 	var duplicate bool
-	err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		sub, duplicate = subscription{}, false
 		var old subscription
 		er := getJSON(tx, subscriptionNamespace, identity(request.Namespace)+"/"+identity(request.ID), &old)
@@ -1221,7 +1232,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		return s.authorizeAlias(ctx, sub)
 	}
 	requested := request
-	err = s.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		request = requested
 		wait, er := tx.Wait(request.WaitID)
 		if er != nil {

@@ -407,7 +407,7 @@ func (d *daemon) sweepHomes(ctx context.Context) error {
 		}
 	}
 	var done map[domain.ID]bool
-	err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		done = map[domain.ID]bool{}
 		for _, id := range works {
 			w, err := tx.Work(id)
@@ -495,7 +495,7 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 	for _, name := range names {
 		removed, err := extension.ReconcileLeavingContainers(ctx, providers[name], hosts, func(ids []domain.ID) (map[domain.ID]extension.ContainerKeep, error) {
 			var keep map[domain.ID]extension.ContainerKeep
-			err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+			err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 				keep = map[domain.ID]extension.ContainerKeep{}
 				for _, id := range ids {
 					x, err := tx.Execution(id)
@@ -642,7 +642,7 @@ func (d *daemon) containerAttach(ctx context.Context, executor string, w domain.
 		return management.ContainerAttachment{}, management.ErrAttachUnsupported
 	}
 	var state runtime.AttemptState
-	if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		var err error
 		state, err = runtime.AttemptStateInTx(tx, execution)
 		return err
@@ -725,7 +725,7 @@ func (d *daemon) containerAttach(ctx context.Context, executor string, w domain.
 func (d *daemon) containerDetach(ctx context.Context, w domain.Work, ref string) error {
 	var pin *extension.ContainerPin
 	var execution domain.ID
-	if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		pin = nil
 		xs, err := tx.ListExecutions(w.ID)
 		if err != nil {
@@ -777,7 +777,7 @@ func (d *daemon) terminalDetach(ctx context.Context, t runtime.TerminalSession) 
 		execution domain.ID
 	}
 	var pins []made
-	if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		pins = nil
 		xs, err := tx.ListExecutions(t.WorkID)
 		if err != nil {

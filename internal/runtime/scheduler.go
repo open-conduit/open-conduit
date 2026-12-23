@@ -857,7 +857,7 @@ func (s *Scheduler) InspectAttempt(ctx context.Context, id domain.ID) (state Att
 // unknown execution, or one that never had an attempt, holds nothing.
 func (s *Scheduler) Holding(ctx context.Context, ids []domain.ID) (map[domain.ID]bool, error) {
 	var out map[domain.ID]bool
-	err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		out = map[domain.ID]bool{}
 		for _, id := range ids {
 			x, err := tx.Execution(id)
@@ -911,7 +911,7 @@ func (s *Scheduler) OpenWorks(ctx context.Context, works []domain.ID) (map[domai
 // stop its process. A read that fails reports false, so the caller stops.
 func (s *Scheduler) Adoptable(ctx context.Context, ref domain.LeaseRef) bool {
 	adoptable := false
-	_ = s.transact(ctx, nil, func(tx storage.Tx) error {
+	_ = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		adoptable = false
 		x, err := tx.Execution(ref.ExecutionID)
 		if err != nil {
@@ -2360,7 +2360,7 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	}
 	if result.Outcome.Kind == domain.OutcomeFailed {
 		var refused *extension.NoCapacityError
-		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+		if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 			state, e := attemptState(tx, ref.ExecutionID)
 			if e == nil && state.Epoch == ref.Epoch {
 				refused = state.NoCapacity
@@ -2393,7 +2393,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		return err
 	}
 	var declared *ToolbeltDeclaration
-	if err := s.transact(ctx, nil, func(tx storage.Tx) error { var e error; declared, e = declarationInTx(tx, ref); return e }); err != nil {
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var e error; declared, e = declarationInTx(tx, ref); return e }); err != nil {
 		return err
 	}
 	if declared != nil && declared.Wait != nil {
@@ -2427,7 +2427,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 	}
 	if result.Outcome.Kind == domain.OutcomeCompleted {
 		var missing bool
-		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+		if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 			var e error
 			missing, e = s.resultMissingInTx(tx, ref, result.Outcome)
 			return e
