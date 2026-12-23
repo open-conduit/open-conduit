@@ -79,10 +79,17 @@ func (s *STS) endpoint() string {
 	if s.Endpoint != "" {
 		return strings.TrimSuffix(s.Endpoint, "/") + "/"
 	}
-	if strings.HasPrefix(s.Region, "cn-") {
-		return "https://sts." + s.Region + ".amazonaws.com.cn/"
+	return "https://" + regionalHost("sts", s.Region) + "/"
+}
+
+// regionalHost is a service's host in a region: AWS's regions in China have
+// a domain of their own.
+func regionalHost(service, region string) string {
+	host := service + "." + region + ".amazonaws.com"
+	if strings.HasPrefix(region, "cn-") {
+		host += ".cn"
 	}
-	return "https://sts." + s.Region + ".amazonaws.com/"
+	return host
 }
 
 // AssumeRole issues credentials for a role.

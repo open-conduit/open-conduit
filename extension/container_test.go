@@ -383,6 +383,17 @@ func TestContainerRecover(t *testing.T) {
 			t.Fatalf("adopt: %+v %v", exit, err)
 		}
 	})
+	// #1180: StartedAt is by the container daemon's clock and the pin's time
+	// by this host's, so a daemon whose clock is behind has its runs taken
+	// back all the same.
+	t.Run("a_daemon_with_a_slow_clock_has_its_container_adopted", func(t *testing.T) {
+		h, f := newContainerHost(t), newFakeContainers()
+		pin := launched(t, h, f)
+		f.containers["c1"].StartedAt = pin.At.Add(-time.Hour)
+		if exit, err := h.bind(f, cfg, pin).Adopt(ctx, true); err != nil || exit.Exited {
+			t.Fatalf("adopt: %+v %v", exit, err)
+		}
+	})
 	// #724: a daemon upgraded mid-run labels new containers with its
 	// installation's ID, and adopts the one it made under its path hash.
 	// The control: without the former label it is not the daemon's.
@@ -402,8 +413,8 @@ func TestContainerRecover(t *testing.T) {
 			"labels": func(c *extension.ContainerState) {
 				c.Ref.Labels = map[string]string{extension.ContainerLabelExecution: "x"}
 			},
-			"image":      func(c *extension.ContainerState) { c.Image = "ghcr.io/acme/other@sha256:" + strings.Repeat("f", 64) },
-			"started_at": func(c *extension.ContainerState) { c.StartedAt = c.StartedAt.Add(-time.Hour) },
+			"image":         func(c *extension.ContainerState) { c.Image = "ghcr.io/acme/other@sha256:" + strings.Repeat("f", 64) },
+			"never_started": func(c *extension.ContainerState) { c.StartedAt = time.Time{} },
 		} {
 			h, f := newContainerHost(t), newFakeContainers()
 			pin := launched(t, h, f)

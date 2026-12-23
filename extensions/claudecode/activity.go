@@ -19,12 +19,13 @@ const (
 	activityResult = 300
 )
 
+// clip cuts s to at most n bytes, between characters, and marks the cut.
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= n {
 		return s
 	}
-	return strings.TrimSpace(s[:n]) + " …"
+	return strings.TrimSpace(truncate(s, n)) + " …"
 }
 
 func oneLine(s string) string {

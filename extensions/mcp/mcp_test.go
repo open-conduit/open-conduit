@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -167,7 +168,7 @@ func sessionOf(t *testing.T, b *Bridge) *session {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	es := b.sessions[sessionKey("org", "crm")]
-	if es == nil || es.s == nil {
+	if es == nil || es.started() == nil {
 		t.Fatal("no session with the server")
 	}
 	return es.s
@@ -858,5 +859,87 @@ func TestHTTPServerErrorLeavesTheOutcomeUnknown(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("the call was sent %d times", calls)
+	}
+}
+
+// slowHost is a fakeHost whose sandbox plan waits for release, or for the
+// context it was asked with to end.
+type slowHost struct {
+	*fakeHost
+	entered, release chan struct{}
+}
+
+func (h *slowHost) EntrySandbox(ctx context.Context, scope domain.ID, entry string, n extension.SandboxNeeds, l extension.SandboxLaunch) (extension.SandboxPlan, string, error) {
+	h.entered <- struct{}{}
+	select {
+	case <-h.release:
+	case <-ctx.Done():
+		return extension.SandboxPlan{}, "", ctx.Err()
+	}
+	return h.fakeHost.EntrySandbox(ctx, scope, entry, n, l)
+}
+
+// A server's start belongs to the entry, not to the call that happened to
+// come first (#1180): that call being cancelled ends only its own wait, and
+// another waiting on the same start gets the session.
+func TestStartOutlivesItsFirstCaller(t *testing.T) {
+	f := newFixture(t)
+	h := &slowHost{fakeHost: &fakeHost{t: t, secrets: map[string]string{"crm_token": "s"}}, entered: make(chan struct{}, 4), release: make(chan struct{})}
+	b := newBridge(t)
+	call := func(ctx context.Context) chan error {
+		done := make(chan error, 1)
+		c := Call{Type: StdioType, Entry: "crm", Scope: "org", Config: f.raw(t), Operation: "lookup", Input: domain.Payload{Data: json.RawMessage(`{"id":"c-1"}`)}}
+		go func() { _, err := b.Serve(ctx, h, c); done <- err }()
+		return done
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := call(ctx)
+	<-h.entered
+	second := call(context.Background())
+	cancel()
+	if err := <-first; code(err) != "server_unavailable" {
+		t.Fatalf("the cancelled call: %v", err)
+	}
+	close(h.release)
+	if err := <-second; err != nil {
+		t.Fatalf("a call waiting on the start failed with the first one's cancel: %v", err)
+	}
+	if len(h.asked) != 1 {
+		t.Fatalf("the server was started %d times", len(h.asked))
+	}
+}
+
+// Stopping a server takes the processes it started with it (#1180), even
+// when the server itself exits as asked.
+func TestStopTakesTheServersChildren(t *testing.T) {
+	f := newFixture(t)
+	pidFile := tempFile(t, "child.pid")
+	f.cfg.Command = []string{"/bin/sh", "-c", `sleep 300 & echo $! > "$1"; exec "$0"`, f.cfg.Command[0], pidFile}
+	h := &fakeHost{t: t, secrets: map[string]string{"crm_token": "s"}}
+	b := newBridge(t)
+	if _, err := f.call(t, b, h, "lookup", "", `{"id":"c-1"}`); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(pidFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || syscall.Kill(pid, 0) != nil {
+		t.Fatalf("the server's child isn't running: %q", raw)
+	}
+	b.Configure(nil)
+	deadline := time.Now().Add(10 * time.Second)
+	for syscall.Kill(pid, 0) == nil {
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Fatalf("child %d outlived its server", pid)
+		}
+		runtime.Gosched()
+	}
+}
+
+// A message cut to its limit is cut between characters (#1180).
+func TestLimitCutsBetweenCharacters(t *testing.T) {
+	got := limit(strings.Repeat("x", 1999) + "é and more")
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, strings.Repeat("x", 1999)+"… (11 more bytes)") {
+		t.Fatalf("limited to %q", got[1990:])
 	}
 }

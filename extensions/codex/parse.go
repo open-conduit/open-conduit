@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"iter"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,11 +116,9 @@ func parseEvents(path, thread string, total Tokens) parsed {
 		return p
 	}
 	defer f.Close()
-	s := bufio.NewScanner(f)
-	s.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	for s.Scan() {
+	for line := range lines(f) {
 		var ev codexEvent
-		if json.Unmarshal(s.Bytes(), &ev) != nil {
+		if json.Unmarshal(line, &ev) != nil {
 			continue
 		}
 		switch ev.Type {
@@ -159,6 +160,27 @@ func parseEvents(path, thread string, total Tokens) parsed {
 		}
 	}
 	return p
+}
+
+// lines are r's lines, however long: codex puts a command's whole output
+// on one, and what follows a long one still counts. The last may lack its
+// newline. Each is valid until the next.
+func lines(r io.Reader) iter.Seq[[]byte] {
+	return func(yield func([]byte) bool) {
+		b := bufio.NewReaderSize(r, 64<<10)
+		var line []byte
+		for {
+			part, err := b.ReadSlice('\n')
+			line = append(line, part...)
+			if errors.Is(err, bufio.ErrBufferFull) {
+				continue
+			}
+			if len(line) > 0 && !yield(line) || err != nil {
+				return
+			}
+			line = line[:0]
+		}
+	}
 }
 
 // since is what a running total grew by from an earlier one. A total that
@@ -249,10 +271,7 @@ func threadUsage(home, thread string) (context int64, total *Tokens) {
 		return 0, nil
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), 64*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
+	for line := range lines(f) {
 		if !bytes.Contains(line, []byte(`"token_count"`)) {
 			continue
 		}

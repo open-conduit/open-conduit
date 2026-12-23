@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -71,9 +72,19 @@ func (e *Executor) liveSegment(id domain.ID) (string, error) {
 
 func tailBytes(b []byte, tail int64) []byte {
 	if tail > 0 && int64(len(b)) > tail {
-		return b[int64(len(b))-tail:]
+		return wholeStart(b[int64(len(b))-tail:])
 	}
 	return b
+}
+
+// wholeStart drops the end of a character a tail's cut left at b's start.
+func wholeStart(b []byte) []byte {
+	for i := 0; i < len(b) && i < utf8.UTFMax; i++ {
+		if utf8.RuneStart(b[i]) {
+			return b[i:]
+		}
+	}
+	return b // not UTF-8 text: nothing to keep whole
 }
 
 // readTail returns a file's size and at most its last tail bytes; a missing
@@ -98,5 +109,9 @@ func readTail(path string, tail int64) (int64, []byte, error) {
 		return 0, nil, err
 	}
 	b, err := io.ReadAll(io.LimitReader(f, size-start))
-	return start + int64(len(b)), b, err
+	size = start + int64(len(b))
+	if start > 0 {
+		b = wholeStart(b)
+	}
+	return size, b, err
 }

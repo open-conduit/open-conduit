@@ -268,6 +268,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	}
 	defer log.Close()
 	workdir := cfg.Dir
+	// A workspace at the container's site isn't on the host, so what the
+	// turn reads of it came back with the acquisition.
+	var site string
+	var siteFiles map[string]string
 	var layer map[string]string
 	var remade bool
 	var lost string
@@ -276,6 +280,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "invalid_config", "codex dir conflicts with the binding's workspace")
 		}
 		req := extension.ResourceRequest{Mode: ResourceMode(r.Context.Config.Data), Log: log}
+		if cfg.Playbook != "" && cfg.Playbook != "-" {
+			req.Files = []string{additionsFile(cfg.Playbook)}
+		}
 		if cfg.Branch != "" {
 			params, _ := json.Marshal(map[string]string{"branch": expand(cfg.Branch, r.Work)})
 			req.Params = domain.Payload{Schema: "open-conduit.git.request.v1", Data: params}
@@ -297,6 +304,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
 		workdir, layer, remade = res.Dir, res.Env, res.Remade
+		site, siteFiles = res.Site, res.Files
 		lost = res.RemadeNote
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
@@ -398,7 +406,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
 	}
-	text = withAdditions(text, projectAdditions(workdir, cfg.Playbook))
+	additions := projectAdditions(workdir, cfg.Playbook)
+	if site != "" {
+		additions = siteAdditions(siteFiles, cfg.Playbook)
+	}
+	text = withAdditions(text, additions)
 	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

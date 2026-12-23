@@ -880,9 +880,6 @@ func (c *BoundContainer) Reattach(ctx context.Context, run string) (SandboxPlan,
 	if err := c.provePinned(st); err != nil {
 		return SandboxPlan{}, errors.Join(ErrNotAdoptable, err)
 	}
-	if st.StartedAt.IsZero() {
-		return SandboxPlan{}, fmt.Errorf("%w: the container never started", ErrNotAdoptable)
-	}
 	// A running run reaches this host's forward from now on, not the one
 	// it was launched with, before a wrapper of this host's acts for it.
 	if st.Running {
@@ -958,7 +955,10 @@ func (c *BoundContainer) deliverForward(ctx context.Context, ref ContainerRef) e
 
 // provePinned proves st is the pinned container: on the pinned daemon, the
 // pinned ID, this host's and execution's labels, the pinned plan and image,
-// and started after it was pinned.
+// and started. When it started proves nothing more: a provider creates a
+// container without starting it, and only the wrapper launched after the pin
+// starts it. Nor could it be checked against the pin's time, since one is by
+// the container daemon's clock and the other by this host's.
 func (c *BoundContainer) provePinned(st ContainerState) error {
 	pin := c.b.Pinned
 	switch {
@@ -972,8 +972,8 @@ func (c *BoundContainer) provePinned(st ContainerState) error {
 		return errors.New("the container's labels are not the pinned ones")
 	case st.Image != pin.Image:
 		return errors.New("the container does not run the pinned image")
-	case st.StartedAt.IsZero() || !st.StartedAt.After(pin.At):
-		return errors.New("the container did not start after it was pinned")
+	case st.StartedAt.IsZero():
+		return errors.New("the container never started")
 	}
 	return nil
 }
