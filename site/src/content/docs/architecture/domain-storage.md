@@ -25,10 +25,12 @@ Same-state Work updates are allowed for nonterminal records; a same-state write 
 
 | From Work state | Allowed next states |
 | --- | --- |
-| ready | running, failed, cancelled |
+| ready | running, completed, failed, cancelled |
 | running | ready, waiting, completed, failed, cancelled |
 | waiting | ready, running, failed, cancelled |
 | completed / failed / cancelled | none |
+
+Ready Work completes without another attempt only when its last attempt completed it while input was still unrouted, and none of that input turned out to be for it ([outcomes](../execution-scheduling/#outcomes-handoff-and-retry)).
 
 A failed Execution does not itself fail Work. Retry policy returns Work to ready and arms a backoff timer while automatic retries remain. The default stops automatic retries at exhaustion but keeps Work nonterminal so a manual event can request attempt N+1; an explicit terminal-failure policy may instead mark Work failed. The runtime commits those choices with the failed attempt and routing progress in one transaction. Attempt counters start at 1 and advance without gaps; no second nonterminal attempt for one Work is allowed. Work may remain ready pending capacity or a retry timer. Retry eligibility and the backoff delays are runtime policy ([B04](../runtime-semantics/#lease-recovery-retry-and-cancellation)), not storage-side scheduling.
 

@@ -75,26 +75,23 @@ type RetryHintProvider = extension.RetryHintProvider
 // scaled to the wait so a reset seconds away is retried seconds after it. A
 // Work that had already failed gets the whole margin: resets that keep
 // coming too soon neither spend its budget in seconds nor retry standing
-// Work, which has no budget, in a tight loop. An unknown reset waits thirty
-// minutes. Invalid or excessive hints are rejected rather than silently
-// producing immediate retries.
-func RetryDelay(now time.Time, h RetryHint, failures int) (time.Duration, error) {
+// Work, which has no budget, in a tight loop. A reset already past, however
+// long ago (the host slept through it), has lifted: only the margin is left
+// to wait. An unknown reset waits thirty minutes. It reports false for a hint
+// that says nothing usable (a zero reset, or one a year or more away), which
+// the caller treats as no hint.
+func RetryDelay(now time.Time, h RetryHint, failures int) (time.Duration, bool) {
 	if h.ResetAt == nil {
-		return 30 * time.Minute, nil
+		return 30 * time.Minute, true
 	}
-	if h.ResetAt.IsZero() {
-		return 0, storage.ErrInvalid
-	}
-	wait := h.ResetAt.Sub(now)
-	if wait <= -maxRetryMargin || wait > 365*24*time.Hour-maxRetryMargin {
-		return 0, storage.ErrInvalid
+	wait := max(h.ResetAt.Sub(now), 0)
+	if h.ResetAt.IsZero() || wait > 365*24*time.Hour-maxRetryMargin {
+		return 0, false
 	}
 	if failures > 1 {
-		return wait + maxRetryMargin, nil
+		return wait + maxRetryMargin, true
 	}
-	// A reset may have just passed by the time the failure lands.
-	wait = max(wait, 0)
-	return wait + min(max(wait/4, minRetryMargin), maxRetryMargin), nil
+	return wait + min(max(wait/4, minRetryMargin), maxRetryMargin), true
 }
 
 type RetryState struct {
@@ -215,6 +212,15 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 		return err
 	}
 	failures := old.FailureCount + 1
+	var hinted time.Duration
+	if hint != nil {
+		// A hint only says when to retry, so a bad one never costs the
+		// result: the failure is retried as one without a hint.
+		var ok bool
+		if hinted, ok = RetryDelay(now, *hint, failures); !ok {
+			hint = nil
+		}
+	}
 	if old.FailedExecutionID == x.ID {
 		return storage.ErrConflict
 	}
@@ -284,10 +290,7 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 	if !state.Exhausted && retryable {
 		var delay time.Duration
 		if hint != nil {
-			delay, err = RetryDelay(now, *hint, failures)
-			if err != nil {
-				return err
-			}
+			delay = hinted
 		} else {
 			delay = policy.Delays[failures-1]
 		}

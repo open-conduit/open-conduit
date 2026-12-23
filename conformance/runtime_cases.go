@@ -82,6 +82,7 @@ func RuntimeCases() []RuntimeCase {
 		{"wait_watermark_and_timeout_only", runtimeWaitBoundary},
 		{"dependency_subscription_alias", runtimeAlias},
 		{"completion_inject_orders", runtimeInject},
+		{"completion_settles_unrouted_input", runtimeSettle},
 		{"lease_loss_adoption_and_stale_result", runtimeAdoption},
 		{"retry_backoff_exhaustion_and_manual_event", runtimeRetries},
 		{"retry_cancel_orders", runtimeRetryCancel},
@@ -755,33 +756,52 @@ func runtimeAlias(factory RuntimeFactory) error {
 	})
 }
 func runtimeInject(factory RuntimeFactory) error {
-	for _, completionFirst := range []bool{false, true} {
+	// What happens to input by when the attempt completes: after routing
+	// injected it, while it is accepted but not yet routed, or before it.
+	for _, order := range []struct{ completes, disposition string }{{"after routing", "inject"}, {"before routing", "queue"}, {"before acceptance", "terminal"}} {
 		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: runtimeRoutes("inject"), Capabilities: domain.Capabilities{Inject: true}})
 		if err != nil {
 			return err
 		}
-		if completionFirst {
-			if err := f.Driver.Complete(ref); err != nil {
+		steps := map[string]func() error{
+			"complete": func() error {
+				if err := f.Driver.Complete(ref); err != nil {
+					return fmt.Errorf("completion %s refused: %w", order.completes, err)
+				}
+				return RuntimeRead(f, func(tx storage.Tx) error {
+					x, err := tx.Execution(ref.ExecutionID)
+					if err != nil {
+						return err
+					}
+					w, err := tx.Work(runtimeWork)
+					if err != nil {
+						return err
+					}
+					if x.State != domain.ExecutionCompleted {
+						return fmt.Errorf("completion %s left the attempt %s", order.completes, x.State)
+					}
+					if w.State.Terminal() != (order.completes == "before acceptance") {
+						return fmt.Errorf("completion %s left work %s", order.completes, w.State)
+					}
+					return nil
+				})
+			},
+			"accept": func() error { return f.Driver.Accept(runtimeEvent(f, "incoming", &runtimeKey)) },
+			"route":  func() error { return f.Driver.Route("incoming") },
+		}
+		sequence := map[string][]string{
+			"after routing":     {"accept", "route", "complete"},
+			"before routing":    {"accept", "complete", "route"},
+			"before acceptance": {"complete", "accept", "route"},
+		}[order.completes]
+		for _, step := range sequence {
+			if err := steps[step](); err != nil {
 				return err
 			}
 		}
-		if err := f.Driver.Accept(runtimeEvent(f, "incoming", &runtimeKey)); err != nil {
-			return err
-		}
-		if !completionFirst {
-			if err := f.Driver.Complete(ref); !errors.Is(err, storage.ErrConflict) {
-				return fmt.Errorf("completion overtook accepted unprocessed event: %v", err)
-			}
-		}
-		if err := f.Driver.Route("incoming"); err != nil {
-			return err
-		}
-		if !completionFirst {
-			if err := f.Driver.Complete(ref); err != nil {
-				return err
-			}
+		if order.completes != "before acceptance" {
 			if _, err := f.Driver.Start(runtimeWork); err != nil {
-				return fmt.Errorf("unconfirmed injection lost at completion: %w", err)
+				return fmt.Errorf("unconfirmed input lost at completion %s: %w", order.completes, err)
 			}
 		}
 		if err := RuntimeRead(f, func(tx storage.Tx) error {
@@ -789,16 +809,99 @@ func runtimeInject(factory RuntimeFactory) error {
 			if err != nil {
 				return err
 			}
-			want := "inject"
-			if completionFirst {
-				want = "terminal"
-			}
-			if a.Disposition != want {
-				return fmt.Errorf("completion/inject winner not checkpointed")
+			if a.Disposition != order.disposition {
+				return fmt.Errorf("input with completion %s checkpointed as %q, want %q", order.completes, a.Disposition, order.disposition)
 			}
 			return nil
 		}); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// runtimeSettle: Work completed ahead of unrouted input stays ready only
+// until that input is routed. Input for the Work starts the next attempt;
+// when none was, the Work completes without one.
+func runtimeSettle(factory RuntimeFactory) error {
+	for _, disposition := range []string{"unmatched", "attach", "queue"} {
+		routes := runtimeRoutes("queue")
+		base := routes[0].Handler
+		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			d, err := base.Match(context.Background(), in)
+			if in.Event.Event.ID == "incoming" {
+				switch disposition {
+				case "unmatched":
+					return extension.RouteDecision{}, nil
+				case "attach":
+					d.Deliver = extension.DeliverNone
+				}
+			}
+			return d, err
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+		if err != nil {
+			return err
+		}
+		// check reads the Work's state and that no other attempt was made.
+		check := func(when string, want domain.WorkState) error {
+			return RuntimeRead(f, func(tx storage.Tx) error {
+				w, err := tx.Work(runtimeWork)
+				if err != nil {
+					return err
+				}
+				xs, err := tx.ListExecutions(runtimeWork)
+				if err != nil {
+					return err
+				}
+				if w.State != want {
+					return fmt.Errorf("%s input left completed work %s %s, want %s", disposition, w.State, when, want)
+				}
+				if len(xs) != 1 || xs[0].State != domain.ExecutionCompleted {
+					return fmt.Errorf("%s input made another attempt %s", disposition, when)
+				}
+				return nil
+			})
+		}
+		if err := f.Driver.Accept(runtimeEvent(f, "incoming", &runtimeKey)); err != nil {
+			return err
+		}
+		if err := f.Driver.Complete(ref); err != nil {
+			return err
+		}
+		if err := f.Driver.Settle(); err != nil {
+			return err
+		}
+		if err := check("before routing", domain.WorkReady); err != nil {
+			return err
+		}
+		// What is owed must survive the runtime that recorded it.
+		f.Driver = f.Restart()
+		if err := f.Driver.Route("incoming"); err != nil {
+			return err
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			a, err := tx.Event("incoming")
+			if err == nil && a.Disposition != disposition {
+				return fmt.Errorf("input checkpointed as %q, want %q", a.Disposition, disposition)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+		if err := f.Driver.Settle(); err != nil {
+			return err
+		}
+		want := domain.WorkCompleted
+		if disposition == "queue" {
+			want = domain.WorkReady
+		}
+		if err := check("after settling", want); err != nil {
+			return err
+		}
+		_, err = f.Driver.Start(runtimeWork)
+		if started := err == nil; started != (disposition == "queue") {
+			return fmt.Errorf("start after %s input was settled: %v", disposition, err)
 		}
 	}
 	return nil

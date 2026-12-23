@@ -20,6 +20,9 @@ type RuntimeDriver interface {
 	Wait(domain.LeaseRef, domain.Wait, bool) error
 	Wake(domain.ID) error
 	Complete(domain.LeaseRef) error
+	// Settle runs one settlement pass: it completes Work whose attempt
+	// completed ahead of unrouted input, once none of that input was for it.
+	Settle() error
 	Fail(domain.LeaseRef) error
 	Retry(domain.ID, domain.ID, bool) error
 	Cancel(domain.ID) error
