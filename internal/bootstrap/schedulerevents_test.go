@@ -285,67 +285,170 @@ func TestPostgresSchedulerEventsSurviveRouting(t *testing.T) {
 	eachPostgresSchedulerEvent(t, survivesRouting)
 }
 
-// stuckWorkIsRepaired: Work an earlier release left stuck, its Event routed
-// as unmatched, recovers at the next start, once.
-func stuckWorkIsRepaired(t *testing.T, store storage.Store, c schedulerEventCase) {
-	ctx := context.Background()
-	r := newSchedulerEventRig(t, store, c, 2)
-	repair := func(want int) {
-		t.Helper()
-		repaired, err := r.scheduler().RepairLostEvents(ctx)
-		if err != nil || len(repaired) != want {
-			t.Fatalf("repaired %+v (%v), want %d", repaired, err, want)
-		}
-		for _, e := range repaired {
-			if e.Type != c.event {
-				t.Fatalf("repaired %+v, want a %s", e, c.event)
-			}
-		}
+// repair runs the startup repair and requires it to arm want Events again,
+// each lost as an event.
+func (r *schedulerEventRig) repair(t *testing.T, event string, want int) {
+	t.Helper()
+	repaired, err := r.scheduler().RepairLostEvents(context.Background())
+	if err != nil || len(repaired) != want {
+		t.Fatalf("repaired %+v (%v), want %d", repaired, err, want)
 	}
-	repair(0) // waiting as it should
-	c.accept(t, r)
-	repair(0) // accepted, and the next poll's to apply
-	take := func(disposition string) {
-		t.Helper()
-		if err := r.f.Store.Transact(ctx, storage.Guard{Now: r.f.Clock.Now()}, func(tx storage.Tx) error {
-			events, err := tx.UnroutedOfType([]string{c.event})
-			if err != nil || len(events) != len(r.works) {
-				return fmt.Errorf("%d unrouted %s: %w", len(events), c.event, err)
-			}
-			for _, a := range events {
-				if err = tx.MarkRouted(a.Event.ID, "", disposition); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
+	for _, e := range repaired {
+		if e.Type != event {
+			t.Fatalf("repaired %+v, want a %s", e, event)
 		}
-	}
-	take("unmatched")
-	// The control: without the repair no pass applies it.
-	r.d.routePending(ctx, r.d.current.Load())
-	r.d.pollPass(ctx, r.d.current.Load())
-	r.requireApplied(t, c, false)
-
-	r.f.Clock.Advance(time.Second)
-	repair(2)
-	repair(0)
-	r.d.routePending(ctx, r.d.current.Load())
-	r.d.pollPass(ctx, r.d.current.Load())
-	r.requireApplied(t, c, true)
-	repair(0)
-	if c.event == domain.TypeExecutionTimeout {
-		return
-	}
-	for _, w := range r.works {
-		r.start(t, w)
 	}
 }
 
-func TestStuckWorkIsRepaired(t *testing.T) { eachSchedulerEvent(t, stuckWorkIsRepaired) }
+// unrouted is the accepted Event of type event each Work waits for.
+func (r *schedulerEventRig) unrouted(t *testing.T, event string) (events []domain.AcceptedEvent) {
+	t.Helper()
+	r.read(t, func(tx storage.Tx) error {
+		var err error
+		events, err = tx.UnroutedOfType([]string{event})
+		return err
+	})
+	if len(events) != len(r.works) {
+		t.Fatalf("%d unrouted %s, want %d", len(events), event, len(r.works))
+	}
+	return events
+}
+
+// take routes each accepted event as an earlier release's router did: with
+// disposition, to its own Work when a route matched it.
+func (r *schedulerEventRig) take(t *testing.T, event, disposition string) {
+	t.Helper()
+	events := r.unrouted(t, event)
+	if err := r.f.Store.Transact(context.Background(), storage.Guard{Now: r.f.Clock.Now()}, func(tx storage.Tx) error {
+		for _, a := range events {
+			var work domain.ID
+			if disposition != "unmatched" {
+				work = a.Event.WorkID
+			}
+			if err := tx.MarkRouted(a.Event.ID, work, disposition); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// skip has an operator skip each accepted event.
+func (r *schedulerEventRig) skip(t *testing.T, event string) {
+	t.Helper()
+	driver := r.f.Driver.(*runtimetest.SchedulerDriver)
+	c, err := runtime.NewControl(r.f.Store, r.f.Clock.Now, driver.Router, r.scheduler(), runtime.CausalLimits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range r.unrouted(t, event) {
+		if _, err := c.SkipEvent(context.Background(), a.Event.ID, "not wanted", "skip/"+string(a.Event.ID)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// pass is one pass of the daemon's loop, which routes before it polls.
+func (r *schedulerEventRig) pass() {
+	r.d.routePending(r.d.ctx, r.d.current.Load())
+	r.d.pollPass(r.d.ctx, r.d.current.Load())
+}
+
+// stuckWorkIsRepaired: Work an earlier release left stuck, its Event routed
+// with disposition, recovers at the next start, once.
+func stuckWorkIsRepaired(disposition string) func(*testing.T, storage.Store, schedulerEventCase) {
+	return func(t *testing.T, store storage.Store, c schedulerEventCase) {
+		r := newSchedulerEventRig(t, store, c, 2)
+		r.repair(t, c.event, 0) // waiting as it should
+		c.accept(t, r)
+		r.repair(t, c.event, 0) // accepted, and the next poll's to apply
+		r.take(t, c.event, disposition)
+		// The control: without the repair no pass applies it.
+		r.pass()
+		r.requireApplied(t, c, false)
+
+		r.f.Clock.Advance(time.Second)
+		r.repair(t, c.event, 2)
+		r.repair(t, c.event, 0)
+		r.pass()
+		r.requireApplied(t, c, true)
+		r.repair(t, c.event, 0)
+		if c.event == domain.TypeExecutionTimeout {
+			return
+		}
+		for _, w := range r.works {
+			r.start(t, w)
+		}
+	}
+}
+
+func TestStuckWorkIsRepaired(t *testing.T) {
+	eachSchedulerEvent(t, stuckWorkIsRepaired("unmatched"))
+}
+
 func TestPostgresStuckWorkIsRepaired(t *testing.T) {
-	eachPostgresSchedulerEvent(t, stuckWorkIsRepaired)
+	eachPostgresSchedulerEvent(t, stuckWorkIsRepaired("unmatched"))
+}
+
+// A route that matches everything took the Event, rather than none.
+func TestStuckWorkARouteMatchedIsRepaired(t *testing.T) {
+	eachSchedulerEvent(t, stuckWorkIsRepaired(extension.DispositionAttach))
+}
+
+func TestPostgresStuckWorkARouteMatchedIsRepaired(t *testing.T) {
+	eachPostgresSchedulerEvent(t, stuckWorkIsRepaired(extension.DispositionAttach))
+}
+
+// skippedEventStaysSkipped: the repair never arms again an Event an operator
+// skipped. stuckWorkIsRepaired is its control: routed any other way, the same
+// Event is armed again.
+func skippedEventStaysSkipped(t *testing.T, store storage.Store, c schedulerEventCase) {
+	r := newSchedulerEventRig(t, store, c, 2)
+	c.accept(t, r)
+	r.skip(t, c.event)
+	r.f.Clock.Advance(time.Second)
+	r.repair(t, c.event, 0)
+	r.pass()
+	r.requireApplied(t, c, false)
+}
+
+func TestSkippedSchedulerEventStaysSkipped(t *testing.T) {
+	eachSchedulerEvent(t, skippedEventStaysSkipped)
+}
+
+func TestPostgresSkippedSchedulerEventStaysSkipped(t *testing.T) {
+	eachPostgresSchedulerEvent(t, skippedEventStaysSkipped)
+}
+
+// skippedRepairStaysSkipped: nor does the repair arm again one it armed
+// itself, once an operator has skipped that, though the Event it stood in for
+// is still lost.
+func skippedRepairStaysSkipped(t *testing.T, store storage.Store, c schedulerEventCase) {
+	r := newSchedulerEventRig(t, store, c, 2)
+	c.accept(t, r)
+	r.take(t, c.event, "unmatched")
+	r.f.Clock.Advance(time.Second)
+	r.repair(t, c.event, 2)
+	r.fire(t)
+	armed := c.event
+	if armed == "core.manual.retry" {
+		armed = "core.retry.due" // what the request asked for
+	}
+	r.skip(t, armed)
+	r.f.Clock.Advance(time.Second)
+	r.repair(t, c.event, 0)
+	r.pass()
+	r.requireApplied(t, c, false)
+}
+
+func TestSkippedRepairStaysSkipped(t *testing.T) {
+	eachSchedulerEvent(t, skippedRepairStaysSkipped)
+}
+
+func TestPostgresSkippedRepairStaysSkipped(t *testing.T) {
+	eachPostgresSchedulerEvent(t, skippedRepairStaysSkipped)
 }
 
 // TestReplayedRetryFinishesTheRequest: an operator's retry interrupted

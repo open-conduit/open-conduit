@@ -186,6 +186,10 @@ func againEvent(e domain.Event, now time.Time) domain.Event {
 	return e
 }
 
+// manualAgainEventID is the retry armed for a lost operator's request, by the
+// request's identity.
+func manualAgainEventID(key string) domain.ID { return domain.ID("retry-event/" + key) }
+
 // repairRetryInTx arms work's retry again when its due Event, or an
 // operator's retry since its failure, was lost.
 func repairRetryInTx(tx storage.Tx, now time.Time, work domain.ID) (*RepairedEvent, error) {
@@ -221,6 +225,17 @@ func repairRetryInTx(tx storage.Tx, now time.Time, work domain.ID) (*RepairedEve
 	if err != nil || pending {
 		return nil, err
 	}
+	var key string
+	if manual != nil {
+		// Armed again before, the request is spent: what became of the retry
+		// that stood in for it (an operator skipped it, say) is judged above.
+		key = identity(string(manual.Event.ID))
+		if _, err = tx.Event(manualAgainEventID(key)); err == nil {
+			manual = nil
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return nil, err
+		}
+	}
 	if manual != nil {
 		// The operator's request is final as an Event, so the retry it asked
 		// for is armed with it as the cause, on the fresh budget it gives.
@@ -229,8 +244,7 @@ func repairRetryInTx(tx storage.Tx, now time.Time, work domain.ID) (*RepairedEve
 		if err != nil {
 			return nil, err
 		}
-		key := identity(string(manual.Event.ID))
-		event = domain.Event{ID: domain.ID("retry-event/" + key), Type: retryDueType, Source: "core.retry", DeliveryID: "due/" + key, OccurredAt: now, ReceivedAt: now, CausationID: manual.Event.ID, WorkID: work, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
+		event = domain.Event{ID: manualAgainEventID(key), Type: retryDueType, Source: "core.retry", DeliveryID: "due/" + key, OccurredAt: now, ReceivedAt: now, CausationID: manual.Event.ID, WorkID: work, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
 		state.FailureCount, state.Exhausted, state.BlockedReason = 0, false, ""
 	}
 	if lost == nil {
