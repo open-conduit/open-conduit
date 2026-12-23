@@ -139,8 +139,9 @@ var (
 )
 
 // builtinTools are the builtins as this executor offers them: the wire
-// inputs `os mcp` gives Claude Code, with declare_outcome's turn status and
-// result as fields of their own.
+// inputs `os mcp` gives Claude Code, with the turn status wait and
+// declare_outcome end a turn in, and declare_outcome's result, as fields of
+// their own.
 var builtinTools = map[string]builtinTool{
 	extension.ReadContext: {"Read this Work's accumulated context.", schema(map[string]any{"type": "object", "properties": map[string]any{}})},
 	extension.Emit: {"Emit a declared event for this Work.", schema(map[string]any{"type": "object", "properties": map[string]any{
@@ -167,6 +168,7 @@ var builtinTools = map[string]builtinTool{
 		}},
 		"timeout_seconds": map[string]any{"type": "integer", "minimum": 1},
 		"description":     map[string]any{"type": "string", "description": "What you are waiting for, in a few words (\"a reply in the thread\"). Shown to operators."},
+		"status":          map[string]any{"type": "string", "description": "The status your instructions ask a turn to end in, if they name one (for example help, when you asked a person something): a lower-case word. Waiting ends the turn, so give it here."},
 	}, "required": []string{"match"}})},
 	extension.DeclareOutcome: {"End your turn and say how it ended: completed (the task is done), handoff (you've done what you can for now and hand back until something new arrives) or failed. Make every other call first.", schema(map[string]any{"type": "object", "properties": map[string]any{
 		"kind":    map[string]any{"type": "string", "enum": []string{"completed", "handoff", "failed"}},
@@ -183,6 +185,9 @@ const cutOff = "cut_off"
 // ended: the host may have run it, and a new attempt is a new execution,
 // whose calls the host doesn't replay, so it isn't made again.
 const maybeRun = "unknown: your last attempt ended while this call was in progress, so it may or may not have taken effect. Check (for example by reading what it would have changed) before making it again."
+
+// badStatus answers a call whose turn status hasn't a status's shape.
+const badStatus = "error: status must be a lower-case word (letters, digits, - or _)"
 
 // callOutcome is what a tool call did to the turn: nothing, or ended it
 // with a wait (the core wait, or any operation whose result parks the run)
@@ -235,7 +240,7 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 		raw, _ := json.Marshal(args)
 		_ = json.Unmarshal(raw, &d)
 		if d.Status != "" && !domain.ValidTurnStatus(d.Status) {
-			return "error: status must be a lower-case word (letters, digits, - or _)", callOutcome{}
+			return badStatus, callOutcome{}
 		}
 		out = callOutcome{ended: op, kind: domain.OutcomeKind(d.Kind), summary: d.Summary, status: d.Status}
 		if r, ok := args["result"]; ok && string(r) != "null" {
@@ -245,15 +250,20 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 		// on its result); the host takes the kind and summary.
 		wire, _ := json.Marshal(map[string]string{"kind": d.Kind, "summary": d.Summary})
 		request.Input = wire
-	case extension.Emit, extension.CreateWork, extension.CancelWork, extension.Wait:
-		request.Input, _ = json.Marshal(args)
-		if op == extension.Wait {
-			var w struct {
-				Description string `json:"description"`
+	case extension.Wait:
+		var description, status string
+		_ = json.Unmarshal(args["description"], &description)
+		if raw, ok := args["status"]; ok {
+			if json.Unmarshal(raw, &status) != nil || status != "" && !domain.ValidTurnStatus(status) {
+				return badStatus, callOutcome{}
 			}
-			_ = json.Unmarshal(request.Input, &w)
-			out = callOutcome{ended: op, summary: w.Description}
 		}
+		out = callOutcome{ended: op, summary: description, status: status}
+		// As for declare_outcome, the status is the executor's to report.
+		delete(args, "status")
+		request.Input, _ = json.Marshal(args)
+	case extension.Emit, extension.CreateWork, extension.CancelWork:
+		request.Input, _ = json.Marshal(args)
 	default:
 		raw, _ := json.Marshal(args)
 		request.Input, _ = json.Marshal(map[string]json.RawMessage{"data": raw})
@@ -271,7 +281,7 @@ func call(ctx context.Context, tb Toolbelt, ts toolset, tc ToolCall, key string)
 		// The call parked the run, whichever operation made it (the core
 		// wait or a package's): the host has released the run's authority,
 		// so the turn ends here as it does on wait.
-		out = callOutcome{ended: extension.Wait, summary: firstNonEmpty(out.summary, result.Wait.Description)}
+		out = callOutcome{ended: extension.Wait, summary: firstNonEmpty(out.summary, result.Wait.Description), status: out.status}
 	}
 	var shown any
 	switch op {

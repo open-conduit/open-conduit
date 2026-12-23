@@ -49,7 +49,7 @@ Every turn ends with a status:
 - `summary`: what the turn did, in one line.
 - `handoff`: a short note to whoever picks the conversation up next: what was asked, what you did, what is pending.
 
-If you waited, the turn's status is recorded with the wait. When the wait times out (an event `core.wait.timeout` arrives instead of a message), do not reply again unless something is genuinely outstanding: end with `done`. The conversation stays open; a later message in the thread starts a new turn.
+If you waited, the turn's status is recorded with the wait. If your `wait` tool takes a `status`, give the turn's `state` there, alongside the `wait` object from `slack.context`: `help` when your reply asked something, else `done`. When the wait times out (an event `core.wait.timeout` arrives instead of a message), do not reply again unless something is genuinely outstanding: end with `done`. The conversation stays open; a later message in the thread starts a new turn.
 
 ## Fresh session: `<thread key> handoff`
 

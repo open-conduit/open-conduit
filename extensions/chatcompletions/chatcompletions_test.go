@@ -598,6 +598,40 @@ func TestWaitAndResume(t *testing.T) {
 	}
 }
 
+// TestWaitCarriesStatus records the status a waiting turn ended in, as
+// declare_outcome does, without sending it to the host. One of the wrong
+// shape is refused before the run is parked, so the model can correct it.
+func TestWaitCarriesStatus(t *testing.T) {
+	wait := func(id, status string) answer {
+		return calls([3]string{id, "wait", `{"match":{"types":["drill.more"]},"description":"a reply","status":` + status + `}`})
+	}
+	h := newHarness(t, wait("c1", `"Needs Help"`), wait("c2", `7`), wait("c3", `"help"`))
+	res := h.run(h.request(nil))
+	if turn, ok := domain.TurnOf(&res.Outcome); !ok || turn.Status != "help" || res.Outcome.Summary != "a reply" || resultData(t, res)["reason"] != "wait" {
+		t.Fatalf("outcome: %+v %s", res.Outcome, res.Outcome.Data.Data)
+	}
+	got := h.ep.requests()
+	if len(got) != 3 {
+		t.Fatalf("requests: %d, want 3", len(got))
+	}
+	for _, r := range got[1:] {
+		if last := r.Messages[len(r.Messages)-1]["content"].(string); !strings.Contains(last, "status must be") {
+			t.Fatalf("a malformed status was answered %q", last)
+		}
+	}
+	belt := h.belt.recorded()
+	if len(belt) != 1 || belt[0].Operation != "wait" || string(belt[0].Input) != `{"description":"a reply","match":{"types":["drill.more"]}}` {
+		t.Fatalf("toolbelt calls: %+v", belt)
+	}
+
+	// A wait that names no status declares none.
+	h = newHarness(t, calls([3]string{"c1", "wait", `{"match":{"types":["drill.more"]}}`}))
+	res = h.run(h.request(nil))
+	if turn, ok := domain.TurnOf(&res.Outcome); ok {
+		t.Fatalf("a status nobody gave: %+v", turn)
+	}
+}
+
 // TestPackageWaitEndsTurn parks the turn on a package operation whose
 // result carries a Wait, as on the core wait: the calls after it aren't
 // run, no further request is made, and the wake resumes the conversation
