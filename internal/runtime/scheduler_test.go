@@ -19,7 +19,7 @@ import (
 )
 
 func TestProductionSchedulerSharedCases(t *testing.T) {
-	selected := map[string]bool{"concurrent_correlations_and_attempts": true, "independent_work_progress": true, "first_match_replay_and_drop_audit": true, "multi_key_attachment_conflict_and_order": true, "uncorrelated_and_terminal_successor": true, "route_opened_successor": true, "unsupported_policy_explicit_fallback": true, "completion_inject_orders": true, "lease_loss_adoption_and_stale_result": true, "retry_backoff_exhaustion_and_manual_event": true, "retry_cancel_orders": true, "input_renews_spent_retries": true, "unmatched_and_contradictory_target": true}
+	selected := map[string]bool{"concurrent_correlations_and_attempts": true, "independent_work_progress": true, "first_match_replay_and_drop_audit": true, "multi_key_attachment_conflict_and_order": true, "uncorrelated_and_terminal_successor": true, "route_opened_successor": true, "unsupported_policy_explicit_fallback": true, "completion_inject_orders": true, "completion_settles_unrouted_input": true, "lease_loss_adoption_and_stale_result": true, "retry_backoff_exhaustion_and_manual_event": true, "retry_cancel_orders": true, "input_renews_spent_retries": true, "unmatched_and_contradictory_target": true}
 	for _, mode := range []string{"persistent", "reopen"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, c := range conformance.RuntimeCases() {
@@ -473,15 +473,39 @@ func TestProductionSchedulerRetryHintValidation(t *testing.T) {
 		t.Fatalf("retry hint not applied: %+v", state)
 	}
 	zero := time.Time{}
-	past := f.Clock.Now().Add(-3 * time.Minute)
 	tooFar := f.Clock.Now().Add(366 * 24 * time.Hour)
-	for _, hint := range []runtime.RetryHint{{ResetAt: &zero}, {ResetAt: &past}, {ResetAt: &tooFar}} {
-		if _, err := runtime.RetryDelay(f.Clock.Now(), hint, 1); !errors.Is(err, storage.ErrInvalid) {
-			t.Fatalf("invalid retryhint accepted: %+v %v", hint, err)
+	for _, hint := range []runtime.RetryHint{{ResetAt: &zero}, {ResetAt: &tooFar}} {
+		if delay, ok := runtime.RetryDelay(f.Clock.Now(), hint, 1); ok {
+			t.Fatalf("unusable retry hint accepted: %+v %v", hint, delay)
 		}
 	}
-	if delay, err := runtime.RetryDelay(f.Clock.Now(), runtime.RetryHint{}, 1); err != nil || delay != 30*time.Minute {
-		t.Fatalf("unknown reset delay: %v %v", delay, err)
+	if delay, ok := runtime.RetryDelay(f.Clock.Now(), runtime.RetryHint{}, 1); !ok || delay != 30*time.Minute {
+		t.Fatalf("unknown reset delay: %v %v", delay, ok)
+	}
+}
+
+// TestUnusableRetryHintTakesTheOrdinaryBackoff: a hint that says nothing
+// usable never refuses the failure it came with.
+func TestUnusableRetryHintTakesTheOrdinaryBackoff(t *testing.T) {
+	f, _ := schedulerFixture(t, "reopen", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+	s := f.Driver.(*schedulerDriver).Scheduler
+	zero, tooFar := time.Time{}, f.Clock.Now().Add(366*24*time.Hour)
+	for name, reset := range map[string]*time.Time{"zero": &zero, "too-far": &tooFar} {
+		work := seedSchedulerWork(t, f, name)
+		a, err := s.Start(context.Background(), work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Complete(context.Background(), a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed}, RetryHint: &extension.RetryHint{ResetAt: reset}}); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		state, err := s.RetryStatus(context.Background(), work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := f.Clock.Now().Add(5 * time.Minute); state.FailureCount != 1 || !state.EligibleAt.Equal(want) {
+			t.Fatalf("%s: retry %+v, want the first ordinary delay, %v", name, state, want)
+		}
 	}
 }
 
@@ -501,12 +525,14 @@ func TestRetryDelayMargin(t *testing.T) {
 		{8 * time.Minute, 1, 10 * time.Minute},
 		{5 * time.Hour, 1, 5*time.Hour + 2*time.Minute},
 		{2 * time.Second, 2, 2*time.Minute + 2*time.Second},
-		{-time.Second, 2, 2*time.Minute - time.Second},
+		{-time.Second, 2, 2 * time.Minute},
+		{-time.Hour, 1, 2 * time.Second},
+		{-time.Hour, 2, 2 * time.Minute},
 		{5 * time.Hour, 2, 5*time.Hour + 2*time.Minute},
 	} {
 		reset := now.Add(c.wait)
-		if got, err := runtime.RetryDelay(now, runtime.RetryHint{ResetAt: &reset}, c.failures); err != nil || got != c.want {
-			t.Errorf("reset in %v after %d failures: %v %v, want %v", c.wait, c.failures, got, err, c.want)
+		if got, ok := runtime.RetryDelay(now, runtime.RetryHint{ResetAt: &reset}, c.failures); !ok || got != c.want {
+			t.Errorf("reset in %v after %d failures: %v %v, want %v", c.wait, c.failures, got, ok, c.want)
 		}
 	}
 }

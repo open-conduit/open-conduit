@@ -10,7 +10,7 @@ import (
 // An idle daemon's passes would each read storage to find nothing: on a
 // shared PostgreSQL server that is about fifteen transactions a second per
 // installation. The loop keeps its pace, but the phases that read storage
-// (route, poll, admission, start, controls, subscriptions and ingress) run
+// (route, poll, settle, admission, start, controls, subscriptions and ingress) run
 // only when there may be something for them. The gate decides that from the
 // same account a stop while quiescent relies on (quiescence, duties.go):
 //

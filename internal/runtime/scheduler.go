@@ -2173,10 +2173,9 @@ func (s *Scheduler) Observe(ctx context.Context, attempt Attempt) error {
 
 // Await waits outside storage for the attempt's one structured result. A
 // handle returns its outcome once (an out-of-process executor forgets the
-// handle as it answers), so a caller that must apply the result again, as
-// after Complete's conflict with unrouted input, passes the same result to
-// Complete rather than awaiting again. When the handle fails, the failure
-// is applied to the attempt and returned.
+// handle as it answers), so a caller that must apply the result again passes
+// the same result to Complete rather than awaiting again. When the handle
+// fails, the failure is applied to the attempt and returned.
 func (s *Scheduler) Await(ctx context.Context, attempt Attempt) (extension.Result, error) {
 	if attempt.Handle == nil {
 		return extension.Result{}, storage.ErrInvalid
@@ -2253,9 +2252,6 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 	if errors.As(cause, &provider) {
 		value := provider.RetryHint()
 		hint = &value
-		if _, err := RetryDelay(s.now(), value, 1); err != nil {
-			return err
-		}
 	}
 	return s.transact(ctx, &ref, func(tx storage.Tx) error {
 		result := result
@@ -2316,10 +2312,12 @@ func (h resultHint) RetryHint() RetryHint { return h.hint }
 // it answered nests too deep to be stored (storage.MaxPayloadDepth).
 const UnstorableResultSummary = "The result's data is nested too deeply to be stored."
 
-// Complete applies the attempt's result. One the attempt can no longer
-// take, because it ended while its turn ran (a fence took the lease), still
-// keeps what that turn wrote up to the stop (RecordStopped, #647), and the
-// refusal is returned.
+// Complete applies the attempt's result. Accepted input not yet routed never
+// holds it back: the Work stays ready for that input, and completes once
+// none of it turned out to be for it (SettleCompleted). A result the attempt
+// can no longer take, because it ended while its turn ran (a fence took the
+// lease), still keeps what that turn wrote up to the stop (RecordStopped,
+// #647), and the refusal is returned.
 func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
 	if !storage.ValidDepth(result.Outcome.Data.Data) {
 		// The store would refuse it each time, and the run would never
@@ -2355,6 +2353,11 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	return nil
 }
 func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result extension.Result) error {
+	if result.Outcome.Kind != domain.OutcomeFailed || result.Permanent {
+		// A hint where it means nothing is the executor's mistake, but it
+		// is no reason to lose the result.
+		result.RetryHint = nil
+	}
 	if err := extension.ValidateResult(result); err != nil {
 		return err
 	}
@@ -2366,6 +2369,8 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		// The finished/suspended segment is the trusted handshake that turns
 		// the earlier toolbelt wait request into durable registration.
 		result.Outcome = domain.Outcome{Kind: domain.OutcomeWaiting, Summary: result.Outcome.Summary, Data: result.Outcome.Data}
+		// How to retry a failure says nothing about a turn that waits.
+		result.RetryHint, result.Permanent = nil, false
 		if err := extension.ValidateResult(result); err != nil {
 			return err
 		}
@@ -2426,15 +2431,6 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if result.Outcome.Kind == domain.OutcomeHandoff && s.options.WorkKinds[w.Kind].RunOnce {
 			result.Outcome.Kind = domain.OutcomeCompleted
 		}
-		if result.Outcome.Kind == domain.OutcomeCompleted {
-			events, err := unroutedInputTo(tx, w, 0, 0)
-			if err != nil {
-				return err
-			}
-			if len(events) > 0 {
-				return storage.ErrConflict
-			}
-		}
 		if err = CancelExecutionDeadlineInTx(tx, x.ID); err != nil {
 			return err
 		}
@@ -2461,13 +2457,11 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if err = consumeInjectedInTx(tx, x, state.Declaration, result.ConsumedInputs); err != nil {
 			return err
 		}
-		pending, err := PendingInputsInTx(tx, w.ID)
-		if err != nil {
-			return err
-		}
 		w.State = domain.WorkReady
-		if result.Outcome.Kind == domain.OutcomeCompleted && len(pending) == 0 && !s.options.WorkKinds[w.Kind].Standing {
-			w.State = domain.WorkCompleted
+		if result.Outcome.Kind == domain.OutcomeCompleted && !s.options.WorkKinds[w.Kind].Standing {
+			if w.State, err = completedWorkInTx(tx, w, x.ID); err != nil {
+				return err
+			}
 		}
 		if err = tx.PutWork(w, w.Revision); err != nil {
 			return err

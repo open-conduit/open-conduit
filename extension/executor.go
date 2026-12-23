@@ -235,13 +235,14 @@ type WorkspaceRecord struct {
 }
 
 // RetryHint classifies a retryable executor limit without provider-specific
-// fields. ResetAt is when the limit lifts. Core validates its bounds and retries
-// a margin after it: a quarter of the wait, from two seconds to two minutes, or
-// the whole two minutes when the Work's previous attempt failed too. A nil reset
-// means a limit whose end is unknown, such as a usage limit, and waits thirty
-// minutes; for a passing refusal that names no time, give no hint, so the
-// configured retry delays apply. A hint never grants authority or an immediate
-// retry.
+// fields. ResetAt is when the limit lifts; one already past has lifted. Core
+// retries a margin after it: a quarter of the wait, from two seconds to two
+// minutes, or the whole two minutes when the Work's previous attempt failed too.
+// A nil reset means a limit whose end is unknown, such as a usage limit, and
+// waits thirty minutes; for a passing refusal that names no time, give no hint,
+// so the configured retry delays apply. They also apply to a hint core can't use
+// (a zero reset, or one a year or more away), which never refuses the result. A
+// hint never grants authority or an immediate retry.
 type RetryHint struct{ ResetAt *time.Time }
 
 // RetryHintProvider may be implemented by an executor error. Runtime calls it

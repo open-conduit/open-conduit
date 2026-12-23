@@ -155,6 +155,11 @@ type Options struct {
 	// the header as PortalLabel ("Portal" when empty). It is an https://
 	// URL or a path on the view's own origin; empty shows no link.
 	PortalURL, PortalLabel string
+	// ThemeDomain shares the light or dark choice with the host's own site:
+	// the view's page keeps it in a cookie on this domain, oc-theme=light
+	// or oc-theme=dark, which that site reads and writes too. It is Host or
+	// a domain above it; empty keeps the choice to the view's own origin.
+	ThemeDomain string
 }
 
 const (
@@ -230,6 +235,9 @@ func New(src Source, opts Options) (*Server, error) {
 		return nil, fmt.Errorf("subject header %q must be a header name, such as X-Forwarded-Access-Token", h)
 	}
 	if err := checkBranding(&opts); err != nil {
+		return nil, err
+	}
+	if err := checkThemeDomain(&opts); err != nil {
 		return nil, err
 	}
 	in := SignIn{Login: secret(), Session: secret()}

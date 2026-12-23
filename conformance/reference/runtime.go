@@ -326,7 +326,8 @@ func (r *Runtime) Start(id domain.ID) (domain.LeaseRef, error) {
 				return err
 			}
 		}
-		return nil
+		// A new attempt decides the Work's completion afresh.
+		return tx.Delete("runtime.settlement", string(id))
 	})
 	return ref, err
 }
@@ -490,18 +491,9 @@ func (r *Runtime) Complete(ref domain.LeaseRef) error {
 		if err != nil {
 			return err
 		}
-		all, err := tx.Events(0, 0)
+		unrouted, err := unroutedFor(tx, x.WorkID)
 		if err != nil {
 			return err
-		}
-		for _, a := range all {
-			target, err := owner(tx, a.Event)
-			if err != nil && !errors.Is(err, storage.ErrNotFound) {
-				return err
-			}
-			if !a.Routed && target.ID == x.WorkID {
-				return storage.ErrConflict
-			}
 		}
 		x.State = domain.ExecutionCompleted
 		x.Outcome = &domain.Outcome{Kind: domain.OutcomeCompleted}
@@ -517,13 +509,79 @@ func (r *Runtime) Complete(ref domain.LeaseRef) error {
 			return err
 		}
 		w.State = domain.WorkCompleted
-		if len(pending) > 0 {
+		if unrouted || len(pending) > 0 {
 			w.State = domain.WorkReady
+		}
+		if unrouted {
+			if err := tx.Put("runtime.settlement", string(w.ID), []byte(w.ID)); err != nil {
+				return err
+			}
 		}
 		if err := tx.Delete("runtime.failures", string(w.ID)); err != nil {
 			return err
 		}
 		return tx.PutWork(w, w.Revision)
+	})
+}
+
+// unroutedFor says whether accepted input that resolves to the Work is
+// still unrouted.
+func unroutedFor(tx storage.Tx, id domain.ID) (bool, error) {
+	all, err := tx.Events(0, 0)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range all {
+		if a.Routed {
+			continue
+		}
+		target, err := owner(tx, a.Event)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return false, err
+		}
+		if err == nil && target.ID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Settle completes Work that Complete left ready for unrouted input, once
+// that input is routed and none of it queued.
+func (r *Runtime) Settle() error {
+	return r.tx(nil, func(tx storage.Tx) error {
+		settlements, err := tx.List("runtime.settlement", "")
+		if err != nil {
+			return err
+		}
+		for _, s := range settlements {
+			w, err := tx.Work(domain.ID(s.Value))
+			if err != nil {
+				return err
+			}
+			unrouted, err := unroutedFor(tx, w.ID)
+			if err != nil {
+				return err
+			}
+			if unrouted && w.State == domain.WorkReady {
+				continue
+			}
+			if err := tx.Delete("runtime.settlement", s.Key); err != nil {
+				return err
+			}
+			pending, err := queue(tx, w.ID)
+			if err != nil {
+				return err
+			}
+			if w.State != domain.WorkReady || len(pending) > 0 {
+				continue
+			}
+			w.State = domain.WorkCompleted
+			if err := tx.PutWork(w, w.Revision); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 func (r *Runtime) fail(tx storage.Tx, x domain.Execution) error {

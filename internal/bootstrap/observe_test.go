@@ -16,15 +16,12 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// TestObserveReappliesTheResultAfterUnroutedInput (#645): an attempt whose
-// run accepts input for its own Work (a Slack post's thread opening) just
-// before it finishes can't complete until that input is routed. The daemon
-// routes it and applies the attempt's result again, the same result: a
-// handle answers once (an out-of-process executor forgets the handle as it
-// answers), so waiting on it again failed the finished attempt. The
-// control: the emission was still unrouted when the result came, so the
-// first Complete was refused and the daemon had to route it.
-func TestObserveReappliesTheResultAfterUnroutedInput(t *testing.T) {
+// TestObserveRoutesInputBeforeCompleting (#645): input an attempt's run
+// accepts for its own Work (a Slack post's thread opening) just before it
+// finishes is routed before the result is applied, and the handle, which
+// answers once, is awaited once. The control: only the observer routes here,
+// so the emission was still unrouted when the result came.
+func TestObserveRoutesInputBeforeCompleting(t *testing.T) {
 	f, executor := runtimetest.SchedulerFixture(t, runtimetest.Store(t, "direct"), runtimetest.Options(runtimetest.HandlerFunc(runtimetest.Decision), "queue"))
 	base := f.Driver.(*runtimetest.SchedulerDriver).RoutingDriver
 	key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "post"}

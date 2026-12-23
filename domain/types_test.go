@@ -8,7 +8,7 @@ import (
 func TestWorkLifecycle(t *testing.T) {
 	states := []domain.WorkState{domain.WorkReady, domain.WorkRunning, domain.WorkWaiting, domain.WorkCompleted, domain.WorkFailed, domain.WorkCancelled, "unknown"}
 	allowed := map[domain.WorkState][]domain.WorkState{
-		domain.WorkReady:   {domain.WorkRunning, domain.WorkFailed, domain.WorkCancelled},
+		domain.WorkReady:   {domain.WorkRunning, domain.WorkCompleted, domain.WorkFailed, domain.WorkCancelled},
 		domain.WorkRunning: {domain.WorkReady, domain.WorkWaiting, domain.WorkCompleted, domain.WorkFailed, domain.WorkCancelled},
 		domain.WorkWaiting: {domain.WorkReady, domain.WorkRunning, domain.WorkFailed, domain.WorkCancelled},
 	}

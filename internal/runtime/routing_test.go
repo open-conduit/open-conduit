@@ -231,14 +231,11 @@ func TestProductionRoutingExecutionOnlyBacklog(t *testing.T) {
 	if err = f.Driver.Route("later-key"); !errors.Is(err, storage.ErrConflict) {
 		t.Fatalf("execution target lost ordered backlog: %v", err)
 	}
-	if err = f.Driver.Complete(ref); !errors.Is(err, storage.ErrConflict) {
-		t.Fatalf("completion overtook execution-only pending input: %v", err)
+	if err = f.Driver.Complete(ref); err != nil {
+		t.Fatalf("unrouted execution-only input refused the result: %v", err)
 	}
 	requireRoute(t, f.Driver, "execution-only")
 	requireRoute(t, f.Driver, "later-key")
-	if err = f.Driver.Complete(ref); err != nil {
-		t.Fatal(err)
-	}
 	routingRead(t, f, func(tx storage.Tx) error {
 		w, err := tx.Work("work/execution")
 		if err == nil && w.State != domain.WorkReady {

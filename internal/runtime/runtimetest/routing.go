@@ -136,6 +136,7 @@ func (*RoutingDriver) Wait(domain.LeaseRef, domain.Wait, bool) error {
 	return errRoutingUnsupported
 }
 func (*RoutingDriver) Wake(domain.ID) error                   { return errRoutingUnsupported }
+func (*RoutingDriver) Settle() error                          { return errRoutingUnsupported }
 func (*RoutingDriver) Fail(domain.LeaseRef) error             { return errRoutingUnsupported }
 func (*RoutingDriver) Retry(domain.ID, domain.ID, bool) error { return errRoutingUnsupported }
 func (*RoutingDriver) Recover(domain.ID, bool) (domain.LeaseRef, error) {

@@ -69,6 +69,7 @@ func (d *daemon) loop(ctx context.Context) error {
 		if reads {
 			pass.phase("route", func() { d.routePending(ctx, c) })
 			pass.phase("poll", func() { d.pollPass(ctx, c) })
+			pass.phase("settle", func() { d.settle(ctx, c) })
 			pass.phase("admission", func() { d.admit(ctx, c) })
 			pass.phase("start", func() { d.startReady(ctx) })
 			pass.phase("controls", func() { d.dispatchControls(ctx, c) })
@@ -452,29 +453,38 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 				d.report("route", p.Event.Event.ID, p.Diagnostic)
 				continue
 			}
-			if err = c.router.Route(ctx, p.Event.Event.ID); err != nil {
-				// A disabled scope's input waits until it is enabled again.
-				if errors.Is(err, runtime.ErrScopeInactive) {
-					d.clear("route", p.Event.Event.ID)
-					continue
-				}
-				var re *runtime.RouteError
-				if errors.As(err, &re) && re.DeadLettered {
-					// Routing gave up: the Event is routed as failed, in
-					// its Work's history, and holds nothing any more.
-					d.log.Warn("event routed as failed", "event", string(re.EventID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
-					d.clear("route", p.Event.Event.ID)
-					continue
-				}
-				d.report("route", p.Event.Event.ID, errorCode(err))
-			} else {
-				d.clear("route", p.Event.Event.ID)
-			}
+			d.routeEvent(ctx, c, p.Event.Event.ID)
 		}
 		if !page.More {
 			return
 		}
 		after = page.NextSequence
+	}
+}
+
+// routeEvent routes one accepted Event and reports how it went.
+func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
+	err := c.router.Route(ctx, id)
+	var re *runtime.RouteError
+	switch {
+	case err == nil, errors.Is(err, runtime.ErrScopeInactive):
+		// A disabled scope's input waits until it is enabled again.
+		d.clear("route", id)
+	case errors.As(err, &re) && re.DeadLettered:
+		// Routing gave up: the Event is routed as failed, in its Work's
+		// history, and holds nothing any more.
+		d.log.Warn("event routed as failed", "event", string(re.EventID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
+		d.clear("route", id)
+	default:
+		d.report("route", id, errorCode(err))
+	}
+}
+
+// settle completes Work whose attempt completed it before its last input was
+// routed (Scheduler.SettleCompleted), now routing has had its turn.
+func (d *daemon) settle(ctx context.Context, c *components) {
+	if err := c.scheduler.SettleCompleted(ctx); ctx.Err() == nil {
+		d.report("settle", "", errorCode(err))
 	}
 }
 
@@ -674,15 +684,17 @@ func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, 
 		stopped.answered = ctx.Err() == nil || !errors.Is(err, ctx.Err())
 	}
 	if err == nil {
-		err = c.scheduler.Complete(ctx, a.Lease, result)
-		for i := 0; i < 5 && errors.Is(err, storage.ErrConflict); i++ {
-			// Completion cannot overtake accepted unrouted input (such as
-			// the execution's own emission): route it, then apply the
-			// result again. The handle gives its result only once, so it
-			// is the same result, never a second wait.
-			d.routePending(ctx, d.current.Load())
-			err = c.scheduler.Complete(ctx, a.Lease, result)
+		// Input that arrived while the attempt ran (its own emission, say)
+		// is routed first if it can be. What can't be yet doesn't hold the
+		// result: the Work stays ready for it. A failure to look only
+		// leaves it to the next routing pass.
+		if ids, e := c.scheduler.InputBeforeCompletion(ctx, a.Lease, result); e == nil {
+			current := d.current.Load()
+			for _, id := range ids {
+				d.routeEvent(ctx, current, id)
+			}
 		}
+		err = c.scheduler.Complete(ctx, a.Lease, result)
 	}
 	if err != nil {
 		select {
