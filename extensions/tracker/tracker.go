@@ -116,6 +116,15 @@ type CommentRef struct {
 	ID    string `json:"id"`
 }
 
+// History is what identifies an issue over time.
+type History struct {
+	// Reopens is every time the issue left a closed state.
+	Reopens []time.Time
+	// PreviousKeys are the keys the issue had before it was moved to
+	// another team or project. The service still finds it by each of them.
+	PreviousKeys []string
+}
+
 // Service is one tracker account bound to one entry's issues. It performs
 // no coordination: identity, generations, projections and intents belong to
 // the kit. Implementations must never put credentials into errors.
@@ -126,14 +135,16 @@ type Service interface {
 	// (creation order): every open issue and every issue closed or updated
 	// since closedSince.
 	ListIssues(ctx context.Context, closedSince time.Time, cursor string) (IssuePage, error)
-	// Issue reads one issue. ErrNotFound when it is gone.
+	// Issue reads one issue, by its key or one it had before it moved; the
+	// answer has its current key. ErrNotFound when it is gone.
 	Issue(ctx context.Context, key string) (Issue, error)
 	// Comments lists every comment on an issue, oldest first.
 	Comments(ctx context.Context, key string) ([]Comment, error)
 	// ReadComment reads one comment and the key of the issue it is on.
 	ReadComment(ctx context.Context, ref CommentRef) (string, Comment, error)
-	// Reopens lists every time the issue left a closed state.
-	Reopens(ctx context.Context, key string) ([]time.Time, error)
+	// History reads the whole of what an issue's history says about its
+	// identity. An unfinished read is an error, never a short success.
+	History(ctx context.Context, key string) (History, error)
 	// EditLabels adds and removes labels in one go.
 	EditLabels(ctx context.Context, key string, add, remove []string) error
 	// Transition moves the issue to the named workflow status (a status or

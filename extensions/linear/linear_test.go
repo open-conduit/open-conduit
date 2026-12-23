@@ -312,6 +312,28 @@ func TestReopenGenerations(t *testing.T) {
 	}
 }
 
+// A reopening is found however much history came after it.
+func TestHistoryReadsEveryPage(t *testing.T) {
+	f := lineartest.New("k", "ENG", "OPS")
+	defer f.Close()
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	f.Now = func() time.Time { return now }
+	f.AddIssue("OPS", 9, "x", "Done")
+	now = now.Add(time.Hour)
+	f.Move("OPS-9", "Todo")
+	reopened := now
+	f.MoveTeam("OPS-9", "ENG", 1)
+	for i := range 240 {
+		now = now.Add(time.Minute)
+		f.Move("ENG-1", []string{"In Progress", "Todo"}[i%2])
+	}
+	c, _ := newClient(t, f, entry, "k")
+	h, err := c.History(context.Background(), "ENG-1")
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OPS-9" || f.Calls["history"] != 3 {
+		t.Fatalf("history: %+v %v (%d pages)", h, err, f.Calls["history"])
+	}
+}
+
 func jsonInt(n int64) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestWebhookHandlerAndEnsure(t *testing.T) {

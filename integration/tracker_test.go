@@ -35,7 +35,8 @@ type trackerFake struct {
 	service                                 func(now func() time.Time) tracker.Service
 	settings                                tracker.Settings
 	addIssue                                func(key, title, status string, labels ...string)
-	comment                                 func(key, user, body string)
+	comment                                 func(key, user, body string) string
+	relocate                                func(key, to string)
 	move                                    func(key, status string)
 	snapshot                                func(key string) (labels []string, status string, bodies []string)
 	loseComment                             func()
@@ -44,9 +45,15 @@ type trackerFake struct {
 }
 
 func linearFake(t *testing.T, clock *ghClock) *trackerFake {
-	f := lineartest.New("k", "ENG")
+	return linearFakeWith(t, clock, `["ENG"]`)
+}
+
+// linearFakeWith is linearFake with the entry's own teams, of the
+// workspace's ENG and OPS.
+func linearFakeWith(t *testing.T, clock *ghClock, teams string) *trackerFake {
+	f := lineartest.New("k", "ENG", "OPS")
 	f.Now = clock.Now
-	entry := `{"namespace":"linear/eng","scope":"eng","teams":["ENG"],"transitions":{"claimed":"In Progress","review":"In Review","done":"Done"},"webhook_secret":"hook"}`
+	entry := `{"namespace":"linear/eng","scope":"eng","teams":` + teams + `,"transitions":{"claimed":"In Progress","review":"In Review","done":"Done"},"webhook_secret":"hook"}`
 	s, err := linear.ParseExtension([]byte(entry), []string{"hook"})
 	if err != nil {
 		t.Fatal(err)
@@ -62,11 +69,17 @@ func linearFake(t *testing.T, clock *ghClock) *trackerFake {
 			return c
 		},
 		addIssue: func(key, title, status string, labels ...string) {
-			n, _ := strconv.Atoi(strings.TrimPrefix(key, "ENG-"))
-			f.AddIssue("ENG", n, title, status, labels...)
+			team, number, _ := strings.Cut(key, "-")
+			n, _ := strconv.Atoi(number)
+			f.AddIssue(team, n, title, status, labels...)
 		},
-		comment: func(key, user, body string) { f.AddComment(key, user, body) },
-		move:    func(key, status string) { f.Move(key, status) },
+		comment: func(key, user, body string) string { return f.AddComment(key, user, body).ID },
+		relocate: func(key, to string) {
+			team, number, _ := strings.Cut(to, "-")
+			n, _ := strconv.Atoi(number)
+			f.MoveTeam(key, team, n)
+		},
+		move: func(key, status string) { f.Move(key, status) },
 		snapshot: func(key string) ([]string, string, []string) {
 			labels, state, comments := f.Snapshot(key)
 			var bodies []string
@@ -80,16 +93,17 @@ func linearFake(t *testing.T, clock *ghClock) *trackerFake {
 }
 
 func jiraFake(t *testing.T, clock *ghClock) *trackerFake {
-	return jiraFakeWith(t, clock, `{"claimed":"In Progress","review":"In Review","done":"Done"}`, false)
+	return jiraFakeWith(t, clock, `{"claimed":"In Progress","review":"In Review","done":"Done"}`, false, `["PROJ"]`)
 }
 
 // jiraFakeWith is jiraFake with its own transitions and, with noCategories,
-// a site that reports no status categories (closed means resolved).
-func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories bool) *trackerFake {
+// a site that reports no status categories (closed means resolved), and the
+// entry's projects.
+func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories bool, projects string) *trackerFake {
 	f := jiratest.New("me@example.com", "tok")
 	f.Now = clock.Now
 	f.NoCategories = noCategories
-	entry := `{"namespace":"jira/acme/proj","scope":"proj","projects":["PROJ"],"transitions":` + transitions + `,"webhook_secret":"hook"}`
+	entry := `{"namespace":"jira/acme/proj","scope":"proj","projects":` + projects + `,"transitions":` + transitions + `,"webhook_secret":"hook"}`
 	s, err := jira.ParseExtension([]byte(entry), []string{"hook"})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +119,8 @@ func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories
 			return c
 		},
 		addIssue: func(key, title, status string, labels ...string) { f.AddIssue(key, title, status, labels...) },
-		comment:  func(key, user, body string) { f.AddComment(key, user, body) },
+		comment:  func(key, user, body string) string { return f.AddComment(key, user, body).ID },
+		relocate: f.MoveProject,
 		move:     func(key, status string) { f.Move(key, status) },
 		snapshot: func(key string) ([]string, string, []string) {
 			labels, state, comments := f.Snapshot(key)
@@ -186,7 +201,7 @@ func (e *trEnv) open() {
 		t.Fatal(err)
 	}
 	e.service = e.f.service(e.clock.Now)
-	e.adapter = tracker.NewIngress(e.f.settings, e.service, e.clock.Now, tracker.IngressOptions{BatchUnits: 3})
+	e.adapter = tracker.NewIngress(e.f.settings, e.service, e.clock.Now, tracker.IngressOptions{BatchUnits: 3, Store: store})
 	if e.projector, err = tracker.NewProjector(tracker.ProjectorOptions{Store: store, Service: e.service, Settings: e.f.settings, Now: e.clock.Now}); err != nil {
 		t.Fatal(err)
 	}
@@ -461,6 +476,114 @@ func TestTrackerReconcileClaimProjectAndRecover(t *testing.T) {
 	}
 }
 
+// TestTrackerWorkFollowsAMovedIssue covers an issue moved to another team or
+// project while a Work owns it, to one of the entry's own and to one outside
+// it: what people write there still reaches the Work, nothing is handed over
+// twice, no second Work is made, and the Work's status is still projected.
+func TestTrackerWorkFollowsAMovedIssue(t *testing.T) {
+	const transitions = `{"claimed":"In Progress","review":"In Review","done":"Done"}`
+	for name, make := range map[string]func(*testing.T, *ghClock) *trackerFake{
+		"linear within the entry": func(t *testing.T, c *ghClock) *trackerFake { return linearFakeWith(t, c, `["ENG","OPS"]`) },
+		"linear out of the entry": linearFake,
+		"jira within the entry": func(t *testing.T, c *ghClock) *trackerFake {
+			return jiraFakeWith(t, c, transitions, false, `["PROJ","OPS"]`)
+		},
+		"jira out of the entry": jiraFake,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, make, false)
+			f := e.f
+			f.addIssue(f.key1, "Header wobbles", f.open)
+			// Others, so the scan takes several pages.
+			f.addIssue(f.key2, "Another", f.open)
+			f.addIssue(f.key3, "A third", f.open)
+			f.comment(f.key1, "Ada", "before the move")
+			e.reconcile(e.source)
+			e.route()
+			w, ok := e.workFor("issue/" + f.key1)
+			if !ok {
+				t.Fatal("no Work")
+			}
+			e.finishAttempt(e.startAttempt(w.ID), domain.WorkReady, nil)
+			e.converge()
+			if _, status, _ := f.snapshot(f.key1); status != "In Progress" {
+				t.Fatalf("before the move: %s", status)
+			}
+			if got := e.queued(w.ID); len(got) != 0 {
+				t.Fatalf("input left: %v", got)
+			}
+
+			e.clock.Add(time.Minute)
+			const moved = "OPS-70"
+			f.relocate(f.key1, moved)
+			f.comment(moved, "Ada", "stop, wrong approach")
+			e.reopen() // nothing about the move is held in memory
+			e.reconcile(e.source)
+			e.route()
+			if got := e.queued(w.ID); len(got) != 1 || got[0] != f.typ+".comment.human" {
+				t.Fatalf("after the move: %v", got)
+			}
+			if _, ok := e.workFor("issue/" + moved); ok {
+				t.Fatal("the moved issue got Work of its own")
+			}
+			if again := e.reconcile(e.source); again != 0 {
+				t.Fatalf("unchanged reconcile accepted %d", again)
+			}
+
+			// A delivery about it is the same comment reconcile would find.
+			id := f.comment(moved, "Ada", "and another thing")
+			hook, _ := json.Marshal(tracker.Hook{ID: "d1", Event: "comment", Comments: []tracker.CommentRef{{Issue: moved, ID: id}}})
+			res, err := e.adapter.Push(context.Background(), extension.Source{Namespace: f.ns, ScopeID: domain.ID(f.scope)},
+				extension.Delivery{ID: "d1", ReceivedAt: e.clock.Now(), ContentType: tracker.DeliveryContentType(f.typ), Body: hook})
+			if err != nil || len(res.Observations) != 1 || res.Observations[0].Event.CorrelationKey.ExternalID != "issue/"+f.key1 {
+				t.Fatalf("push: %+v %v", res.Observations, err)
+			}
+
+			// The Work's status and comments still reach the issue.
+			e.finishAttempt(e.startAttempt(w.ID), domain.WorkReady, &domain.TurnDeclaration{Status: "review", Comment: "Stopped"})
+			if res := e.converge(); len(res.Codes) != 0 || res.Posted != 1 {
+				t.Fatalf("projection %+v", res)
+			}
+			labels, status, bodies := f.snapshot(moved)
+			if !slices.Contains(labels, "ready-for-review") || status != f.review || len(bodies) != 4 {
+				t.Fatalf("projected %v %s %v", labels, status, bodies)
+			}
+
+			// And its close reaches the Work.
+			e.reconcile(e.source)
+			e.route()
+			e.finishAttempt(e.startAttempt(w.ID), domain.WorkReady, nil)
+			f.move(moved, f.done)
+			e.reconcile(e.source)
+			e.route()
+			if got := e.queued(w.ID); len(got) != 1 || got[0] != f.typ+".issue.closed" {
+				t.Fatalf("closed after the move: %v", got)
+			}
+		})
+	}
+}
+
+// TestTrackerClaimsAMovedIssueByItsCurrentKey covers an issue moved before
+// any Work owned it: its Work is known by the key people see.
+func TestTrackerClaimsAMovedIssueByItsCurrentKey(t *testing.T) {
+	for name, make := range trackerKinds() {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, make, false)
+			f := e.f
+			f.addIssue("OPS-5", "Triaged elsewhere", f.open)
+			f.relocate("OPS-5", f.key1)
+			e.reconcile(e.source)
+			e.route()
+			if _, ok := e.workFor("issue/" + f.key1); !ok {
+				t.Fatal("not claimed by its current key")
+			}
+			if again := e.reconcile(e.source); again != 0 {
+				t.Fatalf("unchanged reconcile accepted %d", again)
+			}
+		})
+	}
+}
+
 // TestTrackerCompletedClosedIssueDropsTheClaim covers the label set a
 // Work's end projects, for Linear and Jira: a completed Work's closed issue
 // no longer reads as claimed, and is still never claimed again.
@@ -562,7 +685,7 @@ func TestTrackerJiraClosedIssueDropsTheClaim(t *testing.T) {
 	for name, noCategories := range map[string]bool{"categories": false, "resolution": true} {
 		t.Run(name, func(t *testing.T) {
 			e := newTrackerEnv(t, func(t *testing.T, clock *ghClock) *trackerFake {
-				return jiraFakeWith(t, clock, `{"claimed":"In Progress","review":"In Review","done":"Done","finished":"Done"}`, noCategories)
+				return jiraFakeWith(t, clock, `{"claimed":"In Progress","review":"In Review","done":"Done","finished":"Done"}`, noCategories, `["PROJ"]`)
 			}, false)
 			f := e.f
 			l := f.settings.Labels

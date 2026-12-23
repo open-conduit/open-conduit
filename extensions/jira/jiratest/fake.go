@@ -30,12 +30,15 @@ type Issue struct {
 	Created, Updated                                       time.Time
 	Custom                                                 map[string]any
 	History                                                []Change
+	// Previous are the keys it had in other projects (MoveProject).
+	Previous []string
 }
 
-// Change is a status change.
+// Change is a status change or, with Key, a move to another project.
 type Change struct {
 	At       time.Time
 	From, To string
+	Key      bool
 }
 
 // Comment is a fake comment.
@@ -66,6 +69,9 @@ type Fake struct {
 	// the status list with 403; done-category issues still carry a
 	// resolution.
 	NoCategories bool
+	// ChangelogLimit is how many of the newest changelog entries an issue's
+	// expansion holds (0 for all, as on Data Center).
+	ChangelogLimit int
 	// LoseCommentResponse creates the next comments but answers 502.
 	LoseCommentResponse int
 	// TooMany answers the next N calls 429 with Retry-After.
@@ -115,6 +121,60 @@ func (f *Fake) Move(key, status string) {
 	now := f.Now().UTC()
 	i.History = append(i.History, Change{At: now, From: i.Status, To: to})
 	i.Status, i.Updated = to, now
+}
+
+// MoveProject moves an issue to another project as Jira does: it gets a new
+// key, its changelog says so, and it is still found by the keys it had.
+func (f *Fake) MoveProject(key, to string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i, now := f.Issues[key], f.Now().UTC()
+	delete(f.Issues, key)
+	i.Previous = append(i.Previous, key)
+	i.History = append(i.History, Change{At: now, From: key, To: to, Key: true})
+	i.Key, i.Updated = to, now
+	i.Project, _, _ = strings.Cut(to, "-")
+	f.Issues[to] = i
+	for _, c := range f.Comments {
+		if c.Issue == key {
+			c.Issue = to
+		}
+	}
+}
+
+// find is the issue with a key, or that had it before a move.
+func (f *Fake) find(key string) *Issue {
+	if i := f.Issues[key]; i != nil {
+		return i
+	}
+	for _, i := range f.Issues {
+		for _, p := range i.Previous {
+			if p == key {
+				return i
+			}
+		}
+	}
+	return nil
+}
+
+func (f *Fake) changelogJSON(changes []Change) []any {
+	hs := []any{}
+	for _, h := range changes {
+		if h.Key {
+			hs = append(hs, map[string]any{"created": h.At.Format(jiraTime), "items": []any{map[string]any{"field": "Key", "from": nil, "fromString": h.From, "to": nil, "toString": h.To}}})
+			continue
+		}
+		items := []any{map[string]any{"field": "status", "from": h.From, "to": h.To}}
+		// Entering a done-category status sets the resolution; leaving one clears it.
+		switch from, to := f.status(h.From).Category == "done", f.status(h.To).Category == "done"; {
+		case !from && to:
+			items = append(items, map[string]any{"field": "resolution", "from": "", "to": "10000"})
+		case from && !to:
+			items = append(items, map[string]any{"field": "resolution", "from": "10000", "to": ""})
+		}
+		hs = append(hs, map[string]any{"created": h.At.Format(jiraTime), "items": items})
+	}
+	return hs
 }
 
 // AddComment adds a comment.
@@ -190,6 +250,7 @@ var (
 	reComments    = regexp.MustCompile(`^/rest/api/2/issue/([A-Z][A-Z0-9_]*-\d+)/comment$`)
 	reComment     = regexp.MustCompile(`^/rest/api/2/issue/([A-Z][A-Z0-9_]*-\d+)/comment/(\d+)$`)
 	reTransitions = regexp.MustCompile(`^/rest/api/2/issue/([A-Z][A-Z0-9_]*-\d+)/transitions$`)
+	reChangelog   = regexp.MustCompile(`^/rest/api/2/issue/([A-Z][A-Z0-9_]*-\d+)/changelog$`)
 	reHook        = regexp.MustCompile(`^/rest/webhooks/1.0/webhook/(.+)$`)
 	reProject     = regexp.MustCompile(`project (?:= "([A-Z0-9_]+)"|in \(([^)]*)\))`)
 	reUpdated     = regexp.MustCompile(`updated >= -(\d+)m`)
@@ -321,6 +382,9 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, 201, map[string]any{"key": i.Key})
 	case reComment.MatchString(p):
 		m := reComment.FindStringSubmatch(p)
+		if i := f.find(m[1]); i != nil {
+			m[1] = i.Key
+		}
 		for _, c := range f.Comments {
 			if c.Issue == m[1] && c.ID == m[2] {
 				f.write(w, 200, f.commentJSON(c, true))
@@ -330,11 +394,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		f.write(w, 404, nil)
 	case reComments.MatchString(p) && r.Method == http.MethodPost:
 		f.Calls["comment"]++
-		key := reComments.FindStringSubmatch(p)[1]
-		if f.Issues[key] == nil {
+		i := f.find(reComments.FindStringSubmatch(p)[1])
+		if i == nil {
 			f.write(w, 404, nil)
 			return
 		}
+		key := i.Key
 		now := f.Now().UTC()
 		f.seq++
 		c := &Comment{ID: strconv.Itoa(10000 + f.seq), Issue: key, Body: fmt.Sprint(body["body"]), Author: "Agent", Created: now, Updated: now, Properties: map[string]json.RawMessage{}}
@@ -353,11 +418,12 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.write(w, 201, f.commentJSON(c, false))
 	case reComments.MatchString(p):
-		key := reComments.FindStringSubmatch(p)[1]
-		if f.Issues[key] == nil {
+		i := f.find(reComments.FindStringSubmatch(p)[1])
+		if i == nil {
 			f.write(w, 404, nil)
 			return
 		}
+		key := i.Key
 		var list []any
 		for _, c := range f.Comments {
 			if c.Issue == key {
@@ -365,9 +431,19 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		f.write(w, 200, map[string]any{"comments": list, "total": len(list)})
+	case reChangelog.MatchString(p) && r.Method == http.MethodGet:
+		f.Calls["changelog"]++
+		i := f.find(reChangelog.FindStringSubmatch(p)[1])
+		if i == nil {
+			f.write(w, 404, nil)
+			return
+		}
+		start, _ := strconv.Atoi(r.URL.Query().Get("startAt"))
+		size, _ := strconv.Atoi(r.URL.Query().Get("maxResults"))
+		end := min(start+min(size, 100), len(i.History))
+		f.write(w, 200, map[string]any{"values": f.changelogJSON(i.History[min(start, end):end]), "startAt": start, "total": len(i.History), "isLast": end >= len(i.History)})
 	case reTransitions.MatchString(p):
-		key := reTransitions.FindStringSubmatch(p)[1]
-		i := f.Issues[key]
+		i := f.find(reTransitions.FindStringSubmatch(p)[1])
 		if i == nil {
 			f.write(w, 404, nil)
 			return
@@ -389,8 +465,7 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.write(w, 200, map[string]any{"transitions": list})
 	case reIssue.MatchString(p):
-		key := reIssue.FindStringSubmatch(p)[1]
-		i := f.Issues[key]
+		i := f.find(reIssue.FindStringSubmatch(p)[1])
 		if i == nil {
 			f.write(w, 404, nil)
 			return
@@ -425,19 +500,11 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		out := f.issueJSON(i)
 		if r.URL.Query().Get("expand") == "changelog" {
-			var hs []any
-			for _, h := range i.History {
-				items := []any{map[string]any{"field": "status", "from": h.From, "to": h.To}}
-				// Entering a done-category status sets the resolution; leaving one clears it.
-				switch from, to := f.status(h.From).Category == "done", f.status(h.To).Category == "done"; {
-				case !from && to:
-					items = append(items, map[string]any{"field": "resolution", "from": "", "to": "10000"})
-				case from && !to:
-					items = append(items, map[string]any{"field": "resolution", "from": "10000", "to": ""})
-				}
-				hs = append(hs, map[string]any{"created": h.At.Format(jiraTime), "items": items})
+			held := i.History
+			if f.ChangelogLimit > 0 && len(held) > f.ChangelogLimit {
+				held = held[len(held)-f.ChangelogLimit:]
 			}
-			out["changelog"] = map[string]any{"histories": hs}
+			out["changelog"] = map[string]any{"histories": f.changelogJSON(held), "total": len(i.History)}
 		}
 		f.write(w, 200, out)
 	case p == "/rest/webhooks/1.0/webhook" && r.Method == http.MethodGet:

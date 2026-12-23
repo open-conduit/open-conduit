@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // DeliveryContentType marks a Delivery body produced by VerifyDelivery for
@@ -32,11 +33,16 @@ type IngressOptions struct {
 	// MaxRepeats restarts a generation whose same page keeps being
 	// re-requested after a successful answer (the runtime rejected it).
 	MaxRepeats int
+	// Store is where the tracker's Work is read, so an issue moved to
+	// another team or project keeps the key its Work owns, and is followed
+	// while that Work is live even outside the entry. Without it an issue
+	// is identified by its current key alone.
+	Store storage.Store
 }
 
 type history struct {
 	updated time.Time
-	reopens []time.Time
+	read    History
 }
 
 // Ingress is one tracker entry's (push, reconcile) pair.
@@ -49,7 +55,12 @@ type Ingress struct {
 	mu       sync.Mutex
 	answered map[string]int
 	memoID   string
-	reopens  map[string]history
+	history  map[string]history
+	// listed are the items the current scan's listing observed, and
+	// followed the current keys of issues that left the entry while a
+	// live Work owned them.
+	listed   map[string]bool
+	followed map[string]bool
 }
 
 var _ extension.Ingress = (*Ingress)(nil)
@@ -71,7 +82,8 @@ func NewIngress(s Settings, svc Service, now func() time.Time, o IngressOptions)
 	if o.MaxRepeats <= 0 {
 		o.MaxRepeats = 3
 	}
-	return &Ingress{s: s, svc: svc, now: now, o: o, answered: map[string]int{}, reopens: map[string]history{}}
+	return &Ingress{s: s, svc: svc, now: now, o: o, answered: map[string]int{}, history: map[string]history{},
+		listed: map[string]bool{}, followed: map[string]bool{}}
 }
 
 // Settings returns the bound entry settings.
@@ -116,27 +128,98 @@ func VerifyDelivery(typ string, svc Service, secret string, h map[string][]strin
 	return extension.Delivery{ID: hook.ID, ReceivedAt: received.UTC(), ContentType: DeliveryContentType(typ), Body: wrapped}, nil
 }
 
-// prime fills a normalizer with cached reopen history still valid for the
-// issue's update time (a reopening always changes it).
+// prime fills a normalizer with cached history still valid for the
+// issue's update time (a reopening or a move always changes it).
 func (g *Ingress) prime(n *normalizer, i Issue) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if h, ok := g.reopens[i.Key]; ok && !i.UpdatedAt.IsZero() && h.updated.Equal(i.UpdatedAt) {
-		n.reopens[i.Key] = h.reopens
+	if h, ok := g.history[i.Key]; ok && !i.UpdatedAt.IsZero() && h.updated.Equal(i.UpdatedAt) {
+		n.read[i.Key] = h.read
 	}
 }
 
 func (g *Ingress) remember(n *normalizer, i Issue) {
-	r, ok := n.reopens[i.Key]
+	h, ok := n.read[i.Key]
 	if !ok || i.UpdatedAt.IsZero() {
 		return
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if len(g.reopens) > 20000 {
-		g.reopens = map[string]history{}
+	if len(g.history) > 20000 {
+		g.history = map[string]history{}
 	}
-	g.reopens[i.Key] = history{updated: i.UpdatedAt, reopens: r}
+	g.history[i.Key] = history{updated: i.UpdatedAt, read: h}
+}
+
+func (g *Ingress) normalizer(received time.Time) *normalizer {
+	n := newNormalizer(g.s, g.svc, received, nil)
+	if g.o.Store != nil {
+		n.owned = g.owned
+	}
+	return n
+}
+
+// owned is the external ID among ids a Work owns: one a live Work owns
+// before one a finished Work does, else the earliest in ids; "" for none.
+func (g *Ingress) owned(ctx context.Context, ids []string) (string, error) {
+	found := ""
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		found = ""
+		for _, id := range ids {
+			w, err := tx.WorkByCorrelation(domain.CorrelationKey{Source: g.s.Namespace, ExternalID: id})
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if !w.State.Terminal() {
+				found = id
+				return nil
+			}
+			if found == "" {
+				found = id
+			}
+		}
+		return nil
+	})
+	return found, err
+}
+
+// liveKeys are the issue keys the scope's live Work owns, sorted.
+func (g *Ingress) liveKeys(ctx context.Context) ([]string, error) {
+	var works []domain.Work
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		var err error
+		works, err = tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(g.s.Scope), States: storage.LiveWorkStates})
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, w := range works {
+		for _, k := range w.CorrelationKeys {
+			if key, _, ok := ParseIssueKey(k.ExternalID); ok && k.Source == g.s.Namespace && !seen[key] {
+				seen[key] = true
+				out = append(out, key)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// mine reports whether an issue is the entry's: in its teams or projects,
+// or one that left them while a live Work owned it.
+func (g *Ingress) mine(key string) bool {
+	if !ValidKey(key) {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.svc.Owns(key) || g.followed[key]
 }
 
 // Push normalizes one verified delivery: it reads the issues and comments
@@ -158,12 +241,12 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	if received.IsZero() {
 		received = g.now().UTC()
 	}
-	n := newNormalizer(g.s, g.svc, received)
+	n := g.normalizer(received)
 	seen := map[string]bool{}
 	var issues, comments []string
 	for _, key := range hook.Issues {
 		key = strings.ToUpper(key)
-		if seen[key] || !ValidKey(key) || !g.svc.Owns(key) {
+		if seen[key] || !g.mine(key) {
 			continue
 		}
 		seen[key] = true
@@ -188,7 +271,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 			continue
 		}
 		seen["comment/"+ref.ID] = true
-		if ref.Issue != "" && (!ValidKey(ref.Issue) || !g.svc.Owns(strings.ToUpper(ref.Issue))) {
+		if ref.Issue != "" && !g.mine(strings.ToUpper(ref.Issue)) {
 			continue
 		}
 		key, c, err := g.svc.ReadComment(ctx, ref)
@@ -199,7 +282,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 			return extension.PushResult{}, err
 		}
 		key = strings.ToUpper(key)
-		if !ValidKey(key) || !g.svc.Owns(key) {
+		if !g.mine(key) {
 			continue
 		}
 		comments = append(comments, c.ID)
@@ -222,13 +305,23 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 type cursor struct {
 	page   string // the Service's page cursor
 	offset int
+	// follow is the scan's last part, after the listing: the issues live
+	// Work owns that the listing left out, in key order after the key after.
+	follow bool
+	after  string
 }
 
 func (c cursor) String() string {
+	if c.follow {
+		return "f" + c.after
+	}
 	return "p" + base64.RawURLEncoding.EncodeToString([]byte(c.page)) + ":" + strconv.Itoa(c.offset)
 }
 
 func parseCursor(s string) (cursor, bool) {
+	if after, ok := strings.CutPrefix(s, "f"); ok {
+		return cursor{follow: true, after: after}, after == "" || ValidKey(after)
+	}
 	rest, ok := strings.CutPrefix(s, "p")
 	if !ok {
 		return cursor{}, false
@@ -259,8 +352,10 @@ func scanStart(id string) (time.Time, bool) {
 
 // Reconcile returns one bounded page of a generation. A generation lists the
 // entry's issues in stable creation order (open ones and those closed or
-// updated within the horizon) and reads each listed issue's comments. Older
-// closed issues age out as generic absence, which carries no meaning.
+// updated within the horizon) and reads each listed issue's comments, then
+// those of the issues that left the entry's teams or projects while a live
+// Work owned them. Older closed issues age out as generic absence, which
+// carries no meaning.
 // Complete certifies that the listing was read to its end in this
 // generation; rate limits and failed reads return errors, so no absence is
 // inferred.
@@ -293,7 +388,7 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	answerKey := scanID + "|" + c.String()
 	repeats := g.answered[answerKey]
 	if g.memoID != scanID {
-		g.memoID, g.answered = scanID, map[string]int{}
+		g.memoID, g.answered, g.listed = scanID, map[string]int{}, map[string]bool{}
 		repeats = 0
 	}
 	g.mu.Unlock()
@@ -301,62 +396,149 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		// An exhausted partial page discards staging; the next scan starts afresh.
 		return extension.Snapshot{ScanID: scanID}, nil
 	}
-	page, err := g.svc.ListIssues(ctx, start.Add(-g.s.ClosedHorizon), c.page)
+	p := &pageRead{g: g, n: g.normalizer(now), deadline: time.Now().Add(g.o.PageBudget),
+		snap: extension.Snapshot{ScanID: scanID, Checkpoint: scanID}}
+	var err error
+	if c.follow {
+		err = p.follow(ctx, c.after)
+	} else {
+		err = p.list(ctx, start, c)
+	}
 	if err != nil {
 		return extension.Snapshot{}, err
-	}
-	n := newNormalizer(g.s, g.svc, now)
-	snap := extension.Snapshot{ScanID: scanID, Checkpoint: scanID}
-	deadline := time.Now().Add(g.o.PageBudget)
-	units := 0
-	i := c.offset
-	for ; i < len(page.Issues); i++ {
-		if units >= g.o.BatchUnits || (units > 0 && time.Now().After(deadline)) {
-			break
-		}
-		issue := page.Issues[i]
-		if !ValidKey(issue.Key) || !g.svc.Owns(issue.Key) {
-			continue
-		}
-		g.prime(n, issue)
-		if _, cached := n.reopens[issue.Key]; !cached {
-			units++
-		}
-		o, err := n.issueObservation(ctx, issue)
-		if err != nil {
-			return extension.Snapshot{}, err
-		}
-		g.remember(n, issue)
-		snap.Observations = append(snap.Observations, o)
-		comments, err := g.svc.Comments(ctx, issue.Key)
-		units++
-		if err != nil && !errors.Is(err, ErrNotFound) {
-			return extension.Snapshot{}, err
-		}
-		sort.SliceStable(comments, func(a, b int) bool { return comments[a].CreatedAt.Before(comments[b].CreatedAt) })
-		for _, cm := range comments {
-			o, err := n.commentObservation(ctx, issue.Key, cm)
-			if err != nil {
-				continue // a comment without identity or timestamps is never observed
-			}
-			snap.Observations = append(snap.Observations, o)
-		}
-	}
-	switch {
-	case i < len(page.Issues):
-		snap.NextCursor = cursor{page: c.page, offset: i}.String()
-	case page.Next != "":
-		if page.Next == c.page {
-			return extension.Snapshot{}, errors.New("tracker listing repeated its cursor")
-		}
-		snap.NextCursor = cursor{page: page.Next}.String()
-	default:
-		snap.Complete = true
 	}
 	g.mu.Lock()
 	if g.memoID == scanID {
 		g.answered[answerKey]++
 	}
 	g.mu.Unlock()
-	return snap, nil
+	return p.snap, nil
+}
+
+// pageRead builds one page of a scan.
+type pageRead struct {
+	g        *Ingress
+	n        *normalizer
+	snap     extension.Snapshot
+	units    int
+	deadline time.Time
+}
+
+func (p *pageRead) full() bool {
+	return p.units >= p.g.o.BatchUnits || (p.units > 0 && time.Now().After(p.deadline))
+}
+
+// observe adds an issue and its comments to the page.
+func (p *pageRead) observe(ctx context.Context, issue Issue) error {
+	p.g.prime(p.n, issue)
+	if _, cached := p.n.read[issue.Key]; !cached {
+		p.units++
+	}
+	o, err := p.n.issueObservation(ctx, issue)
+	if err != nil {
+		return err
+	}
+	p.g.remember(p.n, issue)
+	p.g.mu.Lock()
+	p.g.listed[o.ID] = true
+	p.g.mu.Unlock()
+	p.snap.Observations = append(p.snap.Observations, o)
+	comments, err := p.g.svc.Comments(ctx, issue.Key)
+	p.units++
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	sort.SliceStable(comments, func(a, b int) bool { return comments[a].CreatedAt.Before(comments[b].CreatedAt) })
+	for _, cm := range comments {
+		o, err := p.n.commentObservation(ctx, issue.Key, cm)
+		if errors.Is(err, errUnidentified) {
+			continue // a comment without identity or timestamps is never observed
+		}
+		if err != nil {
+			return err
+		}
+		p.snap.Observations = append(p.snap.Observations, o)
+	}
+	return nil
+}
+
+// list reads a page of the entry's issues.
+func (p *pageRead) list(ctx context.Context, start time.Time, c cursor) error {
+	page, err := p.g.svc.ListIssues(ctx, start.Add(-p.g.s.ClosedHorizon), c.page)
+	if err != nil {
+		return err
+	}
+	i := c.offset
+	for ; i < len(page.Issues); i++ {
+		if p.full() {
+			break
+		}
+		issue := page.Issues[i]
+		if !ValidKey(issue.Key) || !p.g.svc.Owns(issue.Key) {
+			continue
+		}
+		if err := p.observe(ctx, issue); err != nil {
+			return err
+		}
+	}
+	switch {
+	case i < len(page.Issues):
+		p.snap.NextCursor = cursor{page: c.page, offset: i}.String()
+	case page.Next != "":
+		if page.Next == c.page {
+			return errors.New("tracker listing repeated its cursor")
+		}
+		p.snap.NextCursor = cursor{page: page.Next}.String()
+	default:
+		return p.follow(ctx, "")
+	}
+	return nil
+}
+
+// follow reads the issues live Work owns that the listing left out because
+// they were moved out of the entry's teams or projects. One still in them
+// is left out for a reason of its own (closed before the horizon, or the
+// entry's own filter) and stays so.
+func (p *pageRead) follow(ctx context.Context, after string) error {
+	if p.g.o.Store == nil {
+		p.snap.Complete = true
+		return nil
+	}
+	keys, err := p.g.liveKeys(ctx)
+	if err != nil {
+		return err
+	}
+	last := after
+	for _, key := range keys {
+		p.g.mu.Lock()
+		listed := p.g.listed["issue/"+key]
+		p.g.mu.Unlock()
+		if key <= after || listed {
+			continue
+		}
+		if p.full() {
+			p.snap.NextCursor = cursor{follow: true, after: last}.String()
+			return nil
+		}
+		last = key
+		p.units++
+		issue, err := p.g.svc.Issue(ctx, key)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !ValidKey(issue.Key) || p.g.svc.Owns(issue.Key) {
+			continue
+		}
+		p.g.mu.Lock()
+		p.g.followed[issue.Key] = true
+		p.g.mu.Unlock()
+		if err := p.observe(ctx, issue); err != nil {
+			return err
+		}
+	}
+	p.snap.Complete = true
+	return nil
 }

@@ -136,23 +136,22 @@ func generationOf(t time.Time) string { return "reopen-" + strconv.FormatInt(t.U
 
 // generation is the reopen generation current at time at: the latest reopen
 // at or before it. It depends only on immutable history, so push and
-// reconcile agree. prev is the previous generation's external ID.
-func generation(key string, reopens []time.Time, at time.Time) (gen, prev string, since time.Time) {
+// reconcile agree. prev is the generation before it, when gen isn't the first.
+func generation(reopens []time.Time, at time.Time) (gen, prev string, since time.Time) {
 	sorted := append([]time.Time(nil), reopens...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
 	for _, r := range sorted {
 		if r.After(at) {
 			break
 		}
-		if gen == "" {
-			prev = IssueKey(key, "")
-		} else {
-			prev = IssueKey(key, gen)
-		}
-		gen, since = generationOf(r), r.UTC()
+		prev, gen, since = gen, generationOf(r), r.UTC()
 	}
 	return gen, prev, since
 }
+
+// errUnidentified is a comment without the identity or timestamps an
+// observation needs.
+var errUnidentified = errors.New("tracker comment without identity or timestamps")
 
 // normalizer turns Service reads into canonical observations. It is shared
 // by push and reconcile so equal state has equal identity from either.
@@ -161,23 +160,57 @@ type normalizer struct {
 	svc      Service
 	t        Types
 	received time.Time
-	reopens  map[string][]time.Time
+	read     map[string]History // by current key
+	// owned says which of an issue's external IDs a Work owns ("" for none).
+	owned func(ctx context.Context, ids []string) (string, error)
+	names map[string]string
 }
 
-func newNormalizer(s Settings, svc Service, received time.Time) *normalizer {
-	return &normalizer{s: s, svc: svc, t: TypesOf(s.Type), received: received, reopens: map[string][]time.Time{}}
+func newNormalizer(s Settings, svc Service, received time.Time, owned func(context.Context, []string) (string, error)) *normalizer {
+	return &normalizer{s: s, svc: svc, t: TypesOf(s.Type), received: received, read: map[string]History{}, owned: owned, names: map[string]string{}}
 }
 
-func (n *normalizer) history(ctx context.Context, key string) ([]time.Time, error) {
-	if r, ok := n.reopens[key]; ok {
-		return r, nil
+func (n *normalizer) history(ctx context.Context, key string) (History, error) {
+	if h, ok := n.read[key]; ok {
+		return h, nil
 	}
-	r, err := n.svc.Reopens(ctx, key)
+	h, err := n.svc.History(ctx, key)
 	if err != nil {
-		return nil, err
+		return History{}, err
 	}
-	n.reopens[key] = r
-	return r, nil
+	n.read[key] = h
+	return h, nil
+}
+
+// name is the key an issue generation is identified by. That is its current
+// key, unless the issue was moved while a Work owned it under an earlier
+// one: the generation then keeps that key, so what happens to the issue
+// still reaches its Work, and nothing already observed is observed again
+// under a new name.
+func (n *normalizer) name(ctx context.Context, key string, h History, gen string) (string, error) {
+	if len(h.PreviousKeys) == 0 || n.owned == nil {
+		return key, nil
+	}
+	memo := IssueKey(key, gen)
+	if name, ok := n.names[memo]; ok {
+		return name, nil
+	}
+	ids := []string{memo}
+	for _, k := range h.PreviousKeys {
+		if ValidKey(k) {
+			ids = append(ids, IssueKey(strings.ToUpper(k), gen))
+		}
+	}
+	id, err := n.owned(ctx, ids)
+	if err != nil {
+		return "", err
+	}
+	name := key
+	if k, _, ok := ParseIssueKey(id); ok {
+		name = k
+	}
+	n.names[memo] = name
+	return name, nil
 }
 
 func (n *normalizer) observation(item, typ string, key domain.CorrelationKey, occurred time.Time, schema string, payload any) (extension.Observation, error) {
@@ -247,11 +280,23 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if !ValidKey(i.Key) {
 		return extension.Observation{}, errors.New("tracker issue without a valid key")
 	}
-	reopens, err := n.history(ctx, i.Key)
+	h, err := n.history(ctx, i.Key)
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	gen, prev, since := generation(i.Key, reopens, time.Unix(1<<40, 0))
+	gen, prevGen, since := generation(h.Reopens, time.Unix(1<<40, 0))
+	name, err := n.name(ctx, i.Key, h, gen)
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	prev := ""
+	if gen != "" {
+		was, err := n.name(ctx, i.Key, h, prevGen)
+		if err != nil {
+			return extension.Observation{}, err
+		}
+		prev = IssueKey(was, prevGen)
+	}
 	state, typ := "open", n.t.IssueOpen
 	if !i.Open {
 		state, typ = "closed", n.t.IssueClosed
@@ -267,15 +312,15 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	if since.After(occurred) {
 		occurred = since
 	}
-	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(i.Key, gen)}
-	return n.observation("issue/"+i.Key, typ, key, occurred, n.t.SchemaIssue, p)
+	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
+	return n.observation("issue/"+name, typ, key, occurred, n.t.SchemaIssue, p)
 }
 
 // commentObservation normalizes a comment, keyed to the issue generation
 // current when it was written.
 func (n *normalizer) commentObservation(ctx context.Context, issue string, c Comment) (extension.Observation, error) {
 	if !ValidKey(issue) || c.ID == "" || strings.ContainsAny(c.ID, "/ \t\r\n") {
-		return extension.Observation{}, errors.New("tracker comment without identity")
+		return extension.Observation{}, errUnidentified
 	}
 	created, updated := c.CreatedAt.UTC(), c.UpdatedAt.UTC()
 	if created.IsZero() {
@@ -285,13 +330,24 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 		updated = created
 	}
 	if created.IsZero() {
-		return extension.Observation{}, errors.New("tracker comment without timestamps")
+		return extension.Observation{}, errUnidentified
 	}
-	reopens, err := n.history(ctx, issue)
+	h, err := n.history(ctx, issue)
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	gen, _, _ := generation(issue, reopens, created)
+	gen, _, _ := generation(h.Reopens, created)
+	name, err := n.name(ctx, issue, h, gen)
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	// A comment's payload is what it was before the issue moved, link
+	// included (the service redirects the old one), or every comment
+	// already handed over would look new.
+	url := c.URL
+	if name != issue {
+		url = strings.Replace(url, "/"+issue, "/"+name, 1)
+	}
 	typ := n.t.CommentHuman
 	switch {
 	case c.Agent != nil:
@@ -299,16 +355,16 @@ func (n *normalizer) commentObservation(ctx context.Context, issue string, c Com
 	case c.Bot:
 		typ = n.t.CommentBot
 	}
-	p := CommentPayload{Issue: issue, ID: c.ID, Author: c.Author, Bot: c.Bot, Body: c.Body, URL: c.URL, CreatedAt: created,
+	p := CommentPayload{Issue: name, ID: c.ID, Author: c.Author, Bot: c.Bot, Body: c.Body, URL: url, CreatedAt: created,
 		UpdatedAt: updated, Edited: updated.Sub(created) > 2*time.Second, Agent: c.Agent}
-	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(issue, gen)}
-	return n.observation("issue/"+issue+"/comment/"+c.ID, typ, key, updated, n.t.SchemaComment, p)
+	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
+	return n.observation("issue/"+name+"/comment/"+c.ID, typ, key, updated, n.t.SchemaComment, p)
 }
 
 // GenerationAt is the reopen generation current at time at, given an issue's
 // reopen history ("" before any reopening). A code host uses it to key a
 // pull request to the issue generation current when the PR was created.
 func GenerationAt(reopens []time.Time, at time.Time) string {
-	gen, _, _ := generation("", reopens, at)
+	gen, _, _ := generation(reopens, at)
 	return gen
 }

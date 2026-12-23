@@ -217,6 +217,7 @@ type rawIssue struct {
 	Fields    rawFields `json:"fields"`
 	Changelog *struct {
 		Histories []rawHistory `json:"histories"`
+		Total     int          `json:"total"`
 	} `json:"changelog"`
 }
 
@@ -226,9 +227,10 @@ type rawHistory struct {
 }
 
 type rawItem struct {
-	Field string `json:"field"`
-	From  string `json:"from"`
-	To    string `json:"to"`
+	Field      string `json:"field"`
+	From       string `json:"from"`
+	FromString string `json:"fromString"`
+	To         string `json:"to"`
 }
 
 const issueFields = "summary,labels,status,created,updated,description,reporter,assignee,project,issuetype,priority,components,fixVersions,parent,resolution"
@@ -422,35 +424,75 @@ func (c *Client) statusCategories(ctx context.Context) (map[string]string, error
 	return m, nil
 }
 
-// Reopens lists every status change out of a done-category status (or,
-// without the categories, every time the resolution was cleared).
-func (c *Client) Reopens(ctx context.Context, key string) ([]time.Time, error) {
-	var r rawIssue
-	if err := c.do(ctx, http.MethodGet, "rest/api/2/issue/"+url.PathEscape(key)+"?fields=status&expand=changelog", nil, &r); err != nil {
-		return nil, err
+// History reads the issue's whole changelog: every status change out of a
+// done-category status (or, without the categories, every time the
+// resolution was cleared), and the keys it had in other projects.
+func (c *Client) History(ctx context.Context, key string) (tracker.History, error) {
+	histories, err := c.changelog(ctx, key)
+	if err != nil {
+		return tracker.History{}, err
 	}
-	if r.Changelog == nil {
-		return nil, nil
+	var out tracker.History
+	if len(histories) == 0 {
+		return out, nil
 	}
 	cats, catErr := c.statusCategories(ctx)
-	var out []time.Time
-	for _, h := range r.Changelog.Histories {
+	for _, h := range histories {
 		at := parseTime(h.Created)
 		for _, it := range h.Changes {
 			reopen := false
 			switch {
+			case strings.EqualFold(it.Field, "key") && it.FromString != "":
+				out.PreviousKeys = append(out.PreviousKeys, strings.ToUpper(it.FromString))
 			case catErr == nil && it.Field == "status":
 				reopen = cats[it.From] == "done" && cats[it.To] != "done"
 			case catErr != nil && it.Field == "resolution":
 				reopen = it.From != "" && it.To == ""
 			}
 			if reopen && !at.IsZero() {
-				out = append(out, at)
+				out.Reopens = append(out.Reopens, at)
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
+	sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].Before(out.Reopens[j]) })
 	return out, nil
+}
+
+// changelog reads every entry of the issue's changelog. The issue's own
+// expansion holds the whole of a short one, and on Data Center of any; when
+// it says it left some out, the changelog is read a page at a time.
+func (c *Client) changelog(ctx context.Context, key string) ([]rawHistory, error) {
+	path := "rest/api/2/issue/" + url.PathEscape(key)
+	var r rawIssue
+	if err := c.do(ctx, http.MethodGet, path+"?fields=status&expand=changelog", nil, &r); err != nil {
+		return nil, err
+	}
+	if r.Changelog == nil {
+		return nil, nil
+	}
+	if len(r.Changelog.Histories) >= r.Changelog.Total {
+		return r.Changelog.Histories, nil
+	}
+	var out []rawHistory
+	for n := 0; n < 100; n++ {
+		var page struct {
+			Values []rawHistory `json:"values"`
+			Total  int          `json:"total"`
+			IsLast bool         `json:"isLast"`
+		}
+		if err := c.do(ctx, http.MethodGet, fmt.Sprintf("%s/changelog?maxResults=100&startAt=%d", path, len(out)), nil, &page); err != nil {
+			return nil, err
+		}
+		out = append(out, page.Values...)
+		if page.IsLast || page.Total > 0 && len(out) >= page.Total {
+			return out, nil
+		}
+		if len(page.Values) == 0 {
+			break
+		}
+	}
+	// An unfinished listing is an error, never a short success.
+	return nil, errors.New("jira: changelog listing did not finish")
 }
 
 // ---- comments ---------------------------------------------------------------

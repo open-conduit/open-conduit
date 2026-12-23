@@ -29,6 +29,8 @@ type Issue struct {
 	Creator                            string
 	// History records state changes: from and to state ids.
 	History []Change
+	// Previous are the identifiers it had in other teams (MoveTeam).
+	Previous []string
 }
 
 // Change is one state change in an issue's history.
@@ -144,6 +146,25 @@ func (f *Fake) Move(identifier, state string) {
 	i.State, i.UpdatedAt = to, now
 }
 
+// MoveTeam moves an issue to another team as Linear does: it gets a new
+// identifier and the team's state of the same name, and is still found by
+// the identifiers it had.
+func (f *Fake) MoveTeam(identifier, team string, number int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	i := f.Issues[identifier]
+	delete(f.Issues, identifier)
+	i.Previous = append(i.Previous, identifier)
+	i.State = f.StateID(team, f.state(i.State).Name)
+	i.Team, i.Identifier, i.UpdatedAt = team, fmt.Sprintf("%s-%d", team, number), f.Now().UTC()
+	f.Issues[i.Identifier] = i
+	for _, c := range f.Comments {
+		if c.Issue == identifier {
+			c.Issue = i.Identifier
+		}
+	}
+}
+
 // AddComment adds a comment by a user.
 func (f *Fake) AddComment(identifier, user, body string) *Comment {
 	f.mu.Lock()
@@ -255,6 +276,11 @@ func (f *Fake) find(id string) *Issue {
 	for _, i := range f.Issues {
 		if i.ID == id {
 			return i
+		}
+		for _, p := range i.Previous {
+			if strings.EqualFold(p, id) {
+				return i
+			}
 		}
 	}
 	return nil
@@ -417,11 +443,25 @@ func (f *Fake) dispatch(q string, v map[string]any) (any, string) {
 		if i == nil {
 			return nil, "Entity not found"
 		}
+		// Paged as Linear does it, newest first.
+		start, first := 0, 50
+		if n, ok := v["first"].(float64); ok {
+			first = int(n)
+		} else if strings.Contains(q, "first: 100") {
+			first = 100
+		}
+		if after := str(v["after"]); after != "" {
+			fmt.Sscanf(after, "h%d", &start)
+		}
+		changes := append([]Change(nil), i.History...)
+		sort.SliceStable(changes, func(a, b int) bool { return changes[a].At.After(changes[b].At) })
+		end := min(start+first, len(changes))
 		var nodes []any
-		for _, h := range i.History {
+		for _, h := range changes[min(start, end):end] {
 			nodes = append(nodes, map[string]any{"createdAt": h.At, "fromState": map[string]any{"type": f.state(h.From).Type}, "toState": map[string]any{"type": f.state(h.To).Type}})
 		}
-		return map[string]any{"issue": map[string]any{"history": map[string]any{"nodes": nodes}}}, ""
+		return map[string]any{"issue": map[string]any{"previousIdentifiers": append([]string{}, i.Previous...),
+			"history": map[string]any{"nodes": nodes, "pageInfo": map[string]any{"hasNextPage": end < len(changes), "endCursor": fmt.Sprintf("h%d", end)}}}}, ""
 	case root("comments("):
 		f.Calls["comments"]++
 		i := f.find(str(v["id"]))

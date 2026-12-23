@@ -114,13 +114,13 @@ func TestGenerationAndKeys(t *testing.T) {
 	t1 := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	t2 := t1.Add(24 * time.Hour)
 	reopens := []time.Time{t2, t1}
-	if g, p, _ := generation("ENG-1", reopens, t1.Add(-time.Second)); g != "" || p != "" {
+	if g, p, _ := generation(reopens, t1.Add(-time.Second)); g != "" || p != "" {
 		t.Fatal(g, p)
 	}
-	if g, p, since := generation("ENG-1", reopens, t1.Add(time.Hour)); g != generationOf(t1) || p != "issue/ENG-1" || !since.Equal(t1) {
+	if g, p, since := generation(reopens, t1.Add(time.Hour)); g != generationOf(t1) || p != "" || !since.Equal(t1) {
 		t.Fatal(g, p)
 	}
-	if g, p, _ := generation("ENG-1", reopens, t2.Add(time.Hour)); g != generationOf(t2) || p != IssueKey("ENG-1", generationOf(t1)) {
+	if g, p, _ := generation(reopens, t2.Add(time.Hour)); g != generationOf(t2) || p != generationOf(t1) {
 		t.Fatal(g, p)
 	}
 	if k, g, ok := ParseIssueKey(IssueKey("ENG-12", generationOf(t1))); !ok || k != "ENG-12" || g != generationOf(t1) {
