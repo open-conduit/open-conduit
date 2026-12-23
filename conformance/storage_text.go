@@ -112,6 +112,10 @@ func identifierText(s storage.Store) error {
 			}},
 			{"a Work count in a scope", func(tx storage.Tx) error { return empty(tx.CountWorks(storage.WorkQuery{Within: []domain.ID{badID}})) }},
 			{"events by type", func(tx storage.Tx) error { e, err := tx.TypeEvents(bad.text, nil, 0, 0); return empty(len(e), err) }},
+			{"events of a correlation key", func(tx storage.Tx) error {
+				e, err := tx.CorrelationEvents(domain.CorrelationKey{Source: "test", ExternalID: bad.text}, 0, 0)
+				return empty(len(e), err)
+			}},
 			{"events of a Work", func(tx storage.Tx) error { e, err := tx.WorkEvents(badID, 0, 0); return empty(len(e), err) }},
 			{"events in a scope", func(tx storage.Tx) error {
 				e, err := tx.ScopeEvents([]domain.ID{badID}, 0, 0)

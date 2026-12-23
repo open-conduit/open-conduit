@@ -606,6 +606,7 @@ var derived = []derivedObject{
 	index("events_routed_work", `events(routed_work_id, sequence)`),
 	index("events_scope", `events(scope_id, sequence)`),
 	index("events_type", `events(type, sequence)`),
+	index("events_key", `events(key_source, key_id, sequence)`),
 	index("events_unrouted_work", `events(work_id, sequence) WHERE NOT routed`),
 	index("events_unrouted_execution", `events(execution_id, sequence) WHERE NOT routed`),
 	index("events_unrouted_key", `events(key_source, key_id, sequence) WHERE NOT routed`),

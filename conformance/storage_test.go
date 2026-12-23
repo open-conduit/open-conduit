@@ -353,6 +353,35 @@ func (b brokenTypeEventsTx) TypeEvents(eventType string, scopes []domain.ID, aft
 	return out, err
 }
 
+// brokenCorrelationEvents weakens one property of CorrelationEvents: it
+// matches the external ID alone ("source") or rereads from the start
+// ("cursor").
+type brokenCorrelationEvents struct {
+	storage.Store
+	weaken string
+}
+type brokenCorrelationEventsTx struct {
+	storage.Tx
+	weaken string
+}
+
+func (b brokenCorrelationEvents) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenCorrelationEventsTx{tx, b.weaken}) })
+}
+func (b brokenCorrelationEventsTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if b.weaken == "cursor" {
+		return b.Tx.CorrelationEvents(key, 0, limit)
+	}
+	all, err := b.Events(after, 0)
+	out := []domain.AcceptedEvent{}
+	for _, a := range all {
+		if a.Event.CorrelationKey != nil && a.Event.CorrelationKey.ExternalID == key.ExternalID && (limit <= 0 || len(out) < limit) {
+			out = append(out, a)
+		}
+	}
+	return out, err
+}
+
 // anyAttemptExecutor selects Work by the executor of any of its attempts,
 // not the latest's, as a store indexing attempts without asking which is
 // latest might.
@@ -925,6 +954,8 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"type_events_follow_type_scope_cursor_and_limit", "type events of a type", func() storage.Store { return brokenTypeEvents{reference.New(), "type"} }},
 		{"type_events_follow_type_scope_cursor_and_limit", "type events after a cursor", func() storage.Store { return brokenTypeEvents{reference.New(), "cursor"} }},
 		{"type_events_follow_type_scope_cursor_and_limit", "type events in a scope and the unrecorded", func() storage.Store { return brokenTypeEvents{reference.New(), "unrecorded"} }},
+		{"correlation_events_follow_key_cursor_and_limit", "correlation events of a key", func() storage.Store { return brokenCorrelationEvents{reference.New(), "source"} }},
+		{"correlation_events_follow_key_cursor_and_limit", "correlation events after a cursor", func() storage.Store { return brokenCorrelationEvents{reference.New(), "cursor"} }},
 		{"unrouted_input_follows_work_attempts_and_keys", "unrouted input of a Work", func() storage.Store { return brokenUnroutedInput{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "latest attempt is claude's", func() storage.Store { return anyAttemptExecutor{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "every Work by creation", func() storage.Store { return textTimes{reference.New()} }},

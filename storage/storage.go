@@ -149,6 +149,11 @@ type Tx interface {
 	// nil, to those recorded in scopes ("" standing for not recorded yet).
 	// Its cost follows the Events of that type, not retained history.
 	TypeEvents(eventType string, scopes []domain.ID, after uint64, limit int) ([]domain.AcceptedEvent, error)
+	// CorrelationEvents is Events restricted to those carrying key as their
+	// Event.CorrelationKey, routed or not, as EventArchive's is over the
+	// archive. Its cost follows the key's own Events, not retained history.
+	// A key with an empty part is an empty page.
+	CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error)
 	// LatestSequence is the last accepted sequence visible to this
 	// transaction, zero before any event. Every Event at or below it is
 	// visible too (see Sequences above).
@@ -167,7 +172,7 @@ type Tx interface {
 	// a redelivery is still a duplicate, its ID and delivery stay taken (by
 	// a new Event or a Timer's), and a new Event, a Timer, an attempt's
 	// trigger or a Wait's wake can still cite it. The list reads (Events, WorkEvents,
-	// ScopeEvents, TypeEvents and the unrouted reads) omit it, as a gap in
+	// ScopeEvents, TypeEvents, CorrelationEvents and the unrouted reads) omit it, as a gap in
 	// the sequence, and LatestSequence and later sequences never go back
 	// past it. Its routing and scope stay fixed: the same MarkRouted again
 	// is nil, and any change is ErrConflict. Retiring it again is nil, an

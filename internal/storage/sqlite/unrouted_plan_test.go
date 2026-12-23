@@ -78,6 +78,10 @@ func TestUnroutedReadsSearchIndexes(t *testing.T) {
 			t.Errorf("the type read with scopes %v: %s", scopes, p)
 		}
 	}
+	// So does a dependency's or a Wait's read of one key.
+	if p := plan(correlationEventsQuery, []any{"github", "1", 10, 200}); !strings.HasPrefix(p, "SEARCH events USING INDEX events_key (") || strings.Contains(p, "TEMP B-TREE") {
+		t.Errorf("the correlation key read: %s", p)
+	}
 	keys := []domain.CorrelationKey{{Source: "github", ExternalID: "1"}, {Source: "slack", ExternalID: "2"}}
 	for _, target := range []storage.InputTarget{{Work: "w", Keys: keys}, {Work: "w"}, {Keys: keys[:1]}} {
 		for _, bounds := range [][2]uint64{{0, 0}, {10, 500}} {

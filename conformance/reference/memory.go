@@ -344,6 +344,16 @@ func (t *transaction) TypeEvents(eventType string, scopes []domain.ID, after uin
 	}
 	return out, nil
 }
+func (t *transaction) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	all, _ := t.Events(after, 0)
+	out := []domain.AcceptedEvent{}
+	for _, v := range all {
+		if v.Event.CorrelationKey != nil && *v.Event.CorrelationKey == key && (limit <= 0 || len(out) < limit) {
+			out = append(out, v)
+		}
+	}
+	return out, nil
+}
 func (t *transaction) SetEventScope(id, scope domain.ID) error {
 	a, err := t.Event(id)
 	if err != nil {

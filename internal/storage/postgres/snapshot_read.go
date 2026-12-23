@@ -451,6 +451,9 @@ func (t snapshotTx) TypeEvents(eventType string, scopes []domain.ID, after uint6
 		return e.typ == eventType && (scopes == nil || slices.Contains(scopes, domain.ID(e.scope)))
 	}, limit)
 }
+func (t snapshotTx) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	return t.events(false, after, func(e eventEntry) bool { return e.key != nil && *e.key == key }, limit)
+}
 func (t snapshotTx) LatestSequence() (uint64, error) { return t.s.sequence, nil }
 func (t snapshotTx) Work(id domain.ID) (domain.Work, error) {
 	w, ok := t.s.works[id]

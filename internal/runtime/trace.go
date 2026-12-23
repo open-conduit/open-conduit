@@ -443,11 +443,11 @@ func (r *Router) waitOutcomeInTx(tx storage.Tx, w domain.Work, a domain.Accepted
 	if out.meta.Blocked {
 		return out, nil
 	}
-	all, err := waitCandidatesInTx(tx, out.wait, out.meta)
+	all, _, err := waitCandidatesInTx(tx, out.wait, out.meta, out.inherited)
 	if err != nil {
 		return nil, err
 	}
-	winner, err := waitWinnerInTx(tx, out.wait, out.meta, w, append(all, a))
+	winner, err := waitWinnerInTx(tx, out.wait, out.meta, w, out.inherited, append(all, a))
 	if err != nil {
 		return nil, err
 	}

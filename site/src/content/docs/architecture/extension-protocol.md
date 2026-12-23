@@ -236,7 +236,7 @@ The host never makes an open-ended call while it holds a coordination (SQLite) t
 
 - `RecurrenceFunc`, in the fire-and-rearm transaction;
 - `WorkKindPolicy.Trigger`, in the start transaction;
-- `DependencyFilter`, in the subscription transaction;
+- `DependencyFilter`, which keeps the in-transaction rules though the subscription scan asks it before its transaction opens, since a route trace asks it inside one;
 - `EmitPlan.Commit`, in the emission transaction. It needs the accepted Event's ID, sequence, root and depth, which exist only inside the transaction.
 
 Over the protocol these are **bounded in-transaction methods** (`Method.InTransaction`):

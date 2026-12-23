@@ -220,6 +220,16 @@ func (t *transaction) TypeEvents(eventType string, scopes []domain.ID, after uin
 	return list[domain.AcceptedEvent](t, "SELECT record FROM events WHERE type=$1 AND sequence>$2 AND scope_id=ANY($4) ORDER BY sequence LIMIT $3", eventType, int64(after), limitArg(limit), ids(scopes))
 }
 
+func (t *transaction) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if !t.live {
+		return nil, storage.ErrInvalid
+	}
+	if !keyOK(key) || after > maxSequence {
+		return []domain.AcceptedEvent{}, nil
+	}
+	return list[domain.AcceptedEvent](t, "SELECT record FROM events WHERE key_source=$1 AND key_id=$2 AND sequence>$3 ORDER BY sequence LIMIT $4", key.Source, key.ExternalID, int64(after), limitArg(limit))
+}
+
 // LatestSequence reads the transactional counter AcceptEvent numbers from:
 // unlike max(sequence), it holds when the newest Event has been retired,
 // and unlike a PostgreSQL sequence, it shows only what has committed.

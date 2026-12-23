@@ -42,12 +42,14 @@ func (t *liveTx) Put(_, key string, value []byte) error {
 
 func (t *liveTx) Work(domain.ID) (domain.Work, error) { return t.work, nil }
 
-func (t *liveTx) Events(uint64, int) ([]domain.AcceptedEvent, error) {
-	if t.landed() {
-		return []domain.AcceptedEvent{t.answer}, nil
+func (t *liveTx) CorrelationEvents(key domain.CorrelationKey, _ uint64, _ int) ([]domain.AcceptedEvent, error) {
+	if k := t.answer.Event.CorrelationKey; !t.landed() || k == nil || *k != key {
+		return nil, nil
 	}
-	return nil, nil
+	return []domain.AcceptedEvent{t.answer}, nil
 }
+
+func (t *liveTx) LatestSequence() (uint64, error) { return t.answer.Sequence - 1, nil }
 
 func (t *liveTx) ListWaits(domain.ID) ([]domain.Wait, error) {
 	w := t.wait

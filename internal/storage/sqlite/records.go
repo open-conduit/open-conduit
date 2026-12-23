@@ -260,6 +260,23 @@ func typeEventsQuery(eventTypeName string, scopes []domain.ID, after uint64, lim
 	}
 	return query + " ORDER BY sequence LIMIT ?", append(args, limit)
 }
+func (t *transaction) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if !t.live {
+		return nil, storage.ErrInvalid
+	}
+	if !keyOK(key) || after > 1<<63-1 {
+		return []domain.AcceptedEvent{}, nil
+	}
+	if limit <= 0 {
+		limit = -1
+	}
+	return list[domain.AcceptedEvent](t, correlationEventsQuery, key.Source, key.ExternalID, after, limit)
+}
+
+// correlationEventsQuery walks events_key, named so that the planner can't
+// walk the log in sequence order instead.
+const correlationEventsQuery = "SELECT record FROM events INDEXED BY events_key WHERE " + eventKeySource + "=? AND " + eventKeyID + "=? AND sequence>? ORDER BY sequence LIMIT ?"
+
 func (t *transaction) LatestSequence() (uint64, error) {
 	if !t.live {
 		return 0, storage.ErrInvalid
@@ -366,6 +383,7 @@ func (t *transaction) MarkRouted(id, work domain.ID, disposition string) error {
 		}
 		var keys []domain.CorrelationKey
 		for rows.Next() {
+			t.rows++
 			var k domain.CorrelationKey
 			if err = rows.Scan(&k.Source, &k.ExternalID); err != nil {
 				rows.Close()
@@ -922,6 +940,7 @@ func (t *transaction) ArtifactHolders(id string) ([]domain.ID, error) {
 	defer rows.Close()
 	out := []domain.ID{}
 	for rows.Next() {
+		t.rows++
 		var holder string
 		if err = rows.Scan(&holder); err != nil {
 			return nil, err
@@ -949,6 +968,7 @@ func (t *transaction) ReferencedArtifacts(ids []string) ([]string, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
+		t.rows++
 		var id string
 		if err = rows.Scan(&id); err != nil {
 			return nil, err

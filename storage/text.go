@@ -569,6 +569,13 @@ func (h holdsValidText) TypeEvents(eventType string, scopes []domain.ID, after u
 	return h.Tx.TypeEvents(eventType, only(scopes), after, limit)
 }
 
+func (h holdsValidText) CorrelationEvents(key domain.CorrelationKey, after uint64, limit int) ([]domain.AcceptedEvent, error) {
+	if !validKey(key) {
+		return []domain.AcceptedEvent{}, nil
+	}
+	return h.Tx.CorrelationEvents(key, after, limit)
+}
+
 func (h holdsValidText) EventByDelivery(source, deliveryID string) (domain.AcceptedEvent, error) {
 	if !ValidText(source) || !ValidText(deliveryID) {
 		return domain.AcceptedEvent{}, ErrNotFound

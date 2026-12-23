@@ -596,6 +596,7 @@ var indexes = []string{
 	`CREATE INDEX IF NOT EXISTS events_unrouted_execution ON events(` + eventExecution + `, sequence) WHERE ` + unrouted,
 	`CREATE INDEX IF NOT EXISTS events_unrouted_key ON events(` + eventKeySource + `, ` + eventKeyID + `, sequence) WHERE ` + unrouted,
 	`CREATE INDEX IF NOT EXISTS events_unrouted_type ON events(` + eventType + `, sequence) WHERE ` + unrouted,
+	`CREATE INDEX IF NOT EXISTS events_key ON events(` + eventKeySource + `, ` + eventKeyID + `, sequence)`,
 	auditTable,
 	// event_tombstones holds what RetireEvent leaves of an Event. Record
 	// format 9 keeps a binary that doesn't read it from opening the store
