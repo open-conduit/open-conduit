@@ -645,6 +645,77 @@ func TestBackupStopsWhenItsHoldCannotBeRenewed(t *testing.T) {
 	}
 }
 
+// abortingDatabase aborts the first aborts write transactions once armed, each
+// after its callback ran, as a backend does under contention.
+type abortingDatabase struct {
+	storage.Database
+	armed  bool
+	aborts int
+}
+
+func (d *abortingDatabase) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return d.Database.Transact(ctx, g, func(tx storage.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if d.armed && d.aborts > 0 {
+			d.aborts--
+			return fmt.Errorf("database busy: %w", storage.ErrTransient)
+		}
+		return nil
+	})
+}
+
+// A backup is handed its database without the daemon's retry policy, so it
+// retries a transient abort of its hold and of the release itself. A release
+// that still fails leaves the backup standing and says why.
+func TestBackupRetriesItsHoldAndReportsOneItCannotRelease(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		atRelease bool
+		aborts    int
+		left      int
+	}{
+		{"hold aborted once", false, 1, 0},
+		{"release aborted once", true, 1, 0},
+		{"release always aborted", true, 1000, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			live, err := sqlite.Open(ctx, filepath.Join(root, "live.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer live.Close()
+			files, err := artifacts.Open(filepath.Join(root, "live-artifacts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer files.Close()
+			db := &abortingDatabase{Database: live, armed: !tc.atRelease, aborts: tc.aborts}
+			retention := kvRetention()
+			release := retention.Release
+			retention.Release = func(tx storage.Tx, id string) error {
+				db.armed = true
+				return release(tx, id)
+			}
+			var unreleased []error
+			retention.Unreleased = func(err error) { unreleased = append(unreleased, err) }
+			if err = Create(ctx, filepath.Join(root, "bundle"), nil, sqlite.Name, db, files, "test-build", retention); err != nil {
+				t.Fatalf("backup: %v", err)
+			}
+			rows, err := liveHolds(ctx, live)
+			if err != nil || len(rows) != tc.left {
+				t.Fatalf("holds left: %v %v, want %d", rows, err, tc.left)
+			}
+			if len(unreleased) != tc.left || tc.left > 0 && !errors.Is(unreleased[0], storage.ErrTransient) {
+				t.Fatalf("reported %v, want %d transient aborts", unreleased, tc.left)
+			}
+		})
+	}
+}
+
 // listAll lists every artifact in the file store at dir.
 func listAll(t *testing.T, dir string) []storage.StoredArtifact {
 	t.Helper()

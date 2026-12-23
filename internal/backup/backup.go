@@ -88,6 +88,10 @@ type Retention struct {
 	// Renewals, when set, is when to renew the hold, in place of a ticker
 	// every third of HoldFor: a test drives it.
 	Renewals <-chan time.Time
+	// Unreleased, when set, hears why the hold could not be released. The
+	// backup stands: the hold lapses at its expiry, which only delays
+	// retention.
+	Unreleased func(error)
 }
 
 func (r Retention) now() time.Time {
@@ -103,7 +107,8 @@ const DefaultHoldFor = 15 * time.Minute
 
 // hold commits a new retention hold, renews it until the returned stop is
 // called, then releases it. ctx is cancelled with the renewal's error when
-// one fails, since the hold may then lapse under the copy.
+// one fails, since the hold may then lapse under the copy. db may be a bare
+// backend, so its transient aborts are retried here.
 func (r Retention) hold(ctx context.Context, db storage.Database) (context.Context, func(), error) {
 	if r.Hold == nil || r.Release == nil {
 		return nil, nil, storage.ErrInvalid
@@ -117,9 +122,10 @@ func (r Retention) hold(ctx context.Context, db storage.Database) (context.Conte
 		return nil, nil, err
 	}
 	id := "backup/" + hex.EncodeToString(b[:])
+	store := storage.Retry(db, storage.DefaultRetry)
 	put := func(ctx context.Context) error {
 		now := r.now()
-		return db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error { return r.Hold(tx, id, now.Add(period)) })
+		return store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error { return r.Hold(tx, id, now.Add(period)) })
 	}
 	if err := put(ctx); err != nil {
 		return nil, nil, err
@@ -155,7 +161,9 @@ func (r Retention) hold(ctx context.Context, db storage.Database) (context.Conte
 		cancel(nil)
 		// A hold that isn't released lapses at its expiry, which only
 		// delays retention, so a failure here doesn't fail the backup.
-		_ = db.Transact(context.WithoutCancel(ctx), storage.Guard{Now: r.now()}, func(tx storage.Tx) error { return r.Release(tx, id) })
+		if err := store.Transact(context.WithoutCancel(ctx), storage.Guard{Now: r.now()}, func(tx storage.Tx) error { return r.Release(tx, id) }); err != nil && r.Unreleased != nil {
+			r.Unreleased(err)
+		}
 	}
 	return held, stop, nil
 }
