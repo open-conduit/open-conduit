@@ -665,6 +665,11 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 		if d.Match && !d.Deliver.Valid() {
 			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: unknown delivery %q", extension.ErrInvalid, d.Deliver)}
 		}
+		if d.Match && !storable(s, d) {
+			// It would be refused again: fail the Event now rather than
+			// each time its Work is stored.
+			return p, &RouteError{EventID: id, Route: route.Name, Code: RouteHandlerInvalid, Err: fmt.Errorf("%w: a Work ID, kind, correlation key or context that can't be stored", extension.ErrInvalid)}
+		}
 		if d.Match {
 			// A display is optional: one over the limits is dropped and
 			// recorded, never allowed to stop the Work receiving input.
@@ -685,6 +690,23 @@ func (r *Router) evaluate(ctx context.Context, s routeSnapshot, record func(doma
 		}
 	}
 	return
+}
+
+// storable reports whether the Work d describes can be stored
+// (storage.CheckNewWork), leaving out what is stored already: the Work the
+// Event is for, that Work's keys and the Event's own.
+func storable(s routeSnapshot, d extension.RouteDecision) bool {
+	w := domain.Work{ID: d.CreateID, Kind: d.Kind, Context: d.Context}
+	if s.work != nil && s.work.ID == d.CreateID {
+		w.ID = ""
+	}
+	for _, k := range d.AttachKeys {
+		if own := s.event.Event.CorrelationKey; own != nil && *own == k || s.work != nil && containsKey(*s.work, k) {
+			continue
+		}
+		w.CorrelationKeys = append(w.CorrelationKeys, k)
+	}
+	return storage.CheckNewWork(w) == nil
 }
 
 // setDisplay replaces the Work's display with a route's, when it gave one.

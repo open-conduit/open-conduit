@@ -561,13 +561,13 @@ func (x *Extension) deliver(ctx context.Context, to []*entry, d extension.Delive
 		if h.DeliverAdded == nil {
 			out.Duplicate = false
 			if err := h.Deliver(ctx, e.name, d); err != nil {
-				failed = err
+				failed = extension.WorstRefusal(failed, err)
 			}
 			continue
 		}
 		accepted, added, err := h.DeliverAdded(ctx, e.name, d)
 		if err != nil {
-			failed = err
+			failed = extension.WorstRefusal(failed, err)
 			if h.Log != nil {
 				h.Log.Warn("github delivery not accepted", "name", e.name, "delivery", d.ID)
 			}

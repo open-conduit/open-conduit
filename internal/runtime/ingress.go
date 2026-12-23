@@ -378,6 +378,11 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 		}
 		return nil
 	})
+	if errors.Is(err, storage.ErrInvalid) && !errors.Is(err, extension.ErrInvalid) {
+		// The store can't take the delivery, now or later: the sender's
+		// handler is told as it is of any other delivery that is invalid.
+		err = fmt.Errorf("%w: %w", extension.ErrInvalid, err)
+	}
 	if err != nil {
 		return nil, nil, err
 	}

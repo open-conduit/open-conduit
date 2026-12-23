@@ -246,7 +246,10 @@ func RoutedHandler(secret func(context.Context) (string, error), route func(cont
 		routed, err := route(r.Context(), v.Delivery)
 		switch {
 		case err != nil:
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			if extension.WebhookRefusal(err) != http.StatusServiceUnavailable {
+				w.Header().Set("X-Slack-No-Retry", "1")
+			}
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		case routed.Entries == 0:
 			w.Header().Set("X-Slack-No-Retry", "1")

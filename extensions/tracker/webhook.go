@@ -53,7 +53,7 @@ func WebhookHandler(typ string, svc Service, secret func(context.Context) (strin
 		}
 		if err := push(r.Context(), d); err != nil {
 			// Not acknowledged: the service may redeliver, and reconcile recovers state.
-			http.Error(w, "not accepted", http.StatusServiceUnavailable)
+			http.Error(w, "not accepted", extension.WebhookRefusal(err))
 			return
 		}
 		w.WriteHeader(http.StatusAccepted)

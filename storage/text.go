@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"strings"
@@ -34,10 +35,66 @@ import (
 // Events, Waits and Timers the runtime writes for that Work copy it.
 // A read, or a write naming a record, by such text finds what is stored
 // under it, so on a store that never held any it finds nothing.
+//
+// What a write introduces is also bounded, in every backend alike, by what
+// the narrowest one can index and parse (#1162): identifier text and KV
+// keys by MaxTextBytes, a Work's ID by MaxWorkIDBytes, and how deep a
+// payload nests by MaxPayloadDepth. Past a bound a write is refused with
+// ErrInvalid, and what a stored record already carries is kept, as above.
+
+const (
+	// MaxTextBytes bounds one identifier or key. PostgreSQL's indexes hold
+	// at most 2,704 bytes an entry, and the widest keep two such texts (an
+	// Event's source and delivery ID, a correlation key, a KV namespace
+	// and key) beside a few fixed columns.
+	MaxTextBytes = 1024
+	// MaxWorkIDBytes bounds a Work's ID. It is lower than MaxTextBytes
+	// because the runtime makes the IDs of the Work's attempts, timers and
+	// Events by adding to it, and those have to fit too.
+	MaxWorkIDBytes = MaxTextBytes - 128
+	// MaxPayloadDepth bounds how many arrays and objects a payload's JSON
+	// nests. SQLite's JSON functions, which its indexes use, parse 1,000
+	// levels, the record around the payload among them.
+	MaxPayloadDepth = 512
+)
 
 // ValidText reports whether s may be an identifier or key: it is UTF-8 and
 // holds no NUL byte.
 func ValidText(s string) bool { return utf8.ValidString(s) && strings.IndexByte(s, 0) < 0 }
+
+// admitted reports whether s may be introduced as an identifier or key.
+func admitted(s string) bool { return len(s) <= MaxTextBytes && ValidText(s) }
+
+func admittedKey(k domain.CorrelationKey) bool { return admitted(k.Source) && admitted(k.ExternalID) }
+
+// ValidDepth reports whether data, JSON, nests at most MaxPayloadDepth
+// arrays and objects.
+func ValidDepth(data []byte) bool { return !JSONDeeper(data, MaxPayloadDepth) }
+
+// JSONDeeper reports whether data, JSON, nests more than limit arrays and
+// objects, for a backend whose own parser has a limit.
+func JSONDeeper(data []byte, limit int) bool {
+	if len(data) <= limit {
+		return false
+	}
+	depth, quoted := 0, false
+	for i := 0; i < len(data); i++ {
+		switch c := data[i]; {
+		case quoted && c == '\\':
+			i++
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '[' || c == '{':
+			if depth++; depth > limit {
+				return true
+			}
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return false
+}
 
 func validTexts[S ~string](s []S) bool {
 	for _, v := range s {
@@ -111,11 +168,11 @@ func timerTexts(t domain.Timer) []string { return append(strs(t.ID), eventTexts(
 
 func scopeTexts(s domain.Scope) []string { return strs(s.ID, s.ParentID) }
 
-// kept reports whether every text in next that isn't valid is one the
+// kept reports whether every text in next that isn't admitted is one the
 // stored record already carries.
 func kept(next, stored []string) bool {
 	for _, s := range next {
-		if !ValidText(s) && !slices.Contains(stored, s) {
+		if !admitted(s) && !slices.Contains(stored, s) {
 			return false
 		}
 	}
@@ -125,7 +182,7 @@ func kept(next, stored []string) bool {
 // keptBy is kept against the record read finds: a record not stored keeps
 // nothing, and refuses the write.
 func keptBy[R any](next []string, read func() (R, error), texts func(R) []string) error {
-	if validTexts(next) {
+	if kept(next, nil) {
 		return nil
 	}
 	old, err := read()
@@ -136,6 +193,65 @@ func keptBy[R any](next []string, read func() (R, error), texts func(R) []string
 		return err
 	}
 	if !kept(next, texts(old)) {
+		return ErrInvalid
+	}
+	return nil
+}
+
+// The payloads each record carries.
+
+func workPayloads(w domain.Work) []domain.Payload { return []domain.Payload{w.Context} }
+
+func executionPayloads(x domain.Execution) []domain.Payload {
+	if x.Outcome == nil {
+		return nil
+	}
+	return []domain.Payload{x.Outcome.Data}
+}
+
+func timerPayloads(t domain.Timer) []domain.Payload { return []domain.Payload{t.Event.Data} }
+
+func scopePayloads(s domain.Scope) []domain.Payload {
+	out := []domain.Payload{s.Config}
+	for _, b := range s.Bindings {
+		out = append(out, b.Config)
+	}
+	for _, r := range s.Routes {
+		out = append(out, r.Config)
+	}
+	return out
+}
+
+// keptDepth is keptBy for payloads: one that nests too deep is refused
+// unless the stored record carries it as it is.
+func keptDepth[R any](next []domain.Payload, read func() (R, error), payloads func(R) []domain.Payload) error {
+	deep := slices.DeleteFunc(slices.Clone(next), func(p domain.Payload) bool { return ValidDepth(p.Data) })
+	if len(deep) == 0 {
+		return nil
+	}
+	old, err := read()
+	if errors.Is(err, ErrNotFound) {
+		return ErrInvalid
+	}
+	if err != nil {
+		return err
+	}
+	stored := payloads(old)
+	for _, p := range deep {
+		if !slices.ContainsFunc(stored, func(s domain.Payload) bool { return bytes.Equal(s.Data, p.Data) }) {
+			return ErrInvalid
+		}
+	}
+	return nil
+}
+
+// CheckNewWork refuses, with ErrInvalid, a new Work whose ID, kind,
+// correlation keys or context PutWork would refuse as text that isn't
+// valid, too long or too deep, for a caller that has to tell that from
+// PutWork's other refusals. A key a stored Work carries is the caller's to
+// leave out.
+func CheckNewWork(w domain.Work) error {
+	if len(w.ID) > MaxWorkIDBytes || !kept(workTexts(w), nil) || !ValidDepth(w.Context.Data) {
 		return ErrInvalid
 	}
 	return nil
@@ -154,8 +270,9 @@ func ValidGuard(g Guard) bool {
 }
 
 // CheckText is tx with every write that would introduce identifier text
-// that isn't valid refused with ErrInvalid before tx sees it, and text a
-// stored record already carries kept. Every backend hands its Transact and
+// that isn't valid or is too long, or a payload that nests too deep,
+// refused with ErrInvalid before tx sees it, and what a stored record
+// already carries kept. Every backend hands its Transact and
 // View callbacks this, so each holds to the rule above the same way.
 func CheckText(tx Tx) Tx { return checkText{tx} }
 
@@ -165,12 +282,12 @@ type checkText struct{ Tx }
 // runtime copies a Work's keys into the new Events, Waits and Timers it
 // writes for it, so a key the Work keeps is kept by those too.
 func (c checkText) unkept(keys []domain.CorrelationKey) ([]domain.CorrelationKey, error) {
-	if validKeys(keys) {
+	if !slices.ContainsFunc(keys, func(k domain.CorrelationKey) bool { return !admittedKey(k) }) {
 		return keys, nil
 	}
 	out := make([]domain.CorrelationKey, 0, len(keys))
 	for _, k := range keys {
-		if !validKey(k) {
+		if !admittedKey(k) {
 			_, err := c.Tx.WorkByCorrelation(k)
 			if err == nil {
 				continue
@@ -208,11 +325,19 @@ func (c checkText) AcceptEvent(e domain.Event) (domain.AcceptedEvent, bool, erro
 		func(a domain.AcceptedEvent) []string { return eventTexts(a.Event) }); err != nil {
 		return domain.AcceptedEvent{}, false, err
 	}
+	if !ValidDepth(e.Data.Data) {
+		// A redelivery's payload isn't stored again.
+		if _, err := c.Tx.EventByDelivery(e.Source, e.DeliveryID); errors.Is(err, ErrNotFound) {
+			return domain.AcceptedEvent{}, false, ErrInvalid
+		} else if err != nil {
+			return domain.AcceptedEvent{}, false, err
+		}
+	}
 	return c.Tx.AcceptEvent(e)
 }
 
 func (c checkText) MarkRouted(eventID, workID domain.ID, disposition string) error {
-	if !ValidText(disposition) {
+	if !admitted(disposition) {
 		return ErrInvalid
 	}
 	return c.Tx.MarkRouted(eventID, workID, disposition)
@@ -231,35 +356,50 @@ func (c checkText) PutWork(w domain.Work, expected domain.Revision) error {
 	if checked.CorrelationKeys, err = c.unkept(w.CorrelationKeys); err != nil {
 		return err
 	}
-	if err := keptBy(workTexts(checked), func() (domain.Work, error) { return c.Tx.Work(w.ID) }, workTexts); err != nil {
+	read := func() (domain.Work, error) { return c.Tx.Work(w.ID) }
+	if err := keptBy(workTexts(checked), read, workTexts); err != nil {
+		return err
+	}
+	if len(w.ID) > MaxWorkIDBytes {
+		if _, err := read(); errors.Is(err, ErrNotFound) {
+			return ErrInvalid
+		} else if err != nil {
+			return err
+		}
+	}
+	if err := keptDepth(workPayloads(w), read, workPayloads); err != nil {
 		return err
 	}
 	return c.Tx.PutWork(w, expected)
 }
 
 func (c checkText) PutExecution(x domain.Execution, expected domain.Revision) error {
-	if err := keptBy(executionTexts(x), func() (domain.Execution, error) { return c.Tx.Execution(x.ID) }, executionTexts); err != nil {
+	read := func() (domain.Execution, error) { return c.Tx.Execution(x.ID) }
+	if err := keptBy(executionTexts(x), read, executionTexts); err != nil {
+		return err
+	}
+	if err := keptDepth(executionPayloads(x), read, executionPayloads); err != nil {
 		return err
 	}
 	return c.Tx.PutExecution(x, expected)
 }
 
 func (c checkText) SetExecutionExecutor(execution domain.ID, executor string) error {
-	if !ValidText(executor) {
+	if !admitted(executor) {
 		return ErrInvalid
 	}
 	return c.Tx.SetExecutionExecutor(execution, executor)
 }
 
 func (c checkText) PublishFinishedArtifacts(execution domain.ID, refs []domain.ArtifactRef) error {
-	if !validTexts(refTexts(refs)) {
+	if !kept(refTexts(refs), nil) {
 		return ErrInvalid
 	}
 	return c.Tx.PublishFinishedArtifacts(execution, refs)
 }
 
 func (c checkText) Claim(execution domain.ID, owner string, ttl time.Duration) (domain.LeaseRef, error) {
-	if !ValidText(owner) {
+	if !admitted(owner) {
 		return domain.LeaseRef{}, ErrInvalid
 	}
 	return c.Tx.Claim(execution, owner, ttl)
@@ -271,7 +411,11 @@ func (c checkText) PutTimer(t domain.Timer, expected domain.Revision) error {
 	if checked.Event, err = c.eventKeyKept(t.Event); err != nil {
 		return err
 	}
-	if err := keptBy(timerTexts(checked), func() (domain.Timer, error) { return c.Tx.Timer(t.ID) }, timerTexts); err != nil {
+	read := func() (domain.Timer, error) { return c.Tx.Timer(t.ID) }
+	if err := keptBy(timerTexts(checked), read, timerTexts); err != nil {
+		return err
+	}
+	if err := keptDepth(timerPayloads(t), read, timerPayloads); err != nil {
 		return err
 	}
 	return c.Tx.PutTimer(t, expected)
@@ -285,7 +429,11 @@ func (c checkText) FireTimer(id domain.ID, expected domain.Revision, next *domai
 		if checked.Event, err = c.eventKeyKept(next.Event); err != nil {
 			return err
 		}
-		if err := keptBy(timerTexts(checked), func() (domain.Timer, error) { return c.Tx.Timer(id) }, timerTexts); err != nil {
+		read := func() (domain.Timer, error) { return c.Tx.Timer(id) }
+		if err := keptBy(timerTexts(checked), read, timerTexts); err != nil {
+			return err
+		}
+		if err := keptDepth(timerPayloads(*next), read, timerPayloads); err != nil {
 			return err
 		}
 	}
@@ -305,14 +453,18 @@ func (c checkText) PutWait(w domain.Wait, expected domain.Revision) error {
 }
 
 func (c checkText) PutScope(s domain.Scope, expected domain.Revision) error {
-	if err := keptBy(scopeTexts(s), func() (domain.Scope, error) { return c.Tx.Scope(s.ID) }, scopeTexts); err != nil {
+	read := func() (domain.Scope, error) { return c.Tx.Scope(s.ID) }
+	if err := keptBy(scopeTexts(s), read, scopeTexts); err != nil {
+		return err
+	}
+	if err := keptDepth(scopePayloads(s), read, scopePayloads); err != nil {
 		return err
 	}
 	return c.Tx.PutScope(s, expected)
 }
 
 func (c checkText) Put(namespace, key string, value []byte) error {
-	if !ValidText(namespace) {
+	if !admitted(namespace) {
 		// A namespace that already holds entries keeps its name.
 		entries, err := c.Tx.List(namespace, "")
 		if err != nil {
@@ -320,6 +472,14 @@ func (c checkText) Put(namespace, key string, value []byte) error {
 		}
 		if len(entries) == 0 {
 			return ErrInvalid
+		}
+	}
+	if len(key) > MaxTextBytes {
+		// An entry already stored keeps its key.
+		if _, err := c.Tx.Get(namespace, key); errors.Is(err, ErrNotFound) {
+			return ErrInvalid
+		} else if err != nil {
+			return err
 		}
 	}
 	return c.Tx.Put(namespace, key, value)

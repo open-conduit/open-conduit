@@ -146,6 +146,35 @@ func TestUnknownDeliveryFailsTheRoute(t *testing.T) {
 	}
 }
 
+// A decision whose Work can't be stored (storage.CheckNewWork) fails the
+// route at once: it would be refused again however often it was tried.
+func TestUnstorableDecisionFailsTheRoute(t *testing.T) {
+	deep := domain.Payload{Schema: "fixture.deep.v1", Data: []byte(strings.Repeat("[", storage.MaxPayloadDepth+1) + strings.Repeat("]", storage.MaxPayloadDepth+1))}
+	for name, change := range map[string]func(*extension.RouteDecision){
+		"work ID": func(d *extension.RouteDecision) {
+			d.CreateID = domain.ID(strings.Repeat("w", storage.MaxWorkIDBytes+1))
+		},
+		"key": func(d *extension.RouteDecision) {
+			d.AttachKeys = append(d.AttachKeys, domain.CorrelationKey{Source: "fixture/account", ExternalID: strings.Repeat("k", storage.MaxTextBytes+1)})
+		},
+		"context": func(d *extension.RouteDecision) { d.Context = deep },
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+				d, err := routingDecision(in)
+				change(&d)
+				return d, err
+			})
+			f := routingFixture(t, "persistent", routingOptions(handler, "queue"))
+			requireAccept(t, f, "e", &domain.CorrelationKey{Source: "fixture/account", ExternalID: "x"})
+			var re *runtime.RouteError
+			if err := f.Driver.Route("e"); !errors.As(err, &re) || re.Code != runtime.RouteHandlerInvalid || re.Retryable {
+				t.Fatalf("a decision that can't be stored was not refused: %v", err)
+			}
+		})
+	}
+}
+
 // A successor a route opens with DeliverCurrent has not run, so it takes
 // its first input on the binding its predecessor ran on; a successor
 // delivered on the route's binding (DeliverRoute, the negative control)

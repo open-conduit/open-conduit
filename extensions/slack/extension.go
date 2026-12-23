@@ -707,7 +707,7 @@ func (x *Extension) deliver(ctx context.Context, to []*source, d extension.Deliv
 		}
 		code := ""
 		if err != nil {
-			failed, code = err, "deliver_failed"
+			failed, code = extension.WorstRefusal(failed, err), "deliver_failed"
 		}
 		x.mu.Lock()
 		s.deliver = code

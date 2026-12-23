@@ -216,6 +216,11 @@ func (backend) Import(ctx context.Context, destination string, now time.Time, du
 		if !r.HoldsValidText() {
 			return fmt.Errorf("sqlite: %s holds identifier text that isn't UTF-8 or holds a NUL byte: %w", r, storage.ErrInvalid)
 		}
+		if deep, err := tooDeep(r); err != nil {
+			return err
+		} else if deep {
+			return fmt.Errorf("sqlite: %s holds JSON nested deeper than the %d levels SQLite can read: %w", r, maxJSONDepth, storage.ErrInvalid)
+		}
 		return ctx.Err()
 	}); err != nil {
 		return err
@@ -331,6 +336,36 @@ func (t *transaction) importRecord(r storage.Record) error {
 		return fmt.Errorf("sqlite: importing %s: %w", r, err)
 	}
 	return nil
+}
+
+// maxJSONDepth is how deep SQLite's JSON functions, which the indexes and
+// triggers read records with, parse.
+const maxJSONDepth = 1000
+
+// tooDeep reports whether r's record, encoded as it would be stored, nests
+// deeper than SQLite can read. Another backend may have stored such a
+// record before writes were bounded (storage.MaxPayloadDepth).
+func tooDeep(r storage.Record) (bool, error) {
+	var record any
+	switch r.Kind() {
+	case storage.RecordScope:
+		record = r.Scope
+	case storage.RecordWork:
+		record = r.Work
+	case storage.RecordExecution:
+		record = r.Execution
+	case storage.RecordEvent:
+		record = r.Event
+	case storage.RecordTimer:
+		record = r.Timer
+	default:
+		return false, nil
+	}
+	b, err := encode(record)
+	if err != nil {
+		return false, err
+	}
+	return storage.JSONDeeper(b, maxJSONDepth), nil
 }
 
 // insert runs query with args and record, encoded, as its last argument.

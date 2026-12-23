@@ -448,7 +448,7 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 		raw, _ := json.Marshal(env)
 		receipt, err := push(r.Context(), extension.Delivery{ID: id, ReceivedAt: received, ContentType: ContentType, Body: raw})
 		if err != nil {
-			http.Error(w, notAccepted(err), http.StatusServiceUnavailable)
+			http.Error(w, notAccepted(err), extension.WebhookRefusal(err))
 			return
 		}
 		out, _ := json.Marshal(receipt)
@@ -458,7 +458,7 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 	})
 }
 
-// notAccepted is the 503 body for a delivery push didn't accept. It names
+// notAccepted is the body answering a delivery push didn't accept. It names
 // the failure's protocol code when the host authored it, which is
 // secret-free by contract, so the sender's delivery log says why; an
 // unauthored failure's own text stays in the host's log.
