@@ -204,6 +204,16 @@ func TestInstallReplacesTheBundledExtensions(t *testing.T) {
 			if info, err := os.Stat(filepath.Join(dir, "extensions", "setup", "setup-extension")); err != nil || info.Mode().Perm() != 0o755 {
 				t.Fatalf("setup-extension mode: %v", err)
 			}
+			// The daemon may run as another user than the upgrade did.
+			for _, d := range []string{"extensions", "extensions/setup", "extensions/setup/playbooks"} {
+				info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(d)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0o755 {
+					t.Fatalf("%s isn't readable by every user: %v", d, info.Mode())
+				}
+			}
 			for _, gone := range []string{"extensions/setup/old.md", "extensions/stale"} {
 				if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(gone))); !os.IsNotExist(err) {
 					t.Fatalf("%s was kept", gone)
