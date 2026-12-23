@@ -2,6 +2,7 @@
 
 {{define "content"}}{{$d := .Data}}
 <div class="page">
+  {{- template "group-tabs" .Page}}
   <div class="state-page update-page">
     {{- if $d.Restarting}}
     <h1>Restarting on {{$d.Restarting}}</h1>

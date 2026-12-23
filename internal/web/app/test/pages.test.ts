@@ -77,6 +77,20 @@ test("Needs you asks the question with a form the server takes", async () => {
   );
 });
 
+test("Needs you shows the Work list's tabs when it is one of them", async () => {
+  const read = async (name: string) =>
+    JSON.parse(
+      await readFile(new URL(`data/${name}.json`, import.meta.url), "utf8"),
+    ) as View;
+  const view = await read("needs");
+  globalThis.location = new URL(
+    "http://127.0.0.1/attention",
+  ) as unknown as Location;
+  assert.ok(!draw(view).includes('aria-label="State"'));
+  view.needs!.tabs = (await read("list")).list!.tabs;
+  has(draw(view), 'aria-label="State"', 'href="/?g=closed"');
+});
+
 test("a Work's page leads with what was asked, what came of it and what is next", async () => {
   const seen = text(await page("waiting", "/work?id=w-wait"));
   const order = [

@@ -65,7 +65,7 @@ func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this view has updates off", http.StatusNotFound)
 		return
 	}
-	p := &page{Title: "Update"}
+	p := &page{Title: "Update", Tab: "status"}
 	v := updateView{Brew: upgrade.BrewCommand, Restarting: r.URL.Query().Get("restarting")}
 	ctx, cancel := call(r)
 	defer cancel()

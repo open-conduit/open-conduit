@@ -87,7 +87,8 @@ export function WorkList({ list }: { list: List }) {
   );
 }
 
-/** A link to another state of this page, shown without loading it. */
+/** A link to another state of this page, shown without loading it. One to
+ * another page loads that page. */
 export function Go({
   href,
   className,
@@ -108,6 +109,7 @@ export function Go({
       onClick={(e) => {
         if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
           return;
+        if (new URL(href, location.href).pathname !== location.pathname) return;
         e.preventDefault();
         go(href);
       }}
@@ -118,6 +120,16 @@ export function Go({
 }
 
 const optional = new Set(["Queued", "Idle", "Held"]);
+
+/** The Work list's tabs, which Needs you shows too when it is one of them. */
+export function StateTabs({ tabs }: { tabs: Tab[] }) {
+  return (
+    <Tabs
+      label="State"
+      tabs={tabs.filter((t) => t.n > 0 || t.on || !optional.has(t.label))}
+    />
+  );
+}
 
 function Toolbar({ list }: { list: List }) {
   const { go } = usePage();
@@ -133,12 +145,7 @@ function Toolbar({ list }: { list: List }) {
   return (
     <>
       <div className="toolbar2">
-        <Tabs
-          label="State"
-          tabs={list.tabs.filter(
-            (t) => t.n > 0 || t.on || !optional.has(t.label),
-          )}
-        />
+        <StateTabs tabs={list.tabs} />
         <div className="tools">
           <Search query={list.query} onSearch={(q) => change("q", q, true)} />
           <button

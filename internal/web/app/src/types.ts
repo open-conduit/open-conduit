@@ -138,6 +138,8 @@ export interface Failure {
 }
 
 export interface Needs {
+  /** The Work list's tabs, when this page is one of them. */
+  tabs?: Tab[];
   decisions: (Row & { panels: Panel[]; extra: Action[] })[];
   repairs: (Row & { failure?: Failure; history: string })[];
   held: (Row & { reason: string; release: string })[];

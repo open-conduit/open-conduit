@@ -3,6 +3,12 @@
 "use strict";
 
 (() => {
+  // The shell's buttons are heard on the document, so a host's bar
+  // (--web-bar-script) can have its own of each.
+  const pressed = (selector, fn) => document.addEventListener("click", (e) => {
+    if (e.target.closest && e.target.closest(selector)) fn();
+  });
+
   // Theme: theme.js applies the choice before paint, and keeps a new one.
   const toggle = document.querySelector("[data-theme-toggle]");
   if (toggle) {
@@ -14,7 +20,7 @@
     };
     toggle.hidden = false;
     label();
-    toggle.addEventListener("click", () => {
+    pressed("[data-theme-toggle]", () => {
       const next = dark() ? "light" : "dark";
       document.documentElement.dataset.theme = next;
       document.dispatchEvent(new CustomEvent("oc:theme", { detail: next }));
@@ -92,8 +98,8 @@
   const help = document.querySelector("[data-help]");
   if (help) {
     help.hidden = false;
-    help.addEventListener("click", () => window.ocDialog("keys"));
   }
+  pressed("[data-help]", () => window.ocDialog("keys"));
 
   // ---- Keyboard and the jump palette ----
   // Pages mark what the keys act on: [data-rows] holds [data-row] rows, each
@@ -172,7 +178,7 @@
 
   if (palette && jump) {
     jump.hidden = false;
-    jump.addEventListener("click", openPalette);
+    pressed("[data-palette]", openPalette);
     const input = palette.querySelector(".palette-input");
     input.addEventListener("input", () => { paletteAt = 0; drawPalette(); });
     input.addEventListener("keydown", (e) => {
@@ -338,6 +344,9 @@
         });
         const title = doc.querySelector("title");
         if (title) document.title = title.textContent;
+        const bar = document.getElementById("host-bar");
+        const count = doc.getElementById("host-bar")?.dataset.needsYou;
+        if (bar && count !== undefined && bar.dataset.needsYou !== count) bar.dataset.needsYou = count;
         // A page script that follows its regions (page.js) hears of it.
         document.dispatchEvent(new CustomEvent("live:redrawn"));
       } catch (_) { /* the next tick tries again */ }
