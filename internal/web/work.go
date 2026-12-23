@@ -71,7 +71,7 @@ type disposition struct {
 }
 
 // Groups in the order the pages list them.
-var dispGroups = []string{"attention", "running", "queued", "waiting", "held", "closed"}
+var dispGroups = []string{"attention", "running", "queued", "waiting", "idle", "held", "closed"}
 
 func parseTime(s string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, s)
@@ -185,6 +185,10 @@ func (v *workView) Last() *turnInfo {
 // Open says whether the Work has not closed.
 func (v workView) Open() bool { return isOpen(v.State) }
 
+// Waits says whether the Work waits on a Wait: what it is labelled by and
+// what a wake event needs, as the runtime decides both.
+func (v workView) Waits() bool { return v.State == "waiting" }
+
 // Label is the Work's ref and title as one line.
 func (v workView) Label() string {
 	if v.Ref == "" {
@@ -195,7 +199,7 @@ func (v workView) Label() string {
 
 // dispositionOf derives what the Work is doing or waiting for, in order of
 // precedence: closed, held, a person's decision (an awaited action),
-// running, a repair, waiting, queued.
+// running, a repair, waiting, idle, queued.
 func dispositionOf(v workView, now time.Time) disposition {
 	last := v.Last()
 	updated := v.Updated
@@ -211,7 +215,7 @@ func dispositionOf(v workView, now time.Time) disposition {
 	if h := v.Hold; h != nil {
 		return disposition{Group: "held", Kind: "held", Label: "Held", Detail: h.Reason, Since: parseTime(h.At)}
 	}
-	if a, ok := v.Awaited(); ok && v.State == "waiting" {
+	if a, ok := v.Awaited(); ok && v.Waits() {
 		d := disposition{Group: "attention", Kind: "decision", Label: a.Label, Detail: a.Label, Since: updated}
 		if v.Wait != nil {
 			d.Since = parseTime(v.Wait.CreatedAt)
@@ -255,7 +259,7 @@ func dispositionOf(v workView, now time.Time) disposition {
 			return disposition{Group: "attention", Kind: "repair", Label: "Run cancelled", Detail: "An operator cancelled run " + itoa(last.Number) + ". Run it again, or cancel the Work.", Since: parseTime(last.FinishedAt)}
 		}
 	}
-	if v.State == "waiting" || v.Wait != nil {
+	if v.Waits() {
 		d := disposition{Group: "waiting", Kind: "waiting", Label: "Waiting", Detail: summary, Since: updated}
 		if wt := v.Wait; wt != nil {
 			d.Since = parseTime(wt.CreatedAt)
@@ -270,14 +274,15 @@ func dispositionOf(v workView, now time.Time) disposition {
 		return d
 	}
 	retrying := last != nil && last.State == "failed" && last.Retry != nil && last.Retry.EligibleAt != ""
-	// Ready Work with no queued input handed its turn back and waits for its
-	// next event (checks, a reply); it is not waiting for a slot (#201).
+	// Ready Work with no queued input ended its turn without a Wait. It needs
+	// nothing and has nothing to wake: its next event (a reply, say) starts
+	// its next turn. It is not waiting for a slot either (#201).
 	if v.State == "ready" && v.Inputs != nil && *v.Inputs == 0 && !retrying {
 		detail := summary
 		if detail == "" {
-			detail = "Waiting for its next event"
+			detail = "Its next event starts a run"
 		}
-		return disposition{Group: "waiting", Kind: "waiting", Label: "Waiting", Detail: detail, Since: updated, Waiting: "events"}
+		return disposition{Group: "idle", Kind: "idle", Label: "Idle", Detail: detail, Since: updated}
 	}
 	d := disposition{Group: "queued", Kind: "queued", Label: "Queued", Detail: "Ready for the next turn", Since: updated}
 	if a, ok := capacityWait(v.Annotations); ok {

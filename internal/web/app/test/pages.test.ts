@@ -103,6 +103,15 @@ test("every state says what is happening and what to do", async () => {
     "Run again",
   );
   has(text(await page("held")), "Not before the sale ends", "Release");
+  const idle = text(await page("idle"));
+  has(
+    idle,
+    "Finished its turn",
+    "Answered in the thread",
+    "The next Slack event for it starts a run.",
+    "Idle Work has no wait to wake",
+  );
+  assert.ok(!/Waiting|No wait condition/.test(idle), idle);
   has(text(await page("finished")), "Finished 3d ago", "Merged in #203.");
   has(text(await page("asking")), "Which way?", "Send");
   has(text(await page("missing")), "No such Work");

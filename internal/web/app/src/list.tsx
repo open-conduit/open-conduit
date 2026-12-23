@@ -117,7 +117,7 @@ export function Go({
   );
 }
 
-const optional = new Set(["Queued", "Held"]);
+const optional = new Set(["Queued", "Idle", "Held"]);
 
 function Toolbar({ list }: { list: List }) {
   const { go } = usePage();
@@ -293,7 +293,7 @@ function WorkRow({
 /** What a Work is and what it is doing, linked to its page. */
 export function RowText({ row }: { row: Row }) {
   const what =
-    ["failed", "cancelled", "repair"].includes(row.kind) &&
+    ["failed", "cancelled", "repair", "idle"].includes(row.kind) &&
     row.line !== row.label
       ? `${row.label}. `
       : "";

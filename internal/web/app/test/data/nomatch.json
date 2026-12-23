@@ -33,6 +33,11 @@
         "n": 0
       },
       {
+        "label": "Idle",
+        "href": "/?g=idle\u0026q=nothing",
+        "n": 0
+      },
+      {
         "label": "Held",
         "href": "/?g=held\u0026q=nothing",
         "n": 0
@@ -64,6 +69,10 @@
           {
             "v": "github",
             "label": "GitHub"
+          },
+          {
+            "v": "slack",
+            "label": "Slack"
           }
         ]
       },

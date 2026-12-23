@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"html/template"
@@ -35,7 +36,7 @@ type page struct {
 	// bring it back instead of its content.
 	Down     bool
 	Health   *client.Health
-	Pools    []client.CapacityPool
+	Bar      *statusBar
 	NeedsYou int
 	// Update is a newer release than the daemon runs, when one is out.
 	Update *upgrade.Release
@@ -144,7 +145,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, p *
 func (s *Server) shell(ctx context.Context, p *page) {
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	h, err := s.src.Health(ctx)
+	h, bar, err := s.status(ctx)
 	if err != nil {
 		p.Down = true
 		if p.Err == "" {
@@ -152,15 +153,51 @@ func (s *Server) shell(ctx context.Context, p *page) {
 		}
 		return
 	}
-	p.Health = &h
+	p.Health, p.Bar = &h, bar
 	p.Update = s.available(h.Version)
-	if c, err := s.src.Capacity(ctx); err == nil {
-		p.Pools = c.Pools
-	}
 	if p.NeedsYou == 0 {
 		p.NeedsYou = s.needsYou(ctx)
 	}
 	p.Pages = s.navPages(ctx)
+}
+
+// statusBar is what the status bar says of the daemon.
+type statusBar struct {
+	Ready      bool       `json:"ready"`
+	Daemon     string     `json:"daemon"`
+	Generation string     `json:"generation"`
+	Slots      []slotsBar `json:"slots,omitempty"`
+}
+
+// slotsBar is one capacity pool: "agent slots 1/2 · 3 waiting", with InUse
+// apart from the Rest after it.
+type slotsBar struct {
+	Pool    string `json:"pool"`
+	Setting string `json:"-"`
+	InUse   int    `json:"in_use"`
+	Rest    string `json:"rest"`
+}
+
+// status reads the status bar: the daemon's health and its slots.
+func (s *Server) status(ctx context.Context) (client.Health, *statusBar, error) {
+	h, err := s.src.Health(ctx)
+	if err != nil {
+		return h, nil, err
+	}
+	b := &statusBar{Ready: h.State == "ready", Daemon: "daemon " + h.State + " · v" + h.Version, Generation: "generation " + cmp.Or(h.ConfigGeneration, "—")}
+	if c, err := s.src.Capacity(ctx); err == nil {
+		for _, p := range c.Pools {
+			rest := "/∞"
+			if p.Limit > 0 {
+				rest = "/" + itoa(p.Limit)
+			}
+			if p.Waiting > 0 {
+				rest += " · " + itoa(p.Waiting) + " waiting"
+			}
+			b.Slots = append(b.Slots, slotsBar{Pool: p.Name, Setting: p.Setting, InUse: p.InUse, Rest: rest})
+		}
+	}
+	return h, b, nil
 }
 
 // poolName is a capacity pool's name on the status line.

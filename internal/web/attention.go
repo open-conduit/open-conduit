@@ -16,7 +16,8 @@ type attentionData struct {
 	Repairs []workView
 	Held    []workView
 	// Watch is not blocked on anyone but worth a look: long waits, and
-	// waiting Work whose latest turn failed.
+	// waiting or idle Work whose latest turn failed. Idle Work needs nothing
+	// however long it has been so.
 	Watch    []workView
 	Receipts []receiptView
 }
@@ -42,11 +43,10 @@ func attention(works []workView, now time.Time) attentionData {
 		if w.Hold != nil {
 			d.Held = append(d.Held, w)
 		}
-		if w.Hold == nil && w.Disp.Group == "waiting" {
-			last := w.Last()
-			if now.Sub(w.Disp.Since) > watchAfter || last != nil && last.State == "failed" {
-				d.Watch = append(d.Watch, w)
-			}
+		waiting, idle := w.Disp.Group == "waiting", w.Disp.Group == "idle"
+		last := w.Last()
+		if waiting && now.Sub(w.Disp.Since) > watchAfter || (waiting || idle) && last != nil && last.State == "failed" {
+			d.Watch = append(d.Watch, w)
 		}
 	}
 	return d
