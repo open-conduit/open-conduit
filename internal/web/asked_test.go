@@ -131,13 +131,16 @@ func TestOnlyWhatTheLastTurnAsksCounts(t *testing.T) {
 		r.Outcome = &client.Outcome{Data: &client.Payload{Schema: schema, Data: json.RawMessage(`{"asks":"` + asks + `"}`)}}
 		return r
 	}
-	for name, runs := range map[string][]client.Run{
-		"a later turn":   {turn(1, "completed", "core.turn.v1", "an answer"), turn(2, "completed", "core.turn.v1", "")},
-		"a failure":      {turn(1, "failed", "core.turn.v1", "an answer")},
-		"another schema": {turn(1, "completed", "acme.result.v1", "an answer")},
+	for name, c := range map[string]struct {
+		kind string
+		runs []client.Run
+	}{
+		"a later turn":   {"idle", []client.Run{turn(1, "completed", "core.turn.v1", "an answer"), turn(2, "completed", "core.turn.v1", "")}},
+		"a failure":      {"repair", []client.Run{turn(1, "failed", "core.turn.v1", "an answer")}},
+		"another schema": {"idle", []client.Run{turn(1, "completed", "acme.result.v1", "an answer")}},
 	} {
-		w := newWork(client.Work{ID: "w", State: "ready", Inputs: &zero}, slices.Clone(runs), nil, testNow)
-		if w.Disp.Kind != "idle" {
+		w := newWork(client.Work{ID: "w", State: "ready", Inputs: &zero}, slices.Clone(c.runs), nil, testNow)
+		if w.Disp.Kind != c.kind {
 			t.Errorf("%s: %+v", name, w.Disp)
 		}
 	}

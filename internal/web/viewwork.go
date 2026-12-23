@@ -201,7 +201,11 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 		v.Hold = &holdView{Reason: h.Reason, At: millis(parseTime(h.At))}
 	}
 	if r := repairOf(w); r != nil {
-		v.Repair = &fixView{Label: r.Label, Text: r.Text, Failure: r.Failure, Policy: retryStopped(r.Retry), Hold: confirmHref("hold", w, m.back)}
+		policy := retryStopped(r.Retry)
+		if policy == "" && w.Last().State == "failed" {
+			policy = "No retry is due. " + m.next(w)
+		}
+		v.Repair = &fixView{Label: r.Label, Text: r.Text, Failure: r.Failure, Policy: policy, Hold: confirmHref("hold", w, m.back)}
 	}
 	types := map[string]string{}
 	for _, e := range w.Events {
@@ -234,7 +238,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	return v
 }
 
-// next says what starts idle Work's next run: news from a source it has a
+// next says what starts the next run of Work with nothing queued: news from a source it has a
 // correlation key of.
 func (m rowMaker) next(w workView) string {
 	var from []string
