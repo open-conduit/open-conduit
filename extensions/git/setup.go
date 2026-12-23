@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -57,7 +59,12 @@ func copyFiles(log io.Writer, checkout, path string, names []string) {
 			logf(log, "not copying %s: its directory is outside the workspace", name)
 			continue
 		}
-		if old, err := os.ReadFile(to); err == nil && bytes.Equal(old, data) {
+		if fi, err := os.Lstat(to); err == nil && !fi.Mode().IsRegular() {
+			// A pipe there would hold the read and the write for good.
+			logf(log, "not copying %s: the workspace has something other than a file there", name)
+			continue
+		}
+		if old, err := extension.ReadWorkspaceFile(path, filepath.ToSlash(name), int64(len(data))); err == nil && bytes.Equal(old, data) {
 			continue
 		}
 		if err = os.WriteFile(to, data, info.Mode().Perm()); err == nil {
@@ -134,13 +141,25 @@ func (p *Provider) runSetup(ctx context.Context, log io.Writer, cfg Config, path
 	h.Write([]byte(cfg.Setup))
 	found := false
 	for _, name := range cfg.SetupWhen {
-		if data, err := os.ReadFile(filepath.Join(path, name)); err == nil {
-			h.Write([]byte{0})
-			h.Write([]byte(name))
-			h.Write([]byte{0})
-			h.Write(data)
-			found = true
+		f, err := extension.OpenWorkspaceFile(path, filepath.ToSlash(name))
+		if err != nil {
+			// A link that leaves the workspace isn't followed: where it
+			// points stands in for what it holds.
+			if link, lerr := os.Readlink(filepath.Join(path, name)); lerr == nil {
+				h.Write([]byte("\x00" + name + "\x00link\x00" + link))
+				found = true
+			}
+			continue
 		}
+		h.Write([]byte{0})
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		_, err = io.Copy(h, f)
+		f.Close()
+		if err != nil {
+			return false, fmt.Errorf("read %s: %w", name, err)
+		}
+		found = true
 	}
 	if len(cfg.SetupWhen) > 0 && !found {
 		logf(log, "skipping setup: none of %s is in the workspace", strings.Join(cfg.SetupWhen, ", "))
