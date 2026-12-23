@@ -68,9 +68,105 @@ type Pull struct {
 	// Mergeable is what a single PR's read and its webhook bodies say
 	// (nil: GitHub has not worked it out). The list never carries it.
 	Mergeable *bool
+	// Files are what the PR changes at its current head (SetFiles).
+	Files []File
 	// Behind is how many of its base branch's commits the head lacks, as
 	// the compare endpoint reports it (0: up to date).
 	Behind int
+}
+
+// File is one changed file of a PR or a comparison. No Patch leaves it out,
+// as GitHub does for a binary file or one too large to show.
+type File struct {
+	Path, Previous, Status string
+	Additions, Deletions   int
+	Patch                  string
+}
+
+func (f File) json() map[string]any {
+	m := map[string]any{"filename": f.Path, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions, "changes": f.Additions + f.Deletions}
+	if f.Previous != "" {
+		m["previous_filename"] = f.Previous
+	}
+	if f.Patch != "" {
+		m["patch"] = f.Patch
+	}
+	return m
+}
+
+func filesJSON(files []File) []map[string]any {
+	out := []map[string]any{}
+	for _, f := range files {
+		out = append(out, f.json())
+	}
+	return out
+}
+
+// comparison is what GET /compare/<from>...<to> answers (SetCompare).
+type comparison struct {
+	mergeBase string
+	files     []File
+}
+
+// BaseSHA is the commit a base branch is at, as a PR's read gives it.
+func BaseSHA(branch string) string {
+	sum := sha256.Sum256([]byte("base " + branch))
+	return hex.EncodeToString(sum[:20])
+}
+
+// SetFiles sets what a PR changes at its current head. Once set, an inline
+// comment must be on a line of these patches, as GitHub requires.
+func (s *Server) SetFiles(n int, files ...File) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pulls[n].Files = files
+}
+
+// SetCompare sets what changed from one commit to another, and the last
+// commit they share.
+func (s *Server) SetCompare(from, to, mergeBase string, files ...File) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.compares == nil {
+		s.compares = map[string]comparison{}
+	}
+	s.compares[from+"..."+to] = comparison{mergeBase, files}
+}
+
+// SetFileAt puts a file in the repository at one commit only.
+func (s *Server) SetFileAt(commit, path, content string) {
+	s.SetFile(commit+":"+path, content)
+}
+
+var hunk = regexp.MustCompile(`^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@`)
+
+// inDiff reports whether a line of path on side is in the PR's patches.
+func (p *Pull) inDiff(path string, line int, side string) bool {
+	for _, f := range p.Files {
+		if f.Path != path {
+			continue
+		}
+		var before, after int
+		for _, l := range strings.Split(f.Patch, "\n") {
+			if m := hunk.FindStringSubmatch(l); m != nil {
+				before, after = atoi(m[1]), atoi(m[2])
+				continue
+			}
+			if !strings.HasPrefix(l, "+") {
+				if side == "LEFT" && before == line {
+					return true
+				}
+				before++
+			}
+			if !strings.HasPrefix(l, "-") {
+				if side != "LEFT" && after == line {
+					return true
+				}
+				after++
+			}
+		}
+	}
+	return false
 }
 
 // Dispatch is one workflow_dispatch a caller started.
@@ -101,6 +197,7 @@ type Comment struct {
 	Inline   bool
 	Path     string
 	Line     int
+	Side     string
 	Reacts   map[string]int
 	ReplyTo  int64
 	CommitID string
@@ -185,7 +282,9 @@ type Server struct {
 	// organisation's, readable once SetActionsSecrets is called.
 	reviewRules map[string]ReviewRules
 	repoFiles   map[string]string
-	secrets     *[2]int
+	// compares are the comparisons SetCompare set, by "<from>...<to>".
+	compares map[string]comparison
+	secrets  *[2]int
 	// public makes the repository read as public.
 	public                           bool
 	refuseProtection, refuseRulesets bool
@@ -818,6 +917,11 @@ func (s *Server) SetFile(path, content string) {
 		s.repoFiles = map[string]string{}
 	}
 	s.repoFiles[path] = content
+}
+
+func blobSHA(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:20])
 }
 
 // SetActionsSecrets makes the repository's Actions secrets readable, with
@@ -1518,7 +1622,7 @@ func (s *Server) pullJSON(n int) map[string]any {
 	return map[string]any{"number": n, "node_id": "PR_" + strconv.Itoa(n), "title": i.Title, "body": i.Body, "html_url": s.web(n), "state": i.State, "draft": p.Draft,
 		"merged_at": tp(p.MergedAt), "closed_at": tp(i.Closed), "created_at": ts(i.Created), "updated_at": ts(i.Updated), "user": i.User,
 		"author_association": association(i.Association), "labels": labels,
-		"head": map[string]any{"ref": p.HeadRef, "sha": p.HeadSHA, "repo": headRepo}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": s.Repo}}}
+		"head": map[string]any{"ref": p.HeadRef, "sha": p.HeadSHA, "repo": headRepo}, "base": map[string]any{"ref": p.BaseRef, "sha": BaseSHA(p.BaseRef), "repo": map[string]any{"full_name": s.Repo}}}
 }
 
 // association defaults an author_association to OWNER.
@@ -1890,6 +1994,7 @@ var (
 	reComment      = regexp.MustCompile(`^/issues/comments/([0-9]+)$`)
 	reCommentReact = regexp.MustCompile(`^/(issues|pulls)/comments/([0-9]+)/reactions$`)
 	rePull         = regexp.MustCompile(`^/pulls/([0-9]+)$`)
+	rePullFiles    = regexp.MustCompile(`^/pulls/([0-9]+)/files$`)
 	rePullReviews  = regexp.MustCompile(`^/pulls/([0-9]+)/reviews$`)
 	rePullMerge    = regexp.MustCompile(`^/pulls/([0-9]+)/merge$`)
 	rePullUpdate   = regexp.MustCompile(`^/pulls/([0-9]+)/update-branch$`)
@@ -2100,7 +2205,20 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		s.commits[sha] = t
 		return http.StatusCreated, s.pullJSON(n)
 	case get && strings.HasPrefix(rest, "/compare/"):
+		if c, ok := s.compares[strings.TrimPrefix(rest, "/compare/")]; ok {
+			// Files are on the first page only, and no more than 300.
+			files := c.files[:min(len(c.files), 300)]
+			if atoi(q.Get("page")) > 1 {
+				files = nil
+			}
+			return http.StatusOK, map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": c.mergeBase}, "files": filesJSON(files)}
+		}
 		branch, sha, ok := strings.Cut(strings.TrimPrefix(rest, "/compare/"), "...")
+		for _, p := range s.pulls {
+			if ok && branch == BaseSHA(p.BaseRef) && sha == p.HeadSHA {
+				return http.StatusOK, map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": branch}}
+			}
+		}
 		commits, known := s.onBranch[branch]
 		if ok && !commits[sha] {
 			// A PR's head against its base: ahead of it, or diverged by
@@ -2132,11 +2250,26 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		}
 		return http.StatusOK, map[string]any{"require_code_owner_reviews": rr.CodeOwner, "require_last_push_approval": rr.LastPush, "required_approving_review_count": 1}
 	case get && strings.HasPrefix(rest, "/contents/"):
-		content, ok := s.repoFiles[strings.TrimPrefix(rest, "/contents/")]
+		path := strings.TrimPrefix(rest, "/contents/")
+		content, ok := s.repoFiles[q.Get("ref")+":"+path]
+		if !ok {
+			content, ok = s.repoFiles[path]
+		}
 		if !ok {
 			return http.StatusNotFound, map[string]any{"message": "Not Found"}
 		}
+		if len(content) > 1<<20 {
+			// Over 1 MB GitHub leaves the content to the blobs API.
+			return http.StatusOK, map[string]any{"type": "file", "encoding": "none", "content": "", "size": len(content), "sha": blobSHA(content)}
+		}
 		return http.StatusOK, map[string]any{"type": "file", "encoding": "base64", "content": base64.StdEncoding.EncodeToString([]byte(content))}
+	case get && strings.HasPrefix(rest, "/git/blobs/"):
+		for _, content := range s.repoFiles {
+			if blobSHA(content) == strings.TrimPrefix(rest, "/git/blobs/") {
+				return http.StatusOK, map[string]any{"encoding": "base64", "size": len(content), "content": base64.StdEncoding.EncodeToString([]byte(content))}
+			}
+		}
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	case get && (rest == "/actions/secrets" || rest == "/actions/organization-secrets"):
 		if s.secrets == nil {
 			return http.StatusForbidden, map[string]any{"message": "Resource not accessible by integration"}
@@ -2415,6 +2548,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		if _, ok := s.pulls[atoi(x[1])]; ok {
 			pr := s.pullJSON(atoi(x[1]))
 			pr["merged"] = s.pulls[atoi(x[1])].MergedAt != nil
+			pr["changed_files"] = len(s.pulls[atoi(x[1])].Files)
 			pr["mergeable"] = s.pulls[atoi(x[1])].Mergeable
 			pr["mergeable_state"], _ = s.mergeState(s.pulls[atoi(x[1])])
 			if s.pulls[atoi(x[1])].Mergeable == nil && pr["mergeable_state"] == "clean" {
@@ -2423,6 +2557,14 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusOK, pr
 		}
 		return 0, nil
+	}
+	if x := rePullFiles.FindStringSubmatch(rest); x != nil && get {
+		p, ok := s.pulls[atoi(x[1])]
+		if !ok {
+			return 0, nil
+		}
+		// GitHub lists at most 3,000.
+		return http.StatusOK, paged(r, filesJSON(p.Files[:min(len(p.Files), 3000)]))
 	}
 	if x := rePullReviews.FindStringSubmatch(rest); x != nil && r.Method == http.MethodPost {
 		p, ok := s.pulls[atoi(x[1])]
@@ -2435,6 +2577,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			Comments []struct {
 				Path string `json:"path"`
 				Line int    `json:"line"`
+				Side string `json:"side"`
 				Body string `json:"body"`
 			} `json:"comments"`
 		}
@@ -2450,14 +2593,14 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			return http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []string{"Review Can not " + verb + " your own pull request"}}
 		}
 		for _, c := range req.Comments {
-			if c.Line <= 0 || c.Line > 1000 {
+			if c.Line <= 0 || c.Line > 1000 || p.Files != nil && !p.inDiff(c.Path, c.Line, c.Side) {
 				return http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []string{"Line could not be resolved"}}
 			}
 		}
 		rv := Review{ID: s.id(), User: writer, Body: req.Body, State: state, Submitted: s.tick(), CommitID: p.HeadSHA}
 		p.Reviews = append(p.Reviews, rv)
 		for _, c := range req.Comments {
-			s.addComment(p.Number, writer, c.Body, true, c.Path, c.Line)
+			s.comment(s.addComment(p.Number, writer, c.Body, true, c.Path, c.Line)).Side = c.Side
 		}
 		return http.StatusOK, reviewJSON(rv, s.web(p.Number))
 	}

@@ -132,6 +132,8 @@ Work a GitHub issue: read it, comment, open and edit its PRs, answer their revie
 | `github.pr.edit` | 4 |
 | `github.checks.log` | 5 |
 | `github.issue.release` | 6 |
+| `github.pr.diff` | 7 |
+| `github.file.view` | 7 |
 
 ### `@github.holds`
 
@@ -145,7 +147,7 @@ Run held issues: read and settle holds.
 
 ### `@github.reviewer`
 
-Review GitHub PRs: read them and their checks, comment, reply in and resolve threads, and submit reviews.
+Review GitHub PRs: read them, their changes and their checks, comment, reply in and resolve threads, and submit reviews.
 
 | Operation | Since version |
 | --- | --- |
@@ -165,6 +167,8 @@ Review GitHub PRs: read them and their checks, comment, reply in and resolve thr
 | `github.attachment.get` | 1 |
 | `github.wait` | 1 |
 | `github.checks.log` | 2 |
+| `github.pr.diff` | 3 |
+| `github.file.view` | 3 |
 
 ### `@github.workspace`
 
@@ -340,6 +344,18 @@ Show this Work's repository, issue or PR, branch, base branch and where the proj
 
 Takes no input.
 
+#### `github.file.view`
+
+Read a text file at a commit, whole or by line range, such as the code around a PR's change.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `commit` | string | yes | the SHA of the commit to read it at: a PR's head for the new file, or its merge_base for the old, as github.pr.diff gives them |
+| `end` | integer |  | the last line to read; as much as fits if omitted |
+| `path` | string | yes | the file's path in the repository |
+| `repo` | string |  | the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one |
+| `start` | integer |  | the first line to read; 1 if omitted |
+
 #### `github.git.credential`
 
 Answer git's credential request with a short-lived token for this Work's code repository.
@@ -435,6 +451,18 @@ Open a PR from this issue's branch, linked to the issue so its merge closes it u
 | `repo` | string |  | the repository (owner/name) to open the PR in; defaults to this Work's own, else this project's only one |
 | `title` | string | yes | the PR's title; must not be empty |
 
+#### `github.pr.diff`
+
+Read what a PR changes, or what changed since a commit: each file's patch, its lines numbered as github.pr.review takes them, a page at a time.
+
+| Input | Type | Required | Meaning |
+| --- | --- | --- | --- |
+| `next` | string |  | the next value of the page before, with the same paths and since, to read on |
+| `number` | integer | yes | the PR whose changes to read |
+| `paths` | array of string |  | only these files, or the files under these directories; every changed file if omitted |
+| `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
+| `since` | string |  | a commit's SHA, such as the head you last reviewed: only what changed from it to the PR's head |
+
 #### `github.pr.edit`
 
 Change the title, description or draft state of an open PR this Work opened, or whether its merge closes the issue; an edit keeps the closing line unless closes_issue is false.
@@ -527,7 +555,7 @@ Bring a PR's branch up to date with its base, from the head you read, while no a
 
 #### `github.pr.view`
 
-Read a PR with every comment, inline review comment and review on it.
+Read a PR with every comment, inline review comment and review on it, and the names of the files it changes; github.pr.diff reads the changes.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |

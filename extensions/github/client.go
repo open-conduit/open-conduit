@@ -706,7 +706,10 @@ type rawPull struct {
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
+		SHA string `json:"sha"`
 	} `json:"base"`
+	// ChangedFiles is on a single PR's read only.
+	ChangedFiles int `json:"changed_files"`
 	// Mergeable is only on a single PR's read (and webhook bodies), never
 	// on the list; nil while GitHub is still working it out.
 	Mergeable *bool `json:"mergeable"`
@@ -714,6 +717,17 @@ type rawPull struct {
 	// the repository's rules (clean, blocked, behind, dirty, draft,
 	// unstable, unknown), on a single PR's read only.
 	MergeableState string `json:"mergeable_state"`
+}
+
+// rawFile is one file of a PR's changes or of a comparison. Patch is empty
+// for a binary file and for one GitHub finds too large to show.
+type rawFile struct {
+	Filename  string `json:"filename"`
+	Previous  string `json:"previous_filename"`
+	Status    string `json:"status"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Patch     string `json:"patch"`
 }
 
 type rawCheckRun struct {

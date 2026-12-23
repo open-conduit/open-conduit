@@ -693,6 +693,88 @@ func (c *Client) BehindBase(ctx context.Context, repo, base, head string) (int, 
 	return out.BehindBy, nil
 }
 
+// PullFiles lists the files a PR changes, against its merge base. GitHub
+// lists at most 3,000 of them; the PR's ChangedFiles counts them all.
+func (c *Client) PullFiles(ctx context.Context, repo string, n int) ([]rawFile, error) {
+	return all[rawFile](ctx, c, repo, repoPath(repo, "/pulls/%d/files", n))
+}
+
+// maxCompareFiles is how many files GitHub lists for a comparison, however
+// many changed. It lists them on the first page only.
+const maxCompareFiles = 300
+
+// Comparison is what changed from the last commit two commits share, the
+// merge base, to the second of them.
+type Comparison struct {
+	MergeBase struct {
+		SHA string `json:"sha"`
+	} `json:"merge_base_commit"`
+	Files []rawFile `json:"files"`
+}
+
+// Compare compares two commits by SHA.
+func (c *Client) Compare(ctx context.Context, repo, base, head string) (Comparison, error) {
+	var out Comparison
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/compare/%s...%s?per_page=1", url.PathEscape(base), url.PathEscape(head)), nil, &out)
+	return out, err
+}
+
+// MergeBase is the last commit base and head share: what a PR's diff is
+// against. It asks for the comparison's second page, which has no files.
+func (c *Client) MergeBase(ctx context.Context, repo, base, head string) (string, error) {
+	var out Comparison
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/compare/%s...%s?per_page=1&page=2", url.PathEscape(base), url.PathEscape(head)), nil, &out)
+	return out.MergeBase.SHA, err
+}
+
+// maxFileView bounds a file FileAt reads.
+const maxFileView = 10 << 20
+
+// FileAt reads a file at a commit. The contents API leaves out the content
+// of one over 1 MB, which is then read as a blob.
+func (c *Client) FileAt(ctx context.Context, repo, file, commit string) ([]byte, error) {
+	segs := strings.Split(file, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	var raw json.RawMessage
+	if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/contents/%s?ref=%s", strings.Join(segs, "/"), url.QueryEscape(commit)), nil, &raw); err != nil {
+		return nil, err
+	}
+	if len(raw) > 0 && raw[0] == '[' {
+		return nil, refuse("not_a_file", "%s is a directory", file)
+	}
+	var f struct {
+		Type     string `json:"type"`
+		Encoding string `json:"encoding"`
+		Content  string `json:"content"`
+		SHA      string `json:"sha"`
+		Size     int    `json:"size"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return nil, fmt.Errorf("%w: decoding a file: %w", errUnreadable, err)
+	}
+	if f.Type != "file" {
+		return nil, refuse("not_a_file", "%s is a %s, not a file", file, f.Type)
+	}
+	if f.Size > maxFileView {
+		return nil, refuse("file_too_large", "%s is %d bytes, over the %d MiB this reads", file, f.Size, maxFileView>>20)
+	}
+	if f.Encoding != "base64" {
+		if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/git/blobs/%s", url.PathEscape(f.SHA)), nil, &f); err != nil {
+			return nil, err
+		}
+	}
+	if f.Encoding != "base64" {
+		return nil, fmt.Errorf("%w: a file's content is encoded as %q", errUnreadable, f.Encoding)
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decoding a file: %w", errUnreadable, err)
+	}
+	return data, nil
+}
+
 // MergePull merges a PR at head (GitHub refuses with 409 when the head has
 // moved) by method (merge, squash or rebase) as the writer, and returns the
 // merge commit.

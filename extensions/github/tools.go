@@ -114,8 +114,12 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prListInput]()},
 		{Name: OpPRSearch, Summary: "Search the repository's PRs, whoever opened them, by state, author, head and base branch, newest first, without their bodies; github.issue.list lists its open issues.",
 			Input: extension.InputSchema[prSearchInput]()},
-		{Name: OpPRView, Summary: "Read a PR with every comment, inline review comment and review on it.",
+		{Name: OpPRView, Summary: "Read a PR with every comment, inline review comment and review on it, and the names of the files it changes; github.pr.diff reads the changes.",
 			Input: extension.InputSchema[prViewInput]()},
+		{Name: OpPRDiff, Summary: "Read what a PR changes, or what changed since a commit: each file's patch, its lines numbered as github.pr.review takes them, a page at a time.",
+			Input: extension.InputSchema[prDiffInput]()},
+		{Name: OpFileView, Summary: "Read a text file at a commit, whole or by line range, such as the code around a PR's change.",
+			Input: extension.InputSchema[fileViewInput]()},
 		{Name: OpPRCreate, Summary: "Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, from the branch you name.",
 			Input: extension.InputSchema[prCreateInput]()},
 		{Name: OpPRComment, Summary: "Comment on a PR's conversation.",
@@ -214,6 +218,8 @@ type ToolsOptions struct {
 type Tools struct {
 	o   ToolsOptions
 	git gitGrants
+	// diffs are the PR diffs being read page by page.
+	diffs diffCache
 }
 
 // NewTools validates options.
@@ -287,6 +293,8 @@ func (t *Tools) Registration() extension.Registration {
 			// them, in a repository the Work's scope registers.
 			{Name: OpPRSearch, Handler: pr(t.prSearch)},
 			{Name: OpPRView, Handler: pr(t.prView)},
+			{Name: OpPRDiff, Handler: pr(t.prDiff)},
+			{Name: OpFileView, Handler: pr(t.fileView)},
 			{Name: OpPRCreate, Handler: code(t.prCreate)},
 			// Edit acts only on a PR this Work opened: whose body carries
 			// its marker, which only create puts there, from its issue's
@@ -1228,6 +1236,10 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
+	changes, err := viewedFiles(ctx, c, repo, p, hint)
+	if err != nil {
+		return nil, err
+	}
 	views := []commentView{}
 	for _, x := range conv {
 		views = append(views, view(KindPullRequest, x, fmt.Sprintf("call %s {%s\"number\": %d, \"body\": …}", OpPRComment, hint, in.Number)))
@@ -1243,7 +1255,7 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	}
 	sort.SliceStable(views, func(i, j int) bool { return views[i].At < views[j].At })
 	return map[string]any{"repo": repo, "number": p.Number, "title": p.Title, "url": p.HTMLURL, "state": pullState(p), "branch": p.Head.Ref, "base": p.Base.Ref,
-		"head": p.Head.SHA, "body": strings.TrimSpace(p.Body), "comments": views}, nil
+		"head": p.Head.SHA, "body": strings.TrimSpace(p.Body), "changes": changes, "comments": views}, nil
 }
 
 type prCreateInput struct {

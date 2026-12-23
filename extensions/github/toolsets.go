@@ -13,7 +13,7 @@ const (
 	// ToolsetAuthor works an issue: reads it, comments, opens and edits
 	// its PRs, answers their reviews and waits on them.
 	ToolsetAuthor = Type + ".author"
-	// ToolsetReviewer reviews PRs: reads them and their checks, comments,
+	// ToolsetReviewer reviews PRs: reads them, their changes and their checks, comments,
 	// replies in and resolves threads, and submits reviews.
 	ToolsetReviewer = Type + ".reviewer"
 	// ToolsetWorkspace is what a binding with a git workspace needs: git
@@ -34,7 +34,9 @@ func since(v int, names ...string) []extension.ToolsetOperation {
 // Toolsets are the GitHub extension's published toolsets. The author
 // toolset's versions follow the operations' releases: github.pr.review
 // joined in 2, github.pr.resolve in 3, github.pr.edit in 4 and
-// github.checks.log in 5; github.checks.log joined the reviewer's in 2.
+// github.checks.log in 5, github.issue.release in 6, and github.pr.diff and
+// github.file.view in 7. In the reviewer's, github.checks.log joined in 2,
+// and github.pr.diff and github.file.view in 3.
 func Toolsets() []extension.Toolset {
 	author := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
 		"github.context", "github.issue.view", "github.issue.comment", "github.issue.list", "github.issue.create",
@@ -45,13 +47,15 @@ func Toolsets() []extension.Toolset {
 	author = append(author, since(4, "github.pr.edit")...)
 	author = append(author, since(5, OpChecksLog)...)
 	author = append(author, since(6, OpIssueRelease)...)
+	author = append(author, since(7, OpPRDiff, OpFileView)...)
 	reviewer := since(1, extension.ReadContext, extension.Wait, extension.DeclareOutcome,
 		"github.context", "github.issue.view", "github.pr.list", "github.pr.view", "github.pr.comment", "github.pr.reply",
 		"github.pr.resolve", "github.pr.review", "github.checks", "github.attachment.upload", "github.attachment.get", "github.wait")
 	reviewer = append(reviewer, since(2, OpChecksLog)...)
+	reviewer = append(reviewer, since(3, OpPRDiff, OpFileView)...)
 	return []extension.Toolset{
 		{Name: ToolsetAuthor, Summary: "Work a GitHub issue: read it, comment, open and edit its PRs, answer their reviews and wait on them.", Operations: author},
-		{Name: ToolsetReviewer, Summary: "Review GitHub PRs: read them and their checks, comment, reply in and resolve threads, and submit reviews.",
+		{Name: ToolsetReviewer, Summary: "Review GitHub PRs: read them, their changes and their checks, comment, reply in and resolve threads, and submit reviews.",
 			Operations: reviewer},
 		{Name: ToolsetWorkspace, Summary: "Push from a git workspace: git signs in through Open Conduit with a short-lived token it never sees.", Operations: since(1, OpGitCredential)},
 		{Name: ToolsetHold, Summary: "Run held issues: read and settle holds.", Operations: since(1, extension.Emit, "github.hold.status", "github.hold")},

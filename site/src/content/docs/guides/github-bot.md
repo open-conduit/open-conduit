@@ -176,7 +176,7 @@ Open Conduit can give each newly opened PR its own reviewer, alongside the agent
    {"name": "reviews", "handler": "github", "binding": "reviewer", "active_policy": "queue", "config": {"claim": "pull_requests"}}
    ```
 
-3. Add the `reviewer` binding. Give it [its own App](#a-second-app-for-a-reviewing-agent) so it can approve and request changes, a `review-pr` playbook, and only the operations a reviewer needs. It needs no checkout: `github.pr.view` shows the diff's files and every comment.
+3. Add the `reviewer` binding. Give it [its own App](#a-second-app-for-a-reviewing-agent) so it can approve and request changes, a `review-pr` playbook, and only the operations a reviewer needs. It needs no checkout: `github.pr.view` shows the PR, its comments and the names of the files it changes, `github.pr.diff` reads the changes, and `github.file.view` reads the code around them. `@github.reviewer` grants all of a reviewer's operations, and those a later release adds.
 
    ```json
    {
@@ -184,20 +184,19 @@ Open Conduit can give each newly opened PR its own reviewer, alongside the agent
      "executor": "claude-code",
      "connection": "github-reviewer",
      "requires": {"toolbelt": "mcp"},
-     "operations": ["read_context", "wait", "declare_outcome", "github.context", "github.pr.view",
-                    "github.pr.review", "github.pr.reply", "github.pr.resolve", "github.pr.comment", "github.checks", "github.wait"],
+     "operations": ["@github.reviewer"],
      "secret_names": [],
      "config": {"playbook": "review-pr", "plugin_dir": "/path/to/review-bot/plugin"}
    }
    ```
 
-   Add the same operations to the scope's `authorization.operations`.
+   Add `@github.reviewer` to the scope's `authorization.operations`.
 
 4. Write the playbook as `skills/review-pr/SKILL.md` in that plugin directory. A turn starts as `/open-conduit:review-pr <number>`, with the PR's number. The playbook needs to say only what a reviewer does:
 
-   - Read the PR with `github.context` and `github.pr.view`, and review it against your guidelines with `github.pr.review`: approve, request changes or comment, with inline comments on lines of the diff.
+   - Read the PR with `github.context` and `github.pr.view`, and its changes with `github.pr.diff`, calling it again with `next` while it gives one, and saying so in the review if `complete` never comes back true. Read the code around a change with `github.file.view`. Then review it against your guidelines with `github.pr.review`: approve, request changes or comment, with inline comments on lines of the diff. A line `github.pr.diff` marks `R12` is `line` 12 on `side` `RIGHT`; `L12` is on `LEFT`.
    - Then end the turn with `github.wait` and a `reason`. No condition is needed: a push, a comment or review, a check result or the PR merging or closing wakes the reviewer. Its own reviews and comments never do.
-   - On a push, review what changed. On a reply, answer it with `github.pr.reply` or `github.pr.comment`.
+   - On a push, review what changed: `github.pr.diff` with `since` set to the `head` you last reviewed. On a reply, answer it with `github.pr.reply` or `github.pr.comment`.
    - When a push addresses one of your inline comments, say so in its thread with `github.pr.reply`, then resolve the thread with `github.pr.resolve` and the same `comment_id`.
    - When the PR merges or closes, end with `finished`.
 
