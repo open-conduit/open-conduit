@@ -129,7 +129,7 @@ func TestLoadWriter(t *testing.T) {
 					return
 				}
 				record(name, time.Since(began))
-				time.Sleep(every)
+				<-time.After(every)
 			}
 		}()
 	}
