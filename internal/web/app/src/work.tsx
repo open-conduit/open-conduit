@@ -94,7 +94,7 @@ export function WorkPage({ work }: { work: Detail }) {
         sub={
           <>
             <a href={`/?scope=${encodeURIComponent(work.scope)}`}>
-              {work.scope}
+              {work.scope_name}
             </a>{" "}
             {work.ref}
             {work.requester && `, from ${work.requester}`}

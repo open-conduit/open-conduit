@@ -339,7 +339,7 @@ func TestTurnTimeLimitShown(t *testing.T) {
 	limited.InterruptEventID = "execution-timeout/1"
 	limited.Interrupt = &client.Trigger{ID: "execution-timeout/1", Type: "core.execution.timeout"}
 	v := newWork(client.Work{ID: "w", State: "ready", CreatedAt: at0(0), UpdatedAt: at0(2 * time.Hour)}, []client.Run{limited}, nil, now)
-	m := rowMaker{label: testLabel}
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil)}
 	if r := m.stretches(v.Turns[0], nil, nil)[0]; r.Summary != "Stopped at its time limit. The next run carries on." || r.Failure != nil {
 		t.Fatalf("history entry %+v", r)
 	}

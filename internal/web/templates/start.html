@@ -14,10 +14,11 @@
     <input type="hidden" name="csrf" value="{{.Page.CSRF}}">
     <input type="hidden" name="key" value="{{$d.Key}}">
     <label class="field"><span>Scope and binding</span><select name="target" required>
+      {{- if not $d.Chosen}}
+      <option value="" disabled selected>Choose where to start it</option>
+      {{- end}}
       {{- range $d.Choices}}
-      <optgroup label="{{or .Scope.Name .Scope.ID}}">
-        {{- range .Options}}<option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Binding.Name}} · {{.Binding.Executor}}</option>{{end}}
-      </optgroup>
+      <option value="{{.Value}}"{{if .On}} selected{{end}}>{{.Label}}</option>
       {{- end}}
     </select></label>
     <label class="field"><span>Kind · a label with a namespace, such as manual.task or manual.triage</span><input name="kind" required value="{{$d.Kind}}" spellcheck="false"></label>

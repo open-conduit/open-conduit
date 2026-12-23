@@ -647,7 +647,7 @@ Input that reaches a waiting Work goes where its Wait sends it (it wakes the Wai
 | --- | --- | --- | --- | --- |
 | GitHub issue (and held issue) | the issue title | `#N` | the issue author | `Issue #N`, then `PR #N` once a PR's merge, close, checks or comment reaches the Work |
 | Linear, Jira | the issue title | the issue key | the author | `Linear KEY` or `Jira KEY` |
-| Slack thread | the first line of the first message, without mention tokens | | the user ID | `Slack thread` |
+| Slack thread | the first line of the first message, without mention tokens | | their display name, or the user ID when it isn't known | `Slack thread` |
 | Schedule job | the job name | | | |
 
 **Wait description.** A wait request may carry `description` (`extension.WaitRequest.Description`; wire `operation.wait` result `wait.description`; the builtin `wait` input `description`, and `os wait --description`). The toolbelt stores it on the Wait when it is declared, cut to its first line within the limit (`extension.Clip`), so an agent's or an extension's text never fails the wait; a timed Wait given none is described there as `until 25 Oct 2026 09:00 UTC` (`extension.DueLayout`, the format GitHub uses), which outlives its timer. The description never changes afterwards. `GET /v1/waits` returns it as `description`, with `due_at` while the Wait's timeout timer exists. `github.wait` and holds describe the conditions in words (`checks on PR #137`, `PR #12 to merge, or 25 Oct 2026 09:00 UTC`), and `human.ask` says `a person's answer` without repeating the question, which may be private.

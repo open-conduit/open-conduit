@@ -325,10 +325,11 @@ func holdable(w workView) bool {
 func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(string) string) runsData {
 	rq := parseRunsQuery(q)
 	d := runsData{Query: rq, Total: len(wd.Works) + cl.Facets.Total}
-	scopeName := map[string]string{}
+	named := scopeNamer(wd.Scopes)
+	listed := map[string]bool{}
 	for _, s := range wd.Scopes {
-		scopeName[s.ID] = s.Name
-		d.ScopeOpts = append(d.ScopeOpts, option{V: s.ID, Label: s.Name, On: s.ID == rq.Scope})
+		listed[s.ID] = true
+		d.ScopeOpts = append(d.ScopeOpts, option{V: s.ID, Label: named(s.ID), On: s.ID == rq.Scope})
 	}
 	spans, sources, execs := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	var faceted []workView
@@ -342,8 +343,8 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 			execs[w.Executor] = true
 			d.ExecOpts = append(d.ExecOpts, option{V: w.Executor, Label: w.Executor, On: w.Executor == rq.Executor})
 		}
-		if _, ok := scopeName[w.ScopeID]; !ok && w.ScopeID != "" {
-			scopeName[w.ScopeID] = w.ScopeID
+		if !listed[w.ScopeID] && w.ScopeID != "" {
+			listed[w.ScopeID] = true
 			d.ScopeOpts = append(d.ScopeOpts, option{V: w.ScopeID, Label: w.ScopeID, On: w.ScopeID == rq.Scope})
 		}
 		if rq.matches(w, now) {
@@ -352,8 +353,8 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 	}
 	for _, id := range cl.Facets.ScopeIDs {
 		spans[id] = true
-		if _, ok := scopeName[id]; !ok && id != "" {
-			scopeName[id] = id
+		if !listed[id] && id != "" {
+			listed[id] = true
 			d.ScopeOpts = append(d.ScopeOpts, option{V: id, Label: id, On: id == rq.Scope})
 		}
 	}
@@ -425,7 +426,7 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 		})
 	}
 
-	labels := map[string]string{"scope": "Scope: " + rq.Scope, "source": "Source: " + label(rq.Source), "executor": "Executor: " + rq.Executor, "updated": "Changed in the last " + rq.Updated, "q": "“" + rq.Q + "”"}
+	labels := map[string]string{"scope": "Scope: " + named(rq.Scope), "source": "Source: " + label(rq.Source), "executor": "Executor: " + rq.Executor, "updated": "Changed in the last " + rq.Updated, "q": "“" + rq.Q + "”"}
 	set := map[string]string{"scope": rq.Scope, "source": rq.Source, "executor": rq.Executor, "updated": rq.Updated, "q": rq.Q}
 	var clear []string
 	for _, k := range facetKeys {
@@ -468,7 +469,7 @@ func runsView(wd world, cl closedSet, q url.Values, now time.Time, label func(st
 			by[w.ScopeID] = append(by[w.ScopeID], w)
 		}
 		for _, id := range order {
-			d.Sections = append(d.Sections, ledgerSection{Key: id, Label: scopeName[id], Works: by[id], N: len(by[id])})
+			d.Sections = append(d.Sections, ledgerSection{Key: id, Label: named(id), Works: by[id], N: len(by[id])})
 		}
 	default:
 		for _, g := range railGroups {
@@ -521,7 +522,7 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Start = s.mayStart(ctx)
-	s.showView(w, r, p, view{List: s.rows(ctx, r).list(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
+	s.showView(w, r, p, view{List: s.rows(ctx, r, wd.Scopes).list(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }
 
 // closedFor reads the closed Work the Work list shows for rq: what every

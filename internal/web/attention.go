@@ -84,5 +84,5 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Receipts = append(d.Receipts, v)
 	}
-	s.showView(w, r, p, view{Needs: s.rows(ctx, r).needs(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
+	s.showView(w, r, p, view{Needs: s.rows(ctx, r, wd.Scopes).needs(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }

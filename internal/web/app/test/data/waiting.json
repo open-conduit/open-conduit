@@ -10,6 +10,7 @@
     "title": "Fix the `date` format in receipts",
     "ref": "#214",
     "scope": "shop",
+    "scope_name": "Shop",
     "requester": "Priya",
     "group": "waiting",
     "kind": "waiting",
@@ -213,7 +214,7 @@
     ],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "route": "issues",
       "policy": "wait",
       "policy_text": "wait",
