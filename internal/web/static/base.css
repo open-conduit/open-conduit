@@ -169,6 +169,65 @@ p {
   font-weight: 500;
   color: var(--signal-ink);
 }
+/* The narrow screen's navigation: hidden until views.css swaps it in. */
+.nav-menu,
+.jump-icon {
+  display: none;
+}
+.nav-menu {
+  align-items: center;
+  min-width: 0;
+}
+.nav-menu .menu-wrap {
+  min-width: 0;
+}
+.nav-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  background: var(--select);
+  font-weight: 500;
+  cursor: pointer;
+}
+.nav-here {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--signal);
+}
+.nav-caret {
+  flex: none;
+  color: var(--ink-3);
+}
+.nav-menu .nav-item {
+  width: 100%;
+  height: 42px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+.nav-menu .nav-item:hover {
+  background: var(--hover);
+}
+.nav-menu .nav-item.is-on {
+  background: var(--select);
+}
+.nav-more {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--rule);
+}
 .bar-tools {
   margin-left: auto;
   display: flex;
@@ -998,25 +1057,14 @@ details.menu-wrap > summary::-webkit-details-marker {
   display: none !important;
 }
 
-/* On a narrow screen the nav scrolls sideways rather than running under
-   the tools. */
-@media (max-width: 720px) {
-  .nav {
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  .nav::-webkit-scrollbar {
-    display: none;
-  }
-  .nav-item {
-    flex: none;
-  }
-}
 .palette-list li.pal-empty {
   display: block;
   color: var(--ink-3);
   cursor: default;
+}
+
+.scroll-x {
+  overflow-x: auto;
 }
 
 /* update */

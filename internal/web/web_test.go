@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
 
 type invoked struct {
@@ -859,5 +860,29 @@ func TestProxiedChangesNeedTheBrowsersFormToken(t *testing.T) {
 	h.ServeHTTP(w, req)
 	if c := w.Header().Get("Set-Cookie"); !strings.HasPrefix(c, "__Host-"+browserCookie+"=") || !strings.Contains(c, "Secure") {
 		t.Fatalf("browser cookie through an HTTPS proxy: %q", c)
+	}
+}
+
+// A narrow screen's menu holds every link the bar and the status line do,
+// and is named after the page it is on.
+func TestNarrowMenuReachesEveryPage(t *testing.T) {
+	f := newFake()
+	f.pages = []client.ExtensionPage{notesPage}
+	s, err := New(f, Options{Addr: addr, PortalURL: "/portal", Updates: &fakeUpdates{latest: upgrade.Release{Version: "1.0.0"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, here := range map[string]string{"/": "Work", "/work/start": "Work", "/attention": "Needs you", "/config": "Configuration", "/doctor": "Admin", notesHref: "Notes", "/update": "Update"} {
+		body := get(t, s, target)
+		if !strings.Contains(body, `<span class="nav-here">`+here+`</span>`) {
+			t.Errorf("%s: the menu is not named %s", target, here)
+		}
+		_, menu, _ := strings.Cut(body, `<nav class="nav-menu"`)
+		menu, _, _ = strings.Cut(menu, "</nav>")
+		for _, want := range []string{`href="/"`, `href="/attention"`, `href="/config"`, `href="/secrets"`, `href="` + notesHref + `"`, `href="/update"`, `href="/portal"`, `action="/signout"`} {
+			if !strings.Contains(menu, want) {
+				t.Errorf("%s: the menu lacks %s", target, want)
+			}
+		}
 	}
 }

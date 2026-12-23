@@ -59,9 +59,6 @@
   margin-top: 16px;
   color: var(--ink-2);
 }
-.scroll-x {
-  overflow-x: auto;
-}
 .page > .callout,
 .sheet .callout {
   margin-bottom: 16px;
@@ -789,11 +786,6 @@
   .tools form {
     flex: 1;
     width: auto;
-  }
-  .tabs2 {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
   }
   .row {
     grid-template-columns: 16px minmax(0, 1fr) auto;

@@ -66,9 +66,12 @@
     const i = items.indexOf(document.activeElement);
     if (e.key === "Escape") {
       e.preventDefault();
-      e.stopPropagation();
+      // Not the page's own Escape too, which leaves for the list.
+      e.stopImmediatePropagation();
       m.open = false;
       m.querySelector("summary").focus();
+    } else if (!items.length) {
+      return;
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
       items[(i + 1) % items.length]?.focus();

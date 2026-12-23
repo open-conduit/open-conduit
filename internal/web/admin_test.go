@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -278,5 +279,27 @@ func TestSecretActionReportsWhatHappened(t *testing.T) {
 	n = flashOf(do(h, "POST", "/actions/secret", form(secretCanary), s))
 	if n.Err || !strings.Contains(n.Text, "Stored github_token") || !strings.Contains(n.Call, "PUT /v1/secrets/github_token") || !strings.Contains(n.Call, "/actions/setup/give_token") {
 		t.Fatalf("store: %+v", n)
+	}
+}
+
+// Every value in an Admin table carries its column's name, which is what a
+// phone shows beside it once the rows stack.
+func TestAdminTablesLabelTheirCells(t *testing.T) {
+	f, s := example(t)
+	fillShell(f)
+	h := s.Handler(addr)
+	cell, heading := regexp.MustCompile(`<td role="cell" data-label="([^"]+)">`), regexp.MustCompile(`<th role="columnheader">([^<]+)</th>`)
+	for target, rows := range map[string]int{"/secrets": 3, "/operators": 2, "/doctor": 2} {
+		body := do(h, "GET", target, nil, s).Body.String()
+		var want, got []string
+		for _, m := range heading.FindAllStringSubmatch(body, -1) {
+			want = append(want, m[1])
+		}
+		for _, m := range cell.FindAllStringSubmatch(body, -1) {
+			got = append(got, m[1])
+		}
+		if len(want) == 0 || !slices.Equal(got, slices.Repeat(want, rows)) {
+			t.Errorf("%s: cells labelled %q under headings %q", target, got, want)
+		}
 	}
 }
