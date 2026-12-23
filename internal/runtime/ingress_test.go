@@ -870,14 +870,16 @@ func TestIngressMovedEntryTakesItsNamespaceToTheNewScope(t *testing.T) {
 	var moves []runtime.IngressMove
 	// Negative control: a generation that still declares the old entry
 	// keeps the namespace its own.
-	held, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func(string) bool { return true }})
+	held, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func() map[string]string {
+		return map[string]string{"github/scope_a/repo": source.Namespace, "github/scope_b/repo": source.Namespace}
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := held.Register(ctx, "github/scope_b/repo", moved, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNamespaceOwned) {
 		t.Fatalf("namespace taken from a declared entry: %v", err)
 	}
-	declared := func(name string) bool { return name == "github/scope_b/repo" }
+	declared := func() map[string]string { return map[string]string{"github/scope_b/repo": source.Namespace} }
 	after, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: declared, Moved: func(m runtime.IngressMove) { moves = append(moves, m) }})
 	if err != nil {
 		t.Fatal(err)
@@ -920,7 +922,7 @@ func TestIngressMoveFencesTheOldEntrysScan(t *testing.T) {
 	ctx := context.Background()
 	clock := &ingressClock{at: ingressTime}
 	db, _ := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
-	r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func(name string) bool { return name == "new" }})
+	r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func() map[string]string { return map[string]string{"new": "fixture/fenced"} }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -942,6 +944,133 @@ func TestIngressMoveFencesTheOldEntrysScan(t *testing.T) {
 	}
 	if status := ingressStatus(t, r, "new"); status.Checkpoint == "old_page" {
 		t.Fatalf("old entry's page advanced the checkpoint: %+v", status)
+	}
+}
+
+// An entry pointed at another account keeps its name: once nothing declares
+// the old namespace, the name passes to the new source, across restarts,
+// and each account keeps its own checkpoint and history (#1194).
+func TestIngressNamePassesToAnotherNamespace(t *testing.T) {
+	ctx := context.Background()
+	clock := &ingressClock{at: ingressTime}
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	a := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	b := extension.Source{Namespace: "fixture/account-b", ScopeID: "scope_a"}
+	var db *sqlite.Store
+	var reassigned []runtime.IngressReassignment
+	// start opens the store as a daemon started on a generation does.
+	start := func(declared map[string]string) *runtime.Ingress {
+		t.Helper()
+		if db != nil {
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		db, _ = openIngress(t, path, clock)
+		r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{
+			Declared:   func() map[string]string { return declared },
+			Reassigned: func(x runtime.IngressReassignment) { reassigned = append(reassigned, x) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	// read registers the source and accepts one more item of it.
+	read := func(r *runtime.Ingress, name string, source extension.Source, version, before string) {
+		t.Helper()
+		f := newFixtureIngress()
+		registerIngress(t, r, name, source, f)
+		if got := ingressStatus(t, r, name); got.Source != source || got.Checkpoint != before {
+			t.Fatalf("%s registered as %+v, want checkpoint %q", name, got, before)
+		}
+		f.pages[""] = extension.Snapshot{ScanID: version, Complete: true, Checkpoint: version, Observations: []extension.Observation{fixtureObservation(source, "item", version)}}
+		if result := reconcilePage(t, r, name); !result.Complete || len(result.Accepted) != 1 || result.Accepted[0].Event.Source != source.Namespace {
+			t.Fatalf("%s read %+v", name, result)
+		}
+	}
+	read(start(map[string]string{"chat": a.Namespace}), "chat", a, "a1", "")
+
+	// Negative control: an entry still declares the old namespace.
+	r := start(map[string]string{"chat": b.Namespace, "other": a.Namespace})
+	if err := r.Register(ctx, "chat", b, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNameTaken) {
+		t.Fatalf("name taken from a declared namespace: %v", err)
+	}
+	if len(reassigned) != 0 {
+		t.Fatalf("reassigned by a refusal: %+v", reassigned)
+	}
+
+	read(start(map[string]string{"chat": b.Namespace}), "chat", b, "b1", "")
+	if len(reassigned) != 1 || reassigned[0] != (runtime.IngressReassignment{Name: "chat", From: a, To: b}) {
+		t.Fatalf("reassigned = %+v", reassigned)
+	}
+
+	// a comes back under another name. Its stored state still says "chat",
+	// which is b's now and stays so.
+	both := map[string]string{"chat": b.Namespace, "other": a.Namespace}
+	r = start(both)
+	read(r, "other", a, "a2", "a1")
+	read(r, "chat", b, "b2", "b1")
+	third := extension.Source{Namespace: "fixture/account-c", ScopeID: "scope_a"}
+	r = start(both)
+	if err := r.Register(ctx, "chat", third, newFixtureIngress(), time.Minute); !errors.Is(err, runtime.ErrIngressNameTaken) {
+		t.Fatalf("a's return released the name b holds: %v", err)
+	}
+
+	// And under its first name.
+	read(start(map[string]string{"chat": a.Namespace}), "chat", a, "a3", "a2")
+}
+
+// An account that returns in another Scope, under another name, takes its
+// namespace back although its old name is declared: for another account.
+func TestIngressReturnsToAnotherScopeAfterItsNamePassed(t *testing.T) {
+	clock := &ingressClock{at: ingressTime}
+	db, _ := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
+	declared := map[string]string{"chat": "fixture/account-a"}
+	r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func() map[string]string { return declared }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerIngress(t, r, "chat", extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}, newFixtureIngress())
+	r.Unregister("chat")
+	declared = map[string]string{"chat": "fixture/account-b"}
+	registerIngress(t, r, "chat", extension.Source{Namespace: "fixture/account-b", ScopeID: "scope_a"}, newFixtureIngress())
+	declared = map[string]string{"chat": "fixture/account-b", "other": "fixture/account-a"}
+	registerIngress(t, r, "other", extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_b"}, newFixtureIngress())
+	if got := ingressStatus(t, r, "other"); got.Source.ScopeID != "scope_b" {
+		t.Fatalf("returned source = %+v", got)
+	}
+}
+
+// A scan the old account had in flight loses its lease when its name passes
+// on, so its page is neither accepted nor moves the checkpoint.
+func TestIngressReassignmentFencesTheOldAccountsScan(t *testing.T) {
+	clock := &ingressClock{at: ingressTime}
+	db, _ := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), clock)
+	declared := map[string]string{"chat": "fixture/account-a"}
+	r, err := runtime.NewIngress(db, clock.Now, runtime.IngressOptions{Declared: func() map[string]string { return declared }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "chat", a, f)
+	f.pages[""] = extension.Snapshot{ScanID: "in_flight", Complete: true, Checkpoint: "late", Observations: []extension.Observation{fixtureObservation(a, "item", "v1")}}
+	f.during = func() {
+		r.Unregister("chat")
+		declared = map[string]string{"chat": "fixture/account-b"}
+		if err := r.Register(context.Background(), "chat", extension.Source{Namespace: "fixture/account-b", ScopeID: "scope_a"}, newFixtureIngress(), time.Minute); err != nil {
+			t.Error(err)
+		}
+	}
+	if _, err := r.Reconcile(context.Background(), "chat"); !errors.Is(err, runtime.ErrScanLeaseLost) || len(ingressEvents(t, db)) != 0 {
+		t.Fatalf("old account's page after the name passed on: %v", err)
+	}
+	r.Unregister("chat")
+	declared = map[string]string{"chat": a.Namespace}
+	registerIngress(t, r, "chat", a, newFixtureIngress())
+	if got := ingressStatus(t, r, "chat"); got.Checkpoint != "" {
+		t.Fatalf("late page moved the checkpoint: %+v", got)
 	}
 }
 
