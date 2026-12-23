@@ -85,7 +85,7 @@ func (d *daemon) retentionPass(ctx context.Context, c *components) {
 	d.goSafe("housekeeping", func() {
 		defer d.retaining.Store(false)
 		began := time.Now()
-		d.housekeep(ctx, c)
+		d.housekeep(storage.WithBackground(ctx), c)
 		d.clear("housekeeping", "")
 		d.passTimes.offLoop(time.Since(began))
 	})

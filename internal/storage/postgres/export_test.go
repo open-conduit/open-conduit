@@ -178,7 +178,7 @@ func HoldArchiveConns(ctx context.Context, a storage.EventArchive, n int) (relea
 
 // QueuedWriters is how many of s's write transactions are queued in this
 // process for the writer lock.
-func QueuedWriters(s *Store) int { return int(s.writers.waiting.Load()) }
+func QueuedWriters(s *Store) int { return s.writers.turns.Waiting() }
 
 // PoolStats is s's pool's statistics.
 func PoolStats(s *Store) sql.DBStats { return s.db.Stats() }

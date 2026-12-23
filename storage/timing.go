@@ -99,3 +99,19 @@ func literal(s string) bool {
 	s = strings.TrimPrefix(strings.TrimPrefix(s, "func"), "gowrap")
 	return strings.Trim(s, "0123456789-") == ""
 }
+
+type background struct{}
+
+// WithBackground marks what is done under ctx as background work, which
+// nobody is waiting for (retention, archiving, compaction). A backend that
+// queues its writers lets every other one go first, for as long as the
+// background one hasn't been waiting too long.
+func WithBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, background{}, true)
+}
+
+// Background reports whether ctx is marked by WithBackground.
+func Background(ctx context.Context) bool {
+	marked, _ := ctx.Value(background{}).(bool)
+	return marked
+}

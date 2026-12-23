@@ -760,11 +760,10 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 }
 
 // writerQueue admits this process's writers one at a time, in the order
-// they ask, ahead of the server's writer lock. Its zero value is ready.
+// they ask and background work last (storage.WriterQueue), ahead of the server's
+// writer lock. Its zero value is ready.
 type writerQueue struct {
-	once    sync.Once
-	slot    chan struct{}
-	waiting atomic.Int64
+	turns storage.WriterQueue
 	// off lets every writer straight through to the server's lock, for
 	// the tests' controls.
 	off bool
@@ -787,26 +786,27 @@ func (q *writerQueue) acquire(ctx context.Context) (release func(), left time.Du
 	if q.off {
 		return func() {}, lockTimeout, nil
 	}
-	q.once.Do(func() { q.slot = make(chan struct{}, 1) })
-	turn := func() { <-q.slot }
+	mine := q.turns.Ask(ctx)
 	select {
-	case q.slot <- struct{}{}:
-		return turn, lockTimeout, nil
+	case <-mine.Ready():
+		return mine.End, lockTimeout, nil
 	default:
 	}
-	q.waiting.Add(1)
-	defer q.waiting.Add(-1)
+	defer func() {
+		if err != nil {
+			mine.End()
+		}
+	}()
 	deadline := time.NewTimer(lockTimeout)
 	defer deadline.Stop()
 	bypass := time.NewTimer(idleTimeout)
 	defer bypass.Stop()
 	select {
-	case q.slot <- struct{}{}:
+	case <-mine.Ready():
 		if left = lockTimeout - time.Since(asked); left <= 0 {
-			turn()
 			return nil, 0, queueTimedOut()
 		}
-		return turn, left, nil
+		return mine.End, left, nil
 	case <-ctx.Done():
 		return nil, 0, ctx.Err()
 	case <-deadline.C:
@@ -815,6 +815,7 @@ func (q *writerQueue) acquire(ctx context.Context) (release func(), left time.Du
 		if left = lockTimeout - time.Since(asked); left <= 0 {
 			return nil, 0, queueTimedOut()
 		}
+		mine.End()
 		return func() {}, left, nil
 	}
 }

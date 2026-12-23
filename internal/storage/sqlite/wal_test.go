@@ -31,8 +31,8 @@ func TestWALPolicyIsSetOnEveryConnection(t *testing.T) {
 		if err := read("PRAGMA journal_size_limit", &limit); err != nil {
 			t.Fatal(err)
 		}
-		if pages != walAutocheckpoint || limit != walSizeLimit {
-			t.Errorf("%s: wal_autocheckpoint=%d journal_size_limit=%d, want %d and %d", name, pages, limit, walAutocheckpoint, walSizeLimit)
+		if pages != walBackstop || limit != walSizeLimit {
+			t.Errorf("%s: wal_autocheckpoint=%d journal_size_limit=%d, want %d and %d", name, pages, limit, walBackstop, walSizeLimit)
 		}
 	}
 }

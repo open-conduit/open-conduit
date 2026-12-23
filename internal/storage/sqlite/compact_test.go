@@ -28,7 +28,7 @@ func fillAndFree(t *testing.T, s *Store, n int) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.checkpoint(ctx, "TRUNCATE"); err != nil {
+	if _, err := s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		t.Fatal(err)
 	}
 }
