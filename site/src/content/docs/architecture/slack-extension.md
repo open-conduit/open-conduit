@@ -124,7 +124,7 @@ The payload deliberately omits reply counts and latest-reply times, so a new rep
 
 ### Who asked
 
-A conversation's Work display says who asked by the name the workspace shows for them. Ingress reads it (`users.info`, kept for an hour) as it takes the message in: the author of each pushed message, and in reconcile only the authors of messages that may start Work now. It waits at most 1.5 seconds a delivery or page, then takes the messages anyway. The route calls no service: it reads the name ingress last read.
+A conversation's Work display says who asked by the name the workspace shows for them. Ingress reads it (`users.info`, kept for an hour) as it takes the message in: the author of each pushed message, and in reconcile only the authors of messages that may start Work now. It waits at most 1.5 seconds a delivery or page, then takes the messages anyway. The route calls no service: it reads the name ingress last read, which [a display may do](../extension-protocol/#work-display-and-wait-descriptions). Nothing else in its decision depends on the name.
 
 The name is not in the payload. A person can change it, and an observation's identity is its content, so a rename would make push and reconcile disagree about the same message.
 

@@ -10,6 +10,8 @@ import (
 
 // RouteInput is a detached, read-only snapshot. A handler may be evaluated again
 // after a revision conflict; it must be deterministic and perform no side effects.
+// Only what a decision's Display says may also draw on what the extension
+// already holds (RouteDecision.Display).
 type RouteInput struct {
 	Event domain.AcceptedEvent
 	Scope domain.Scope
@@ -29,6 +31,12 @@ type RouteInput struct {
 // Display, when set on a match, replaces the Work's display (ValidateDisplay);
 // nil keeps what it has, so a handler sets it only when it has something to
 // say (the handler sees the current one on RouteInput.Work).
+// Display describes the Work and decides nothing, so unlike the rest of the
+// decision it may draw on what the extension already holds, such as a
+// person's name its ingress read. That may be missing (a restart forgets
+// what is in memory), so the handler falls back to what the Event says, and
+// keeps a better display the Work already has. While what the extension
+// holds is unchanged, the same input gives the same Display.
 // Context, like CreateID and Kind, applies only to Work the match creates:
 // it is the new Work's context (what read_context returns, and what an
 // executor reads per Work, such as a chosen model). It never changes an
@@ -116,7 +124,8 @@ const DispositionAttach = "attach"
 // RouteHandler decides whether its route takes an Event. Match must be free
 // of side effects: routing may evaluate it again after a revision conflict,
 // and a route trace calls it for hypothetical Events that never happen, so it
-// decides from its input alone and records, sends or counts nothing.
+// decides from its input alone (Display aside: RouteDecision.Display) and
+// records, sends or counts nothing.
 // RouteBinding is the binding a route binds, as a route handler's binding
 // check sees it (inproc.ConfigType.Binding): its executor, the toolbelt
 // operations it grants and its executor config.
