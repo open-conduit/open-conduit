@@ -324,7 +324,7 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		if err != nil {
 			return err
 		}
-		manual := a.Event.Type == "core.retry.requested" || a.Event.Type == "core.manual.retry"
+		manual := a.Event.Type == typeRetryRequested || a.Event.Type == typeManualRetry
 		if !manual && a.Event.Type != retryDueType {
 			return storage.ErrInvalid
 		}
@@ -348,20 +348,33 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		if !errors.Is(err, storage.ErrNotFound) {
 			return err
 		}
+		if a.Routed && a.Disposition == routedStaleRetry {
+			return nil
+		}
 		state, err := retryState(tx, work.ID)
 		if errors.Is(err, storage.ErrNotFound) || work.State.Terminal() {
-			return tx.MarkRouted(eventID, work.ID, "stale_retry")
+			return tx.MarkRouted(eventID, work.ID, routedStaleRetry)
 		}
 		if err != nil {
 			return err
 		}
 		if manual && a.Sequence <= state.FailureSequence {
-			return tx.MarkRouted(eventID, work.ID, "stale_retry")
+			return tx.MarkRouted(eventID, work.ID, routedStaleRetry)
 		}
 		if !manual && eventID != state.RetryEventID {
-			return tx.MarkRouted(eventID, work.ID, "stale_retry")
+			return tx.MarkRouted(eventID, work.ID, routedStaleRetry)
 		}
 		if !manual && s.now().Before(state.EligibleAt) {
+			return ErrNotEligible
+		}
+		// An operator's retry asks for an attempt after the failure. With one
+		// live or parked already, another retry got there first and it has
+		// what it asked for: settle it, since unrouted it would hold back the
+		// Work's later input, the input that ends a Wait included.
+		unmet := func() error {
+			if manual {
+				return tx.MarkRouted(eventID, work.ID, routedStaleRetry)
+			}
 			return ErrNotEligible
 		}
 		xs, err := tx.ListExecutions(work.ID)
@@ -370,7 +383,7 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		}
 		for _, x := range xs {
 			if !x.State.Terminal() {
-				return ErrNotEligible
+				return unmet()
 			}
 		}
 		waits, err := tx.ListWaits(work.ID)
@@ -379,7 +392,7 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		}
 		for _, wait := range waits {
 			if wait.State == domain.WaitActive {
-				return ErrNotEligible
+				return unmet()
 			}
 		}
 		if a.Routed {
@@ -413,7 +426,7 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 		if err = putJSON(tx, queueNamespace, queueKey(work.ID, a.Sequence), QueuedInput{EventID: eventID, Sequence: a.Sequence, Binding: state.Binding}); err != nil {
 			return err
 		}
-		return tx.MarkRouted(eventID, work.ID, "retry")
+		return tx.MarkRouted(eventID, work.ID, routedRetry)
 	})
 }
 func (s *Scheduler) RetryStatus(ctx context.Context, work domain.ID) (state RetryState, err error) {

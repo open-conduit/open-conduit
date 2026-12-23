@@ -350,9 +350,13 @@ func snapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, err error) {
 // before sequence before (zero for no bound) that could be input to w: those
 // naming it or one of its attempts, or carrying one of its keys. Storage
 // reads them from its index, so the cost follows w's own input, not the
-// unrouted backlog (#705).
+// unrouted backlog (#705). The scheduler's own Events are left out: they are
+// controls Poll settles, so no batch may route one and an attempt's result
+// doesn't wait for one. Storage still orders them with the rest: MarkRouted
+// to the Work conflicts until an earlier one is settled.
 func unroutedInputTo(tx storage.Tx, w domain.Work, after, before uint64) ([]domain.AcceptedEvent, error) {
-	return tx.UnroutedInput(storage.InputTarget{Work: w.ID, Keys: w.CorrelationKeys}, after, before)
+	events, err := tx.UnroutedInput(storage.InputTarget{Work: w.ID, Keys: w.CorrelationKeys}, after, before)
+	return slices.DeleteFunc(events, func(a domain.AcceptedEvent) bool { return SchedulerEvent(a.Event) }), err
 }
 
 // addressedEvent reports whether e is input for the Work it names without
@@ -769,6 +773,9 @@ func potentiallyTargets(tx storage.Tx, e domain.Event, w domain.Work) (bool, err
 // Event it was deciding, and once that Event may not be retried it is routed
 // as failed (DeadLettered); an earlier input given up on this way no longer
 // holds this one, which is routed in the same call.
+//
+// The scheduler's own Events (SchedulerEvent) are not input to route: Route
+// leaves one as it is, for Scheduler.Poll.
 func (r *Router) Route(ctx context.Context, id domain.ID) error {
 	for {
 		err := r.route(ctx, id, true)
@@ -808,7 +815,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		}); err != nil {
 			return err
 		}
-		if s.event.Routed {
+		if s.event.Routed || SchedulerEvent(s.event.Event) {
 			return nil
 		}
 		if s.event.Event.Type == domain.TypeExecutionUsage {

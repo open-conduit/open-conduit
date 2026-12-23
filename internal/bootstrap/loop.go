@@ -52,6 +52,7 @@ func (d *daemon) loop(ctx context.Context) error {
 	} else if n > 0 {
 		d.log.Info("work displays backfilled from history", "work", n)
 	}
+	d.repairLostEvents(ctx)
 	// The first pass reads storage whatever the gate says.
 	nudged := true
 	for {
@@ -111,6 +112,20 @@ func (d *daemon) loop(ctx context.Context) error {
 		case <-d.nudge:
 			nudged = true
 		}
+	}
+}
+
+// repairLostEvents arms again what an earlier release's router took from the
+// scheduler (a retry, a capacity release, a turn's deadline, an operator's
+// retry), which left its Work stuck (#1165). A failure leaves that Work as it
+// was, for the next start.
+func (d *daemon) repairLostEvents(ctx context.Context) {
+	repaired, err := d.current.Load().scheduler.RepairLostEvents(ctx)
+	if err != nil && ctx.Err() == nil {
+		d.report("lost_event_repair", "", errorCode(err))
+	}
+	for _, r := range repaired {
+		d.log.Warn("stuck work repaired: an event routing had taken is armed again", "work", string(r.WorkID), "event", string(r.EventID), "type", r.Type)
 	}
 }
 
@@ -439,7 +454,8 @@ func rebuildCheck(name, code string) runtime.Check {
 const toolbeltGrace = 24 * time.Hour
 
 // routePending routes every accepted but unrouted Event in acceptance order,
-// including Events accepted by a timer fire or an execution's emission.
+// including Events accepted by a timer fire or an execution's emission. The
+// scheduler's own Events are left for its Poll (runtime.SchedulerEvent).
 func (d *daemon) routePending(ctx context.Context, c *components) {
 	var after uint64
 	for ctx.Err() == nil {
@@ -452,6 +468,9 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 		for _, p := range page.Items {
 			if p.Diagnostic != "" {
 				d.report("route", p.Event.Event.ID, p.Diagnostic)
+				continue
+			}
+			if runtime.SchedulerEvent(p.Event.Event) {
 				continue
 			}
 			d.routeEvent(ctx, c, p.Event.Event.ID)

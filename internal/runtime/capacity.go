@@ -339,10 +339,19 @@ func priorRefusalsInTx(tx storage.Tx, x domain.Execution, state AttemptState) (i
 	return 0, nil
 }
 
+// capacityTimerID is the Timer that ends work's capacity hold.
+func capacityTimerID(work domain.ID) domain.ID { return domain.ID("capacity/" + string(work)) }
+
+// capacityDueEventID is the Event that Timer fires for the hold event
+// recorded.
+func capacityDueEventID(event domain.ID) domain.ID {
+	return domain.ID("capacity-due/" + identity(string(event)))
+}
+
 // armCapacityTimerInTx arms the Timer that ends the hold event recorded,
 // replacing one left by a hold an operator released early.
 func armCapacityTimerInTx(tx storage.Tx, w domain.Work, execution, event domain.ID, refusals int, executor bool, at time.Time) error {
-	id := domain.ID("capacity/" + string(w.ID))
+	id := capacityTimerID(w.ID)
 	if old, err := tx.Timer(id); err == nil {
 		if err = tx.DeleteTimer(old.ID, old.Revision); err != nil {
 			return err
@@ -357,8 +366,7 @@ func armCapacityTimerInTx(tx storage.Tx, w domain.Work, execution, event domain.
 	if err != nil {
 		return err
 	}
-	due := identity(string(event))
-	return tx.PutTimer(domain.Timer{ID: id, FireAt: at, Event: domain.Event{ID: domain.ID("capacity-due/" + due), Type: typeCapacityDue, Source: "core.capacity", DeliveryID: "due/" + due, OccurredAt: at, ReceivedAt: at, CausationID: event, WorkID: w.ID, Data: domain.Payload{Schema: "core.capacity.due.v1", Data: data}}}, 0)
+	return tx.PutTimer(domain.Timer{ID: id, FireAt: at, Event: domain.Event{ID: capacityDueEventID(event), Type: typeCapacityDue, Source: "core.capacity", DeliveryID: "due/" + identity(string(event)), OccurredAt: at, ReceivedAt: at, CausationID: event, WorkID: w.ID, Data: domain.Payload{Schema: "core.capacity.due.v1", Data: data}}}, 0)
 }
 
 // ProcessCapacityDue consumes a capacity hold's fired Timer Event. It ends

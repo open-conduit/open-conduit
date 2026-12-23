@@ -11,6 +11,8 @@ The router turns accepted Events into Work: it matches each Event against the Sc
 
 `Route(ctx, eventID)` reads durable accepted input and evaluates handlers outside storage transactions. What it reads before the commit (a retry's backoff, the snapshot, earlier input to the same Work) it reads through `View`s, off the writer lock, since the commit checks it all again ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)). Each handler receives a detached snapshot. The first match wins, including an effective drop; a handler error stops processing (see [route failures](#route-failures)). The commit revalidates Scope and Work snapshots, correlation ownership and input order. A changed snapshot requires reevaluation. Conflicting identities leave the Event unrouted for diagnosis. A blocked handler holds no global coordination lock, so independent Work can progress.
 
+The scheduler's own Events (retries, capacity releases and turn deadlines) are not input to route. `Route` leaves one unrouted for `Scheduler.Poll` ([runtime semantics](../runtime-semantics/#lease-recovery-retry-and-cancellation)). Until `Poll` settles it, storage's acceptance order still holds back later input to the same Work.
+
 ### Route failures
 
 One Event whose route fails must not hold its Work for ever: unrouted input blocks the Work's later input, and keeps Work whose attempt has completed it ready. A failure is a `*RouteError` with a code:
