@@ -37,7 +37,7 @@ func WorkTransition(from, to WorkState) bool {
 	}
 	switch from {
 	case WorkReady:
-		return to == WorkRunning || to == WorkCancelled || to == WorkFailed
+		return to == WorkRunning || to == WorkCompleted || to == WorkCancelled || to == WorkFailed
 	case WorkRunning:
 		return to == WorkReady || to == WorkWaiting || to == WorkCompleted || to == WorkFailed || to == WorkCancelled
 	case WorkWaiting:

@@ -483,6 +483,32 @@ func TestInjectTakenInAroundTheDeclaration(t *testing.T) {
 	}
 }
 
+// TestHintedFailureAfterADeclaredWaitStillWaits: a turn that declared a wait
+// and then hit a usage limit waits; the hint never costs the result.
+func TestHintedFailureAfterADeclaredWaitStillWaits(t *testing.T) {
+	x := newDeclaredFixture(t, "hinted-wait")
+	x.waitFor("fixture.applied")
+	reset := x.f.Clock.Now().Add(time.Hour)
+	if err := x.s.Complete(context.Background(), x.first.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "usage limit"}, RetryHint: &extension.RetryHint{ResetAt: &reset}}); err != nil {
+		t.Fatal(err)
+	}
+	if st := x.workState(); st != domain.WorkWaiting {
+		t.Fatalf("work %s, want waiting", st)
+	}
+}
+
+// TestMisplacedHintDoesNotRefuseTheResult: a hint on a result that isn't a
+// failure means nothing, and is dropped rather than costing the result.
+func TestMisplacedHintDoesNotRefuseTheResult(t *testing.T) {
+	x := newDeclaredFixture(t, "misplaced-hint")
+	if err := x.s.Complete(context.Background(), x.first.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, RetryHint: &extension.RetryHint{}}); err != nil {
+		t.Fatal(err)
+	}
+	if st := x.workState(); st != domain.WorkCompleted {
+		t.Fatalf("work %s, want completed", st)
+	}
+}
+
 // TestInjectAfterDeclaredOutcomeStartsTheNextTurn: the same for a declared
 // outcome. Input that arrives, or is taken in, after it keeps the Work open
 // and starts the next attempt.

@@ -77,8 +77,7 @@ func unroutedFor(tx storage.Tx, w domain.Work) ([]domain.AcceptedEvent, error) {
 }
 
 // Complete settles a successful attempt under its current lease. Unrouted
-// accepted input forces a retry; queued or unconfirmed injected input keeps Work
-// ready. No execution transport acknowledgement is inferred from an intent.
+// accepted input and queued or unconfirmed injected input keep Work ready. No execution transport acknowledgement is inferred from an intent.
 func (r *Router) Complete(ctx context.Context, ref domain.LeaseRef) error {
 	return r.transact(ctx, &ref, func(tx storage.Tx) error {
 		x, err := tx.Execution(ref.ExecutionID)
@@ -89,11 +88,6 @@ func (r *Router) Complete(ctx context.Context, ref domain.LeaseRef) error {
 		if err != nil {
 			return err
 		}
-		if unrouted, err := unroutedFor(tx, w); err != nil {
-			return err
-		} else if len(unrouted) > 0 {
-			return storage.ErrConflict
-		}
 		x.State = domain.ExecutionCompleted
 		x.Outcome = &domain.Outcome{Kind: domain.OutcomeCompleted}
 		if err = tx.PutExecution(x, x.Revision); err != nil {
@@ -102,13 +96,8 @@ func (r *Router) Complete(ctx context.Context, ref domain.LeaseRef) error {
 		if err = stageFinishedInTx(tx, x.ID); err != nil {
 			return err
 		}
-		pending, err := pendingInputs(tx, w.ID)
-		if err != nil {
+		if w.State, err = completedWorkInTx(tx, w, x.ID); err != nil {
 			return err
-		}
-		w.State = domain.WorkCompleted
-		if len(pending) > 0 {
-			w.State = domain.WorkReady
 		}
 		if err = tx.PutWork(w, w.Revision); err != nil {
 			return err

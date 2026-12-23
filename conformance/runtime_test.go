@@ -20,6 +20,61 @@ type brokenWake struct{ conformance.RuntimeDriver }
 
 func (b brokenWake) Wake(domain.ID) error { return nil }
 
+// neverSettles is a runtime that leaves Work completed ahead of unrouted
+// input ready, though none of that input was for it.
+type neverSettles struct{ conformance.RuntimeDriver }
+
+func (neverSettles) Settle() error { return nil }
+
+// completesEarly is a runtime that settles such Work without waiting for
+// its input to be routed.
+type completesEarly struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (b completesEarly) Settle() error {
+	return b.store.Transact(context.Background(), storage.Guard{Now: b.now()}, func(tx storage.Tx) error {
+		works, err := tx.ListWorks()
+		if err != nil {
+			return err
+		}
+		for _, w := range works {
+			if w.State == domain.WorkReady {
+				w.State = domain.WorkCompleted
+				if err := tx.PutWork(w, w.Revision); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+// refusesCompletion is a runtime that won't record a finished attempt while
+// input for its Work is unrouted, which strands the attempt when that input
+// is waiting for it to end.
+type refusesCompletion struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (b refusesCompletion) Complete(ref domain.LeaseRef) error {
+	err := b.store.Transact(context.Background(), storage.Guard{Now: b.now()}, func(tx storage.Tx) error {
+		events, err := tx.UnroutedEvents(0, 1)
+		if err == nil && len(events) > 0 {
+			return storage.ErrConflict
+		}
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	return b.RuntimeDriver.Complete(ref)
+}
+
 type unboundedChain struct{ conformance.RuntimeDriver }
 
 func (b unboundedChain) Derive(e domain.Event) error { return b.Accept(e) }
@@ -100,6 +155,13 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 	}{
 		{"route_opened_successor", "successor not opened", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
 			return noSuccessor{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"completion_inject_orders", "completion before routing refused", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return refusesCompletion{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"completion_settles_unrouted_input", "left completed work ready after settling", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return neverSettles{d} }, nil, nil},
+		{"completion_settles_unrouted_input", "left completed work completed before routing", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return completesEarly{d, f.Store, f.Clock.Now}
 		}, nil},
 		{"wait_event_registration_orders", "invalid", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return brokenWake{d} }, nil, nil},
 		{"causal_depth_rate_replay_and_clock", "chain depth bound bypassed", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return unboundedChain{d} }, nil, nil},

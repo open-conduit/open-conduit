@@ -141,6 +141,9 @@ func (d *SchedulerDriver) Start(id domain.ID) (domain.LeaseRef, error) {
 func (d *SchedulerDriver) Complete(ref domain.LeaseRef) error {
 	return d.Scheduler.Complete(context.Background(), ref, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}})
 }
+func (d *SchedulerDriver) Settle() error {
+	return d.Scheduler.SettleCompleted(context.Background())
+}
 func (d *SchedulerDriver) Fail(ref domain.LeaseRef) error {
 	return d.Scheduler.Complete(context.Background(), ref, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed}})
 }

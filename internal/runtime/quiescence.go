@@ -23,6 +23,9 @@ const (
 	QuiescentUnroutedEvent = "unrouted_event"
 	// QuiescentUnreadInput is ready Work, not held, with input it hasn't read.
 	QuiescentUnreadInput = "unread_input"
+	// QuiescentUnsettledWork is Work whose attempt completed it ahead of
+	// input that wasn't routed yet, not yet settled (SettleCompleted).
+	QuiescentUnsettledWork = "unsettled_work"
 	// QuiescentPendingControl is an inject or interrupt not yet settled on a
 	// running attempt.
 	QuiescentPendingControl = "pending_control"
@@ -97,6 +100,7 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 	for namespace, code := range map[string]string{
 		unexcludedNamespace:          QuiescentUnconfirmedStop,
 		budgetPendingNamespace:       QuiescentUnsettledUsage,
+		settlementNamespace:          QuiescentUnsettledWork,
 		pendingSubscriptionNamespace: QuiescentPendingSubscription,
 	} {
 		rows, e := tx.List(namespace, "")
