@@ -7,7 +7,7 @@
     <button type="button" class="btn" id="terminal-detach" disabled>Detach</button>
   </div>
   <div class="terminal-screen" id="terminal" data-work="{{$d.ID}}" data-csrf="{{.Page.CSRF}}"></div>
-  <noscript><p>The terminal needs JavaScript. From a shell: <code>open-conduit work attach {{$d.ID}}</code></p></noscript>
+  <noscript><p>The terminal needs JavaScript.{{if shell}} From a shell: <code>open-conduit work attach {{$d.ID}}</code>{{end}}</p></noscript>
 </div>
 {{end}}
 

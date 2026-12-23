@@ -17,7 +17,14 @@
       <p class="page-sub">Generation <b>{{$c.Generation}}</b>{{with $c.Hash}}, <code title="{{.}}">{{printf "%.19s" .}}</code>{{end}}.</p>
     </div>
     <div class="head-note">
-      <b>Read-only here.</b> Change configuration with <code>open-conduit config set</code>, or have an agent propose it with <code>open-conduit init --with claude</code>, which asks before it writes.
+      {{- with .Page.Pages}}{{with index . 0}}
+      <b>Read-only here.</b> Make a change in <a href="{{.Href}}">{{.Title}}</a>.
+      {{- if shell}}
+      <details class="head-cli"><summary>From a terminal</summary>Use <code>open-conduit config set</code>, or have an agent propose a change with <code>open-conduit init --with claude</code>, which asks before it writes.</details>
+      {{- end}}
+      {{- end}}{{else}}
+      <b>Read-only here.</b> {{if shell}}Change configuration with <code>open-conduit config set</code>, or have an agent propose it with <code>open-conduit init --with claude</code>, which asks before it writes.{{else}}Whoever runs this daemon can change it.{{end}}
+      {{- end}}
     </div>
   </header>
 
@@ -72,7 +79,7 @@
     <h2 class="section-rule">Connections</h2>
     <ul class="kv-list">
       {{- range $d.Config.Connections}}
-      <li><span></span><b>{{.ID}}</b><span>{{source .Type}}</span><small>secrets: <span class="redacted">references redacted</span></small></li>
+      <li id="connection-{{.ID}}"><span></span><b>{{.ID}}</b><span>{{source .Type}}</span><small>secrets: <span class="redacted">references redacted</span></small></li>
       {{- else}}
       <li><span></span><span class="quiet">No connections</span></li>
       {{- end}}
@@ -105,7 +112,7 @@
 
 {{with $d.Doctor}}
 <section class="cfg-sec">
-  <h2 class="section-rule">Daemon checks <span>open-conduit doctor</span></h2>
+  <h2 class="section-rule">Daemon checks{{if shell}} <span>open-conduit doctor</span>{{end}}</h2>
   {{- with $d.Flagged}}
   <ul class="kv-list">
     {{- range .}}
@@ -136,7 +143,7 @@
   <div class="row-gap">
     <form method="post" action="/scopes/reconcile">
       <input type="hidden" name="csrf" value="{{$d.Page.CSRF}}"><input type="hidden" name="back" value="{{$d.Page.Back}}"><input type="hidden" name="scope" value="{{$id}}">
-      <button class="btn btn-sm" title="POST /v1/scopes/{id}/reconcile">Reconcile now</button>
+      <button class="btn btn-sm" title="Read this scope's sources again now">Reconcile now</button>
     </form>
     <a class="btn btn-sm btn-quiet" href="/?scope={{$id}}">View its runs</a>
   </div>
@@ -179,7 +186,7 @@
     <b>{{$d.EffectText .Effect.Kind}}</b>
     <p>{{.Effect.Detail}}</p>
     {{- range .Also}}<p>Also: {{$d.EffectText .Kind}}{{with .Detail}} — {{.}}{{end}}</p>{{end}}
-    <p class="quiet small">A dry run against generation {{.Generation}}: <code>POST /v1/scopes/{{$id}}/route/trace</code> accepts and records nothing.</p>
+    <p class="quiet small">A dry run against generation {{.Generation}}: it accepts and records nothing.</p>
   </div>
   {{- end}}
 </section>
@@ -217,7 +224,7 @@
     {{- end}}
   </div>
   {{- with $f.Unrouted}}
-  <p class="quiet small">No route sends to {{range $i, $b := .}}{{if $i}}, {{end}}<code>{{$b.Name}}</code>{{end}}: Work reaches {{if eq (len .) 1}}it{{else}}them{{end}} only when it names its binding itself (an agent, or <code>open-conduit work create</code>).</p>
+  <p class="quiet small">No route sends to {{range $i, $b := .}}{{if $i}}, {{end}}<code>{{$b.Name}}</code>{{end}}: Work reaches {{if eq (len .) 1}}it{{else}}them{{end}} only when it names its binding itself (an agent, or {{if shell}}<code>open-conduit work create</code>{{else}}Start Work{{end}}).</p>
   {{- end}}
 </section>
 
@@ -289,7 +296,7 @@
   {{- if $f.Routes}}<span class="flow-gap"></span><span class="flow-gap"></span>{{end}}
   <div class="node node-none{{if $f.Unmatched}} is-lit{{end}}">
     <b>No route matched</b>
-    <p>{{if $f.Routes}}The event is still accepted and recorded, then checkpointed as unmatched. <code>open-conduit route</code> explains it.{{else}}This scope has no routes: its events are recorded and start no Work.{{end}}</p>
+    <p>{{if $f.Routes}}The event is still accepted and recorded, then checkpointed as unmatched.{{if shell}} <code>open-conduit route</code> explains it.{{end}}{{else}}This scope has no routes: its events are recorded and start no Work.{{end}}</p>
   </div>
 </div>
 {{end}}

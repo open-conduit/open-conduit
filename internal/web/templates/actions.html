@@ -22,7 +22,11 @@ else the content of the confirmation page. */}}
 
 {{define "dialog-dismiss"}}{{if .D.Part}}<button type="button" class="btn" data-close autofocus>{{.Label}}</button>{{else}}<a class="btn" href="{{.D.Back}}">{{.Label}}</a>{{end}}{{end}}
 
-{{define "endpoint"}}<p class="endpoint"><code>{{.Call}}</code>{{if ne .Action "ext"}}<span>expected_revision {{.W.Revision}} · Idempotency-Key</span>{{else}}<span>Idempotency-Key</span>{{end}}</p>{{end}}
+{{define "endpoint"}}{{if eq .Action "ext"}}{{template "api-call" (print .Call " · Idempotency-Key")}}{{else}}{{template "api-call" (print .Call " · expected_revision " .W.Revision " · Idempotency-Key")}}{{end}}{{end}}
+
+{{/* The API call a form makes, for people scripting it, folded away from
+everyone else. */}}
+{{define "api-call"}}<details class="api-call"><summary>API call</summary><code>{{.}}</code></details>{{end}}
 
 {{define "dialog-hidden"}}<input type="hidden" name="csrf" value="{{.Page.CSRF}}"><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="work" value="{{.W.ID}}">{{end}}
 
@@ -135,8 +139,10 @@ else the content of the confirmation page. */}}
   <li><span>The terminal holds the Work and opens its session where the run can reach it, so nothing resumes underneath you.</span></li>
   <li><span>Leaving the page, or detaching, ends the session and releases the hold. Your role needs to be operate.</span></li>
 </ul>
+{{- if shell}}
 <p class="dialog-note">From a terminal instead:</p>
 <div class="cmd"><code>open-conduit work attach {{$w.ID}}</code><button type="button" class="btn btn-quiet btn-xs" data-copy="open-conduit work attach {{$w.ID}}" hidden>Copy</button></div>
+{{- end}}
 <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Close")}}{{if .Control.Enabled}}<a class="btn btn-primary" href="/work/terminal?id={{$w.ID}}">Open terminal</a>{{end}}</footer>
 {{- else if eq .Action "ext"}}
 <p class="dialog-lede">Offered by {{providerName .Ext.Provider}}. The extension checks the input and decides what happens; Open Conduit records the Event it produces.</p>

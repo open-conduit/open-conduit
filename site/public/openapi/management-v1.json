@@ -189,6 +189,9 @@
           "act_for": {
             "type": "string"
           },
+          "for_host": {
+            "type": "boolean"
+          },
           "grants": {
             "items": {
               "$ref": "#/components/schemas/GrantInput"
@@ -2193,6 +2196,9 @@
           "expires_at": {
             "type": "string"
           },
+          "for_host": {
+            "type": "boolean"
+          },
           "grants": {
             "items": {
               "$ref": "#/components/schemas/ManagementGrant"
@@ -3572,6 +3578,12 @@
           },
           "store": {
             "type": "string"
+          },
+          "used_by": {
+            "items": {
+              "$ref": "#/components/schemas/SecretUse"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -3580,7 +3592,31 @@
           "referenced_by",
           "removable",
           "resolves",
-          "store"
+          "store",
+          "used_by"
+        ],
+        "type": "object"
+      },
+      "SecretUse": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pointer": {
+            "type": "string"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pointer"
         ],
         "type": "object"
       },

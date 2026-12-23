@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -526,19 +527,37 @@ func (flowScope) Edge(lit bool, top, bottom, title string) flowEdge {
 // segment of its path.
 func (configData) Provider(p string) string { return p[strings.LastIndex(p, "/")+1:] }
 
-// Flagged are the doctor checks that warn or fail; Passed counts the rest,
-// which pass or only report.
-func (d configData) Flagged() []client.Check {
-	var out []client.Check
-	if d.Doctor != nil {
-		for _, c := range d.Doctor.Checks {
-			if c.Status != "ok" && c.Status != "info" {
-				out = append(out, c)
-			}
-		}
+// quietCheck says a doctor check passed or only reports.
+func quietCheck(c client.Check) bool { return c.Status == "ok" || c.Status == "info" }
+
+// flaggedChecks are the checks that need someone, the failing before those
+// that warn, each in doctor's order.
+func flaggedChecks(d *client.Doctor) []client.Check {
+	if d == nil {
+		return nil
 	}
+	out := slices.DeleteFunc(slices.Clone(d.Checks), quietCheck)
+	rank := func(c client.Check) int {
+		if c.Status == "warn" || c.Status == "warning" {
+			return 1
+		}
+		return 0
+	}
+	slices.SortStableFunc(out, func(a, b client.Check) int { return rank(a) - rank(b) })
 	return out
 }
+
+// passedChecks are the rest.
+func passedChecks(d *client.Doctor) []client.Check {
+	if d == nil {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(d.Checks), func(c client.Check) bool { return !quietCheck(c) })
+}
+
+// Flagged are the doctor checks that warn or fail; Passed counts the rest,
+// which pass or only report.
+func (d configData) Flagged() []client.Check { return flaggedChecks(d.Doctor) }
 
 // Passed counts the doctor checks that pass or only report.
 func (d configData) Passed() int {

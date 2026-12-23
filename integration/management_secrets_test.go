@@ -199,6 +199,10 @@ func TestManagementSecrets(t *testing.T) {
 	if s := byRef["keyring:slack-token"]; !s.Resolves || len(s.ReferencedBy) != 1 || s.ReferencedBy[0] != "/scopes/0/secret_refs/other" {
 		t.Fatalf("slack-token: %+v", s)
 	}
+	// Each pointer comes with the scope it is in, by ID and name.
+	if u := byRef["keyring:slack-token"].UsedBy; !slices.Equal(u, []client.SecretUse{{Pointer: "/scopes/0/secret_refs/other", Kind: "scope", ID: "ops", Name: "Operations", Secret: "other"}}) {
+		t.Fatalf("slack-token used by %+v", u)
+	}
 	if s := byRef["file:hook"]; !s.Resolves || len(s.ReferencedBy) != 0 {
 		t.Fatalf("hook: %+v", s)
 	}

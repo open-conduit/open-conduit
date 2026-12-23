@@ -158,6 +158,7 @@ Alice then points the CLI at her file with `--token-file` or `OPEN_CONDUIT_TOKEN
 
 - A name is lower case letters, digits and dashes, up to 32 characters. A name has at most one active credential without an expiry; revoke it before you issue another.
 - `--ttl` (a duration such as `30m`, `8h` or `720h`) makes a credential expire: after that it is refused as `unauthenticated`, as a revoked one is, and `auth operators` shows its `expires_at`. A name can hold any number of expiring credentials at once, beside its one that never expires, so each of alice's machines or sessions can have its own. They are all `operator:alice`: the same actor, and the same `Idempotency-Key`s. A day after an expiring credential expires, the daemon forgets it and it drops out of `auth operators`. A broker that already checks your identity provider can call `POST /v1/auth/operators` with a `ttl` to hand out short-lived credentials.
+- `--for-host` marks a credential made for the machine or service that hosts the daemon rather than for a person. The web view lists it apart; it changes nothing the credential may do.
 - `auth rotate` replaces the caller's own credential and keeps its name, role and expiry.
 - Each credential has a role, set with `--role` when you add it (default `operate`). To change a role, revoke the credential and add it again.
 

@@ -261,6 +261,9 @@ var actionFuncs = template.FuncMap{
 	"paras":        paras,
 	"parseTime":    parseTime,
 	"dict":         dict,
+	"uses":         secretUses,
+	"flagged":      flaggedChecks,
+	"passed":       passedChecks,
 }
 
 // dict builds a map for a template call from key, value pairs.

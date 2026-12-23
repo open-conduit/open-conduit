@@ -892,6 +892,14 @@ a.token {
   background: var(--sunk);
   border-radius: var(--radius);
 }
+.head-cli {
+  margin-top: 6px;
+}
+.head-cli summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--ink-3);
+}
 .cfg-layout {
   display: grid;
   grid-template-columns: 230px minmax(0, 1fr);
@@ -3257,6 +3265,30 @@ a.btn {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* The credential groups are separate tables whose columns line up. */
+.op-table {
+  width: 100%;
+  max-width: 860px;
+  table-layout: fixed;
+}
+.op-table td {
+  overflow-wrap: anywhere;
+}
+.admin .section-rule {
+  margin-top: 32px;
+}
+.admin .section-rule + p,
+.admin > form.row-gap,
+.admin > form.row-gap + p {
+  margin-bottom: 12px;
+}
+.admin > form.row-gap {
+  margin-top: 16px;
+}
+.admin > .checks-ok {
+  margin-top: 16px;
+}
+
 .admin-issued {
   border: 1px solid var(--line, currentColor);
   border-radius: 6px;
@@ -3279,6 +3311,6 @@ a.btn {
   font: inherit;
   resize: vertical;
 }
-.start-form .endpoint {
+.start-form .api-call {
   margin: 14px 0;
 }

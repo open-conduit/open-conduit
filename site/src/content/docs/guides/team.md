@@ -203,6 +203,12 @@ The view remembers whether a person chose light or dark for itself alone. When i
 
 The choice is then a cookie on that domain, `oc-theme=light` or `oc-theme=dark`. Your site reads it and writes it from its own page or server, with `Domain=acme.example; Path=/; SameSite=Lax`, `Secure` on HTTPS and a `Max-Age` so that it lasts. Each site shows the other's choice on its next page load. No cookie means follow the system, and the view ignores any other value. Every site under the domain can read and set the cookie. The view's page sets it from its own script, so a proxy that drops `Set-Cookie` headers from the view doesn't get in the way.
 
+### When people have no shell on the server
+
+Some pages suggest a command, such as `open-conduit config set` on Configuration. If the people who use the view can't run commands on the daemon's machine, add `--web-no-shell` (`open-conduit web --no-shell`) and those are left out. Configuration still links to the setup page when a setup package is installed. This changes what the view says, not what anyone may do. Text the daemon itself reports, such as the detail of a doctor check, can still name a command.
+
+Mark the credentials you make for the server's own use with `auth add … --for-host`, such as `web-console` above. **Admin → Operators** then lists them under "The daemon's own", apart from the ones you gave people.
+
 ## 5. Runs on other machines
 
 By default runs execute on the server, as `conduit`. To keep heavy builds or untrusted repositories off it, give a binding a [remote runner](../remote-runners/) or a [container](../sandboxes/#containers). The daemon stays on the server and still checks every toolbelt call.

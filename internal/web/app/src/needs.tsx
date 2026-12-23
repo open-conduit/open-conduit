@@ -131,15 +131,11 @@ export function NeedsYou({ needs }: { needs: Needs }) {
                         </>
                       )}
                     </p>
-                    <p className="row-m">
+                    <details className="api-call">
+                      <summary>API call</summary>
                       <code>{r.call}</code>
-                      {r.event && (
-                        <>
-                          {" "}
-                          <code>{r.event}</code>
-                        </>
-                      )}
-                    </p>
+                      {r.event && <code>event {r.event}</code>}
+                    </details>
                   </div>
                   <span className="row-side">{clock(r.at, view.now)}</span>
                 </li>

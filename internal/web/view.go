@@ -31,7 +31,9 @@ type view struct {
 	Now      int64  `json:"now"`
 	Title    string `json:"title"`
 	NeedsYou int    `json:"needs_you"`
-	Error    string `json:"error,omitempty"`
+	// NoShell leaves out the commands a page would suggest (Options.NoShell).
+	NoShell bool   `json:"no_shell,omitempty"`
+	Error   string `json:"error,omitempty"`
 	// Status is the status bar now, for a page that refreshes itself; on a
 	// load the server draws it.
 	Status *statusBar `json:"status,omitempty"`
@@ -47,6 +49,7 @@ type view struct {
 // showView answers r with v: the JSON alone for ?format=json, else the page
 // with it inside. A page whose status isn't 200 sets p.Status.
 func (s *Server) showView(w http.ResponseWriter, r *http.Request, p *page, v view) {
+	v.NoShell = s.opts.NoShell
 	v.CSRF, v.Back, v.Now, v.Title, v.Error = s.formToken(r), pageURL(r), millis(s.opts.Now()), p.Title, p.Err
 	if r.URL.Query().Get("format") != "json" {
 		// The app shows the error itself, beside what could be read.

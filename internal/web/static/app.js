@@ -22,11 +22,12 @@
     });
   }
 
-  // Toasts leave after a while; the ✕ dismisses one at once.
+  // Toasts leave after a while, unless one is opened to read; the ✕
+  // dismisses one at once.
   document.querySelectorAll("[data-toast]").forEach((t) => {
     const x = t.querySelector("[data-dismiss]");
     if (x) x.addEventListener("click", (e) => { e.preventDefault(); t.remove(); });
-    setTimeout(() => t.remove(), t.classList.contains("tone-warn") ? 12000 : 6000);
+    setTimeout(() => { if (!t.querySelector("details[open]")) t.remove(); }, t.classList.contains("tone-warn") ? 12000 : 6000);
   });
 
   // Dialogs: [data-dialog="id"] opens <dialog id>, [data-close] closes the

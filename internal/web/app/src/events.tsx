@@ -1,5 +1,6 @@
 // Every Event a Work recorded, with how routing handled it.
 import type { ReactNode } from "react";
+import { usePage } from "./page.ts";
 import { FormFields } from "./parts.tsx";
 import type { Event } from "./types.ts";
 import { clock } from "./words.ts";
@@ -49,6 +50,7 @@ function Routing({
   work: string;
   now: number;
 }) {
+  const { view } = usePage();
   const r = e.route;
   const control = (name: string, label: string) => (
     <form method="post" action={`/events/${name}`}>
@@ -97,9 +99,11 @@ function Routing({
       <Line name="Event ID">
         <code>{e.id}</code> <Copy text={e.id} />
       </Line>
-      <Line name="CLI">
-        <code>open-conduit events chain {e.id}</code>
-      </Line>
+      {!view.no_shell && (
+        <Line name="CLI">
+          <code>open-conduit events chain {e.id}</code>
+        </Line>
+      )}
       {(e.skip || e.reroute) && (
         <Line name="Control">
           <span className="row-gap">

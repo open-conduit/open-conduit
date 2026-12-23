@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -291,15 +292,86 @@ func TestAdminTablesLabelTheirCells(t *testing.T) {
 	cell, heading := regexp.MustCompile(`<td role="cell" data-label="([^"]+)">`), regexp.MustCompile(`<th role="columnheader">([^<]+)</th>`)
 	for target, rows := range map[string]int{"/secrets": 3, "/operators": 2, "/doctor": 2} {
 		body := do(h, "GET", target, nil, s).Body.String()
-		var want, got []string
-		for _, m := range heading.FindAllStringSubmatch(body, -1) {
-			want = append(want, m[1])
+		drawn := 0
+		for _, table := range strings.Split(body, "<table ")[1:] {
+			var want, got []string
+			for _, m := range heading.FindAllStringSubmatch(table, -1) {
+				want = append(want, m[1])
+			}
+			for _, m := range cell.FindAllStringSubmatch(table, -1) {
+				got = append(got, m[1])
+			}
+			if len(want) == 0 || len(got) == 0 || !slices.Equal(got, slices.Repeat(want, len(got)/len(want))) {
+				t.Errorf("%s: cells labelled %q under headings %q", target, got, want)
+				continue
+			}
+			drawn += len(got) / len(want)
 		}
-		for _, m := range cell.FindAllStringSubmatch(body, -1) {
-			got = append(got, m[1])
+		if drawn != rows {
+			t.Errorf("%s: %d rows, want %d", target, drawn, rows)
 		}
-		if len(want) == 0 || !slices.Equal(got, slices.Repeat(want, rows)) {
-			t.Errorf("%s: cells labelled %q under headings %q", target, got, want)
+	}
+}
+
+// A hundred credentials that no longer work stay folded behind the few that
+// do, and the daemon's own stand apart from people's.
+func TestOperatorsPageOpensOnTheActiveOnes(t *testing.T) {
+	f, s, h := setup(t)
+	now := s.opts.Now()
+	at := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339Nano) }
+	for i := range 100 {
+		f.operators = append(f.operators, client.Operator{Name: "local", Role: "admin", TokenID: "old_" + itoa(i), CreatedAt: at(-time.Hour), RevokedAt: at(-time.Minute), ForHost: true})
+	}
+	f.operators = append(f.operators,
+		client.Operator{Name: "gone", Role: "view", TokenID: "tok_gone", CreatedAt: at(-time.Hour), ExpiresAt: at(-time.Minute)},
+		client.Operator{Name: "local", Role: "admin", TokenID: "tok_local", CreatedAt: at(-time.Hour), ForHost: true},
+		client.Operator{Name: "alice", Role: "operate", TokenID: "tok_alice", CreatedAt: at(-time.Hour), ExpiresAt: at(time.Hour)},
+	)
+	body := do(h, "GET", "/operators", nil, s).Body.String()
+	open, ended, ok := strings.Cut(body, "<details class=\"checks-ok\">")
+	if !ok || !strings.Contains(ended, "101 revoked or expired") || strings.Count(ended, "revoked</div>") != 100 || !strings.Contains(ended, "expired</div>") {
+		t.Fatalf("ended credentials not folded:\n%s", body)
+	}
+	people, host, ok := strings.Cut(open, "The daemon's own")
+	if !ok || !strings.Contains(people, "tok_alice") || strings.Contains(people, "tok_local") || !strings.Contains(host, "tok_local") {
+		t.Fatalf("active credentials not told apart:\n%s", open)
+	}
+	if strings.Contains(open, "old_") || strings.Contains(open, "gone") || strings.Contains(ended, "/operators/revoke") {
+		t.Fatal("an ended credential shows as active")
+	}
+}
+
+// Doctor leads with what fails, then what warns, and folds the rest.
+func TestDoctorPageLeadsWithTrouble(t *testing.T) {
+	f, s, h := setup(t)
+	f.doctor = &client.Doctor{State: "fail", Checks: []client.Check{
+		{Name: "chk-ok", Status: "ok"}, {Name: "chk-warn", Status: "warn"}, {Name: "chk-info", Status: "info"}, {Name: "chk-fail", Status: "fail"}}}
+	body := do(h, "GET", "/doctor", nil, s).Body.String()
+	last := -1
+	for _, want := range []string{"chk-fail", "chk-warn", "<details class=\"checks-ok\">", "2 checks passed", "chk-ok", "chk-info"} {
+		i := strings.Index(body, want)
+		if i <= last {
+			t.Fatalf("%q out of order:\n%s", want, body)
 		}
+		last = i
+	}
+}
+
+// A secret's uses are named and linked, and one only its pointer describes
+// shows that.
+func TestSecretsPageNamesWhatUsesASecret(t *testing.T) {
+	f, s, h := setup(t)
+	f.secrets = []client.Secret{{Name: "key", Store: "file", Resolves: true, ReferencedBy: []string{"/connections/0/secret_refs/token", "/other", "/scopes/2/secret_refs/openrouter"}, UsedBy: []client.SecretUse{
+		{Pointer: "/connections/0/secret_refs/token", Kind: "connection", ID: "gh", Secret: "token"},
+		{Pointer: "/other"},
+		{Pointer: "/scopes/2/secret_refs/openrouter", Kind: "scope", ID: "docs", Name: "Docs team", Secret: "openrouter"}}}}
+	body := do(h, "GET", "/secrets", nil, s).Body.String()
+	for _, want := range []string{`<a href="/config#connection-gh">gh</a>`, `<a href="/config?scope=docs">Docs team</a>`, "<code>/other</code>"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if strings.Contains(body, "/scopes/2/") {
+		t.Error("shows the scope's place in the config")
 	}
 }

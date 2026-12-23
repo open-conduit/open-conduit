@@ -1727,6 +1727,9 @@ type Operator struct {
 	// ExpiresAt is when an expiring credential stops authenticating;
 	// empty never expires.
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// ForHost says the credential is the daemon's own or its host's, not
+	// one given to a person.
+	ForHost bool `json:"for_host,omitempty"`
 }
 
 // Operators lists every operator credential, active or revoked.
@@ -1771,6 +1774,9 @@ type OperatorRequest struct {
 	// ActFor lets the credential act for subjects of this one kind
 	// (WithSubject); "operator" trusts it to assert operator identities.
 	ActFor string `json:"act_for,omitempty"`
+	// ForHost marks a credential the daemon's host makes for its own use,
+	// which lists tell apart from people's. It changes nothing it may do.
+	ForHost bool `json:"for_host,omitempty"`
 }
 
 // IssueOperator issues the credential req describes, returned once.
@@ -1854,9 +1860,23 @@ type Secret struct {
 	Resolves     bool     `json:"resolves"`
 	Failure      string   `json:"failure,omitempty"`
 	ReferencedBy []string `json:"referenced_by"`
+	// UsedBy is what each of ReferencedBy belongs to; an older daemon
+	// leaves it out.
+	UsedBy []SecretUse `json:"used_by,omitempty"`
 	// Removable says DELETE /secrets/{name} removes it: a name the store
 	// holds, not a reference the config makes to a value it never stored.
 	Removable bool `json:"removable"`
+}
+
+// SecretUse is one reference to a secret in the active config: the
+// connection or scope (Kind, ID and Name) whose secret_refs reads it as
+// Secret. Kind is empty for a reference that is neither's.
+type SecretUse struct {
+	Pointer string `json:"pointer"`
+	Kind    string `json:"kind,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Secret  string `json:"secret,omitempty"`
 }
 
 // SecretListing is GET /secrets: the names, and the store a write that

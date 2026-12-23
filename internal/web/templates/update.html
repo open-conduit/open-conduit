@@ -24,16 +24,16 @@
 
     {{- if and $d.Newer (not $d.Restarting)}}
     {{- if $d.Homebrew}}
-    <p>This install belongs to Homebrew, so brew upgrades it. Run this, and Homebrew restarts the background service on the new version:</p>
-    <pre class="code-block">{{$d.Brew}}</pre>
+    <p>This install belongs to Homebrew, so{{if not shell}} whoever runs the daemon's machine upgrades it with brew.</p>{{else}} brew upgrades it. Run this, and Homebrew restarts the background service on the new version:</p>
+    <pre class="code-block">{{$d.Brew}}</pre>{{end}}
     {{- else}}
-    <p>Updating downloads the release, verifies the signature on its checksums, checks the archive against them and replaces <code>open-conduit</code> and <code>os</code>.{{if $d.Manual}} No background service runs the daemon, so restart <code>open-conduit serve</code> afterwards to run the new version.{{else}} The background service then restarts on the new version.{{end}}</p>
+    <p>Updating downloads the release, verifies the signature on its checksums, checks the archive against them and replaces <code>open-conduit</code> and <code>os</code>.{{if $d.Manual}} No background service runs the daemon, so {{if shell}}restart <code>open-conduit serve</code> afterwards to run the new version.{{else}}the new version runs once the daemon restarts.{{end}}{{else}} The background service then restarts on the new version.{{end}}</p>
     <form method="post" action="/update" class="row-gap">
       <input type="hidden" name="csrf" value="{{$.Page.CSRF}}">
       <input type="hidden" name="version" value="{{$d.Latest.Version}}">
       <button type="submit" class="btn btn-primary">Update to {{$d.Latest.Version}}</button>
     </form>
-    <p class="quiet small">Or from a terminal: <code>open-conduit upgrade</code></p>
+    {{- if shell}}<p class="quiet small">Or from a terminal: <code>open-conduit upgrade</code></p>{{end}}
     {{- end}}
     {{- end}}
   </div>

@@ -80,15 +80,17 @@ var shared = []string{"templates/layout.html", "templates/panels.html", "templat
 func (s *Server) parse() error {
 	now := func() time.Time { return s.opts.Now() }
 	funcs := template.FuncMap{
-		"ago":         func(ts string) string { return ago(ts, now()) },
-		"plural":      plural,
-		"markdown":    markdown,
-		"size":        size,
-		"mark":        markSVG,
-		"viewJSON":    viewJSON,
-		"since":       func(t time.Time) string { return since(t, now()) },
-		"at":          func(t time.Time) string { return clockTime(t, now()) },
-		"poolName":    poolName,
+		"ago":      func(ts string) string { return ago(ts, now()) },
+		"plural":   plural,
+		"markdown": markdown,
+		"size":     size,
+		"mark":     markSVG,
+		"viewJSON": viewJSON,
+		"since":    func(t time.Time) string { return since(t, now()) },
+		"at":       func(t time.Time) string { return clockTime(t, now()) },
+		"poolName": poolName,
+		// shell says whether to suggest commands (Options.NoShell).
+		"shell":       func() bool { return !s.opts.NoShell },
 		"source":      s.labeler(context.Background()),
 		"now":         now,
 		"maxOpening":  func() int { return extension.MaxActionOpening },

@@ -7,6 +7,8 @@ export interface View {
   now: number;
   title: string;
   needs_you: number;
+  /** Whoever reads this can't run commands on the daemon's machine. */
+  no_shell?: boolean;
   error?: string;
   /** The status bar now, on a refresh. */
   status?: Status;

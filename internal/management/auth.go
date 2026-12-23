@@ -1,6 +1,7 @@
 package management
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 	"time"
 
@@ -59,7 +61,16 @@ type operatorRecord struct {
 	// than by an operator. Only this revocation may be replaced automatically:
 	// one an operator made stands until an operator undoes it.
 	Superseded bool `json:",omitempty"`
+	// ForHost marks a named credential whoever hosts the daemon made for its
+	// own use, such as a view's, rather than for a person. It only says so:
+	// it changes nothing the credential may do.
+	ForHost bool `json:",omitempty"`
 }
+
+// forHost reports whether the credential belongs to the daemon or its host
+// rather than to a person an admin named: one marked so, or the owner's own,
+// which the daemon writes to its state directory.
+func (r operatorRecord) forHost() bool { return r.ForHost || r.Name == "" }
 
 // expired reports whether the credential's expiry has come at now.
 func (r operatorRecord) expired(now time.Time) bool {
@@ -133,7 +144,7 @@ func newTokenID(prefix string) (string, error) {
 
 // issueOperatorInTx stores only the digest of a fresh operator bearer. A
 // non-zero expires is when it stops authenticating.
-func issueOperatorInTx(tx storage.Tx, now time.Time, name, role string, grants []Grant, actFor string, expires time.Time, host string) (TokenFile, error) {
+func issueOperatorInTx(tx storage.Tx, now time.Time, name, role string, grants []Grant, actFor string, expires time.Time, host string, forHost bool) (TokenFile, error) {
 	token, err := runtime.NewBearer()
 	if err != nil {
 		return TokenFile{}, err
@@ -143,7 +154,7 @@ func issueOperatorInTx(tx storage.Tx, now time.Time, name, role string, grants [
 		return TokenFile{}, err
 	}
 	digest := runtime.TokenDigest(token)
-	b, _ := json.Marshal(operatorRecord{TokenID: id, Name: name, Role: role, Grants: grants, ActFor: actFor, CreatedAt: now, ExpiresAt: expires, Host: host})
+	b, _ := json.Marshal(operatorRecord{TokenID: id, Name: name, Role: role, Grants: grants, ActFor: actFor, CreatedAt: now, ExpiresAt: expires, Host: host, ForHost: forHost})
 	if err = tx.Put(authNamespace, "operator/"+digest, b); err != nil {
 		return TokenFile{}, err
 	}
@@ -255,13 +266,32 @@ func BootstrapOperator(ctx context.Context, store storage.Store, now func() time
 				return ErrCredentialExists
 			}
 		}
-		file, err = issueOperatorInTx(tx, now(), "", "", nil, "", time.Time{}, "")
+		file, err = issueOperatorInTx(tx, now(), "", "", nil, "", time.Time{}, "", false)
 		return err
 	})
 	if err != nil {
 		return err
 	}
 	return WriteTokenFile(path, file)
+}
+
+// supersededKept is how many credentials retired by a takeover keep their
+// record. A host returning with one of these gets a new credential; one whose
+// record is gone holds a credential the state doesn't know, which is never
+// replaced implicitly, so this is also how many other hosts may take over
+// before a returning host needs auth recover or an empty token file.
+const supersededKept = 10
+
+// deleteOperatorInTx deletes the credential record at key and its token ID
+// index. A deleted credential is unknown, so it is refused as a revoked one is.
+func deleteOperatorInTx(tx storage.Tx, key, tokenID string) error {
+	if err := tx.Delete(authNamespace, key); err != nil {
+		return err
+	}
+	if err := tx.Delete(authNamespace, "operator_id/"+tokenID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return err
+	}
+	return nil
 }
 
 // EnsureHolderOperator gives the instance holding shared state a working owner
@@ -271,7 +301,9 @@ func BootstrapOperator(ctx context.Context, store storage.Store, now func() time
 // retired, it issues one for this instance. Every other credential stays
 // valid, including the one the first instance wrote, and the previous
 // takeover's is retired so that hosts coming and going don't accumulate admin
-// credentials nobody holds. It returns the new credential's ID, or "" when the
+// credentials nobody holds. The records of retired ones go too, but for the
+// last supersededKept: a host that starts on an empty disk each time would
+// otherwise leave one per start for ever. It returns the new credential's ID, or "" when the
 // file already works. A file it can't read, or whose credential an operator
 // revoked, let expire or that this store doesn't know, is left alone and
 // reported as ErrCredentialExists: a revocation is never undone implicitly.
@@ -311,21 +343,36 @@ func EnsureHolderOperator(ctx context.Context, store storage.Store, now func() t
 		if err != nil {
 			return err
 		}
+		type retired struct {
+			key string
+			operatorRecord
+		}
+		var superseded []retired
 		for _, row := range rows {
 			var r operatorRecord
 			if err = json.Unmarshal(row.Value, &r); err != nil {
 				return err
 			}
-			if r.Host == "" || r.Revoked {
-				continue
+			if r.Host != "" && !r.Revoked {
+				r.Revoked, r.RevokedAt, r.Superseded = true, at, true
+				b, _ := json.Marshal(r)
+				if err = tx.Put(authNamespace, row.Key, b); err != nil {
+					return err
+				}
 			}
-			r.Revoked, r.RevokedAt, r.Superseded = true, at, true
-			b, _ := json.Marshal(r)
-			if err = tx.Put(authNamespace, row.Key, b); err != nil {
+			if r.Superseded {
+				superseded = append(superseded, retired{row.Key, r})
+			}
+		}
+		slices.SortFunc(superseded, func(a, b retired) int {
+			return cmp.Or(b.RevokedAt.Compare(a.RevokedAt), b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(a.key, b.key))
+		})
+		for _, r := range superseded[min(len(superseded), supersededKept):] {
+			if err = deleteOperatorInTx(tx, r.key, r.TokenID); err != nil {
 				return err
 			}
 		}
-		file, err = issueOperatorInTx(tx, at, "", "", nil, "", time.Time{}, instance)
+		file, err = issueOperatorInTx(tx, at, "", "", nil, "", time.Time{}, instance, false)
 		return err
 	})
 	if err != nil || file.Token == "" {
@@ -344,7 +391,7 @@ func RecoverOperator(ctx context.Context, store storage.Store, now func() time.T
 			return err
 		}
 		var err error
-		file, err = issueOperatorInTx(tx, now(), "", "", nil, "", time.Time{}, "")
+		file, err = issueOperatorInTx(tx, now(), "", "", nil, "", time.Time{}, "", false)
 		return err
 	})
 	if err != nil {

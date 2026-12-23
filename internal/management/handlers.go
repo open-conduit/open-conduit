@@ -1576,7 +1576,7 @@ func (s *Server) rotate(c *call, in *wireRotateRequest) (int, *wireRotated, erro
 		}
 		// The replacement keeps the caller's expiry: rotating never
 		// extends how long a credential lasts.
-		if file, err = issueOperatorInTx(tx, s.o.Now(), r.Name, r.Role, r.Grants, r.ActFor, r.ExpiresAt, r.Host); err != nil {
+		if file, err = issueOperatorInTx(tx, s.o.Now(), r.Name, r.Role, r.Grants, r.ActFor, r.ExpiresAt, r.Host, r.ForHost); err != nil {
 			return err
 		}
 		c.target = "credential/" + r.TokenID
@@ -1675,6 +1675,9 @@ type wireOperator struct {
 	CreatedAt string `json:"created_at"`
 	RevokedAt string `json:"revoked_at,omitempty"`
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// ForHost says the credential is the daemon's own or its host's, not
+	// one given to a person.
+	ForHost bool `json:"for_host,omitempty"`
 }
 
 // listOperators is GET /auth/operators: every operator credential, active or
@@ -1692,7 +1695,7 @@ func (s *Server) listOperators(c *call) (int, *wireOperators, error) {
 			if err = json.Unmarshal(row.Value, &r); err != nil {
 				return err
 			}
-			o := wireOperator{Name: r.name(), Role: r.role(), Grants: readGrants(r.Grants), ActFor: r.ActFor, TokenID: r.TokenID, CreatedAt: ts(r.CreatedAt)}
+			o := wireOperator{Name: r.name(), Role: r.role(), Grants: readGrants(r.Grants), ActFor: r.ActFor, TokenID: r.TokenID, CreatedAt: ts(r.CreatedAt), ForHost: r.forHost()}
 			if r.Revoked {
 				o.RevokedAt = ts(r.RevokedAt)
 			}
@@ -1722,6 +1725,8 @@ type wireAddOperatorRequest struct {
 	Grants []Grant `json:"grants" api:"anyof=authority"`
 	ActFor string  `json:"act_for"`
 	TTL    string  `json:"ttl"`
+	// ForHost marks a credential the daemon's host makes for its own use.
+	ForHost bool `json:"for_host"`
 }
 
 // addOperator is POST /auth/operators: a credential for a named operator,
@@ -1737,6 +1742,8 @@ type wireAddOperatorRequest struct {
 // scope's subtree; with grants, role (the daemon-wide one) may be left
 // out, and the operator then holds nothing beyond its grants. act_for
 // lets the credential act for subjects of that one kind (see subject.go).
+// for_host marks one the daemon's host makes for its own use, which lists
+// then tell apart from people's; it grants and limits nothing.
 func (s *Server) addOperator(c *call, in *wireAddOperatorRequest) (int, *wireIssuedOperator, error) {
 	if err := c.decode(); err != nil {
 		return 0, nil, err
@@ -1785,7 +1792,7 @@ func (s *Server) addOperator(c *call, in *wireAddOperatorRequest) (int, *wireIss
 			}
 		}
 		var err error
-		if file, err = issueOperatorInTx(tx, now, in.Name, in.Role, in.Grants, in.ActFor, expires, ""); err != nil {
+		if file, err = issueOperatorInTx(tx, now, in.Name, in.Role, in.Grants, in.ActFor, expires, "", in.ForHost); err != nil {
 			return err
 		}
 		c.target = "credential/" + file.TokenID
@@ -1794,6 +1801,9 @@ func (s *Server) addOperator(c *call, in *wireAddOperatorRequest) (int, *wireIss
 		c.note("grants", grantsNote(in.Grants))
 		c.note("act_for", in.ActFor)
 		c.note("expires_at", ts(expires))
+		if in.ForHost {
+			c.note("for_host", "true")
+		}
 		return s.auditInTx(tx, c)
 	})
 	if err != nil {
@@ -1832,10 +1842,7 @@ func (s *Server) SweepOperators(ctx context.Context, grace time.Duration, limit 
 			if r.ExpiresAt.IsZero() || !r.ExpiresAt.Before(cutoff) {
 				continue
 			}
-			if err = tx.Delete(authNamespace, row.Key); err != nil {
-				return err
-			}
-			if err = tx.Delete(authNamespace, "operator_id/"+r.TokenID); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			if err = deleteOperatorInTx(tx, row.Key, r.TokenID); err != nil {
 				return err
 			}
 			deleted++

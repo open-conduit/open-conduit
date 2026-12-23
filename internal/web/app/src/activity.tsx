@@ -23,7 +23,7 @@ interface Props {
 }
 
 export function ActivityLog({ turn, segment, latest, now }: Props) {
-  const { refresh } = usePage();
+  const { refresh, view } = usePage();
   const [data, setData] = useState<Activity | null>(null);
   const [error, setError] = useState("");
   const [off, setOff] = useState<ReadonlySet<string>>(new Set());
@@ -180,13 +180,15 @@ export function ActivityLog({ turn, segment, latest, now }: Props) {
           <a href={`/output?run=${encodeURIComponent(turn.id)}&pick=log`}>
             Log
           </a>
-          <button
-            type="button"
-            className="link-btn"
-            data-copy={`open-conduit runs log ${turn.id} --transcript`}
-          >
-            Copy CLI command
-          </button>
+          {!view.no_shell && (
+            <button
+              type="button"
+              className="link-btn"
+              data-copy={`open-conduit runs log ${turn.id} --transcript`}
+            >
+              Copy CLI command
+            </button>
+          )}
         </p>
       )}
     </div>

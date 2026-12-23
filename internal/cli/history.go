@@ -196,6 +196,9 @@ type WebRequest struct {
 	// ThemeDomain is the domain the view shares its light or dark choice
 	// over (web.Options.ThemeDomain).
 	ThemeDomain string
+	// NoShell says the people who use the view can't run commands on the
+	// daemon's machine (web.Options.NoShell).
+	NoShell bool
 	// NoUpdates leaves the update page out (--no-updates), for a binary
 	// managed some other way.
 	NoUpdates bool
@@ -212,10 +215,11 @@ func WebSignInPath(stateDir string) string {
 func (o *operator) web(args []string) int {
 	f := newFlags("web", "addr", "host", "subject-header", "name", "portal-url", "portal-label", "theme-domain")
 	noUpdates := f.fs.Bool("no-updates", false, "")
+	noShell := f.fs.Bool("no-shell", false, "")
 	rest, err := f.parse(args)
 	urlOnly := len(rest) == 1 && rest[0] == "url"
 	if err != nil || (len(rest) != 0 && !urlOnly) {
-		return usageError(o.errOut, "web takes only url, --addr HOST:PORT, --host NAME, --subject-header HEADER, --name NAME, --portal-url URL, --portal-label LABEL, --theme-domain DOMAIN and --no-updates")
+		return usageError(o.errOut, "web takes only url, --addr HOST:PORT, --host NAME, --subject-header HEADER, --name NAME, --portal-url URL, --portal-label LABEL, --theme-domain DOMAIN, --no-shell and --no-updates")
 	}
 	addr, host := f.get("addr"), f.get("host")
 	if addr == "" {
@@ -228,7 +232,7 @@ func (o *operator) web(args []string) int {
 		fmt.Fprintln(o.errOut, "open-conduit: web is not available in this binary")
 		return 1
 	}
-	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), Name: f.get("name"), PortalURL: f.get("portal-url"), PortalLabel: f.get("portal-label"), ThemeDomain: f.get("theme-domain"), NoUpdates: *noUpdates}
+	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), Name: f.get("name"), PortalURL: f.get("portal-url"), PortalLabel: f.get("portal-label"), ThemeDomain: f.get("theme-domain"), NoShell: *noShell, NoUpdates: *noUpdates}
 	if r.PortalLabel != "" && r.PortalURL == "" {
 		return usageError(o.errOut, "--portal-label names the link --portal-url makes: give the URL too")
 	}

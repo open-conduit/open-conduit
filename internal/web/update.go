@@ -109,7 +109,11 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.opts.Service == nil || !s.opts.Service.Running() {
-		flash(w, "Installed "+rel.Version+". Restart open-conduit serve to run it.", false)
+		how := "Restart open-conduit serve to run it."
+		if s.opts.NoShell {
+			how = "The daemon runs it once it restarts."
+		}
+		flash(w, "Installed "+rel.Version+". "+how, false)
 		http.Redirect(w, r, "/update", http.StatusSeeOther)
 		return
 	}
@@ -131,5 +135,8 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 func (s *Server) restartFailed(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.restartErr = "Restarting the service failed: " + errText(err) + ". Run open-conduit service stop, then open-conduit service start."
+	s.restartErr = "Restarting the service failed: " + errText(err) + "."
+	if !s.opts.NoShell {
+		s.restartErr += " Run open-conduit service stop, then open-conduit service start."
+	}
 }
