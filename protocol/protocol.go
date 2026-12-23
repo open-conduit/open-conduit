@@ -110,6 +110,9 @@ const (
 	// content_base64): what fits MaxOperationInputBytes once encoded, with
 	// room for the rest of the input.
 	MaxOperationFileBytes = MaxMessageBytes/4*3 - 2<<20
+	// MaxKVPageBytes is about how much of a message one kv.list page's
+	// entries take up once encoded. A page always holds at least one entry.
+	MaxKVPageBytes = MaxMessageBytes / 2
 	// MaxChunkBytes bounds the raw bytes of one artifact.write chunk.
 	MaxChunkBytes = 256 << 10
 	// MaxInflight bounds requests one side serves concurrently; beyond it

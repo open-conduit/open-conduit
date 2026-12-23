@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -169,6 +170,31 @@ func ExtensionKVCases() []ExtensionKVCase {
 			}
 			if want := []string{"p/a=a", "p/b=b", "p/c=c"}; !reflect.DeepEqual(keys, want) {
 				return fmt.Errorf("list %v, want %v", keys, want)
+			}
+			return nil
+		}},
+		{"list_outgrows_a_message", func(f ExtensionKVFixture) error {
+			// Together the values are more than one protocol message holds,
+			// and the list still has every one of them, whole and in order.
+			ns := f.Name + ".large"
+			const n, each = 6, 3 << 20
+			for i := range n {
+				b := protocol.KVCommitParams{Puts: []protocol.KVPut{put(ns, fmt.Sprintf("k/%d", i), strings.Repeat(string(rune('a'+i)), each))}}
+				if err := f.KV.Commit(ctx, b); err != nil {
+					return err
+				}
+			}
+			got, err := f.KV.List(ctx, ns, "k/")
+			if err != nil {
+				return fmt.Errorf("listing %d bytes: %v", n*each, err)
+			}
+			if len(got) != n {
+				return fmt.Errorf("listed %d of %d entries", len(got), n)
+			}
+			for i, e := range got {
+				if e.Key != fmt.Sprintf("k/%d", i) || string(e.Value) != strings.Repeat(string(rune('a'+i)), each) || e.Version == "" {
+					return fmt.Errorf("entry %d is %q with %d bytes, version %q", i, e.Key, len(e.Value), e.Version)
+				}
 			}
 			return nil
 		}},
