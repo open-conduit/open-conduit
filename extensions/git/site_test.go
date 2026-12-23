@@ -562,33 +562,18 @@ func mustDeadline(t *testing.T, ctx context.Context) time.Time {
 	return d
 }
 
-// Whatever git command of reading a clone at a site is killed, or git not
-// being there at all, the clone's work is never read as nothing: it is
-// neither removed with it nor made again over it.
-func TestSiteSurvivesGitNotAnswering(t *testing.T) {
-	f := newSiteFixture(t)
+// killSiteGit puts a git before the site's own. The function it returns makes
+// that git's nth command from then on be killed; with 0, none starts.
+func killSiteGit(t *testing.T, f *siteFixture) func(n int) {
+	t.Helper()
 	real, err := exec.LookPath("git")
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := owner("W1", "x1")
-	r, err := f.acquireAt("ssh/one", o, repoCfg(f.origin, nil), extension.ResourceRequest{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	write(t, r.Dir, "work.txt", "x")
-	runGit(t, r.Dir, "add", "work.txt")
-	runGit(t, r.Dir, "commit", "-qm", "unpushed")
-	l, _, err := f.provider.load(r.Ref)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bin := filepath.Join(f.dir, "bin")
-	count := filepath.Join(f.dir, "count")
-	path := os.Getenv("PATH")
-	t.Setenv("PATH", bin+string(filepath.ListSeparator)+path)
-	for n := 0; n <= 5; n++ {
-		// The nth git command is killed; with 0, none starts.
+	bin, count := filepath.Join(f.dir, "bin"), filepath.Join(f.dir, "count")
+	t.Setenv("PATH", bin+string(filepath.ListSeparator)+os.Getenv("PATH"))
+	return func(n int) {
+		t.Helper()
 		script := "#!/bin/sh\nexit 127\n"
 		if n > 0 {
 			script = fmt.Sprintf("#!/bin/sh\necho x >> %s\n[ $(wc -l < %s) -eq %d ] && kill -9 $$\nexec %s \"$@\"\n", count, count, n, real)
@@ -601,9 +586,63 @@ func TestSiteSurvivesGitNotAnswering(t *testing.T) {
 		if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// Whatever git command of reading a clone at a site is killed, or git not
+// being there at all, the clone's work is never read as nothing: it is
+// neither removed with it nor made again over it.
+func TestSiteSurvivesGitNotAnswering(t *testing.T) {
+	f := newSiteFixture(t)
+	o := owner("W1", "x1")
+	r, err := f.acquireAt("ssh/one", o, repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, r.Dir, "work.txt", "x")
+	runGit(t, r.Dir, "add", "work.txt")
+	runGit(t, r.Dir, "commit", "-qm", "unpushed")
+	l, _, err := f.provider.load(r.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kill := killSiteGit(t, f)
+	for n := 0; n <= 5; n++ {
+		kill(n)
 		kept, err := f.provider.removeAtSite(context.Background(), l, false)
 		if err == nil && kept == "" || !exists(filepath.Join(r.Dir, "work.txt")) {
 			t.Fatalf("git command %d killed: kept %q, %v", n, kept, err)
+		}
+	}
+}
+
+// A remote someone changed stays theirs when git can't say what it is, and
+// the rename is tried again at the next acquisition.
+func TestRenamedRepositorySurvivesGitNotAnswering(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, nil), extension.ResourceRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, r.Dir, "remote", "set-url", "--push", "origin", "file:///srv/fork")
+	before := read(t, filepath.Join(r.Dir, ".git", "config"))
+	l, _, err := f.provider.load(r.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, was := Config{Repository: "file://" + f.origin + "-renamed"}, l.Repository
+	kill := killSiteGit(t, f)
+	for n := 0; n <= 3; n++ {
+		kill(n)
+		var log strings.Builder
+		if err := f.provider.repointAtSite(context.Background(), c, f.sites["ssh/one"], &l, &log); err != nil {
+			t.Fatal(err)
+		}
+		if after := read(t, filepath.Join(r.Dir, ".git", "config")); after != before || l.Repository != was {
+			t.Fatalf("git command %d killed: the lease records %s, the clone's config is\n%s", n, l.Repository, after)
+		}
+		if !strings.Contains(log.String(), "couldn't point the remote") {
+			t.Fatalf("git command %d killed: %s", n, log.String())
 		}
 	}
 }

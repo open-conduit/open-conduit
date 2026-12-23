@@ -107,10 +107,11 @@ printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" 
 	// from old to new in the clone's own config, and nothing else. It
 	// prints moved, same when it is new already, or left when the remote
 	// isn't as the provider made it (another URL, several, a push URL or
-	// gone).
+	// gone). Any exit code but 0 means git couldn't say, and the remote is
+	// as it was.
 	siteScriptRepoint = `dir=$1 remote=$2 from=$3 to=$4
-` + siteDistrust + `url=$(g config --local --get-all "remote.$remote.url" || true)
-push=$(g config --local --get-all "remote.$remote.pushurl" || true)
+` + siteDistrust + `url=$(g config --local --get-all "remote.$remote.url") || [ $? -eq 1 ] || exit 4
+push=$(g config --local --get-all "remote.$remote.pushurl") || [ $? -eq 1 ] || exit 4
 if [ "$url" = "$to" ]; then echo same
 elif [ "$url" != "$from" ] || [ -n "$push" ]; then echo left
 else g config --local "remote.$remote.url" "$to" && echo moved
