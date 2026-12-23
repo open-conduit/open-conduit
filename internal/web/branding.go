@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"strings"
 	"unicode"
@@ -68,4 +69,25 @@ func checkPortalURL(v string) error {
 		return nil
 	}
 	return bad
+}
+
+// checkThemeDomain checks the domain the theme cookie is shared over
+// (Options.ThemeDomain): the view's own host or a domain above it, since a
+// browser refuses a cookie for any other. A bare top-level name or an IP
+// address can't be shared over either.
+func checkThemeDomain(o *Options) error {
+	d := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(o.ThemeDomain), "."))
+	if d == "" && o.ThemeDomain == "" {
+		return nil
+	}
+	if strings.IndexFunc(d, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '.'
+	}) >= 0 || !strings.Contains(d, ".") || net.ParseIP(d) != nil {
+		return fmt.Errorf("theme domain %q must be a domain name, such as example.com", o.ThemeDomain)
+	}
+	if h := strings.ToLower(o.Host); net.ParseIP(h) != nil || h != d && !strings.HasSuffix(h, "."+d) {
+		return fmt.Errorf("theme domain %q must be the view's host %q or a domain above it", o.ThemeDomain, o.Host)
+	}
+	o.ThemeDomain = d
+	return nil
 }

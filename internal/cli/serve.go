@@ -84,6 +84,9 @@ type ServeRequest struct {
 	// WebPortalURL, labelled WebPortalLabel, links back to the portal in
 	// front of it (web.Options.Name, PortalURL and PortalLabel).
 	WebName, WebPortalURL, WebPortalLabel string
+	// WebThemeDomain is the domain the view shares its light or dark choice
+	// over (web.Options.ThemeDomain).
+	WebThemeDomain string
 	// Restore is a bundle to restore into StateDir in place before
 	// serving, once (serve --restore): a container restores from a mounted
 	// bundle with no shell and no separate job.
@@ -224,7 +227,7 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 // parseServeFlags is parseServe with the parsed flags, their paths resolved,
 // for service install.
 func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
-	fs := newFlags("serve", append(slices.Clone(servePathFlags), "accept-policy", "adopt-config", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-archive-password-command", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-trust-key", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "web-subject-header", "web-name", "web-portal-url", "web-portal-label", "probe-addr", "after-stop")...)
+	fs := newFlags("serve", append(slices.Clone(servePathFlags), "accept-policy", "adopt-config", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-archive-password-command", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-trust-key", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "web-subject-header", "web-name", "web-portal-url", "web-portal-label", "web-theme-domain", "probe-addr", "after-stop")...)
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	restoreDatabasePasswordArgs := fs.repeated("restore-database-password-arg")
 	restoreArchivePasswordArgs := fs.repeated("restore-archive-password-arg")
@@ -303,7 +306,8 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 	if r.WebPortalLabel != "" && r.WebPortalURL == "" {
 		return ServeRequest{}, nil, usageError(o.errOut, "--web-portal-label names the link --web-portal-url makes: give the URL too")
 	}
-	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != ""
+	r.WebThemeDomain = fs.get("web-theme-domain")
+	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != "" || r.WebThemeDomain != ""
 	r.ManagementAddr, r.ManagementTrustedProxy = fs.get("management-addr"), *trustedProxy
 	r.ManagementTLSCert, r.ManagementTLSKey, r.ManagementClientCA = fs.get("management-tls-cert"), fs.get("management-tls-key"), fs.get("management-client-ca")
 	r.WebSignIn = WebSignInPath(r.StateDir)

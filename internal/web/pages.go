@@ -44,6 +44,9 @@ type page struct {
 	// Name names the deployment and PortalURL, labelled PortalLabel,
 	// links back to the portal in front of the view (Options.Name).
 	Name, PortalURL, PortalLabel string
+	// ThemeDomain is the domain the theme choice is shared over, for
+	// theme.js (Options.ThemeDomain).
+	ThemeDomain string
 }
 
 // Here is the name of the navigation item the page is under, which the
@@ -127,6 +130,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, p *
 	p.CSRF, p.Back = s.formToken(r), r.URL.RequestURI()
 	p.SignOut = s.opts.SubjectHeader == ""
 	p.Name, p.PortalURL, p.PortalLabel = s.opts.Name, s.opts.PortalURL, s.opts.PortalLabel
+	p.ThemeDomain = s.opts.ThemeDomain
 	p.Flash, p.FlashErr = takeFlash(w, r)
 	s.shell(r.Context(), p)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

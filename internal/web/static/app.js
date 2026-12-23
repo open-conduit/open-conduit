@@ -3,7 +3,7 @@
 "use strict";
 
 (() => {
-  // Theme: remembered per browser (theme.js applies it before paint).
+  // Theme: theme.js applies the choice before paint, and keeps a new one.
   const toggle = document.querySelector("[data-theme-toggle]");
   if (toggle) {
     const dark = () => document.documentElement.dataset.theme === "dark" ||
@@ -17,7 +17,7 @@
     toggle.addEventListener("click", () => {
       const next = dark() ? "light" : "dark";
       document.documentElement.dataset.theme = next;
-      try { localStorage.setItem("oc-theme", next); } catch (_) { /* per-browser convenience only */ }
+      document.dispatchEvent(new CustomEvent("oc:theme", { detail: next }));
       label();
     });
   }

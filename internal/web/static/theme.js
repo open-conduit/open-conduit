@@ -1,7 +1,53 @@
-// Applies the theme this browser chose before the page paints. Without a
-// choice the stylesheet follows the system.
+// Applies the theme this browser chose before the page paints, and keeps the
+// next choice. Without a choice the stylesheet follows the system.
+//
+// The choice is kept in localStorage, for this origin alone. When the host
+// names a domain to share it over (<html data-theme-domain>), it is kept in
+// an oc-theme cookie on that domain instead, "light" or "dark", which the
+// host's own site reads and writes too. Any site on the domain can write that
+// cookie, so no other value counts.
 "use strict";
-try {
-  const t = localStorage.getItem("oc-theme");
-  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
-} catch (_) { /* storage blocked: follow the system */ }
+(() => {
+  const root = document.documentElement;
+  const domain = root.dataset.themeDomain;
+  const known = (t) => t === "light" || t === "dark";
+
+  const stored = () => {
+    try { return localStorage.getItem("oc-theme"); } catch (_) { return null; /* storage blocked */ }
+  };
+  const shared = () => {
+    try {
+      return document.cookie.split("; ").filter((c) => c.startsWith("oc-theme=")).map((c) => c.slice(9)).find(known);
+    } catch (_) { return undefined; /* cookies blocked */ }
+  };
+
+  // share keeps t in the cookie and reports whether the browser took it: it
+  // refuses one for a domain this page isn't on, as when the view is opened
+  // by its address. 400 days is the longest browsers keep a cookie.
+  const share = (t) => {
+    const secure = location.protocol === "https:" ? "; Secure" : "";
+    try { document.cookie = `oc-theme=${t}; Domain=${domain}; Path=/; Max-Age=34560000; SameSite=Lax${secure}`; } catch (_) { /* cookies blocked */ }
+    return shared() === t;
+  };
+  const keep = (t) => {
+    try {
+      // A copy left behind would come back once the cookie is cleared.
+      if (domain && share(t)) localStorage.removeItem("oc-theme");
+      else localStorage.setItem("oc-theme", t);
+    } catch (_) { /* per-browser convenience only */ }
+  };
+
+  let t = stored();
+  const s = domain && shared();
+  if (s) {
+    // The shared choice wins, and an earlier one kept here goes.
+    t = s;
+    try { localStorage.removeItem("oc-theme"); } catch (_) { /* storage blocked */ }
+  } else if (domain && known(t)) {
+    keep(t); // a choice from before the domain was named moves to the cookie
+  }
+  if (known(t)) root.dataset.theme = t;
+
+  // The theme button (app.js) says what was chosen.
+  document.addEventListener("oc:theme", (e) => { if (known(e.detail)) keep(e.detail); });
+})();
