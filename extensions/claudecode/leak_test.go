@@ -173,7 +173,9 @@ func TestLeakGuardCatchesALeakedTask(t *testing.T) {
 	if left, _ := under(th.root); len(left) > 0 {
 		t.Fatalf("reaping left %v", left)
 	}
-	if !errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH) {
-		t.Fatalf("the task's group %d survived reaping", pid)
-	}
+	// The kill is asynchronous, and a killed process stays in its group until
+	// init collects it.
+	waitFor(t, fmt.Sprintf("the task's group %d to be gone after reaping", pid), func() bool {
+		return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH)
+	})
 }

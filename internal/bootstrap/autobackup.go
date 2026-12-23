@@ -313,7 +313,11 @@ func (d *daemon) backupNow(ctx context.Context, now time.Time) error {
 		d.backups.mu.Unlock()
 		return nil
 	}
-	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", retention(d.now)); err != nil {
+	ledger := retention(d.now)
+	ledger.Unreleased = func(err error) {
+		d.log.Warn("backup left its retention hold, which delays retention until it lapses", "path", destination, "error", err.Error())
+	}
+	if err := backup.CreateScheduled(ctx, destination, d.signingKey(ctx), d.backups.name, d.backups.db, d.artifacts, d.eventArchive(), d.o.Version+" ("+d.o.Commit+")", ledger); err != nil {
 		return err
 	}
 	d.log.Info("backup published", "path", destination, "bytes", treeSize(destination))

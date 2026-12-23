@@ -454,6 +454,7 @@ What each code means and what to change. `extension check` gives the codes marke
 | `manifest_mismatch` | The process announced a different manifest | Binary and manifest are from different releases; reinstall |
 | `kv_downgrade` | Older KV layout than recorded | Roll forward, or restore a backup |
 | `start_failed` | The command could not start | Check that it exists and is executable for this platform |
+| `store_failed` | The host's store failed, or was too slow, reading or recording the package's KV layout while it started | The package isn't at fault: run `open-conduit doctor`, and check the disk or database the daemon's state is on |
 | `handshake_failed` | Exited or silent during `initialize`/`configure` | Read `<state>/logs/extensions/<name>.log`; only protocol on stdout, logs on stderr |
 | `configure_refused` | Refused the config, or registered names outside its namespace | `config check` and the log |
 | `binding_refused` | A route handler refuses the binding its route binds | Change the binding's executor, operations, grants or config to what the message asks, or route to another handler |

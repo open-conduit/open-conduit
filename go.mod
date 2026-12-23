@@ -25,7 +25,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.9.0
 	golang.org/x/sys v0.40.0
 	google.golang.org/protobuf v1.36.11
-	modernc.org/sqlite v1.38.2
+	modernc.org/sqlite v1.42.2
 )
 
 require (
@@ -172,7 +172,7 @@ require (
 	google.golang.org/grpc v1.78.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	k8s.io/klog/v2 v2.130.1 // indirect
-	modernc.org/libc v1.66.3 // indirect
+	modernc.org/libc v1.66.10 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.11.0 // indirect
 )

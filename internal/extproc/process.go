@@ -39,6 +39,9 @@ var (
 	ErrHandshake        = errors.New("extproc: extension handshake failed")
 	ErrConfigure        = errors.New("extproc: extension configure refused")
 	ErrManifestMismatch = errors.New("extproc: the process returned a manifest that differs from its file")
+	// ErrKV is the host's own store failing, or outlasting the handshake, not
+	// the process.
+	ErrKV = errors.New("extproc: extension KV layout not read or recorded")
 )
 
 // KVMarker records the KV layout version an extension last reported.
@@ -364,7 +367,7 @@ func (p *Process) launch(ctx context.Context) (chan struct{}, error) {
 	m := p.o.Found.Manifest
 	argv := p.o.Found.Argv()
 	if p.o.KV != nil {
-		stored, err := p.o.KV.StoredKV(ctx, p.name)
+		stored, err := p.storedKV(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -437,6 +440,21 @@ func (p *Process) launch(ctx context.Context) (chan struct{}, error) {
 	return exited, nil
 }
 
+func (p *Process) storedKV(ctx context.Context) (int, error) {
+	v, err := p.o.KV.StoredKV(ctx, p.name)
+	if err != nil {
+		return 0, fmt.Errorf("%w: reading %s: %w", ErrKV, p.name, err)
+	}
+	return v, nil
+}
+
+func (p *Process) recordKV(ctx context.Context, version int) error {
+	if err := p.o.KV.RecordKV(ctx, p.name, version); err != nil {
+		return fmt.Errorf("%w: recording %s: %w", ErrKV, p.name, err)
+	}
+	return nil
+}
+
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
@@ -473,7 +491,7 @@ func (p *Process) handshake(ctx context.Context, conn *jsonrpc.Conn) error {
 		params = p.o.Configure()
 	}
 	if p.o.KV != nil {
-		if params.KV.Stored, err = p.o.KV.StoredKV(ctx, p.name); err != nil {
+		if params.KV.Stored, err = p.storedKV(ctx); err != nil {
 			return err
 		}
 	}
@@ -496,7 +514,7 @@ func (p *Process) configure(ctx context.Context, conn *jsonrpc.Conn, params prot
 		return err
 	}
 	if p.o.KV != nil && params.KV.Stored != res.KVVersion {
-		if err := p.o.KV.RecordKV(ctx, p.name, res.KVVersion); err != nil {
+		if err := p.recordKV(ctx, res.KVVersion); err != nil {
 			return err
 		}
 	}
@@ -552,7 +570,7 @@ func (p *Process) Reconfigure(ctx context.Context) error {
 		params = p.o.Configure()
 	}
 	if p.o.KV != nil {
-		if params.KV.Stored, err = p.o.KV.StoredKV(ctx, p.name); err != nil {
+		if params.KV.Stored, err = p.storedKV(ctx); err != nil {
 			return err
 		}
 	}
