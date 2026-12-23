@@ -169,6 +169,19 @@ func TestAcknowledgeIsOffByDefault(t *testing.T) {
 	}
 }
 
+// An incident stays listed for as long as it is open, however old.
+func TestListsIncidentsOpenForMoreThanAMonth(t *testing.T) {
+	fake := pagerdutytest.New()
+	defer fake.Close()
+	fake.AddToken("k")
+	fake.Put(pagerdutytest.Incident{ID: "OLD", Title: "still open", Status: "acknowledged", CreatedAt: "2020-01-02T03:04:05Z"})
+	c := pagerduty.NewClient(fake.URL, "", func(context.Context) (string, error) { return "k", nil }, nil)
+	got, next, err := c.Incidents(context.Background(), nil, 0)
+	if err != nil || next != -1 || len(got) != 1 || got[0].ID != "OLD" {
+		t.Fatalf("incidents %+v next %d: %v", got, next, err)
+	}
+}
+
 func TestReconcileMatchesPush(t *testing.T) {
 	_, fake := harness(t, "signing-secret", pagerduty.FixtureEntry())
 	settings, _ := pagerduty.ParseSettings(pagerduty.FixtureEntry(), nil)

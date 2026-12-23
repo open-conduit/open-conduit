@@ -211,9 +211,45 @@ func TestLabelsTransitionAndReopens(t *testing.T) {
 	}
 	now = now.Add(time.Hour)
 	f.Move("PROJ-1", "To Do")
-	reopens, err := c.Reopens(ctx, "PROJ-1")
-	if err != nil || len(reopens) != 1 || !reopens[0].Equal(now) {
-		t.Fatalf("reopens: %v %v", reopens, err)
+	h, err := c.History(ctx, "PROJ-1")
+	if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(now) {
+		t.Fatalf("reopens: %+v %v", h, err)
+	}
+}
+
+// The whole changelog is read, however little of it the issue's own
+// expansion holds.
+func TestHistoryReadsALongChangelog(t *testing.T) {
+	f := jiratest.New("me@example.com", "tok")
+	defer f.Close()
+	now := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
+	f.Now = func() time.Time { return now }
+	f.AddIssue("OLD-9", "x", "Done")
+	now = now.Add(time.Hour)
+	f.Move("OLD-9", "To Do")
+	reopened := now
+	f.MoveProject("OLD-9", "PROJ-1")
+	for i := range 240 {
+		now = now.Add(time.Minute)
+		f.Move("PROJ-1", []string{"In Progress", "To Do"}[i%2])
+	}
+	c, _ := newClient(t, f, entry)
+	check := func() {
+		t.Helper()
+		h, err := c.History(context.Background(), "PROJ-1")
+		if err != nil || len(h.Reopens) != 1 || !h.Reopens[0].Equal(reopened) || strings.Join(h.PreviousKeys, ",") != "OLD-9" {
+			t.Fatalf("history: %+v %v", h, err)
+		}
+	}
+	// Data Center's expansion is whole, and it need not have the paged read.
+	check()
+	if f.Calls["changelog"] != 0 {
+		t.Fatalf("paged a whole changelog: %v", f.Calls)
+	}
+	f.ChangelogLimit = 100
+	check()
+	if f.Calls["changelog"] != 3 {
+		t.Fatalf("changelog pages: %v", f.Calls)
 	}
 }
 

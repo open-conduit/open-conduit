@@ -39,6 +39,8 @@ type Client struct {
 	mu     sync.Mutex
 	labels map[string]string // lowercased name -> id
 	states map[string]rawState
+	// stateTeams are the teams outside the entry whose states were read.
+	stateTeams map[string]bool
 }
 
 var _ tracker.Service = (*Client)(nil)
@@ -406,34 +408,49 @@ func (c *Client) Issue(ctx context.Context, key string) (tracker.Issue, error) {
 	return c.issue(r), nil
 }
 
-// Reopens lists every time the issue left a closed state.
-func (c *Client) Reopens(ctx context.Context, key string) ([]time.Time, error) {
-	var r struct {
-		Issue *struct {
-			History struct {
-				Nodes []struct {
-					CreatedAt time.Time `json:"createdAt"`
-					FromState *rawState `json:"fromState"`
-					ToState   *rawState `json:"toState"`
-				} `json:"nodes"`
-			} `json:"history"`
-		} `json:"issue"`
-	}
-	q := `query($id: String!) { issue(id: $id) { history(first: 100) { nodes { createdAt fromState { type } toState { type } } } } }`
-	if err := c.query(ctx, q, map[string]any{"id": key}, &r); err != nil {
-		return nil, err
-	}
-	if r.Issue == nil {
-		return nil, tracker.ErrNotFound
-	}
-	var out []time.Time
-	for _, h := range r.Issue.History.Nodes {
-		if h.FromState != nil && h.ToState != nil && closedType(h.FromState.Type) && !closedType(h.ToState.Type) {
-			out = append(out, h.CreatedAt.UTC())
+// History reads the issue's whole history: every time it left a closed
+// state, and the identifiers it had in other teams.
+func (c *Client) History(ctx context.Context, key string) (tracker.History, error) {
+	q := `query($id: String!, $after: String) { issue(id: $id) { previousIdentifiers
+		history(first: 100, after: $after) { nodes { createdAt fromState { type } toState { type } } pageInfo { hasNextPage endCursor } } } }`
+	var out tracker.History
+	var after any
+	for n := 0; n < 50; n++ {
+		var r struct {
+			Issue *struct {
+				PreviousIdentifiers []string `json:"previousIdentifiers"`
+				History             struct {
+					Nodes []struct {
+						CreatedAt time.Time `json:"createdAt"`
+						FromState *rawState `json:"fromState"`
+						ToState   *rawState `json:"toState"`
+					} `json:"nodes"`
+					PageInfo pageInfo `json:"pageInfo"`
+				} `json:"history"`
+			} `json:"issue"`
 		}
+		if err := c.query(ctx, q, map[string]any{"id": key, "after": after}, &r); err != nil {
+			return tracker.History{}, err
+		}
+		if r.Issue == nil {
+			return tracker.History{}, tracker.ErrNotFound
+		}
+		out.PreviousKeys = r.Issue.PreviousIdentifiers
+		for _, h := range r.Issue.History.Nodes {
+			if h.FromState != nil && h.ToState != nil && closedType(h.FromState.Type) && !closedType(h.ToState.Type) {
+				out.Reopens = append(out.Reopens, h.CreatedAt.UTC())
+			}
+		}
+		if !r.Issue.History.PageInfo.HasNextPage {
+			sort.Slice(out.Reopens, func(i, j int) bool { return out.Reopens[i].Before(out.Reopens[j]) })
+			return out, nil
+		}
+		if r.Issue.History.PageInfo.EndCursor == "" {
+			break
+		}
+		after = r.Issue.History.PageInfo.EndCursor
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
-	return out, nil
+	return tracker.History{}, errors.New("linear: history listing did not finish")
 }
 
 // ---- comments ---------------------------------------------------------------
@@ -748,12 +765,17 @@ func (c *Client) EditLabels(ctx context.Context, key string, add, remove []strin
 	return c.query(ctx, q, map[string]any{"id": issue.ID, "input": map[string]any{"labelIds": labelIDs}}, nil)
 }
 
-// workflowStates reads the teams' workflow states, by lowercased "TEAM/name".
-func (c *Client) workflowStates(ctx context.Context) (map[string]rawState, error) {
+// workflowStates reads the workflow states of the entry's teams, and of
+// team when it is another (an issue moved there), by lowercased "TEAM/name".
+func (c *Client) workflowStates(ctx context.Context, team string) (map[string]rawState, error) {
+	teams := c.s.Teams
+	if !c.ownsTeam(team) {
+		teams = append(append([]string(nil), teams...), team)
+	}
 	c.mu.Lock()
-	cached := c.states
+	cached, has := c.states, c.stateTeams[team]
 	c.mu.Unlock()
-	if cached != nil {
+	if cached != nil && (has || c.ownsTeam(team)) {
 		return cached, nil
 	}
 	var r struct {
@@ -767,7 +789,7 @@ func (c *Client) workflowStates(ctx context.Context) (map[string]rawState, error
 		} `json:"workflowStates"`
 	}
 	q := `query($teams: [String!]) { workflowStates(first: 250, filter: { team: { key: { in: $teams } } }) { nodes { id name type team { key } } } }`
-	if err := c.query(ctx, q, map[string]any{"teams": c.s.Teams}, &r); err != nil {
+	if err := c.query(ctx, q, map[string]any{"teams": teams}, &r); err != nil {
 		return nil, err
 	}
 	out := map[string]rawState{}
@@ -775,7 +797,15 @@ func (c *Client) workflowStates(ctx context.Context) (map[string]rawState, error
 		out[strings.ToLower(s.Team.Key+"/"+s.Name)] = s.rawState
 	}
 	c.mu.Lock()
-	c.states = out
+	for k, st := range c.states {
+		if _, ok := out[k]; !ok {
+			out[k] = st
+		}
+	}
+	if c.stateTeams == nil {
+		c.stateTeams = map[string]bool{}
+	}
+	c.states, c.stateTeams[team] = out, true
 	c.mu.Unlock()
 	return out, nil
 }
@@ -788,18 +818,19 @@ func (c *Client) Transition(ctx context.Context, key, status string) error {
 	if status == "" || c.dryRun {
 		return nil
 	}
-	team, _, _ := strings.Cut(strings.ToUpper(key), "-")
-	states, err := c.workflowStates(ctx)
+	issue, err := c.raw(ctx, key)
+	if err != nil {
+		return err
+	}
+	// The issue's team now, which isn't its key's once it has moved.
+	team, _, _ := strings.Cut(strings.ToUpper(issue.Identifier), "-")
+	states, err := c.workflowStates(ctx, team)
 	if err != nil {
 		return err
 	}
 	target, ok := states[strings.ToLower(team+"/"+status)]
 	if !ok {
 		return ErrNoState
-	}
-	issue, err := c.raw(ctx, key)
-	if err != nil {
-		return err
 	}
 	if issue.State != nil && issue.State.ID == target.ID {
 		return nil

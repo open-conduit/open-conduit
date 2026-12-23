@@ -282,6 +282,15 @@ func (s *Server) SetHookResponse(code int, message string) {
 	}
 }
 
+// EditHooks changes every hook, as a person might on GitHub.
+func (s *Server) EditHooks(edit func(*Hook)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, h := range s.hooks {
+		edit(h)
+	}
+}
+
 // Hooks returns copies of the repository webhooks.
 func (s *Server) Hooks() []Hook {
 	s.mu.Lock()
@@ -1937,7 +1946,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 	case get && rest == "/hooks":
 		list := []map[string]any{}
 		for _, h := range s.hooks {
-			list = append(list, map[string]any{"id": h.ID, "active": h.Active, "events": h.Events, "config": map[string]any{"url": h.URL, "content_type": "json"}})
+			list = append(list, map[string]any{"id": h.ID, "active": h.Active, "events": h.Events, "config": map[string]any{"url": h.URL, "content_type": "json", "insecure_ssl": "0", "secret": "********"}})
 		}
 		return http.StatusOK, paged(r, list)
 	case (get || r.Method == http.MethodPost && strings.HasSuffix(rest, "/pings")) && strings.HasPrefix(rest, "/hooks/"):
@@ -1957,7 +1966,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			if h.LastCode != 0 {
 				last = map[string]any{"code": h.LastCode, "status": "active", "message": h.LastMessage}
 			}
-			return http.StatusOK, map[string]any{"id": h.ID, "active": h.Active, "events": h.Events, "config": map[string]any{"url": h.URL, "content_type": "json"}, "last_response": last}
+			return http.StatusOK, map[string]any{"id": h.ID, "active": h.Active, "events": h.Events, "config": map[string]any{"url": h.URL, "content_type": "json", "insecure_ssl": "0", "secret": "********"}, "last_response": last}
 		}
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
 	case (r.Method == http.MethodPost && rest == "/hooks") || (r.Method == http.MethodPatch && strings.HasPrefix(rest, "/hooks/")):
