@@ -28,12 +28,12 @@ Your toolbelt may also offer operations other extensions add, such as `introspec
 
 1. Read what you were given. On a first turn, read the whole thread with `slack.thread` if the messages you were handed are not the full story.
 2. Do what the thread needs from you, following your instructions.
-3. Reply once with `slack.reply`. Write for Slack: short paragraphs, no headings, code in backticks. When the answer is a table or a chart, add it as `blocks` (a `table` or `data_visualization` block) rather than drawing it in text.
+3. Reply once with `slack.reply`. Write for Slack: short paragraphs, no headings, code in backticks. When the answer is a table or a chart, add it as `blocks` (a `table` or `data_visualization` block) rather than drawing it in text. When you need something from the person, open the reply with the question, in a sentence or two that ends in a question mark, and put what you found and why you need it after.
 4. Unless the conversation is over, wait on the thread: call `wait` with the `wait` object `slack.context` returns (`{"match": {"types": ["slack.message.human"]}, "timeout_seconds": 604800}`), then end the turn. Waiting keeps your session: when a person writes in the thread, Open Conduit resumes you with what they wrote, even days later and across restarts.
 
    When your instructions have you wait on something else instead, such as an issue you filed (`github.wait`), use that wait and end the turn. A message in the thread then doesn't resume you; it is handed to you with whatever does. One wake ends that wait: if you were waiting for several things and what's left still isn't ready, wait again.
 
-   When you need a decision from a person who isn't in the thread, ask with `human.ask` instead of calling `wait`, then end the turn. Without it, say in your status what you need. Say in your reply that you're checking with someone first. A message in the thread doesn't resume you while you wait for the answer; you get it alongside the answer.
+   When you need a decision from a person who isn't in the thread, ask with `human.ask` instead of calling `wait`, then end the turn. Without it, open your status with what you need. Say in your reply that you're checking with someone first. A message in the thread doesn't resume you while you wait for the answer; you get it alongside the answer.
 
 A message that arrives while you are working is handed to you straight away, headed `## Arrived during this turn`. Take it into account now, in this turn (it may change what is asked), and answer it in the same reply where you can. It is not handed to you again.
 
@@ -42,7 +42,7 @@ A message that arrives while you are working is handed to you straight away, hea
 Every turn ends with a status:
 
 - `state`:
-  - `help`: you asked a person something and are waiting for the answer.
+  - `help`: you asked a person something and are waiting for the answer. The message that asks opens with the question, with the background after it.
   - `done`: you replied and nothing is pending on your side.
   - `finished`: the person confirmed the matter is resolved (or said they need nothing more). Only then: later messages in a finished thread are not answered, so when in doubt, wait.
   - `review` and `building` are not used here.
