@@ -678,6 +678,36 @@ func TestCredentialRefusalAndRotation(t *testing.T) {
 	}
 }
 
+// Whatever Slack calls the refusal, a replaced token is used from the next
+// call, and one that wasn't replaced isn't tried twice.
+func TestReplacedTokenIsReadAfterAnyCredentialRefusal(t *testing.T) {
+	for _, code := range []string{"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"} {
+		t.Run(code, func(t *testing.T) {
+			fake := slacktest.New(team, "old")
+			defer fake.Close()
+			token := "old"
+			cfg, _ := slack.ParseConnection([]byte(`{"api_url":"` + fake.URL + `"}`))
+			client, err := slack.NewClient(cfg, func(context.Context, string) (string, error) { return token, nil }, slack.ClientOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.AuthTest(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			fake.RefuseTokensWith(code)
+			fake.RevokeToken("old")
+			if _, err := client.AuthTest(context.Background()); !errors.Is(err, slack.ErrCredential) || fake.RefusedTokens() != 1 {
+				t.Fatalf("revoked token: %v after %d refusals", err, fake.RefusedTokens())
+			}
+			fake.AddToken("new")
+			token = "new"
+			if _, err := client.AuthTest(context.Background()); err != nil {
+				t.Fatalf("replaced token not used: %v", err)
+			}
+		})
+	}
+}
+
 func TestEventIdentityIsNamespacedByChannelAndThread(t *testing.T) {
 	f := newFixture(t, "", slack.IngressOptions{})
 	a := f.fake.Post(chanA, alice, "same text")
