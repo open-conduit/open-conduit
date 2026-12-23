@@ -102,6 +102,7 @@ Each entry of `scopes`.
 | `bindings` | array of [binding](#bindings) |  |  | Executor bindings. |
 | `enabled` | boolean |  | `true` | false stops new Work and attempts in the scope and its descendants. |
 | `extensions` | array of [extension](#extensions) |  |  | Extension entries. |
+| `finish_first` | boolean |  | `false` | true makes the scope and its descendants finish what they have started before they start anything new: Work that has never had a turn waits while started Work there has unread input that could run now. Held, paused, retrying, over-budget and waiting Work holds nothing up, and jobs and standing Work neither count nor wait. A descendant can't turn it off. open-conduit work release starts one new Work past it. |
 | `id` | string | yes |  | Stable scope ID. |
 | `limits` | object |  |  | Limits that narrow the parent's. |
 | `name` | string | yes |  | Display name. |

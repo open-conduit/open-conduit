@@ -509,10 +509,13 @@ type ScopeConfig struct {
 	ID, Name, Parent string
 	Enabled          bool
 	Limits           Limits
-	Authorization    *Authorization // nil inherits
-	Bindings         []BindingEntry
-	Routes           []RouteEntry
-	Extensions       []ExtensionEntry
+	// FinishFirst makes the scope and its descendants finish started Work
+	// before they start new Work. A descendant can't turn it off.
+	FinishFirst   bool
+	Authorization *Authorization // nil inherits
+	Bindings      []BindingEntry
+	Routes        []RouteEntry
+	Extensions    []ExtensionEntry
 	// SecretRefs overlays by name; an empty value is a false overlay.
 	SecretRefs map[string]string
 	// Source is the included folder this scope came from ("" for the config
@@ -1095,7 +1098,7 @@ func (c *checker) connection(n *node, path string) Connection {
 }
 func (c *checker) scope(n *node, path string) ScopeConfig {
 	out := ScopeConfig{Enabled: true}
-	optional := []string{"parent", "enabled", "limits", "authorization", "bindings", "routes", "extensions"}
+	optional := []string{"parent", "enabled", "limits", "finish_first", "authorization", "bindings", "routes", "extensions"}
 	switch {
 	case c.fragment:
 		// A folder's scopes select secret names their parent provides; the
@@ -1126,6 +1129,9 @@ func (c *checker) scope(n *node, path string) ScopeConfig {
 	if l := n.field("limits"); l != nil && c.object(l, path+"/limits", nil, "concurrency", "admission_limit") {
 		out.Limits.Concurrency, _ = c.integer(l.field("concurrency"), path+"/limits/concurrency")
 		out.Limits.AdmissionLimit, _ = c.integer(l.field("admission_limit"), path+"/limits/admission_limit")
+	}
+	if f := n.field("finish_first"); f != nil {
+		out.FinishFirst, _ = c.boolean(f, path+"/finish_first")
 	}
 	if a := n.field("authorization"); a != nil {
 		p := path + "/authorization"
@@ -1366,6 +1372,9 @@ func (d *Document) normalized(redact bool) any {
 		}
 		if len(limits) > 0 {
 			m["limits"] = limits
+		}
+		if sc.FinishFirst {
+			m["finish_first"] = true
 		}
 		if sc.Authorization != nil {
 			m["authorization"] = sc.Authorization

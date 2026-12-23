@@ -1582,6 +1582,43 @@ func TestAdmissionLimitOptIn(t *testing.T) {
 	}
 }
 
+// TestFinishFirst: a scope's finish_first reaches its descendants, which
+// can't turn it off, and a config without it normalizes as before.
+func TestFinishFirst(t *testing.T) {
+	base := generic(t, example(t, "inheritance"))
+	plain, err := Validate(encode(t, base), registry())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(plain.Normalized), "finish_first") {
+		t.Fatal("a config without finish_first normalized it, changing its hash")
+	}
+	set := func(parent, child any) (bool, bool) {
+		t.Helper()
+		m := clone(t, base)
+		scope(m, 0)["finish_first"], scope(m, 1)["finish_first"] = parent, child
+		s, err := Validate(encode(t, m), registry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s, err = Validate(s.Normalized, registry()); err != nil {
+			t.Fatal(err)
+		}
+		return s.Scopes[domain.ID(scope(m, 0)["id"].(string))].FinishFirst, s.Scopes[domain.ID(scope(m, 1)["id"].(string))].FinishFirst
+	}
+	if p, c := set(true, false); !p || !c {
+		t.Fatalf("set on the parent: parent %v, child %v", p, c)
+	}
+	if p, c := set(false, true); p || !c {
+		t.Fatalf("set on the child: parent %v, child %v", p, c)
+	}
+	m := clone(t, base)
+	scope(m, 0)["finish_first"] = "yes"
+	if _, err = Validate(encode(t, m), registry()); err == nil {
+		t.Fatal("a finish_first that isn't a boolean was accepted")
+	}
+}
+
 func TestArchiveHorizonSettings(t *testing.T) {
 	doc := func(settings string) []byte {
 		return []byte(`{"version":1,"settings":{` + settings + `},"connections":[],"scopes":[{"id":"org","name":"org"}]}`)
