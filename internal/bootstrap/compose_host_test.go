@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -68,7 +69,7 @@ func TestPackageSourcesStayOwn(t *testing.T) {
 		src("acme/none", "acme-none"),
 	})
 	for name, want := range map[string]bool{"acme/own": true, "acme/foreign": false, "other/x": false, "acme/none": false} {
-		if got := d.external.sources[name]; got != want {
+		if _, got := d.external.sources[name]; got != want {
 			t.Errorf("source %s registered %v, want %v", name, got, want)
 		}
 		if !want && d.reportedCode("extension_ingress", name) != "not_own" {
@@ -181,7 +182,7 @@ func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
 	x := &installed{m: protocol.Manifest{Name: "acme"}}
 	d := &daemon{coord: store, now: now, log: slog.New(slog.DiscardHandler), external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
 		reported: map[string]string{}, reportedAt: map[string]time.Time{}}
-	if d.ingress, err = runtime.NewIngress(store, now, runtime.IngressOptions{Declared: d.sourceDeclared, Moved: d.sourceMoved}); err != nil {
+	if d.ingress, err = runtime.NewIngress(store, now, runtime.IngressOptions{Declared: d.declaredSources, Moved: d.sourceMoved, Reassigned: d.sourceReassigned}); err != nil {
 		t.Fatal(err)
 	}
 	decl := func(name, scope string) protocol.SourceDecl {
@@ -198,9 +199,10 @@ func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
 		}
 		d.registerSources(x, sources)
 	}
+	registered := func(name string) bool { _, ok := d.external.sources[name]; return ok }
 	old, moved := decl("acme/workspace/r", "workspace"), decl("acme/repo/r", "repo")
 	configure(old)
-	if !d.external.sources[old.Name] {
+	if !registered(old.Name) {
 		t.Fatalf("first generation's source not registered: %v", d.reported)
 	}
 
@@ -221,7 +223,7 @@ func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
 	configure(old, moved)
 
 	configure(moved)
-	if d.external.sources[old.Name] || !d.external.sources[moved.Name] {
+	if registered(old.Name) || !registered(moved.Name) {
 		t.Fatalf("registered after the move: %v (%v)", d.external.sources, d.reported)
 	}
 	if code := d.reportedCode("extension_ingress", moved.Name); code != "" {
@@ -246,5 +248,111 @@ func TestMovedEntryTakesItsSourceToTheNewScope(t *testing.T) {
 	d.detachPackages([]string{"acme"})
 	if refusals := d.ingressRefusals(); len(refusals) != 0 {
 		t.Fatalf("refusals once the package stopped = %+v", refusals)
+	}
+}
+
+// accountIngress answers a scan with one page that names the account it was
+// asked for, and records the checkpoint each scan carried.
+type accountIngress struct {
+	ownFamilyIngress
+	scans *[]extension.Scan
+}
+
+func (a accountIngress) Reconcile(_ context.Context, s extension.Scan) (extension.Snapshot, error) {
+	*a.scans = append(*a.scans, s)
+	return extension.Snapshot{ScanID: "scan", Complete: true, Checkpoint: "seen " + s.Source.Namespace}, nil
+}
+
+// An apply that points an entry at another account under the same name hands
+// the name over at that apply, with or without a generation between that
+// drops the entry, and going back resumes the first account's checkpoint
+// (#1194). Entries that trade a name for a new one in one apply all register,
+// whatever their order. Negative control: a name stored for a namespace
+// another entry holds is refused, and doctor says so.
+func TestEntryPointedAtAnotherAccountIsHandedOver(t *testing.T) {
+	for _, removed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("removed between %v", removed), func(t *testing.T) {
+			ctx := context.Background()
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "conduit.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			now := func() time.Time { return time.Unix(1700000000, 0).UTC() }
+			if err := store.Transact(ctx, storage.Guard{Now: now()}, func(tx storage.Tx) error {
+				return tx.PutScope(domain.Scope{ID: "eng", Name: "eng"}, 0)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			x := &installed{m: protocol.Manifest{Name: "acme"}}
+			d := &daemon{coord: store, now: now, log: slog.New(slog.DiscardHandler), external: externalState{packages: []*installed{x}}, nudge: make(chan struct{}, 1),
+				reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+			if d.ingress, err = runtime.NewIngress(store, now, runtime.IngressOptions{Declared: d.declaredSources, Moved: d.sourceMoved, Reassigned: d.sourceReassigned}); err != nil {
+				t.Fatal(err)
+			}
+			var scans []extension.Scan
+			decl := func(name, account string) protocol.SourceDecl {
+				return protocol.SourceDecl{Name: "acme/eng/" + name, Source: protocol.Source{Namespace: "acme/" + account, ScopeID: "eng"}}
+			}
+			configure := func(decls ...protocol.SourceDecl) {
+				x.configured(protocol.ConfigureResult{Sources: decls})
+				var sources []ingressSource
+				for _, s := range decls {
+					sources = append(sources, ingressSource{Name: s.Name, Source: s.Source.Extension(), Ingress: accountIngress{ownFamilyIngress{families: []string{"acme.hook"}}, &scans}})
+				}
+				d.registerSources(x, sources)
+			}
+			// scan reads the named entry once and returns what it was asked.
+			scan := func(name string) extension.Scan {
+				t.Helper()
+				scans = nil
+				if _, err := d.ingress.Reconcile(ctx, "acme/eng/"+name); err != nil || len(scans) != 1 {
+					t.Fatalf("scan of %s = %+v, %v (%v)", name, scans, err, d.reported)
+				}
+				return scans[0]
+			}
+			want := func(name, account, checkpoint string) {
+				t.Helper()
+				if got := scan(name); got.Source.Namespace != "acme/"+account || got.Checkpoint != checkpoint {
+					t.Fatalf("scan of %s = %+v, want account %s from checkpoint %q", name, got, account, checkpoint)
+				}
+				if refusals := d.ingressRefusals(); len(refusals) != 0 {
+					t.Fatalf("refusals = %+v", refusals)
+				}
+			}
+			between := func() {
+				if removed {
+					configure()
+				}
+			}
+
+			configure(decl("chat", "a"))
+			want("chat", "a", "")
+			between()
+			configure(decl("chat", "b"))
+			want("chat", "b", "")
+			between()
+			configure(decl("chat", "a"))
+			want("chat", "a", "seen acme/a")
+
+			// b now takes the name and a goes to a new entry, listed after it.
+			between()
+			configure(decl("chat", "b"), decl("other", "a"))
+			want("chat", "b", "seen acme/b")
+			want("other", "a", "seen acme/a")
+
+			// Negative control: each name is stored for the account the other
+			// entry declares.
+			configure(decl("chat", "a"), decl("other", "b"))
+			refusals := d.ingressRefusals()
+			if len(refusals) != 2 || refusals[0].code != "ingress_name_taken" || !strings.Contains(refusals[0].text, "another entry declares") {
+				t.Fatalf("refusals of swapped names = %+v", refusals)
+			}
+			// What doctor advises settles it.
+			configure(decl("chat", "a"))
+			configure(decl("chat", "a"), decl("other", "b"))
+			want("chat", "a", "seen acme/a")
+			want("other", "b", "seen acme/b")
+		})
 	}
 }

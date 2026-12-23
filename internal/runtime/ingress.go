@@ -24,8 +24,8 @@ var (
 	// ErrIngressNamespaceOwned is a source namespace another registration
 	// holds: one in this runtime, or one stored for another Scope that the
 	// active generation still declares. ErrIngressNameTaken is a
-	// registration name already stored for another namespace. Both also
-	// match extension.ErrConflict.
+	// registration name stored for another namespace that the active
+	// generation still declares. Both also match extension.ErrConflict.
 	ErrIngressNamespaceOwned = errors.New("ingress namespace belongs to another scope")
 	ErrIngressNameTaken      = errors.New("ingress name belongs to another source")
 )
@@ -55,16 +55,23 @@ type IngressOptions struct {
 	ScanLease, PageTimeout                   time.Duration
 	MaxPageItems, MaxScanItems, MaxScanPages int
 	MaxPageBytes, MaxScanBytes               int
-	// Declared reports whether the active generation still declares a
-	// registration name. Register moves a namespace stored for another
-	// Scope only to an entry when the generation no longer declares the
-	// one the store names; without Declared it never does.
-	Declared func(name string) bool
+	// Declared returns the sources the active generation declares, each
+	// registration name with its namespace. What the store holds for an
+	// entry the generation no longer declares is free to pass on: Register
+	// moves a namespace stored for another Scope once the entry the store
+	// names no longer declares it, and gives a name stored for another
+	// namespace to its new source once no entry declares that namespace.
+	// Without Declared it does neither.
+	Declared func() map[string]string
 	// Moved, when set, hears of each registration that took over a
 	// namespace another entry held in the store: a configuration entry
 	// renamed or moved to another Scope (Register). It is called after the
 	// move commits.
 	Moved func(IngressMove)
+	// Reassigned, when set, hears of each registration that took a name the
+	// store held for another namespace: a configuration entry pointed at
+	// another account (Register). It is called after the change commits.
+	Reassigned func(IngressReassignment)
 }
 
 // IngressMove is a namespace that passed, with its stored source,
@@ -74,6 +81,14 @@ type IngressMove struct {
 	From, To  string    // the registration names
 	FromScope domain.ID // the Scope its Events went to until now
 	ToScope   domain.ID
+}
+
+// IngressReassignment is a registration name that passed from one source to
+// another. The old source keeps its checkpoint and history in the store, for
+// whichever entry next declares its namespace.
+type IngressReassignment struct {
+	Name     string
+	From, To extension.Source
 }
 type ingressRegistration struct {
 	name     string
@@ -175,16 +190,29 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: r.name, ScopeID: r.source.ScopeID}
 		}
 	}
+	var declared map[string]string
+	if i.options.Declared != nil {
+		declared = i.options.Declared()
+	}
 	var move *IngressMove
+	var reassigned *IngressReassignment
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
-		move = nil
+		move, reassigned = nil, nil
 		if _, err := tx.Scope(source.ScopeID); err != nil {
 			return err
 		}
 		var registeredSource extension.Source
 		nameErr := getJSON(tx, "core.ingress.registration", identity(name), &registeredSource)
 		if nameErr == nil && registeredSource.Namespace != source.Namespace {
-			return &IngressConflictError{Err: ErrIngressNameTaken, Namespace: registeredSource.Namespace, Name: name, ScopeID: registeredSource.ScopeID}
+			if i.options.Declared == nil || namespaceDeclared(declared, registeredSource.Namespace) {
+				return &IngressConflictError{Err: ErrIngressNameTaken, Namespace: registeredSource.Namespace, Name: name, ScopeID: registeredSource.ScopeID}
+			}
+			// The entry now names another account, and nothing declares the
+			// old one: the name passes to the new source.
+			if err := fenceScan(tx, registeredSource); err != nil {
+				return err
+			}
+			reassigned = &IngressReassignment{Name: name, From: registeredSource, To: source}
 		}
 		if nameErr != nil && !errors.Is(nameErr, storage.ErrNotFound) {
 			return nameErr
@@ -202,7 +230,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		if err != nil {
 			return err
 		}
-		if state.Source != source && (i.options.Declared == nil || i.options.Declared(state.Name)) {
+		if state.Source != source && (i.options.Declared == nil || state.Name != name && declared[state.Name] == source.Namespace) {
 			return &IngressConflictError{Err: ErrIngressNamespaceOwned, Namespace: source.Namespace, Name: state.Name, ScopeID: state.Source.ScopeID}
 		}
 		changed := false
@@ -211,12 +239,13 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			// under another Scope one the active generation moved there: the
 			// entry the store names is no longer declared. The namespace
 			// passes to this registration with its stored source,
-			// checkpoint and history, and the old name is released. A scan
-			// the old entry had in flight loses its lease, so no page of it
-			// is accepted into the old Scope after the move.
+			// checkpoint and history, and the old name is released unless
+			// another source has taken it since. A scan the old entry had in
+			// flight loses its lease, so no page of it is accepted into the
+			// old Scope after the move.
 			move = &IngressMove{Namespace: source.Namespace, From: state.Name, To: name, FromScope: state.Source.ScopeID, ToScope: source.ScopeID}
 			if state.Name != name {
-				if err := tx.Delete("core.ingress.registration", identity(state.Name)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+				if err := releaseName(tx, state.Name, source.Namespace); err != nil {
 					return err
 				}
 			}
@@ -244,7 +273,48 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 	if move != nil && i.options.Moved != nil {
 		i.options.Moved(*move)
 	}
+	if reassigned != nil && i.options.Reassigned != nil {
+		i.options.Reassigned(*reassigned)
+	}
 	return nil
+}
+
+func namespaceDeclared(declared map[string]string, namespace string) bool {
+	for _, ns := range declared {
+		if ns == namespace {
+			return true
+		}
+	}
+	return false
+}
+
+// fenceScan takes the lease from any scan the source has in flight, so none
+// of its pages is accepted. Its checkpoint and history stay.
+func fenceScan(tx storage.Tx, source extension.Source) error {
+	var state ingressState
+	err := getJSON(tx, sourceNamespace(source), "state", &state)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && state.LeaseToken == "" {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state.LeaseToken, state.LeaseUntil = "", time.Time{}
+	return putJSON(tx, sourceNamespace(source), "state", state)
+}
+
+// releaseName frees a registration name the store holds for namespace. One
+// that has since passed to another source is that source's, and stays.
+func releaseName(tx storage.Tx, name, namespace string) error {
+	var holder extension.Source
+	err := getJSON(tx, "core.ingress.registration", identity(name), &holder)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && holder.Namespace != namespace {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Delete("core.ingress.registration", identity(name))
 }
 func validType(s string) bool {
 	if !strings.Contains(s, ".") || strings.ContainsAny(s, " \t\r\n") {
