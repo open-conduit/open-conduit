@@ -23,7 +23,15 @@ import {
   openFor,
 } from "./parts.tsx";
 import type { Detail, Span } from "./types.ts";
-import { Asked, Came, Part, MessageBox, Story } from "./story.tsx";
+import {
+  Asked,
+  Came,
+  Clamped,
+  Links,
+  Part,
+  MessageBox,
+  Story,
+} from "./story.tsx";
 import { ago, clock, count, long, spell } from "./words.ts";
 
 // The server's label, but what a decision or repair asks is on the page and a
@@ -207,6 +215,42 @@ function Now({ work, now }: { work: Detail; now: number }) {
             <Confirm item={work.primary} className="btn btn-primary" />
           </div>
         )}
+      </>
+    );
+  } else if (work.ask) {
+    const { text, body: words, at, links, dismiss } = work.ask;
+    const review = work.kind === "review";
+    const here = !!work.message || work.extra.some(takesText);
+    title = review
+      ? "It is ready for your review"
+      : "The agent asked something and is waiting for an answer";
+    body = (
+      <>
+        {words && (
+          <>
+            {!!at && (
+              <p className="by">
+                <b>The agent</b> {text} <time>{clock(at, now)}</time>
+              </p>
+            )}
+            <Clamped html={words} />
+          </>
+        )}
+        <Links links={links} />
+        <p className="muted">
+          {work.wait?.said ? `${work.wait.said}. ` : ""}
+          {work.wait?.due
+            ? `If nothing comes by ${clock(work.wait.due, now)}, the agent carries on anyway. `
+            : ""}
+          {work.idle}{" "}
+          {here &&
+            (review
+              ? "You can also send it a message below."
+              : "You can also answer in a message below.")}
+        </p>
+        <div className="row-gap">
+          <Confirm item={dismiss} className="btn" />
+        </div>
       </>
     );
   } else if (work.group === "attention") {

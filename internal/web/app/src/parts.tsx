@@ -124,6 +124,7 @@ export function Mark({ kind, size = 12 }: { kind: string; size?: number }) {
       </>,
     ],
   };
+  shape.asked = shape.review = shape.decision!;
   const [tone, body] = shape[kind] ?? ["muted", null];
   return (
     <svg

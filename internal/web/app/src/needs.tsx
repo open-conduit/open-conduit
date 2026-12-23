@@ -19,7 +19,8 @@ import { clock, long } from "./words.ts";
 
 export function NeedsYou({ needs }: { needs: Needs }) {
   const { view } = usePage();
-  const blocked = needs.decisions.length + needs.repairs.length;
+  const blocked =
+    needs.decisions.length + needs.asks.length + needs.repairs.length;
   return (
     <div className="page">
       <Head
@@ -51,6 +52,29 @@ export function NeedsYou({ needs }: { needs: Needs }) {
                   work={d.id}
                 />
               ))}
+            </div>
+          </Sheet>
+        ))}
+        {needs.asks.map((a) => (
+          <Sheet key={a.id}>
+            <div className="sheet-body stack">
+              <Blocked row={a} now={view.now} />
+              <div>
+                <h2 className="q">{a.label}</h2>
+                {a.line !== a.label && (
+                  <p className="said">
+                    <Inline text={a.line} />
+                  </p>
+                )}
+              </div>
+              <div className="row-gap">
+                {a.primary && (
+                  <a className="btn btn-primary" href={a.primary.href}>
+                    {a.primary.label}
+                  </a>
+                )}
+                {a.dismiss && <Confirm item={a.dismiss} className="btn" />}
+              </div>
             </div>
           </Sheet>
         ))}

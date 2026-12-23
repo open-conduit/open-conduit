@@ -300,8 +300,9 @@ function WorkRow({
 /** What a Work is and what it is doing, linked to its page. */
 export function RowText({ row }: { row: Row }) {
   const what =
-    ["failed", "cancelled", "repair", "idle"].includes(row.kind) &&
-    row.line !== row.label
+    ["failed", "cancelled", "repair", "idle", "asked", "review"].includes(
+      row.kind,
+    ) && row.line !== row.label
       ? `${row.label}. `
       : "";
   return (

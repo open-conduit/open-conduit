@@ -21,7 +21,7 @@ function Prose({ html }: { html: string }) {
 }
 
 /** What someone wrote, cut short when it is long. */
-function Clamped({ html }: { html: string }) {
+export function Clamped({ html }: { html: string }) {
   const [all, setAll] = useState(false);
   if (html.length < 900) return <Prose html={html} />;
   return (
@@ -41,7 +41,7 @@ function Clamped({ html }: { html: string }) {
   );
 }
 
-function Links({ links }: { links?: Link[] }) {
+export function Links({ links }: { links?: Link[] }) {
   if (!links?.length) return null;
   return (
     <p className="made">

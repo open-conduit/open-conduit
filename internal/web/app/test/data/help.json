@@ -1,0 +1,208 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-help",
+  "now": 1793188800000,
+  "title": "The nightly import stopped",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-help",
+    "title": "The nightly import stopped",
+    "ref": "Slack",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "Alice",
+    "group": "attention",
+    "kind": "asked",
+    "label": "Needs an answer",
+    "line": "Couldn't read the import's logs; asked for the log.",
+    "since": 1793181600000,
+    "life": {
+      "start": 1793178000000,
+      "end": 0,
+      "ran": 3540000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793178060000,
+          "b": 1793181600000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Hold",
+        "href": "/work/confirm?action=hold\u0026back=%2Fwork%3Fid%3Dw-help\u0026id=w-help"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-help\u0026id=w-help"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-help\u0026id=w-help",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Answer",
+      "href": "/work?id=w-help"
+    },
+    "holdable": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793178000000,
+    "keys": [
+      "channel/C1/thread/3.4"
+    ],
+    "links": [],
+    "summary": "Couldn't read the import's logs; asked for the log.",
+    "idle": "It runs again when something new comes in from Slack.",
+    "ask": {
+      "text": "replied in Slack",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eCan you send me last night\u0026#39;s \u003ccode\u003eimport.log\u003c/code\u003e? I can\u0026#39;t read that machine.\u003c/p\u003e\u003c/div\u003e",
+      "at": 1793181540000,
+      "links": [
+        {
+          "label": "Slack thread",
+          "url": "https://example.com/thread/3.4"
+        }
+      ],
+      "dismiss": {
+        "label": "Finish without answering",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-help\u0026id=w-help"
+      }
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Slack message",
+        "type": "slack.message",
+        "a": 1793178060000,
+        "b": 1793181600000,
+        "tone": "run",
+        "summary": "Couldn't read the import's logs; asked for the log."
+      }
+    ],
+    "request": {
+      "who": "Alice",
+      "at": 1793178000000,
+      "text": "wrote in Slack",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eThe nightly import stopped. Can you look?\u003c/p\u003e\u003c/div\u003e"
+    },
+    "came": {
+      "at": 1793181600000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eCouldn\u0026#39;t read the import\u0026#39;s logs; asked for the log.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "story": [
+      {
+        "kind": "said",
+        "at": 1793178000000,
+        "event": "w-help-e1",
+        "type": "slack.message.human",
+        "speaker": "person",
+        "who": "Alice",
+        "text": "wrote in Slack",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eThe nightly import stopped. Can you look?\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Slack thread",
+            "url": "https://example.com/thread/3.4"
+          }
+        ]
+      },
+      {
+        "kind": "run",
+        "at": 1793178060000,
+        "text": "",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "said",
+        "at": 1793181540000,
+        "event": "ev-question",
+        "type": "slack.message.agent",
+        "speaker": "work",
+        "text": "replied in Slack",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eCan you send me last night\u0026#39;s \u003ccode\u003eimport.log\u003c/code\u003e? I can\u0026#39;t read that machine.\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Slack thread",
+            "url": "https://example.com/thread/3.4"
+          }
+        ]
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-help/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [
+      {
+        "id": "w-help-e1",
+        "sequence": "3",
+        "type": "slack.message.human",
+        "woke": "Message human",
+        "source": "slack",
+        "at": 1793178000000,
+        "received_at": 1793178000000,
+        "effect": "routed",
+        "turn": 1
+      },
+      {
+        "id": "ev-question",
+        "sequence": "3",
+        "type": "slack.message.agent",
+        "woke": "Message agent",
+        "source": "slack",
+        "at": 1793181540000,
+        "received_at": 1793181540000,
+        "effect": "routed"
+      }
+    ],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}
