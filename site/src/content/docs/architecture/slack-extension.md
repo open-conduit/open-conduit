@@ -30,7 +30,7 @@ The extension's own calls need only part of this:
 - `users.conversations` (the setup channel picker) needs `channels:read`/`groups:read`; listing the app's direct messages for reconcile needs `im:read`.
 - `apps.connections.open` uses the app-level token.
 
-`users:read` names the people a [progress message's](#progress-messages) request tasks are for (`users.info`). `reactions:write` and `app_mentions:read` are granted for future use (acknowledgements); nothing uses them yet. `app_mention` duplicates a `message` event, so push ignores it.
+`users:read` names who asked for a conversation's Work ([who asked](#who-asked)) and the people a [progress message's](#progress-messages) request tasks are for (`users.info`). `reactions:write` and `app_mentions:read` are granted for future use (acknowledgements); nothing uses them yet. `app_mention` duplicates a `message` event, so push ignores it.
 
 The extension relies on no scope outside this list. Reply markers use Slack **message metadata**. Posting metadata needs only `chat:write`. Reading it back uses `include_all_metadata` on history and replies.
 
@@ -121,6 +121,14 @@ One entry is one namespace. A thread's correlation key is `channel/<C>/thread/<t
 Push and reconcile share one normalizer. The version hashes the whole normalized envelope: type, key, occurrence time (the edit time for an edit) and payload. The delivery ID is `item@version`. Equal external state from either transport therefore has one identity, and the canonical-identity check deduplicates overlap. An edit is a new version of the same item.
 
 The payload deliberately omits reply counts and latest-reply times, so a new reply never changes its parent's observation. Joins, topic changes and other non-content subtypes are ignored by push and reconcile alike. Mentions are parsed from the text. File IDs and names are kept, but file content is never read.
+
+### Who asked
+
+A conversation's Work display says who asked by the name the workspace shows for them. Ingress reads it (`users.info`, kept for an hour) as it takes the message in: the author of each pushed message, and in reconcile only the authors of messages that may start Work now. It waits at most 1.5 seconds a delivery or page, then takes the messages anyway. The route calls no service: it reads the name ingress last read.
+
+The name is not in the payload. A person can change it, and an observation's identity is its content, so a rename would make push and reconcile disagree about the same message.
+
+When the name can't be read, the display has the user ID. The person's next message in the thread replaces it once the name is known, which also names open Work from before names were read. Finished Work keeps the display it had.
 
 ## Direct messages
 

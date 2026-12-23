@@ -56,6 +56,7 @@ func (e *slEnv) prompts(root string) []sl.Message {
 // buttons, and a press answers the child's request, not the conversation's.
 func TestSlackShowsChildRequestsInTheConversationsThread(t *testing.T) {
 	e := newSlackEnv(t, `,"progress":{"enabled":true},"child_requests":true,"identities":[{"binding":"specialist","username":"Steve"}]`, sl.IngressOptions{})
+	e.fake.SetUserName(slAlice, "Alice")
 	root := e.fake.Post(slChannel, slAlice, "Open a PR for the checkout fix")
 	e.sync()
 	e.reconcile()
@@ -71,7 +72,6 @@ func TestSlackShowsChildRequestsInTheConversationsThread(t *testing.T) {
 	e.handOff("child/steve", "child/planner", "specialist", "Open the PR", domain.WorkRunning, domain.WorkWaiting)
 	states := map[domain.ID]string{"child/steve": extension.RequestOpen, "child/planner": extension.RequestOpen}
 	by, settled := "", time.Time{}
-	e.fake.SetUserName(slAlice, "Alice")
 	e.requests = func(_ context.Context, scope, work domain.ID) ([]extension.RequestOffer, error) {
 		switch {
 		case scope != slScope:

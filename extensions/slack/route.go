@@ -28,7 +28,14 @@ const WorkKind = "slack.conversation"
 // found with replies marked by Work this daemon has no record of (the
 // extension's durable claim records). A channel with none recorded is
 // evaluated as if it registers before the thread (claimRefusal).
-type Route struct{ Book StartBook }
+//
+// Names is what a person in the entry's workspace is called, as ingress last
+// read it, "" when it isn't known; nil knows nobody. It decides only what a
+// Work's display says.
+type Route struct {
+	Book  StartBook
+	Names func(namespace, user string) string
+}
 
 var _ extension.RouteHandler = Route{}
 
@@ -185,7 +192,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if note != "" {
 			reason += " (" + note + ")"
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: reason, Display: Display(p)}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: reason, Display: Display(p, r.name(e.Source, p.User))}, nil
 	}
 	switch e.Type {
 	case TypeMessageHuman:
@@ -193,7 +200,7 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 			return extension.Skip("the message was deleted"), nil
 		}
 		if posted && in.Work.State.Terminal() {
-			return s.followUp(in.Work, e, channel, thread, poster, p), nil
+			return s.followUp(in.Work, e, channel, thread, poster, p, r.name(e.Source, p.User)), nil
 		}
 		d := extension.RouteDecision{Match: true, Renew: s.renews(p, posted, poster), Reason: "a person wrote in the thread"}
 		if posted {
@@ -202,8 +209,17 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		// The thread's first message says what the Work is when it was
 		// edited, or when the Work has no display yet: Work from before
 		// displays, which the router's backfill replays.
+		name := r.name(e.Source, p.User)
 		if p.Root && (p.Edited != "" || in.Work.Display == nil) {
-			d.Display = Display(p)
+			if name == "" && in.Work.Display != nil {
+				name = in.Work.Display.Requester
+			}
+			d.Display = Display(p, name)
+		} else if was := in.Work.Display; name != "" && was != nil && was.Requester == p.User {
+			// The Work went by the person's ID, for want of their name.
+			named := *was
+			named.Requester = name
+			d.Display = &named
 		}
 		return d, nil
 	case TypeMessageAgent:
@@ -249,7 +265,7 @@ func (s Settings) renews(p MessagePayload, posted bool, binding string) bool {
 // earlier reply opens nothing: only a new message is a question. A
 // finished conversation (slack.conversation) is never succeeded: its
 // thread ended when a person said it was resolved.
-func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, binding string, p MessagePayload) extension.RouteDecision {
+func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, binding string, p MessagePayload, name string) extension.RouteDecision {
 	if p.Edited != "" {
 		return extension.Skip("an edit in the thread of a finished Work's post")
 	}
@@ -263,7 +279,7 @@ func (s Settings) followUp(w *domain.Work, e domain.Event, channel, thread, bind
 	next, n := nextGeneration(w.ID)
 	return extension.RouteDecision{Match: true, Successor: true, CreateID: next, Kind: w.Kind, Context: w.Context, Grants: grants,
 		AttachKeys: []domain.CorrelationKey{{Source: e.Source, ExternalID: GenerationKey(channel, thread, binding, n)}},
-		Display:    Display(p), Deliver: extension.DeliverCurrent, Reason: "a person replied to a post of Work that has finished"}
+		Display:    Display(p, name), Deliver: extension.DeliverCurrent, Reason: "a person replied to a post of Work that has finished"}
 }
 
 // holds reports whether Work w holds a key for the thread (its own thread
@@ -406,14 +422,18 @@ func (s Settings) startRefusal(e domain.Event, p MessagePayload) string {
 var mentionRe = regexp.MustCompile(`<[@#!][^>]*>`)
 
 // Display says what a thread's Work is (issue #123): the first line of its
-// first message without mention tokens, who wrote it and a link to the
-// thread. nil when the message has no text to show.
-func Display(p MessagePayload) *domain.WorkDisplay {
+// first message without mention tokens, who wrote it (name, or their user ID
+// when it isn't known) and a link to the thread. nil when the message has no
+// text to show.
+func Display(p MessagePayload, name string) *domain.WorkDisplay {
 	title := extension.Clip(strings.Join(strings.Fields(mentionRe.ReplaceAllString(firstLine(p.Text), " ")), " "), extension.MaxDisplayTitle)
 	if title == "" {
 		return nil
 	}
-	d := &domain.WorkDisplay{Title: title, Requester: extension.Clip(p.User, extension.MaxDisplayRequester)}
+	if name == "" {
+		name = extension.Clip(p.User, extension.MaxDisplayRequester)
+	}
+	d := &domain.WorkDisplay{Title: title, Requester: name}
 	thread := p.Thread
 	if thread == "" {
 		thread = p.TS
@@ -423,6 +443,15 @@ func Display(p MessagePayload) *domain.WorkDisplay {
 		d.Links = []domain.Link{{Label: "Slack thread", URL: link}}
 	}
 	return d
+}
+
+// name is what the person user goes by, as a display says it, "" when it
+// isn't known.
+func (r Route) name(namespace, user string) string {
+	if r.Names == nil || user == "" {
+		return ""
+	}
+	return extension.Clip(r.Names(namespace, user), extension.MaxDisplayRequester)
 }
 
 func firstLine(s string) string {

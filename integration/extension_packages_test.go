@@ -55,6 +55,7 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 	fake.AddAppToken("xapp-test")
 	fake.SetClock(time.Now().UTC().Truncate(time.Second).Add(-time.Minute))
 	fake.Join(channel, "UBOB")
+	fake.SetUserName("UALICE", "Alice Example")
 
 	e := newExtEnv(t)
 	entry := json.RawMessage(`{"namespace":"slack/` + team + `","scope":"support","team":"` + team + `","channels":["` + channel + `"],"bot_user_id":"UBOT","claim_from":"all"}`)
@@ -141,6 +142,9 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 		return err
 	}); err != nil || work.ID == "" {
 		t.Fatalf("the remote route started no conversation: %v", err)
+	}
+	if work.Display == nil || work.Display.Requester != "Alice Example" {
+		t.Fatalf("the Work doesn't say who asked by name: %+v", work.Display)
 	}
 
 	// The package offers trace samples through route.samples, written as of

@@ -53,7 +53,9 @@ export interface Row {
   id: string;
   title: string;
   ref: string;
+  /** The scope's ID, for links; scope_name is what to call it. */
   scope: string;
+  scope_name: string;
   requester?: string;
   group: string;
   kind: string;

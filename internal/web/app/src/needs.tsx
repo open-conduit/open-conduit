@@ -160,7 +160,7 @@ function Blocked({ row, now }: { row: Row; now: number }) {
         <Inline text={row.title} />
       </a>
       <span className="quiet">
-        {[row.scope, row.ref].filter(Boolean).join(" ")}
+        {[row.scope_name, row.ref].filter(Boolean).join(" ")}
         {row.since > 0 && `, blocked ${long(now - row.since)}`}
       </span>
     </div>

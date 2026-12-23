@@ -206,12 +206,39 @@ func Target(d extension.Delivery) (team, channel string, err error) {
 	return cb.TeamID, channel, nil
 }
 
-// Push normalizes one verified Events API callback. It makes no service calls
-// and no coordination writes. The caller must have verified the signature
+// nameTimeout bounds how long taking messages in waits for their authors'
+// names. Slack wants a push answered within three seconds.
+const nameTimeout = 1500 * time.Millisecond
+
+// learnNames reads the names of the people who wrote the messages want
+// picks, so the route, which calls no service, can say who asked
+// (Client.KnownName). A name never becomes part of an observation: a person
+// may change it, and an observation's identity is its content. One that
+// can't be read in time is left out, and the message is taken all the same.
+func (g *Ingress) learnNames(ctx context.Context, obs []extension.Observation, want func(domain.Event, MessagePayload) bool) {
+	if g.c == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, nameTimeout)
+	defer cancel()
+	for _, o := range obs {
+		var p MessagePayload
+		if o.Event.Type != TypeMessageHuman || json.Unmarshal(o.Event.Data.Data, &p) != nil || p.User == "" || !want(o.Event, p) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		g.c.UserName(ctx, p.User)
+	}
+}
+
+// Push normalizes one verified Events API callback. It makes no coordination
+// writes, and its one service call reads the author's name (learnNames). The caller must have verified the signature
 // (VerifyDelivery). Retries of one callback share its event ID, and every
 // message's identity is its own observed state, so a retried or overlapping
 // delivery deduplicates.
-func (g *Ingress) Push(_ context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
+func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out extension.PushResult
 	if err := g.checkSource(src); err != nil {
 		return out, err
@@ -270,6 +297,7 @@ func (g *Ingress) Push(_ context.Context, src extension.Source, d extension.Deli
 		return out, err
 	}
 	out.Observations = []extension.Observation{o}
+	g.learnNames(ctx, out.Observations, func(domain.Event, MessagePayload) bool { return true })
 	return out, nil
 }
 
@@ -480,6 +508,9 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	snap.ScanID, snap.Checkpoint = scanID, scanID
 	snap.Observations = dedupe(snap.Observations)
+	// History holds everyone who wrote in the window; only those whose
+	// message may start Work now are worth a call.
+	g.learnNames(ctx, snap.Observations, g.s.Starts)
 	g.mu.Lock()
 	if g.memoID == scanID {
 		g.answered[answerKey]++

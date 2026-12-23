@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // dur is a duration as the prototype writes it: "42s", "7m" ("7m 12s"
@@ -80,6 +84,33 @@ func titleOf(titles map[string]string, s string) string {
 		return t
 	}
 	return s
+}
+
+// scopeNamer names scopes by ID: by the name each has, else its ID, as for a
+// scope the person may not read or one since removed.
+func scopeNamer(scopes []client.Scope) func(id string) string {
+	names := map[string]string{}
+	for _, sc := range scopes {
+		names[sc.ID] = strings.TrimSpace(sc.Name)
+	}
+	return func(id string) string {
+		if n := names[id]; n != "" {
+			return n
+		}
+		return id
+	}
+}
+
+// besides is source, or "" when scope, shown beside it, already says it:
+// "Slack" adds nothing to the scope "Slack" or "Slack support".
+func besides(scope, source string) string {
+	words := func(s string) string {
+		return " " + strings.Join(strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }), " ") + " "
+	}
+	if strings.Contains(words(scope), words(source)) {
+		return ""
+	}
+	return source
 }
 
 // labeler gives sources' display names for one request, read under its

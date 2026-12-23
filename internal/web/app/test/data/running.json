@@ -10,6 +10,7 @@
     "title": "Add a retry to the payment webhook",
     "ref": "#219",
     "scope": "shop",
+    "scope_name": "Shop",
     "requester": "Priya",
     "group": "running",
     "kind": "running",
@@ -103,7 +104,7 @@
     "events": [],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "generation": "12",
       "binding": "agent",
       "executor": "claude-code",

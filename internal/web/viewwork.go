@@ -192,7 +192,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 		v.Related = append(v.Related, m.row(o))
 	}
 	f := factsOf(w, d.Config, d.ConfigOK)
-	v.Facts = factsView{ScopeName: f.ScopeName, Route: f.Route, Handler: f.Handler, Policy: f.Policy, PolicyText: f.PolicyText, Generation: f.Generation, Binding: w.Binding, Executor: w.Executor, Reported: f.Reported}
+	v.Facts = factsView{ScopeName: v.ScopeName, Route: f.Route, Handler: f.Handler, Policy: f.Policy, PolicyText: f.PolicyText, Generation: f.Generation, Binding: w.Binding, Executor: w.Executor, Reported: f.Reported}
 	if f.Reported > 0 {
 		v.Facts.Cost = money(f.Cost)
 	}
