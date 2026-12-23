@@ -230,7 +230,7 @@ Open a pull request from this Work's branch that refers to its issue, or return 
 
 #### `bitbucket.pr.list`
 
-List this Work's pull requests in any state: those from its branch or that mention its issue.
+List this Work's pull requests in any state: those from its branch or whose description names its issue.
 
 Takes no input.
 

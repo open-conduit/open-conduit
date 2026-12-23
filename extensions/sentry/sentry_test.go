@@ -190,8 +190,14 @@ func TestChangesOnlyTheWorksOwnIssue(t *testing.T) {
 	}
 }
 
+// Sentry writes an issue's firstSeen with +00:00 in webhooks and Z in its
+// API (the examples in its docs), and changes its substatus from new to
+// ongoing by itself: neither makes a second observation of the issue.
 func TestReconcileMatchesPush(t *testing.T) {
 	_, fake := harness(t, "client-secret")
+	issue, _ := fake.Issue("1001")
+	issue.FirstSeen = "2026-11-01T09:00:00.679000Z"
+	fake.Put(issue)
 	settings, _ := sentry.ParseSettings(sentry.FixtureEntry(), nil)
 	in := &sentry.Ingress{Settings: settings, Client: sentry.NewClient(fake.URL, sentry.FixtureOrg, func(context.Context) (string, error) { return sentry.FixtureToken, nil }, nil), Now: sdktest.Start.Local}
 	src := extension.Source{Namespace: settings.Namespace, ScopeID: scope}
@@ -213,17 +219,25 @@ func TestReconcileMatchesPush(t *testing.T) {
 	if len(seen) != 3 || seen["1003"].Event.Type != sentry.TypeRegressed || seen["1004"].ID != "" {
 		t.Fatalf("reconciled %+v", seen)
 	}
-	body := fake.IssueWebhook("created", "1001")
-	d, err := sentry.Verify("k", sentrytest.Headers("k", "issue", "r", body), body, sdktest.Start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := in.Push(context.Background(), src, d)
-	if err != nil || len(res.Observations) != 1 {
-		t.Fatal(err)
-	}
-	if got, want := res.Observations[0], seen["1001"]; got.Version != want.Version || got.Event.DeliveryID != want.Event.DeliveryID || string(got.Event.Data.Data) != string(want.Event.Data.Data) {
-		t.Fatalf("push %+v\nreconcile %+v", got, want)
+	for _, c := range []struct{ firstSeen, substatus string }{
+		{"2026-11-01T09:00:00.679000Z", "new"},
+		{"2026-11-01T09:00:00.679000+00:00", "new"},
+		{"2026-11-01T09:00:00.679000Z", "ongoing"},
+	} {
+		issue.FirstSeen, issue.Substatus = c.firstSeen, c.substatus
+		fake.Put(issue)
+		body := fake.IssueWebhook("created", "1001")
+		d, err := sentry.Verify("k", sentrytest.Headers("k", "issue", "r", body), body, sdktest.Start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := in.Push(context.Background(), src, d)
+		if err != nil || len(res.Observations) != 1 {
+			t.Fatal(err)
+		}
+		if got, want := res.Observations[0], seen["1001"]; got.Version != want.Version || got.Event.DeliveryID != want.Event.DeliveryID || string(got.Event.Data.Data) != string(want.Event.Data.Data) {
+			t.Errorf("%+v: push %+v\nreconcile %+v", c, got, want)
+		}
 	}
 }
 

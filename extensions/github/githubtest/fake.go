@@ -941,6 +941,29 @@ func (s *Server) AddReview(n int, user User, state, body string) int64 {
 	return r.ID
 }
 
+// DismissReview dismisses a PR's review: only its state changes.
+func (s *Server) DismissReview(n int, id int64) {
+	s.changeReview(n, id, func(r *Review) { r.State = "DISMISSED" })
+}
+
+// EditReview changes a review's body. GitHub's REST API gives a review no
+// edit time, so nothing else changes.
+func (s *Server) EditReview(n int, id int64, body string) {
+	s.changeReview(n, id, func(r *Review) { r.Body = body })
+}
+
+func (s *Server) changeReview(n int, id int64, change func(*Review)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.pulls[n].Reviews {
+		if s.pulls[n].Reviews[i].ID == id {
+			change(&s.pulls[n].Reviews[i])
+			return
+		}
+	}
+	panic("githubtest: no review")
+}
+
 // Reviews returns a PR's submitted reviews.
 func (s *Server) Reviews(n int) []Review {
 	s.mu.Lock()
