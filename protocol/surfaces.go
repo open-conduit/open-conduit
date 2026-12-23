@@ -813,6 +813,16 @@ type Action struct {
 	Opening string `json:"opening,omitempty"`
 }
 
+// FromAction is a on the wire.
+func FromAction(a extension.Action) Action {
+	return Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
+}
+
+// Extension is a as the contract's.
+func (a Action) Extension() extension.Action {
+	return extension.Action{ID: a.ID, Label: a.Label, Prompt: a.Prompt, Choices: a.Choices, Detail: a.Detail, Awaited: a.Awaited, Secret: a.Secret, Opening: a.Opening}
+}
+
 // Request is one request a person is asked to decide (extension.Request).
 type Request struct {
 	ID         string   `json:"id"`

@@ -1,13 +1,17 @@
 package integration_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 )
@@ -15,11 +19,27 @@ import (
 // envPackageCommand is the command of a package this test binary serves
 // (TestMain): it records its process environment in env.txt in its
 // directory, where the host starts it, and serves the protocol. A package's
-// environment is sanitized, so the command's name is what selects it.
+// environment is sanitized, so the command's name is what selects it. It
+// also offers envPackageActions, and answers one with the opening it was given.
 const envPackageCommand = "envpkg-extension"
 
 func envPackage() *sdk.Extension {
-	return sdk.New("envpkg", sdk.Version("1.0.0"))
+	ext := sdk.New("envpkg", sdk.Version("1.0.0")).Family(protocol.Family{Type: "envpkg.started", ReDerivable: true})
+	ext.Manifest.Provides.Actions = true
+	ext.Manifest.Provides.SecretActions = true
+	ext.Actions = func(context.Context, *sdk.Host, extension.ActionTarget) ([]extension.Action, error) {
+		return envPackageActions, nil
+	}
+	ext.Act = func(_ context.Context, _ *sdk.Host, c extension.ActionCall) (extension.ActionPlan, error) {
+		return extension.ActionPlan{Event: domain.Event{Type: "envpkg.started"}, Message: c.Opening}, nil
+	}
+	return ext
+}
+
+// envPackageActions set every field of an action between them.
+var envPackageActions = []extension.Action{
+	{ID: "start", Label: "Start", Prompt: "Which one?", Choices: []string{"new", "existing"}, Detail: "Starts a session.", Awaited: true, Opening: "What do you want to set up?"},
+	{ID: "token", Label: "Give a token", Prompt: "token", Secret: "envpkg-token"},
 }
 
 func envPackageMain() int {
@@ -102,5 +122,40 @@ func TestPackageProcessEnvironment(t *testing.T) {
 	}
 	if got := r.Process().PassedEnv(); !slices.Equal(got, []string{"DOCKER_HOST"}) {
 		t.Fatalf("passed %v after the restart, want DOCKER_HOST", got)
+	}
+}
+
+// TestPackageActionsArriveWhole: the host sees every field of the actions a
+// package process lists, the opening message it asks for among them, and
+// the package gets the opening a person gave (#1144).
+func TestPackageActionsArriveWhole(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := newExtEnv(t)
+	m := envPackage().Manifest
+	m.Command = []string{envPackageCommand}
+	o := e.options(m.Name)
+	o.Configure = func() protocol.ConfigureParams { return protocol.ConfigureParams{} }
+	p, ok := e.load(e.install(m, self), e.deps(), o).Actions()
+	if !ok {
+		t.Fatal("the package declares no actions")
+	}
+	target := extension.ActionTarget{Scope: domain.Scope{ID: extensionScope}}
+	got, err := p.Actions(context.Background(), target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, envPackageActions) {
+		t.Fatalf("listed:\n got %+v\nwant %+v", got, envPackageActions)
+	}
+	opening := strings.Repeat("é", extension.MaxActionOpening)
+	plan, err := p.Invoke(context.Background(), extension.ActionCall{Target: target, Action: "start", Input: "new", Opening: opening, Caller: extension.LocalOperator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Message != opening {
+		t.Fatalf("the package got an opening of %d bytes, want %d", len(plan.Message), len(opening))
 	}
 }

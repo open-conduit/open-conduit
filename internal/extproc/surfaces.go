@@ -1164,7 +1164,7 @@ func offeredActions(m protocol.Manifest, out protocol.WorkActionsResult) ([]exte
 		if x.Secret != "" && !m.Provides.SecretActions {
 			return nil, &extension.OperationError{Code: "undeclared_secret_action", Message: m.Name + " offers action " + x.ID + ", which asks for a secret, without declaring secret_actions in its manifest"}
 		}
-		actions = append(actions, extension.Action{ID: x.ID, Label: x.Label, Prompt: x.Prompt, Choices: x.Choices, Detail: x.Detail, Awaited: x.Awaited, Secret: x.Secret, Opening: x.Opening})
+		actions = append(actions, x.Extension())
 	}
 	return actions, nil
 }
