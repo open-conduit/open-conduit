@@ -44,7 +44,7 @@ class Browser {
           written.push(c);
           const on = /; Domain=([^;]+)/.exec(c)?.[1];
           if (on && !`.${hostname}`.endsWith(`.${on}`)) return;
-          const [k, v] = c.split(";")[0].split("=");
+          const [, k = "", v = ""] = /^([^=]*)=([^;]*)/.exec(c) ?? [];
           cookies.set(k, v);
         },
       },
