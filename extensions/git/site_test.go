@@ -582,10 +582,7 @@ func killSiteGit(t *testing.T, f *siteFixture) func(n int) {
 		if err := os.RemoveAll(filepath.Join(bin, "git")); err != nil {
 			t.Fatal(err)
 		}
-		write(t, bin, "git", script)
-		if err := os.Chmod(filepath.Join(bin, "git"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeProgram(t, filepath.Join(bin, "git"), script)
 	}
 }
 
