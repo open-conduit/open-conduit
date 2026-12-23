@@ -200,6 +200,7 @@ type Server struct {
 	notMod                           int
 	limitNext                        []limit
 	failNext                         map[string]int
+	answers                          map[string]int
 	loseNext                         map[string]int
 	refuseNext                       []refusal
 	tokenTTL                         time.Duration
@@ -253,6 +254,10 @@ type Server struct {
 	// refuseLabelEdits makes removing an issue's label forbidden, as for a
 	// connection without Issues write.
 	refuseLabelEdits bool
+	// transferred are the issues moved to another repository; renamed
+	// makes the whole repository answer 301, as after a rename.
+	transferred map[int]bool
+	renamed     bool
 }
 
 // Hook is a repository webhook.
@@ -327,7 +332,7 @@ type limit struct {
 func New(repo string, tokens ...string) *Server {
 	s := &Server{Repo: repo, now: time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC), nextID: 1000, issues: map[int]*Issue{}, pulls: map[int]*Pull{},
 		events: map[int][]IssueEvent{}, checks: map[string][]CheckRun{}, superseded: map[string][]CheckRun{}, statuses: map[string][]Status{}, tokens: map[string]bool{},
-		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
+		apps: map[string]*rsa.PublicKey{}, identities: map[string]User{}, installs: map[string]string{}, minted: map[string]time.Time{}, scopes: map[string]TokenScope{}, failNext: map[string]int{}, answers: map[string]int{}, loseNext: map[string]int{}, tokenTTL: time.Hour,
 		commits: map[string]time.Time{}, contents: map[string][]byte{}, branches: map[string]bool{}, onBranch: map[string]map[string]bool{}, files: map[string]string{}, fileData: map[string][]byte{},
 		protection: map[string][]string{}, rulesets: map[string][]string{}, resolved: map[int64]string{}, threadPage: 100}
 	for _, t := range tokens {
@@ -1277,6 +1282,21 @@ func (s *Server) TooManyBare() {
 	s.mu.Unlock()
 }
 
+// TransferIssue moves an issue to another repository: this one no longer
+// lists it and answers 301 for it.
+func (s *Server) TransferIssue(n int) {
+	s.mu.Lock()
+	if s.transferred == nil {
+		s.transferred = map[int]bool{}
+	}
+	s.transferred[n] = true
+	s.mu.Unlock()
+}
+
+// RenameRepository gives the repository another name, so every request for it
+// under the old one answers 301.
+func (s *Server) RenameRepository() { s.mu.Lock(); s.renamed = true; s.mu.Unlock() }
+
 // Forbid makes the next request an ordinary 403 (no access).
 func (s *Server) Forbid() {
 	s.mu.Lock()
@@ -1311,6 +1331,14 @@ func (s *Server) RefuseNext(path string, status int, message string) {
 func (s *Server) FailNext(prefix string, count int) {
 	s.mu.Lock()
 	s.failNext[prefix] += count
+	s.mu.Unlock()
+}
+
+// Answer makes every request whose path has prefix answer status, such as a
+// 403 for a repository the connection can't read.
+func (s *Server) Answer(prefix string, status int) {
+	s.mu.Lock()
+	s.answers[prefix] = status
 	s.mu.Unlock()
 }
 
@@ -1681,6 +1709,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	for prefix, status := range s.answers {
+		if strings.HasPrefix(r.URL.Path, prefix) {
+			http.Error(w, `{"message":"`+http.StatusText(status)+`"}`, status)
+			return
+		}
+	}
 	if m := reGitRefs.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodGet && r.URL.Query().Get("service") == "git-receive-pack" {
 		s.gitReceivePack(w, m[1], r)
 		return
@@ -1841,6 +1875,7 @@ func since(r *http.Request) time.Time {
 var (
 	reRepo         = regexp.MustCompile(`^/repos/([^/]+/[^/]+)(/.*)?$`)
 	reIssue        = regexp.MustCompile(`^/issues/([0-9]+)$`)
+	reIssueAny     = regexp.MustCompile(`^/issues/([0-9]+)(?:/.*)?$`)
 	reIssueEvents  = regexp.MustCompile(`^/issues/([0-9]+)/events$`)
 	reIssueComms   = regexp.MustCompile(`^/issues/([0-9]+)/comments$`)
 	reIssueLabels  = regexp.MustCompile(`^/issues/([0-9]+)/labels$`)
@@ -1929,6 +1964,10 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 	rest, _ := url.PathUnescape(m[2])
 	get := r.Method == http.MethodGet
 	q := r.URL.Query()
+	if x := reIssueAny.FindStringSubmatch(rest); s.renamed || x != nil && s.transferred[atoi(x[1])] {
+		s.header = http.Header{"Location": {s.URL + "/repositories/99" + rest}}
+		return http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}
+	}
 	switch {
 	case get && rest == "":
 		out := map[string]any{"full_name": s.Repo, "default_branch": "main", "private": !s.public}
@@ -2570,7 +2609,7 @@ func (s *Server) listed(q url.Values) []int {
 	}
 	var ns []int
 	for _, n := range s.sortedIssues() {
-		if state == "all" || s.issues[n].State == state {
+		if (state == "all" || s.issues[n].State == state) && !s.transferred[n] {
 			ns = append(ns, n)
 		}
 	}

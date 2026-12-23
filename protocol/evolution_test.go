@@ -182,7 +182,7 @@ func TestWireTypesRoundTripTheContracts(t *testing.T) {
 	if got := roundTrip(t, protocol.FromPushResult(push)).Extension(); !reflect.DeepEqual(got, push) {
 		t.Errorf("push result differs")
 	}
-	snap := extension.Snapshot{ScanID: "s", Observations: push.Observations, NextCursor: "n", Checkpoint: "c"}
+	snap := extension.Snapshot{ScanID: "s", Observations: push.Observations, NextCursor: "n", Checkpoint: "c", Unread: []extension.UnreadItem{{ID: "j", Code: "http_502", Message: "bad gateway"}}}
 	if got := roundTrip(t, protocol.FromSnapshot(snap)).Extension(); !reflect.DeepEqual(got, snap) {
 		t.Errorf("snapshot differs")
 	}

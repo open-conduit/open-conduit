@@ -554,7 +554,8 @@ func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
 // items and comments age out as generic absence, which carries no meaning.
 // GitHub has no snapshot token: Complete certifies that every listing was
 // read to its end within this generation; rate limits and failed reads return
-// errors so no false absence is inferred.
+// errors so no false absence is inferred. One item that can't be read is
+// named in the page's Unread instead, and the rest are observed.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
@@ -661,7 +662,7 @@ func (g *Ingress) scanPage(ctx context.Context, n *normalizer, c cursor, horizon
 	if err != nil {
 		return extension.Snapshot{}, err
 	}
-	snap := extension.Snapshot{Observations: dedupe(obs)}
+	snap := extension.Snapshot{Observations: dedupe(obs), Unread: n.unread}
 	switch {
 	case next < count:
 		snap.NextCursor = cursor{c.phase, c.page, next}.String()
@@ -748,6 +749,9 @@ func (g *Ingress) issuesPage(ctx context.Context, n *normalizer, c cursor, horiz
 		}
 		reads := n.permissionReads()
 		o, err := n.issueObservation(ctx, it)
+		if errors.Is(err, errGone) || err != nil && n.skip("issue/"+strconv.Itoa(it.Number), err) {
+			continue
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
@@ -782,29 +786,33 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 		b.units += 4
 		n.remember(p)
 		reads := n.permissionReads()
+		item := "pr/" + strconv.Itoa(p.Number)
 		o, err := n.pullObservation(ctx, p)
+		if err != nil && n.skip(item, err) {
+			continue // what is on the PR correlates as the PR does
+		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
 		out = append(out, o)
 		reviews, err := n.reviewObservations(ctx, p)
-		if err == nil {
-			err = g.learnCommenters(ctx, n)
+		if err != nil && !n.skip(item+"/review", err) {
+			return nil, 0, false, 0, err
 		}
-		if err != nil {
+		if err := g.learnCommenters(ctx, n); err != nil {
 			return nil, 0, false, 0, err
 		}
 		b.units += n.permissionReads() - reads
 		out = append(out, reviews...)
 		checks, ok, err := n.checksForPull(ctx, p)
-		if err != nil {
+		if err != nil && !n.skip(item+"/checks", err) {
 			return nil, 0, false, 0, err
 		}
 		if ok {
 			out = append(out, checks)
 		}
 		conflicts, err := g.conflicts(ctx, n, p)
-		if err != nil {
+		if err != nil && !n.skip(item+"/conflicts", err) {
 			return nil, 0, false, 0, err
 		}
 		out = append(out, conflicts...)
@@ -855,12 +863,14 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 		}
 		cm := items[i]
 		var o extension.Observation
+		var item string
 		if c.phase == phaseReviewComments {
 			number, ok := numberFromURL(cm.PullRequestURL)
 			if !ok {
 				continue
 			}
 			b.units++
+			item = commentItem(KindReviewComment, number, cm.ID)
 			o, err = n.pullComment(ctx, KindReviewComment, number, cm)
 		} else {
 			number, ok := numberFromURL(cm.IssueURL)
@@ -868,16 +878,20 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 				continue
 			}
 			b.units++
+			item = commentItem(KindIssue, number, cm.ID)
 			var parent rawIssue
 			parent, err = n.issue(ctx, g.s.Repo, number)
 			if err == nil {
+				if parent.PullRequest != nil {
+					item = commentItem(KindPullRequest, number, cm.ID)
+				}
 				if parent.PullRequest == nil && !g.s.TrackIssues {
 					continue
 				}
 				o, err = n.conversationComment(ctx, parent, cm)
 			}
 		}
-		if errors.Is(err, errGone) {
+		if errors.Is(err, errGone) || err != nil && n.skip(item, err) {
 			continue
 		}
 		reads := n.permissionReads()

@@ -134,6 +134,7 @@ var typescriptWire = map[string]any{
 	"PushResult":                            protocol.PushResult{},
 	"Scan":                                  protocol.Scan{},
 	"Snapshot":                              protocol.Snapshot{},
+	"UnreadItem":                            protocol.UnreadItem{},
 	"SourceDecl":                            protocol.SourceDecl{},
 	"IngressPushParams":                     protocol.IngressPushParams{},
 	"IngressReconcileParams":                protocol.IngressReconcileParams{},

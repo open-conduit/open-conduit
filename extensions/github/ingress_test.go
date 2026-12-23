@@ -1190,3 +1190,148 @@ func TestFailedScanAuthorsGitHubsAnswer(t *testing.T) {
 		t.Fatalf("rate limited page crossed as %+v (%v)", e, err)
 	}
 }
+
+// scanUnread runs a whole generation, like scan, and returns what it could
+// not read as well.
+func (f *fixture) scanUnread(t *testing.T) (map[string]extension.Observation, map[string]string) {
+	t.Helper()
+	out, unread := map[string]extension.Observation{}, map[string]string{}
+	scan := extension.Scan{Source: src}
+	for range 100 {
+		page, err := f.in.Reconcile(context.Background(), scan)
+		if err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+		for _, o := range page.Observations {
+			out[o.ID] = o
+		}
+		for _, u := range page.Unread {
+			unread[u.ID] = u.Code
+		}
+		if page.Complete {
+			return out, unread
+		}
+		scan.ScanID, scan.Cursor, scan.Checkpoint = page.ScanID, page.NextCursor, page.Checkpoint
+	}
+	t.Fatal("scan did not finish")
+	return nil, nil
+}
+
+// An issue moved to another repository is gone from this one: a PR that
+// names it, by branch or by reference, is on its own, from push and
+// reconcile alike.
+func TestTransferredIssueIsGone(t *testing.T) {
+	f := newFixture(t, "")
+	gone := f.fake.OpenIssue("Moved away", "", alice)
+	other := f.fake.OpenIssue("Still here", "", alice)
+	byRef := f.fake.OpenPull("Refers", "Refs #"+strconv.Itoa(gone), "topic", "sha-1", alice)
+	byBranch := f.fake.OpenPull("Branch", "", "agent/issue-"+strconv.Itoa(gone), "sha-2", alice)
+	f.fake.AddComment(byRef, alice, "a comment")
+	f.fake.TransferIssue(gone)
+	obs, unread := f.scanUnread(t)
+	if len(unread) != 0 {
+		t.Fatalf("a transferred issue was reported unread: %v", unread)
+	}
+	if _, ok := obs["issue/"+strconv.Itoa(other)]; !ok {
+		t.Fatal("the other issue was not observed")
+	}
+	for _, n := range []int{byRef, byBranch} {
+		o, ok := obs["pr/"+strconv.Itoa(n)]
+		if !ok || key(o) != gh.PullKey(n) {
+			t.Fatalf("PR %d naming a transferred issue: %v %+v", n, ok, o)
+		}
+		sameIdentity(t, "pull", onlyObservation(t, f.push(t, "pull_request", "d-"+strconv.Itoa(n), f.fake.PullHook("opened", n))), o)
+	}
+}
+
+// A renamed repository answers 301 for its issues too, and they are not
+// gone: a PR must not lose its issue over it.
+func TestRenamedRepositoryLosesNoIssue(t *testing.T) {
+	f := newFixture(t, "")
+	issue := f.fake.OpenIssue("Here", "", alice)
+	pr := f.fake.OpenPull("Fix", "Closes #"+strconv.Itoa(issue), "topic", "sha-1", alice)
+	body := f.fake.PullHook("opened", pr)
+	f.fake.RenameRepository()
+	d, err := gh.VerifyDelivery(secret, githubtest.Sign(secret, "pull_request", "d-1", body), body, f.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.in.Push(context.Background(), src, d); !gh.IsStatus(err, 301) {
+		t.Fatalf("push while renamed: %+v %v", res, err)
+	}
+	if _, err := f.in.Reconcile(context.Background(), extension.Scan{Source: src}); !gh.IsStatus(err, 301) {
+		t.Fatalf("scan of a renamed repository: %v", err)
+	}
+}
+
+// One item GitHub won't answer for costs only itself, whichever read fails.
+func TestUnreadableItemDoesNotStopTheScan(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		unread     []string
+		missing    []string
+	}{
+		{"issue history", "/issues/1/events", []string{"issue/1", "pr/3", "pr/3/comment/%c", "pr/3/review_comment/%i"}, []string{"issue/1", "pr/3"}},
+		{"referenced issue", "/issues/1", []string{"issue/1", "pr/3", "pr/3/comment/%c", "pr/3/review_comment/%i"}, []string{"issue/1", "pr/3"}},
+		{"reviews", "/pulls/3/reviews", []string{"pr/3/review"}, nil},
+		{"checks", "/commits/sha-3/", []string{"pr/3/checks"}, []string{"pr/3/checks"}},
+		{"mergeability", "/pulls/3", []string{"pr/3/review", "pr/3/conflicts"}, nil},
+		{"comment's parent", "/issues/3", []string{"issue/3/comment/%c"}, []string{"pr/3/comment/%c"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "")
+			f.fake.OpenIssue("One", "", alice)
+			f.fake.OpenIssue("Two", "", alice)
+			f.fake.ReopenIssue(1)
+			f.fake.OpenPull("Fix one", "Closes #1", "topic", "sha-3", alice)
+			f.fake.OpenPull("Fix two", "Closes #2", "topic-2", "sha-4", alice)
+			f.fake.SetCheck("sha-3", "build", "completed", "success")
+			f.fake.SetCheck("sha-4", "build", "completed", "success")
+			ids := strings.NewReplacer("%c", strconv.FormatInt(f.fake.AddComment(3, alice, "on three"), 10),
+				"%i", strconv.FormatInt(f.fake.AddReviewComment(3, alice, "inline", "a.go", 1), 10))
+			last := f.fake.AddComment(4, alice, "on four")
+			f.fake.FailNext("/repos/"+repo+tc.path, 1000)
+			obs, unread := f.scanUnread(t)
+			want := map[string]string{}
+			for _, id := range tc.unread {
+				want[ids.Replace(id)] = "http_502"
+			}
+			if !reflect.DeepEqual(unread, want) {
+				t.Errorf("unread %v; want %v", unread, want)
+			}
+			for _, id := range tc.missing {
+				if _, ok := obs[ids.Replace(id)]; ok {
+					t.Errorf("%s was observed", id)
+				}
+			}
+			for _, id := range []string{"issue/2", "pr/4", "pr/4/checks", "pr/4/comment/" + strconv.FormatInt(last, 10)} {
+				if _, ok := obs[id]; !ok {
+					t.Errorf("%s was not observed", id)
+				}
+			}
+		})
+	}
+}
+
+// A shared tracker the connection can't read, or that was renamed, would
+// leave every PR unread, so it fails the page with GitHub's answer instead
+// of being put down to one PR.
+func TestUnreadableTrackerFailsTheScan(t *testing.T) {
+	for _, status := range []int{403, 301} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			f := newFixture(t, `,"track_issues":false,"tracker":{"repo":"octo/tracker","namespace":"github/github.com/octo/tracker"}`)
+			f.fake.OpenPull("Fix", "Closes octo/tracker#7", "topic", "sha-1", alice)
+			f.fake.Answer("/repos/octo/tracker", status)
+			page, err := f.in.Reconcile(context.Background(), extension.Scan{Source: src})
+			for err == nil && !page.Complete {
+				page, err = f.in.Reconcile(context.Background(), extension.Scan{Source: src, ScanID: page.ScanID, Cursor: page.NextCursor, Checkpoint: page.Checkpoint})
+			}
+			if !gh.IsStatus(err, status) {
+				t.Fatalf("scan with a tracker answering %d: %v, unread %v", status, err, page.Unread)
+			}
+			if e := protocol.Encode(err); e.Code != "http_"+strconv.Itoa(status) {
+				t.Fatalf("crossed as %+v", e)
+			}
+		})
+	}
+}

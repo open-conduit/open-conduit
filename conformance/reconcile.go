@@ -29,13 +29,14 @@ type ReconcileCase struct {
 	Check func(ReconcileFactory) error
 }
 
-// ReconcileCases check that a host gets through a source that changes, or
-// stops answering, while it is being read.
+// ReconcileCases check that a host gets through a source that changes, stops
+// answering or has an item it can't read, while it is being read.
 func ReconcileCases() []ReconcileCase {
 	return []ReconcileCase{
 		{"item_changes_between_pages", reconcileItemChanges},
 		{"item_changes_in_every_scan", reconcileAlwaysChanging},
 		{"cursor_never_answers_again", reconcileDeadCursor},
+		{"item_never_readable", reconcileUnreadItem},
 	}
 }
 
@@ -76,6 +77,8 @@ type offsetList struct {
 	always func(*offsetList)
 	// refuse, when set, answers a call instead of the list.
 	refuse func(extension.Scan) error
+	// unread is an item the source lists but can't read.
+	unread string
 }
 
 func (l *offsetList) Spec() extension.IngressSpec {
@@ -107,6 +110,10 @@ func (l *offsetList) Reconcile(_ context.Context, s extension.Scan) (extension.S
 	}
 	end := min(offset+2, len(l.items))
 	for _, item := range l.items[min(offset, end):end] {
+		if item.id == l.unread {
+			page.Unread = append(page.Unread, extension.UnreadItem{ID: item.id, Code: "http_502", Message: "bad gateway"})
+			continue
+		}
 		page.Observations = append(page.Observations, item.observation())
 	}
 	if end < len(l.items) {
@@ -251,4 +258,34 @@ func reconcileDeadCursor(factory ReconcileFactory) error {
 	return reconcileUntil(factory(reconcileSource, l), "a source whose cursor expired", func(changed, _ map[string]bool) bool {
 		return changed["a@1"] && changed["d@1"]
 	})
+}
+
+// reconcileUnreadItem: an item the provider can't read, on the first page,
+// costs the source nothing else: the others' changes arrive, and the item,
+// known from before, isn't reported absent. Once it reads again its change
+// arrives, and an item that really went is reported.
+func reconcileUnreadItem(factory ReconcileFactory) error {
+	l := newOffsetList("a", "b", "c", "d")
+	h := factory(reconcileSource, l)
+	if err := reconcileUntil(h, "the first scan", func(changed, _ map[string]bool) bool { return changed["d@1"] }); err != nil {
+		return err
+	}
+	l.unread = "a"
+	l.items[0].version++
+	l.items[3].version++
+	if err := reconcileUntil(h, "a change beside an item that can't be read", func(changed, _ map[string]bool) bool { return changed["d@2"] }); err != nil {
+		return err
+	}
+	if _, absent, err := reconcileAccepted(h); err != nil || len(absent) != 0 {
+		return fmt.Errorf("items still in the source reported absent: %v %v", absent, err)
+	}
+	l.unread = ""
+	l.items = append(l.items[:1:1], l.items[2:]...) // b goes
+	if err := reconcileUntil(h, "an item that can be read again", func(changed, absent map[string]bool) bool { return changed["a@2"] && absent["b"] }); err != nil {
+		return err
+	}
+	if _, absent, err := reconcileAccepted(h); err != nil || len(absent) != 1 {
+		return fmt.Errorf("items still in the source reported absent: %v %v", absent, err)
+	}
+	return nil
 }

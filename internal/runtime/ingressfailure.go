@@ -30,8 +30,8 @@ const (
 	// extension.OperationError), such as an upstream API refusal.
 	IngressFailureProvider = "provider"
 	// IngressFailureScan: the provider answered, but the host can't take
-	// the scan as the whole source: it outgrew a limit, or an item changed
-	// while it was read.
+	// the scan as the whole source: it outgrew a limit, an item changed
+	// while it was read, or the provider could not read some items.
 	IngressFailureScan = "scan"
 )
 

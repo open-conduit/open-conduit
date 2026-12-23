@@ -472,9 +472,34 @@ type normalizer struct {
 	// the others, by record key: nil for someone not admitted.
 	commenters []commenter
 	standings  map[string]*standing
+	// unread are the items a scan page came to and could not read (skip).
+	unread []extension.UnreadItem
 }
 
 var errGone = errors.New("github object gone")
+
+// skip reports whether err is the fault of the one item being read, and if
+// so records it as unread, so the page carries on without it. A rate limit,
+// a refusal (401, or 403 for a repository the connection can't read), a
+// renamed repository (the 301 Client.transferred keeps) or a failed
+// connection would meet every item, so it fails the page instead.
+func (n *normalizer) skip(item string, err error) bool {
+	u := extension.UnreadItem{ID: item, Code: "unreadable"}
+	var status *StatusError
+	var limit *RateLimitError
+	switch {
+	case errors.As(err, &limit), IsStatus(err, http.StatusUnauthorized), IsStatus(err, http.StatusForbidden), IsStatus(err, http.StatusMovedPermanently):
+		return false
+	case errors.As(err, &status):
+		u.Code, u.Message = "http_"+strconv.Itoa(status.Status), status.Error()
+	case errors.Is(err, errUnreadable):
+		u.Message = err.Error()
+	default:
+		return false
+	}
+	n.unread = append(n.unread, u)
+	return true
+}
 
 // byConnection reports whether user is this connection's own App bot, the
 // identity its agents' writes (github.issue.create) go out as. Only a Bot
@@ -621,6 +646,9 @@ func (n *normalizer) reopenings(ctx context.Context, repo string, number int) ([
 		return r, nil
 	}
 	r, err := n.c.reopenings(ctx, repo, number)
+	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
+		return nil, errGone
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -792,12 +820,12 @@ func bodyLinks(s Settings, body string) []bodyLink {
 // is the PR-to-issue attachment, derived identically by push and reconcile.
 func (n *normalizer) pullKey(ctx context.Context, p rawPull) (domain.CorrelationKey, *IssueRef, error) {
 	if number, ok := n.pullIssue(p); ok {
+		var gen string
 		issue, err := n.issue(ctx, n.s.TrackerRepo, number)
 		if err == nil && issue.PullRequest == nil {
-			gen, _, _, err := n.generation(ctx, n.s.TrackerRepo, issue, p.CreatedAt)
-			if err != nil {
-				return domain.CorrelationKey{}, nil, err
-			}
+			gen, _, _, err = n.generation(ctx, n.s.TrackerRepo, issue, p.CreatedAt)
+		}
+		if err == nil && issue.PullRequest == nil {
 			return domain.CorrelationKey{Source: n.s.TrackerNS, ExternalID: IssueKey(number, gen)}, &IssueRef{Repo: n.s.TrackerRepo, Number: number}, nil
 		}
 		if err != nil && !errors.Is(err, errGone) {
@@ -878,23 +906,32 @@ func firstTime(ts ...*time.Time) time.Time {
 	return time.Time{}
 }
 
+// commentItem is the item ID of a comment or review. Items nest under their
+// issue or PR: the runtime publishes a generation's changes in lexical item
+// order, so a newly observed issue (which may create Work) precedes the
+// comments that become its input.
+func commentItem(kind string, number int, id int64) string {
+	parent, name := "pr/", "/comment/"
+	switch kind {
+	case KindIssue:
+		parent = "issue/"
+	case KindReview:
+		name = "/review/"
+	case KindReviewComment:
+		name = "/review_comment/"
+	}
+	return parent + strconv.Itoa(number) + name + strconv.FormatInt(id, 10)
+}
+
 func (n *normalizer) commentObservation(kind string, number int, c rawComment, key domain.CorrelationKey) (extension.Observation, error) {
 	typ, agent := commentType(c.Body, c.User)
 	created := firstTime(c.CreatedAt, c.SubmittedAt, c.UpdatedAt)
 	updated := firstTime(c.UpdatedAt, c.SubmittedAt, c.CreatedAt)
 	p := CommentPayload{Repo: n.s.Repo, ID: c.ID, Kind: kind, Number: number, Author: c.User.Login, AuthorType: c.User.Type,
 		Body: c.Body, URL: c.HTMLURL, CreatedAt: created, UpdatedAt: updated, Edited: updated.After(created), Agent: agent}
-	// Items nest under their issue or PR: the runtime publishes a generation's
-	// changes in lexical item order, so a newly observed issue (which may
-	// create Work) precedes the comments that become its input.
-	parent := "issue/" + strconv.Itoa(number)
-	if kind != KindIssue {
-		parent = "pr/" + strconv.Itoa(number)
-	}
-	item := parent + "/comment/" + strconv.FormatInt(c.ID, 10)
+	item := commentItem(kind, number, c.ID)
 	switch kind {
 	case KindReview:
-		item = parent + "/review/" + strconv.FormatInt(c.ID, 10)
 		// A review carries no commit: GitHub moves a review's commit_id to
 		// the PR's new head when a force-push drops the commit it was
 		// submitted on, and reviews have no original_commit_id to fall back
@@ -905,7 +942,6 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 		p.CreatedAt, p.UpdatedAt, p.Edited = created, created, false
 		updated = created
 	case KindReviewComment:
-		item = parent + "/review_comment/" + strconv.FormatInt(c.ID, 10)
 		// An inline comment is observed where it was made: commit_id and
 		// line follow the PR's head, so a push that moves the anchor would
 		// otherwise be a new version of an unchanged comment and hand it to
@@ -921,7 +957,7 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 		}
 	}
 	if updated.IsZero() {
-		return extension.Observation{}, errors.New("github comment without timestamps")
+		return extension.Observation{}, fmt.Errorf("%w: comment without timestamps", errUnreadable)
 	}
 	o, err := n.observation(item, typ, key, updated, SchemaComment, p)
 	if err == nil && typ == TypeCommentHuman && !p.Edited {

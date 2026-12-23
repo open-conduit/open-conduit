@@ -560,6 +560,15 @@ type Snapshot struct {
 	Checkpoint   string        `json:"checkpoint,omitempty"`
 	// NotBefore defers this same page until then (extension.Snapshot).
 	NotBefore *time.Time `json:"not_before,omitempty"`
+	// Unread are the items this page could not read (extension.Snapshot).
+	Unread []UnreadItem `json:"unread,omitempty"`
+}
+
+// UnreadItem is an item a reconcile page could not read, and why.
+type UnreadItem struct {
+	ID      string `json:"id"`
+	Code    string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 func FromSnapshot(s extension.Snapshot) Snapshot {
@@ -568,12 +577,18 @@ func FromSnapshot(s extension.Snapshot) Snapshot {
 		at := s.NotBefore.UTC()
 		out.NotBefore = &at
 	}
+	for _, u := range s.Unread {
+		out.Unread = append(out.Unread, UnreadItem(u))
+	}
 	return out
 }
 func (s Snapshot) Extension() extension.Snapshot {
 	out := extension.Snapshot{ScanID: s.ScanID, Observations: toObservations(s.Observations), NextCursor: s.NextCursor, Complete: s.Complete, Checkpoint: s.Checkpoint}
 	if s.NotBefore != nil {
 		out.NotBefore = *s.NotBefore
+	}
+	for _, u := range s.Unread {
+		out.Unread = append(out.Unread, extension.UnreadItem(u))
 	}
 	return out
 }
