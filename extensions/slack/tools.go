@@ -148,7 +148,7 @@ func refuse(code, format string, args ...any) error {
 func refusal(err error) error {
 	var op *extension.OperationError
 	var limit *RateLimitError
-	var api *APIError
+	api, refused := refusedBy(err)
 	switch {
 	case errors.As(err, &op):
 		return err
@@ -158,7 +158,7 @@ func refusal(err error) error {
 		return refuse("slack_rate_limited", "Slack's rate limit is in force until %s; try again after that", limit.Until.UTC().Format(time.RFC3339))
 	case errors.Is(err, ErrCredential):
 		return refuse("slack_credential", "the Slack connection's credential could not be used; report it as a problem")
-	case errors.As(err, &api):
+	case refused:
 		return refuse("slack_refused", "Slack refused the request (%s)", api.Code)
 	case errors.Is(err, ErrThreadTooLong):
 		return refuse("thread_too_long", "the thread is too long to read in full")

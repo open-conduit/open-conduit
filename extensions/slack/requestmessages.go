@@ -297,8 +297,7 @@ func (p *Projector) sendRequestMessage(ctx context.Context, w wanted) (bool, err
 			return false, nil
 		}
 		channel, ts, err := p.findRequestMessage(ctx, rec, marker)
-		var refused *APIError
-		if errors.As(err, &refused) {
+		if _, refused := refusedBy(err); refused {
 			// The DM can't be read (a token without im:read or
 			// im:history): it is sent again rather than found.
 			err, ts = nil, ""
@@ -345,15 +344,16 @@ func (p *Projector) sendRequestMessage(ctx context.Context, w wanted) (bool, err
 	rec = attempted
 	channel, ts, err := p.o.Client.PostMessageIn(ctx, Post{Channel: w.User, Text: w.text, Blocks: raws(blocks), Metadata: Marker(w.Work, "", w.ID)})
 	var limit *RateLimitError
-	var refused *APIError
+	refused, isRefused := refusedBy(err)
 	switch {
 	case errors.As(err, &limit), errors.Is(err, ErrCredential):
 		// Refused before Slack published anything: not ambiguous.
 		return true, errors.Join(err, p.recordRequestMessage(ctx, key, rec, messagePending, "", "", ""))
-	case errors.As(err, &refused):
+	case isRefused:
 		return true, errors.Join(err, p.recordRequestMessage(ctx, key, rec, messageFailed, "", "", refused.Code))
 	case err != nil:
-		// Ambiguous: the marker search decides after SearchDelay.
+		// Ambiguous (a lost answer, or a fault of Slack's own): the marker
+		// search decides after SearchDelay.
 		return true, err
 	}
 	return true, p.recordRequestMessage(ctx, key, rec, messagePosted, channel, ts, "")
@@ -393,8 +393,7 @@ func (p *Projector) resolveAttempted(ctx context.Context, rec requestMessage) (r
 	}
 	key := requestMessageKey(rec.ID)
 	channel, ts, err := p.findRequestMessage(ctx, rec, MarkerID(rec.ID))
-	var refused *APIError
-	if errors.As(err, &refused) {
+	if _, refused := refusedBy(err); refused {
 		// Unreadable (no im:read or im:history, which doctor warns of):
 		// whether it was posted can't be told, and asking again each
 		// pass would never tell, so it is closed as it stands.
