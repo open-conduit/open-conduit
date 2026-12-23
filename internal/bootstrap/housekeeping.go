@@ -109,6 +109,7 @@ func (d *daemon) housekeep(ctx context.Context, c *components) {
 		func() { d.collectArtifacts(ctx, c) },
 		d.pruneReported,
 		func() { d.sweepCredentials(ctx, c) },
+		func() { d.sweepIdempotency(ctx, c) },
 	}
 	for _, step := range steps {
 		if d.pace.pause(ctx) != nil {
@@ -130,6 +131,16 @@ func (d *daemon) sweepCredentials(ctx context.Context, c *components) {
 		if _, err := c.server.SweepOperators(ctx, toolbeltGrace, passLimit); ctx.Err() == nil {
 			d.report("operator_sweep", "", errorCode(err))
 		}
+	}
+}
+
+// sweepIdempotency deletes the management API's expired idempotency records.
+func (d *daemon) sweepIdempotency(ctx context.Context, c *components) {
+	if c.server == nil {
+		return
+	}
+	if _, err := c.server.SweepIdempotency(ctx, passLimit, d.pace.pause); ctx.Err() == nil {
+		d.report("idempotency_sweep", "", errorCode(err))
 	}
 }
 
