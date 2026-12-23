@@ -315,14 +315,19 @@ func TestCompactionPolicy(t *testing.T) {
 type fakeCompactor struct {
 	space    storage.Space
 	asked    int64
+	largest  int64
 	rebuilds int
 	err      error
 }
 
 func (c *fakeCompactor) Space(context.Context) (storage.Space, error) { return c.space, nil }
 func (c *fakeCompactor) Reclaim(_ context.Context, n int64) (int64, error) {
-	c.asked = n
-	return n, c.err
+	c.asked += n
+	c.largest = max(c.largest, n)
+	if c.err != nil {
+		return 0, c.err
+	}
+	return n, nil
 }
 func (c *fakeCompactor) Rebuild(context.Context) error {
 	c.rebuilds++
@@ -351,10 +356,14 @@ func TestCompactionRunsAndFailsQuietly(t *testing.T) {
 	}
 	failing := &fakeCompactor{space: storage.Space{TotalBytes: 100 * mib, FreeBytes: 40 * mib, Incremental: true}, err: storage.ErrCorrupt}
 	d.runCompaction(ctx, failing)
-	if failing.asked != 24*mib || d.reportedCode("database_compaction", "") == "" {
+	if failing.asked != compactPiece || d.reportedCode("database_compaction", "") == "" {
 		t.Fatalf("asked %d, reported %q", failing.asked, d.reportedCode("database_compaction", ""))
 	}
-	d.runCompaction(ctx, &fakeCompactor{space: storage.Space{TotalBytes: 100 * mib, FreeBytes: 40 * mib, Incremental: true}})
+	working := &fakeCompactor{space: storage.Space{TotalBytes: 100 * mib, FreeBytes: 40 * mib, Incremental: true}}
+	d.runCompaction(ctx, working)
+	if working.asked != 24*mib || working.largest > compactPiece {
+		t.Fatalf("asked for %d in pieces of up to %d", working.asked, working.largest)
+	}
 	if code := d.reportedCode("database_compaction", ""); code != "" {
 		t.Fatalf("still reported: %q", code)
 	}
@@ -483,4 +492,13 @@ func TestRebuildPrecedesPackages(t *testing.T) {
 	if rebuild < 0 || open < 0 || rebuild > open {
 		t.Fatalf("rebuild at %d, packages open at %d", rebuild, open)
 	}
+}
+
+func sqliteArchive(t *testing.T) (storage.EventArchive, error) {
+	t.Helper()
+	a, err := sqlite.ArchiveBackend.Open(context.Background(), filepath.Join(t.TempDir(), "archive"))
+	if err == nil {
+		t.Cleanup(func() { _ = a.Close() })
+	}
+	return a, err
 }

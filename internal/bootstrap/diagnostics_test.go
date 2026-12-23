@@ -174,6 +174,7 @@ func TestDiagnosticsCheckClearsOnRecovery(t *testing.T) {
 	store := &flakyStore{Store: inner, fail: true}
 	d.coord = store
 	d.report("telemetry", "", "record_failed")
+	d.current.Store(&components{scheduler: &runtime.Scheduler{}})
 	d.startReady(ctx)
 	if c := d.diagnosticsCheck(ctx); len(c.Items) != 1 || !strings.HasPrefix(c.Items[0], "kind=start id=- code=conflict") {
 		t.Fatalf("a failing start pass should show: %+v", c)

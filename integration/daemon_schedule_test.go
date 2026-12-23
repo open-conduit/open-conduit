@@ -239,7 +239,7 @@ func TestDaemonJobConcurrency(t *testing.T) {
 		r, err := d.c.Doctor(ctx, false)
 		c := check(r, "capacity")
 		if err != nil || c.Code != "waiting" || len(c.Items) != 1 || !strings.Contains(c.Detail, "jobs (settings.job_concurrency) 1/1 running") ||
-			!strings.Contains(c.Detail, "agent turns (settings.concurrency) 0/1 running") || !strings.Contains(c.Items[0], "waiting for jobs (settings.job_concurrency) 1/1 running") {
+			!strings.Contains(c.Detail, "agent turns (settings.concurrency) 0/1 running") || !strings.Contains(c.Items[0], "limit reached: jobs (settings.job_concurrency) 1/1 running") {
 			return false
 		}
 		waiting, _, _ = strings.Cut(c.Items[0], ":")

@@ -1385,11 +1385,11 @@ func pendingInputs(tx storage.Tx, work domain.ID) (out []QueuedInput, err error)
 	return out, nil
 }
 
-// QueuedWork is the set of Work with input queued, keyed by the identity
-// queueKey files each Work's input under. HasQueued answers for one Work.
-type QueuedWork map[string]bool
+// QueuedWork is the oldest input queued for each Work that has any, keyed by
+// the identity queueKey files the Work's input under.
+type QueuedWork map[string]QueuedInput
 
-// QueuedWorkInTx reads which Work has input queued in one List of the
+// QueuedWorkInTx reads each Work's oldest queued input in one List of the
 // queue, however many Work there are, where PendingInputsInTx for each
 // would be a read per Work (#1033). It never consumes input.
 func QueuedWorkInTx(tx storage.Tx) (QueuedWork, error) {
@@ -1399,14 +1399,26 @@ func QueuedWorkInTx(tx storage.Tx) (QueuedWork, error) {
 	}
 	out := QueuedWork{}
 	for _, entry := range entries {
-		if i := strings.IndexByte(entry.Key, '/'); i > 0 {
-			out[entry.Key[:i]] = true
+		i := strings.IndexByte(entry.Key, '/')
+		if i <= 0 {
+			continue
+		}
+		var input QueuedInput
+		if err = json.Unmarshal(entry.Value, &input); err != nil {
+			return nil, err
+		}
+		if oldest, ok := out[entry.Key[:i]]; !ok || input.Sequence < oldest.Sequence {
+			out[entry.Key[:i]] = input
 		}
 	}
 	return out, nil
 }
 
-func (q QueuedWork) HasQueued(work domain.ID) bool { return q[identity(string(work))] }
+// Oldest is the Work's oldest unread input, if it has any.
+func (q QueuedWork) Oldest(work domain.ID) (QueuedInput, bool) {
+	input, ok := q[identity(string(work))]
+	return input, ok
+}
 func (r *Router) PendingInputs(ctx context.Context, work domain.ID) (out []QueuedInput, err error) {
 	err = r.transact(ctx, nil, func(tx storage.Tx) error { var e error; out, e = pendingInputs(tx, work); return e })
 	return

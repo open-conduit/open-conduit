@@ -181,8 +181,9 @@ func (s *Scheduler) registerDeclaredWait(ctx context.Context, ref domain.LeaseRe
 // installPendingSubscriptions installs registered Waits' translated
 // dependencies through Subscribe (authorization, atomic install and
 // backscan). Refusals are recorded and never retried; storage errors leave
-// the entry for the next pass.
-func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int) error {
+// the entry for the next pass. It installs at least one, then stops at limit
+// or once more answers false.
+func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int, more func() bool) error {
 	var rows []storage.Entry
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		var er error
@@ -192,7 +193,7 @@ func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int) 
 		return err
 	}
 	for i, row := range rows {
-		if i >= limit {
+		if i >= limit || i > 0 && !more() {
 			break
 		}
 		var p pendingSubscriptions
@@ -1181,15 +1182,36 @@ func (s *Scheduler) authorizeAlias(ctx context.Context, sub subscription) error 
 	}
 	return s.options.AuthorizeAlias(ctx, AliasAuthorization{SourceScopeID: sub.Request.SourceScopeID, TargetScopeID: sub.TargetScopeID, Generation: s.options.Generation})
 }
+
+// SubscriptionPass is what one pass over the active subscriptions covered,
+// by Wait: those active when it began, and those it scanned.
+type SubscriptionPass struct {
+	Active, Scanned map[domain.ID]bool
+}
+
+// ReconcileSubscriptions is ReconcileSubscriptionsWhile with no bound but
+// limit.
 func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error {
+	_, err := s.ReconcileSubscriptionsWhile(ctx, limit, func() bool { return true })
+	return err
+}
+
+// ReconcileSubscriptionsWhile scans up to limit active subscriptions,
+// stopping early once more answers false. It scans at least one, and its
+// durable cursor starts the next pass after the last one scanned, so
+// however short each pass is, every subscription has its turn. One it leaves
+// behind accepted history keeps the daemon from being quiescent
+// (QuiescenceInTx), so that next pass comes.
+func (s *Scheduler) ReconcileSubscriptionsWhile(ctx context.Context, limit int, more func() bool) (SubscriptionPass, error) {
+	pass := SubscriptionPass{Active: map[domain.ID]bool{}, Scanned: map[domain.ID]bool{}}
 	if limit < 1 || limit > 200 {
-		return storage.ErrInvalid
+		return pass, storage.ErrInvalid
 	}
 	if err := s.indexSubscriptions(ctx); err != nil {
-		return err
+		return pass, err
 	}
-	if err := s.installPendingSubscriptions(ctx, limit); err != nil {
-		return err
+	if err := s.installPendingSubscriptions(ctx, limit, more); err != nil {
+		return pass, err
 	}
 	var rows []activeSubscription
 	var cursor string
@@ -1209,7 +1231,7 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 		}
 		return er
 	}); err != nil {
-		return err
+		return pass, err
 	}
 	ordered := make([]activeSubscription, 0, len(rows))
 	for _, row := range rows {
@@ -1223,6 +1245,9 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 		}
 	}
 	rows = ordered
+	for _, row := range rows {
+		pass.Active[row.sub.Request.WaitID] = true
+	}
 	count := 0
 	var unanswered []error
 	// down is the namespaces whose filter couldn't be reached in this pass:
@@ -1241,14 +1266,14 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 			}
 			continue
 		}
-		if count >= limit {
+		if count >= limit || count > 0 && !more() {
 			break
 		}
 		count++
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
 			return putJSON(tx, waitNamespace, "subscription_cursor", row.key)
 		}); err != nil {
-			return err
+			return pass, err
 		}
 		failed, err := s.reconcileSubscription(ctx, row.key, sub)
 		if errors.Is(err, ErrDependencyArchiveUnavailable) {
@@ -1256,8 +1281,9 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 			continue
 		}
 		if err != nil {
-			return err
+			return pass, err
 		}
+		pass.Scanned[sub.Request.WaitID] = true
 		for _, f := range failed {
 			unanswered = append(unanswered, f)
 			if f.Held && f.Unreachable {
@@ -1272,10 +1298,10 @@ func (s *Scheduler) ReconcileSubscriptions(ctx context.Context, limit int) error
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
 			return putJSON(tx, waitNamespace, "subscription_cursor", rows[skipped-1].key)
 		}); err != nil {
-			return err
+			return pass, err
 		}
 	}
-	return errors.Join(unanswered...)
+	return pass, errors.Join(unanswered...)
 }
 
 // reconcileSubscriptionInTx scans the subscription's source from its

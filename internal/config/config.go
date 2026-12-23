@@ -157,6 +157,10 @@ type Settings struct {
 	// no store of its own (settings.secret_store): zero for the keyring,
 	// falling back to the secrets file.
 	SecretStore SecretStoreSettings
+	// StartFirst names, in order, the Work to start before the rest when
+	// slots are short (settings.start_first); none means the longest
+	// waiting starts first.
+	StartFirst []StartFirst
 }
 
 // SecretStoreSettings are settings.secret_store: Scheme is keyring, file
@@ -233,6 +237,14 @@ type PackageSettings struct {
 func (s Settings) PackagePassEnv(name string) []string {
 	return slices.Clone(s.Extensions[name].PassEnv)
 }
+
+// StartFirst is one entry of settings.start_first: Work in Scope or its
+// descendants, Work whose oldest unread input Binding takes, or both. An
+// empty field matches any.
+type StartFirst struct{ Scope, Binding string }
+
+// MaxStartFirst bounds settings.start_first.
+const MaxStartFirst = 64
 
 // Budget is one usage limit: at most Max of Unit per Work, per scope or
 // across every scope (Per), over the Work's life or each UTC day or week
@@ -706,7 +718,7 @@ func (c *checker) document(n *node) *Document {
 	return doc
 }
 func (c *checker) settings(n *node) Settings {
-	s := Settings{4, 0, 900, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil, SecretStoreSettings{}}
+	s := Settings{4, 0, 900, 3600, 20, []int{300, 600}, 32, 128, 4, DefaultKeptFinishedDays, 0, 0, Webhooks{}, nil, nil, BackupSettings{}, nil, SecretStoreSettings{}, nil}
 	fields := []struct {
 		key string
 		dst *int
@@ -715,7 +727,7 @@ func (c *checker) settings(n *node) Settings {
 		{"causal_max_depth", &s.CausalMaxDepth}, {"causal_per_minute", &s.CausalPerMinute},
 		{"job_concurrency", &s.JobConcurrency}, {"kept_finished_days", &s.KeptFinishedDays},
 		{"archive_finished_days", &s.ArchiveFinishedDays}, {"archive_unmatched_days", &s.ArchiveUnmatchedDays}}
-	names := []string{"retry_delays_seconds", "webhooks", "budgets", "extensions", "backup", "extension_trust", "secret_store"}
+	names := []string{"retry_delays_seconds", "webhooks", "budgets", "extensions", "backup", "extension_trust", "secret_store", "start_first"}
 	for _, f := range fields {
 		names = append(names, f.key)
 	}
@@ -746,6 +758,7 @@ func (c *checker) settings(n *node) Settings {
 	}
 	s.Webhooks = c.webhooks(n.field("webhooks"))
 	s.Budgets = c.budgets(n.field("budgets"))
+	s.StartFirst = c.startFirst(n.field("start_first"))
 	s.Extensions = c.packages(n.field("extensions"))
 	s.Backup = c.backupSettings(n.field("backup"))
 	s.ExtensionTrust = c.extensionTrust(n.field("extension_trust"))
@@ -947,6 +960,40 @@ func (c *checker) budgets(n *node) []Budget {
 		}
 		seen[key] = true
 		out = append(out, b)
+	}
+	return out
+}
+
+// startFirst checks settings.start_first offline; that a named scope exists
+// is checked with the scope graph.
+func (c *checker) startFirst(n *node) []StartFirst {
+	const path = "settings/start_first"
+	if n == nil || !c.typed(n, path, kArray, "array") {
+		return nil
+	}
+	if len(n.items) > MaxStartFirst {
+		c.fail(path, "invalid_value", fmt.Sprintf("at most %d entries are allowed", MaxStartFirst))
+	}
+	out := []StartFirst{}
+	for i, item := range n.items {
+		p := ptr(path, i)
+		if !c.object(item, p, nil, "scope", "binding") {
+			continue
+		}
+		var f StartFirst
+		if v := item.field("scope"); v != nil {
+			f.Scope, _ = c.str(v, p+"/scope", idPattern)
+		}
+		if v := item.field("binding"); v != nil {
+			f.Binding, _ = c.str(v, p+"/binding", idPattern)
+		}
+		switch {
+		case item.field("scope") == nil && item.field("binding") == nil:
+			c.fail(p, "invalid_value", "name a scope, a binding or both")
+		case slices.Contains(out, f):
+			c.fail(p, "duplicate_value", "an earlier entry already names this Work")
+		}
+		out = append(out, f)
 	}
 	return out
 }
@@ -1417,6 +1464,21 @@ func (d *Document) normalized(redact bool) any {
 			list = append(list, m)
 		}
 		settings["budgets"] = list
+	}
+	// Likewise start_first.
+	if len(s.StartFirst) > 0 {
+		list := []any{}
+		for _, f := range s.StartFirst {
+			m := map[string]any{}
+			if f.Scope != "" {
+				m["scope"] = f.Scope
+			}
+			if f.Binding != "" {
+				m["binding"] = f.Binding
+			}
+			list = append(list, m)
+		}
+		settings["start_first"] = list
 	}
 	// Only a changed kept_finished_days joins the hash, so configurations
 	// written before it keep their generation hash.
