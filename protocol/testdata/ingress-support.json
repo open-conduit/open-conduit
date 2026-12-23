@@ -24,6 +24,7 @@
     "checks": [{"name": "chat"}, {"name": "chat-auth", "deep": true}],
     "setup": {"type": "chat", "summary": "Connect a chat workspace and a support channel.", "usage": "[--channel C] [--receiver socket|http]"},
     "render": true,
+    "describe_events": true,
     "playbooks": "playbooks"
   }
 }

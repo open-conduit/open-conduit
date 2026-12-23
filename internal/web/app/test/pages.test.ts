@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
 import type { Panel, View } from "../src/types.ts";
-import { ago, count, long, share } from "../src/words.ts";
+import { ago, count, long, share, spell } from "../src/words.ts";
 
 const bundle = await build({
   absWorkingDir: `${import.meta.dirname}/..`,
@@ -77,26 +77,87 @@ test("Needs you asks the question with a form the server takes", async () => {
   );
 });
 
-test("a Work's page reads as what woke it and what it waits for", async () => {
+test("a Work's page leads with what was asked, what came of it and what is next", async () => {
   const seen = text(await page("waiting", "/work?id=w-wait"));
-  has(
-    seen,
-    "Agent time 1h 29m",
-    "Runs 3",
-    "Wakes on Review submitted Checks failed Pull request merged",
-    "Then waited for review of PR #221",
-  );
-  // Latest first.
-  assert.ok(seen.indexOf("Waited 7h 40m") < seen.indexOf("Issue assigned"));
+  const order = [
+    "What was asked",
+    "Priya opened issue #214",
+    "What came of it",
+    "The agent commented on PR #221",
+    "Done: the PDF and the email both use",
+    "What happens next",
+    "Waiting for review of PR #221",
+    "Any of these starts it again",
+    "Conversation",
+    "The agent opened PR #221",
+    "Waited 2 hours for checks on PR #221",
+    "Checks failed on PR #221: test",
+    "Tom asked for changes to PR #221",
+    "Send a message",
+    "Agents ran 1h 29m of 14h, in 3 runs.",
+  ];
+  let at = -1;
+  for (const want of order) {
+    const i = seen.indexOf(want, at + 1);
+    assert.ok(i > at, `${want} is missing or out of order:\n${seen}`);
+    at = i;
+  }
+  // Told once, though its source reported it again after a push.
+  assert.equal(seen.split("The agent opened PR #221").length, 2);
+  // An event nobody describes and that started nothing is in Events alone.
+  assert.ok(!seen.includes("GitHub push"));
   has(
     text(await page("waiting", "/work?id=w-wait&tab=events")),
     "github.checks.failed",
+    "github.push",
     "mentions : not a comment",
   );
 });
 
+test("what people wrote is shown, never run", async () => {
+  const html = await page("waiting", "/work?id=w-wait");
+  has(html, "&lt;b&gt;email&lt;/b&gt;");
+  assert.ok(!html.includes("<b>email"));
+});
+
+test("an answer in Slack leads, and a failure on the way says it didn't matter", async () => {
+  const html = await page("idle", "/work?id=w-idle");
+  const seen = text(html);
+  has(
+    seen,
+    "Alice wrote in Slack",
+    "The agent replied in Slack",
+    "Pick CSV",
+    "The agent ran for 20s and failed.",
+    "The container was unavailable",
+    "It was tried again 2 minutes later, and that run finished.",
+    "Agents ran 1m of 11 days, in 2 runs.",
+  );
+  assert.ok(seen.indexOf("Pick CSV") < seen.indexOf("What happens next"));
+  assert.ok(!seen.includes("Tried again after"));
+  has(html, 'action="/work/message"', 'name="work" value="w-idle"');
+});
+
+test("Work started by hand reads from its task to its report", async () => {
+  const html = await page("byhand", "/work?id=w-hand");
+  has(
+    text(html),
+    "priya asked for this",
+    "Find the feature flags that no code reads any more",
+    "4 of the 37 flags are never read",
+    "Nothing more. Finished 47h ago.",
+  );
+  // It has ended, so nothing reads a message.
+  assert.ok(!html.includes('action="/work/message"'));
+});
+
 test("every state says what is happening and what to do", async () => {
-  has(text(await page("running")), "Running", "Started 8m ago");
+  has(
+    text(await page("running")),
+    "An agent is working on it now",
+    "Started 8m ago",
+    "The agent reads it when this run ends.",
+  );
   has(
     text(await page("failed")),
     "Retries used up after 3 failures",
@@ -106,19 +167,26 @@ test("every state says what is happening and what to do", async () => {
   const idle = text(await page("idle"));
   has(
     idle,
-    "Finished its turn",
-    "Answered in the thread",
-    "The next Slack event for it starts a run.",
+    "Nothing is left to do",
+    "It runs again when something new comes in from Slack.",
     "Idle Work has no wait to wake",
   );
-  assert.ok(!/Waiting|No wait condition/.test(idle), idle);
-  has(text(await page("finished")), "Finished 3d ago", "Merged in #203.");
-  has(text(await page("asking")), "Which way?", "Send");
+  assert.ok(!/Waiting/.test(idle), idle);
+  has(text(await page("finished")), "Merged in #203.", "Finished 3d ago");
+  const asking = await page("asking");
+  has(text(asking), "It needs an answer from you", "Which way?", "Send");
+  // The answer goes in the question's form, not beside it.
+  assert.ok(!asking.includes('action="/work/message"'));
   has(text(await page("missing")), "No such Work");
 });
 
 test("a launch under way shows its steps", async () => {
-  has(text(await page("launching")), "Starting.", "workspace", "running");
+  has(
+    text(await page("launching")),
+    "The agent is starting.",
+    "workspace",
+    "running",
+  );
 });
 
 test("an awaited action no panel shows is still offered", async () => {
@@ -155,6 +223,7 @@ test("times and counts", () => {
     [45_000, 6 * 6e4, 91 * 6e4, 600 * 6e4, 12 * 864e5].map(long),
     ["45s", "6m", "1h 31m", "10h", "12d"],
   );
+  assert.deepEqual([60_000, 11 * 864e5].map(spell), ["1m", "11 days"]);
   assert.equal(ago(1000, 2000), "just now");
   assert.deepEqual(
     [share(0, 9), share(1, 9999), share(1, 9)],

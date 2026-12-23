@@ -55,7 +55,6 @@ type repairNote struct {
 
 // facts are the sidebar's.
 type facts struct {
-	ScopeName  string
 	Route      string
 	Handler    string
 	Policy     string
@@ -86,7 +85,8 @@ func (s *Server) workPage(w http.ResponseWriter, r *http.Request) {
 	d, errs := s.workData(ctx, work)
 	p.Title = d.W.Label()
 	p.Err = strings.Join(errs, "\n")
-	s.showView(w, r, p, view{Work: s.rows(ctx, r).detail(d, s.cachedWorld(ctx, false).Works)})
+	wd := s.cachedWorld(ctx, false)
+	s.showView(w, r, p, view{Work: s.rows(ctx, r, wd.Scopes).detail(d, wd.Works)})
 }
 
 // workMissing is the page for an ID the daemon does not know.
@@ -132,7 +132,11 @@ func (s *Server) workData(ctx context.Context, work client.Work) (workData, []st
 	go func() {
 		defer wg.Done()
 		var err error
-		events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsWithRoutes)
+		events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsDescribed)
+		if badFilter(err) {
+			// A daemon that can't describe Events: they go by their types.
+			events, err = listAll(ctx, url.Values{"work_id": {work.ID}, "limit": {"200"}}, s.src.EventsWithRoutes)
+		}
 		if tooOld(err) || badFilter(err) {
 			// A daemon older than the list form: the first event's route
 			// names the Work's route, and the others go unexplained.
@@ -211,10 +215,10 @@ func repairOf(v workView) *repairNote {
 	return n
 }
 
-// factsOf fills the sidebar from the configuration: the scope's name and
-// the route the Work's events took, with its handler and policy.
+// factsOf fills the sidebar from the configuration: the route the Work's
+// events took, with its handler and policy.
 func factsOf(v workView, cfg client.Config, ok bool) facts {
-	f := facts{ScopeName: v.ScopeID, Generation: cfg.Generation}
+	f := facts{Generation: cfg.Generation}
 	if t := v.Last(); t != nil && t.ConfigGeneration != "" {
 		f.Generation = t.ConfigGeneration
 	}
@@ -229,9 +233,6 @@ func factsOf(v workView, cfg client.Config, ok bool) facts {
 		for _, sc := range cfg.Scopes {
 			if sc.ID != v.ScopeID {
 				continue
-			}
-			if sc.Name != "" {
-				f.ScopeName = sc.Name
 			}
 			for _, r := range sc.Routes {
 				if r.Name == f.Route {

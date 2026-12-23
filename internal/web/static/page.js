@@ -8,9 +8,19 @@
 (() => {
   const NEAR = 80;
   const page = document.documentElement;
-  const atEnd = () => window.innerHeight + window.scrollY >= page.scrollHeight - NEAR;
+  // The end is the conversation's, not the page's: on a narrow screen the
+  // session's details follow it, and the newest message, the changes to
+  // decide and the message box are what the operator needs to see.
+  const end = () => {
+    const c = document.querySelector(".convo");
+    if (!c) return null;
+    const under = parseFloat(getComputedStyle(c.querySelector(".convo-foot")).bottom) || 0;
+    const y = c.getBoundingClientRect().bottom + window.scrollY + under - window.innerHeight;
+    return Math.max(0, Math.min(y, page.scrollHeight - window.innerHeight));
+  };
+  const atEnd = () => { const y = end(); return y !== null && Math.abs(window.scrollY - y) <= NEAR; };
   // With no session open there is no conversation to follow.
-  const toEnd = () => { if (document.querySelector(".convo")) window.scrollTo(0, page.scrollHeight); };
+  const toEnd = () => { const y = end(); if (y !== null) window.scrollTo(0, y); };
   let pinned = true;
   window.addEventListener("scroll", () => { pinned = atEnd(); }, { passive: true });
   document.addEventListener("live:redrawn", () => { if (pinned) toEnd(); });

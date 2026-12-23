@@ -85,6 +85,13 @@ func (f *fake) EventsWithRoutes(_ context.Context, q url.Values) (client.Page[cl
 	}
 	return client.Page[client.Event]{Items: out}, nil
 }
+func (f *fake) EventsDescribed(ctx context.Context, q url.Values) (client.Page[client.Event], error) {
+	return f.EventsWithRoutes(ctx, q)
+}
+func (f *fake) SubmitEvent(_ context.Context, r client.EventRequest, key string) (client.Event, error) {
+	f.controls = append(f.controls, "event:"+r.Type+" "+r.ScopeID+"/"+r.WorkID+" "+string(r.Data.Data))
+	return client.Event{ID: "evt_message"}, nil
+}
 func (f *fake) TraceRoute(_ context.Context, scope string, e client.TraceEvent) (client.RouteTrace, error) {
 	f.traced = append(f.traced, scope+" "+e.Type)
 	if f.trace == nil {

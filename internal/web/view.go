@@ -182,11 +182,15 @@ func menuOf(w workView, pinned, back string) []menuItem {
 type workRow struct {
 	// Asked changes whenever an agent has run again, so what a person was
 	// typing for one question is never sent as the answer to the next.
-	Asked     string `json:"asked,omitempty"`
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Ref       string `json:"ref"`
+	Asked string `json:"asked,omitempty"`
+	ID    string `json:"id"`
+	Title string `json:"title"`
+	// Ref is the source's short name for the Work, else the source, when
+	// the scope's name doesn't say it already.
+	Ref string `json:"ref"`
+	// Scope is the scope's ID, for links, and ScopeName what to call it.
 	Scope     string `json:"scope"`
+	ScopeName string `json:"scope_name"`
 	Requester string `json:"requester,omitempty"`
 	Group     string `json:"group"`
 	Kind      string `json:"kind"`
@@ -204,18 +208,19 @@ type workRow struct {
 	Held     bool      `json:"held,omitempty"`
 }
 
-// rowMaker builds rows for one request: the sources' names and the scopes'
-// bindings are read as the person it is for.
+// rowMaker builds rows for one request: the sources' and scopes' names and
+// the scopes' bindings are read as the person it is for.
 type rowMaker struct {
 	label    func(string) string
+	scope    func(id string) string
 	bindings func(scope string) []client.Binding
 	back     string
 	now      time.Time
 }
 
-func (s *Server) rows(ctx context.Context, r *http.Request) rowMaker {
+func (s *Server) rows(ctx context.Context, r *http.Request, scopes []client.Scope) rowMaker {
 	known := map[string][]client.Binding{}
-	return rowMaker{label: s.labeler(ctx), back: pageURL(r), now: s.opts.Now(), bindings: func(scope string) []client.Binding {
+	return rowMaker{label: s.labeler(ctx), scope: scopeNamer(scopes), back: pageURL(r), now: s.opts.Now(), bindings: func(scope string) []client.Binding {
 		b, ok := known[scope]
 		if !ok {
 			b = s.scopeBindings(ctx, scope)
@@ -226,12 +231,12 @@ func (s *Server) rows(ctx context.Context, r *http.Request) rowMaker {
 }
 
 func (m rowMaker) row(w workView) workRow {
-	r := workRow{ID: w.ID, Title: w.Title, Ref: w.Ref, Scope: w.ScopeID, Group: w.Disp.Group, Kind: w.Disp.Kind, Label: w.Disp.Label, Line: m.line(w), Since: millis(w.Disp.Since), Life: lifeOf(w, m.now), Holdable: holdable(w), Held: w.Hold != nil}
+	r := workRow{ID: w.ID, Title: w.Title, Ref: w.Ref, Scope: w.ScopeID, ScopeName: m.scope(w.ScopeID), Group: w.Disp.Group, Kind: w.Disp.Kind, Label: w.Disp.Label, Line: m.line(w), Since: millis(w.Disp.Since), Life: lifeOf(w, m.now), Holdable: holdable(w), Held: w.Hold != nil}
 	if n := len(w.Turns); n > 0 {
 		r.Asked = strconv.Itoa(w.Turns[n-1].Number) + "." + strconv.Itoa(len(w.Turns[n-1].Segments))
 	}
 	if r.Ref == "" {
-		r.Ref = m.label(w.Source)
+		r.Ref = besides(r.ScopeName, m.label(w.Source))
 	}
 	if w.Display != nil {
 		r.Requester = w.Display.Requester

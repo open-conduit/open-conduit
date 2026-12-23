@@ -291,7 +291,7 @@ func TestAnExtensionActionFromTheMenu(t *testing.T) {
 // Work that stopped has the repair as its primary action, and Work waiting
 // for a person links to the question.
 func TestMenuOffersActionsThenControls(t *testing.T) {
-	m := rowMaker{label: testLabel, bindings: func(string) []client.Binding { return nil }, back: "/", now: testNow}
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil), bindings: func(string) []client.Binding { return nil }, back: "/", now: testNow}
 	failed := boundRun("w1", 2, "failed", "agent")
 	failed.Retry = &client.RetryStatus{Exhausted: true}
 	w := viewWork("ready", false, failed)

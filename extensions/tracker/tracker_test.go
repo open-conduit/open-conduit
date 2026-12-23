@@ -87,8 +87,8 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	other := CommentPayload{Issue: "ENG-1", ID: "c3", Agent: &Agent{Work: "w9"}}
 	// The connection's agent account wrote it, with no Work in a mark.
 	account := CommentPayload{Issue: "ENG-1", ID: "c4", Agent: &Agent{}}
-	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, own, "issue/ENG-1"), w, domain.Route{}); d.Match {
-		t.Fatal("own note handed back")
+	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, own, "issue/ENG-1"), w, domain.Route{}); !d.Match || d.Deliver != extension.DeliverNone {
+		t.Fatal("own note not kept in the history alone")
 	}
 	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, account, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("the agent account's note handed back")
@@ -98,6 +98,26 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	}
 	if d := match(event(t, tt.CommentBot, tt.SchemaComment, human, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("bot comments are never input")
+	}
+	mine := domain.Work{ID: "w1"}
+	posted := func(_ *Agent, id string) domain.ID { return map[string]domain.ID{"c2": "w1", "c3": "w9"}[id] }
+	for name, c := range map[string]struct {
+		id, author, work string
+		speaker          extension.EventSpeaker
+		as               string
+	}{
+		"own note":            {"c2", "Robot", "w1", extension.SpeakerWork, ""},
+		"another Work's":      {"c3", "Robot", "w9", extension.SpeakerOther, "Another agent"},
+		"a copied mark":       {"c5", "Mallory", "w1", extension.SpeakerPerson, "Mallory"},
+		"the agent's account": {"c6", "Robot", "", extension.SpeakerOther, "Robot"},
+	} {
+		p := CommentPayload{Issue: "ENG-1", ID: c.id, Author: c.author, Body: "Done.", Agent: &Agent{Work: c.work}}
+		if d, ok := DescribeEvent("linear", mine, event(t, tt.CommentAgent, tt.SchemaComment, p, "issue/ENG-1").Event, posted); !ok || d.Validate() != nil || d.Speaker != c.speaker || d.Author != c.as || d.Text != "Done." {
+			t.Errorf("%s described %+v", name, d)
+		}
+	}
+	if d, ok := DescribeEvent("linear", mine, event(t, tt.IssueOpen, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", Author: "Ada", URL: "https://linear.app/x"}, "issue/ENG-1").Event, posted); !ok || d.Validate() != nil || d.Author != "Ada" || d.Summary != "opened ENG-1" || d.Text != "Fix it" || len(d.Links) != 1 {
+		t.Fatalf("issue described %+v", d)
 	}
 	// A manual claim overrides labels but only an operator makes one.
 	claim := event(t, tt.ClaimRequested, "", nil, "issue/ENG-1")

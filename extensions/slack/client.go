@@ -126,9 +126,13 @@ const (
 	nameRetry = 5 * time.Minute
 )
 
+// userName is what users.info last said of a person: their name, and
+// whether the latest read, at at, failed. A failed read keeps the name an
+// earlier one gave.
 type userName struct {
-	name string
-	at   time.Time
+	name   string
+	at     time.Time
+	failed bool
 }
 
 // NewClient binds connection config to a secret resolver.
@@ -609,15 +613,20 @@ func (c *Client) Self(ctx context.Context) (Identity, error) {
 
 // UserName is the name a person goes by in the workspace (users.info, with
 // users:read): their display name, else their full name, else their user
-// name. It is kept for nameTTL; "" when it can't be read, which is kept
-// for nameRetry so a person nobody can name costs one call in a while.
+// name. It is kept for nameTTL. When it can't be read, the name last read
+// ("" for none) stands for nameRetry, so a person nobody can name costs one
+// call in a while.
 func (c *Client) UserName(ctx context.Context, user string) string {
 	c.mu.Lock()
-	if n, ok := c.names[user]; ok && (n.name != "" && c.now().Sub(n.at) < nameTTL || n.name == "" && c.now().Sub(n.at) < nameRetry) {
-		c.mu.Unlock()
-		return n.name
-	}
+	known, ok := c.names[user]
 	c.mu.Unlock()
+	keep := nameTTL
+	if known.failed {
+		keep = nameRetry
+	}
+	if ok && c.now().Sub(known.at) < keep {
+		return known.name
+	}
 	var out struct {
 		User struct {
 			Name     string `json:"name"`
@@ -641,9 +650,21 @@ func (c *Client) UserName(ctx context.Context, user string) string {
 	if c.names == nil {
 		c.names = map[string]userName{}
 	}
-	c.names[user] = userName{name, c.now()}
+	failed := name == ""
+	if failed {
+		name = known.name
+	}
+	c.names[user] = userName{name: name, at: c.now(), failed: failed}
 	c.mu.Unlock()
 	return name
+}
+
+// KnownName is the name UserName last read for a person, "" for none. It
+// calls nothing.
+func (c *Client) KnownName(user string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.names[user].name
 }
 
 // Grants reports whether the identity's token was granted scope. Scopes

@@ -1624,7 +1624,7 @@ export type RouteInput = Infer<typeof RouteInput>;
  * kind open new Work; attach_keys add correlation keys to it; display
  * replaces what the Work shows. deliver is absent to queue the Event on
  * the route's binding, "none" to only attach, "current" to queue it on the
- * binding the Work runs on.
+ * binding the Work runs on. wake wakes waiting Work whatever it waits for.
  */
 export const RouteDecision = t.object(
   {
@@ -1639,6 +1639,7 @@ export const RouteDecision = t.object(
     successor: t.optional(t.boolean()),
     deliver: t.optional(t.string()),
     renew: t.optional(t.boolean()),
+    wake: t.optional(t.boolean()),
   },
   open,
 );
@@ -3653,6 +3654,8 @@ export const Provides = t.object(
     start_gate: t.optional(t.boolean()),
     // Renders its own families for agent prompts (event.render).
     render: t.optional(t.boolean()),
+    // Says what its own families' Events are to a person reading a Work's history (event.describe).
+    describe_events: t.optional(t.boolean()),
     // Wait target kinds it resolves (target.resolve).
     targets: t.optional(t.array(t.string())),
     // Told when an execution's container segment ends (segment.ended).
@@ -3980,6 +3983,36 @@ export const EventRenderResult = t.object(
   open,
 );
 export type EventRenderResult = Infer<typeof EventRenderResult>;
+
+export const EventDescribeParams = t.object(
+  {
+    work: Work,
+    events: t.nullable(t.array(Event)),
+  },
+  open,
+);
+export type EventDescribeParams = Infer<typeof EventDescribeParams>;
+
+export const EventDescription = t.object(
+  {
+    event_id: t.string(),
+    speaker: t.optional(t.string()),
+    author: t.optional(t.string()),
+    summary: t.string(),
+    text: t.optional(t.string()),
+    links: t.optional(t.array(PanelLink)),
+  },
+  open,
+);
+export type EventDescription = Infer<typeof EventDescription>;
+
+export const EventDescribeResult = t.object(
+  {
+    descriptions: t.optional(t.array(EventDescription)),
+  },
+  open,
+);
+export type EventDescribeResult = Infer<typeof EventDescribeResult>;
 
 export const EventRenderOwnedParams = t.object(
   {

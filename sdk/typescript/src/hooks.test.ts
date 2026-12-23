@@ -524,6 +524,43 @@ test("render is declared and renders its own families, falling back to the host'
   h.close();
 });
 
+test("describe is declared and describes its own families, falling back to the type otherwise", async () => {
+  const ext = base().describe((e, work) =>
+    e.type === "acme.tick"
+      ? {
+          speaker: "work",
+          summary: `ticked for ${work.id}`,
+          links: [{ label: "Clock", url: "https://example.com/clock" }],
+        }
+      : undefined,
+  );
+  assert.equal(ext.manifest.provides.describe_events, true);
+  const h = await testHost(ext);
+  const work = {
+    id: "w1",
+    scope_id: "eng",
+    kind: "acme.work",
+    state: "running",
+    correlation_keys: null,
+    context: {},
+    revision: 1,
+    created_at: testStart,
+    updated_at: testStart,
+  };
+  assert.deepEqual(await h.describe(tick(testStart), work), {
+    event_id: tick(testStart).id,
+    speaker: "work",
+    summary: "ticked for w1",
+    links: [{ label: "Clock", url: "https://example.com/clock" }],
+  });
+  // The negative control: another family.
+  assert.equal(
+    await h.describe({ ...tick(testStart), type: "github.pr.merged" }, work),
+    undefined,
+  );
+  h.close();
+});
+
 test("act, actions and requests need the action.submit permission and the extension's scopes", async () => {
   const submitted: unknown[] = [];
   const ext = extension("desk", {

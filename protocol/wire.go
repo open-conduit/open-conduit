@@ -624,6 +624,9 @@ type RouteDecision struct {
 	// Renew, on a match for input of Work whose automatic retries are
 	// spent, gives it a fresh retry budget (extension.RouteDecision.Renew).
 	Renew bool `json:"renew,omitempty"`
+	// Wake, on a match that queues the Event, wakes the Work from any Wait,
+	// whatever it matches (extension.RouteDecision.Wake).
+	Wake bool `json:"wake,omitempty"`
 }
 
 func fromGrants(gs []domain.BindingGrant) []BindingGrant {
@@ -643,7 +646,7 @@ func toGrants(gs []BindingGrant) []domain.BindingGrant {
 }
 
 func FromRouteDecision(d extension.RouteDecision) RouteDecision {
-	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew}
+	out := RouteDecision{Match: d.Match, CreateID: string(d.CreateID), Kind: d.Kind, AttachKeys: fromKeys(d.AttachKeys), Reason: d.Reason, Display: FromDisplay(d.Display), Grants: d.Grants, Successor: d.Successor, Deliver: string(d.Deliver), Renew: d.Renew, Wake: d.Wake}
 	if d.Context.Schema != "" || len(d.Context.Data) > 0 {
 		c := FromPayload(d.Context)
 		out.Context = &c
@@ -651,7 +654,7 @@ func FromRouteDecision(d extension.RouteDecision) RouteDecision {
 	return out
 }
 func (d RouteDecision) Extension() extension.RouteDecision {
-	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew}
+	out := extension.RouteDecision{Match: d.Match, CreateID: domain.ID(d.CreateID), Kind: d.Kind, AttachKeys: toKeys(d.AttachKeys), Reason: d.Reason, Display: d.Display.Domain(), Grants: d.Grants, Successor: d.Successor, Deliver: extension.RouteDelivery(d.Deliver), Renew: d.Renew, Wake: d.Wake}
 	if d.Context != nil {
 		out.Context = d.Context.Domain()
 	}

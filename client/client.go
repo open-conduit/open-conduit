@@ -101,6 +101,22 @@ type Event struct {
 	Via string `json:"via,omitempty"`
 	// Route is present on a list asked for it (EventsWithRoutes).
 	Route *EventRoute `json:"route,omitempty"`
+	// Description is present on a list asked for it (EventsDescribed), for
+	// an Event its extension, or the host, says something of.
+	Description *EventDescription `json:"description,omitempty"`
+}
+
+// EventDescription is what an Event says to a person reading its Work's
+// history. Speaker is whose doing it was: person, work (the Work itself),
+// other (another participant), or empty for nobody in particular. Summary
+// follows who did it ("replied in the thread"), or stands alone without a
+// Speaker. Text is what they wrote, as untrusted Markdown.
+type EventDescription struct {
+	Speaker string        `json:"speaker,omitempty"`
+	Author  string        `json:"author,omitempty"`
+	Summary string        `json:"summary"`
+	Text    string        `json:"text,omitempty"`
+	Links   []DisplayLink `json:"links,omitempty"`
 }
 type Outcome struct {
 	Kind    string   `json:"kind"`
@@ -890,6 +906,12 @@ func (c *Client) WorksWithActions(ctx context.Context, q url.Values) (Page[Work]
 // one Work's Events.
 func (c *Client) EventsWithRoutes(ctx context.Context, q url.Values) (Page[Event], error) {
 	return list[Event](c, ctx, "events", withParam(q, "route"))
+}
+
+// EventsDescribed lists Events as EventsWithRoutes does, each also with what
+// it says to a person (Event.Description).
+func (c *Client) EventsDescribed(ctx context.Context, q url.Values) (Page[Event], error) {
+	return list[Event](c, ctx, "events", withParam(q, "route,description"))
 }
 
 // WorksWithRuns lists Work as Works does, each with its runs, and with

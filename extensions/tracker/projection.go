@@ -144,6 +144,15 @@ func (p *Projector) IntentComment(ctx context.Context, id string) (commentID, ur
 	return posted.ID, posted.URL, ok, err
 }
 
+// PostedBy is the Work that posted comment id carrying a's mark, "" when
+// none did (Outbox.PostedBy).
+func (p *Projector) PostedBy(ctx context.Context, a *Agent, id string) (domain.ID, error) {
+	if a == nil {
+		return "", nil
+	}
+	return p.outbox.PostedBy(ctx, a.Intent, id)
+}
+
 type projected struct {
 	work    domain.Work
 	issue   string

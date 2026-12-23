@@ -313,7 +313,7 @@ export function RowText({ row }: { row: Row }) {
         </p>
       )}
       <p className="row-m">
-        {[row.scope, row.ref].filter(Boolean).join(" ")}
+        {[row.scope_name, row.ref].filter(Boolean).join(" ")}
         {row.requester && `, from ${row.requester}`}
       </p>
     </div>

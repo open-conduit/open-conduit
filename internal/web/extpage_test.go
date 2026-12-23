@@ -241,14 +241,24 @@ func candidateFake(t *testing.T) (*fake, *Server) {
 	return f, s
 }
 
-// changesOf is the Changes part of the session's bench.
-func changesOf(t *testing.T, body string) string {
+// decideOf is the conversation's changes to decide and apply, and listOf the
+// bench's list of every change.
+func decideOf(t *testing.T, body string) string {
 	t.Helper()
-	start, end := strings.Index(body, `<h2 class="section-rule">Changes</h2>`), strings.Index(body, `<div class="row-gap"><a class="btn btn-quiet"`)
-	if start < 0 || end < start {
-		t.Fatalf("no Changes section:\n%s", body)
+	return between(t, body, `<section class="convo-changes"`, `</section>`)
+}
+func listOf(t *testing.T, body string) string {
+	t.Helper()
+	return between(t, body, `<h2 class="section-rule">Changes</h2>`, `</table>`)
+}
+func between(t *testing.T, body, from, to string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(body, from)
+	part, _, closed := strings.Cut(rest, to)
+	if !ok || !closed {
+		t.Fatalf("no %s:\n%s", from, body)
 	}
-	return body[start:end]
+	return part
 }
 
 // A request for a secret the Work awaits gets its private control on the
@@ -270,8 +280,8 @@ func TestPageDrawsAnAwaitedSecretNoPanelPlaces(t *testing.T) {
 	if strings.Contains(body, `value="foreign"`) {
 		t.Fatalf("another provider's request on this page:\n%s", body)
 	}
-	if bench, form := strings.Index(body, `data-live="page-bench"`), strings.Index(body, `action="/actions/secret"`); form < bench {
-		t.Fatalf("the control is outside the redrawn bench, so a request arriving live would not appear (%d < %d)", form, bench)
+	if convo, form, foot := strings.Index(body, `data-live="page-convo"`), strings.Index(body, `action="/actions/secret"`), strings.Index(body, `class="convo-foot"`); form < convo || foot < form {
+		t.Fatalf("the control is outside the redrawn conversation, so a request arriving live would not appear (%d %d %d)", convo, form, foot)
 	}
 	// Placed by a panel, it is drawn once.
 	f.panels[sessionID][0].Sections[0].Actions = []client.Action{f.actions[sessionID][1]}
@@ -282,9 +292,23 @@ func TestPageDrawsAnAwaitedSecretNoPanelPlaces(t *testing.T) {
 
 func TestPageReviewsTheCandidate(t *testing.T) {
 	f, s := candidateFake(t)
-	body := changesOf(t, get(t, s, notesHref))
+	whole := get(t, s, notesHref)
+	list := listOf(t, whole)
+	for _, want := range []string{"Based on generation 1", "<td>c1</td>", `<td>c4</td><td>remove <code>/scopes/old</code></td><td>rejected</td>`} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("missing %q beside the conversation:\n%s", want, list)
+		}
+	}
+	// Each control is on the page once, in the conversation after what was
+	// said and before the message box.
+	if strings.Contains(list, "<button") || strings.Count(whole, `value="approve_c1"`) != 1 {
+		t.Fatalf("the list decides changes as well:\n%s", whole)
+	}
+	if convo, approve, foot := strings.Index(whole, `data-live="page-convo"`), strings.Index(whole, `value="approve_c1"`), strings.Index(whole, `class="convo-foot"`); approve < convo || foot < approve {
+		t.Fatalf("Approve is outside the conversation (%d %d %d)", convo, approve, foot)
+	}
+	body := decideOf(t, whole)
 	for _, want := range []string{
-		"Based on generation 1",
 		`id="change-c1"`, "replace <code>/scopes/desk/name</code>", "a clearer name",
 		`<span class="diff-label">Before</span><pre>&#34;Desk&#34;</pre>`, `<span class="diff-label">After</span><pre>&#34;Front desk&#34;</pre>`,
 		`id="change-c2"`, `<pre>(nothing)</pre></div>`, `class="change cs-approved"`,
@@ -292,7 +316,6 @@ func TestPageReviewsTheCandidate(t *testing.T) {
 		`name="action" value="approve_all_ab12cd34"`, ">Approve all 2</button>",
 		`name="action" value="validate"`, `name="action" value="approve_c1"`, `name="action" value="reject_c1"`,
 		"don't validate, so there is nothing to apply yet",
-		`<td>c4</td><td>remove <code>/scopes/old</code></td><td>rejected</td>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q:\n%s", want, body)
@@ -309,7 +332,7 @@ func TestPageReviewsTheCandidate(t *testing.T) {
 	}
 	// With a candidate to apply, Apply is core's button.
 	f.candidate.ConfigText, f.candidate.CandidateHash = "{}\n", "abc"
-	body = changesOf(t, get(t, s, notesHref))
+	body = decideOf(t, get(t, s, notesHref))
 	for _, want := range []string{`action="/pages/apply"`, "Apply 1 approved change", `name="work" value="notes/desk/abc"`, `name="back" value="/pages/notes?session=notes%2Fdesk%2Fabc"`} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q:\n%s", want, body)
@@ -317,7 +340,7 @@ func TestPageReviewsTheCandidate(t *testing.T) {
 	}
 	// A control the session no longer lists is not drawn.
 	f.actions[sessionID] = f.actions[sessionID][:1]
-	if body := changesOf(t, get(t, s, notesHref)); strings.Contains(body, `value="approve_c1"`) || strings.Contains(body, `value="validate"`) {
+	if body := decideOf(t, get(t, s, notesHref)); strings.Contains(body, `value="approve_c1"`) || strings.Contains(body, `value="validate"`) {
 		t.Fatalf("unlisted controls drawn:\n%s", body)
 	}
 }
@@ -331,7 +354,7 @@ func TestPageReviewsAChangeOfSeveralEdits(t *testing.T) {
 		{Op: "add", Pointer: "/scopes/slack/authorization/operations/-", After: json.RawMessage(`"work.create"`)},
 		{Op: "add", Pointer: "/scopes/web/bindings/-", After: json.RawMessage(`{"name":"agent","executor":"claude-code","operations":["github.pr.create"]}`)},
 	}}}
-	body := changesOf(t, get(t, s, notesHref))
+	body := decideOf(t, get(t, s, notesHref))
 	card := body[strings.Index(body, `id="change-c1"`):]
 	shown, edits, ok := strings.Cut(card, `<details class="change-edits"`)
 	if !ok {
@@ -354,8 +377,8 @@ func TestPageReviewsAChangeOfSeveralEdits(t *testing.T) {
 // review.
 func TestPageReviewSurvivesAReload(t *testing.T) {
 	_, s := candidateFake(t)
-	first := changesOf(t, get(t, s, notesHref))
-	second := changesOf(t, get(t, s, notesHref+"?session="+url.QueryEscape(sessionID)))
+	first := decideOf(t, get(t, s, notesHref))
+	second := decideOf(t, get(t, s, notesHref+"?session="+url.QueryEscape(sessionID)))
 	if first != second {
 		t.Fatalf("a reload drew a different review:\n%s\n---\n%s", first, second)
 	}
@@ -426,6 +449,57 @@ func TestPageApply(t *testing.T) {
 	}
 	if w := do(h, "POST", "/pages/apply", url.Values{"work": {sessionID}}, s); w.Code != http.StatusForbidden {
 		t.Fatalf("apply without the form token: %d", w.Code)
+	}
+}
+
+// A session that ended offers a new one in place of the message box, whose
+// form stays, hidden, for the page to hide it when a session ends live.
+// Undecided changes are no longer offered; approved ones can be applied.
+func TestPageOffersANewSessionOnceOneHasEnded(t *testing.T) {
+	f, s := candidateFake(t)
+	const hidden, fresh = `class="composer" hidden>`, `<a class="btn btn-primary" href="/pages/notes">Start a new session</a>`
+	if body := get(t, s, notesHref); strings.Contains(body, hidden) || strings.Contains(body, fresh) {
+		t.Fatalf("an open session has no message box:\n%s", body)
+	}
+	w := f.work[sessionID]
+	w.State = "completed"
+	f.work[sessionID] = w
+	s.cachedWorld(t.Context(), true)
+	ended := notesHref + "?session=" + url.QueryEscape(sessionID)
+	body := get(t, s, ended)
+	if !strings.Contains(body, hidden) || !strings.Contains(body, fresh) || !strings.Contains(body, `data-live="page-send"></span>`) || strings.Contains(body, `class="convo-changes"`) {
+		t.Fatalf("an ended session:\n%s", body)
+	}
+	f.candidate.ConfigText, f.candidate.CandidateHash = "{}\n", "abc"
+	if body := decideOf(t, get(t, s, ended)); !strings.Contains(body, "Apply 1 approved change") {
+		t.Fatalf("approved changes can't be applied:\n%s", body)
+	}
+}
+
+// What was sent to a session and can't wake it is said by the message box,
+// with a way out.
+func TestPageSaysWhenTheAgentHasNotReadWhatWasSent(t *testing.T) {
+	f, s := pageFake(t)
+	session(f)
+	foot := func(change func(*client.Work)) string {
+		w := f.work[sessionID]
+		change(&w)
+		f.work[sessionID] = w
+		s.cachedWorld(t.Context(), true)
+		return between(t, get(t, s, notesHref), `data-live="page-foot">`, `</div>`)
+	}
+	none, one := 0, 1
+	if got := foot(func(w *client.Work) { w.Inputs = &none }); got != "" {
+		t.Fatalf("nothing unread: %q", got)
+	}
+	if got := foot(func(w *client.Work) { w.Inputs = &one }); !strings.Contains(got, "hasn't read what was last sent") || !strings.Contains(got, "action=cancel-work") {
+		t.Fatalf("unread input: %q", got)
+	}
+	if got := foot(func(w *client.Work) { w.Hold = &client.Hold{Reason: "budget"} }); !strings.Contains(got, "on hold: budget") || !strings.Contains(got, "action=release") {
+		t.Fatalf("held: %q", got)
+	}
+	if got := foot(func(w *client.Work) { w.Hold, w.State = nil, "running" }); got != "" {
+		t.Fatalf("a running turn takes its input: %q", got)
 	}
 }
 

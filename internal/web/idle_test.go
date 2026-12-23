@@ -48,7 +48,7 @@ func TestWorkWhoseTurnEndedWithoutAWait(t *testing.T) {
 
 	d := viewAt(t, h, s, "/work?id=w-idle").Work
 	menu("page", d.workRow)
-	if d.Wait != nil || d.Idle != "The next Slack event for it starts a run." || d.Summary == "" {
+	if d.Wait != nil || d.Idle != "It runs again when something new comes in from Slack." || d.Summary == "" {
 		t.Errorf("page: wait %+v, idle %q, summary %q", d.Wait, d.Idle, d.Summary)
 	}
 	part := do(h, "GET", "/work/confirm?action=wake&id=w-idle&part=1", nil, s).Body.String()

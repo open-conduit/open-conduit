@@ -291,6 +291,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 	}
 	_, p.Webhooks = b.x.(inproc.Webhooker)
 	_, p.Render = b.x.(inproc.Renderer)
+	_, p.DescribeEvents = b.x.(extension.EventDescriber)
 	_, p.Annotate = b.x.(inproc.Annotator)
 	_, p.Actions = b.x.(inproc.Actor)
 	_, p.RunEnvironment = b.x.(extension.RunEnvironment)
@@ -396,6 +397,9 @@ func (b *Bridge) wire() {
 	}
 	if r, ok := b.x.(inproc.Renderer); ok {
 		e.Render = func(ev domain.Event) (string, bool) { return r.Render(context.Background(), ev) }
+	}
+	if d, ok := b.x.(extension.EventDescriber); ok {
+		e.DescribeEvents = d.DescribeEvents
 	}
 	if a, ok := b.x.(inproc.Annotator); ok {
 		e.Annotate = func(ctx context.Context, _ *sdk.Host, w domain.Work) ([]protocol.Annotation, error) {

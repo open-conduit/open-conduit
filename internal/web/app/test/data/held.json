@@ -9,6 +9,7 @@
     "title": "Rename the orders table",
     "ref": "#190",
     "scope": "shop",
+    "scope_name": "Shop",
     "requester": "Priya",
     "group": "held",
     "kind": "held",
@@ -79,11 +80,17 @@
     "panels": [],
     "extra": [],
     "runs": [],
+    "request": {
+      "who": "Priya",
+      "text": "Rename the orders table"
+    },
+    "came": {},
+    "story": [],
     "turns": [],
     "events": [],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "reported": 0
     }
   }

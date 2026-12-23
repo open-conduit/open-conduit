@@ -120,6 +120,7 @@ The SDK serves the public Go contracts unchanged, so code written for the in-pro
 | `Annotate` | `annotate` | `work.annotate` |
 | `Actions`, `Act` | `actions` (and `secret_actions`, set by hand, when an action has a `Secret`) | `work.actions`, `work.act` |
 | `Render` | `render` | `event.render` |
+| `DescribeEvents` | `describe_events` | `event.describe` |
 | `Target` (`TargetResolvers`) | `targets` | `target.resolve` |
 | `OnSegmentEnd` (`SegmentEnded`) | `segment_end` | `segment.ended` |
 | `Setups` | `setup` (`first_run` for the setup that builds the default configuration) | `setup.run` with the `setup.*` callbacks |
@@ -204,6 +205,7 @@ Schemas are built with `t` (`string`, `enum`, `literal`, `integer`, `number`, `b
 | `target(kind, fn)` | `targets[]`, served through `target.resolve`: `fn` answers the key and Event types that end a `<kind>:<name>` wait target in a scope |
 | `onSegmentEnd(fn)` | `segment_end`, served through `segment.ended`: `fn` revokes what the extension issued for an execution whose container segment ended |
 | `render(fn)` | `render`, served through `event.render`: `fn` renders an Event of the extension's own families for an agent's prompt |
+| `describe(fn)` | `describe_events`, served through `event.describe`: `fn` says what an Event of the extension's own families is to a person reading a Work's history |
 
 A source that owns a vendor's objects is the three handlers together. `reconcile` reads one page of what the vendor holds now (`complete` only once a scan has covered everything, since a complete scan is what lets the host record an object as gone), and `push` maps a delivery's body to observations, each an object's ID and version with the Event it maps to, so a webhook and a later reconcile of the same version are one Event. `webhook` receives each request on the source's path with its headers and body: it verifies the vendor's own signature, then hands the body to `ctx.deliver`, which reaches `push` through the host and returns once the Events are durably accepted, so a 2xx it answers after that tells the sender the delivery is safe. A source without `reconcile` answers every scan with an empty partial page, which never says anything is gone. The route then maps those Events to Work, with a `create_id` and `display` from the vendor's object so that a deal or a ticket is one Work, and a `wait` operation lets an agent wait for that object's next Event ("this ticket is resolved").
 

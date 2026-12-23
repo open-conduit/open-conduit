@@ -127,7 +127,19 @@ func (*Extension) Operations() []string { return Operations() }
 func (*Extension) Declarations() []extension.Operation { return Declared() }
 
 func (x *Extension) Routes() map[string]extension.RouteHandler {
-	return map[string]extension.RouteHandler{Type: Route{Book: x.book}}
+	return map[string]extension.RouteHandler{Type: Route{Book: x.book, Names: x.knownName}}
+}
+
+// knownName is the name ingress last read for a person who writes in an
+// entry's workspace, "" for none.
+func (x *Extension) knownName(namespace, user string) string {
+	x.mu.Lock()
+	s := x.sources[namespace]
+	x.mu.Unlock()
+	if s == nil {
+		return ""
+	}
+	return s.client.KnownName(user)
 }
 
 func (*Extension) Playbooks() map[string]string { return playbooks.All() }

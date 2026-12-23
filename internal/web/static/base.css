@@ -610,6 +610,7 @@ a.st-item:hover {
 }
 .field input,
 .field select,
+.change-reject input,
 .composer input,
 .composer textarea {
   height: 34px;

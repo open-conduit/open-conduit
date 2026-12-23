@@ -10,6 +10,7 @@
     "title": "Fix the `date` format in receipts",
     "ref": "#214",
     "scope": "shop",
+    "scope_name": "Shop",
     "requester": "Priya",
     "group": "waiting",
     "kind": "waiting",
@@ -134,6 +135,133 @@
         "then": "Waiting for review of PR #221"
       }
     ],
+    "request": {
+      "who": "Priya",
+      "at": 1793138400000,
+      "text": "opened issue #214",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eReceipts show \u003ccode\u003e10/28/2026\u003c/code\u003e to everyone. Customers in the UK read that as an error.\u003c/p\u003e\u003cp\u003eUse the customer\u0026#39;s own locale:\u003c/p\u003e\u003cul\u003e\u003cli\u003e\u003ccode\u003e28/10/2026\u003c/code\u003e in the UK\u003c/li\u003e\u003cli\u003e\u003ccode\u003e2026-10-28\u003c/code\u003e in Sweden\u003c/li\u003e\u003c/ul\u003e\u003cp\u003eThe \u0026lt;b\u0026gt;email\u0026lt;/b\u0026gt; and the PDF both need it.\u003c/p\u003e\u003c/div\u003e",
+      "more": 1
+    },
+    "came": {
+      "at": 1793178600000,
+      "text": "commented on PR #221",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eDone: the PDF and the email both use \u003ccode\u003ereceiptDate()\u003c/code\u003e now, so they can\u0026#39;t drift apart. Each locale has a test.\u003c/p\u003e\u003c/div\u003e",
+      "links": [
+        {
+          "label": "Comment",
+          "url": "https://example.com/pull/221#comment"
+        },
+        {
+          "label": "PR #221",
+          "url": "https://example.com/pull/221"
+        }
+      ]
+    },
+    "story": [
+      {
+        "kind": "said",
+        "at": 1793138400000,
+        "event": "w-wait-e1",
+        "type": "github.issue.assigned",
+        "speaker": "person",
+        "who": "Priya",
+        "text": "opened issue #214",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eReceipts show \u003ccode\u003e10/28/2026\u003c/code\u003e to everyone. Customers in the UK read that as an error.\u003c/p\u003e\u003cp\u003eUse the customer\u0026#39;s own locale:\u003c/p\u003e\u003cul\u003e\u003cli\u003e\u003ccode\u003e28/10/2026\u003c/code\u003e in the UK\u003c/li\u003e\u003cli\u003e\u003ccode\u003e2026-10-28\u003c/code\u003e in Sweden\u003c/li\u003e\u003c/ul\u003e\u003cp\u003eThe \u0026lt;b\u0026gt;email\u0026lt;/b\u0026gt; and the PDF both need it.\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Issue #214",
+            "url": "https://example.com/issues/214"
+          }
+        ]
+      },
+      {
+        "kind": "run",
+        "at": 1793138520000,
+        "text": "",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "said",
+        "at": 1793141700000,
+        "event": "ev-pr",
+        "type": "github.pull_request.open",
+        "speaker": "work",
+        "text": "opened PR #221",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eShow receipt dates in the customer\u0026#39;s locale\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "PR #221",
+            "url": "https://example.com/pull/221"
+          }
+        ]
+      },
+      {
+        "kind": "wait",
+        "at": 1793142000000,
+        "text": "Waited 2 hours for checks on PR #221"
+      },
+      {
+        "kind": "note",
+        "at": 1793149200000,
+        "event": "ev-checks",
+        "type": "github.checks.failed",
+        "text": "Checks failed on PR #221: test"
+      },
+      {
+        "kind": "run",
+        "at": 1793149200000,
+        "text": "",
+        "turn": 1,
+        "segment": 2
+      },
+      {
+        "kind": "wait",
+        "at": 1793150400000,
+        "text": "Waited 7 hours 40 minutes"
+      },
+      {
+        "kind": "said",
+        "at": 1793177940000,
+        "event": "w-wait-e2",
+        "type": "github.review.submitted",
+        "speaker": "person",
+        "who": "Tom",
+        "text": "asked for changes to PR #221",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eSweden is right now. Can the PDF use the same helper as the email?\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Review",
+            "url": "https://example.com/pull/221#review"
+          }
+        ]
+      },
+      {
+        "kind": "run",
+        "at": 1793178000000,
+        "text": "",
+        "turn": 2,
+        "segment": 1
+      },
+      {
+        "kind": "said",
+        "at": 1793178600000,
+        "event": "ev-reply",
+        "type": "github.comment.agent",
+        "speaker": "work",
+        "text": "commented on PR #221",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eDone: the PDF and the email both use \u003ccode\u003ereceiptDate()\u003c/code\u003e now, so they can\u0026#39;t drift apart. Each locale has a test.\u003c/p\u003e\u003c/div\u003e",
+        "links": [
+          {
+            "label": "Comment",
+            "url": "https://example.com/pull/221#comment"
+          }
+        ]
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
     "turns": [
       {
         "n": 1,
@@ -200,8 +328,59 @@
         }
       },
       {
+        "id": "ev-pr",
+        "sequence": "3",
+        "type": "github.pull_request.open",
+        "woke": "Pull request open",
+        "source": "github",
+        "at": 1793141700000,
+        "received_at": 1793141700000,
+        "effect": "routed"
+      },
+      {
+        "id": "ev-pr-pushed",
+        "sequence": "3",
+        "type": "github.pull_request.open",
+        "woke": "Pull request open",
+        "source": "github",
+        "at": 1793150100000,
+        "received_at": 1793150100000,
+        "effect": "routed"
+      },
+      {
+        "id": "ev-push",
+        "sequence": "3",
+        "type": "github.push",
+        "woke": "GitHub push",
+        "source": "github",
+        "at": 1793150160000,
+        "received_at": 1793150160000,
+        "effect": "routed"
+      },
+      {
+        "id": "w-wait-e2",
+        "sequence": "3",
+        "type": "github.review.submitted",
+        "woke": "Review submitted",
+        "source": "github",
+        "at": 1793177940000,
+        "received_at": 1793177940000,
+        "effect": "routed",
+        "turn": 2
+      },
+      {
+        "id": "ev-reply",
+        "sequence": "3",
+        "type": "github.comment.agent",
+        "woke": "Comment agent",
+        "source": "github",
+        "at": 1793178600000,
+        "received_at": 1793178600000,
+        "effect": "routed"
+      },
+      {
         "id": "ev-checks",
-        "sequence": "2",
+        "sequence": "4",
         "type": "github.checks.failed",
         "woke": "Checks failed",
         "source": "github",
@@ -213,7 +392,7 @@
     ],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "route": "issues",
       "policy": "wait",
       "policy_text": "wait",

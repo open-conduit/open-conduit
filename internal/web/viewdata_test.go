@@ -87,8 +87,23 @@ func example(t *testing.T) (*fake, *Server) {
 	f.events = []client.Event{
 		{ID: "w-wait-e1", Type: "github.issue.assigned", Source: "github", Sequence: "1", WorkID: "w-wait", OccurredAt: at(14 * h), ReceivedAt: at(14 * h), Routed: true, Actor: "priya",
 			Route: &client.EventRoute{Routed: true, Route: "issues", Binding: "agent", Policy: "wait", Generation: "12", Reason: "assigned to the agent", Refusals: []client.RouteRefusal{{Route: "mentions", Reason: "not a comment"}}}},
-		{ID: "ev-checks", Type: "github.checks.failed", Source: "github", Sequence: "2", WorkID: "w-wait", OccurredAt: at(11 * h), ReceivedAt: at(11 * h), Routed: true},
+		{ID: "ev-checks", Type: "github.checks.failed", Source: "github", Sequence: "4", WorkID: "w-wait", OccurredAt: at(11 * h), ReceivedAt: at(11 * h), Routed: true},
 	}
+	// What each Event says, as its extension describes it. The first two
+	// above have words too; "github.push" has none and started nothing.
+	link := func(label, url string) []client.DisplayLink { return []client.DisplayLink{{Label: label, URL: url}} }
+	f.events[0].Description = &client.EventDescription{Speaker: "person", Author: "Priya", Summary: "opened issue #214", Text: "Receipts show `10/28/2026` to everyone. Customers in the UK read that as an error.\n\nUse the customer's own locale:\n\n- `28/10/2026` in the UK\n- `2026-10-28` in Sweden\n\nThe <b>email</b> and the PDF both need it.", Links: link("Issue #214", "https://example.com/issues/214")}
+	f.events[1].Description = &client.EventDescription{Summary: "Checks failed on PR #221: test"}
+	says := func(id, work, typ string, ago time.Duration, d *client.EventDescription) {
+		f.events = append(f.events, client.Event{ID: id, Type: typ, Source: sourceFamily(typ), Sequence: "3", WorkID: work, OccurredAt: at(ago), ReceivedAt: at(ago), Routed: true, Description: d})
+	}
+	pr := link("PR #221", "https://example.com/pull/221")
+	opened := &client.EventDescription{Speaker: "work", Summary: "opened PR #221", Text: "Show receipt dates in the customer's locale", Links: pr}
+	says("ev-pr", "w-wait", "github.pull_request.open", 13*h+5*m, opened)
+	says("ev-pr-pushed", "w-wait", "github.pull_request.open", 10*h+45*m, opened)
+	says("ev-push", "w-wait", "github.push", 10*h+44*m, nil)
+	says("w-wait-e2", "w-wait", "github.review.submitted", 3*h+m, &client.EventDescription{Speaker: "person", Author: "Tom", Summary: "asked for changes to PR #221", Text: "Sweden is right now. Can the PDF use the same helper as the email?", Links: link("Review", "https://example.com/pull/221#review")})
+	says("ev-reply", "w-wait", "github.comment.agent", 2*h+50*m, &client.EventDescription{Speaker: "work", Summary: "commented on PR #221", Text: "Done: the PDF and the email both use `receiptDate()` now, so they can't drift apart. Each locale has a test.", Links: link("Comment", "https://example.com/pull/221#comment")})
 
 	// Running, blocked on a question, failed, held, queued and finished.
 	work("w-run", "running", "Add a retry to the payment webhook", "#219", 40*m)
@@ -123,8 +138,24 @@ func example(t *testing.T) (*fake, *Server) {
 	idle := work("w-idle", "ready", "How do I export last month's orders?", "", 11*d)
 	idle.Inputs, idle.UpdatedAt = &none, at(11*d-2*m)
 	idle.CorrelationKeys, idle.Display.Links = []client.Key{{Source: "slack/T1", ExternalID: "channel/C1/thread/1.2"}}, nil
+	idle.Display.Requester = "Alice"
 	f.work["w-idle"] = idle
-	f.runs = append(f.runs, done(turn("w-idle", 1, "completed", "slack.message", seg(11*d-m, 11*d-2*m)), "completed", "Answered in the thread with the export steps."))
+	lost := done(turn("w-idle", 1, "failed", "slack.message", seg(11*d-m, 11*d-m-20*time.Second)), "failed", "The container was unavailable")
+	f.runs = append(f.runs, lost, done(turn("w-idle", 2, "completed", "core.retry.due", seg(11*d-3*m, 11*d-4*m)), "completed", "Answered in the thread with the export steps."))
+	thread := link("Slack thread", "https://example.com/thread/1.2")
+	says("w-idle-e1", "w-idle", "slack.message.human", 11*d, &client.EventDescription{Speaker: "person", Author: "Alice", Summary: "wrote in Slack", Text: "How do I export last month's orders? I need them as a spreadsheet for the accountant.", Links: thread})
+	says("w-idle-e2", "w-idle", "core.retry.due", 11*d-3*m, &client.EventDescription{Summary: "Tried again after the last run failed"})
+	says("ev-answer", "w-idle", "slack.message.agent", 11*d-3*m-50*time.Second, &client.EventDescription{Speaker: "work", Summary: "replied in Slack", Text: "Go to **Orders**, choose *Last month*, then **Export**.\n\n1. Pick CSV: it opens in Excel and Google Sheets.\n2. Tick *Include VAT* if your accountant needs it.\n\nThe file arrives by email within a minute.", Links: thread})
+
+	// Started by hand, and finished with a report.
+	hand := work("w-hand", "completed", "List the feature flags nobody uses", "", 2*d)
+	hand.UpdatedAt, hand.CorrelationKeys, hand.Display.Links = at(2*d-31*m), []client.Key{{Source: "core.work", ExternalID: "w-hand"}}, nil
+	hand.Kind, hand.Display.Requester = "manual.task", "priya"
+	f.work["w-hand"] = hand
+	reported := done(turn("w-hand", 1, "completed", "core.work.created", seg(2*d-m, 2*d-31*m)), "completed", "Found 4 unused flags of 37.")
+	reported.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"report":"4 of the 37 flags are never read:\n\n- ` + "`old_checkout`" + `\n- ` + "`beta_search`" + `\n- ` + "`eu_banner`" + `\n- ` + "`fast_images`" + `\n\nAll four have been fully on since March, so removing them changes nothing."}`)}
+	f.runs = append(f.runs, reported)
+	says("w-hand-e1", "w-hand", "core.work.created", 2*d, &client.EventDescription{Speaker: "person", Author: "priya", Summary: "asked for this", Text: "Find the feature flags that no code reads any more, and say which are safe to remove."})
 	ended := work("w-done", "completed", "Show the VAT number on invoices", "#201", 4*d)
 	ended.UpdatedAt = at(3 * d)
 	f.work["w-done"] = ended
@@ -145,7 +176,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "finished": "/work?id=w-done", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

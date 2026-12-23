@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // The Start Work page is a form in front of POST /v1/work, the route the
@@ -42,32 +44,41 @@ type startView struct {
 	Unsupported bool
 }
 
-// Choices are the form's scope and binding options, grouped by scope.
-func (v startView) Choices() []startGroup {
-	var out []startGroup
+// Choices are the form's scope and binding options. Each says its scope,
+// since a closed picker shows nothing but the option; two scopes of one name
+// are told apart by ID. The only choice is chosen.
+func (v startView) Choices() []startOption {
+	name := scopeNamer(v.Scopes)
+	named := map[string]int{}
 	for _, sc := range v.Scopes {
-		if len(sc.Bindings) == 0 {
-			continue
+		named[name(sc.ID)]++
+	}
+	var out []startOption
+	for _, sc := range v.Scopes {
+		scope := name(sc.ID)
+		if named[scope] > 1 {
+			scope += " (" + sc.ID + ")"
 		}
-		g := startGroup{Scope: sc}
 		for _, b := range sc.Bindings {
 			t := startTarget(sc.ID, b.Name)
-			g.Options = append(g.Options, startOption{Value: t, Binding: b, On: t == v.Target})
+			out = append(out, startOption{Value: t, Label: joinDot(scope, b.Name, b.Executor), On: t == v.Target})
 		}
-		out = append(out, g)
+	}
+	if len(out) == 1 {
+		out[0].On = true
 	}
 	return out
 }
 
-type startGroup struct {
-	Scope   client.Scope
-	Options []startOption
+// Chosen reports whether one of the choices is chosen. When none is, the
+// form asks for one rather than starting on whichever comes first.
+func (v startView) Chosen() bool {
+	return slices.ContainsFunc(v.Choices(), func(o startOption) bool { return o.On })
 }
 
 type startOption struct {
-	Value   string
-	Binding client.Binding
-	On      bool
+	Value, Label string
+	On           bool
 }
 
 // startTarget is one option's value: the scope and binding as a query
@@ -202,8 +213,40 @@ func (s *Server) startWork(w http.ResponseWriter, r *http.Request) {
 		s.renderStart(w, r, v, err)
 		return
 	}
-	flashWith(w, flashNote{Text: "Started " + v.Kind + " Work in " + scope + " on " + binding, Call: "POST /v1/work · Idempotency-Key", Event: out.EventID})
+	// Unread, the scope goes by its ID.
+	scopes, _ := s.operableScopes(ctx)
+	flashWith(w, flashNote{Text: "Started " + v.Kind + " Work in " + scopeNamer(scopes)(scope) + " on " + binding, Call: "POST /v1/work · Idempotency-Key", Event: out.EventID})
 	http.Redirect(w, r, workHref(out.Work.ID, 0), http.StatusSeeOther)
+}
+
+// sendMessage sends what a person wrote on a Work's page to the Work, as an
+// operator's message (extension.TypeOperatorMessage).
+func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := call(r)
+	defer cancel()
+	text := strings.TrimSpace(r.PostFormValue("text"))
+	switch {
+	case text == "":
+		s.done(w, r, "", errors.New("write a message to send"))
+		return
+	case len(text) > extension.MaxEventText:
+		s.done(w, r, "", errors.New("the message is too long to send; shorten it"))
+		return
+	}
+	work, err := s.src.Work(ctx, r.PostFormValue("work"))
+	if err != nil {
+		s.done(w, r, "", err)
+		return
+	}
+	data, err := json.Marshal(extension.OperatorMessage{Text: text})
+	if err != nil {
+		s.done(w, r, "", err)
+		return
+	}
+	key := s.opts.NewKey()
+	label := workName(newWork(work, nil, nil, s.opts.Now()))
+	e, err := s.src.SubmitEvent(ctx, client.EventRequest{ScopeID: work.ScopeID, WorkID: work.ID, Type: extension.TypeOperatorMessage, DeliveryID: "web/" + key, Data: &client.Payload{Schema: extension.SchemaOperatorMessage, Data: data}}, key)
+	s.record(w, r, "Sent your message to "+label+".", receipt{WorkID: work.ID, Work: label, Call: "POST /v1/events", Summary: "Message", Event: e.ID}, err)
 }
 
 // limitStartForm caps the form's body before anything reads it.

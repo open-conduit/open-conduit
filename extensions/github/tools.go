@@ -649,8 +649,11 @@ func linkBody(s Settings, number int, body string, closes bool) string {
 	return issueRef(s, keyword, number) + "\n\n" + body
 }
 
+// issueBranch is the branch an issue's Work works on.
+func issueBranch(number int) string { return "agent/issue-" + strconv.Itoa(number) }
+
 func (b *bound) branch() string {
-	branch := "agent/issue-" + strconv.Itoa(b.number)
+	branch := issueBranch(b.number)
 	if b.code.Settings.Branch != nil && !b.code.Settings.Branch.MatchString(branch) {
 		return ""
 	}

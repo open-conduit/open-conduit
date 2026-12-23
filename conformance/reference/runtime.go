@@ -228,6 +228,11 @@ func (r *Runtime) Route(id domain.ID) error {
 				return err
 			}
 		}
+		if policy != "drop" && decision.Wake {
+			if err := tx.Put("runtime.wakes", string(w.ID)+"/"+string(id), []byte(id)); err != nil {
+				return err
+			}
+		}
 		if policy != "drop" && decision.Renew {
 			if err := r.renew(tx, w.ID); err != nil {
 				return err
@@ -235,7 +240,19 @@ func (r *Runtime) Route(id domain.ID) error {
 		}
 		// inject/interrupt are durable delivery intents here. This double does not
 		// pretend that committing intent has called or interrupted a real process.
-		return tx.MarkRouted(id, w.ID, policy)
+		if err := tx.MarkRouted(id, w.ID, policy); err != nil || !decision.Wake || w.State != domain.WorkWaiting {
+			return err
+		}
+		waits, err := tx.ListWaits(w.ID)
+		if err != nil {
+			return err
+		}
+		for _, wait := range waits {
+			if err := r.wake(tx, wait.ID); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 func queue(tx storage.Tx, id domain.ID) ([]storage.Entry, error) {
@@ -408,9 +425,18 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 		}
 	}
 	var winner domain.ID
-	// Lowest acceptance sequence wins, including already accepted timeouts.
+	// Lowest acceptance sequence wins, including already accepted timeouts and
+	// queued input whose route wakes the Work from any Wait.
+	waking := map[domain.ID]bool{}
+	marked, err := tx.List("runtime.wakes", string(w.WorkID)+"/")
+	if err != nil {
+		return err
+	}
+	for _, entry := range marked {
+		waking[domain.ID(entry.Value)] = true
+	}
 	for _, a := range events {
-		if matches(w, a) || timer.ID != "" && a.Event.ID == timer.Event.ID {
+		if matches(w, a) || waking[a.Event.ID] && a.Sequence > w.AfterSequence || timer.ID != "" && a.Event.ID == timer.Event.ID {
 			winner = a.Event.ID
 			break
 		}

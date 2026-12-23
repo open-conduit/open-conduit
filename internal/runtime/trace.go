@@ -227,6 +227,18 @@ func (r *Router) trace(ctx context.Context, scopeID domain.ID, e domain.Event, f
 		if err != nil {
 			return out, err
 		}
+		if p.selected != nil && p.decision.Wake && !waiting.meta.Blocked && waiting.refused == "" {
+			if err = r.transact(ctx, nil, func(tx storage.Tx) (e error) {
+				waiting.refused, e = wakeRefusalInTx(tx, r.now(), r.options.CausalLimits, waiting.wait, s.event.Event.ID, false)
+				return e
+			}); err != nil {
+				return out, err
+			}
+			if waiting.refused == "" {
+				out.Effect = wakeEffect(*waiting, "because "+p.selected.Name+" passes it on whatever the Work waits for")
+				return out, nil
+			}
+		}
 		keeps := string(waiting.work.ID) + " keeps waiting" + waitingFor(waiting.wait)
 		if p.selected == nil && !waitMatches(waiting.wait, asSuccessorInput(waiting.inherited, waiting.work, s.event)) && !timeoutMatches(waiting.meta, s.event) {
 			out.Effect = RouteEffect{Kind: EffectUnmatched, Detail: "no route matched; the event is recorded as unmatched; " + keeps}

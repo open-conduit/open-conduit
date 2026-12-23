@@ -19,8 +19,9 @@ import (
 // metadata.message:read lets history and replies return the reply marker
 // (message metadata) to this token, so marker recovery does not depend on the
 // bot-user/text fallback (04-02 decision; see the extension doc). users:read
-// lets users.info name the people a plan's request tasks are for (best
-// effort: without it, they go unnamed). reactions:write and
+// lets users.info name who asked for a conversation's Work and the people a
+// plan's request tasks are for (best effort: without it, the first go by
+// their user ID and the others unnamed). reactions:write and
 // app_mentions:read are granted for acknowledgements.
 // chat:write.customize (CustomizeScope) lets chat.postMessage post under a
 // binding's own name and icon (the entry's identities). files:write
@@ -64,6 +65,7 @@ var MethodScopes = map[string][]string{
 	"files.getUploadURLExternal":   {FilesScope},
 	"files.completeUploadExternal": {FilesScope},
 	"auth.test":                    {},
+	"users.info":                   {"users:read"},
 }
 
 // AppMethods are called with the app-level token instead.

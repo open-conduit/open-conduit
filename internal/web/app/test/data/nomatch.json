@@ -73,6 +73,10 @@
           {
             "v": "slack",
             "label": "Slack"
+          },
+          {
+            "v": "core",
+            "label": "Core"
           }
         ]
       },

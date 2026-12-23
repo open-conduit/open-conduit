@@ -55,6 +55,7 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 	fake.AddAppToken("xapp-test")
 	fake.SetClock(time.Now().UTC().Truncate(time.Second).Add(-time.Minute))
 	fake.Join(channel, "UBOB")
+	fake.SetUserName("UALICE", "Alice Example")
 
 	e := newExtEnv(t)
 	entry := json.RawMessage(`{"namespace":"slack/` + team + `","scope":"support","team":"` + team + `","channels":["` + channel + `"],"bot_user_id":"UBOT","claim_from":"all"}`)
@@ -142,6 +143,9 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 	}); err != nil || work.ID == "" {
 		t.Fatalf("the remote route started no conversation: %v", err)
 	}
+	if work.Display == nil || work.Display.Requester != "Alice Example" {
+		t.Fatalf("the Work doesn't say who asked by name: %+v", work.Display)
+	}
 
 	// The package offers trace samples through route.samples, written as of
 	// the host's clock rather than its own.
@@ -211,6 +215,12 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 	}
 	if text, ok := r.Render(context.Background(), accepted.Event); !ok || !strings.Contains(text, "the export is broken") {
 		t.Fatalf("render: %q %v", text, ok)
+	}
+	foreign := accepted.Event
+	foreign.ID, foreign.Data.Schema = "foreign", "slack.message.v9"
+	said, err := r.DescribeEvents(context.Background(), work, []domain.Event{accepted.Event, foreign})
+	if d := said[accepted.Event.ID]; err != nil || len(said) != 1 || d.Speaker != extension.SpeakerPerson || !strings.Contains(d.Text, "the export is broken") || len(d.Links) != 1 {
+		t.Fatalf("descriptions: %+v %v", said, err)
 	}
 	if n := r.Service().Refused(); n != 0 {
 		t.Fatalf("%d unauthorized host calls", n)

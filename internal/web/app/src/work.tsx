@@ -1,6 +1,6 @@
-// A Work's page: what it waits for, and what happened each time it woke.
+// A Work's page: what was asked, what came of it, what happens next, and the
+// conversation between.
 import { useEffect, useState } from "react";
-import { ActivityLog, Launches } from "./activity.tsx";
 import { Events } from "./events.tsx";
 import { RowText } from "./list.tsx";
 import { usePage } from "./page.ts";
@@ -19,10 +19,12 @@ import {
   Problems,
   Ribbon,
   Sheet,
+  takesText,
   openFor,
 } from "./parts.tsx";
-import type { Detail, Stretch, Turn } from "./types.ts";
-import { ago, clock, count, long, share } from "./words.ts";
+import type { Detail, Span } from "./types.ts";
+import { Asked, Came, Part, MessageBox, Story } from "./story.tsx";
+import { ago, clock, count, long, spell } from "./words.ts";
 
 // The server's label, but what a decision or repair asks is on the page and a
 // completed Work's list is Finished.
@@ -32,10 +34,11 @@ const stateOf = (w: Detail) =>
     : w.state === "completed"
       ? "Finished"
       : w.label;
-const keyOf = (s: Stretch) => `${s.turn}.${s.segment}`;
+export const keyOf = (s: { turn?: number; segment?: number }) =>
+  `${s.turn}.${s.segment}`;
 
-/** How many of the latest runs show before the earlier ones are asked for. */
-const LATEST = 12;
+/** How many of the latest entries show before the earlier ones are asked for. */
+export const LATEST = 30;
 
 export function WorkPage({ work }: { work: Detail }) {
   const { view } = usePage();
@@ -59,13 +62,13 @@ export function WorkPage({ work }: { work: Detail }) {
     history.replaceState(null, "", u);
   };
   const jump = (turn: number, segment: number) => {
-    const i = work.runs.findIndex(
-      (r) => r.turn === turn && r.segment === segment,
+    const i = work.story.findIndex(
+      (r) => r.kind === "run" && r.turn === turn && r.segment === segment,
     );
-    const s = work.runs[i];
+    const s = work.story[i];
     if (!s) return;
     show("");
-    if (i < work.runs.length - LATEST) setAll(true);
+    if (i < work.story.length - LATEST) setAll(true);
     requestAnimationFrame(() => {
       const el = document.getElementById(`run-${keyOf(s)}`);
       el?.scrollIntoView({ block: "center" });
@@ -79,8 +82,6 @@ export function WorkPage({ work }: { work: Detail }) {
     // eslint-disable-next-line
   }, []);
 
-  const life = work.life;
-  const total = openFor(life, now);
   return (
     <div className="page">
       <Head
@@ -93,7 +94,7 @@ export function WorkPage({ work }: { work: Detail }) {
         sub={
           <>
             <a href={`/?scope=${encodeURIComponent(work.scope)}`}>
-              {work.scope}
+              {work.scope_name}
             </a>{" "}
             {work.ref}
             {work.requester && `, from ${work.requester}`}
@@ -107,31 +108,20 @@ export function WorkPage({ work }: { work: Detail }) {
         <Menu row={work} label="Actions" />
       </Head>
       <Problems />
-      <Sheet className="lifetime">
-        <div className="sheet-body">
-          <dl className="figures">
-            <Figure name="Open" value={long(total)} />
-            <Figure name="Agent time" value={long(life.ran)} />
-            <Figure name="Share" value={share(life.ran, total)} />
-            <Figure
-              name="Runs"
-              value={String(work.runs.length + (work.dropped ?? 0))}
-            />
-          </dl>
-          <Ribbon
-            life={life}
-            now={now}
-            onPick={(s) => jump(s.turn, s.segment)}
-          />
-          <div className="life-ends">
-            <span>{clock(life.start, now)}</span>
-            <span>{life.end ? clock(life.end, now) : "now"}</span>
-          </div>
-        </div>
-      </Sheet>
       <div className="cols">
         <div className="stack">
-          <Now work={work} now={now} />
+          <Sheet className="parts">
+            <Asked work={work} now={now} />
+            <Came work={work} now={now} />
+            <Now work={work} now={now} />
+          </Sheet>
+          {work.acting.map((p) => (
+            <Sheet key={panelKey(p, work.asked)}>
+              <div className="sheet-body">
+                <PanelBody panel={p} work={work.id} />
+              </div>
+            </Sheet>
+          ))}
           <Sheet>
             <nav className="tabs2 in-sheet" aria-label="Show">
               <button
@@ -140,7 +130,7 @@ export function WorkPage({ work }: { work: Detail }) {
                 aria-pressed={!tab}
                 onClick={() => show("")}
               >
-                History
+                Conversation
               </button>
               <button
                 type="button"
@@ -154,37 +144,32 @@ export function WorkPage({ work }: { work: Detail }) {
             {tab ? (
               <Events events={work.events} work={work.id} now={now} />
             ) : (
-              <History
-                work={work}
-                now={now}
-                open={open}
-                onOpen={setOpen}
-                all={all}
-                onAll={() => setAll(true)}
-              />
+              <>
+                <Story
+                  work={work}
+                  now={now}
+                  open={open}
+                  onOpen={setOpen}
+                  all={all}
+                  onAll={() => setAll(true)}
+                />
+                <MessageBox work={work} />
+              </>
             )}
           </Sheet>
         </div>
-        <Side work={work} now={now} />
+        <Side work={work} now={now} onPick={(r) => jump(r.turn, r.segment)} />
       </div>
     </div>
   );
 }
 
-function Figure({ name, value }: { name: string; value: string }) {
-  return (
-    <div>
-      <dt>{name}</dt>
-      <dd>{value}</dd>
-    </div>
-  );
-}
-
-/** What the Work is doing or waiting for, and what a person can do about it. */
+/** What happens next: what the Work is doing or waiting for, and what a
+ * person can do about it. */
 function Now({ work, now }: { work: Detail; now: number }) {
   const asks = work.extra.filter((a) => a.awaited);
   const last = work.runs.at(-1);
-  const ended = last?.b ? `Last run ended ${ago(last.b, now)}.` : "";
+  const ended = last?.b ? `The last run ended ${ago(last.b, now)}.` : "";
   let title = "";
   let body: React.ReactNode = null;
   if (work.repair) {
@@ -226,31 +211,24 @@ function Now({ work, now }: { work: Detail; now: number }) {
     );
   } else if (work.group === "attention") {
     // A panel that asks says it itself.
-    if (work.acting.length === 0) title = work.label;
+    title = "It needs an answer from you";
   } else if (work.group === "running") {
-    title = "Running";
-    body = last && (
-      <p className="muted">
-        {last.woke}. Started {ago(last.a, now)}.
-      </p>
-    );
+    title = "An agent is working on it now";
+    body = last && <p className="muted">Started {ago(last.a, now)}.</p>;
   } else if (work.wait) {
     const { said, types = [], due } = work.wait;
     title = said || "Waiting";
     body = (
       <>
-        {!said && work.summary && (
-          <p className="said">
-            <Inline text={work.summary} />
-          </p>
-        )}
         <p className="muted">
-          {ended} {due ? `Times out ${clock(due, now)}.` : ""}{" "}
-          {!said && "No wait condition recorded."}
+          {ended}{" "}
+          {due
+            ? `If nothing comes by ${clock(due, now)}, the agent carries on anyway.`
+            : ""}
         </p>
         {types.length > 1 && (
           <div className="wakes">
-            <span className="muted">Wakes on</span>
+            <span className="muted">Any of these starts it again</span>
             <ul>
               {types.map((t) => (
                 <li key={t}>{t}</li>
@@ -266,26 +244,15 @@ function Now({ work, now }: { work: Detail; now: number }) {
       </>
     );
   } else if (work.idle) {
-    title = last?.b && last.tone !== "fail" ? "Finished its turn" : "Idle";
+    title =
+      last?.b && last.tone !== "fail" ? "Nothing is left to do" : "Nothing yet";
     body = (
-      <>
-        {work.summary && (
-          <p className="said">
-            <Inline text={work.summary} />
-          </p>
-        )}
-        <p className="muted">
-          {ended} {work.idle}
-        </p>
-      </>
-    );
-  } else if (work.life.end) {
-    title = `${stateOf(work)} ${ago(work.life.end, now)}`;
-    body = work.summary && (
-      <p className="said">
-        <Inline text={work.summary} />
+      <p className="muted">
+        {ended} {work.idle}
       </p>
     );
+  } else if (work.life.end) {
+    title = `Nothing more. ${stateOf(work)} ${ago(work.life.end, now)}.`;
   } else {
     title = stateOf(work);
     body = (
@@ -302,198 +269,29 @@ function Now({ work, now }: { work: Detail; now: number }) {
     );
   }
   return (
-    <>
-      {(title || asks.length > 0) && (
-        <Sheet>
-          <div className="sheet-body now">
-            {title && <h2 className="q">{title}</h2>}
-            {body}
-            {asks.map((a) => (
-              <ActionForm
-                key={actionKey(a, work.asked)}
-                action={a}
-                work={work.id}
-              />
-            ))}
-          </div>
-        </Sheet>
-      )}
-      {work.acting.map((p) => (
-        <Sheet key={panelKey(p, work.asked)}>
-          <div className="sheet-body">
-            <PanelBody panel={p} work={work.id} />
-          </div>
-        </Sheet>
+    <Part title="What happens next">
+      {title && <p className="q">{title}</p>}
+      {body}
+      {asks.map((a) => (
+        <ActionForm key={actionKey(a, work.asked)} action={a} work={work.id} />
       ))}
-    </>
+    </Part>
   );
 }
 
-interface HistoryProps {
+function Side({
+  work,
+  now,
+  onPick,
+}: {
   work: Detail;
   now: number;
-  open: string;
-  onOpen: (key: string) => void;
-  all: boolean;
-  onAll: () => void;
-}
-
-/** Every run, latest first, with the waits between them. */
-function History({ work, now, open, onOpen, all, onAll }: HistoryProps) {
-  const from = all ? 0 : Math.max(0, work.runs.length - LATEST);
-  const shown = work.runs.map((s, i) => [s, i] as const).slice(from);
-  const last = work.runs.at(-1);
-  const isOpen = !work.life.end;
-  return (
-    <>
-      <ol className="story" data-rows="">
-        {!last && (
-          <li className="acts-note">
-            {work.hold ? "Held before its first run." : "No runs yet."}
-          </li>
-        )}
-        {isOpen && last && last.b > 0 && (
-          <Gap ms={now - last.b} word={work.idle ? "Idle" : "Waiting"} />
-        )}
-        {shown.reverse().map(([s, i]) => {
-          const before = work.runs[i - 1];
-          return (
-            <Entry
-              key={keyOf(s)}
-              s={s}
-              turn={work.turns.find((t) => t.n === s.turn)}
-              latest={work.runs[i + 1]?.turn !== s.turn}
-              now={now}
-              open={open === keyOf(s)}
-              onOpen={() => onOpen(open === keyOf(s) ? "" : keyOf(s))}
-              gap={before ? before.b && s.a - before.b : s.a - work.life.start}
-              gapWord={before ? "Waited" : "Queued"}
-            />
-          );
-        })}
-      </ol>
-      {from > 0 && (
-        <div className="sheet-foot">
-          <button type="button" className="link-btn" onClick={onAll}>
-            Show {from} earlier
-          </button>
-        </div>
-      )}
-      {from === 0 && !!work.dropped && (
-        <p className="sheet-foot quiet">
-          {count(work.dropped, "earlier run")} no longer kept.
-        </p>
-      )}
-    </>
-  );
-}
-
-function Gap({ ms, word }: { ms: number; word: string }) {
-  if (ms < 60_000) return null;
-  // Taller for longer, by its logarithm: a week is not a thousand rows.
-  const height = Math.min(96, Math.round(26 + 9 * Math.log2(ms / 60_000)));
-  return (
-    <li className="nap" style={{ minHeight: height }}>
-      <span>
-        {word} {long(ms)}
-      </span>
-    </li>
-  );
-}
-
-interface EntryProps {
-  s: Stretch;
-  turn?: Turn;
-  latest: boolean;
-  now: number;
-  open: boolean;
-  onOpen: () => void;
-  gap: number;
-  gapWord: string;
-}
-
-function Entry({
-  s,
-  turn,
-  latest,
-  now,
-  open,
-  onOpen,
-  gap,
-  gapWord,
-}: EntryProps) {
-  const failed = s.tone === "fail";
-  const live = !s.b;
-  const pending = turn?.state === "pending";
-  return (
-    <>
-      <li
-        className={`woke is-${s.tone}${live ? " is-live" : ""}`}
-        id={`run-${keyOf(s)}`}
-        tabIndex={-1}
-        data-row=""
-        data-error={failed ? "" : undefined}
-      >
-        <time title={new Date(s.a).toLocaleString()}>{clock(s.a, now)}</time>
-        <div>
-          <h3 title={s.type}>{s.woke}</h3>
-          {s.summary && (
-            <p>
-              <Inline text={s.summary} />
-            </p>
-          )}
-          {failed && <FailureMore failure={s.failure} />}
-          {s.then && <p>{s.then.replace(/^Waiting/, "Then waited")}</p>}
-          {live && !s.summary && (
-            <p>{pending ? "Starting." : "In progress."}</p>
-          )}
-          <div className="woke-f">
-            {!pending && (
-              <span>
-                {live ? "Running" : "Ran"} {long((s.b || now) - s.a)}
-              </span>
-            )}
-            {turn && !pending && (
-              <button
-                type="button"
-                className="link-btn"
-                aria-expanded={open}
-                onClick={onOpen}
-                data-open=""
-              >
-                {open ? "Hide activity" : "View activity"}
-              </button>
-            )}
-          </div>
-          {s.report && (
-            <details className="report">
-              <summary className="link-btn">Report</summary>
-              {/* The server escaped the report's text (prose). */}
-              <div
-                className="prose"
-                dangerouslySetInnerHTML={{ __html: s.report }}
-              />
-            </details>
-          )}
-          {turn && latest && (open || pending) && <Launches turn={turn} />}
-          {open && turn && (
-            <ActivityLog
-              turn={turn}
-              segment={s.segment}
-              latest={latest}
-              now={now}
-            />
-          )}
-        </div>
-      </li>
-      <Gap ms={gap} word={gapWord} />
-    </>
-  );
-}
-
-function Side({ work, now }: { work: Detail; now: number }) {
+  onPick: (s: Span) => void;
+}) {
   const f = work.facts;
-  const standing = work.extra.filter((a) => !a.awaited);
+  const life = work.life;
+  const runs = work.runs.length + (work.dropped ?? 0);
+  const standing = work.extra.filter((a) => !a.awaited && !takesText(a));
   return (
     <aside className="stack side" aria-label="Details">
       {standing.length > 0 && (
@@ -539,6 +337,20 @@ function Side({ work, now }: { work: Detail; now: number }) {
           </div>
         </Sheet>
       ))}
+      <Sheet title="Time">
+        <div className="sheet-body">
+          <p>
+            {runs === 0
+              ? `Open for ${spell(openFor(life, now))}. No agent has run yet.`
+              : `Agents ran ${long(life.ran)} of ${spell(openFor(life, now))}, in ${count(runs, "run")}.`}
+          </p>
+          <Ribbon life={life} now={now} onPick={onPick} />
+          <div className="life-ends">
+            <span>{clock(life.start, now)}</span>
+            <span>{life.end ? clock(life.end, now) : "now"}</span>
+          </div>
+        </div>
+      </Sheet>
       <Sheet title="Details">
         <div className="sheet-body">
           <dl className="facts2">

@@ -1,0 +1,154 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-hand",
+  "now": 1793188800000,
+  "title": "List the feature flags nobody uses",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-hand",
+    "title": "List the feature flags nobody uses",
+    "ref": "manual",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "priya",
+    "group": "closed",
+    "kind": "completed",
+    "label": "Completed",
+    "line": "Found 4 unused flags of 37.",
+    "since": 1793017860000,
+    "life": {
+      "start": 1793016000000,
+      "end": 1793017860000,
+      "ran": 1800000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793016060000,
+          "b": 1793017860000,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Finished Work cannot be retried"
+      },
+      {
+        "label": "Hold",
+        "note": "Finished Work cannot be held"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "note": "Finished Work has no session to attach to"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "note": "Already finished",
+        "destructive": true
+      }
+    ],
+    "state": "completed",
+    "revision": "4",
+    "work_kind": "manual.task",
+    "created": 1793016000000,
+    "keys": [
+      "w-hand"
+    ],
+    "links": [],
+    "summary": "Found 4 unused flags of 37.",
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Started",
+        "type": "core.work.created",
+        "a": 1793016060000,
+        "b": 1793017860000,
+        "tone": "run",
+        "summary": "Found 4 unused flags of 37.",
+        "report": "\u003cdiv class=\"prose\"\u003e\u003cp\u003e4 of the 37 flags are never read:\u003c/p\u003e\u003cul\u003e\u003cli\u003e\u003ccode\u003eold_checkout\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003ebeta_search\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003eeu_banner\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003efast_images\u003c/code\u003e\u003c/li\u003e\u003c/ul\u003e\u003cp\u003eAll four have been fully on since March, so removing them changes nothing.\u003c/p\u003e\u003c/div\u003e"
+      }
+    ],
+    "request": {
+      "who": "priya",
+      "at": 1793016000000,
+      "text": "asked for this",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eFind the feature flags that no code reads any more, and say which are safe to remove.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "came": {
+      "at": 1793017860000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003e4 of the 37 flags are never read:\u003c/p\u003e\u003cul\u003e\u003cli\u003e\u003ccode\u003eold_checkout\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003ebeta_search\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003eeu_banner\u003c/code\u003e\u003c/li\u003e\u003cli\u003e\u003ccode\u003efast_images\u003c/code\u003e\u003c/li\u003e\u003c/ul\u003e\u003cp\u003eAll four have been fully on since March, so removing them changes nothing.\u003c/p\u003e\u003c/div\u003e"
+    },
+    "story": [
+      {
+        "kind": "said",
+        "at": 1793016000000,
+        "event": "w-hand-e1",
+        "type": "core.work.created",
+        "speaker": "person",
+        "who": "priya",
+        "text": "asked for this",
+        "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eFind the feature flags that no code reads any more, and say which are safe to remove.\u003c/p\u003e\u003c/div\u003e"
+      },
+      {
+        "kind": "run",
+        "at": 1793016060000,
+        "text": "",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-hand/1",
+        "state": "completed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [
+      {
+        "id": "w-hand-e1",
+        "sequence": "3",
+        "type": "core.work.created",
+        "woke": "Started",
+        "source": "core",
+        "at": 1793016000000,
+        "received_at": 1793016000000,
+        "effect": "routed",
+        "turn": 1
+      }
+    ],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -271,6 +272,31 @@ var ErrIdentityScope = errors.New("slack token lacks " + CustomizeScope)
 
 // MarkerID is the marker form of an intent ID carried in reply metadata.
 func MarkerID(intent string) string { return "i" + digest(intent)[:32] }
+
+var markerPattern = regexp.MustCompile(`^i[0-9a-f]{32}$`)
+
+// PostedBy is the Work that posted message ts in channel carrying a's
+// marker, "" when none did. Any app in the workspace can send the same
+// metadata, so the marker only finds the intent's record, whose key it
+// begins; the record holds the one message the intent published.
+func (p *Projector) PostedBy(ctx context.Context, a *Agent, channel, ts string) (domain.ID, error) {
+	if a == nil || ts == "" || !markerPattern.MatchString(a.Intent) {
+		return "", nil
+	}
+	var work domain.ID
+	err := p.transact(ctx, func(tx storage.Tx) error {
+		work = ""
+		rows, err := tx.List(p.ns, "intent/"+a.Intent[1:])
+		for _, row := range rows {
+			var rec intentRecord
+			if json.Unmarshal(row.Value, &rec) == nil && rec.State == IntentPosted && rec.Channel == channel && rec.TS == ts {
+				work = rec.Work
+			}
+		}
+		return err
+	})
+	return work, err
+}
 
 func intentKey(id string) string { return "intent/" + digest(id)[:40] }
 

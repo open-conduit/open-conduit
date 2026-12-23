@@ -54,6 +54,7 @@ var useCases = map[string][]string{
 	"work.admit":                  {"human"},
 	"work.settle_hold":            {"human"},
 	"dependency.filter":           {"github"},
+	"event.describe":              {"github", "slack", "human", "linear"},
 	"event.render":                {"github", "slack", "introspection"},
 	"executor.run":                {"shell", "claude-code", "github"},
 	"executor.wait":               {"shell", "claude-code", "github"},
@@ -615,6 +616,9 @@ func TestRouteDecisionAndBindingGrantsRoundTrip(t *testing.T) {
 	}
 	if renew := protocol.FromRouteDecision(extension.RouteDecision{Match: true, Renew: true}); !renew.Renew || !renew.Extension().Renew {
 		t.Fatalf("renew was lost on the wire: %+v", renew)
+	}
+	if wake := protocol.FromRouteDecision(extension.RouteDecision{Match: true, Wake: true}); !wake.Wake || !wake.Extension().Wake {
+		t.Fatalf("wake was lost on the wire: %+v", wake)
 	}
 	if bare := protocol.FromRouteDecision(extension.RouteDecision{Match: true}); bare.Context != nil || bare.Grants != nil {
 		t.Fatalf("an empty context or grants went on the wire: %+v", bare)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 
@@ -285,6 +286,31 @@ func (o *Outbox) Posted(ctx context.Context, id string) (Posted, bool, error) {
 		return err
 	})
 	return Posted{ID: rec.PostedID, URL: rec.URL}, ok, err
+}
+
+var markPattern = regexp.MustCompile(`^i[0-9a-f]{32}$`)
+
+// PostedBy is the Work whose item published id carrying mark, "" when none
+// did. Anyone can copy a mark into a comment of their own, so the mark only
+// finds the item's record, whose key it begins; the record holds the ID of
+// the one comment the item published.
+func (o *Outbox) PostedBy(ctx context.Context, mark, id string) (domain.ID, error) {
+	if id == "" || !markPattern.MatchString(mark) {
+		return "", nil
+	}
+	var work domain.ID
+	err := o.transact(ctx, func(tx storage.Tx) error {
+		work = ""
+		rows, err := tx.List(o.Namespace, "intent/"+mark[1:])
+		for _, row := range rows {
+			var rec outboxRecord
+			if json.Unmarshal(row.Value, &rec) == nil && rec.State == StatePosted && rec.PostedID == id {
+				work = rec.Work
+			}
+		}
+		return err
+	})
+	return work, err
 }
 
 // State returns an item's record state ("" when there is none).

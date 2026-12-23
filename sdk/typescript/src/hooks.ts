@@ -149,3 +149,26 @@ export type RenderFn = (
   event: Event,
   ctx: Context,
 ) => string | undefined | Promise<string | undefined>;
+
+/**
+ * What an Event says to a person reading a Work's history: extension.EventDescription.
+ * With a speaker, summary follows who did it ("replied in the thread").
+ * text is what they wrote, as Markdown.
+ */
+export interface Description {
+  speaker?: "person" | "work" | "other";
+  author?: string;
+  summary: string;
+  text?: string;
+  links?: { label: string; url: string }[];
+}
+
+/**
+ * Describes an Event of the extension's own families as part of work's
+ * history; undefined leaves the host to show it by its type.
+ */
+export type DescribeFn = (
+  event: Event,
+  work: Work,
+  ctx: Context,
+) => Description | undefined | Promise<Description | undefined>;

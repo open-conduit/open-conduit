@@ -507,10 +507,10 @@ func TestScanCompletesUnderOneRequestAMinute(t *testing.T) {
 	if deferred == 0 {
 		t.Fatal("the limit never applied")
 	}
-	// Three history pages and, for five long threads, three replies pages
+	// The author's name is one call. Three history pages and, for five long threads, three replies pages
 	// each, plus one for each of the channel's other pages' threads: no read
 	// is paid for twice.
-	if took := f.clock.Now().Sub(started); limiter.calls != f.fake.Calls("conversations.history")+f.fake.Calls("conversations.replies") || took < time.Duration(limiter.calls/2-1)*time.Minute {
+	if took := f.clock.Now().Sub(started); limiter.calls != f.fake.Calls("conversations.history")+f.fake.Calls("conversations.replies")+f.fake.Calls("users.info") || took < time.Duration(limiter.calls/2-1)*time.Minute {
 		t.Fatalf("%d calls over %s", limiter.calls, took)
 	}
 	if replies := f.fake.Calls("conversations.replies"); replies != 5*3 {

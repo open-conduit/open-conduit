@@ -102,12 +102,12 @@ func TestHistoryIsOneEntryForEachStretch(t *testing.T) {
 	}
 	w := newWork(client.Work{ID: "w", State: "running", CreatedAt: at(0), UpdatedAt: at(50)}, []client.Run{r2, r1}, nil, now)
 	w.Events = []client.Event{{ID: "e0", Type: "acme.ticket.opened"}, {ID: "e1", Type: "acme.checks_failed"}}
-	m := rowMaker{label: testLabel, bindings: func(string) []client.Binding { return nil }, now: now}
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil), bindings: func(string) []client.Binding { return nil }, now: now}
 	d := m.detail(workData{W: w, Waits: waits}, nil)
 	want := []struct{ woke, summary, then, tone string }{
 		{"Ticket opened", "", "Waiting for checks on PR #7", "run"},
 		{"Checks failed", "", "Waiting until Mon 09:00", "run"},
-		{"Recovered after a lost lease", "", "", "run"},
+		{"Carried on after the daemon lost touch with it", "", "", "run"},
 		{"Woken by an event", "Tests failed", "", "fail"},
 		{"Retry", "", "", "run"},
 	}
@@ -129,7 +129,7 @@ func TestHistoryIsOneEntryForEachStretch(t *testing.T) {
 }
 
 func TestWokeReadsTheTypesOwnWords(t *testing.T) {
-	m := rowMaker{label: testLabel}
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil)}
 	for typ, want := range map[string]string{
 		"github.checks.failed":       "Checks failed",
 		"github.pull_request.merged": "Pull request merged",
@@ -148,7 +148,7 @@ func TestWokeReadsTheTypesOwnWords(t *testing.T) {
 // TestWaitSaysWhatEndsIt: waiting Work says what its Wait is for and which
 // Events end it, and Work whose last run recorded no Wait says neither.
 func TestWaitSaysWhatEndsIt(t *testing.T) {
-	m := rowMaker{label: testLabel}
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil)}
 	got := m.wait(&client.Wait{Description: "checks on PR #7", Progress: "1 of 3 finished", DueAt: "2026-10-28T09:00:00Z", Match: client.Match{Types: []string{"github.checks.passed", "github.checks.failed", "gitlab.checks.failed"}}})
 	if got.Said != "Waiting for checks on PR #7 (1 of 3 finished)" || !reflect.DeepEqual(got.Types, []string{"Checks passed", "Checks failed"}) || got.Due == 0 {
 		t.Errorf("wait %+v", got)

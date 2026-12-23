@@ -328,6 +328,55 @@ type EventRenderResult struct {
 	OK   bool   `json:"ok"`
 }
 
+// EventDescribeParams ask an extension what Events of its own families say
+// to a person reading Work's history (extension.EventDescriber).
+type EventDescribeParams struct {
+	Work   Work    `json:"work"`
+	Events []Event `json:"events"`
+}
+
+// EventDescribeResult answers by Event ID; an Event left out is shown by
+// its type.
+type EventDescribeResult struct {
+	Descriptions []EventDescription `json:"descriptions,omitempty"`
+}
+
+// EventDescription is extension.EventDescription for the Event EventID.
+type EventDescription struct {
+	EventID string      `json:"event_id"`
+	Speaker string      `json:"speaker,omitempty"`
+	Author  string      `json:"author,omitempty"`
+	Summary string      `json:"summary"`
+	Text    string      `json:"text,omitempty"`
+	Links   []PanelLink `json:"links,omitempty"`
+}
+
+// FromDescriptions carries ds, in the order of events.
+func FromDescriptions(events []domain.Event, ds map[domain.ID]extension.EventDescription) []EventDescription {
+	var out []EventDescription
+	for _, e := range events {
+		d, ok := ds[e.ID]
+		if !ok {
+			continue
+		}
+		w := EventDescription{EventID: string(e.ID), Speaker: string(d.Speaker), Author: d.Author, Summary: d.Summary, Text: d.Text}
+		for _, l := range d.Links {
+			w.Links = append(w.Links, PanelLink{Label: l.Label, URL: l.URL})
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// Extension is d in the public contract.
+func (d EventDescription) Extension() extension.EventDescription {
+	out := extension.EventDescription{Speaker: extension.EventSpeaker(d.Speaker), Author: d.Author, Summary: d.Summary, Text: d.Text}
+	for _, l := range d.Links {
+		out.Links = append(out.Links, domain.Link{Label: l.Label, URL: l.URL})
+	}
+	return out
+}
+
 // EventRenderOwnedParams ask the host to render an input Event for an
 // agent's prompt through the extension that owns its family
 // (inproc.Host.Render); OK false leaves it to the caller's own rendering.

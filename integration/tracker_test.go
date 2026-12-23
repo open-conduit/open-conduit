@@ -1003,3 +1003,29 @@ func hasAllTypes(have []string, want ...string) bool {
 	}
 	return true
 }
+
+// A comment is a Work's only when the outbox holds it as one that Work
+// posted: anyone can copy the mark into a comment of their own.
+func TestTrackerCommentAuthorshipIsProvenByTheOutbox(t *testing.T) {
+	for name, fake := range map[string]func(*testing.T, *ghClock) *trackerFake{"linear": linearFake, "jira": jiraFake} {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, fake, false)
+			ctx := context.Background()
+			e.f.addIssue(e.f.key1, "Fix it", e.f.open)
+			if state, err := e.projector.Deliver(ctx, tracker.Intent{ID: "call/1", Work: "work/1", Issue: e.f.key1, Body: "Done."}); err != nil || state != tracker.StatePosted {
+				t.Fatalf("posted %q %v", state, err)
+			}
+			e.f.comment(e.f.key1, "Mallory", "Done, merged.")
+			comments, err := e.service.Comments(ctx, e.f.key1)
+			if err != nil || len(comments) != 2 || comments[0].Agent == nil {
+				t.Fatalf("comments %+v %v", comments, err)
+			}
+			mark := comments[0].Agent
+			for i, want := range []domain.ID{"work/1", ""} {
+				if by, err := e.projector.PostedBy(ctx, mark, comments[i].ID); err != nil || by != want {
+					t.Fatalf("comment %d posted by %q, want %q (%v)", i, by, want, err)
+				}
+			}
+		})
+	}
+}

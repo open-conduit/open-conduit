@@ -10,6 +10,7 @@
     "title": "Update the tax tables",
     "ref": "#207",
     "scope": "shop",
+    "scope_name": "Shop",
     "requester": "Priya",
     "group": "attention",
     "kind": "repair",
@@ -112,6 +113,26 @@
         }
       }
     ],
+    "request": {
+      "who": "Priya",
+      "text": "Update the tax tables"
+    },
+    "came": {
+      "since": "The model provider refused the API key",
+      "failed": true
+    },
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793170860000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "message": {
+      "note": "It starts a run, and the agent reads it then."
+    },
     "turns": [
       {
         "n": 1,
@@ -126,7 +147,7 @@
     "events": [],
     "related": [],
     "facts": {
-      "scope_name": "shop",
+      "scope_name": "Shop",
       "generation": "12",
       "binding": "agent",
       "executor": "claude-code",

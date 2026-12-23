@@ -465,6 +465,18 @@ func TestGitHubToolsWorkAnIssue(t *testing.T) {
 	if _, err := e.call(a, gh.OpIssueComment, "start", map[string]any{"body": "something else"}); !errors.Is(err, runtime.ErrRequestConflict) {
 		t.Fatalf("reused request with another body: %v", err)
 	}
+	// The outbox proves whose it is: a person's comment copying the mark, body
+	// and all, is nobody's Work's.
+	mine := e.agentComments(n)[0]
+	forged := e.fake.AddComment(n, ghAlice, mine.Body)
+	for id, want := range map[int64]domain.ID{mine.ID: w.ID, forged: ""} {
+		if by, err := e.projector.PostedBy(context.Background(), gh.ParseAgent(mine.Body), id); err != nil || by != want {
+			t.Fatalf("comment %d posted by %q, want %q (%v)", id, by, want, err)
+		}
+	}
+	if by, err := e.projector.PostedBy(context.Background(), &gh.Agent{Work: string(w.ID), Intent: "i"}, mine.ID); err != nil || by != "" {
+		t.Fatalf("a mark with no whole intent proved %q (%v)", by, err)
+	}
 	// The agent's own note is never handed back to it as input.
 	e.sync()
 	for _, typ := range e.queued(w.ID) {

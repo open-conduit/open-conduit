@@ -357,6 +357,9 @@ func TestHumanAskFirstAnswerWins(t *testing.T) {
 	if !ok || !strings.Contains(text, "Which region?") || !strings.Contains(text, "eu-west") || strings.Contains(text, "us-east") {
 		t.Fatalf("render: %s", text)
 	}
+	if d, ok := hu.DescribeEvent(aliases[0].Event, hu.Lookup(ctx, h.f.Store, h.f.Clock.Now)); !ok || d.Validate() != nil || d.Speaker != extension.SpeakerPerson || d.Author == "" || !strings.Contains(d.Text, "Which region?") || !strings.Contains(d.Text, "eu-west") {
+		t.Fatalf("description: %+v %v", d, ok)
+	}
 	routingRead(t, h.f, func(tx storage.Tx) error {
 		for _, a := range accepted {
 			if _, err := tx.WorkByCorrelation(*a.Event.CorrelationKey); !errors.Is(err, storage.ErrNotFound) {
