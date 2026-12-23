@@ -406,7 +406,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err != nil {
 		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
 	}
-	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(r.Inputs))
+	inputs := r.Inputs
+	if thread == "" {
+		inputs = extension.MergeInputs(inputs, rec.Taken)
+	}
+	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
 	if remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
 	}

@@ -102,6 +102,7 @@ The end is fenced by the attempt's lease too. An epoch that lost the lease while
 
 The resume and handoff rules are:
 
+- Injected inputs that turns took in and then failed are kept in the record until a turn ends. A resumed session has them. A fresh one is shown them again with its inputs, since core presents a consumed input to no later attempt.
 - A session whose transcript exists in the workspace (`<config>/projects/<cwd with non-alphanumerics as ->/<session>.jsonl`) resumes, even when its first turn never ended.
 - A session with a handoff note that was never written starts afresh from the note.
 - A session is *large* when its last turn ended with more than `handoff_tokens` of context (default 400000; 0 turns this off). A large session starts a fresh session from the note, even while its cache is warm: one cache write of the small new context soon costs less than reading the large one on every call. The context is the last main-thread model call's input (cached or not) and output, from that message's `usage` in the stream-json output; a subagent's calls don't count.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -40,6 +41,10 @@ type thread struct {
 	// the next is charged only what it adds. Nil in a record an earlier
 	// version wrote.
 	Total *Tokens `json:"total,omitempty"`
+	// Taken are the injected inputs turns took in and then failed, since the
+	// last turn that ended. The thread has them, and core presents them to
+	// no later attempt, so a new thread is shown them again.
+	Taken []domain.Event `json:"taken,omitempty"`
 	// By is the segment that recorded it.
 	By writer `json:"by"`
 }
@@ -133,11 +138,12 @@ func (e *Executor) loadThread(ctx context.Context, work domain.ID) (thread, erro
 }
 
 // saveThread records the thread a segment ran on as the turn left it: its
-// context, running total and whether its session file was there, and the
-// turn's handoff note when it gave one (a turn without a status keeps the
-// earlier note). A segment superseded by a later attempt or epoch that has
-// recorded its own changes nothing.
-func (e *Executor) saveThread(ctx context.Context, ended thread) error {
+// context, running total and whether its session file was there, the turn's
+// handoff note when it gave one (a turn without a status keeps the earlier
+// note), and the injected inputs it took in, kept while turns fail. A
+// segment superseded by a later attempt or epoch that has recorded its own
+// changes nothing.
+func (e *Executor) saveThread(ctx context.Context, ended thread, failed bool) error {
 	now := e.o.Now()
 	ended.At = now.UTC()
 	var onDisk bool
@@ -156,6 +162,11 @@ func (e *Executor) saveThread(ctx context.Context, ended thread) error {
 		}
 		if next.Handoff == "" {
 			next.Handoff = t.Handoff
+		}
+		if failed {
+			next.Taken = extension.MergeInputs(t.Taken, ended.Taken)
+		} else {
+			next.Taken = nil
 		}
 		return putThread(tx, next)
 	})

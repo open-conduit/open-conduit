@@ -223,7 +223,10 @@ type Result struct {
 	// N+1, not as the wake of a parked wait). Without proof an injected input
 	// stays pending and is presented again, explicitly, to the next attempt
 	// or wake. An attempt that declared a wait or an outcome consumes only
-	// what it had taken in by then (IntakeExecutor).
+	// what it had taken in by then (IntakeExecutor). An executor whose next
+	// attempt may start without the conversation that took an input in (it
+	// failed, and grew too long to go on with) keeps the input itself and
+	// shows it to the new one (MergeInputs).
 	ConsumedInputs []domain.ID
 	// Workspace describes the resource the attempt ran in, when its binding
 	// declared one (B07, 05-02). An executor that acquired a resource reports
@@ -551,6 +554,24 @@ func ValidateBinding(b domain.Binding, e Executor) error {
 	}
 	return nil
 }
+
+// MergeInputs is inputs with those of taken it doesn't have, in the order
+// they occurred: what an executor shows a conversation it starts afresh in
+// place of one whose turn failed. taken are the injected inputs that turn had
+// taken in (Result.ConsumedInputs), which core presents to no later attempt.
+func MergeInputs(inputs, taken []domain.Event) []domain.Event {
+	out := slices.Clone(inputs)
+	for _, ev := range taken {
+		if !slices.ContainsFunc(out, func(have domain.Event) bool { return have.ID == ev.ID }) {
+			out = append(out, ev)
+		}
+	}
+	if len(out) > len(inputs) {
+		slices.SortStableFunc(out, func(a, b domain.Event) int { return a.OccurredAt.Compare(b.OccurredAt) })
+	}
+	return out
+}
+
 func ValidateResult(r Result) error {
 	switch r.Outcome.Kind {
 	case domain.OutcomeCompleted, domain.OutcomeFailed, domain.OutcomeWaiting, domain.OutcomeHandoff:

@@ -108,7 +108,7 @@ A Work's conversation is kept in the package's own KV namespace (`chat-completio
 
 | Key | Holds |
 | --- | --- |
-| `work/<work>` | The head: whether a turn is open and which inputs it has shown, the last turn's note (its declared summary, or the wait's description), the prompt tokens of the last request, how many messages the conversation has, and which attempt may write it |
+| `work/<work>` | The head: whether a turn is open, which inputs it has shown and the Events injected into it, the last turn's note (its declared summary, or the wait's description), the prompt tokens of the last request, how many messages the conversation has, and which attempt may write it |
 | `message/<key>/<conversation>/<n>` | One message each, without the system message |
 | `attempt/<execution>` | The epoch an attempt was launched at, and its result once it has ended |
 
@@ -130,7 +130,7 @@ The executor implements the optional [`extension.ContinuityExecutor`](../extensi
 Context limits follow this policy:
 
 - **Size.** When the last turn's last request carried more than `handoff_tokens` of prompt (default 100000) and there is a note, the next turn starts a fresh conversation from the note, with `handoff_reason: size`. Without a note the conversation goes on.
-- **Refusal.** When the endpoint refuses a conversation as longer than the model's context, the attempt fails as `context_limit`, and the next turn starts afresh from the note (`handoff_reason: context`), saying when there is none.
+- **Refusal.** When the endpoint refuses a conversation as longer than the model's context, the attempt fails as `context_limit`, and the next attempt starts afresh from the note (`handoff_reason: context`), saying when there is none. It is shown the attempt's inputs and every Event injected into the turn so far, which core presents no more.
 - **Within a turn**, `max_rounds` bounds the growth.
 
 ## Injection

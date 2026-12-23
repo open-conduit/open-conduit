@@ -704,6 +704,11 @@ func (e *Executor) begin(th *thread, s *attemptState, cfg Config, r extension.Ru
 		playbookText = text
 	}
 	ins := inputs(r)
+	if th.Open {
+		ins = extension.MergeInputs(ins, th.Taken)
+	} else {
+		th.Taken = nil
+	}
 	args, b := body(kind, expand(cfg.Args, r.Work), note, RenderEvents(ins))
 	if kind == kindStart || kind == kindHandoff {
 		th.restart()
@@ -827,6 +832,7 @@ func (e *Executor) fold(rn *run, th *thread) []domain.ID {
 	}
 	if len(fresh) > 0 {
 		th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
+		th.Taken = append(th.Taken, fresh...)
 	}
 	return ids
 }
@@ -850,7 +856,7 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Resul
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
-	th.Open, th.Nudged, th.Presented = false, false, nil
+	th.Open, th.Nudged, th.Presented, th.Taken = false, false, nil, nil
 	th.Note = strings.TrimSpace(out.summary)
 	rn.ended = th
 	s.d.Status, s.d.Result = out.status, out.result

@@ -66,7 +66,7 @@ type run struct {
 }
 
 type pendingInput struct {
-	id   domain.ID
+	ev   domain.Event
 	text string
 }
 
@@ -106,6 +106,20 @@ type stopRecord struct {
 type injected struct {
 	Accepted []string `json:"accepted"`
 	Consumed []string `json:"consumed"`
+	// Events are the inputs themselves, for a later session to be
+	// shown those a failed turn consumed (record.Taken).
+	Events []domain.Event `json:"events,omitempty"`
+}
+
+// taken are the consumed inputs.
+func (in injected) taken() []domain.Event {
+	var out []domain.Event
+	for _, ev := range in.Events {
+		if slices.Contains(in.Consumed, string(ev.ID)) {
+			out = append(out, ev)
+		}
+	}
+	return out
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -301,6 +315,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	inputs := r.Inputs
 	if len(inputs) == 0 && r.Trigger.ID != "" {
 		inputs = []domain.Event{r.Trigger}
+	}
+	if !d.Resume {
+		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(d.Kind, expand(cfg.Args, r.Work), rec.Handoff, e.o.Render(inputs))
 	additions := projectAdditions(workdir, cfg.Playbook)
@@ -736,7 +753,7 @@ func userMessage(text string) []byte {
 // send hands the running turn one injected input. It waits for claude to
 // read what is ahead of it on stdin only until ctx ends: an input none of
 // which was written by then is withdrawn, and may be sent again.
-func (rn *run) send(ctx context.Context, id domain.ID, text string) error {
+func (rn *run) send(ctx context.Context, ev domain.Event, text string) error {
 	rn.readNew()
 	rn.mu.Lock()
 	open := rn.open
@@ -758,22 +775,22 @@ func (rn *run) send(ctx context.Context, id domain.ID, text string) error {
 	var in injected
 	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
 	for _, a := range in.Accepted {
-		if a == string(id) {
+		if a == string(ev.ID) {
 			// A retried ambiguous dispatch of the same Event: it is already
 			// on claude's stdin, so it is not written (or echoed) twice.
 			return nil
 		}
 	}
 	// Waiting before it is written: claude may echo it at once.
-	rn.waiting = append(rn.waiting, pendingInput{id: id, text: text})
+	rn.waiting = append(rn.waiting, pendingInput{ev: ev, text: text})
 	rn.mu.Unlock()
 	begun, err := rn.stdin.Write(ctx, userMessage(text))
 	rn.mu.Lock()
 	if err == nil || begun && ctx.Err() != nil {
 		// Part-written when ctx ended, it still reaches claude whole.
-		return rn.recordInjected(string(id), "")
+		return rn.recordInjected(ev, false)
 	}
-	rn.waiting = slices.DeleteFunc(rn.waiting, func(p pendingInput) bool { return p.id == id })
+	rn.waiting = slices.DeleteFunc(rn.waiting, func(p pendingInput) bool { return p.ev.ID == ev.ID })
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -781,17 +798,18 @@ func (rn *run) send(ctx context.Context, id domain.ID, text string) error {
 	return ErrNotAccepting
 }
 
-// recordInjected updates the segment's injected record. The caller holds
-// rn.mu.
-func (rn *run) recordInjected(accepted, consumed string) error {
+// recordInjected records ev as accepted, or as consumed. claude may echo an
+// input before it is recorded as accepted, so whichever comes first keeps
+// the Event. The caller holds rn.mu.
+func (rn *run) recordInjected(ev domain.Event, consumed bool) error {
 	var in injected
 	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
-	if accepted != "" {
-		in.Accepted = append(in.Accepted, accepted)
+	if consumed {
+		in.Consumed = append(in.Consumed, string(ev.ID))
+	} else {
+		in.Accepted = append(in.Accepted, string(ev.ID))
 	}
-	if consumed != "" {
-		in.Consumed = append(in.Consumed, consumed)
-	}
+	in.Events = extension.MergeInputs(in.Events, []domain.Event{ev})
 	return writeJSON(filepath.Join(rn.dir, "injected.json"), in)
 }
 
@@ -859,7 +877,7 @@ func (rn *run) readNew() {
 			for i, p := range rn.waiting {
 				if p.text == text {
 					rn.waiting = append(rn.waiting[:i], rn.waiting[i+1:]...)
-					_ = rn.recordInjected("", string(p.id))
+					_ = rn.recordInjected(p.ev, true)
 					break
 				}
 			}
@@ -1533,6 +1551,13 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		}
 		if superseded {
 			return nil
+		}
+		// A turn that ended has dealt with what it took in. One that failed
+		// has it in its session alone, and core won't present it again.
+		if p.OK {
+			rec.Taken = nil
+		} else {
+			rec.Taken = extension.MergeInputs(rec.Taken, in.taken())
 		}
 		rec.By = by
 		return putJSON(tx, e.o.Namespace, workKey(rec.Work), rec)

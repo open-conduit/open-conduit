@@ -513,7 +513,7 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, By: by}); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Taken: consumedEvents(rn.dir), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 				return extension.Result{}, err
 			}
 		}

@@ -34,7 +34,8 @@ func TestMain(m *testing.M) {
 // fakeCodex plays `codex exec --json`: it records each launch's arguments,
 // stdin and environment as call-N, stdin-N and env-N, starts thread-1 on a
 // fresh launch, waits on a fresh launch for FAKE_BARRIER when it is set,
-// fails with FAKE_FAIL when set, and otherwise ends with FAKE_STATE (default
+// fails with FAKE_FAIL when set, fails a resumed launch before or after its
+// turn starts with FAKE_FAIL_RESUMED "early" or "started", and otherwise ends with FAKE_STATE (default
 // review) written to --output-last-message, with the handoff "note N". A
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
@@ -60,7 +61,9 @@ if [ -e "$d/context" ] && [ -n "$CODEX_HOME" ]; then
   mkdir -p "$CODEX_HOME/sessions/2026/11/03"
   printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":1,"total_tokens":%s}}}}\n' "$(cat "$d/context")" >> "$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
 fi
+[ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = early ] && { echo "not signed in" >&2; exit 1; }
 echo '{"type":"turn.started"}'
+[ $resume = 1 ] && [ "$FAKE_FAIL_RESUMED" = started ] && { echo "stream closed" >&2; exit 1; }
 : > "$d/started-$n"
 if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
   while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done
@@ -113,6 +116,12 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) executor() *codex.Executor {
 	f.t.Helper()
+	return f.executorWith(func(*codex.Options) {})
+}
+
+// executorWith is executor with the options changed by set.
+func (f *fixture) executorWith(set func(*codex.Options)) *codex.Executor {
+	f.t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		f.t.Fatal(err)
@@ -121,11 +130,13 @@ func (f *fixture) executor() *codex.Executor {
 	if f.clock != nil {
 		now = func() time.Time { return *f.clock }
 	}
-	e, err := codex.New(codex.Options{StateDir: f.state, Store: f.store, Artifacts: f.art, Driver: []string{self, codex.SegmentCommand}, Now: now,
+	o := codex.Options{StateDir: f.state, Store: f.store, Artifacts: f.art, Driver: []string{self, codex.SegmentCommand}, Now: now,
 		PollInterval: 20 * time.Millisecond, Grace: 200 * time.Millisecond,
 		Environ: func() []string {
 			return []string{"PATH=" + os.Getenv("PATH"), "HOME=/nonexistent", "OPENAI_API_KEY=leak", "OS_TOKEN=leak"}
-		}})
+		}}
+	set(&o)
+	e, err := codex.New(o)
 	if err != nil {
 		f.t.Fatal(err)
 	}

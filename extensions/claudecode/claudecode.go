@@ -521,7 +521,7 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		// delivered.
 		return fmt.Errorf("%w: %w", ErrNotAccepting, ErrUnknownExecution)
 	}
-	return rn.send(ctx, ev.ID, interjection(e.o.Render, ev))
+	return rn.send(ctx, ev, interjection(e.o.Render, ev))
 }
 
 // TakenIn implements extension.IntakeExecutor: the injected
