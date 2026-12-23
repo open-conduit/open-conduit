@@ -1357,3 +1357,17 @@ func TestHumanGateRetriesAConflict(t *testing.T) {
 		t.Fatalf("control: a gate that never wins: %v", err)
 	}
 }
+
+// A gated call whose input repeats a key, under any case and at any depth,
+// is refused before anyone is asked, and an approval of the same call with
+// one of its values doesn't let it through.
+func TestHumanGateRefusesRepeatedKeys(t *testing.T) {
+	h := newHumanHarness(t, "persistent", gated)
+	for _, in := range []string{`{"env":"staging","Env":"prod"}`, `{"env":"staging","env":"prod"}`, `{"env":"staging","with":[{"a":1,"A":2}]}`} {
+		_, err := h.deploy(t, in)
+		refusedWith(t, err, "ambiguous_input")
+	}
+	if acts, err := h.actions.Actions(context.Background(), h.target(t)); err != nil || len(acts) != 0 || *h.deploys != 0 {
+		t.Fatalf("asked, or ran: %+v %v (runs %d)", acts, err, *h.deploys)
+	}
+}

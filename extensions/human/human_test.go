@@ -240,3 +240,30 @@ func TestRequestHashIsCanonical(t *testing.T) {
 		}
 	}
 }
+
+func TestRepeatedKey(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"env":"prod","version":"1"}`:                    "",
+		`{"env":"staging","Env":"prod"}`:                  "Env",
+		`{"env":"staging","env":"prod"}`:                  "env",
+		`{"task":{"list":[1,{"a":1,"b":[{}],"A":2}]}}`:    "A",
+		`{"a":{"x":1},"b":{"x":1},"c":[{"x":1},{"x":1}]}`: "",
+		`{"kind":1,"\u212aind":2}`:                        "\u212aind", // the Kelvin sign folds to k
+		`{"a":"a","b":["a","a"]}`:                         "",
+		`null`:                                            "",
+		``:                                                "",
+	} {
+		if got, ok := repeatedKey(json.RawMessage(in)); got != want || ok != (want != "") {
+			t.Errorf("%s: %q %v, want %q", in, got, ok, want)
+		}
+	}
+}
+
+// A listed field is shown under whatever case the call spells it, as the
+// operation reads it.
+func TestInputWordingFindsAFieldUnderAnotherCase(t *testing.T) {
+	fields, _ := inputWording(json.RawMessage(`{"Role":"write"}`), map[string]string{"role": "Access"})
+	if len(fields) != 1 || fields[0].Name != "Access" || fields[0].Value != "write" {
+		t.Fatalf("fields: %+v", fields)
+	}
+}

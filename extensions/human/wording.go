@@ -159,7 +159,13 @@ func inputWording(input json.RawMessage, names map[string]string) ([]extension.W
 	for _, p := range pairs {
 		name := fieldName(p.key)
 		if len(names) > 0 {
+			// Under another case, it is still the field the operation reads.
 			given, listed := names[p.key]
+			for n, as := range names {
+				if !listed && strings.EqualFold(n, p.key) {
+					given, listed = as, true
+				}
+			}
 			if !listed {
 				continue
 			}
