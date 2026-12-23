@@ -920,8 +920,13 @@ func (s *Server) listArtifacts(c *call) (int, *wireList[wireArtifact], error) {
 	if err != nil {
 		return 0, nil, err
 	}
+	// The cursor's key is the artifact's place within its own run, which a
+	// change to another run's artifacts between pages doesn't move.
 	var items []keyed[wireArtifact]
-	for i, a := range all {
+	place := map[string]int{}
+	for _, a := range all {
+		i := place[a.ExecutionID]
+		place[a.ExecutionID]++
 		if !match(q, "work_id", a.WorkID) || !match(q, "execution_id", a.ExecutionID) || !match(q, "kind", a.MediaType) {
 			continue
 		}
