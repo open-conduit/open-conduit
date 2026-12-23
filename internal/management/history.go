@@ -106,6 +106,16 @@ type wireAttach struct {
 	At string `json:"at"`
 	wireContainer
 }
+
+// wireLoss is work that went with the run's workspace when the machine it
+// was on was removed.
+type wireLoss struct {
+	At      string `json:"at"`
+	Ref     string `json:"ref"`
+	Site    string `json:"site"`
+	Reason  string `json:"reason"`
+	Summary string `json:"summary,omitempty"`
+}
 type wireSandbox struct {
 	Digest  string `json:"digest"`
 	Summary string `json:"summary,omitempty"`
@@ -133,6 +143,7 @@ type wireRun struct {
 	DurationMS       int64          `json:"duration_ms,omitempty"`
 	Segments         []wireSegment  `json:"segments,omitempty"`
 	Attaches         []wireAttach   `json:"attaches,omitempty"`
+	Losses           []wireLoss     `json:"losses,omitempty"`
 	SegmentsDropped  int            `json:"segments_dropped,omitempty"`
 	ActiveMS         int64          `json:"active_ms,omitempty"`
 	Usage            *wireUsage     `json:"usage,omitempty"`
@@ -182,6 +193,9 @@ func toRun(r runtime.Run) wireRun {
 	}
 	for _, c := range r.Attaches {
 		out.Attaches = append(out.Attaches, wireAttach{At: ts(c.At), wireContainer: wireContainer{Digest: c.Digest, Summary: c.Summary, Image: c.Image, Daemon: c.Daemon, ID: c.ID, CPUs: c.CPUs, Memory: c.Memory}})
+	}
+	for _, l := range r.Losses {
+		out.Losses = append(out.Losses, wireLoss{At: ts(l.At), Ref: l.Ref, Site: l.Site, Reason: l.Reason, Summary: l.Summary})
 	}
 	out.SegmentsDropped = r.DroppedSegments
 	out.ActiveMS = r.ActiveTime.Milliseconds()

@@ -93,6 +93,7 @@ export type {
 export { ResourceMode, ResourceSetupError } from "./resources.ts";
 export type {
   LeaseAttention,
+  ResourceLossReport,
   ReconcileReport,
   ResourceAcquisition,
   ResourceContext,

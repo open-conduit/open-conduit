@@ -1876,6 +1876,13 @@ export interface components {
       outputs: components["schemas"]["LiveOutput"][];
       run_id: string;
     };
+    Loss: {
+      at: string;
+      reason: string;
+      ref: string;
+      site: string;
+      summary?: string;
+    };
     ManagementGrant: {
       role: string;
       scope: string;
@@ -2206,6 +2213,7 @@ export interface components {
       interrupt_event_id?: string;
       launch_state?: string;
       lease: components["schemas"]["Lease"];
+      losses?: components["schemas"]["Loss"][];
       outcome?: components["schemas"]["Outcome"];
       resource_excluded: boolean;
       retention: components["schemas"]["Retention"];

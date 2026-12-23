@@ -55,6 +55,29 @@ func (l *siteLedger) give(typ, site string) error {
 	}
 	ids = append(ids, site)
 	slices.Sort(ids)
+	return l.write(typ, ids)
+}
+
+// forget drops the record of sites typ's provider found gone for good and
+// keeps nothing at (extension.ResourceReport.Gone), so the records of
+// machines made for one run don't pile up. A site's provider never gives a
+// gone placement again.
+func (l *siteLedger) forget(typ string, sites []string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ids, err := l.read(typ)
+	if err != nil {
+		return err
+	}
+	left := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return slices.Contains(sites, id) })
+	if len(left) == len(ids) {
+		return nil
+	}
+	return l.write(typ, left)
+}
+
+// write replaces typ's record; l.mu is held.
+func (l *siteLedger) write(typ string, ids []string) error {
 	b, err := json.Marshal(ids)
 	if err != nil {
 		return err

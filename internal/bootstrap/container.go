@@ -493,7 +493,7 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 	var errs []error
 	hosts := d.containerHosts()
 	for _, name := range names {
-		removed, err := extension.ReconcileHostContainers(ctx, providers[name], hosts, func(ids []domain.ID) (map[domain.ID]extension.ContainerKeep, error) {
+		removed, err := extension.ReconcileLeavingContainers(ctx, providers[name], hosts, func(ids []domain.ID) (map[domain.ID]extension.ContainerKeep, error) {
 			var keep map[domain.ID]extension.ContainerKeep
 			err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
 				keep = map[domain.ID]extension.ContainerKeep{}
@@ -510,7 +510,7 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 				return nil
 			})
 			return keep, err
-		})
+		}, func(ids []domain.ID) { d.settleSites(ctx, ids) })
 		if removed > 0 {
 			d.log.Info("removed what ended or parked runs left in containers", "provider", name, "removed", removed)
 		}
@@ -533,6 +533,44 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 		return
 	}
 	d.clear("containers", "")
+}
+
+// settleSites gives resource providers a reconcile pass before the
+// containers of ids are removed, when any of them had its workspace at a
+// site: removing the container may destroy the machine, and the workspace
+// with it. The provider removes what can go and looks at what can't, so
+// what the machine takes with it is known. The removal doesn't wait for
+// more than that one pass: a site that can't be reached would otherwise
+// hold its machine for ever.
+func (d *daemon) settleSites(ctx context.Context, ids []domain.ID) {
+	c := d.current.Load()
+	if c == nil || len(d.resources.providers.all()) == 0 {
+		return
+	}
+	leaving := map[domain.ID]bool{}
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
+		clear(leaving)
+		for _, id := range ids {
+			state, err := runtime.AttemptStateInTx(tx, id)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if state.AtSite() {
+				leaving[id] = true
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		d.log.Warn("couldn't tell which containers had a workspace at a site", "error", err.Error())
+		return
+	}
+	if len(leaving) > 0 {
+		d.reconcileProviders(ctx, c, leaving)
+	}
 }
 
 // containersKept is how much of an execution's containers reconcile
@@ -568,11 +606,18 @@ func (d *daemon) segmentEnded(id domain.ID) {
 // a finished execution's containers are removed before its workspace may
 // be released (a failure keeps it), and a live one's mounts are reported in
 // use. A listing that fails is an error, so nothing is released or swept
-// on a guess.
-func (d *daemon) containerStatus(ctx context.Context, o extension.ResourceOwner, st *extension.ResourceOwnerStatus) error {
+// on a guess. A finished execution whose workspace is at a site (atSite)
+// keeps its containers here, stopped: its workspace has to be released
+// first, since its machine may go with them, and the container reconcile
+// removes them after that (settleSites).
+func (d *daemon) containerStatus(ctx context.Context, o extension.ResourceOwner, atSite bool, st *extension.ResourceOwnerStatus) error {
 	for _, p := range d.containers.providers.all() {
 		if st.ExecutionDone {
-			if err := extension.RemoveContainers(ctx, p, o); err != nil {
+			settle := extension.RemoveContainers
+			if atSite {
+				settle = extension.ContainersStopped
+			}
+			if err := settle(ctx, p, o); err != nil {
 				return err
 			}
 			continue

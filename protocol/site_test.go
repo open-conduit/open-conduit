@@ -2,12 +2,33 @@ package protocol_test
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 )
+
+// A site gone for good crosses as its own code, and is still a site that
+// is unavailable to a peer that only asks that.
+func TestSiteGoneCrossesTheWire(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		code string
+		gone bool
+	}{
+		{fmt.Errorf("%w: machine m1 was destroyed", extension.ErrSiteGone), protocol.CodeSiteGone, true},
+		{fmt.Errorf("%w: dial timed out", extension.ErrSiteUnavailable), protocol.CodeSiteUnavailable, false},
+	} {
+		e := protocol.Encode(c.err)
+		got := protocol.Decode(e.Code, e.Message, nil)
+		if e.Code != c.code || errors.Is(got, extension.ErrSiteGone) != c.gone || !errors.Is(got, extension.ErrSiteUnavailable) {
+			t.Errorf("%v crossed as %s, %v", c.err, e.Code, got)
+		}
+	}
+}
 
 // What a workspace at a launch's site adds to the executor's surfaces
 // crosses the wire: the resource's site and the files read there, the

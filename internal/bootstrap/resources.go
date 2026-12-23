@@ -24,11 +24,14 @@ const ResourceConfigSchema = "core.config.resource.v1"
 // registered providers and the last reconcile and sweep reports for doctor.
 type resourceState struct {
 	providers providerSet[extension.ResourceProvider]
-	mu        sync.Mutex
-	running   bool
-	last      time.Time
-	report    extension.ResourceReport
-	err       error
+	// pass is held for a whole reconcile pass: the resource duty's, or the
+	// one before containers at sites are removed (settleSites).
+	pass    sync.Mutex
+	mu      sync.Mutex
+	running bool
+	last    time.Time
+	report  extension.ResourceReport
+	err     error
 	// The spare-workspace sweep: when it last ran (or the daemon started),
 	// what it found and whether it failed.
 	sweeping  bool
@@ -124,6 +127,13 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		// reach what it makes again (resolveSite), and only that.
 		if err := d.sites.give(desc.Provider, site.ID()); err != nil {
 			return nil, fmt.Errorf("%w: recording the site: %v", extension.ErrSandboxUnavailable, err)
+		}
+		// And with the attempt, so only this provider can say what the run
+		// lost there (recordLoss).
+		if err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+			return runtime.ServedAtSiteInTx(tx, state.ExecutionID, runtime.SiteProvider{Provider: desc.Provider, Site: site.ID()})
+		}); err != nil {
+			return nil, fmt.Errorf("%w: recording the run's site: %v", extension.ErrSandboxUnavailable, err)
 		}
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
@@ -237,32 +247,89 @@ func (d *daemon) reconcileResources(c *components) {
 			r.running = false
 			r.mu.Unlock()
 		}()
-		var total extension.ResourceReport
-		var errs []error
-		providers := r.providers.all()
-		for _, name := range providerNames(providers) {
-			report, err := providers[name].Reconcile(d.ctx, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
-				return d.ownerStatus(ctx, c, o)
-			})
-			total.Active += report.Active
-			total.Released += report.Released
-			total.Removed += report.Removed
-			total.Retained += report.Retained
-			total.Attention = append(total.Attention, report.Attention...)
-			if err != nil && d.ctx.Err() == nil {
-				errs = append(errs, err)
+		d.reconcileProviders(d.ctx, c, nil)
+	})
+}
+
+// reconcileProviders runs one reconcile pass of every resource provider,
+// one pass at a time. leaving are the executions whose containers the
+// caller removes next (ResourceOwnerStatus.SiteLeaving), nil for none.
+func (d *daemon) reconcileProviders(ctx context.Context, c *components, leaving map[domain.ID]bool) {
+	r := &d.resources
+	r.pass.Lock()
+	defer r.pass.Unlock()
+	var total extension.ResourceReport
+	var errs []error
+	providers := r.providers.all()
+	for _, name := range providerNames(providers) {
+		report, err := providers[name].Reconcile(ctx, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+			st, err := d.ownerStatus(ctx, c, o)
+			st.SiteLeaving = leaving[o.ExecutionID]
+			return st, err
+		})
+		total.Active += report.Active
+		total.Released += report.Released
+		total.Removed += report.Removed
+		total.Retained += report.Retained
+		total.Attention = append(total.Attention, report.Attention...)
+		// What a pass found lost is said once, so it is recorded whether or
+		// not the rest of the pass failed.
+		for _, loss := range report.Lost {
+			d.recordLoss(ctx, name, loss)
+		}
+		if len(report.Gone) > 0 {
+			if e := d.sites.forget(name, report.Gone); e != nil {
+				d.log.Warn("couldn't forget sites that are gone", "provider", name, "error", e.Error())
 			}
 		}
-		err := errors.Join(errs...)
-		if err != nil {
-			d.report("resources", "", "reconcile_failed")
-		} else {
-			d.clear("resources", "")
+		if err != nil && ctx.Err() == nil {
+			errs = append(errs, err)
 		}
-		r.mu.Lock()
-		r.running, r.last, r.report, r.err = false, d.now(), total, err
-		r.mu.Unlock()
+	}
+	err := errors.Join(errs...)
+	if err != nil {
+		d.report("resources", "", "reconcile_failed")
+	} else {
+		d.clear("resources", "")
+	}
+	r.mu.Lock()
+	r.last, r.report, r.err = d.now(), total, err
+	r.mu.Unlock()
+}
+
+// recordLoss puts work that went with a resource's site in the history of
+// the run that left it there, and in the log. It is written even as the
+// daemon stops: the provider doesn't say it twice. One from a provider the
+// run never had there is refused, and only logged.
+func (d *daemon) recordLoss(ctx context.Context, provider string, loss extension.ResourceLoss) {
+	d.log.Warn("work was lost with the machine it was on", "provider", provider, "work", loss.Owner.WorkID, "execution", loss.Owner.ExecutionID, "ref", loss.Ref, "site", loss.Site, "reason", loss.Reason, "summary", loss.Summary)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	bound := d.boundProvider(ctx, loss.Owner.ExecutionID)
+	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		return runtime.RecordLossInTx(tx, d.now(), provider, loss, bound)
 	})
+	if err != nil {
+		d.log.Error("couldn't record lost work in its run's history", "provider", provider, "execution", loss.Owner.ExecutionID, "error", err.Error())
+	}
+}
+
+// boundProvider is the resource provider the binding of an attempt names,
+// for one with no record of those it was given at a site; "" for none. The
+// config is read outside a transaction: a pinned one may need its own.
+func (d *daemon) boundProvider(ctx context.Context, execution domain.ID) string {
+	var state runtime.AttemptState
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (err error) {
+		state, err = runtime.AttemptStateInTx(tx, execution)
+		return err
+	}); err != nil || len(state.Served) > 0 {
+		return ""
+	}
+	desc, err := d.configs.Resource(state)
+	if err != nil || desc == nil {
+		return ""
+	}
+	return desc.Provider
 }
 
 func providerNames(m map[string]extension.ResourceProvider) []string {
@@ -299,16 +366,17 @@ func (d *daemon) ownerStatus(ctx context.Context, c *components, o extension.Res
 		return st, err
 	}
 	st.Known = true
+	atSite := false
 	switch x.State {
 	case domain.ExecutionCompleted, domain.ExecutionWaiting, domain.ExecutionHandoff, domain.ExecutionFailed, domain.ExecutionCancelled:
 		state, err := c.scheduler.InspectAttempt(ctx, o.ExecutionID)
 		if err != nil {
 			return st, err
 		}
-		st.ExecutionDone = state.Excluded
+		st.ExecutionDone, atSite = state.Excluded, state.AtSite()
 		st.ExecutionSucceeded = x.State != domain.ExecutionFailed && x.State != domain.ExecutionCancelled
 	}
-	if err := d.containerStatus(ctx, o, &st); err != nil {
+	if err := d.containerStatus(ctx, o, atSite, &st); err != nil {
 		return st, err
 	}
 	return st, nil

@@ -293,6 +293,8 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		}
 		logf(log, "reusing %s on %s at %s", l.Path, l.Branch, site.ID())
 		l.Owner = a.Owner
+		// What it holds is the run's to change from here.
+		l.Checked, l.Leaving, l.SiteGone, l.Attempts, l.NextAttempt = nil, false, false, 0, time.Time{}
 		if err = p.repointAtSite(ctx, cfg, site, &l, log); err != nil {
 			return extension.Resource{}, err
 		}
@@ -513,7 +515,9 @@ func (p *Provider) readAtSite(ctx context.Context, site extension.Site, path str
 // recorded as cleanup_failed for Reconcile.
 func (p *Provider) abandonAtSite(ctx context.Context, site extension.Site, l *lease, log io.Writer, cause error) {
 	logf(log, "%s", cause)
-	if _, err := siteRun(ctx, site, siteTimeout, nil, siteScriptRemove, l.Path); err != nil {
+	if _, err := siteRun(ctx, site, siteTimeout, nil, siteScriptRemove, l.Path); err != nil && !errors.Is(err, extension.ErrSiteGone) {
+		// No run ever had it, so nothing of anyone's goes with it.
+		l.Checked = &siteCheck{}
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		_ = p.save(l)
 		logf(log, "couldn't clear the unfinished workspace; it will be removed later")
@@ -527,9 +531,14 @@ func (p *Provider) abandonAtSite(ctx context.Context, site extension.Site, l *le
 // remote lacks. Otherwise it keeps a lease of its own (leftRef), so
 // Reconcile reports it and removes it as any other workspace at a site:
 // retained for retain_failed_seconds under why it was kept, or, when its
-// site couldn't be reached, cleanup_failed and retried.
+// site couldn't be reached, cleanup_failed and retried. One whose site is
+// gone went with it, and Reconcile reports what that lost, unless it has.
 func (p *Provider) leaveAt(ctx context.Context, l lease, log io.Writer) {
-	kept, err := p.removeAtSite(ctx, l, false)
+	if l.SiteGone {
+		logf(log, "the workspace at %s went with its machine", l.Site)
+		return
+	}
+	kept, err := p.removeAtSite(ctx, &l, false)
 	if err == nil && kept == "" {
 		logf(log, "removed the workspace at %s", l.Site)
 		return
@@ -538,7 +547,11 @@ func (p *Provider) leaveAt(ctx context.Context, l lease, log io.Writer) {
 	left.Ref, left.Holders = leftRef(l.Ref, l.Site), nil
 	defer p.lock(left.Ref)()
 	now := p.o.Now()
-	if err != nil {
+	if errors.Is(err, extension.ErrSiteGone) {
+		// Due at once: Reconcile settles it.
+		left.State, left.Code, left.Attempts, left.NextAttempt = stateCleanupFailed, "cleanup_failed", 0, time.Time{}
+		logf(log, "the workspace at %s went with its machine", l.Site)
+	} else if err != nil {
 		left.State, left.Code, left.Attempts, left.NextAttempt = stateCleanupFailed, "cleanup_failed", 1, now.Add(siteBackoff(1)).UTC()
 		logf(log, "the workspace at %s couldn't be reached and is left there, to be removed later: %s", l.Site, firstLine(err.Error()))
 	} else {
@@ -575,6 +588,7 @@ func (p *Provider) takeBack(ctx context.Context, site extension.Site, ref string
 	if !info.valid {
 		return lease{}, siteInfo{}, p.drop(left)
 	}
+	l.Checked, l.Leaving = nil, false
 	l.Ref, l.State, l.Code, l.Attempts, l.NextAttempt, l.RetentionOver, l.RetainUntil = ref, stateAcquiring, "", 0, time.Time{}, false, time.Time{}
 	if err := p.save(&l); err != nil {
 		return lease{}, siteInfo{}, err
@@ -608,8 +622,9 @@ func siteBackoff(n int) time.Duration {
 }
 
 // removeAtSite removes a lease's workspace at its site. Unless force, one
-// with uncommitted paths or unpushed commits stays, and kept says why.
-func (p *Provider) removeAtSite(ctx context.Context, l lease, force bool) (string, error) {
+// with uncommitted paths or unpushed commits stays, and kept says why. What
+// it held is kept on l (Checked).
+func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (string, error) {
 	if !p.owned(l.Path) {
 		return "", nil
 	}
@@ -622,6 +637,7 @@ func (p *Provider) removeAtSite(ctx context.Context, l lease, force bool) (strin
 		if err != nil {
 			return "", err
 		}
+		l.Checked = checked(info)
 		if !info.valid {
 			// Nothing of the provider's is there any more.
 			return "", nil
@@ -653,7 +669,14 @@ func (p *Provider) reconcileAtSite(ctx context.Context, l *lease, retain func(st
 func (p *Provider) removeLeaseAtSite(ctx context.Context, l *lease, force bool, retain func(string) error, report *extension.ResourceReport) error {
 	ctx, cancel := p.boundReconcile(ctx)
 	defer cancel()
-	kept, err := p.removeAtSite(ctx, *l, force)
+	kept, err := p.removeAtSite(ctx, l, force)
+	if errors.Is(err, extension.ErrSiteGone) {
+		if force {
+			// Its retention had ended, so nothing went that was to stay.
+			l.Checked = &siteCheck{}
+		}
+		return p.siteGone(l, false, report)
+	}
 	if err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		l.Attempts++

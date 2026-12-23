@@ -25,6 +25,7 @@ type fakeSite struct {
 	home string
 	mu   sync.Mutex
 	down bool
+	gone bool
 	// hang makes every command wait until it is cancelled, calling onHang
 	// first when it is set.
 	hang   bool
@@ -37,7 +38,7 @@ func (s *fakeSite) ID() string { return s.id }
 
 func (s *fakeSite) Run(ctx context.Context, cmd extension.SiteCommand) (extension.SiteResult, error) {
 	s.mu.Lock()
-	down, hang, onHang := s.down, s.hang, s.onHang
+	down, gone, hang, onHang := s.down, s.gone, s.hang, s.onHang
 	s.argv, s.envs = append(s.argv, cmd.Argv), append(s.envs, cmd.Env)
 	s.mu.Unlock()
 	if hang {
@@ -46,6 +47,9 @@ func (s *fakeSite) Run(ctx context.Context, cmd extension.SiteCommand) (extensio
 		}
 		<-ctx.Done()
 		return extension.SiteResult{}, errors.Join(extension.ErrSiteUnavailable, ctx.Err())
+	}
+	if gone {
+		return extension.SiteResult{}, extension.ErrSiteGone
 	}
 	if down {
 		return extension.SiteResult{}, extension.ErrSiteUnavailable
@@ -80,6 +84,12 @@ func (s *fakeSite) runs() int {
 func (s *fakeSite) setDown(down bool) {
 	s.mu.Lock()
 	s.down = down
+	s.mu.Unlock()
+}
+
+func (s *fakeSite) setGone() {
+	s.mu.Lock()
+	s.gone = true
 	s.mu.Unlock()
 }
 

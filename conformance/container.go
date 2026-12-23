@@ -158,6 +158,9 @@ type PlacerFixture struct {
 	// Pwd is what a command run in Dir reports as its directory there; ""
 	// for Dir itself (a fake site that prefixes the host's paths differs).
 	Pwd string
+	// Destroy destroys a placement's machine, for a provider that makes
+	// machines and can say one is gone for good; nil for one that doesn't.
+	Destroy func(placement string) error
 }
 
 // CheckContainerPlacer checks the placement contract the host relies on to
@@ -165,8 +168,10 @@ type PlacerFixture struct {
 // slash, which SiteID uses) and a daemon; placing again preferring it
 // gives it back; a command runs there in its directory, with its
 // environment and stdin, and one that fails is its exit code, not an
-// error; a placement the provider can't name is ErrSiteUnavailable; and a
-// container planned at the placement is created on its daemon.
+// error; a placement the provider can't name is ErrSiteUnavailable and not
+// ErrSiteGone, which would have a resource provider give up on it; a
+// container planned at the placement is created on its daemon; and one whose
+// machine was destroyed is ErrSiteGone, each time it is asked.
 func CheckContainerPlacer(f PlacerFixture) error {
 	ctx := context.Background()
 	p := f.Provider
@@ -196,8 +201,8 @@ func CheckContainerPlacer(f PlacerFixture) error {
 	if want := pwd + "|site|in"; res.ExitCode != 3 || string(res.Stdout) != want {
 		return fmt.Errorf("site run: exit %d, output %q; want 3 and %q", res.ExitCode, res.Stdout, want)
 	}
-	if _, err := p.SiteRun(ctx, at.ID+"-unknown", extension.SiteCommand{Argv: []string{"/bin/sh", "-c", "true"}}); !errors.Is(err, extension.ErrSiteUnavailable) {
-		return fmt.Errorf("site run at a placement the provider never gave: %v, want ErrSiteUnavailable", err)
+	if _, err := p.SiteRun(ctx, at.ID+"-unknown", extension.SiteCommand{Argv: []string{"/bin/sh", "-c", "true"}}); !errors.Is(err, extension.ErrSiteUnavailable) || errors.Is(err, extension.ErrSiteGone) {
+		return fmt.Errorf("site run at a placement the provider never gave: %v, want ErrSiteUnavailable alone", err)
 	}
 	policy := f.Policy
 	policy.Placement = at.ID
@@ -213,6 +218,17 @@ func CheckContainerPlacer(f PlacerFixture) error {
 	defer func() { _ = p.Remove(ctx, created.Ref) }()
 	if created.Daemon != at.Daemon {
 		return fmt.Errorf("created on %q, not at the placement's %q", created.Daemon, at.Daemon)
+	}
+	if f.Destroy == nil {
+		return nil
+	}
+	if err := f.Destroy(at.ID); err != nil {
+		return fmt.Errorf("destroying the placement's machine: %v", err)
+	}
+	for range 2 {
+		if _, err := p.SiteRun(ctx, at.ID, extension.SiteCommand{Argv: []string{"/bin/sh", "-c", "true"}}); !errors.Is(err, extension.ErrSiteGone) {
+			return fmt.Errorf("site run at a destroyed machine: %v, want ErrSiteGone", err)
+		}
 	}
 	return nil
 }

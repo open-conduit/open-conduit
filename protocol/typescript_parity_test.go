@@ -246,6 +246,7 @@ var typescriptWire = map[string]any{
 	"OwnerStatus":                           protocol.OwnerStatus{},
 	"ProviderReconcileParams":               protocol.ProviderReconcileParams{},
 	"ResourceLeaseReport":                   protocol.ResourceLeaseReport{},
+	"ResourceLoss":                          protocol.ResourceLoss{},
 	"ResourceReport":                        protocol.ResourceReport{},
 	"ResourceSpare":                         protocol.ResourceSpare{},
 	"ResourceSweepReport":                   protocol.ResourceSweepReport{},

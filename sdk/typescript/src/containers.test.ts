@@ -72,6 +72,8 @@ type Breaks = {
   keepsRemoved?: boolean;
   /** Carries the forward's material to a box at its launch only. */
   deliversOnce?: boolean;
+  /** Never says a destroyed machine is gone for good. */
+  goneIsUnavailable?: boolean;
 };
 
 /**
@@ -82,6 +84,7 @@ type Breaks = {
 function reference(breaks: Breaks = {}, size?: ContainerSize) {
   const boxes = new Map<string, Box>();
   const delivered: Record<string, string>[] = [];
+  const destroyed = new Set<string>();
   /** What each box's machine holds of the forward: only what was delivered. */
   const machines = new Map<string, ForwardMaterial>();
   let n = 0;
@@ -172,6 +175,11 @@ function reference(breaks: Breaks = {}, size?: ContainerSize) {
       return { id, daemon: `mem:${id}` };
     },
     siteRun: async (placement, c) => {
+      if (destroyed.has(placement))
+        throw new ProtocolError(
+          breaks.goneIsUnavailable ? Code.SiteUnavailable : Code.SiteGone,
+          "the machine was destroyed",
+        );
       if (!["m1", "m2"].includes(placement))
         throw new ProtocolError(Code.SiteUnavailable, "no such machine");
       return new Promise((resolve, reject) => {
@@ -212,7 +220,7 @@ function reference(breaks: Breaks = {}, size?: ContainerSize) {
     b.exited = true;
     return b.code;
   };
-  return { ext, start, boxes, delivered, machines };
+  return { ext, start, boxes, delivered, destroyed, machines };
 }
 
 const hosts: TestHost[] = [];
@@ -309,14 +317,21 @@ test("the reference provider keeps the container contract", async () => {
 });
 
 test("the reference provider keeps the placement contract", async () => {
-  const { p } = await served();
-  await checkContainerPlacer({
-    provider: p,
-    policy: { config: config() },
-    needs: {},
-    launch: { argv: ["/bin/true"] },
-    dir: "/",
-  });
+  const check = async (breaks: Breaks) => {
+    const { p, destroyed } = await served(breaks);
+    await checkContainerPlacer({
+      provider: p,
+      policy: { config: config() },
+      needs: {},
+      launch: { argv: ["/bin/true"] },
+      dir: "/",
+      destroy: (placement) => {
+        destroyed.add(placement);
+      },
+    });
+  };
+  await check({});
+  await assert.rejects(check({ goneIsUnavailable: true }), /want site_gone/);
 });
 
 /** One GET through a connected socket, with a bearer token when given, resolving the response's body. */

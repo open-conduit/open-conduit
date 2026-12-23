@@ -70,7 +70,9 @@ export interface SiteRunResult {
  * A placement a resource provider may act at (extension.Site): id names
  * it stably, for the provider's own records, and run runs one command
  * there within the same boundary and grant as a launch at that site. A
- * site the host can't run at throws Code.SiteUnavailable.
+ * site the host can't run at throws Code.SiteUnavailable, which is worth
+ * another try, and one gone for good Code.SiteGone, which isn't: nothing is
+ * left there to clean up.
  */
 export interface Site {
   readonly id: string;
@@ -152,6 +154,12 @@ export interface ResourceOwnerStatus {
   workSucceeded: boolean;
   /** Host paths a live container holds: a resource beneath or holding one is in use. */
   mounts: string[];
+  /**
+   * The host is about to remove the container the owner's run had at a
+   * site, and the machine may go with it: the last sure chance to look at
+   * what is there, so reconcile can say what was lost if it goes.
+   */
+  siteLeaving: boolean;
 }
 
 /** Reads an owner's status from the host's durable state, while a reconcile or sweep runs. */
@@ -169,6 +177,18 @@ export interface LeaseAttention {
   retainUntil?: Date | string;
 }
 
+/** Work that went with a resource's site before it could be kept (extension.ResourceLoss). */
+export interface ResourceLossReport {
+  owner: ResourceOwner;
+  ref: string;
+  mode: string;
+  site: string;
+  /** Why it was worth keeping: uncommitted, unpushed, unreadable, unchecked or the provider's own word. */
+  reason: string;
+  /** One line for a person; the host records it with the owner's run. */
+  summary?: string;
+}
+
 /** What one reconcile pass did (extension.ResourceReport). */
 export interface ReconcileReport {
   active: number;
@@ -176,6 +196,16 @@ export interface ReconcileReport {
   removed: number;
   retained: number;
   attention?: LeaseAttention[];
+  /** What the pass found gone with its site, each loss reported once. */
+  lost?: ResourceLossReport[];
+  /** Sites that answered Code.SiteGone and that the provider keeps nothing at any more. */
+  gone?: string[];
+  /**
+   * The pass also failed for some leases. Return this rather than throwing
+   * when there is something in lost or gone: a throw discards the report,
+   * and a loss is said only once. The host counts the pass as failed.
+   */
+  failed?: boolean;
 }
 
 /** The context of a resource provider's call. */
@@ -513,6 +543,7 @@ function ownerStatus(ctx: Context, reconcile: string): ResourceStatusFn {
       workDone: s.work_done,
       workSucceeded: s.work_succeeded,
       mounts: [...(s.mounts ?? [])],
+      siteLeaving: s.site_leaving === true,
     };
   };
 }
@@ -557,6 +588,20 @@ function reportOut(r: ReconcileReport): ResourceReport {
           })),
         }
       : {}),
+    ...(r.lost?.length
+      ? {
+          lost: r.lost.map((l) => ({
+            owner: l.owner,
+            ref: l.ref,
+            mode: l.mode,
+            site: l.site,
+            reason: l.reason,
+            ...(l.summary ? { summary: l.summary } : {}),
+          })),
+        }
+      : {}),
+    ...(r.gone?.length ? { gone: [...r.gone] } : {}),
+    ...(r.failed ? { failed: true } : {}),
   };
 }
 

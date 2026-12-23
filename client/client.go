@@ -2240,6 +2240,18 @@ type Retention struct {
 	ContentReleased bool   `json:"content_released"`
 }
 
+// RunLoss is work a run left in a workspace that has since gone with its
+// machine: which workspace, the site it was at, why it mattered
+// (uncommitted, unpushed, unreadable, or unchecked when the machine went
+// before anything could look) and one line saying so.
+type RunLoss struct {
+	At      string `json:"at"`
+	Ref     string `json:"ref"`
+	Site    string `json:"site"`
+	Reason  string `json:"reason"`
+	Summary string `json:"summary,omitempty"`
+}
+
 // Run is one attempt in the unified history, identical for every executor.
 type Run struct {
 	Execution
@@ -2266,6 +2278,9 @@ type Run struct {
 	// Attaches are the containers operators attached to the run's session
 	// in (open-conduit container attach), each pinned as a segment's is.
 	Attaches []RunAttach `json:"attaches,omitempty"`
+	// Losses are work that went with the run's workspace, because the
+	// machine it was on was removed before the work was kept elsewhere.
+	Losses []RunLoss `json:"losses,omitempty"`
 	// ActiveMS is the time the run held its lease: its ended segments, dropped ones included. It leaves out
 	// the segment running now; Active adds it. Runs started before segments
 	// existed report neither.

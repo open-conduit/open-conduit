@@ -47,6 +47,8 @@ type Run struct {
 	ActiveTime      time.Duration
 	// Attaches are the operators' attach containers (AttemptState.Attaches).
 	Attaches []extension.ContainerPin
+	// Losses are what went with the attempt's workspace (AttemptState.Losses).
+	Losses []WorkspaceLoss
 	// Retry is the Work's retry eligibility when this attempt is the latest
 	// recorded failure.
 	Retry     *RetryState
@@ -100,7 +102,7 @@ func runInTx(tx storage.Tx, x domain.Execution, works map[domain.ID]domain.Work)
 			run.Segments[n-1].ArtifactsPending = true
 		}
 		run.DroppedSegments, run.ActiveTime = state.DroppedSegments, run.ActiveTime+state.DroppedActive
-		run.Attaches = state.Attaches
+		run.Attaches, run.Losses = state.Attaches, state.Losses
 		if state.CurrentTriggerID != "" && state.CurrentTriggerID != x.TriggerID {
 			run.CurrentTrigger = envelope(tx, state.CurrentTriggerID)
 		}
