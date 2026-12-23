@@ -124,6 +124,43 @@ func TestStandingWorkThatFailedNeedsYou(t *testing.T) {
 	}
 }
 
+// TestWorkWaitingForItsRetryNeedsNobody: a failure with a retry armed is
+// tried again by itself, so it is queued until its retries run out (#1236).
+func TestWorkWaitingForItsRetryNeedsNobody(t *testing.T) {
+	f, s, h := setup(t)
+	none := 0
+	f.work = map[string]client.Work{"w": {ID: "w", Kind: "github.issue", ScopeID: "sc", State: "ready", Revision: "1", Inputs: &none, UpdatedAt: "2026-10-28T01:00:00Z"}}
+	for _, c := range []struct {
+		name    string
+		retry   client.RetryStatus
+		group   string
+		repairs int
+	}{
+		{"retry armed", client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-10-28T01:01:00Z"}, "queued", 0},
+		{"retries used up", client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}, "attention", 1},
+		{"blocked with no retry due", client.RetryStatus{FailureCount: 1, Blocked: true}, "attention", 1},
+	} {
+		failed := boundRun("w", 1, "failed", "agent")
+		failed.Outcome = &client.Outcome{Kind: "failed", Summary: "timed out"}
+		failed.Retry = &c.retry
+		f.runs = []client.Run{failed}
+		s.cachedWorld(t.Context(), true)
+		if n := s.needsYou(t.Context()); n != c.repairs {
+			t.Errorf("%s: count %d, want %d", c.name, n, c.repairs)
+		}
+		if d := viewAt(t, h, s, "/attention").Needs; len(d.Repairs) != c.repairs || len(d.Watch) != 0 {
+			t.Errorf("%s: repairs %+v, watch %+v", c.name, d.Repairs, d.Watch)
+		}
+		gs := viewAt(t, h, s, "/").List.Groups
+		if len(gs) != 1 || len(gs[0].Rows) != 1 || gs[0].Rows[0].Group != c.group {
+			t.Errorf("%s: list %+v, want under %q", c.name, gs, c.group)
+		}
+		if w := viewAt(t, h, s, "/work?id=w").Work; (w.Repair != nil) != (c.repairs == 1) {
+			t.Errorf("%s: page repair %+v", c.name, w.Repair)
+		}
+	}
+}
+
 // TestRefreshCarriesTheStatusBar: a page's refresh says what the status bar
 // drawn with the page would.
 func TestRefreshCarriesTheStatusBar(t *testing.T) {

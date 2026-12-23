@@ -249,10 +249,11 @@ func dispositionOf(v workView, now time.Time) disposition {
 	if v.State == "ready" && last != nil {
 		// A failure needs a person when retry policy stopped, and when no
 		// retry was armed (standing Work's never is) and no input is queued
-		// to start its next run.
+		// to start its next run. An armed retry also blocks the Work, until
+		// it is due, but needs nobody.
 		r := last.Retry
 		stopped := r != nil && (r.Exhausted || r.Blocked)
-		if last.State == "failed" && (stopped || v.nothingQueued() && !last.retryArmed()) {
+		if last.State == "failed" && !last.retryArmed() && (stopped || v.nothingQueued()) {
 			detail := last.outcomeText()
 			if stopped && r.Blocked && r.BlockedReason != "" {
 				detail = r.BlockedReason
@@ -359,7 +360,7 @@ func (v workView) nothingQueued() bool { return v.Inputs != nil && *v.Inputs == 
 // retryArmed says whether the turn failed and the runtime is due to try it
 // again by itself.
 func (t turnInfo) retryArmed() bool {
-	return t.State == "failed" && t.Retry != nil && t.Retry.EligibleAt != ""
+	return t.State == "failed" && t.Retry != nil && !t.Retry.Exhausted && t.Retry.EligibleAt != ""
 }
 
 // waitingBehind begins the runtime's note on new Work that waits for its

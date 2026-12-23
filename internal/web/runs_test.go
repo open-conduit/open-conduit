@@ -34,7 +34,7 @@ func runsWorld() world {
 		return r
 	}
 	failed := turn(1, "failed", 3*time.Hour, 2*time.Hour)
-	failed.Retry = &client.RetryStatus{Exhausted: true}
+	failed.Retry = &client.RetryStatus{Blocked: true, Exhausted: true}
 	return world{
 		Scopes: []client.Scope{{ID: "a", Name: "Alpha"}, {ID: "b", Name: "Beta"}},
 		Works: []workView{

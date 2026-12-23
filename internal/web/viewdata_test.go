@@ -123,7 +123,7 @@ func example(t *testing.T) (*fake, *Server) {
 	work("w-fail", "ready", "Update the tax tables", "#207", 5*h)
 	failed := done(turn("w-fail", 1, "failed", "github.issue.assigned", seg(5*h-m, 4*h+50*m)), "failed", "The model provider refused the API key")
 	failed.Outcome.Data = &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"detail":"HTTP 401: incorrect API key","remedy":"Set the key again, then retry."}`)}
-	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	failed.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}
 	f.runs = append(f.runs, failed)
 
 	held := work("w-held", "ready", "Rename the orders table", "#190", 3*d)

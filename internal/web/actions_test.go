@@ -55,7 +55,7 @@ func TestStartPastStartedWork(t *testing.T) {
 
 func TestControlsFollowTheRuntimeRules(t *testing.T) {
 	failed := boundRun("w1", 1, "failed", "agent")
-	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	failed.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}
 	cases := []struct {
 		name string
 		w    workView
@@ -201,7 +201,7 @@ func TestConfirmationPageAndDialog(t *testing.T) {
 	f.work["wrk_1"] = client.Work{ID: "wrk_1", State: "ready", Revision: "7", ScopeID: "scope_a", Display: &client.Display{Ref: "#88", Title: "Fix the flaky test"}}
 	failed := run("exe_9", "wrk_1", "failed", "2026-10-28T01:00:00Z")
 	failed.Attempt, failed.Outcome = 3, &client.Outcome{Kind: "failed", Summary: "dial tcp: lookup api.github.com: no such host"}
-	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}
+	failed.Retry = &client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true}
 	f.runs = []client.Run{failed}
 
 	// Without script: a page with the form, returning where it came from.
@@ -293,7 +293,7 @@ func TestAnExtensionActionFromTheMenu(t *testing.T) {
 func TestMenuOffersActionsThenControls(t *testing.T) {
 	m := rowMaker{label: testLabel, scope: scopeNamer(nil), bindings: func(string) []client.Binding { return nil }, back: "/", now: testNow}
 	failed := boundRun("w1", 2, "failed", "agent")
-	failed.Retry = &client.RetryStatus{Exhausted: true}
+	failed.Retry = &client.RetryStatus{Blocked: true, Exhausted: true}
 	w := viewWork("ready", false, failed)
 	w.Actions = []client.Action{{Provider: "x/y", ID: "go", Label: "Do the thing"}}
 	r := m.row(w)

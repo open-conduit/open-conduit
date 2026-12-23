@@ -316,7 +316,7 @@ func TestFailedRunSaysWhyAndWhatToDo(t *testing.T) {
 	failed.Attempt, failed.FinishedAt = 2, "2026-10-28T01:01:00Z"
 	failed.Outcome = &client.Outcome{Kind: "failed", Summary: "The model provider refused the API key",
 		Data: &client.Payload{Schema: "acme.result.v1", Data: []byte(`{"reason":"auth","detail":"auth (HTTP 401): Incorrect API key provided: [redacted]","remedy":"Set the key again, then run the turn again."}`)}}
-	failed.Retry = &client.RetryStatus{FailureCount: 1, Exhausted: true}
+	failed.Retry = &client.RetryStatus{FailureCount: 1, Blocked: true, Exhausted: true}
 	f.runs = []client.Run{f.runs[0], failed}
 	d := viewAt(t, h, s, "/work?id=wrk_1").Work
 	want := failureNote{Summary: "The model provider refused the API key", Detail: "auth (HTTP 401): Incorrect API key provided: [redacted]", Remedy: "Set the key again, then run the turn again."}
