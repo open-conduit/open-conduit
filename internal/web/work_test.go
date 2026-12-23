@@ -77,8 +77,8 @@ func TestDisposition(t *testing.T) {
 		{name: "a wait across sources", work: client.Work{State: "waiting"}, wait: &client.Wait{State: "active", Match: client.Match{Types: []string{"github.x", "slack.y"}}}, group: "waiting", kind: "waiting", waiting: "events"},
 		{name: "queued", work: client.Work{State: "ready"}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "ready with queued input is queued", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{handoff}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
-		{name: "ready with no queued input waits for its next event", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{handoff}, group: "waiting", kind: "waiting", detail: "Opened PR #12; waiting on checks", waiting: "events"},
-		{name: "idle with no summary", work: client.Work{State: "ready", Inputs: &zero}, group: "waiting", kind: "waiting", detail: "Waiting for its next event", waiting: "events"},
+		{name: "ready with no queued input is idle", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{handoff}, group: "idle", kind: "idle", label: "Idle", detail: "Opened PR #12; waiting on checks"},
+		{name: "idle with no summary", work: client.Work{State: "ready", Inputs: &zero}, group: "idle", kind: "idle", detail: "Its next event starts a run"},
 		{name: "a retry is queued with no input", work: client.Work{State: "ready", Inputs: &zero}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
 		{name: "held back by a limit says so", work: client.Work{State: "ready", Inputs: &one, Annotations: []client.Annotation{{Source: "runtime", Name: "waiting", Value: "limit reached: agent turns (settings.concurrency) 5/5 running"}}}, group: "queued", kind: "queued", detail: "Waiting for a slot: agent turns (settings.concurrency) 5/5 running"},
 	}

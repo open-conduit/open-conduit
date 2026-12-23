@@ -8,12 +8,21 @@ export interface View {
   title: string;
   needs_you: number;
   error?: string;
+  /** The status bar now, on a refresh. */
+  status?: Status;
   /** The daemon gave nothing to draw, only the error. */
   unread?: boolean;
   list?: List;
   needs?: Needs;
   work?: Detail;
   missing?: { id: string; not_found: boolean };
+}
+
+export interface Status {
+  ready: boolean;
+  daemon: string;
+  generation: string;
+  slots?: { pool: string; in_use: number; rest: string }[];
 }
 
 export interface Life {
@@ -209,6 +218,8 @@ export interface Detail extends Row {
   links: Link[];
   summary?: string;
   wait?: { said?: string; types?: string[]; due?: number };
+  /** What starts the next run, when the last ended without a wait. */
+  idle?: string;
   hold?: { reason?: string; at: number };
   repair?: {
     label: string;

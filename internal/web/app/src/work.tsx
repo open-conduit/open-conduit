@@ -24,15 +24,14 @@ import {
 import type { Detail, Stretch, Turn } from "./types.ts";
 import { ago, clock, count, long, share } from "./words.ts";
 
-const states: Record<string, string> = {
-  attention: "Needs you",
-  running: "Running",
-  queued: "Queued",
-  waiting: "Waiting",
-  held: "Held",
-};
+// The server's label, but what a decision or repair asks is on the page and a
+// completed Work's list is Finished.
 const stateOf = (w: Detail) =>
-  states[w.group] ?? (w.state === "completed" ? "Finished" : w.label);
+  w.group === "attention"
+    ? "Needs you"
+    : w.state === "completed"
+      ? "Finished"
+      : w.label;
 const keyOf = (s: Stretch) => `${s.turn}.${s.segment}`;
 
 /** How many of the latest runs show before the earlier ones are asked for. */
@@ -266,6 +265,20 @@ function Now({ work, now }: { work: Detail; now: number }) {
         )}
       </>
     );
+  } else if (work.idle) {
+    title = last?.b && last.tone !== "fail" ? "Finished its turn" : "Idle";
+    body = (
+      <>
+        {work.summary && (
+          <p className="said">
+            <Inline text={work.summary} />
+          </p>
+        )}
+        <p className="muted">
+          {ended} {work.idle}
+        </p>
+      </>
+    );
   } else if (work.life.end) {
     title = `${stateOf(work)} ${ago(work.life.end, now)}`;
     body = work.summary && (
@@ -340,7 +353,7 @@ function History({ work, now, open, onOpen, all, onAll }: HistoryProps) {
           </li>
         )}
         {isOpen && last && last.b > 0 && (
-          <Gap ms={now - last.b} word="Waiting" />
+          <Gap ms={now - last.b} word={work.idle ? "Idle" : "Waiting"} />
         )}
         {shown.reverse().map(([s, i]) => {
           const before = work.runs[i - 1];

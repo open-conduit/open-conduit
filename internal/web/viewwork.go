@@ -1,10 +1,12 @@
 package web
 
 import (
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
 )
 
 // detailView is a Work's page: what it is, what it waits for, and its
@@ -20,8 +22,11 @@ type detailView struct {
 	// Summary is what the latest run came to.
 	Summary string    `json:"summary,omitempty"`
 	Wait    *waitView `json:"wait,omitempty"`
-	Hold    *holdView `json:"hold,omitempty"`
-	Repair  *fixView  `json:"repair,omitempty"`
+	// Idle says what starts the next run of Work whose turn ended without a
+	// Wait.
+	Idle   string    `json:"idle,omitempty"`
+	Hold   *holdView `json:"hold,omitempty"`
+	Repair *fixView  `json:"repair,omitempty"`
 	// Acting are the panels that offer an action; Panels the others.
 	Acting []client.Panel `json:"acting"`
 	Panels []client.Panel `json:"panels"`
@@ -157,8 +162,11 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 			v.Panels = append(v.Panels, p)
 		}
 	}
-	if w.Disp.Group == "waiting" {
+	switch w.Disp.Group {
+	case "waiting":
 		v.Wait = m.wait(w.Wait)
+	case "idle":
+		v.Idle = m.next(w)
 	}
 	if h := w.Hold; h != nil {
 		v.Hold = &holdView{Reason: h.Reason, At: millis(parseTime(h.At))}
@@ -189,6 +197,24 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 		v.Facts.Cost = money(f.Cost)
 	}
 	return v
+}
+
+// next says what starts idle Work's next run: an event from a source it has a
+// correlation key of.
+func (m rowMaker) next(w workView) string {
+	var from []string
+	for _, k := range w.CorrelationKeys {
+		if k.Source == domain.LineageSource {
+			continue
+		}
+		if l := m.label(sourceFamily(k.Source)); !slices.Contains(from, l) {
+			from = append(from, l)
+		}
+	}
+	if len(from) == 0 {
+		return "Its next event starts a run."
+	}
+	return "The next " + strings.Join(from, " or ") + " event for it starts a run."
 }
 
 func (m rowMaker) wait(w *client.Wait) *waitView {

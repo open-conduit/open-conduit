@@ -61,7 +61,7 @@ func viewAt(t *testing.T, h http.Handler, s *Server, target string) view {
 	if err := json.Unmarshal(w.Body.Bytes(), &alone); err != nil {
 		t.Fatalf("%s as JSON: %v\n%s", target, err, w.Body)
 	}
-	alone.NeedsYou = page.NeedsYou
+	alone.NeedsYou, alone.Status = page.NeedsYou, page.Status
 	if !reflect.DeepEqual(page, alone) {
 		t.Errorf("%s: the page and its refresh differ:\n%+v\n%+v", target, page, alone)
 	}

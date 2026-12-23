@@ -328,6 +328,10 @@
           window.ocRedraw(r, next.innerHTML);
           if (rowAt >= 0 && r.matches("[data-rows], :has([data-rows])")) focusRow(rowAt);
         });
+        document.querySelectorAll("[data-status]").forEach((r) => {
+          const next = doc.querySelector('[data-status="' + r.dataset.status + '"]');
+          if (next) r.innerHTML = next.innerHTML;
+        });
         const title = doc.querySelector("title");
         if (title) document.title = title.textContent;
         // A page script that follows its regions (page.js) hears of it.

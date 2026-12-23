@@ -26,6 +26,7 @@ var railGroups = []struct{ G, Label string }{
 	{"running", "Running"},
 	{"queued", "Queued"},
 	{"waiting", "Waiting"},
+	{"idle", "Idle"},
 	{"held", "Held"},
 	{"closed", "Finished"},
 }

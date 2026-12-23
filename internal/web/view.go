@@ -32,6 +32,9 @@ type view struct {
 	Title    string `json:"title"`
 	NeedsYou int    `json:"needs_you"`
 	Error    string `json:"error,omitempty"`
+	// Status is the status bar now, for a page that refreshes itself; on a
+	// load the server draws it.
+	Status *statusBar `json:"status,omitempty"`
 	// Unread is that the daemon gave nothing to draw, only Error: a page
 	// that has data keeps it.
 	Unread  bool         `json:"unread,omitempty"`
@@ -52,6 +55,9 @@ func (s *Server) showView(w http.ResponseWriter, r *http.Request, p *page, v vie
 		return
 	}
 	v.NeedsYou = s.needsYou(r.Context())
+	if _, bar, err := s.status(r.Context()); err == nil {
+		v.Status = bar
+	}
 	var b bytes.Buffer
 	if err := json.NewEncoder(&b).Encode(v); err != nil {
 		http.Error(w, "render failed", http.StatusInternalServerError)

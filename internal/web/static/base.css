@@ -639,12 +639,12 @@ input[type='radio'] {
 .menu-item[aria-disabled='true'] {
   cursor: default;
 }
-.menu-item[aria-disabled='true'] .menu-part + .menu-part {
+.menu-part + .menu-part {
   margin-top: 5px;
   padding-top: 5px;
   border-top: 1px solid var(--rule);
 }
-.menu-label {
+.menu-item[aria-disabled='true'] .menu-label {
   color: var(--ink-3);
 }
 .menu-item.is-destructive .menu-label {
