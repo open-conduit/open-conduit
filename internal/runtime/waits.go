@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -331,7 +332,7 @@ func refuseDependenciesInTx(tx storage.Tx, now time.Time, work domain.Work, wait
 	if err := putJSON(tx, waitNamespace, identity(string(wait.ID)), meta); err != nil {
 		return err
 	}
-	able, err := wakeableInTx(tx, wait, meta)
+	able, err := wakeableInTx(tx, wait, meta, subscribedWaits(tx))
 	if err != nil {
 		return err
 	}
@@ -361,8 +362,9 @@ func (r RefusedDependency) String() string {
 
 // wakeableInTx reports whether anything can still wake an active Wait: its
 // timeout, a dependency installed or to be, or input on one of its keys of a
-// type that isn't only a refused dependency's alias.
-func wakeableInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata) (bool, error) {
+// type that isn't only a refused dependency's alias. subscribed is tx's
+// subscribedWaits, shared by a caller that asks about many Waits.
+func wakeableInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, subscribed func() (map[domain.ID]bool, error)) (bool, error) {
 	if meta.Timer.ID != "" {
 		if _, err := tx.Timer(meta.Timer.ID); err == nil {
 			return true, nil
@@ -386,21 +388,29 @@ func wakeableInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata) (bool, err
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return false, err
 	}
-	active, err := activeSubscriptionsInTx(tx)
-	if err != nil {
-		return false, err
-	}
-	for _, a := range active {
-		if a.sub.Request.WaitID == wait.ID {
-			return true, nil
-		}
-	}
 	for _, typ := range wait.Match.Types {
 		if !slices.ContainsFunc(meta.Refused, func(r RefusedDependency) bool { return r.AliasType == typ }) {
 			return true, nil
 		}
 	}
-	return false, nil
+	waits, err := subscribed()
+	return waits[wait.ID], err
+}
+
+// subscribedWaits returns the Waits with an active subscription. It reads
+// every one in the store, so it does that once, when first asked.
+func subscribedWaits(tx storage.Tx) func() (map[domain.ID]bool, error) {
+	return sync.OnceValues(func() (map[domain.ID]bool, error) {
+		active, err := activeSubscriptionsInTx(tx)
+		if err != nil {
+			return nil, err
+		}
+		waits := make(map[domain.ID]bool, len(active))
+		for _, a := range active {
+			waits[a.sub.Request.WaitID] = true
+		}
+		return waits, nil
+	})
 }
 
 func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wait, resume bool, result extension.Result) error {

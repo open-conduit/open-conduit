@@ -289,6 +289,7 @@ func waitsCheck(ctx context.Context, store storage.Store, now time.Time, limit f
 		if err != nil {
 			return err
 		}
+		subscribed := subscribedWaits(tx)
 		for _, w := range waits {
 			work, err := tx.Work(w.WorkID)
 			if err != nil {
@@ -297,7 +298,7 @@ func waitsCheck(ctx context.Context, store storage.Store, now time.Time, limit f
 			if work.State.Terminal() {
 				continue
 			}
-			why, err := strandedWaitInTx(tx, w)
+			why, err := strandedWaitInTx(tx, w, subscribed)
 			if err != nil {
 				return err
 			}
@@ -334,7 +335,7 @@ func waitsCheck(ctx context.Context, store storage.Store, now time.Time, limit f
 
 // strandedWaitInTx is what is wrong with an active Wait, or "". A blocked one
 // whose Work is held shows its reason there already.
-func strandedWaitInTx(tx storage.Tx, w domain.Wait) (string, error) {
+func strandedWaitInTx(tx storage.Tx, w domain.Wait, subscribed func() (map[domain.ID]bool, error)) (string, error) {
 	var meta waitMetadata
 	if err := getJSON(tx, waitNamespace, identity(string(w.ID)), &meta); errors.Is(err, storage.ErrNotFound) {
 		return "has no record of what wakes it", nil
@@ -347,7 +348,7 @@ func strandedWaitInTx(tx storage.Tx, w domain.Wait) (string, error) {
 		}
 		return "is blocked and its Work isn't held; hold and release the Work to unblock it", nil
 	}
-	able, err := wakeableInTx(tx, w, meta)
+	able, err := wakeableInTx(tx, w, meta, subscribed)
 	if err != nil {
 		return "", err
 	}

@@ -1,8 +1,13 @@
 package runtime
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -59,5 +64,61 @@ func TestActiveSubscriptionsAreReadFromTheirIndex(t *testing.T) {
 		if !indexed && listed != 1 {
 			t.Fatalf("without the index the record was read %d times, want 1", listed)
 		}
+	}
+}
+
+// parkedStore is a Store of waits alone, one to a Work.
+type parkedStore struct {
+	storage.Store
+	tx parkedTx
+}
+
+func (s parkedStore) View(_ context.Context, fn func(storage.Tx) error) error { return fn(s.tx) }
+
+type parkedTx struct {
+	subscriptionReads
+	waits []domain.Wait
+}
+
+func (t parkedTx) ActiveWaits() ([]domain.Wait, error) { return t.waits, nil }
+func (t parkedTx) Work(id domain.ID) (domain.Work, error) {
+	return domain.Work{ID: id, State: domain.WorkWaiting}, nil
+}
+
+// Doctor asks of every active Wait whether a subscription can wake it, so it
+// reads each subscription once however many Waits there are.
+func TestDoctorReadsTheSubscriptionsOnce(t *testing.T) {
+	const parked = 50
+	var listed, got int
+	kv := map[string]map[string][]byte{
+		waitNamespace: {}, subscriptionNamespace: {}, activeSubscriptionNamespace: {},
+		indexNamespace: {subscriptionsReady: []byte("true")},
+	}
+	var waits []domain.Wait
+	// Only its subscription can wake each of these: its one type is also a
+	// refused dependency's alias. The last has no subscription.
+	for i := range parked + 1 {
+		id := domain.ID(fmt.Sprintf("wait-%d", i))
+		waits = append(waits, domain.Wait{ID: id, WorkID: "work-" + id, State: domain.WaitActive, Match: domain.EventMatch{
+			Keys: []domain.CorrelationKey{{Source: "fixture", ExternalID: string(id)}}, Types: []string{"fixture.alias"}}})
+		kv[waitNamespace][identity(string(id))] = mustJSON(t, waitMetadata{Refused: []RefusedDependency{{ID: "gone", AliasType: "fixture.alias", Reason: "unauthorized"}}})
+		if i < parked {
+			kv[subscriptionNamespace][string(id)] = mustJSON(t, subscription{Active: true, Request: SubscriptionRequest{WaitID: id}})
+			kv[activeSubscriptionNamespace][string(id)] = []byte("true")
+		}
+	}
+	store := parkedStore{tx: parkedTx{subscriptionReads{retirementTx{kv: kv}, &listed, &got}, waits}}
+	var items []string
+	c := waitsCheck(context.Background(), store, time.Time{}, func(all []string) []string { items = all; return all })
+	if c.Status != CheckWarn || len(items) != parked+1 {
+		t.Fatalf("check %+v", c)
+	}
+	for i, item := range items {
+		if unable := strings.Contains(item, "no timer, dependency or correlation"); unable != (i == parked) {
+			t.Fatalf("wait %d: %s", i, item)
+		}
+	}
+	if listed != 0 || got != parked {
+		t.Fatalf("listed every subscription %d times and read %d, want 0 and %d", listed, got, parked)
 	}
 }
