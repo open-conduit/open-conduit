@@ -121,6 +121,7 @@ var Methods = []Method{
 	{Name: "executor.attach", Direction: HostToExtension, Provides: "executors.attach", Contract: []string{"extension.AttachExecutor.Attach"}},
 	{Name: "executor.container_attach", Direction: HostToExtension, Provides: "executors.container_attach", Contract: []string{"extension.ContainerAttachExecutor.ContainerAttach", "extension.ContainerAttachRequest", "extension.ContainerAttachSpec"}},
 	{Name: "executor.interactive_launch", Direction: HostToExtension, Provides: "executors.interactive_launch", Contract: []string{"extension.InteractiveLauncher.InteractiveLaunch", "extension.InteractiveLaunchRequest", "extension.InteractiveLaunchSpec"}},
+	{Name: "executor.taken_in", Direction: HostToExtension, Lane: LaneControl, Provides: "executors.taken_in", Contract: []string{"extension.IntakeExecutor.TakenIn"}},
 	{Name: "executor.live", Direction: HostToExtension, Provides: "executors.live", Contract: []string{"extension.LiveExecutor.Live", "extension.LiveOutput"}},
 	{Name: "executor.continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.Continuity"}},
 	{Name: "executor.clear_continuity", Direction: HostToExtension, Provides: "executors.continuity", Contract: []string{"extension.ContinuityExecutor.ClearContinuity"}},

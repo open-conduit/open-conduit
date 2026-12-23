@@ -209,7 +209,8 @@ type Result struct {
 	// authority. A consumed input is never presented again (not to attempt
 	// N+1, not as the wake of a parked wait). Without proof an injected input
 	// stays pending and is presented again, explicitly, to the next attempt
-	// or wake.
+	// or wake. An attempt that declared a wait or an outcome consumes only
+	// what it had taken in by then (IntakeExecutor).
 	ConsumedInputs []domain.ID
 	// Workspace describes the resource the attempt ran in, when its binding
 	// declared one (B07, 05-02). An executor that acquired a resource reports
@@ -571,6 +572,22 @@ func ValidateResult(r Result) error {
 		return fmt.Errorf("%w: usage attribution", ErrInvalid)
 	}
 	return nil
+}
+
+// IntakeExecutor is optional, for an executor that takes injected input.
+// TakenIn answers which injected Events the running attempt has taken in so
+// far, on the same evidence as Result.ConsumedInputs. Core asks as the attempt
+// declares a wait or an outcome, before it records the declaration, so what is
+// answered was taken in while the attempt could still act on it. Input the
+// answer leaves out, and all input when the executor doesn't implement this,
+// can't answer or fails, stays pending when the attempt ends even if its
+// result says it was consumed: it wakes the wait or starts the next attempt.
+//
+// The attempt is inside its declaring toolbelt call while this runs, so
+// TakenIn must not wait for the attempt. An execution this instance does not
+// hold has taken nothing in.
+type IntakeExecutor interface {
+	TakenIn(ctx context.Context, execution domain.ID) ([]domain.ID, error)
 }
 
 // LiveExecutor is optional. Live returns what a running execution has

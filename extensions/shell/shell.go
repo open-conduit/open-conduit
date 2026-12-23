@@ -834,6 +834,7 @@ var _ interface {
 	extension.InterruptExecutor
 	extension.ResumeExecutor
 	extension.ForgetExecutor
+	extension.IntakeExecutor
 } = (*Executor)(nil)
 
 // unavailable is the workspace_unavailable summary: the provider's reason in

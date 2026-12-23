@@ -968,6 +968,18 @@ func (s *Server) executor(ctx context.Context, method string, raw json.RawMessag
 			}
 			return protocol.AttachSpec{Argv: spec.Argv, Dir: spec.Dir}, nil
 		}
+	case "executor.taken_in":
+		if x, ok := e.(extension.IntakeExecutor); ok {
+			ids, err := x.TakenIn(ctx, domain.ID(p.ExecutionID))
+			if err != nil {
+				return nil, err
+			}
+			res := protocol.TakenInResult{Events: []string{}}
+			for _, id := range ids {
+				res.Events = append(res.Events, string(id))
+			}
+			return res, nil
+		}
 	case "executor.live":
 		if x, ok := e.(extension.LiveExecutor); ok {
 			outs, err := x.Live(ctx, domain.ID(p.ExecutionID), p.Tail)

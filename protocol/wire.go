@@ -1029,6 +1029,12 @@ type LiveOutput struct {
 	Content   []byte `json:"content,omitempty"`
 }
 
+// TakenInResult is executor.taken_in's result: the injected Events the
+// running attempt has taken in (extension.IntakeExecutor).
+type TakenInResult struct {
+	Events []string `json:"events"`
+}
+
 // LiveResult is executor.live's and executor.continuity's result.
 type LiveResult struct {
 	Outputs []LiveOutput `json:"outputs"`

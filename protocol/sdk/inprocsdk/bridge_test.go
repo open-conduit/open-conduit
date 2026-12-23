@@ -507,6 +507,12 @@ func (e *liveExecutor) ClearContinuity(_ context.Context, work domain.ID) error 
 	return nil
 }
 
+func (*liveExecutor) TakenIn(_ context.Context, id domain.ID) ([]domain.ID, error) {
+	if id != "exec-1" {
+		return nil, nil
+	}
+	return []domain.ID{"ev-1", "ev-2"}, nil
+}
 func (*liveExecutor) Capabilities() domain.Capabilities {
 	return domain.Capabilities{Toolbelt: "none", Container: true}
 }
@@ -574,6 +580,29 @@ func TestContinuityIsCarried(t *testing.T) {
 	}
 	if err := h.Call(ctx, "executor.continuity", p, &out); !errors.Is(err, extension.ErrNoContinuity) {
 		t.Fatalf("after clearing: %v, want ErrNoContinuity", err)
+	}
+}
+
+// What a running attempt has taken in crosses the wire (#1146), and the bridge
+// declares the control.
+func TestTakenInIsCarried(t *testing.T) {
+	x := &operated{}
+	b, err := inprocsdk.New(x, protocol.Manifest{Version: "0.1.0", Command: []string{"operated"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !b.Extension().Manifest.Provides.Executors[0].Controls.TakenIn {
+		t.Fatal("the taken_in control is not declared")
+	}
+	h := sdktest.New(t, b.Extension())
+	for id, want := range map[string][]string{"exec-1": {"ev-1", "ev-2"}, "unknown": {}} {
+		var out protocol.TakenInResult
+		if err := h.Call(context.Background(), "executor.taken_in", protocol.ExecutorTargetParams{Executor: "operated", ExecutionID: id}, &out); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(out.Events, want) {
+			t.Fatalf("%s took in %v, want %v", id, out.Events, want)
+		}
 	}
 }
 

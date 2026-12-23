@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -79,6 +80,17 @@ func (s *Scheduler) DispatchControl(ctx context.Context, id string) error {
 			state.IntentID = id
 			state.Status = "stale"
 			state.Reason = "target_authority_lost"
+			return putJSON(tx, controlNamespace, id, state)
+		}
+		if intent.Policy == "inject" && attempt.Declaration != nil {
+			// The segment declared a wait or an outcome, and the toolbelt
+			// refuses its every call since: it can't act on the input. The
+			// input is still pending, so it wakes the wait or starts the next
+			// attempt. An earlier ambiguous dispatch may have reached the
+			// process, so this is not a refusal: its proof still counts.
+			state.IntentID = id
+			state.Status = "stale"
+			state.Reason = "target_declared_input_retained"
 			return putJSON(tx, controlNamespace, id, state)
 		}
 		if !state.Fenced && (attempt.LaunchState == "launching" || attempt.LaunchState == "resuming" || attempt.LaunchState == "recovering") {
@@ -216,6 +228,49 @@ func (s *Scheduler) DispatchControl(ctx context.Context, id string) error {
 	return nil
 }
 
+// TakenIn is which of the execution's pending injected input its process has
+// taken in so far, as its executor shows it (extension.IntakeExecutor). It
+// asks only when some of the Work's input is pending. Executor I/O is outside
+// storage.
+func (s *Scheduler) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	var executor extension.Executor
+	var pending []QueuedInput
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		executor, pending = nil, nil
+		x, err := tx.Execution(id)
+		if err != nil {
+			return err
+		}
+		state, err := attemptState(tx, id)
+		if err != nil {
+			return err
+		}
+		if executor, err = s.executorFor(state); err != nil {
+			return err
+		}
+		pending, err = PendingInputsInTx(tx, x.WorkID)
+		return err
+	})
+	if err != nil || len(pending) == 0 {
+		return nil, err
+	}
+	intake, ok := executor.(extension.IntakeExecutor)
+	if !ok {
+		return nil, extension.ErrUnsupported
+	}
+	taken, err := intake.TakenIn(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	var out []domain.ID
+	for _, in := range pending {
+		if slices.Contains(taken, in.EventID) {
+			out = append(out, in.EventID)
+		}
+	}
+	return out, nil
+}
+
 // controlTimeout bounds one inject or interrupt call: half the lease a
 // dispatch claim holds (LeaseDuration), so a call that hangs ends in time
 // for its outcome to be recorded against the same claim.
@@ -254,7 +309,12 @@ func (s *Scheduler) handoffContinuationInTx(tx storage.Tx, x domain.Execution, n
 // in flight (its acknowledgement not yet committed) counts: the proof shows
 // the process took the input in. The intent is marked consumed, so neither a
 // late acknowledgement nor a retry dispatches it again.
-func consumeInjectedInTx(tx storage.Tx, x domain.Execution, ids []domain.ID) error {
+//
+// declared is what the segment declared through the toolbelt, if anything.
+// Input it was not shown to have taken in by then (its TakenIn) may have
+// reached a process that could no longer act on it, so it stays pending: it
+// wakes the wait or starts the next attempt.
+func consumeInjectedInTx(tx storage.Tx, x domain.Execution, declared *ToolbeltDeclaration, ids []domain.ID) error {
 	for _, id := range ids {
 		injected := false
 		var intentID string
@@ -294,6 +354,13 @@ func consumeInjectedInTx(tx storage.Tx, x domain.Execution, ids []domain.ID) err
 			return err
 		}
 		if input.EventID != id {
+			continue
+		}
+		if declared != nil && !slices.Contains(declared.TakenIn, id) {
+			control.Reason = "not_shown_taken_in_before_declaration_input_retained"
+			if err = putJSON(tx, controlNamespace, intentID, control); err != nil {
+				return err
+			}
 			continue
 		}
 		if err = putJSON(tx, consumedNamespace, key+"/"+identity(string(x.ID)), struct {

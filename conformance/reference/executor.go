@@ -129,6 +129,16 @@ func (e *InjectExecutor) Inject(_ context.Context, id domain.ID, ev domain.Event
 	return nil
 }
 
+// TakenIn is what the running attempt has consumed so far.
+func (e *InjectExecutor) TakenIn(_ context.Context, id domain.ID) ([]domain.ID, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if id != e.running {
+		return nil, nil
+	}
+	return append([]domain.ID(nil), e.taken...), nil
+}
+
 // Consume is the running process reading its inbox.
 func (e *InjectExecutor) Consume() {
 	e.mu.Lock()

@@ -299,12 +299,33 @@ describe("executor", () => {
     await assert.rejects(x.continuity("work-1"), { code: Code.NoContinuity });
   });
 
+  it("answers what a running attempt has taken in", async () => {
+    const ext = extension("ref", { version: "0.1.0" });
+    ext.executor("ref", {
+      capabilities: { toolbelt: "none" },
+      config: t.object({}),
+      run: async () => {
+        throw new ProtocolError(Code.Unsupported);
+      },
+      recover: async () => {
+        throw new ProtocolError(Code.NotAdoptable);
+      },
+      takenIn: async (execution) => (execution === "e" ? ["ev-1"] : []),
+    });
+    const h = await testHost(ext);
+    after(() => h.close());
+    const x = h.executor("ref");
+    assert.deepEqual(await x.takenIn("e"), ["ev-1"]);
+    assert.deepEqual(await x.takenIn("unknown"), []);
+  });
+
   it("refuses a control the manifest doesn't declare without calling", async () => {
     const h = await testHost(reference().ext);
     after(() => h.close());
     const x = h.executor("ref");
     await assert.rejects(x.stop("e", 1), { code: Code.Unsupported });
     await assert.rejects(x.live("e"), { code: Code.Unsupported });
+    await assert.rejects(x.takenIn("e"), { code: Code.Unsupported });
     await assert.rejects(x.continuity("w"), { code: Code.Unsupported });
     await assert.rejects(x.resume(auto("e"), {}), { code: Code.Unsupported });
   });

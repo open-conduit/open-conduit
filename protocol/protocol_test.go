@@ -68,6 +68,7 @@ var useCases = map[string][]string{
 	"executor.attach":             {"claude-code"},
 	"executor.container_attach":   {"claude-code"},
 	"executor.live":               {"claude-code"},
+	"executor.taken_in":           {"shell", "claude-code", "codex", "chat-completions"},
 	"executor.continuity":         {"chat-completions"},
 	"executor.clear_continuity":   {"chat-completions"},
 	"executor.interactive_launch": {"claude-code", "codex"},
@@ -265,6 +266,7 @@ func TestCatalogueCoversThePublicContract(t *testing.T) {
 		"extension.StopExecutor":            reflect.TypeFor[extension.StopExecutor](),
 		"extension.AttachExecutor":          reflect.TypeFor[extension.AttachExecutor](),
 		"extension.ContainerAttachExecutor": reflect.TypeFor[extension.ContainerAttachExecutor](),
+		"extension.IntakeExecutor":          reflect.TypeFor[extension.IntakeExecutor](),
 		"extension.LiveExecutor":            reflect.TypeFor[extension.LiveExecutor](),
 		"extension.ContinuityExecutor":      reflect.TypeFor[extension.ContinuityExecutor](),
 		"extension.InteractiveLauncher":     reflect.TypeFor[extension.InteractiveLauncher](),
@@ -395,7 +397,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.WorkKinds = append(m.Provides.WorkKinds, protocol.WorkKindDecl{Kind: "chat.job", Standing: true, Trigger: true})
 	m.Provides.Executors[0].Name, m.Provides.Resources[0].Type = "chat-runner", "chat-ws"
 	m.Provides.Executors[0].Capabilities.Sandbox, m.Provides.Executors[0].Capabilities.Container = true, true
-	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep, m.Provides.Executors[0].Controls.Continuity = true, true, true, true, true
+	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep, m.Provides.Executors[0].Controls.Continuity, m.Provides.Executors[0].Controls.TakenIn = true, true, true, true, true, true
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}

@@ -72,6 +72,12 @@ func RunSegment(args []string) int {
 		if len(pending) == 0 {
 			return 0
 		}
+		// The turn starts with the events, so whatever it declares comes
+		// after it took them in (TakenIn).
+		_ = os.MkdirAll(filepath.Join(inbox, "taken"), 0o700)
+		for _, d := range digests {
+			_ = writeFile(filepath.Join(inbox, "taken", d), nil)
+		}
 		code = runTurn(dir, spec, thread, interjection(pending))
 		// The follow-up turn has had the events: acknowledge them, so the
 		// result proves consumption, whatever that turn's outcome.

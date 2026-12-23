@@ -67,6 +67,8 @@ while :; do
 
 '; done
   } >"$d/` + followUpFile + `"
+  mkdir -p "$d/` + inboxDir + `/taken"
+  for g in $q; do : >"$d/` + inboxDir + `/taken/$g"; done
   turn "$d/` + followUpFile + `" "$@"; c=$?
   for g in $q; do : >"$d/` + inboxDir + `/consumed/$g"; done
   n=$((n+1))

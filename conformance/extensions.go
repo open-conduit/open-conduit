@@ -292,6 +292,9 @@ type InjectFixture struct {
 //     Event identity again (a retried ambiguous dispatch) is accepted too;
 //   - the finished result proves consumption of what the attempt took in, at
 //     most once per Event and never naming an Event it was not given;
+//   - TakenIn, when the executor has it (extension.IntakeExecutor), names only
+//     Events the attempt was given, and nothing for an execution it doesn't
+//     hold;
 //   - after the result, Inject is ErrNotAccepting (nothing can take input);
 //   - Recover returns the identical proof (it is durable executor state).
 func CheckInjectExecutor(f InjectFixture) error {
@@ -325,6 +328,20 @@ func CheckInjectExecutor(f InjectFixture) error {
 	}
 	if err := injector.Inject(ctx, r.Execution.ID, first); err != nil {
 		return fmt.Errorf("retried inject of the same event: %w", err)
+	}
+	if x, ok := e.(extension.IntakeExecutor); ok {
+		if ids, err := x.TakenIn(ctx, "inject-conformance-unknown"); err == nil && len(ids) != 0 {
+			return fmt.Errorf("an unknown execution took in %v", ids)
+		}
+		// The attempt may or may not have taken the Event in yet. An
+		// executor served out of process may not support the question.
+		ids, err := x.TakenIn(ctx, r.Execution.ID)
+		if err != nil && !errors.Is(err, extension.ErrUnsupported) {
+			return fmt.Errorf("what the running attempt has taken in: %w", err)
+		}
+		if len(ids) > 1 || len(ids) == 1 && ids[0] != first.ID {
+			return fmt.Errorf("the running attempt took in %v, but was given only %s", ids, first.ID)
+		}
 	}
 	if f.Finish != nil {
 		if err := f.Finish(); err != nil {

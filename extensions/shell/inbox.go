@@ -75,6 +75,21 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	return writeJSON(filepath.Join(dir, fmt.Sprintf("%06d-%s.json", len(entries)+1, digest)), toInput(ev))
 }
 
+// TakenIn implements extension.IntakeExecutor: the delivered
+// Events the process has acknowledged so far.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	return consumedInputs(rn.dir), nil
+}
+
 // inboxEntries lists delivered event files in delivery order.
 func inboxEntries(dir string) ([]string, error) {
 	files, err := os.ReadDir(dir)

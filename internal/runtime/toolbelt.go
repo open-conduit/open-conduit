@@ -133,6 +133,11 @@ type ToolbeltOptions struct {
 	// storage transactions when the wait is declared; registration rechecks it.
 	// A nil AuthorizeAlias refuses every cross-scope dependency.
 	AuthorizeAlias func(context.Context, AliasAuthorization) error
+	// TakenIn answers which injected input an execution has taken in so far
+	// (Scheduler.TakenIn), asked as it declares a wait or an outcome and
+	// outside storage transactions. Without it, or when it fails, a segment
+	// that declares consumes no injected input.
+	TakenIn func(ctx context.Context, execution domain.ID) ([]domain.ID, error)
 	// Refusal optionally classifies a call refused as unauthorized for its
 	// toolbelt.rejected record (toolbelt.refusal): RefusalConfigDrift when
 	// the configuration, not the caller, is what is wrong. "" leaves it
@@ -187,7 +192,11 @@ type tokenRecord struct {
 // when the trusted host observes the executor finishing or suspending this
 // segment through Scheduler.Complete; a request alone is never exclusion proof.
 type ToolbeltDeclaration struct {
-	Epoch   uint64
+	Epoch uint64
+	// TakenIn is the injected input the segment was shown to have taken in
+	// before this declaration (Scheduler.TakenIn). The toolbelt refuses its
+	// every call from here on, so it consumes no other (consumeInjectedInTx).
+	TakenIn []domain.ID `json:",omitempty"`
 	Outcome *domain.Outcome
 	Wait    *domain.Wait
 	Timer   *domain.Timer
@@ -1219,6 +1228,10 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		})
 		return out, err
 	}
+	var takenIn []domain.ID
+	if c.Operation == extension.Wait || c.Operation == extension.DeclareOutcome {
+		takenIn = t.takenIn(ctx, a.ExecutionID)
+	}
 	var refusal error
 	err = t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, func(tx storage.Tx) error {
 		out, refusal = extension.ToolResult{}, nil
@@ -1331,7 +1344,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return extension.ErrInvalid
 			}
 			outcome := *c.Outcome
-			state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, Outcome: &outcome}
+			state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, TakenIn: takenIn, Outcome: &outcome}
 			if e = putAttemptState(tx, state); e != nil {
 				return e
 			}
@@ -1343,6 +1356,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if er != nil {
 				return er
 			}
+			decl.TakenIn = takenIn
 			state.Declaration = decl
 			if e = putAttemptState(tx, state); e != nil {
 				return e
@@ -1360,6 +1374,28 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		return extension.ToolResult{}, refusal
 	}
 	return out, err
+}
+
+// takenInTimeout bounds asking an executor what an attempt has taken in: the
+// attempt's declaring call waits for the answer.
+const takenInTimeout = 5 * time.Second
+
+// takenIn is the injected input the execution has taken in by now. The caller
+// records it with the declaration, in a transaction that starts after the
+// answer: so whatever is named came before the declaration, by the order the
+// host did things in and no clock of the executor's. An error names nothing,
+// which keeps the input.
+func (t *Toolbelt) takenIn(ctx context.Context, execution domain.ID) []domain.ID {
+	if t.options.TakenIn == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, takenInTimeout)
+	defer cancel()
+	ids, err := t.options.TakenIn(ctx, execution)
+	if err != nil {
+		return nil
+	}
+	return ids
 }
 
 func (t *Toolbelt) replayInTx(tx storage.Tx, key, hash string) (*toolbeltReplay, error) {

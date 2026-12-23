@@ -335,6 +335,7 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 		state.Excluded = true
 		state.Result, state.landedAt = &result, s.now()
 		state.turnArtifacts(result.Artifacts)
+		declared := state.Declaration
 		state.Declaration = nil
 		if err = putAttemptState(tx, state); err != nil {
 			return err
@@ -343,8 +344,9 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 			return err
 		}
 		// Proved injections are consumed before the registration scan, so the
-		// parked turn is never woken by (or handed again) what it took in.
-		if err = consumeInjectedInTx(tx, x, result.ConsumedInputs); err != nil {
+		// parked turn is never woken by (or handed again) what it took in
+		// while it could still act on it.
+		if err = consumeInjectedInTx(tx, x, declared, result.ConsumedInputs); err != nil {
 			return err
 		}
 		if err = tx.PutWait(wait, 0); err != nil {

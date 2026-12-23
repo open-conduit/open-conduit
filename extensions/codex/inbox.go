@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -23,7 +24,8 @@ import (
 // the same segment. A segment's run directory holds inbox/. Inject writes
 // each accepted Event there as <order>-<id digest>.json. When a turn ends,
 // the segment driver reads what is pending, starts `codex exec resume`
-// with it and, once that turn has run, acknowledges each event with
+// with it (marking each event inbox/taken/<id digest> as it starts) and, once
+// that turn has run, acknowledges each event with
 // inbox/consumed/<id digest>. Beside each entry Inject writes the event
 // as the follow-up turn shows it (<order>-<id digest>.md), which a
 // container's driver reads in place of the .json. The result reports acknowledged events, and
@@ -88,6 +90,21 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	return writeJSON(filepath.Join(dir, name+".json"), toInput(ev))
 }
 
+// TakenIn implements extension.IntakeExecutor: the delivered
+// Events a follow-up turn has carried so far, including the one running.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	return markedInputs(rn.dir, "taken", "consumed"), nil
+}
+
 // inboxEntries lists delivered event files in delivery order.
 func inboxEntries(dir string) ([]string, error) {
 	files, err := os.ReadDir(dir)
@@ -109,7 +126,11 @@ func inboxEntries(dir string) ([]string, error) {
 // consumedInputs is the proof for a finishing segment: the delivered events
 // the process acknowledged, in delivery order. An acknowledgement for anything
 // not delivered is ignored.
-func consumedInputs(runDir string) []domain.ID {
+func consumedInputs(runDir string) []domain.ID { return markedInputs(runDir, "consumed") }
+
+// markedInputs is the delivered events the driver has marked in any of the
+// inbox's marks directories, in delivery order.
+func markedInputs(runDir string, marks ...string) []domain.ID {
 	dir := filepath.Join(runDir, inboxDir)
 	names, err := inboxEntries(dir)
 	if err != nil {
@@ -118,7 +139,7 @@ func consumedInputs(runDir string) []domain.ID {
 	var out []domain.ID
 	for _, name := range names {
 		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err != nil {
+		if !slices.ContainsFunc(marks, func(mark string) bool { return exists(filepath.Join(dir, mark, digest)) }) {
 			continue
 		}
 		var ev inputEvent

@@ -133,6 +133,7 @@ type run struct {
 	seen     map[domain.ID]bool
 	folded   int // inbox events folded into the conversation
 	accepted int
+	taken    []domain.ID // inbox events an answered request carried
 	// system and messages are the conversation as last saved, which Live
 	// shows while the attempt runs.
 	system   string
@@ -287,6 +288,24 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		rn.accepted++
 	}
 	return nil
+}
+
+// TakenIn implements extension.IntakeExecutor: the injected
+// Events a request that was answered has carried so far. The calls a reply
+// asks for are made after its request is counted here.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	return slices.Clone(rn.taken), nil
 }
 
 // Interrupt cancels the request in flight; the attempt fails as
@@ -605,6 +624,9 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 				s.consumed = append(s.consumed, ev)
 			}
 		}
+		rn.mu.Lock()
+		rn.taken = slices.Clone(s.consumed)
+		rn.mu.Unlock()
 		s.round(rep.Usage)
 		th.PromptTokens = rep.Usage.PromptTokens
 		normalizeCalls(&rep.Message, len(th.Messages))

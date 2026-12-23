@@ -520,6 +520,34 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	return rn.send(ev.ID, interjection(e.o.Render, ev))
 }
 
+// TakenIn implements extension.IntakeExecutor: the injected
+// Events claude has echoed back so far. claude writes the echo before its next
+// model call, so one it took in before a toolbelt call is on its output by the
+// time the call is made; the output is read here, not left to the follower.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	rn.readNew()
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	var in injected
+	if err := readJSON(filepath.Join(rn.dir, "injected.json"), &in); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	ids := make([]domain.ID, 0, len(in.Consumed))
+	for _, id := range in.Consumed {
+		ids = append(ids, domain.ID(id))
+	}
+	return ids, nil
+}
+
 // Stop is trusted host cleanup for a fenced attempt: it terminates any
 // verified live segment of the execution and returns nil only once every
 // segment's process tree is verified stopped. A newer adopting epoch makes it
@@ -615,6 +643,7 @@ var _ interface {
 	extension.ResumeExecutor
 	extension.ForgetExecutor
 	extension.LiveExecutor
+	extension.IntakeExecutor
 	extension.PlaybookNamer
 	extension.VersionProber
 	extension.LaunchNeeder

@@ -59,6 +59,8 @@ export async function job(dir: string, o: JobOptions = {}): Promise<void> {
     if (e?.id) injected.push(e);
   }
   const consumed = [...new Set(injected.map((e) => e.id))].sort();
+  // Before any step runs, so whatever a step declares comes after it.
+  await writeJSON(join(dir, "taken.json"), consumed);
   const inputs = join(dir, "inputs.json");
   await writeJSON(inputs, [...spec.inputs, ...injected]);
 
