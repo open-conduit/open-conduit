@@ -1,16 +1,19 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/observability"
 )
 
@@ -72,5 +75,30 @@ func TestExportMetricsCollectsNothingWithoutAPackage(t *testing.T) {
 	d.exportMetricsTo(context.Background(), reader, nil)
 	if calls != 0 {
 		t.Fatalf("collected %d time(s) with no exporter", calls)
+	}
+}
+
+// The log says why a package's export failed when the package authored a
+// reason, and nothing of an error it didn't.
+func TestExportMetricsLogsWhyAPackageFailed(t *testing.T) {
+	ctx := context.Background()
+	reader := sdkmetric.NewManualReader()
+	sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"authored":   {&extension.OperationError{Code: "connection_closed", Message: "collector:4318: closed"}, `cause="connection_closed: collector:4318: closed"`},
+		"unauthored": {errors.New("collector detail"), "code=export_failed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			d := &daemon{log: slog.New(slog.NewTextHandler(&log, nil)), now: time.Now, reported: map[string]string{}, reportedAt: map[string]time.Time{}}
+			err := tc.err
+			d.exportMetricsTo(ctx, reader, map[string]observability.MetricExporter{"otlp": &fakeMetricExporter{err: err}})
+			if got := log.String(); !strings.Contains(got, tc.want) || strings.Contains(got, "collector detail") {
+				t.Fatalf("log = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
