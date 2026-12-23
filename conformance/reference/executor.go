@@ -3,6 +3,7 @@ package reference
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -58,6 +59,7 @@ type InjectExecutor struct {
 	taken    []domain.ID
 	finished chan struct{}
 	results  map[domain.ID]extension.Result
+	takenAt  time.Time
 }
 
 func (e *InjectExecutor) Capabilities() domain.Capabilities {
@@ -134,7 +136,7 @@ func (e *InjectExecutor) Consume() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.taken = append(e.taken, e.inbox...)
-	e.inbox = nil
+	e.inbox, e.takenAt = nil, time.Now()
 }
 
 // Finish ends the running attempt with a completed result proving what it
@@ -142,7 +144,11 @@ func (e *InjectExecutor) Consume() {
 func (e *InjectExecutor) Finish() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.results[e.running] = extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, ConsumedInputs: append([]domain.ID(nil), e.taken...)}
+	at := map[domain.ID]time.Time{}
+	for _, id := range e.taken {
+		at[id] = e.takenAt
+	}
+	e.results[e.running] = extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, ConsumedInputs: append([]domain.ID(nil), e.taken...), ConsumedAt: at}
 	e.running = ""
 	close(e.finished)
 }

@@ -187,7 +187,11 @@ type tokenRecord struct {
 // when the trusted host observes the executor finishing or suspending this
 // segment through Scheduler.Complete; a request alone is never exclusion proof.
 type ToolbeltDeclaration struct {
-	Epoch   uint64
+	Epoch uint64
+	// At is when the segment declared. The toolbelt refuses its every call
+	// from then on, so input it takes in later is not consumed
+	// (consumeInjectedInTx).
+	At      time.Time
 	Outcome *domain.Outcome
 	Wait    *domain.Wait
 	Timer   *domain.Timer
@@ -1331,7 +1335,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 				return extension.ErrInvalid
 			}
 			outcome := *c.Outcome
-			state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, Outcome: &outcome}
+			state.Declaration = &ToolbeltDeclaration{Epoch: ref.Epoch, At: now, Outcome: &outcome}
 			if e = putAttemptState(tx, state); e != nil {
 				return e
 			}
@@ -1433,7 +1437,7 @@ func (t *Toolbelt) declareWaitInTx(tx storage.Tx, x domain.Execution, w domain.W
 	}
 	suffix := identity(string(x.ID), fmt.Sprint(state.Epoch))
 	wait := domain.Wait{ID: domain.ID("wait/" + suffix), WorkID: w.ID, ExecutionID: x.ID, State: domain.WaitActive, Match: domain.EventMatch{Keys: append([]domain.CorrelationKey(nil), request.Match.Keys...), Types: append([]string(nil), request.Match.Types...)}, AfterSequence: after, Description: request.Description}
-	decl := &ToolbeltDeclaration{Epoch: state.Epoch, Wait: &wait}
+	decl := &ToolbeltDeclaration{Epoch: state.Epoch, At: now, Wait: &wait}
 	if request.Timeout != nil {
 		if !request.Timeout.After(now) || request.Timeout.Sub(now) > 365*24*time.Hour {
 			return nil, extension.ErrInvalid

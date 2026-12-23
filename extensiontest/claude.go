@@ -153,7 +153,7 @@ func fakeMain(dir string, args []string, stdin io.Reader, stdout, stderr io.Writ
 	}
 	_ = json.Unmarshal([]byte(line), &msg)
 	input, _ := msg.Message.Content.(string)
-	_ = out.Encode(map[string]any{"type": "user", "isReplay": true, "message": map[string]any{"role": "user", "content": msg.Message.Content}})
+	_ = out.Encode(map[string]any{"type": "user", "isReplay": true, "timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"), "message": map[string]any{"role": "user", "content": msg.Message.Content}})
 	if n > len(turns) {
 		return fail(fmt.Errorf("launched for turn %d, but only %d are scripted", n, len(turns)))
 	}

@@ -100,6 +100,7 @@ func TestCodexInASandbox(t *testing.T) {
 	if res.Outcome.Kind != domain.OutcomeHandoff || !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-late"}) {
 		t.Fatalf("the sandboxed segment: %+v consumed %v\n%s", res.Outcome, res.ConsumedInputs, f.read("call-1"))
 	}
+	requireTakenInAtStart(t, f, res)
 
 	needs, launch := b.last()
 	if launch.Argv[0] != "/bin/sh" || launch.Argv[3] != "codex-segment" || slices.Contains(launch.Argv, codex.SegmentCommand) {

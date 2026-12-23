@@ -351,6 +351,7 @@ func Job(dir string) error {
 		}
 		entries, _ := os.ReadDir(filepath.Join(dir, "inbox"))
 		var consumed []domain.ID
+		consumedAt := map[domain.ID]time.Time{}
 		for _, en := range entries {
 			if !strings.HasSuffix(en.Name(), ".json") {
 				continue
@@ -359,10 +360,11 @@ func Job(dir string) error {
 			var ev protocol.Event
 			if err == nil && json.Unmarshal(raw, &ev) == nil {
 				consumed = append(consumed, domain.ID(ev.ID))
+				consumedAt[domain.ID(ev.ID)] = time.Now().UTC()
 			}
 		}
 		sort.Slice(consumed, func(i, j int) bool { return consumed[i] < consumed[j] })
-		return writeJSON(filepath.Join(dir, "result.json"), protocol.FromResult(extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "finished"}, ConsumedInputs: consumed}))
+		return writeJSON(filepath.Join(dir, "result.json"), protocol.FromResult(extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "finished"}, ConsumedInputs: consumed, ConsumedAt: consumedAt}))
 	}
 }
 

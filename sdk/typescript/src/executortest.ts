@@ -594,6 +594,17 @@ export async function checkInjectExecutor(f: InjectFixture): Promise<void> {
     fail(
       `recovery changed the consumption proof: ${JSON.stringify(recovered.consumedInputs)} vs ${JSON.stringify(consumed)}`,
     );
+  const times = (r: ExecutorResult) =>
+    Object.fromEntries(
+      Object.entries(r.consumedAt ?? {}).map(([k, at]) => [
+        k,
+        new Date(at).toISOString(),
+      ]),
+    );
+  if (!same(times(recovered), times(result)))
+    fail(
+      `recovery changed when the input was taken in: ${JSON.stringify(times(recovered))} vs ${JSON.stringify(times(result))}`,
+    );
 }
 
 /** Two attempts of different executions that finish on their own; the sweeps say the host holds known and not unknown (conformance.StateSweepFixture). */

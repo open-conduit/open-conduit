@@ -187,7 +187,7 @@ func TestWireTypesRoundTripTheContracts(t *testing.T) {
 		t.Errorf("snapshot differs")
 	}
 	cost, tokens := 0.5, uint64(7)
-	result := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "limit"}, Usage: extension.Usage{InputTokens: &tokens, Cost: &cost, Currency: "USD"}, Artifacts: []domain.ArtifactRef{{ID: "a", Size: 3, MediaType: "text/plain"}}, RetryHint: &extension.RetryHint{ResetAt: &now}, ConsumedInputs: []domain.ID{"e"}, Workspace: &extension.WorkspaceRecord{Kind: "git", Ref: "r", Dir: "/w", Summary: "s", Data: domain.Payload{Schema: "git.ws.v1", Data: []byte(`{}`)}}}
+	result := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: "limit"}, Usage: extension.Usage{InputTokens: &tokens, Cost: &cost, Currency: "USD"}, Artifacts: []domain.ArtifactRef{{ID: "a", Size: 3, MediaType: "text/plain"}}, RetryHint: &extension.RetryHint{ResetAt: &now}, ConsumedInputs: []domain.ID{"e"}, ConsumedAt: map[domain.ID]time.Time{"e": now}, Workspace: &extension.WorkspaceRecord{Kind: "git", Ref: "r", Dir: "/w", Summary: "s", Data: domain.Payload{Schema: "git.ws.v1", Data: []byte(`{}`)}}}
 	if got := roundTrip(t, protocol.FromResult(result)).Extension(); !reflect.DeepEqual(got, result) {
 		t.Errorf("result:\n%+v\n%+v", got, result)
 	}

@@ -47,6 +47,10 @@ type run struct {
 	offset  int64
 	partial string
 	waiting []pendingInput
+	// latest is the latest time on claude's output so far, and undated the
+	// echoed inputs whose intake the next assistant message dates (intake).
+	latest  time.Time
+	undated []string
 
 	// reply is the binding's reply: text (Config.Reply), so a turn that
 	// ends without final text is asked for it once (askReply); final
@@ -101,6 +105,8 @@ type stopRecord struct {
 type injected struct {
 	Accepted []string `json:"accepted"`
 	Consumed []string `json:"consumed"`
+	// At is when claude took each consumed input in (intake).
+	At map[string]time.Time `json:"at,omitempty"`
 }
 
 // workspaceRecord is the acquired resource's opaque lease reference and
@@ -752,21 +758,43 @@ func (rn *run) send(id domain.ID, text string) error {
 		return ErrNotAccepting
 	}
 	rn.waiting = append(rn.waiting, pendingInput{id: id, text: text})
-	return rn.recordInjected(string(id), "")
+	return rn.updateInjected(func(in *injected) { in.Accepted = append(in.Accepted, string(id)) })
 }
 
-// recordInjected updates the segment's injected record. The caller holds
+// updateInjected changes the segment's injected record. The caller holds
 // rn.mu.
-func (rn *run) recordInjected(accepted, consumed string) error {
+func (rn *run) updateInjected(change func(*injected)) error {
 	var in injected
 	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
-	if accepted != "" {
-		in.Accepted = append(in.Accepted, accepted)
-	}
-	if consumed != "" {
-		in.Consumed = append(in.Consumed, consumed)
-	}
+	change(&in)
 	return writeJSON(filepath.Join(rn.dir, "injected.json"), in)
+}
+
+// intake dates an echoed input. The echo's own timestamp is when claude
+// queued the message, which can be long before it took it in, so the place
+// in the output decides: after every line already written and before the
+// model's next message. That message's time is the later bound, and is used
+// once it comes; until then, and for a turn that ends first, the latest time
+// written so far stands. Output that carries no times is dated as it is
+// read. The caller holds rn.mu.
+func (rn *run) intake(id string) {
+	at := rn.latest
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	_ = rn.updateInjected(func(in *injected) {
+		in.Consumed = append(in.Consumed, id)
+		in.date(id, at)
+	})
+	rn.undated = append(rn.undated, id)
+}
+
+// date records when id was taken in.
+func (in *injected) date(id string, at time.Time) {
+	if in.At == nil {
+		in.At = map[string]time.Time{}
+	}
+	in.At[id] = at
 }
 
 // testHookFollow, when a test sets it, runs before a launched turn's
@@ -819,7 +847,10 @@ func (rn *run) readNew() {
 			Subtype  string `json:"subtype"`
 			IsError  bool   `json:"is_error"`
 			IsReplay bool   `json:"isReplay"`
-			Message  struct {
+			// Parent is set on a sub-agent's messages.
+			Parent    string    `json:"parent_tool_use_id"`
+			Timestamp timestamp `json:"timestamp"`
+			Message   struct {
 				Content any `json:"content"`
 			} `json:"message"`
 		}
@@ -827,13 +858,23 @@ func (rn *run) readNew() {
 			continue
 		}
 		rn.final.feed(line)
+		if at := m.Timestamp.Time; at.After(rn.latest) {
+			rn.latest = at
+		}
 		switch {
+		case m.Type == "assistant" && m.Parent == "" && len(rn.undated) > 0 && !m.Timestamp.IsZero():
+			_ = rn.updateInjected(func(in *injected) {
+				for _, id := range rn.undated {
+					in.date(id, rn.latest)
+				}
+			})
+			rn.undated = nil
 		case m.Type == "user" && m.IsReplay:
 			text, _ := m.Message.Content.(string)
 			for i, p := range rn.waiting {
 				if p.text == text {
 					rn.waiting = append(rn.waiting[:i], rn.waiting[i+1:]...)
-					_ = rn.recordInjected("", string(p.id))
+					rn.intake(string(p.id))
 					break
 				}
 			}
@@ -847,6 +888,18 @@ func (rn *run) readNew() {
 			}
 		}
 	}
+}
+
+// timestamp is a time on claude's output, zero when it is not one: a line
+// is never lost for its time.
+type timestamp struct{ time.Time }
+
+func (t *timestamp) UnmarshalJSON(b []byte) error {
+	var s string
+	if json.Unmarshal(b, &s) == nil {
+		t.Time, _ = time.Parse(time.RFC3339, s)
+	}
+	return nil
 }
 
 // replyAskedFile marks a segment whose turn was asked for its missing reply.
@@ -1423,6 +1476,12 @@ func (e *Executor) settle(ctx context.Context, rn *run) (extension.Result, error
 		if id != "" && !seen[domain.ID(id)] {
 			seen[domain.ID(id)] = true
 			result.ConsumedInputs = append(result.ConsumedInputs, domain.ID(id))
+			if at := in.At[id]; !at.IsZero() {
+				if result.ConsumedAt == nil {
+					result.ConsumedAt = map[domain.ID]time.Time{}
+				}
+				result.ConsumedAt[domain.ID(id)] = at
+			}
 		}
 	}
 	if e.o.Artifacts != nil {

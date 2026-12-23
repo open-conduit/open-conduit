@@ -55,6 +55,20 @@ func (b *fakeBroker) last() (extension.SandboxNeeds, extension.SandboxLaunch) {
 	return b.needs[len(b.needs)-1], b.launches[len(b.launches)-1]
 }
 
+// requireTakenInAtStart: ev-late is dated when the follow-up turn that
+// carried it started, not when that turn ended, so core can tell it was taken
+// in before anything that turn declared.
+func requireTakenInAtStart(t *testing.T, f *fixture, res extension.Result) {
+	t.Helper()
+	call, err := os.Stat(filepath.Join(f.fake, "call-2"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := res.ConsumedAt["ev-late"]; at.IsZero() || at.After(call.ModTime()) {
+		t.Fatalf("taken in at %v, want by the follow-up turn's start %v", at, call.ModTime())
+	}
+}
+
 // TestCodexInAContainer: a container binding's segment is the /bin/sh
 // driver, not the host's: codex runs with the Work's home as HOME and
 // CODEX_HOME in it, a Linux PATH, its API key as a secret of the launch
@@ -128,6 +142,7 @@ func TestCodexInAContainer(t *testing.T) {
 	if res.Outcome.Kind != domain.OutcomeHandoff || !slices.Equal(res.ConsumedInputs, []domain.ID{"ev-late"}) {
 		t.Fatalf("the contained segment: %+v consumed %v\n%s", res.Outcome, res.ConsumedInputs, f.read("call-1"))
 	}
+	requireTakenInAtStart(t, f, res)
 
 	needs, launch := b.last()
 	if launch.Argv[0] != "/bin/sh" || launch.Argv[3] != "codex-segment" || slices.Contains(launch.Argv, codex.SegmentCommand) {

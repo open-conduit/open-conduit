@@ -117,6 +117,13 @@ export interface ExecutorResult {
    * pending and is presented again.
    */
   consumedInputs?: string[];
+  /**
+   * When the attempt took each of `consumedInputs` in, by Event ID. An
+   * attempt that declared a wait or an outcome could act on nothing after it,
+   * so Open Conduit consumes only what is dated before the declaration and
+   * presents the rest again. Report the latest time the evidence allows.
+   */
+  consumedAt?: Record<string, Date | string>;
   /** The resource the attempt ran in, as its provider described it. */
   workspace?: WorkspaceRecord;
 }
@@ -544,6 +551,9 @@ export function invalidResult(r: ExecutorResult): string {
       return "consumed inputs";
     seen.add(id);
   }
+  for (const [id, at] of Object.entries(r.consumedAt ?? {}))
+    if (!seen.has(id) || Number.isNaN(new Date(at).getTime()))
+      return "consumed times";
   const u = r.usage ?? {};
   for (const n of [u.inputTokens, u.outputTokens, u.cachedTokens])
     if (n !== undefined && !(Number.isInteger(n) && n >= 0))
@@ -607,6 +617,13 @@ export function wireResult(r: ExecutorResult): Result {
   }
   if (r.permanent) out.permanent = true;
   if (r.consumedInputs?.length) out.consumed_inputs = [...r.consumedInputs];
+  if (r.consumedAt && Object.keys(r.consumedAt).length > 0)
+    out.consumed_at = Object.fromEntries(
+      Object.entries(r.consumedAt).map(([id, at]) => [
+        id,
+        at instanceof Date ? at.toISOString() : at,
+      ]),
+    );
   if (r.workspace !== undefined) out.workspace = r.workspace;
   return out;
 }
@@ -637,6 +654,8 @@ export function fromWireResult(r: Result): ExecutorResult {
     out.retry = r.retry_reset_at ? { resetAt: r.retry_reset_at } : {};
   if (r.permanent) out.permanent = true;
   if (r.consumed_inputs?.length) out.consumedInputs = [...r.consumed_inputs];
+  if (r.consumed_at && Object.keys(r.consumed_at).length > 0)
+    out.consumedAt = { ...r.consumed_at };
   if (r.workspace) out.workspace = r.workspace;
   return out;
 }

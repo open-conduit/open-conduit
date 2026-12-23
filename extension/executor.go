@@ -211,6 +211,15 @@ type Result struct {
 	// stays pending and is presented again, explicitly, to the next attempt
 	// or wake.
 	ConsumedInputs []domain.ID
+	// ConsumedAt says when the process took each ConsumedInputs Event in. An
+	// attempt that declared a wait or an outcome could act on nothing after
+	// it, so core consumes only what was taken in before the declaration;
+	// the rest stays pending, to wake the wait or start the next attempt. An
+	// Event with no time here, from an attempt that declared, is not shown to
+	// have come first and stays pending too. Report the latest time the
+	// evidence allows: a time that is too early loses the input, one that is
+	// too late only presents it again. It may name only ConsumedInputs.
+	ConsumedAt map[domain.ID]time.Time
 	// Workspace describes the resource the attempt ran in, when its binding
 	// declared one (B07, 05-02). An executor that acquired a resource reports
 	// the provider's description here, so history shows the workspace for
@@ -557,6 +566,11 @@ func ValidateResult(r Result) error {
 			return fmt.Errorf("%w: consumed inputs", ErrInvalid)
 		}
 		seen[id] = true
+	}
+	for id, at := range r.ConsumedAt {
+		if !seen[id] || at.IsZero() {
+			return fmt.Errorf("%w: consumed times", ErrInvalid)
+		}
 	}
 	if r.Usage.Cost != nil && (math.IsNaN(*r.Usage.Cost) || math.IsInf(*r.Usage.Cost, 0) || *r.Usage.Cost < 0 || r.Usage.Currency == "") {
 		return fmt.Errorf("%w: cost", ErrInvalid)

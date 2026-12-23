@@ -81,6 +81,17 @@ func (s *Scheduler) DispatchControl(ctx context.Context, id string) error {
 			state.Reason = "target_authority_lost"
 			return putJSON(tx, controlNamespace, id, state)
 		}
+		if intent.Policy == "inject" && attempt.Declaration != nil {
+			// The segment declared a wait or an outcome, and the toolbelt
+			// refuses its every call since: it can't act on the input. The
+			// input is still pending, so it wakes the wait or starts the next
+			// attempt. An earlier ambiguous dispatch may have reached the
+			// process, so this is not a refusal: its proof still counts.
+			state.IntentID = id
+			state.Status = "stale"
+			state.Reason = "target_declared_input_retained"
+			return putJSON(tx, controlNamespace, id, state)
+		}
 		if !state.Fenced && (attempt.LaunchState == "launching" || attempt.LaunchState == "resuming" || attempt.LaunchState == "recovering") {
 			// The launch runs off the host's pass: the intent waits for it
 			// to finish (or fail) and is dispatched on a later pass.
@@ -254,8 +265,13 @@ func (s *Scheduler) handoffContinuationInTx(tx storage.Tx, x domain.Execution, n
 // in flight (its acknowledgement not yet committed) counts: the proof shows
 // the process took the input in. The intent is marked consumed, so neither a
 // late acknowledgement nor a retry dispatches it again.
-func consumeInjectedInTx(tx storage.Tx, x domain.Execution, ids []domain.ID) error {
-	for _, id := range ids {
+//
+// declared is what the segment declared through the toolbelt, if anything.
+// Input it is not shown to have taken in before that (Result.ConsumedAt)
+// reached a process that could no longer act on it, so it stays pending: it
+// wakes the wait or starts the next attempt.
+func consumeInjectedInTx(tx storage.Tx, x domain.Execution, declared *ToolbeltDeclaration, result extension.Result) error {
+	for _, id := range result.ConsumedInputs {
 		injected := false
 		var intentID string
 		var control ControlState
@@ -294,6 +310,13 @@ func consumeInjectedInTx(tx storage.Tx, x domain.Execution, ids []domain.ID) err
 			return err
 		}
 		if input.EventID != id {
+			continue
+		}
+		if at, dated := result.ConsumedAt[id]; declared != nil && (!dated || !at.Before(declared.At)) {
+			control.Reason = "taken_in_after_declaration_input_retained"
+			if err = putJSON(tx, controlNamespace, intentID, control); err != nil {
+				return err
+			}
 			continue
 		}
 		if err = putJSON(tx, consumedNamespace, key+"/"+identity(string(x.ID)), struct {

@@ -2356,6 +2356,8 @@ export const Result = t.object(
     permanent: t.optional(t.boolean()),
     // The injected Events the attempt has evidence it took in.
     consumed_inputs: t.optional(t.array(t.string())),
+    // When each was taken in.
+    consumed_at: t.optional(t.record(t.string())),
     workspace: t.optional(WorkspaceRecord),
   },
   open,

@@ -68,7 +68,7 @@ while :; do
 '; done
   } >"$d/` + followUpFile + `"
   turn "$d/` + followUpFile + `" "$@"; c=$?
-  for g in $q; do : >"$d/` + inboxDir + `/consumed/$g"; done
+  for g in $q; do : >"$d/` + inboxDir + `/consumed/$g"; touch -r "$d/` + followUpFile + `" "$d/` + inboxDir + `/consumed/$g"; done
   n=$((n+1))
 done`
 

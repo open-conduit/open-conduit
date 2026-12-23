@@ -539,6 +539,27 @@ func (e forgetfulInject) Recover(ctx context.Context, r extension.RunRequest, p 
 	return proofless{h}, nil
 }
 
+// redatingInject's recovery reports the proof with another time.
+type redatingInject struct{ *reference.InjectExecutor }
+type redated struct{ extension.RunHandle }
+
+func (h redated) Wait(ctx context.Context) (extension.Result, error) {
+	r, err := h.RunHandle.Wait(ctx)
+	at := map[domain.ID]time.Time{}
+	for id, t := range r.ConsumedAt {
+		at[id] = t.Add(time.Second)
+	}
+	r.ConsumedAt = at
+	return r, err
+}
+func (e redatingInject) Recover(ctx context.Context, r extension.RunRequest, p domain.Payload) (extension.RunHandle, error) {
+	h, err := e.InjectExecutor.Recover(ctx, r, p)
+	if err != nil {
+		return nil, err
+	}
+	return redated{h}, nil
+}
+
 func TestInjectExecutorNegativeControls(t *testing.T) {
 	base := extension.RunRequest{Work: domain.Work{ID: "work"}, Execution: domain.Execution{ID: "execution", WorkID: "work"}}
 	over := &reference.InjectExecutor{}
@@ -557,6 +578,8 @@ func TestInjectExecutorNegativeControls(t *testing.T) {
 	cases["unknown"] = conformance.InjectFixture{Executor: promiscuousInject{prom}, Request: base, Finish: func() error { prom.Consume(); prom.Finish(); return nil }}
 	forget := &reference.InjectExecutor{}
 	cases["recovery"] = conformance.InjectFixture{Executor: forgetfulInject{forget}, Request: base, Finish: func() error { forget.Consume(); forget.Finish(); return nil }}
+	redate := &reference.InjectExecutor{}
+	cases["recovery times"] = conformance.InjectFixture{Executor: redatingInject{redate}, Request: base, Finish: func() error { redate.Consume(); redate.Finish(); return nil }}
 	lazy := &reference.InjectExecutor{}
 	cases["unconsumed"] = conformance.InjectFixture{Executor: lazy, Request: base, Finish: func() error { lazy.Finish(); return nil }}
 	for name, f := range cases {

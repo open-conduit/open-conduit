@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -95,17 +96,19 @@ func inboxEntries(dir string) ([]string, error) {
 
 // consumedInputs is the proof for a finishing segment: the delivered events
 // the process acknowledged, in delivery order. An acknowledgement for anything
-// not delivered is ignored.
-func consumedInputs(runDir string) []domain.ID {
+// not delivered is ignored. Each comes with the time it was acknowledged.
+func consumedInputs(runDir string) ([]domain.ID, map[domain.ID]time.Time) {
 	dir := filepath.Join(runDir, inboxDir)
 	names, err := inboxEntries(dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var out []domain.ID
+	var at map[domain.ID]time.Time
 	for _, name := range names {
 		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err != nil {
+		ack, err := os.Stat(filepath.Join(dir, "consumed", digest))
+		if err != nil {
 			continue
 		}
 		var ev inputEvent
@@ -113,6 +116,10 @@ func consumedInputs(runDir string) []domain.ID {
 			continue
 		}
 		out = append(out, domain.ID(ev.ID))
+		if at == nil {
+			at = map[domain.ID]time.Time{}
+		}
+		at[domain.ID(ev.ID)] = ack.ModTime().UTC()
 	}
-	return out
+	return out, at
 }

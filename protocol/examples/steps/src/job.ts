@@ -59,6 +59,7 @@ export async function job(dir: string, o: JobOptions = {}): Promise<void> {
     if (e?.id) injected.push(e);
   }
   const consumed = [...new Set(injected.map((e) => e.id))].sort();
+  const readAt = new Date().toISOString();
   const inputs = join(dir, "inputs.json");
   await writeJSON(inputs, [...spec.inputs, ...injected]);
 
@@ -80,7 +81,12 @@ export async function job(dir: string, o: JobOptions = {}): Promise<void> {
         ...(commands > 0 ? { units: { commands } } : {}),
         attribution: { executor: "steps" },
       },
-      ...(consumed.length > 0 ? { consumedInputs: consumed } : {}),
+      ...(consumed.length > 0
+        ? {
+            consumedInputs: consumed,
+            consumedAt: Object.fromEntries(consumed.map((id) => [id, readAt])),
+          }
+        : {}),
     });
 
   for (let i = spec.from; i < spec.steps.length; i++) {

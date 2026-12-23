@@ -113,7 +113,14 @@ function reference(weak?: Weakness) {
         a.result = parked ?? {
           outcome: { kind: "completed", summary: "finished" },
           usage: { units: { steps: 1 }, attribution: { runner: "ref" } },
-          ...(consumed.length ? { consumedInputs: consumed } : {}),
+          ...(consumed.length
+            ? {
+                consumedInputs: consumed,
+                consumedAt: Object.fromEntries(
+                  consumed.map((id) => [id, new Date()]),
+                ),
+              }
+            : {}),
         };
         return a.result;
       })();

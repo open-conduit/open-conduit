@@ -433,6 +433,8 @@ type injected struct {
 type attemptState struct {
 	d        data
 	consumed []domain.ID
+	// consumedAt is when the request that first carried each was sent.
+	consumedAt map[domain.ID]time.Time
 	// publish writes the conversation as the attempt's transcript, once
 	// there is one.
 	publish func() *domain.ArtifactRef
@@ -578,6 +580,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if ts.system != "" {
 			messages = append([]Message{{Role: "system", Content: ts.system}}, th.Messages...)
 		}
+		sent := e.o.Now().UTC()
 		rep, err := ep.complete(ctx, messages, ts.tools)
 		if err != nil {
 			if cause := context.Cause(ctx); ctx.Err() != nil {
@@ -603,6 +606,10 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		for _, ev := range folded {
 			if !slices.Contains(s.consumed, ev) {
 				s.consumed = append(s.consumed, ev)
+				if s.consumedAt == nil {
+					s.consumedAt = map[domain.ID]time.Time{}
+				}
+				s.consumedAt[ev] = sent
 			}
 		}
 		s.round(rep.Usage)
@@ -893,7 +900,7 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	}
 	raw, _ := json.Marshal(s.d)
 	o.Data = domain.Payload{Schema: schema, Data: raw}
-	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, Artifacts: artifacts}
+	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, ConsumedAt: s.consumedAt, Artifacts: artifacts}
 	u := &res.Usage
 	in, out, cached := s.d.Tokens.Input, s.d.Tokens.Output, s.d.Tokens.Cached
 	if len(s.d.Rounds) > 0 {

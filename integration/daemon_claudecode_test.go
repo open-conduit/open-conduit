@@ -45,7 +45,7 @@ while IFS= read -r line; do
   n=$((n+1))
   printf '%s\n' "$line" >> "$f/stdin"
   content=$(printf '%s' "$line" | sed -E 's/^\{"message":\{"content":"(.*)","role":"user"\},"type":"user"\}$/\1/')
-  printf '{"type":"user","isReplay":true,"message":{"role":"user","content":"%s"}}\n' "$content"
+  printf '{"type":"user","isReplay":true,"timestamp":"%s","message":{"role":"user","content":"%s"}}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$content"
   if [ "$n" -eq 1 ]; then
     : > "$f/started"
     want=1

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -293,7 +294,8 @@ type InjectFixture struct {
 //   - the finished result proves consumption of what the attempt took in, at
 //     most once per Event and never naming an Event it was not given;
 //   - after the result, Inject is ErrNotAccepting (nothing can take input);
-//   - Recover returns the identical proof (it is durable executor state).
+//   - Recover returns the identical proof, with the same times when it has
+//     them (it is durable executor state).
 func CheckInjectExecutor(f InjectFixture) error {
 	e := f.Executor
 	if !e.Capabilities().Inject {
@@ -361,6 +363,9 @@ func CheckInjectExecutor(f InjectFixture) error {
 	}
 	if !reflect.DeepEqual(recovered.ConsumedInputs, result.ConsumedInputs) {
 		return fmt.Errorf("recovery changed the consumption proof: %v vs %v", recovered.ConsumedInputs, result.ConsumedInputs)
+	}
+	if !maps.EqualFunc(recovered.ConsumedAt, result.ConsumedAt, time.Time.Equal) {
+		return fmt.Errorf("recovery changed when the input was taken in: %v vs %v", recovered.ConsumedAt, result.ConsumedAt)
 	}
 	return nil
 }

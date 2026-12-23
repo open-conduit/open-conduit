@@ -24,7 +24,7 @@ import (
 // each accepted Event there as <order>-<id digest>.json. When a turn ends,
 // the segment driver reads what is pending, starts `codex exec resume`
 // with it and, once that turn has run, acknowledges each event with
-// inbox/consumed/<id digest>. Beside each entry Inject writes the event
+// inbox/consumed/<id digest>, dated when that turn started. Beside each entry Inject writes the event
 // as the follow-up turn shows it (<order>-<id digest>.md), which a
 // container's driver reads in place of the .json. The result reports acknowledged events, and
 // only those core put in the inbox, as Result.ConsumedInputs. The inbox
@@ -108,17 +108,20 @@ func inboxEntries(dir string) ([]string, error) {
 
 // consumedInputs is the proof for a finishing segment: the delivered events
 // the process acknowledged, in delivery order. An acknowledgement for anything
-// not delivered is ignored.
-func consumedInputs(runDir string) []domain.ID {
+// not delivered is ignored. Each comes with the time the follow-up turn that
+// carried it started, which is what its acknowledgement is dated.
+func consumedInputs(runDir string) ([]domain.ID, map[domain.ID]time.Time) {
 	dir := filepath.Join(runDir, inboxDir)
 	names, err := inboxEntries(dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	var out []domain.ID
+	var at map[domain.ID]time.Time
 	for _, name := range names {
 		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err != nil {
+		ack, err := os.Stat(filepath.Join(dir, "consumed", digest))
+		if err != nil {
 			continue
 		}
 		var ev inputEvent
@@ -126,8 +129,12 @@ func consumedInputs(runDir string) []domain.ID {
 			continue
 		}
 		out = append(out, domain.ID(ev.ID))
+		if at == nil {
+			at = map[domain.ID]time.Time{}
+		}
+		at[domain.ID(ev.ID)] = ack.ModTime().UTC()
 	}
-	return out
+	return out, at
 }
 
 type inputEvent struct {
