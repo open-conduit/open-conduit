@@ -116,23 +116,54 @@ func SecretsPath(path string) string { return filepath.Join(filepath.Dir(path), 
 // SaveAtomic replaces path via a same-directory 0600 temporary file, fsync,
 // rename and parent fsync. The previous content is kept as LastGoodPath.
 func SaveAtomic(path string, data []byte) error {
+	_, err := SaveUndoable(path, data)
+	return err
+}
+
+// SaveUndoable is SaveAtomic returning undo, which puts path and its
+// LastGoodPath back as they were before the save. A save that fails partway
+// has already put them back.
+func SaveUndoable(path string, data []byte) (undo func() error, err error) {
 	if len(data) > MaxSize {
-		return fmt.Errorf("%w: larger than 1 MiB", ErrUnsafeFile)
+		return nil, fmt.Errorf("%w: larger than 1 MiB", ErrUnsafeFile)
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
 	}
 	previous, err := ReadFile(path)
-	switch {
-	case err == nil:
-		if err = replace(LastGoodPath(path), previous); err != nil {
-			return err
+	if errors.Is(err, os.ErrNotExist) {
+		// Nothing to keep, so an older last-good stays as it is.
+		return func() error { return remove(path) }, replace(path, data)
+	}
+	if err != nil {
+		return nil, err
+	}
+	good := LastGoodPath(path)
+	older, olderErr := ReadFile(good)
+	undoGood := func() error {
+		switch {
+		case olderErr == nil:
+			return replace(good, older)
+		case errors.Is(olderErr, os.ErrNotExist):
+			return remove(good)
 		}
-	case !errors.Is(err, os.ErrNotExist):
+		return nil // it wasn't a readable backup, so there is none to put back
+	}
+	if err = replace(good, previous); err != nil {
+		return nil, errors.Join(err, undoGood())
+	}
+	if err = replace(path, data); err != nil {
+		return nil, errors.Join(err, undoGood())
+	}
+	return func() error { return errors.Join(replace(path, previous), undoGood()) }, nil
+}
+
+// remove deletes path, which may already be gone, and syncs its directory.
+func remove(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return replace(path, data)
+	return syncDir(filepath.Dir(path))
 }
 func replace(path string, data []byte) error {
 	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
@@ -161,6 +192,10 @@ func replace(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
+	return syncDir(dir)
+}
+
+func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
 		return err

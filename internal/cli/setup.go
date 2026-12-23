@@ -37,7 +37,6 @@ type SetupRequest struct {
 
 var (
 	scopeIDPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
-	refPattern     = regexp.MustCompile(`^(stored:[a-z][a-z0-9_-]{0,62}|keyring:[a-z][a-z0-9_-]{0,62}|file:[a-z][a-z0-9_-]{0,62}|env:[A-Za-z_][A-Za-z0-9_]*|cmd:[^\r\n]+)$`)
 )
 
 func (o *operator) configPath(flag string) string {
@@ -618,8 +617,8 @@ func (o *operator) localConfig(args []string) (int, bool) {
 		if err != nil {
 			return usageError(o.errOut, "the value must be JSON (quote strings: '\"text\"')"), true
 		}
-		if len(parts) >= 2 && parts[len(parts)-2] == "secret_refs" && (value.kind != 's' || !refPattern.MatchString(strings.Trim(string(value.scalar), `"`))) {
-			return usageError(o.errOut, "a secret_refs value is a reference (stored:, keyring:, file:, env:, cmd:); store values with open-conduit secret set"), true
+		if err = checkSecretRef(parts, value); err != nil {
+			return usageError(o.errOut, err.Error()), true
 		}
 		err = root.set(parts, value)
 		if err != nil {

@@ -251,6 +251,18 @@ func TestInitSecretAndConfigEditing(t *testing.T) {
 	if _, errOut, code = s.run("config", "set", "/connections/github/secret_refs/token", `"ghp_raw"`); code != 2 || !strings.Contains(errOut, "reference") {
 		t.Fatalf("secret value in secret_refs accepted: %d %s", code, errOut)
 	}
+	// A reference a provider resolves is one the config accepts, and so do
+	// config set and the full-screen editor.
+	for _, ref := range []string{"aws-sm:prod/github#token", "cmd:printf \"x\"", "file:github-token"} {
+		quoted, _ := json.Marshal(ref)
+		if _, errOut, code = s.run("config", "set", "/connections/github/secret_refs/token", string(quoted)); code != 0 {
+			t.Fatalf("reference %s refused: %d %s", ref, code, errOut)
+		}
+		text, _ := os.ReadFile(path)
+		if doc, err := ParseConfigDoc(text); err != nil || doc.Set("/connections/github/secret_refs/token", string(quoted)) != nil {
+			t.Fatalf("editor refused reference %s: %v", ref, err)
+		}
+	}
 	if _, errOut, code = s.run("config", "set", "/connections/github/config", `{"api_url":"https://ghe.example/api/v3"}`); code != 0 {
 		t.Fatalf("set: %s", errOut)
 	}

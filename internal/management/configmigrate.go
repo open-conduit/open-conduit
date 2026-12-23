@@ -11,8 +11,10 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// admissionDefaultMigrated marks a store whose committed generation has been
-// through dropImplicitAdmissionLimit, so a 10 applied later is kept.
+// admissionDefaultMigrated marks a store whose committed generation holds no
+// implicit admission_limit: it has been through dropImplicitAdmissionLimit,
+// or a version without the default published it (publishLocked), so a 10 in
+// it is the operator's and is kept.
 const admissionDefaultMigrated = "migrated/admission-limit-default"
 
 // AuditActionAdmissionDefault is the audit Action of the generation the
@@ -42,7 +44,6 @@ func (c *ConfigService) dropImplicitAdmissionLimit(ctx context.Context) error {
 	}); err != nil || done {
 		return err
 	}
-	mark := func(tx storage.Tx) error { return tx.Put(configNamespace, admissionDefaultMigrated, []byte("true")) }
 	current, generation := c.Current()
 	var stripped []byte
 	if current != nil && current.Settings.AdmissionLimit == 10 {
@@ -55,7 +56,9 @@ func (c *ConfigService) dropImplicitAdmissionLimit(ctx context.Context) error {
 		}
 	}
 	if next == nil {
-		return c.store.Transact(ctx, storage.Guard{Now: c.now()}, mark)
+		return c.store.Transact(ctx, storage.Guard{Now: c.now()}, func(tx storage.Tx) error {
+			return tx.Put(configNamespace, admissionDefaultMigrated, []byte("true"))
+		})
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -64,10 +67,8 @@ func (c *ConfigService) dropImplicitAdmissionLimit(ctx context.Context) error {
 			"generation": u64(published), "hash": hash, "from_generation": u64(generation), "from_hash": current.Hash,
 			"reason": "settings.admission_limit 10 was the unenforced default; it has no default now",
 		}}
-		if _, err := tx.AppendAudit(r); err != nil {
-			return err
-		}
-		return mark(tx)
+		_, err := tx.AppendAudit(r)
+		return err
 	})
 }
 

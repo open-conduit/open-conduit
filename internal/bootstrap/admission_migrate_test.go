@@ -105,6 +105,27 @@ func TestStoredAdmissionDefaultIsDropped(t *testing.T) {
 			t.Fatal("the upgrade ran twice")
 		}
 	})
+	// A new install's first generation comes from the operator's file, so its
+	// 10 was chosen: it stays at the first start and every later one.
+	t.Run("new install", func(t *testing.T) {
+		store, _ := open(t)
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := config.SaveAtomic(path, []byte(`{"version":1,"settings":{"admission_limit":10},"connections":[],"scopes":[{"id":"eng","name":"eng"}]}`)); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			c, err := management.OpenConfig(ctx, store, now, registry, path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s, gen := c.Current(); gen != 1 || s.Settings.AdmissionLimit != 10 {
+				t.Fatalf("a new install's admission_limit: generation %d, limit %d", gen, s.Settings.AdmissionLimit)
+			}
+		}
+		if len(audits(t, store)) != 0 {
+			t.Fatal("a new install was migrated")
+		}
+	})
 	t.Run("chosen value kept", func(t *testing.T) {
 		store, openConfig := open(t)
 		commit(t, store, 1, doc("3"))

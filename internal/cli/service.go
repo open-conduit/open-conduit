@@ -157,7 +157,7 @@ func (o *operator) serviceInstall(h *ServiceHost, args []string) int {
 			serveArgs = append(serveArgs, a)
 		}
 	}
-	r, code := o.parseServe(serveArgs)
+	r, fs, code := o.parseServeFlags(serveArgs)
 	if code >= 0 {
 		return code
 	}
@@ -175,7 +175,11 @@ func (o *operator) serviceInstall(h *ServiceHost, args []string) int {
 	if r.PolicyPath != "" {
 		argv = append(argv, "--policy", r.PolicyPath)
 	}
-	argv = append(argv, withoutFlag(serveArgs, "config")...)
+	// The shell's opt-out doesn't reach the service's environment.
+	if r.NoTelemetry {
+		argv = append(argv, "--no-telemetry")
+	}
+	argv = append(argv, fs.given("config", "policy", "no-telemetry")...)
 	path, missing := o.servicePath(h)
 	unit, log := o.unitPath(h), o.serviceLog()
 	var content string
@@ -271,23 +275,6 @@ func (o *operator) servicePath(h *ServiceHost) (string, []string) {
 		add(d)
 	}
 	return strings.Join(dirs, string(os.PathListSeparator)), missing
-}
-
-// withoutFlag drops --name and its value (both spellings) from args.
-func withoutFlag(args []string, name string) []string {
-	var out []string
-	for i := 0; i < len(args); i++ {
-		a := strings.TrimLeft(args[i], "-")
-		if a == name && strings.HasPrefix(args[i], "-") {
-			i++
-			continue
-		}
-		if strings.HasPrefix(a, name+"=") && strings.HasPrefix(args[i], "-") {
-			continue
-		}
-		out = append(out, args[i])
-	}
-	return out
 }
 
 func (o *operator) serviceUninstall(h *ServiceHost) error {
