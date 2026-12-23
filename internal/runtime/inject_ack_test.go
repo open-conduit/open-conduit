@@ -316,7 +316,7 @@ type declaredFixture struct {
 func newDeclaredFixture(t *testing.T, name string) *declaredFixture {
 	t.Helper()
 	x := newInjectAckFixture(t, name)
-	belt, err := runtime.NewToolbelt(x.f.Store, x.f.Clock.Now, x.f.Driver.(*schedulerDriver).Router, runtime.ToolbeltOptions{})
+	belt, err := runtime.NewToolbelt(x.f.Store, x.f.Clock.Now, x.f.Driver.(*schedulerDriver).Router, runtime.ToolbeltOptions{TakenIn: x.s.TakenIn})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,9 +368,9 @@ func (x *declaredFixture) injectTyped(id, typ string) string {
 	return ""
 }
 
-func (x *declaredFixture) complete(kind domain.OutcomeKind, consumed []domain.ID, at map[domain.ID]time.Time) {
+func (x *declaredFixture) complete(kind domain.OutcomeKind, consumed ...domain.ID) {
 	x.t.Helper()
-	if err := x.s.Complete(context.Background(), x.first.Lease, extension.Result{Outcome: domain.Outcome{Kind: kind}, ConsumedInputs: consumed, ConsumedAt: at}); err != nil {
+	if err := x.s.Complete(context.Background(), x.first.Lease, extension.Result{Outcome: domain.Outcome{Kind: kind}, ConsumedInputs: consumed}); err != nil {
 		x.t.Fatal(err)
 	}
 }
@@ -414,7 +414,7 @@ func TestInjectNotDispatchedOnceDeclared(t *testing.T) {
 			if st := x.status(intent); st != "stale" {
 				t.Fatalf("intent status %s, want stale", st)
 			}
-			x.complete(domain.OutcomeCompleted, nil, nil)
+			x.complete(domain.OutcomeCompleted)
 			if st := x.workState(); st != tc.state {
 				t.Fatalf("work %s, want %s", st, tc.state)
 			}
@@ -434,42 +434,42 @@ func TestInjectNotDispatchedOnceDeclared(t *testing.T) {
 }
 
 // TestInjectTakenInAroundTheDeclaration (#1146): an injection dispatched just
-// before the turn declares its wait can be taken in on either side of it.
-// Only one shown to be taken in first is consumed; one taken in after, or
-// whose executor can't say, is kept and wakes the wait it matches.
+// before the turn declares its wait can be taken in on either side of it. The
+// host asks the executor as the turn declares: only what it had taken in by
+// then is consumed. Anything else is kept, whatever the result says of it, and
+// wakes the wait it matches.
 func TestInjectTakenInAroundTheDeclaration(t *testing.T) {
+	taken := func(ids ...domain.ID) func(context.Context, domain.ID) ([]domain.ID, error) {
+		return func(context.Context, domain.ID) ([]domain.ID, error) { return ids, nil }
+	}
 	for name, tc := range map[string]struct {
 		typ    string
-		after  time.Duration // intake relative to the declaration
-		dated  bool
+		taken  func(context.Context, domain.ID) ([]domain.ID, error)
 		state  domain.WorkState
 		kept   bool
 		status string
 	}{
-		"before":           {"fixture.applied", -time.Second, true, domain.WorkWaiting, false, "consumed"},
-		"after, matching":  {"fixture.applied", time.Second, true, domain.WorkReady, true, "accepted"},
-		"after, other":     {"fixture.comment", time.Second, true, domain.WorkWaiting, true, "accepted"},
-		"at the same time": {"fixture.applied", 0, true, domain.WorkReady, true, "accepted"},
-		"undated":          {"fixture.applied", 0, false, domain.WorkReady, true, "accepted"},
+		"before":          {"fixture.applied", taken("raced"), domain.WorkWaiting, false, "consumed"},
+		"after, matching": {"fixture.applied", taken(), domain.WorkReady, true, "accepted"},
+		"after, other":    {"fixture.comment", taken(), domain.WorkWaiting, true, "accepted"},
+		"another taken":   {"fixture.applied", taken("invented"), domain.WorkReady, true, "accepted"},
+		"no answer": {"fixture.applied", func(context.Context, domain.ID) ([]domain.ID, error) {
+			return []domain.ID{"raced"}, extension.ErrUnsupported
+		}, domain.WorkReady, true, "accepted"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newDeclaredFixture(t, "race")
+			x.e.OnTakenIn = tc.taken
 			intent := x.injectTyped("raced", tc.typ)
-			var declaredAt time.Time
 			// The turn declares while the injection is on its way.
 			x.e.OnInject = func(context.Context, domain.ID, domain.Event) error {
-				declaredAt = x.f.Clock.Now()
 				x.waitFor("fixture.applied")
 				return nil
 			}
 			if err := x.s.DispatchControl(context.Background(), intent); err != nil {
 				t.Fatal(err)
 			}
-			var at map[domain.ID]time.Time
-			if tc.dated {
-				at = map[domain.ID]time.Time{"raced": declaredAt.Add(tc.after)}
-			}
-			x.complete(domain.OutcomeCompleted, []domain.ID{"raced"}, at)
+			x.complete(domain.OutcomeCompleted, "raced")
 			if st := x.workState(); st != tc.state {
 				t.Fatalf("work %s, want %s", st, tc.state)
 			}
@@ -500,7 +500,7 @@ func TestInjectAfterDeclaredOutcomeStartsTheNextTurn(t *testing.T) {
 	if _, _, injects, _ := x.e.Counts(); injects != 1 {
 		t.Fatalf("%d injects, want only the one before the outcome", injects)
 	}
-	x.complete(domain.OutcomeCompleted, []domain.ID{"raced"}, map[domain.ID]time.Time{"raced": x.f.Clock.Now().Add(time.Second)})
+	x.complete(domain.OutcomeCompleted, "raced")
 	if st := x.workState(); st != domain.WorkReady {
 		t.Fatalf("work %s: input the turn could not act on was lost", st)
 	}

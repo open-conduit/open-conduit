@@ -40,6 +40,7 @@ type Executor struct {
 	OnRecover                                      func(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error)
 	OnInject                                       func(context.Context, domain.ID, domain.Event) error
 	OnInterrupt                                    func(context.Context, domain.ID) error
+	OnTakenIn                                      func(context.Context, domain.ID) ([]domain.ID, error)
 }
 
 func (e *Executor) Capabilities() domain.Capabilities {
@@ -96,6 +97,15 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, event domain.Event)
 		return hook(ctx, id, event)
 	}
 	return nil
+}
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	e.Mu.Lock()
+	hook := e.OnTakenIn
+	e.Mu.Unlock()
+	if hook != nil {
+		return hook(ctx, id)
+	}
+	return nil, nil
 }
 func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
 	e.Mu.Lock()

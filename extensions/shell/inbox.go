@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -76,6 +75,21 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	return writeJSON(filepath.Join(dir, fmt.Sprintf("%06d-%s.json", len(entries)+1, digest)), toInput(ev))
 }
 
+// TakenIn implements extension.IntakeExecutor: the delivered
+// Events the process has acknowledged so far.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	return consumedInputs(rn.dir), nil
+}
+
 // inboxEntries lists delivered event files in delivery order.
 func inboxEntries(dir string) ([]string, error) {
 	files, err := os.ReadDir(dir)
@@ -96,19 +110,17 @@ func inboxEntries(dir string) ([]string, error) {
 
 // consumedInputs is the proof for a finishing segment: the delivered events
 // the process acknowledged, in delivery order. An acknowledgement for anything
-// not delivered is ignored. Each comes with the time it was acknowledged.
-func consumedInputs(runDir string) ([]domain.ID, map[domain.ID]time.Time) {
+// not delivered is ignored.
+func consumedInputs(runDir string) []domain.ID {
 	dir := filepath.Join(runDir, inboxDir)
 	names, err := inboxEntries(dir)
 	if err != nil {
-		return nil, nil
+		return nil
 	}
 	var out []domain.ID
-	var at map[domain.ID]time.Time
 	for _, name := range names {
 		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		ack, err := os.Stat(filepath.Join(dir, "consumed", digest))
-		if err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err != nil {
 			continue
 		}
 		var ev inputEvent
@@ -116,10 +128,6 @@ func consumedInputs(runDir string) ([]domain.ID, map[domain.ID]time.Time) {
 			continue
 		}
 		out = append(out, domain.ID(ev.ID))
-		if at == nil {
-			at = map[domain.ID]time.Time{}
-		}
-		at[domain.ID(ev.ID)] = ack.ModTime().UTC()
 	}
-	return out, at
+	return out
 }

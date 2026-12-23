@@ -777,6 +777,20 @@ func (e *remoteExecutor) InteractiveLaunch(ctx context.Context, r extension.Inte
 // launch.
 func (e *remoteExecutor) LaunchNames() []string { return e.decl.LaunchNames }
 
+// TakenIn is which injected Events a running attempt has taken in, from the
+// package.
+func (e *remoteExecutor) TakenIn(ctx context.Context, execution domain.ID) ([]domain.ID, error) {
+	var out protocol.TakenInResult
+	if err := e.target(ctx, "executor.taken_in", e.decl.Controls.TakenIn, protocol.ExecutorTargetParams{ExecutionID: string(execution)}, &out); err != nil {
+		return nil, err
+	}
+	ids := make([]domain.ID, 0, len(out.Events))
+	for _, id := range out.Events {
+		ids = append(ids, domain.ID(id))
+	}
+	return ids, nil
+}
+
 // Live is a running attempt's output so far, from the package.
 func (e *remoteExecutor) Live(ctx context.Context, execution domain.ID, tail int64) ([]extension.LiveOutput, error) {
 	var out protocol.LiveResult

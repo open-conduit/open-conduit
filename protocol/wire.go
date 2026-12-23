@@ -897,17 +897,14 @@ type WorkspaceRecord struct {
 	Data    Payload `json:"data"`
 }
 type Result struct {
-	Outcome        Outcome       `json:"outcome"`
-	Usage          Usage         `json:"usage"`
-	Artifacts      []ArtifactRef `json:"artifacts,omitempty"`
-	RetryAfter     bool          `json:"retry_after,omitempty"`
-	RetryResetAt   *time.Time    `json:"retry_reset_at,omitempty"`
-	Permanent      bool          `json:"permanent,omitempty"`
-	ConsumedInputs []string      `json:"consumed_inputs,omitempty"`
-	// ConsumedAt is when each consumed input was taken in
-	// (extension.Result.ConsumedAt).
-	ConsumedAt map[string]time.Time `json:"consumed_at,omitempty"`
-	Workspace  *WorkspaceRecord     `json:"workspace,omitempty"`
+	Outcome        Outcome          `json:"outcome"`
+	Usage          Usage            `json:"usage"`
+	Artifacts      []ArtifactRef    `json:"artifacts,omitempty"`
+	RetryAfter     bool             `json:"retry_after,omitempty"`
+	RetryResetAt   *time.Time       `json:"retry_reset_at,omitempty"`
+	Permanent      bool             `json:"permanent,omitempty"`
+	ConsumedInputs []string         `json:"consumed_inputs,omitempty"`
+	Workspace      *WorkspaceRecord `json:"workspace,omitempty"`
 }
 
 func FromResult(r extension.Result) Result {
@@ -918,12 +915,6 @@ func FromResult(r extension.Result) Result {
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
 		out.ConsumedInputs = append(out.ConsumedInputs, string(id))
-	}
-	for id, at := range r.ConsumedAt {
-		if out.ConsumedAt == nil {
-			out.ConsumedAt = make(map[string]time.Time, len(r.ConsumedAt))
-		}
-		out.ConsumedAt[string(id)] = at
 	}
 	if r.Workspace != nil {
 		out.Workspace = &WorkspaceRecord{Kind: r.Workspace.Kind, Ref: r.Workspace.Ref, Dir: r.Workspace.Dir, Summary: r.Workspace.Summary, Data: FromPayload(r.Workspace.Data)}
@@ -938,12 +929,6 @@ func (r Result) Extension() extension.Result {
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
 		out.ConsumedInputs = append(out.ConsumedInputs, domain.ID(id))
-	}
-	for id, at := range r.ConsumedAt {
-		if out.ConsumedAt == nil {
-			out.ConsumedAt = make(map[domain.ID]time.Time, len(r.ConsumedAt))
-		}
-		out.ConsumedAt[domain.ID(id)] = at
 	}
 	if r.Workspace != nil {
 		out.Workspace = &extension.WorkspaceRecord{Kind: r.Workspace.Kind, Ref: r.Workspace.Ref, Dir: r.Workspace.Dir, Summary: r.Workspace.Summary, Data: r.Workspace.Data.Domain()}
@@ -1042,6 +1027,12 @@ type LiveOutput struct {
 	MediaType string `json:"media_type"`
 	Size      int64  `json:"size"`
 	Content   []byte `json:"content,omitempty"`
+}
+
+// TakenInResult is executor.taken_in's result: the injected Events the
+// running attempt has taken in (extension.IntakeExecutor).
+type TakenInResult struct {
+	Events []string `json:"events"`
 }
 
 // LiveResult is executor.live's and executor.continuity's result.

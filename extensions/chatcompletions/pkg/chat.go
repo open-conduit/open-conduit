@@ -54,7 +54,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, NoProcess: c.NoProcess},
-			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Live: true, Continuity: true, TakenIn: true},
 			Playbook:     true, Fields: chatcompletions.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 300}},
 			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
@@ -133,6 +133,13 @@ func (x *executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		return err
 	}
 	return e.Inject(ctx, id, ev)
+}
+func (x *executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	e, err := x.get()
+	if err != nil {
+		return nil, err
+	}
+	return e.TakenIn(ctx, id)
 }
 func (x *executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 	e, err := x.get()
@@ -219,6 +226,7 @@ var _ interface {
 	extension.InjectExecutor
 	extension.ResumeExecutor
 	extension.StopExecutor
+	extension.IntakeExecutor
 	extension.ForgetExecutor
 	extension.LiveExecutor
 	extension.ContinuityExecutor

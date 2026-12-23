@@ -346,7 +346,7 @@ func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wai
 		// Proved injections are consumed before the registration scan, so the
 		// parked turn is never woken by (or handed again) what it took in
 		// while it could still act on it.
-		if err = consumeInjectedInTx(tx, x, declared, result); err != nil {
+		if err = consumeInjectedInTx(tx, x, declared, result.ConsumedInputs); err != nil {
 			return err
 		}
 		if err = tx.PutWait(wait, 0); err != nil {

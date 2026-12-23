@@ -3,7 +3,6 @@ package reference
 import (
 	"context"
 	"sync"
-	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -59,7 +58,6 @@ type InjectExecutor struct {
 	taken    []domain.ID
 	finished chan struct{}
 	results  map[domain.ID]extension.Result
-	takenAt  time.Time
 }
 
 func (e *InjectExecutor) Capabilities() domain.Capabilities {
@@ -131,12 +129,22 @@ func (e *InjectExecutor) Inject(_ context.Context, id domain.ID, ev domain.Event
 	return nil
 }
 
+// TakenIn is what the running attempt has consumed so far.
+func (e *InjectExecutor) TakenIn(_ context.Context, id domain.ID) ([]domain.ID, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if id != e.running {
+		return nil, nil
+	}
+	return append([]domain.ID(nil), e.taken...), nil
+}
+
 // Consume is the running process reading its inbox.
 func (e *InjectExecutor) Consume() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.taken = append(e.taken, e.inbox...)
-	e.inbox, e.takenAt = nil, time.Now()
+	e.inbox = nil
 }
 
 // Finish ends the running attempt with a completed result proving what it
@@ -144,11 +152,7 @@ func (e *InjectExecutor) Consume() {
 func (e *InjectExecutor) Finish() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	at := map[domain.ID]time.Time{}
-	for _, id := range e.taken {
-		at[id] = e.takenAt
-	}
-	e.results[e.running] = extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, ConsumedInputs: append([]domain.ID(nil), e.taken...), ConsumedAt: at}
+	e.results[e.running] = extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, ConsumedInputs: append([]domain.ID(nil), e.taken...)}
 	e.running = ""
 	close(e.finished)
 }

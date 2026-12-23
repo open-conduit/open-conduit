@@ -48,6 +48,7 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 			}
 		}
 	}
+	takenIn := t.takenIn(ctx, a.ExecutionID)
 	ref := a.Lease
 	now := t.now()
 	err = t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, func(tx storage.Tx) error {
@@ -96,6 +97,7 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 			}
 			decl.Subscriptions = append(decl.Subscriptions, sub)
 		}
+		decl.TakenIn = takenIn
 		state.Declaration = decl
 		if e = putAttemptState(tx, state); e != nil {
 			return e

@@ -407,7 +407,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 	outcome.Data = resultData(f)
 	result.Outcome = outcome
 	result.Permanent = preset != nil && rn.permanent
-	result.ConsumedInputs, result.ConsumedAt = consumedInputs(rn.dir)
+	result.ConsumedInputs = consumedInputs(rn.dir)
 	// The segment's wall time is what a shell command costs: budgets can
 	// limit it in minutes (#361).
 	var in intent

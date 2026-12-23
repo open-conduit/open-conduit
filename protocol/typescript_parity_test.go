@@ -197,6 +197,7 @@ var typescriptWire = map[string]any{
 	"StateKept":                             protocol.StateKept{},
 	"StateSweepReport":                      protocol.StateSweepReport{},
 	"LiveOutput":                            protocol.LiveOutput{},
+	"TakenInResult":                         protocol.TakenInResult{},
 	"LiveResult":                            protocol.LiveResult{},
 	"AttachSpec":                            protocol.AttachSpec{},
 	"Resource":                              protocol.Resource{},

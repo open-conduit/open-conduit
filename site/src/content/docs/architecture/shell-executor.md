@@ -121,7 +121,7 @@ The shell executor implements `InjectExecutor`, the second implementation of the
 
 - **The inbox.** Each segment has `inbox/` in its run directory, named to the process as `OS_INBOX`. `Inject` writes the Event as `<order>-<id digest>.json`, in the `OS_INPUT_FILE` event shape, under the segment's finalize lock. A repeated Event identity is not written again. After the result is recorded, or for an execution this instance does not hold, `Inject` returns `ErrNotAccepting`.
 - **Taking input in.** The process reads the inbox and acknowledges each event by creating `inbox/consumed/<id digest>`. `os inbox` does both: it prints the unacknowledged events in order as JSON lines and acknowledges each one after printing it, without any call to the endpoint.
-- **The proof.** The result reports acknowledged, delivered events as `Result.ConsumedInputs`, each dated when it was acknowledged (`Result.ConsumedAt`). An acknowledgement for a file core never delivered is ignored.
+- **The proof.** The result reports acknowledged, delivered events as `Result.ConsumedInputs`, and `TakenIn` answers those acknowledged so far. An acknowledgement for a file core never delivered is ignored.
 - **Adoption.** The inbox is on disk, so an adopted process keeps receiving input.
 - **Scripts that never read the inbox.** Nothing is consumed. Injected input stays pending and reaches attempt N+1, exactly as `queue` would.
 

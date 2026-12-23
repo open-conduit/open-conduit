@@ -631,6 +631,54 @@ func TestInterjectionEchoedAsTheTurnEnds(t *testing.T) {
 	}
 }
 
+// TestTakenIn (#1146): what a running turn has echoed is known at once, without
+// waiting for the follower (held back here), and only once claude echoes it.
+func TestTakenIn(t *testing.T) {
+	release := make(chan struct{})
+	defer claudecode.HoldFollowers(release)()
+	defer close(release)
+	h := newHarness(t)
+	h.mode("wait")
+	e := h.executor()
+	cfg := map[string]any{"env": map[string]string{"FAKE_DIR": h.fake, "FAKE_MESSAGES": "2"}}
+	r, _ := h.request("work/t", "exec-t", 1, cfg)
+	handle, err := e.Run(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the turn started", func() bool { _, err := os.Stat(filepath.Join(h.fake, "started")); return err == nil })
+	takenIn := func(id domain.ID) []domain.ID {
+		ids, err := e.TakenIn(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := takenIn("exec-t"); len(ids) != 0 {
+		t.Fatalf("took in %v before anything was injected", ids)
+	}
+	for _, id := range []domain.ID{"ev-seen", "ev-unread"} {
+		ev := domain.Event{ID: id, Type: "github.comment.human", Data: domain.Payload{Data: json.RawMessage(`{"author":"bob","body":"` + string(id) + `"}`)}}
+		if err := e.Inject(context.Background(), "exec-t", ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The fake reads one injected message, then holds the turn open.
+	waitFor(t, "the turn holds", func() bool { _, err := os.Stat(filepath.Join(h.fake, "pid")); return err == nil })
+	if ids := takenIn("exec-t"); len(ids) != 1 || ids[0] != "ev-seen" {
+		t.Fatalf("took in %v, want only what was echoed", ids)
+	}
+	if ids := takenIn("unknown"); len(ids) != 0 {
+		t.Fatalf("an unknown execution took in %v", ids)
+	}
+	if err := os.WriteFile(filepath.Join(h.fake, "release"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if res := h.wait(handle); len(res.ConsumedInputs) != 1 || res.ConsumedInputs[0] != "ev-seen" {
+		t.Fatalf("consumption proof %v", res.ConsumedInputs)
+	}
+}
+
 // TestUsageLimitHintClearsItsHold: however near the reset, a turn run at the
 // hinted time is past the hold, so no retry fails again on it whatever margin
 // core leaves.

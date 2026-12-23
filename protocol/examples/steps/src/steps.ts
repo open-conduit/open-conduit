@@ -354,6 +354,11 @@ export function build(o: Options) {
       if ((await readJSON(join(l.dir, "inbox", name))) === undefined)
         await writeJSON(join(l.dir, "inbox", name), event);
     },
+    takenIn: async (execution, ctx) => {
+      const l = await latest(ctx.stateDir, execution);
+      if (l === undefined) return [];
+      return (await readJSON<string[]>(join(l.dir, "taken.json"))) ?? [];
+    },
     interrupt: async (execution, ctx) => {
       const l = await latest(ctx.stateDir, execution);
       if (l === undefined || !l.live)

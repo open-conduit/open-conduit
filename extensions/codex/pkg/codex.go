@@ -54,7 +54,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.FromCapabilities(c),
-			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true, TakenIn: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
@@ -205,6 +205,13 @@ func (x *executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	}
 	return e.Inject(ctx, id, ev)
 }
+func (x *executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	e, err := x.get()
+	if err != nil {
+		return nil, err
+	}
+	return e.TakenIn(ctx, id)
+}
 func (x *executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 	e, err := x.get()
 	if err != nil {
@@ -268,6 +275,7 @@ var _ interface {
 	extension.InjectExecutor
 	extension.ResumeExecutor
 	extension.StopExecutor
+	extension.IntakeExecutor
 	extension.ForgetExecutor
 	extension.StateSweeper
 	extension.ResourceModer

@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // SegmentCommand is the subcommand the executor's own binary runs a
@@ -73,16 +72,17 @@ func RunSegment(args []string) int {
 		if len(pending) == 0 {
 			return 0
 		}
-		started := time.Now()
+		// The turn starts with the events, so whatever it declares comes
+		// after it took them in (TakenIn).
+		_ = os.MkdirAll(filepath.Join(inbox, "taken"), 0o700)
+		for _, d := range digests {
+			_ = writeFile(filepath.Join(inbox, "taken", d), nil)
+		}
 		code = runTurn(dir, spec, thread, interjection(pending))
 		// The follow-up turn has had the events: acknowledge them, so the
-		// result proves consumption, whatever that turn's outcome. The
-		// acknowledgement is dated when the turn started, which is when it
-		// took them in, so it shows whether that was before it declared.
+		// result proves consumption, whatever that turn's outcome.
 		for _, d := range digests {
-			ack := filepath.Join(inbox, "consumed", d)
-			_ = writeFile(ack, nil)
-			_ = os.Chtimes(ack, started, started)
+			_ = writeFile(filepath.Join(inbox, "consumed", d), nil)
 		}
 	}
 }

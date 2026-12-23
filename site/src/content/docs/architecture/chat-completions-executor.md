@@ -133,7 +133,7 @@ Context limits follow this policy:
 
 ## Injection
 
-`Inject` accepts an Event for an attempt this instance is running, once per Event ID, and refuses any other with `extension.ErrNotAccepting`. Before each request the loop folds what has arrived into the conversation as one `## Arrived during this turn` message after the last reply's tool results. The proof is the provider's answer to the request that carried it: those Events are the result's `ConsumedInputs`, dated when the request was sent (`ConsumedAt`). A reply with no tool calls while Events are waiting is not the end: the loop folds them and sends again. An Event that arrives once the turn has ended stays pending and is presented to the next attempt, as the contract requires. The executor passes `conformance.CheckInjectExecutor`.
+`Inject` accepts an Event for an attempt this instance is running, once per Event ID, and refuses any other with `extension.ErrNotAccepting`. Before each request the loop folds what has arrived into the conversation as one `## Arrived during this turn` message after the last reply's tool results. The proof is the provider's answer to the request that carried it: those Events are the result's `ConsumedInputs`, and `TakenIn` answers them while the attempt runs. A reply with no tool calls while Events are waiting is not the end: the loop folds them and sends again. An Event that arrives once the turn has ended stays pending and is presented to the next attempt, as the contract requires. The executor passes `conformance.CheckInjectExecutor`.
 
 ## Recovery and controls
 

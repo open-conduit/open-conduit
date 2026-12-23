@@ -2205,7 +2205,7 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 		}
 		// A failed attempt's proved injections were taken in like its
 		// claimed inputs: the retry does not see them again either.
-		if err = consumeInjectedInTx(tx, x, state.Declaration, result); err != nil {
+		if err = consumeInjectedInTx(tx, x, state.Declaration, result.ConsumedInputs); err != nil {
 			return err
 		}
 		if hint != nil {
@@ -2369,7 +2369,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		if err = putAttemptState(tx, state); err != nil {
 			return err
 		}
-		if err = consumeInjectedInTx(tx, x, state.Declaration, result); err != nil {
+		if err = consumeInjectedInTx(tx, x, state.Declaration, result.ConsumedInputs); err != nil {
 			return err
 		}
 		pending, err := PendingInputsInTx(tx, w.ID)

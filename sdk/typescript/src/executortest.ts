@@ -29,6 +29,7 @@ import {
   type Payload,
   Result,
   LiveResult,
+  TakenInResult,
   AttachSpec,
   ContainerAttachSpec,
   InteractiveLaunchSpec,
@@ -129,6 +130,8 @@ export interface TestExecutor {
   sweep(
     known: (ids: string[]) => Iterable<string> | Promise<Iterable<string>>,
   ): Promise<Infer<typeof StateSweepReport>>;
+  /** One executor.taken_in. */
+  takenIn(execution: string): Promise<string[]>;
   live(execution: string, tail?: number): Promise<Infer<typeof LiveResult>>;
   /** One executor.continuity: what the executor keeps for a Work. */
   continuity(work: string, tail?: number): Promise<Infer<typeof LiveResult>>;
@@ -333,6 +336,14 @@ export function testExecutor(name: string, w: ExecutorWiring): TestExecutor {
         w.sweeps.delete(sweep);
       }
     },
+    takenIn: async (execution) =>
+      decoded(
+        TakenInResult,
+        "executor.taken_in",
+        await target("executor.taken_in", x.taken_in, {
+          execution_id: execution,
+        }),
+      ).events,
     live: async (execution, tail = 0) =>
       decoded(
         LiveResult,
@@ -593,17 +604,6 @@ export async function checkInjectExecutor(f: InjectFixture): Promise<void> {
   if (!same(recovered.consumedInputs ?? [], consumed))
     fail(
       `recovery changed the consumption proof: ${JSON.stringify(recovered.consumedInputs)} vs ${JSON.stringify(consumed)}`,
-    );
-  const times = (r: ExecutorResult) =>
-    Object.fromEntries(
-      Object.entries(r.consumedAt ?? {}).map(([k, at]) => [
-        k,
-        new Date(at).toISOString(),
-      ]),
-    );
-  if (!same(times(recovered), times(result)))
-    fail(
-      `recovery changed when the input was taken in: ${JSON.stringify(times(recovered))} vs ${JSON.stringify(times(result))}`,
     );
 }
 

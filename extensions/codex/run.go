@@ -498,7 +498,7 @@ func (e *Executor) finalizeWith(ctx context.Context, rn *run, preset *domain.Out
 		f.Workspace = &ws
 		result.Workspace = &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
 	}
-	result.ConsumedInputs, result.ConsumedAt = consumedInputs(rn.dir)
+	result.ConsumedInputs = consumedInputs(rn.dir)
 	if entries, _ := inboxEntries(filepath.Join(rn.dir, inboxDir)); len(entries) > 0 {
 		f.Injected = &injected{Accepted: len(entries), Consumed: len(result.ConsumedInputs)}
 	}

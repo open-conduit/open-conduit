@@ -41,6 +41,7 @@ const controlMethods = new Set([
   "executor.interrupt",
   "executor.stop",
   "executor.forget",
+  "executor.taken_in",
 ]);
 
 /** The lane of a host-to-extension method (protocol.LaneOf). */

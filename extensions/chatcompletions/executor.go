@@ -133,6 +133,7 @@ type run struct {
 	seen     map[domain.ID]bool
 	folded   int // inbox events folded into the conversation
 	accepted int
+	taken    []domain.ID // inbox events an answered request carried
 	// system and messages are the conversation as last saved, which Live
 	// shows while the attempt runs.
 	system   string
@@ -289,6 +290,24 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 	return nil
 }
 
+// TakenIn implements extension.IntakeExecutor: the injected
+// Events a request that was answered has carried so far. The calls a reply
+// asks for are made after its request is counted here.
+func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	rn := e.runs[id]
+	e.mu.Unlock()
+	if rn == nil {
+		return nil, nil
+	}
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+	return slices.Clone(rn.taken), nil
+}
+
 // Interrupt cancels the request in flight; the attempt fails as
 // interrupted and its conversation stays open for the next.
 func (e *Executor) Interrupt(ctx context.Context, id domain.ID) error {
@@ -433,8 +452,6 @@ type injected struct {
 type attemptState struct {
 	d        data
 	consumed []domain.ID
-	// consumedAt is when the request that first carried each was sent.
-	consumedAt map[domain.ID]time.Time
 	// publish writes the conversation as the attempt's transcript, once
 	// there is one.
 	publish func() *domain.ArtifactRef
@@ -580,7 +597,6 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		if ts.system != "" {
 			messages = append([]Message{{Role: "system", Content: ts.system}}, th.Messages...)
 		}
-		sent := e.o.Now().UTC()
 		rep, err := ep.complete(ctx, messages, ts.tools)
 		if err != nil {
 			if cause := context.Cause(ctx); ctx.Err() != nil {
@@ -606,12 +622,11 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 		for _, ev := range folded {
 			if !slices.Contains(s.consumed, ev) {
 				s.consumed = append(s.consumed, ev)
-				if s.consumedAt == nil {
-					s.consumedAt = map[domain.ID]time.Time{}
-				}
-				s.consumedAt[ev] = sent
 			}
 		}
+		rn.mu.Lock()
+		rn.taken = slices.Clone(s.consumed)
+		rn.mu.Unlock()
 		s.round(rep.Usage)
 		th.PromptTokens = rep.Usage.PromptTokens
 		normalizeCalls(&rep.Message, len(th.Messages))
@@ -900,7 +915,7 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	}
 	raw, _ := json.Marshal(s.d)
 	o.Data = domain.Payload{Schema: schema, Data: raw}
-	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, ConsumedAt: s.consumedAt, Artifacts: artifacts}
+	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, Artifacts: artifacts}
 	u := &res.Usage
 	in, out, cached := s.d.Tokens.Input, s.d.Tokens.Output, s.d.Tokens.Cached
 	if len(s.d.Rounds) > 0 {

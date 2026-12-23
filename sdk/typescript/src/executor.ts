@@ -7,8 +7,8 @@
 // the start returned. The attempt saves its continuity state through
 // persistRecovery before it is acknowledged, and recover and resume are
 // given that state back. The controls (interrupt, inject, stop, forget,
-// sweep, live, attach, container_attach, interactive_launch) are served as
-// the spec gives them, and the manifest declares exactly those. A run
+// sweep, live, taken_in, attach, container_attach, interactive_launch) are
+// served as the spec gives them, and the manifest declares exactly those. A run
 // whose binding names a sandbox or container reaches it through the run's
 // brokers (sandbox.plan and sandbox.adopt, container.launch, adopt and
 // reattach), and the validate kinds executor_mode, executor_playbook,
@@ -114,16 +114,10 @@ export interface ExecutorResult {
   /**
    * The injected Events the attempt has evidence it took in (an echo, a
    * read of its inbox), each at most once. Without proof an input stays
-   * pending and is presented again.
+   * pending and is presented again. An attempt that declared a wait or an
+   * outcome consumes only what it had taken in by then (takenIn).
    */
   consumedInputs?: string[];
-  /**
-   * When the attempt took each of `consumedInputs` in, by Event ID. An
-   * attempt that declared a wait or an outcome could act on nothing after it,
-   * so Open Conduit consumes only what is dated before the declaration and
-   * presents the rest again. Report the latest time the evidence allows.
-   */
-  consumedAt?: Record<string, Date | string>;
   /** The resource the attempt ran in, as its provider described it. */
   workspace?: WorkspaceRecord;
 }
@@ -441,6 +435,15 @@ export interface ExecutorSpec<S extends Type<unknown>> {
    * fails the sweep with nothing more released.
    */
   sweep?(known: KnownFn, ctx: ExecutorContext): Promise<SweepReport>;
+  /**
+   * Which injected Events (by ID) the running attempt has taken in so far, on
+   * the evidence consumedInputs gives (control taken_in). Open Conduit asks as
+   * the attempt declares a wait or an outcome. It can act on nothing it takes
+   * in later, so whatever the answer leaves out is presented again, as is all
+   * injected input of an attempt that declared when this isn't implemented.
+   * The attempt is inside its declaring call meanwhile: don't wait for it.
+   */
+  takenIn?(execution: string, ctx: ExecutorContext): Promise<string[]>;
   /** A running attempt's outputs so far; Code.NotLive when none runs here. */
   live?(
     execution: string,
@@ -551,9 +554,6 @@ export function invalidResult(r: ExecutorResult): string {
       return "consumed inputs";
     seen.add(id);
   }
-  for (const [id, at] of Object.entries(r.consumedAt ?? {}))
-    if (!seen.has(id) || Number.isNaN(new Date(at).getTime()))
-      return "consumed times";
   const u = r.usage ?? {};
   for (const n of [u.inputTokens, u.outputTokens, u.cachedTokens])
     if (n !== undefined && !(Number.isInteger(n) && n >= 0))
@@ -617,13 +617,6 @@ export function wireResult(r: ExecutorResult): Result {
   }
   if (r.permanent) out.permanent = true;
   if (r.consumedInputs?.length) out.consumed_inputs = [...r.consumedInputs];
-  if (r.consumedAt && Object.keys(r.consumedAt).length > 0)
-    out.consumed_at = Object.fromEntries(
-      Object.entries(r.consumedAt).map(([id, at]) => [
-        id,
-        at instanceof Date ? at.toISOString() : at,
-      ]),
-    );
   if (r.workspace !== undefined) out.workspace = r.workspace;
   return out;
 }
@@ -654,8 +647,6 @@ export function fromWireResult(r: Result): ExecutorResult {
     out.retry = r.retry_reset_at ? { resetAt: r.retry_reset_at } : {};
   if (r.permanent) out.permanent = true;
   if (r.consumed_inputs?.length) out.consumedInputs = [...r.consumed_inputs];
-  if (r.consumed_at && Object.keys(r.consumed_at).length > 0)
-    out.consumedAt = { ...r.consumed_at };
   if (r.workspace) out.workspace = r.workspace;
   return out;
 }
@@ -859,6 +850,7 @@ export function executorHandler<S extends Type<unknown>>(
     ...(spec.live ? { live: true } : {}),
     ...(spec.interactiveLaunch ? { interactive_launch: true } : {}),
     ...(spec.continuity ? { continuity: true } : {}),
+    ...(spec.takenIn ? { taken_in: true } : {}),
   };
   if (Object.keys(controls).length > 0) decl.controls = controls;
   if (spec.resourceMode) decl.resource_mode = true;
@@ -1130,6 +1122,9 @@ export function executorHandler<S extends Type<unknown>>(
           const a = await spec.attach(p.work_id ?? "", ctx);
           return { argv: [...a.argv], ...(a.dir ? { dir: a.dir } : {}) };
         }
+        case "executor.taken_in":
+          if (!spec.takenIn) throw unsupported;
+          return { events: [...(await spec.takenIn(id, ctx))] };
         case "executor.live": {
           if (!spec.live) throw unsupported;
           return liveResult(await spec.live(id, p.tail ?? 0, ctx));

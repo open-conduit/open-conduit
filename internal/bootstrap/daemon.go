@@ -988,6 +988,8 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		g, err := grant(ctx, state)
 		g.Operations = registeredOnly(g.Operations, belt.Operations())
 		return g, err
+	}, TakenIn: func(ctx context.Context, execution domain.ID) ([]domain.ID, error) {
+		return c.scheduler.TakenIn(ctx, execution)
 	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, Artifacts: d.toolbeltArtifacts()})
 	if err != nil {
 		return nil, err

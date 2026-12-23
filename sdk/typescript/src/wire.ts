@@ -1819,7 +1819,7 @@ export const ExecutorWaitParams = t.object(
 );
 export type ExecutorWaitParams = Infer<typeof ExecutorWaitParams>;
 
-/** The target of executor.interrupt, inject, stop, forget, attach, live, continuity and clear_continuity. */
+/** The target of executor.interrupt, inject, stop, forget, attach, live, taken_in, continuity and clear_continuity. */
 export const ExecutorTargetParams = t.object(
   {
     executor: t.string(),
@@ -2356,8 +2356,6 @@ export const Result = t.object(
     permanent: t.optional(t.boolean()),
     // The injected Events the attempt has evidence it took in.
     consumed_inputs: t.optional(t.array(t.string())),
-    // When each was taken in.
-    consumed_at: t.optional(t.record(t.string())),
     workspace: t.optional(WorkspaceRecord),
   },
   open,
@@ -2423,6 +2421,15 @@ export const LiveOutput = t.object(
   open,
 );
 export type LiveOutput = Infer<typeof LiveOutput>;
+
+/** The injected Events a running attempt has taken in, executor.taken_in's answer. */
+export const TakenInResult = t.object(
+  {
+    events: t.array(t.string()),
+  },
+  open,
+);
+export type TakenInResult = Infer<typeof TakenInResult>;
 
 export const LiveResult = t.object(
   {
@@ -3222,6 +3229,7 @@ export const Controls = t.object(
     live: t.optional(t.boolean()),
     interactive_launch: t.optional(t.boolean()),
     continuity: t.optional(t.boolean()),
+    taken_in: t.optional(t.boolean()),
   },
   open,
 );

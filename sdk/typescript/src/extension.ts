@@ -2708,6 +2708,7 @@ export class Server {
       case "executor.forget":
       case "executor.attach":
       case "executor.live":
+      case "executor.taken_in":
       case "executor.continuity":
       case "executor.clear_continuity":
       case "executor.container_attach":
