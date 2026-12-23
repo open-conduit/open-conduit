@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/storage"
@@ -109,9 +110,28 @@ func (c *Control) SkipEvent(ctx context.Context, event domain.ID, reason, key st
 		if e = tx.Delete(routeFailureNamespace, routeFailureKey(event)); e != nil {
 			return e
 		}
+		if a.Event.Type == retryDueType {
+			if e = retrySkippedInTx(tx, a.Event); e != nil {
+				return e
+			}
+		}
 		return tx.MarkRouted(event, work, DispositionSkipped)
 	})
 	return
+}
+
+// retrySkippedInTx records that the retry due was for won't come: its Work
+// stays blocked with no time to be tried at, so nothing reads it as retrying.
+func retrySkippedInTx(tx storage.Tx, due domain.Event) error {
+	state, err := retryState(tx, due.WorkID)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && state.RetryEventID != due.ID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state.EligibleAt = time.Time{}
+	return putJSON(tx, retryNamespace, identity(string(due.WorkID)), state)
 }
 
 // RerouteEvent routes an Event again. One still unrouted has its failures
