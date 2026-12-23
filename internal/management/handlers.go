@@ -1494,6 +1494,9 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 // Page is a page an extension contributes to the web view.
 type Page struct {
 	Extension string
+	// ProposesConfig says the extension's Work proposes configuration
+	// (manifest config_candidate), so the page is a place to change it.
+	ProposesConfig bool
 	extension.Page
 }
 
@@ -1506,7 +1509,7 @@ func (s *Server) listPages(c *call) (int, *wirePages, error) {
 	out := []wirePage{}
 	if s.o.Pages != nil {
 		for _, p := range s.o.Pages() {
-			out = append(out, wirePage{Extension: p.Extension, ID: p.ID, Title: p.Title, Summary: p.Summary, Entry: p.Entry, WorkKind: p.WorkKind, Start: p.Start, Compose: p.Compose, Route: p.Route})
+			out = append(out, wirePage{Extension: p.Extension, ID: p.ID, Title: p.Title, Summary: p.Summary, Entry: p.Entry, WorkKind: p.WorkKind, Start: p.Start, Compose: p.Compose, Route: p.Route, ProposesConfig: p.ProposesConfig})
 		}
 	}
 	return 200, &wirePages{Pages: out}, nil

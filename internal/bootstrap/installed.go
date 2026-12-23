@@ -635,6 +635,13 @@ func (x *installed) ownsKind(kind string) bool {
 	return false
 }
 
+// proposesConfig reports whether the package's Work proposes configuration:
+// it says so and may read the configuration to do it. Without the
+// permission the host never asks it for a candidate.
+func (x *installed) proposesConfig() bool {
+	return x.m.Provides.ConfigCandidate && x.m.Allows(protocol.PermissionConfigRead)
+}
+
 // ConfigCandidate is what one of the package's Work proposes.
 func (x *installed) ConfigCandidate(ctx context.Context, w domain.Work) (extension.Candidate, error) {
 	if x.r == nil || !x.ownsKind(w.Kind) {

@@ -191,8 +191,8 @@ func TestReconcileSendsTheScopeRevision(t *testing.T) {
 func TestConfigWithoutAGeneration(t *testing.T) {
 	f, s, h := configFake(t)
 	f.config.Generation = ""
-	f.pages = []client.ExtensionPage{{ID: "setup", Title: "Setup"}}
-	if body := do(h, "GET", "/config", nil, s).Body.String(); !strings.Contains(body, "No configuration yet") || !strings.Contains(body, `<a class="btn btn-primary" href="/pages/setup">Setup</a>`) {
+	f.pages = []client.ExtensionPage{notesPage, {ID: "setup", Title: "Setup", ProposesConfig: true}}
+	if body := do(h, "GET", "/config", nil, s).Body.String(); !strings.Contains(body, "No configuration yet") || !strings.Contains(body, `<a class="btn btn-primary" href="/pages/setup">Setup</a>`) || strings.Contains(body, `<a class="btn btn-primary" href="/pages/notes">`) {
 		t.Fatal("no fresh state")
 	}
 }
@@ -238,8 +238,22 @@ func TestConfigurationSaysHowToChangeIt(t *testing.T) {
 	if n := note(); !strings.Contains(n, "open-conduit config set") || strings.Contains(n, "<details") {
 		t.Fatalf("no page to use: %s", n)
 	}
-	f.pages = []client.ExtensionPage{{ID: "setup", Title: "Setup"}}
-	s.pat = time.Time{}
+	// A page that can't change configuration is no place to send anyone, even
+	// when it comes first.
+	for _, noShell := range []bool{false, true} {
+		s.opts.NoShell, f.pages, s.pat = noShell, []client.ExtensionPage{notesPage}, time.Time{}
+		if n := note(); strings.Contains(n, "/pages/") || strings.Contains(n, "open-conduit config set") == noShell || strings.Contains(n, "Whoever runs this daemon") != noShell {
+			t.Fatalf("with only Notes, no shell %v: %s", noShell, n)
+		}
+		if strings.Contains(do(h, "GET", "/config", nil, s).Body.String(), "Add a scope in") {
+			t.Fatal("Notes offered as the place to add a scope")
+		}
+	}
+	s.opts.NoShell = false
+	f.pages, s.pat = []client.ExtensionPage{notesPage, {ID: "setup", Title: "Setup", ProposesConfig: true}}, time.Time{}
+	if !strings.Contains(do(h, "GET", "/config", nil, s).Body.String(), `<a href="/pages/setup" class="cfg-add">+ Add a scope in Setup</a>`) {
+		t.Fatal("no place to add a scope")
+	}
 	if n := note(); !strings.Contains(n, `<a href="/pages/setup">Setup</a>`) || strings.Index(n, "<details") > strings.Index(n, "open-conduit config set") {
 		t.Fatalf("with Setup: %s", n)
 	}

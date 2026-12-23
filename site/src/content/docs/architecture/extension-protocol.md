@@ -370,7 +370,7 @@ An extension may contribute a page to the web view (issue #242): manifest `pages
 - The session's change set, from `config.candidate`, when the package proposes configuration: the review and Apply are core's. The changes still to decide or apply end the conversation, just above the message box, with what each adds and removes, Approve, Reject and Apply. The list of every change and its state stands beside it.
 - When the session's last turn failed and no turn runs, why, in the conversation: the outcome's summary with the `detail` and `remedy` its data carries ([executor outcomes](../extensions/)). While the runtime retries on its own the page says so; once retries stop it offers Run again, the same retry as the Work page's.
 
-`GET /pages` lists every extension's pages. The bundled setup extension declares its page this way, so the setup assistant in the browser is an ordinary extension page.
+`GET /pages` lists every extension's pages. `proposes_config` marks those whose package proposes configuration (manifest `config_candidate` with permission `config.read`): the web view sends people to the first of them to change configuration, and to no page when there is none. The bundled setup extension declares its page this way, so the setup assistant in the browser is an ordinary extension page.
 
 ## Manifest
 

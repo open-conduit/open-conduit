@@ -2275,6 +2275,9 @@
           "id": {
             "type": "string"
           },
+          "proposes_config": {
+            "type": "boolean"
+          },
           "route": {
             "type": "string"
           },
@@ -2295,6 +2298,7 @@
           "entry",
           "extension",
           "id",
+          "proposes_config",
           "start",
           "title",
           "work_kind"

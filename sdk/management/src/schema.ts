@@ -1918,6 +1918,7 @@ export interface components {
       entry: string;
       extension: string;
       id: string;
+      proposes_config: boolean;
       route?: string;
       start: string;
       summary?: string;

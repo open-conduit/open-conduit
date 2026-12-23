@@ -6,7 +6,7 @@
       <p class="fresh-state">The daemon is running, but nothing is configured yet.</p>
       <p>Open Conduit watches the places work turns up — GitHub issues, Slack threads, schedules — and gives each item to an agent or command, coming back to it whenever something new happens.</p>
       <div class="row-gap">
-        {{- with .Page.Pages}}{{with index . 0}}<a class="btn btn-primary btn-lg" href="{{.Href}}">{{.Title}}</a>{{end}}{{end}}
+        {{- with .Page.ConfigPage}}<a class="btn btn-primary btn-lg" href="{{.Href}}">{{.Title}}</a>{{end}}
         <a class="btn btn-quiet" href="https://open-conduit.github.io/open-conduit/start/quick-start/" target="_blank" rel="noreferrer">Set up by hand instead</a>
       </div>
     </div>

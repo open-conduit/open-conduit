@@ -50,6 +50,18 @@ type page struct {
 	ThemeDomain string
 }
 
+// ConfigPage is the first extension page that can change configuration, nil
+// when none can: what a page links to for a change, never just any
+// extension's page.
+func (p *page) ConfigPage() *navPage {
+	for i := range p.Pages {
+		if p.Pages[i].Config {
+			return &p.Pages[i]
+		}
+	}
+	return nil
+}
+
 // Here is the name of the navigation item the page is under, which the
 // narrow screen's menu shows; a page under none goes by its own title.
 func (p *page) Here() string {

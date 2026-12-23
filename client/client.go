@@ -1662,17 +1662,20 @@ func (c *Client) WorkConfigCandidate(ctx context.Context, work string) (out Conf
 // ExtensionPage is a page an extension contributes to the web view: a
 // session of WorkKind started by Start on a scope with an Entry, its message
 // box sending the first of Compose offered, and the grants of Route's
-// binding to turn on at the start.
+// binding to turn on at the start. ProposesConfig says those sessions can
+// propose configuration for an operator to review and apply; a daemon too old
+// to say leaves it false.
 type ExtensionPage struct {
-	Extension string   `json:"extension"`
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Summary   string   `json:"summary"`
-	Entry     string   `json:"entry"`
-	WorkKind  string   `json:"work_kind"`
-	Start     string   `json:"start"`
-	Compose   []string `json:"compose"`
-	Route     string   `json:"route"`
+	Extension      string   `json:"extension"`
+	ID             string   `json:"id"`
+	Title          string   `json:"title"`
+	Summary        string   `json:"summary"`
+	Entry          string   `json:"entry"`
+	WorkKind       string   `json:"work_kind"`
+	Start          string   `json:"start"`
+	Compose        []string `json:"compose"`
+	Route          string   `json:"route"`
+	ProposesConfig bool     `json:"proposes_config"`
 }
 
 // Pages lists the pages extensions contribute.
