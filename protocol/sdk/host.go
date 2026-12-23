@@ -113,11 +113,27 @@ func (h *Host) Get(ctx context.Context, namespace, key string) ([]byte, string, 
 	return out.Entry.Value, out.Entry.Version, nil
 }
 
-// List returns the entries under prefix in lexical key order.
+// List returns the entries under prefix in lexical key order, however many
+// there are: it asks for them a page at a time. Each page is read on its
+// own, so a key written meanwhile may or may not be among them; a Commit
+// checks the versions it relies on.
 func (h *Host) List(ctx context.Context, namespace, prefix string) ([]protocol.KVEntry, error) {
-	var out protocol.KVListResult
-	err := h.conn.Call(ctx, "kv.list", protocol.KVListParams{Namespace: namespace, Prefix: prefix}, &out)
-	return out.Entries, err
+	p := protocol.KVListParams{Namespace: namespace, Prefix: prefix, Paged: true}
+	var all []protocol.KVEntry
+	for {
+		var out protocol.KVListResult
+		if err := h.conn.Call(ctx, "kv.list", p, &out); err != nil {
+			return nil, err
+		}
+		all = append(all, out.Entries...)
+		if out.Next == "" {
+			return all, nil
+		}
+		if out.Next <= p.After {
+			return nil, errors.New("kv.list: the host's pages don't advance")
+		}
+		p.After = out.Next
+	}
 }
 
 // Commit applies a precondition batch atomically; a failed check is

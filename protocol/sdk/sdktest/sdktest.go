@@ -946,7 +946,7 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 			}
 		}
 		sort.Slice(out.Entries, func(i, j int) bool { return out.Entries[i].Key < out.Entries[j].Key })
-		return out, nil
+		return p.Page(out.Entries), nil
 	case "kv.commit":
 		var p protocol.KVCommitParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

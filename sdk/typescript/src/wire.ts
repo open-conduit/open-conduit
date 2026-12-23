@@ -443,6 +443,8 @@ export const KVListParams = t.object(
   {
     namespace: t.string(),
     prefix: t.optional(t.string()),
+    paged: t.optional(t.boolean()),
+    after: t.optional(t.string()),
   },
   open,
 );
@@ -451,6 +453,7 @@ export type KVListParams = Infer<typeof KVListParams>;
 export const KVListResult = t.object(
   {
     entries: t.nullable(t.array(KVEntry)),
+    next: t.optional(t.string()),
   },
   open,
 );

@@ -685,12 +685,19 @@ func (s *Service) kvList(ctx context.Context, p protocol.KVListParams) (protocol
 		return out, err
 	}
 	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
-		out.Entries = []protocol.KVEntry{}
 		rows, err := tx.List(p.Namespace, p.Prefix)
-		for _, r := range rows {
-			out.Entries = append(out.Entries, protocol.KVEntry{Key: r.Key, Value: r.Value, Version: Version(r.Value)})
+		if err != nil {
+			return err
 		}
-		return err
+		entries := make([]protocol.KVEntry, len(rows))
+		for i, r := range rows {
+			entries[i] = protocol.KVEntry{Key: r.Key, Value: r.Value}
+		}
+		out = p.Page(entries)
+		for i, e := range out.Entries {
+			out.Entries[i].Version = Version(e.Value)
+		}
+		return nil
 	})
 	return out, err
 }

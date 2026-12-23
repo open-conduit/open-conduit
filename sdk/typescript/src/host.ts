@@ -190,19 +190,37 @@ export class Host {
     return out.found ? entry(out.entry) : undefined;
   }
 
-  /** The entries under prefix, in lexical key order. */
+  /**
+   * The entries under prefix, in lexical key order, however many there are:
+   * they are asked for a page at a time. Each page is read on its own, so a
+   * key written meanwhile may or may not be among them.
+   */
   async list(
     namespace: string,
     prefix = "",
     signal?: AbortSignal,
   ): Promise<Entry[]> {
-    const out = await this.call(
-      "kv.list",
-      prefix === "" ? { namespace } : { namespace, prefix },
-      KVListResult,
-      signal,
-    );
-    return (out.entries ?? []).map(entry);
+    const all: Entry[] = [];
+    let after = "";
+    for (;;) {
+      const out = await this.call(
+        "kv.list",
+        {
+          namespace,
+          paged: true,
+          ...(prefix === "" ? {} : { prefix }),
+          ...(after === "" ? {} : { after }),
+        },
+        KVListResult,
+        signal,
+      );
+      all.push(...(out.entries ?? []).map(entry));
+      // A host that predates pages answers every entry and no next.
+      if (out.next === undefined || out.next === "") return all;
+      if (out.next === after)
+        throw new Error("kv.list: the host's pages don't advance");
+      after = out.next;
+    }
   }
 
   /**

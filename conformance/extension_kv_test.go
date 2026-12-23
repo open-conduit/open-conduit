@@ -128,6 +128,14 @@ func kvFixture(scoped, atomic, fenced bool) conformance.ExtensionKVFixture {
 	}}
 }
 
+// firstPageKV lists only what fits one page, and doesn't say there is more.
+type firstPageKV struct{ conformance.ExtensionKV }
+
+func (k firstPageKV) List(ctx context.Context, ns, prefix string) ([]protocol.KVEntry, error) {
+	all, err := k.ExtensionKV.List(ctx, ns, prefix)
+	return protocol.KVListParams{Paged: true}.Page(all).Entries, err
+}
+
 func TestExtensionKVReference(t *testing.T) {
 	conformance.RunExtensionKV(t, func() conformance.ExtensionKVFixture { return kvFixture(true, true, true) })
 }
@@ -137,6 +145,11 @@ func TestWeakenedExtensionKVIsRejected(t *testing.T) {
 		"unscoped":   func() conformance.ExtensionKVFixture { return kvFixture(false, true, true) },
 		"non_atomic": func() conformance.ExtensionKVFixture { return kvFixture(true, false, true) },
 		"unfenced":   func() conformance.ExtensionKVFixture { return kvFixture(true, true, false) },
+		"first_page_only": func() conformance.ExtensionKVFixture {
+			f := kvFixture(true, true, true)
+			f.KV = firstPageKV{f.KV}
+			return f
+		},
 	} {
 		failed := false
 		for _, c := range conformance.ExtensionKVCases() {

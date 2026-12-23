@@ -550,3 +550,30 @@ test("a commit under a lease is refused on a host that can't check one", async (
   );
   assert.equal(host.kvText("fence", "k"), undefined);
 });
+
+test("list reads every entry when they outgrow one message", async (ctx) => {
+  const kv = Array.from({ length: 80 }, (_, i) => ({
+    namespace: "hoard",
+    key: `k/${String(i).padStart(2, "0")}`,
+    value: "x".repeat(256 << 10),
+  }));
+  const hoard = extension("hoard", { version: "0.1.0" }).operation(
+    "hoard.count",
+    {
+      input: t.object({}),
+      handler: async (_, { host }) => {
+        const all = await host.list("hoard", "k/");
+        return {
+          keys: all.map((e) => e.key),
+          bytes: all.reduce((n, e) => n + e.value.length, 0),
+        };
+      },
+    },
+  );
+  const host = await testHost(hoard, { kv });
+  ctx.after(() => host.close());
+  assert.deepEqual((await host.operation("hoard.count", {})).output, {
+    keys: kv.map((e) => e.key),
+    bytes: 80 * (256 << 10),
+  });
+});
