@@ -1,8 +1,10 @@
 package web
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -287,5 +289,17 @@ func TestProseLists(t *testing.T) {
 	out := string(prose("**Built so far:**\n- one\n- two\n\n1. first\n2. second"))
 	if !strings.Contains(out, "<ul><li>one</li><li>two</li></ul>") || !strings.Contains(out, "<ol><li>first</li><li>second</li></ol>") || !strings.Contains(out, "<strong>Built so far:</strong>") {
 		t.Fatalf("prose: %s", out)
+	}
+}
+
+// A toolbelt call whose value holds a control character is still shown.
+func TestChatToolShowsAControlCharacter(t *testing.T) {
+	c := chatToolOf(toolCall{ID: "t1", Name: "emit", Server: toolbeltServer, Done: true, Input: []field{{Key: "note", Value: "red \x1b[31m\x07"}, {Key: "count", Value: "3"}}}, time.Time{})
+	var got map[string]any
+	if err := json.Unmarshal([]byte(c.Raw), &got); err != nil {
+		t.Fatalf("raw %q: %v", c.Raw, err)
+	}
+	if got["note"] != "red \x1b[31m\x07" || got["count"] != 3.0 {
+		t.Fatalf("raw %q", c.Raw)
 	}
 }

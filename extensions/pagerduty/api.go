@@ -116,9 +116,10 @@ const PageSize = 100
 
 // Incidents lists one page of open (triggered or acknowledged) incidents,
 // of the services when given, from an offset, and the next page's offset
-// (-1 on the last page).
+// (-1 on the last page). It asks for every date: PagerDuty otherwise lists
+// only the last month's, and an incident can stay open for longer.
 func (c *Client) Incidents(ctx context.Context, services []string, offset int) ([]Incident, int, error) {
-	q := url.Values{"statuses[]": {"triggered", "acknowledged"}, "limit": {strconv.Itoa(PageSize)}, "offset": {strconv.Itoa(offset)}}
+	q := url.Values{"statuses[]": {"triggered", "acknowledged"}, "limit": {strconv.Itoa(PageSize)}, "offset": {strconv.Itoa(offset)}, "date_range": {"all"}}
 	for _, s := range services {
 		q.Add("service_ids[]", s)
 	}

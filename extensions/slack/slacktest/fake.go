@@ -35,6 +35,8 @@ type Server struct {
 	mu       sync.Mutex
 	now      time.Time
 	tokens   map[string]bool
+	refusal  string
+	refused  int
 	botUser  string
 	botID    string
 	channels map[string][]*slack.Message
@@ -247,6 +249,13 @@ func (s *Server) BotUser() string { return s.botUser }
 
 // RevokeToken makes a token invalid.
 func (s *Server) RevokeToken(t string) { s.mu.Lock(); delete(s.tokens, t); s.mu.Unlock() }
+
+// RefuseTokensWith sets the error a token it doesn't accept is answered with
+// (invalid_auth by default), and RefusedTokens counts those answers.
+func (s *Server) RefuseTokensWith(code string) { s.mu.Lock(); s.refusal = code; s.mu.Unlock() }
+
+// RefusedTokens is how many calls were refused for their token.
+func (s *Server) RefusedTokens() int { s.mu.Lock(); defer s.mu.Unlock(); return s.refused }
 
 // AddToken accepts another token.
 func (s *Server) AddToken(t string) { s.mu.Lock(); s.tokens[t] = true; s.mu.Unlock() }
@@ -488,8 +497,13 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !s.tokens[auth] {
+		refusal := s.refusal
+		if refusal == "" {
+			refusal = "invalid_auth"
+		}
+		s.refused++
 		s.mu.Unlock()
-		writeJSON(w, apiAnswer{"ok": false, "error": "invalid_auth"})
+		writeJSON(w, apiAnswer{"ok": false, "error": refusal})
 		return
 	}
 	var answer apiAnswer

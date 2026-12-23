@@ -66,7 +66,7 @@ A `slack` connection holds `api_url` (default `https://slack.com/api`). Credenti
 - `app_token` (`xapp-…`, `connections:write`) for Socket Mode. An entry on `receiver: http` or `none` never resolves it: no connection is opened, and doctor doesn't ask for it.
 - `signing_secret`, the app's signing secret, for the [connection's Request URLs](#one-request-url-for-a-connection).
 
-Tokens are resolved lazily. They are resolved again once after `invalid_auth` or `token_expired`, so a rotated reference applies without a restart. A credential failure is `ErrCredential` and never carries the reference or the value.
+Tokens are resolved lazily. They are resolved again once after any refusal of the token (`invalid_auth`, `not_authed`, `token_expired`, `token_revoked`, `account_inactive`), so a rotated or replaced token applies without a restart. A credential failure is `ErrCredential` and never carries the reference or the value.
 
 A `slack` extension entry is an ingress entry: `config.scope` must be the containing scope. It represents one app installation in one workspace, observing a set of channels.
 

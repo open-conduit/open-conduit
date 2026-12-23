@@ -471,7 +471,7 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 			}
 			switch phase {
 			case "events":
-				events, e := tx.UnroutedOfType([]string{"core.retry.due", typeCapacityDue, domain.TypeExecutionTimeout})
+				events, e := tx.UnroutedOfType([]string{retryDueType, typeCapacityDue, domain.TypeExecutionTimeout})
 				if e != nil {
 					return e
 				}
@@ -523,7 +523,7 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 				itemErr = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error { var e error; a, e = tx.Event(id); return e })
 				if itemErr == nil {
 					switch a.Event.Type {
-					case "core.retry.due":
+					case retryDueType:
 						itemErr = s.ProcessRetry(ctx, id)
 					case typeCapacityDue:
 						itemErr = s.ProcessCapacityDue(ctx, id)

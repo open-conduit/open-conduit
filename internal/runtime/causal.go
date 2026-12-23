@@ -56,6 +56,57 @@ func (e *causalError) Error() string {
 }
 func (e *causalError) Unwrap() error { return ErrCausalRejected }
 
+// The reasons a refusal that Work's progress may depend on can carry.
+const (
+	refusedDepth = "depth_limit"
+	refusedRate  = "rate_limit"
+)
+
+// rateRefused reports whether err is a refusal by the per-minute budget
+// alone, which lifts when the minute turns (nextMinute): whatever needed the
+// Event asks again then. Every other refusal stands however long it waits.
+func rateRefused(err error) bool {
+	var refused *causalError
+	return errors.As(err, &refused) && refused.diagnostic.Reason == refusedRate
+}
+
+// refusalText says why the causal limits refused what, for an operator.
+func refusalText(what string, err error) string {
+	text := "the causal limits refused " + what
+	var refused *causalError
+	if !errors.As(err, &refused) {
+		return text
+	}
+	d := refused.diagnostic
+	switch d.Reason {
+	case refusedDepth:
+		return fmt.Sprintf("%s: its chain would reach depth %d, over the limit of %d (depth_limit)", text, d.Depth, d.Limits.MaxDepth)
+	case refusedRate:
+		return fmt.Sprintf("%s: its chain already has %d derived events this minute, the limit (rate_limit)", text, d.Count)
+	}
+	return text + " (" + d.Reason + ")"
+}
+
+// How much deeper than its parent a derived Event is. What a clock produces
+// (a wait's timeout, the wake it brings, a retry coming due) adds no depth.
+// The depth limit stops activity that feeds itself, and a clock doesn't: it
+// fires at the time it was set for, once, and Work may poll or fail now and
+// then for as long as it lives. It takes its parent's depth, so it never
+// makes a chain shorter either, and it still spends the chain's per-minute
+// budget, which bounds Work that waits on a clock in a tight loop.
+const (
+	causedStep = 1
+	clockStep  = 0
+)
+
+// causalStep is the depth a Timer's Event adds.
+func causalStep(e domain.Event) int {
+	if e.Type == waitTimeoutType || e.Type == retryDueType {
+		return clockStep
+	}
+	return causedStep
+}
+
 type Causal struct {
 	store  storage.Store
 	now    func() time.Time
@@ -80,7 +131,10 @@ func minuteOf(now time.Time) int64 {
 	}
 	return m
 }
-func causalKey(id domain.ID) string { return "event/" + identity(string(id)) }
+
+// nextMinute is when the per-minute budgets that now counts against lift.
+func nextMinute(now time.Time) time.Time { return time.Unix((minuteOf(now)+1)*60, 0).UTC() }
+func causalKey(id domain.ID) string      { return "event/" + identity(string(id)) }
 func causalBucket(root domain.ID, minute int64) string {
 	return fmt.Sprintf("bucket/%s/%d", identity(string(root)), minute)
 }
@@ -129,7 +183,7 @@ func deliveryDuplicate(tx storage.Tx, e domain.Event) (domain.AcceptedEvent, boo
 	return a, err == nil, err
 }
 func checkDerived(tx storage.Tx, now time.Time, limits CausalLimits, parent domain.ID, e domain.Event) (CausalInfo, int, bool, error) {
-	info, charges, duplicate, err := checkCausal(tx, now, limits, parent, "", e)
+	info, charges, duplicate, err := checkCausal(tx, now, limits, parent, "", causedStep, e)
 	count := 0
 	if len(charges) > 0 {
 		count = charges[0].count
@@ -149,8 +203,9 @@ type causalCharge struct {
 // than the deeper of parent and floor, checked against the stricter of both
 // chains' depth limits, and both chains' per-minute budgets must have room
 // and are charged. A cited parent therefore never shortens a chain nor
-// escapes the trigger's limits.
-func checkCausal(tx storage.Tx, now time.Time, limits CausalLimits, parent, floor domain.ID, e domain.Event) (CausalInfo, []causalCharge, bool, error) {
+// escapes the trigger's limits. step is the depth e adds (causedStep or
+// clockStep); one that adds none is never refused for its depth.
+func checkCausal(tx storage.Tx, now time.Time, limits CausalLimits, parent, floor domain.ID, step int, e domain.Event) (CausalInfo, []causalCharge, bool, error) {
 	limits, err := normalizeCausalLimits(limits)
 	if err != nil {
 		return CausalInfo{}, nil, false, err
@@ -180,7 +235,7 @@ func checkCausal(tx storage.Tx, now time.Time, limits CausalLimits, parent, floo
 		}
 		return info, nil, false, err
 	}
-	info.Depth++
+	info.Depth += step
 	maxDepth := info.Limits.MaxDepth
 	chains := []CausalInfo{info}
 	if floor != "" && floor != parent {
@@ -191,9 +246,7 @@ func checkCausal(tx storage.Tx, now time.Time, limits CausalLimits, parent, floo
 			}
 			return info, nil, false, err
 		}
-		if fl.Depth+1 > info.Depth {
-			info.Depth = fl.Depth + 1
-		}
+		info.Depth = max(info.Depth, fl.Depth+step)
 		maxDepth = min(maxDepth, fl.Limits.MaxDepth)
 		if fl.Root != info.Root {
 			chains = append(chains, fl)
@@ -220,13 +273,13 @@ func checkCausal(tx storage.Tx, now time.Time, limits CausalLimits, parent, floo
 			return info, nil, false, er
 		}
 	}
-	if info.Depth > maxDepth {
-		return reject("depth_limit")
+	if step > 0 && info.Depth > maxDepth {
+		return reject(refusedDepth)
 	}
 	for i, c := range charges {
 		if c.count >= chains[i].Limits.PerMinute {
 			d.RootID, d.Count, d.Limits = c.root, c.count, chains[i].Limits
-			return reject("rate_limit")
+			return reject(refusedRate)
 		}
 	}
 	return info, charges, false, nil
@@ -259,12 +312,13 @@ func CheckDerivedInTx(tx storage.Tx, now time.Time, limits CausalLimits, parent 
 // refusal the caller must commit only the diagnostic, or roll back all effects
 // and record the refusal separately. Acknowledge acceptance only after commit.
 func AcceptDerivedInTx(tx storage.Tx, now time.Time, limits CausalLimits, scope, parent domain.ID, e domain.Event) (domain.AcceptedEvent, bool, error) {
-	return acceptCausalInTx(tx, now, limits, scope, parent, "", e)
+	return acceptCausalInTx(tx, now, limits, scope, parent, "", causedStep, e)
 }
 
-// acceptCausalInTx is AcceptDerivedInTx with an optional floor (checkCausal).
-func acceptCausalInTx(tx storage.Tx, now time.Time, limits CausalLimits, scope, parent, floor domain.ID, e domain.Event) (domain.AcceptedEvent, bool, error) {
-	info, charges, duplicate, err := checkCausal(tx, now, limits, parent, floor, e)
+// acceptCausalInTx is AcceptDerivedInTx with an optional floor and the depth
+// e adds (checkCausal).
+func acceptCausalInTx(tx storage.Tx, now time.Time, limits CausalLimits, scope, parent, floor domain.ID, step int, e domain.Event) (domain.AcceptedEvent, bool, error) {
+	info, charges, duplicate, err := checkCausal(tx, now, limits, parent, floor, step, e)
 	if err != nil {
 		if errors.Is(err, ErrCausalRejected) {
 			if auditErr := recordCausalRejection(tx, err); auditErr != nil {

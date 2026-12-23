@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -87,19 +88,42 @@ const pendingSubscriptionNamespace = "core.waits.pending_subscriptions"
 type pendingSubscriptions struct {
 	WaitID   domain.ID
 	Requests []SubscriptionRequest
-	Refused  []string `json:",omitempty"`
 }
+
+// RefusedDependency is a dependency of a Wait that can never be installed,
+// and why: nothing it names will wake the Wait.
+type RefusedDependency struct {
+	ID        string
+	Label     string `json:",omitempty"`
+	AliasType string
+	Reason    string
+}
+
+// errSubscriptionRefused is a conflict no later pass can cure: an ID already
+// taken by another request, or a source in another scope than the request
+// names. Any other storage.ErrConflict (a scope a config apply is changing) is
+// a race, and the next pass tries again.
+var errSubscriptionRefused = fmt.Errorf("%w: the subscription does not match its source", storage.ErrConflict)
 
 type waitMetadata struct {
 	Timer   domain.Timer
 	Binding string
-	// Blocked is set when the causal limits refused the wake bridge; the
-	// Work is then held with Reason until an operator releases it, which
-	// clears Blocked and records the release as Released, the parent of the
-	// next wake.
+	// Blocked is set when the causal limits refused, for good, the wait's
+	// timeout, a dependency's Event or the wake bridge, or when none of its
+	// dependencies could be installed and nothing else can wake it. The Work
+	// is then held with Reason until an operator releases it, which clears
+	// Blocked and records the release as Released, the parent of the next
+	// wake.
 	Blocked  bool
 	Reason   string    `json:",omitempty"`
 	Released domain.ID `json:",omitempty"`
+	// RetryAt is when a wake the per-minute causal budget refused is tried
+	// again.
+	RetryAt time.Time `json:",omitzero"`
+	// Refused are the dependencies that could not be installed. Dependencies
+	// are those to install once a Blocked wait is released.
+	Refused      []RefusedDependency   `json:",omitempty"`
+	Dependencies []SubscriptionRequest `json:",omitempty"`
 	// Scanned is the highest accepted sequence a wake scan has already
 	// evaluated without finding a winner. Whether an Event wakes the Wait
 	// never changes once it has been judged (its key, type and origin are
@@ -180,9 +204,11 @@ func (s *Scheduler) registerDeclaredWait(ctx context.Context, ref domain.LeaseRe
 
 // installPendingSubscriptions installs registered Waits' translated
 // dependencies through Subscribe (authorization, atomic install and
-// backscan). Refusals are recorded and never retried; storage errors leave
-// the entry for the next pass. It installs at least one, then stops at limit
-// or once more answers false.
+// backscan). One that can never be installed is recorded on its Wait
+// (refuseDependenciesInTx); anything else leaves the entry for the next pass,
+// a conflict with a config apply included. A blocked Wait keeps its own until
+// it is released. It installs at least one, then stops at limit or once more
+// answers false.
 func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int, more func() bool) error {
 	var rows []storage.Entry
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
@@ -200,41 +226,193 @@ func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int, 
 		if err := json.Unmarshal(row.Value, &p); err != nil {
 			return err
 		}
-		var active bool
-		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
-			w, er := tx.Wait(p.WaitID)
-			active = er == nil && w.State == domain.WaitActive
-			if errors.Is(er, storage.ErrNotFound) {
-				return nil
-			}
-			return er
-		}); err != nil {
-			return err
-		}
-		for active && len(p.Requests) > 0 {
+		var refused []RefusedDependency
+		var requests []SubscriptionRequest
+		for len(p.Requests) > 0 {
 			err := s.Subscribe(ctx, p.Requests[0])
-			if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
 			}
-			if err != nil && !errors.Is(err, extension.ErrUnauthorized) && !errors.Is(err, storage.ErrInvalid) && !errors.Is(err, storage.ErrConflict) && !errors.Is(err, ErrCausalRejected) && !errors.Is(err, storage.ErrNotFound) {
-				break // transient: keep the remainder for the next pass
-			}
 			if err != nil {
-				p.Refused = append(p.Refused, p.Requests[0].ID)
+				reason := dependencyRefusal(err)
+				if reason == "" {
+					break // transient, or the Wait is blocked or over
+				}
+				refused = append(refused, RefusedDependency{ID: p.Requests[0].ID, Label: p.Requests[0].Label, AliasType: p.Requests[0].AliasType, Reason: reason})
+				requests = append(requests, p.Requests[0])
 			}
 			p.Requests = p.Requests[1:]
 		}
 		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
-			if !active || len(p.Requests) == 0 {
-				return tx.Delete(pendingSubscriptionNamespace, row.Key)
-			}
-			return putJSON(tx, pendingSubscriptionNamespace, row.Key, p)
+			return s.settlePendingInTx(tx, row.Key, p, refused, requests)
 		}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
+
+// errWaitOver is a subscription for a Wait that is no longer active.
+var errWaitOver = fmt.Errorf("%w: the wait is over", storage.ErrInvalid)
+
+// dependencyRefusal is the code for an error Subscribe can never get past, or
+// "" when the next pass may.
+func dependencyRefusal(err error) string {
+	switch {
+	case errors.Is(err, errWaitOver), errors.Is(err, ErrCausalRejected):
+		return ""
+	case errors.Is(err, extension.ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, errSubscriptionRefused):
+		return "conflict"
+	case errors.Is(err, storage.ErrInvalid):
+		return "invalid"
+	case errors.Is(err, storage.ErrNotFound):
+		return "source_not_found"
+	}
+	return ""
+}
+
+// settlePendingInTx records what a pass made of a Wait's pending
+// dependencies: p holds those still to install, refused those that can't be
+// (requests, in the same order).
+func (s *Scheduler) settlePendingInTx(tx storage.Tx, key string, p pendingSubscriptions, refused []RefusedDependency, requests []SubscriptionRequest) error {
+	drop := func() error {
+		if err := tx.Delete(pendingSubscriptionNamespace, key); err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+		return nil
+	}
+	wait, err := tx.Wait(p.WaitID)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && wait.State != domain.WaitActive {
+		return drop()
+	}
+	if err != nil {
+		return err
+	}
+	work, err := tx.Work(wait.WorkID)
+	if err != nil {
+		return err
+	}
+	if work.State.Terminal() {
+		return drop()
+	}
+	var meta waitMetadata
+	if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil {
+		return err
+	}
+	if meta.Blocked || len(p.Requests) == 0 {
+		if err = drop(); err != nil {
+			return err
+		}
+	} else if err = putJSON(tx, pendingSubscriptionNamespace, key, p); err != nil {
+		return err
+	}
+	if meta.Blocked {
+		meta.Dependencies = append(meta.Dependencies, append(p.Requests, requests...)...)
+		return putJSON(tx, waitNamespace, identity(string(wait.ID)), meta)
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	return refuseDependenciesInTx(tx, s.now(), work, wait, meta, refused, requests)
+}
+
+// refuseDependenciesInTx records dependencies that can't be installed on
+// their Wait and, with a root core.wait.dependency_refused Event, in the
+// Work's history. When nothing else can wake the Wait the Work is held, and
+// releasing it tries them again.
+func refuseDependenciesInTx(tx storage.Tx, now time.Time, work domain.Work, wait domain.Wait, meta waitMetadata, refused []RefusedDependency, requests []SubscriptionRequest) error {
+	names := make([]string, len(refused))
+	for i, r := range refused {
+		names[i] = r.String()
+		meta.Refused = slices.DeleteFunc(meta.Refused, func(old RefusedDependency) bool { return old.ID == r.ID })
+	}
+	meta.Refused = append(meta.Refused, refused...)
+	if err := putJSON(tx, waitNamespace, identity(string(wait.ID)), meta); err != nil {
+		return err
+	}
+	able, err := wakeableInTx(tx, wait, meta, subscribedWaits(tx))
+	if err != nil {
+		return err
+	}
+	if !able {
+		meta.Dependencies = append(meta.Dependencies, requests...)
+		return stopWaitInTx(tx, now, work, wait, meta, "", "it can't wait on "+strings.Join(names, ", ")+", and nothing else can wake it; release the hold to try again")
+	}
+	data, _ := json.Marshal(struct {
+		WaitID  domain.ID
+		Refused []RefusedDependency
+	}{wait.ID, refused})
+	delivery := "dependency-refused/" + identity(string(wait.ID), string(meta.Released), string(data))
+	accepted, _, err := AcceptInTx(tx, work.ScopeID, domain.Event{ID: domain.ID("wait-" + delivery), Type: "core.wait.dependency_refused", Source: "core.wait", DeliveryID: delivery, WorkID: work.ID, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: "core.wait.dependency_refused.v1", Data: data}})
+	if err != nil || accepted.Routed {
+		return err
+	}
+	return tx.MarkRouted(accepted.Event.ID, "", "control")
+}
+
+func (r RefusedDependency) String() string {
+	name := r.Label
+	if name == "" {
+		name = r.ID
+	}
+	return name + " (" + r.Reason + ")"
+}
+
+// wakeableInTx reports whether anything can still wake an active Wait: its
+// timeout, a dependency installed or to be, or input on one of its keys of a
+// type that isn't only a refused dependency's alias. subscribed is tx's
+// subscribedWaits, shared by a caller that asks about many Waits.
+func wakeableInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, subscribed func() (map[domain.ID]bool, error)) (bool, error) {
+	if meta.Timer.ID != "" {
+		if _, err := tx.Timer(meta.Timer.ID); err == nil {
+			return true, nil
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return false, err
+		}
+		if _, err := tx.Event(meta.Timer.Event.ID); err == nil {
+			return true, nil
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return false, err
+		}
+	}
+	if len(wait.Match.Keys) == 0 {
+		return false, nil
+	}
+	if len(wait.Match.Types) == 0 {
+		return true, nil
+	}
+	if _, err := tx.Get(pendingSubscriptionNamespace, identity(string(wait.ID))); err == nil {
+		return true, nil
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return false, err
+	}
+	for _, typ := range wait.Match.Types {
+		if !slices.ContainsFunc(meta.Refused, func(r RefusedDependency) bool { return r.AliasType == typ }) {
+			return true, nil
+		}
+	}
+	waits, err := subscribed()
+	return waits[wait.ID], err
+}
+
+// subscribedWaits returns the Waits with an active subscription. It reads
+// every one in the store, so it does that once, when first asked.
+func subscribedWaits(tx storage.Tx) func() (map[domain.ID]bool, error) {
+	return sync.OnceValues(func() (map[domain.ID]bool, error) {
+		active, err := activeSubscriptionsInTx(tx)
+		if err != nil {
+			return nil, err
+		}
+		waits := make(map[domain.ID]bool, len(active))
+		for _, a := range active {
+			waits[a.sub.Request.WaitID] = true
+		}
+		return waits, nil
+	})
+}
+
 func (s *Scheduler) waitInTx(tx storage.Tx, ref domain.LeaseRef, wait domain.Wait, resume bool, result extension.Result) error {
 	if err := withoutReleased(tx, ref.ExecutionID, &result); err != nil {
 		return err
@@ -416,7 +594,7 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 	if err = getJSON(tx, waitNamespace, identity(string(id)), &meta); err != nil {
 		return "", err
 	}
-	if meta.Blocked {
+	if meta.Blocked || now.Before(meta.RetryAt) {
 		return "", nil
 	}
 	all, err := waitCandidatesInTx(tx, wait, meta)
@@ -442,11 +620,19 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 			if er != nil {
 				return "", er
 			}
+			if fired.Deferred {
+				if meta.Timer, er = tx.Timer(timer.ID); er != nil {
+					return "", er
+				}
+				return "", putJSON(tx, waitNamespace, identity(string(wait.ID)), meta)
+			}
 			if fired.Rejected {
-				return "", nil
+				return "", blockWaitInTx(tx, now, work, wait, meta, timer.Event.ID, fired.refusal)
 			}
 			winner = fired.Event
 		} else if !errors.Is(er, storage.ErrNotFound) {
+			return "", er
+		} else if er = rearmRefusedTimeoutInTx(tx, now, work, wait, meta); er != nil {
 			return "", er
 		}
 	}
@@ -462,11 +648,16 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 		return "", err
 	}
 	if x.State == domain.ExecutionParked {
-		parent, bridge, er := wakeBridgeInTx(tx, now, wait, x, winner.Event.ID, true)
+		parent, step, bridge, er := wakeBridgeInTx(tx, now, wait, x, winner.Event.ID, true)
 		if er != nil {
 			return "", er
 		}
-		accepted, _, er := AcceptDerivedInTx(tx, now, limits, work.ScopeID, parent, bridge)
+		accepted, _, er := acceptCausalInTx(tx, now, limits, work.ScopeID, parent, "", step, bridge)
+		if rateRefused(er) {
+			// The winner stays unjudged, so the scan finds it again.
+			meta.RetryAt = nextMinute(now)
+			return "", putJSON(tx, waitNamespace, identity(string(wait.ID)), meta)
+		}
 		if errors.Is(er, ErrCausalRejected) {
 			return "", blockWaitInTx(tx, now, work, wait, meta, winner.Event.ID, er)
 		}
@@ -545,27 +736,23 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 	return winner.Event.ID, nil
 }
 
-// blockWaitInTx stops a wait whose wake bridge the causal limits refused
-// (refusal): the wait stops resolving, its timeout is disarmed and the Work
-// is held with the reason, so it shows as stuck rather than waiting on a
-// wait that can never fire. A root core.wait.blocked Event records it.
-// Releasing the hold unblocks the wait (unblockWaitsInTx).
+// blockWaitInTx stops a wait the causal limits refused for good: the wake
+// bridge, a dependency's Event or the timeout itself (refusal). The wait stops
+// resolving, its timeout is disarmed and the Work is held with the reason, so
+// it shows as stuck rather than waiting on a wait that can never fire. A root
+// core.wait.blocked Event records it. Releasing the hold unblocks the wait
+// (unblockWaitsInTx).
 func blockWaitInTx(tx storage.Tx, now time.Time, work domain.Work, wait domain.Wait, meta waitMetadata, winner domain.ID, refusal error) error {
-	meta.Blocked, meta.Released = true, ""
-	meta.Reason = "the causal limits refused its wake"
-	var refused *causalError
-	if errors.As(refusal, &refused) {
-		d := refused.diagnostic
-		switch d.Reason {
-		case "depth_limit":
-			meta.Reason = fmt.Sprintf("the causal limits refused its wake: its chain would reach depth %d, over the limit of %d (depth_limit)", d.Depth, d.Limits.MaxDepth)
-		case "rate_limit":
-			meta.Reason = fmt.Sprintf("the causal limits refused its wake: its chain already has %d derived events this minute, the limit (rate_limit)", d.Count)
-		default:
-			meta.Reason = "the causal limits refused its wake (" + d.Reason + ")"
-		}
+	return stopWaitInTx(tx, now, work, wait, meta, winner, refusalText("its wake", refusal)+"; release the hold to wake it on what has arrived")
+}
+
+func stopWaitInTx(tx storage.Tx, now time.Time, work domain.Work, wait domain.Wait, meta waitMetadata, winner domain.ID, reason string) error {
+	key := string(wait.ID)
+	if meta.Released != "" {
+		// Blocked again after a release, which is its own record.
+		key += "/" + string(meta.Released)
 	}
-	meta.Reason += "; release the hold to wake it on what has arrived"
+	meta.Blocked, meta.Reason, meta.Released, meta.RetryAt = true, reason, "", time.Time{}
 	if err := disableWaitSubscriptionsInTx(tx, wait.ID); err != nil {
 		return err
 	}
@@ -582,29 +769,42 @@ func blockWaitInTx(tx storage.Tx, now time.Time, work domain.Work, wait domain.W
 	} else if !errors.Is(err, storage.ErrNotFound) {
 		return err
 	}
-	if _, held, err := HoldInTx(tx, work.ID); err != nil || held {
-		return err
-	}
 	data, _ := json.Marshal(struct {
 		WaitID, WinnerID domain.ID
 		Reason           string
 	}{wait.ID, winner, meta.Reason})
-	event := domain.Event{ID: domain.ID("wait-blocked/" + identity(string(wait.ID))), Type: "core.wait.blocked", Source: "core.wait", DeliveryID: "blocked/" + string(wait.ID), WorkID: work.ID, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: "core.wait.blocked.v1", Data: data}}
-	accepted, _, err := AcceptInTx(tx, work.ScopeID, event)
+	return holdRefusedInTx(tx, now, work, domain.Event{ID: domain.ID("wait-blocked/" + identity(key)), Type: "core.wait.blocked", Source: "core.wait", DeliveryID: "blocked/" + key, Data: domain.Payload{Schema: "core.wait.blocked.v1", Data: data}}, "Its wait is blocked: "+meta.Reason)
+}
+
+// rearmRefusedTimeoutInTx arms an active wait's timeout again when an earlier
+// release deleted its timer because the causal limits refused it, so Work that
+// release left waiting for ever goes on. Any other missing timer was cancelled.
+func rearmRefusedTimeoutInTx(tx storage.Tx, now time.Time, work domain.Work, wait domain.Wait, meta waitMetadata) error {
+	var fired timerFiring
+	err := getJSON(tx, timerFiringNamespace, firingKey(meta.Timer.ID, meta.Timer.Revision), &fired)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && !fired.Rejected {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if err = tx.MarkRouted(accepted.Event.ID, "", "control"); err != nil {
+	timer := meta.Timer
+	timer.Revision = 0
+	if err = armDeclaredTimerInTx(tx, now, work.ScopeID, timer); err != nil {
 		return err
 	}
-	return putJSON(tx, holdNamespace, identity(string(work.ID)), Hold{EventID: accepted.Event.ID, Reason: "Its wait is blocked: " + meta.Reason, At: now.UTC()})
+	if meta.Timer, err = tx.Timer(timer.ID); err != nil {
+		return err
+	}
+	return putJSON(tx, waitNamespace, identity(string(wait.ID)), meta)
 }
 
 // unblockWaitsInTx reopens the Work's active wait that the causal limits
 // blocked, once an operator released the hold (release is that control
-// Event): its subscriptions and timeout are rearmed and it is arbitrated
-// again, with the release as the parent of its wake, since the operator's
-// decision is the outside input that lets it go on.
+// Event): its subscriptions and timeout are rearmed, any dependency not yet
+// installed is tried again, and it is arbitrated again, with the release as
+// the parent of its timeout, its dependencies' Events and its wake, since the
+// operator's decision is the outside input that lets it go on.
 func unblockWaitsInTx(tx storage.Tx, now time.Time, limits CausalLimits, work, release domain.ID) error {
 	waits, err := tx.ListWaits(work)
 	if err != nil {
@@ -622,6 +822,12 @@ func unblockWaitsInTx(tx storage.Tx, now time.Time, limits CausalLimits, work, r
 			continue
 		}
 		meta.Blocked, meta.Reason, meta.Released = false, "", release
+		if len(meta.Dependencies) > 0 {
+			if err = putJSON(tx, pendingSubscriptionNamespace, identity(string(wait.ID)), pendingSubscriptions{WaitID: wait.ID, Requests: meta.Dependencies}); err != nil {
+				return err
+			}
+			meta.Dependencies, meta.Refused = nil, nil
+		}
 		rows, err := tx.List(subscriptionNamespace, "")
 		if err != nil {
 			return err
@@ -648,7 +854,7 @@ func unblockWaitsInTx(tx storage.Tx, now time.Time, limits CausalLimits, work, r
 						return er
 					}
 					timer := meta.Timer
-					timer.Revision = 0
+					timer.Revision, timer.Event.CausationID = 0, release
 					if er = armDeclaredTimerInTx(tx, now, w.ScopeID, timer); er != nil {
 						return er
 					}
@@ -677,34 +883,38 @@ func unblockWaitsInTx(tx storage.Tx, now time.Time, limits CausalLimits, work, r
 // the attempt's own output caused descends from its trigger and so still
 // deepens it, which keeps loop protection. Two exceptions derive from
 // elsewhere: the wait's own timeout, which the attempt scheduled, derives
-// from the attempt's trigger, and a wait an operator released after the
-// causal limits refused its wake derives from the release. A winner that is
+// from the attempt's trigger and, being a clock's, adds no depth to it
+// (clockStep), and a wait an operator released after the causal limits
+// refused its wake derives from the release. A winner that is
 // not accepted (accepted false: a route trace's hypothetical Event) also
 // derives from the trigger; wakeRefusalInTx treats it as the new root it is.
-func wakeBridgeInTx(tx storage.Tx, now time.Time, wait domain.Wait, x domain.Execution, winner domain.ID, accepted bool) (domain.ID, domain.Event, error) {
+func wakeBridgeInTx(tx storage.Tx, now time.Time, wait domain.Wait, x domain.Execution, winner domain.ID, accepted bool) (domain.ID, int, domain.Event, error) {
 	parent, err := executionTriggerInTx(tx, x)
 	if err != nil {
-		return "", domain.Event{}, err
+		return "", 0, domain.Event{}, err
 	}
 	var meta waitMetadata
 	if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return "", domain.Event{}, err
+		return "", 0, domain.Event{}, err
 	}
+	step := causedStep
 	switch {
 	case meta.Released != "":
 		parent = meta.Released
 	case accepted:
 		a, err := tx.Event(winner)
 		if err != nil {
-			return "", domain.Event{}, err
+			return "", 0, domain.Event{}, err
 		}
-		if !timeoutMatches(meta, a) {
+		if timeoutMatches(meta, a) {
+			step = clockStep
+		} else {
 			parent = winner
 		}
 	}
 	data, _ := json.Marshal(struct{ WaitID, WinnerID domain.ID }{wait.ID, winner})
 	bridge := domain.Event{ID: domain.ID("wait-woken/" + identity(string(wait.ID))), Type: "core.wait.woken", Source: "core.wait", DeliveryID: "woken/" + string(wait.ID), WorkID: wait.WorkID, ExecutionID: x.ID, CausationID: parent, OccurredAt: now, ReceivedAt: now, Data: domain.Payload{Schema: "core.wait.woken.v1", Data: data}}
-	return parent, bridge, nil
+	return parent, step, bridge, nil
 }
 
 // wakeRefusalInTx is, without writing, the causal-limit reason
@@ -718,7 +928,7 @@ func wakeRefusalInTx(tx storage.Tx, now time.Time, limits CausalLimits, wait dom
 	if err != nil || x.State != domain.ExecutionParked {
 		return "", err
 	}
-	parent, bridge, err := wakeBridgeInTx(tx, now, wait, x, winner, accepted)
+	parent, step, bridge, err := wakeBridgeInTx(tx, now, wait, x, winner, accepted)
 	if err != nil {
 		return "", err
 	}
@@ -731,7 +941,7 @@ func wakeRefusalInTx(tx storage.Tx, now time.Time, limits CausalLimits, wait dom
 			return "", nil
 		}
 	}
-	_, _, _, err = checkCausal(tx, now, limits, parent, "", bridge)
+	_, _, _, err = checkCausal(tx, now, limits, parent, "", step, bridge)
 	var refused *causalError
 	if errors.As(err, &refused) {
 		return refused.diagnostic.Reason, nil
@@ -919,6 +1129,9 @@ type subscription struct {
 	// subscription is held before; PassedBy the last one it gave up on.
 	Unanswered *unansweredEvent `json:",omitempty"`
 	PassedBy   *unansweredEvent `json:",omitempty"`
+	// RetryAt is when the Event after Checkpoint, whose alias the per-minute
+	// causal budget refused, is tried again.
+	RetryAt time.Time `json:",omitzero"`
 }
 
 // unansweredEvent is an Event a subscription's filter could not answer
@@ -978,7 +1191,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 				candidate.SourceScopeID = old.Request.SourceScopeID
 			}
 			if !reflect.DeepEqual(candidate, old.Request) {
-				return storage.ErrConflict
+				return errSubscriptionRefused
 			}
 			duplicate = true
 			sub = old
@@ -1003,7 +1216,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 			return er
 		}
 		if wait.State != domain.WaitActive {
-			return storage.ErrInvalid
+			return errWaitOver
 		}
 		var meta waitMetadata
 		if er = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); er != nil {
@@ -1041,7 +1254,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		}
 		if owner, er := tx.WorkByCorrelation(request.SourceKey); er == nil {
 			if request.SourceScopeID != "" && request.SourceScopeID != owner.ScopeID {
-				return storage.ErrConflict
+				return errSubscriptionRefused
 			}
 			request.SourceScopeID = owner.ScopeID
 		} else if !errors.Is(er, storage.ErrNotFound) {
@@ -1082,7 +1295,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		er := getJSON(tx, subscriptionNamespace, key, &old)
 		if er == nil {
 			if !reflect.DeepEqual(old.Request, request) {
-				return storage.ErrConflict
+				return errSubscriptionRefused
 			}
 			return nil
 		}
@@ -1094,7 +1307,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 			return er
 		}
 		if wait.State != domain.WaitActive {
-			return storage.ErrInvalid
+			return errWaitOver
 		}
 		if er = putSubscriptionInTx(tx, key, sub); er != nil {
 			return er
@@ -1135,6 +1348,9 @@ var ErrDependencyArchiveUnavailable = errors.New("runtime: dependency could not 
 // subscription, with its source's archived Events read before the write
 // transaction so that no write waits on the archive.
 func (s *Scheduler) reconcileSubscription(ctx context.Context, key string, sub subscription) ([]*DependencyFilterError, error) {
+	if s.now().Before(sub.RetryAt) {
+		return nil, nil
+	}
 	var scopes []domain.Scope
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		var er error
@@ -1354,6 +1570,11 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 		sub.Active = false
 		return nil, putSubscriptionInTx(tx, key, *sub)
 	}
+	var meta waitMetadata
+	if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil {
+		return nil, err
+	}
+	sub.RetryAt = time.Time{}
 	all, err := tx.Events(sub.Checkpoint, 0)
 	if err != nil {
 		return nil, err
@@ -1399,7 +1620,7 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 			return nil, er
 		}
 		if scope != sub.Request.SourceScopeID {
-			return nil, storage.ErrConflict
+			return nil, errSubscriptionRefused
 		}
 		data, _ := json.Marshal(struct {
 			Subscription string `json:"subscription"`
@@ -1407,12 +1628,28 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 			SourceType   string `json:"source_type"`
 			Label        string `json:"label,omitempty"`
 		}{sub.Request.ID, string(source.Event.ID), source.Event.Type, sub.Request.Label})
-		event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: "core.subscription", DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: source.Event.ID, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
-		_, _, er = AcceptDerivedInTx(tx, s.now(), s.options.CausalLimits, work.ScopeID, source.Event.ID, event)
-		if er != nil && !errors.Is(er, ErrCausalRejected) {
+		parent := source.Event.ID
+		if meta.Released != "" {
+			parent = meta.Released
+		}
+		event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: "core.subscription", DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: parent, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
+		_, _, er = AcceptDerivedInTx(tx, s.now(), s.options.CausalLimits, work.ScopeID, parent, event)
+		if errors.Is(er, ErrCausalRejected) {
+			// The source may happen only once (a merge), so a refusal never
+			// passes it by: the checkpoint stays before it.
+			sub.Checkpoint = before
+			if rateRefused(er) {
+				sub.RetryAt = nextMinute(s.now())
+				return failed, putSubscriptionInTx(tx, key, *sub)
+			}
+			if e := putSubscriptionInTx(tx, key, *sub); e != nil {
+				return nil, e
+			}
+			return failed, blockWaitInTx(tx, s.now(), work, wait, meta, source.Event.ID, er)
+		}
+		if er != nil {
 			return nil, er
 		}
-		// A refused branch is diagnosed and checkpointed, never retried in a tight loop.
 		if er = putSubscriptionInTx(tx, key, *sub); er != nil {
 			return nil, er
 		}
@@ -1426,6 +1663,13 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 		if current.State != domain.WaitActive {
 			sub.Active = false
 			break
+		}
+		if er = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); er != nil {
+			return nil, er
+		}
+		if meta.Blocked {
+			// The alias is accepted; blocking the wait ended its scan.
+			return failed, nil
 		}
 	}
 	return failed, putSubscriptionInTx(tx, key, *sub)

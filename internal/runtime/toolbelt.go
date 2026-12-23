@@ -1501,6 +1501,11 @@ func declarationInTx(tx storage.Tx, ref domain.LeaseRef) (*ToolbeltDeclaration, 
 // transaction so a failed registration cannot leave a stray timeout behind.
 func armDeclaredTimerInTx(tx storage.Tx, now time.Time, scope domain.ID, timer domain.Timer) error {
 	timer.Event.ReceivedAt = now
+	if timer.Event.Data.Schema == "" {
+		// A timer kept in a record comes back with its absent payload as a
+		// JSON null, which storage refuses.
+		timer.Event.Data = domain.Payload{}
+	}
 	if err := tx.PutTimer(timer, 0); err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -87,22 +88,50 @@ func (c *Client) Verify(ctx context.Context, repo string) (Access, error) {
 }
 
 type rawHook struct {
-	ID     int64 `json:"id"`
+	ID     int64    `json:"id"`
+	Active bool     `json:"active"`
+	Events []string `json:"events"`
 	Config struct {
-		URL string `json:"url"`
+		URL         string `json:"url"`
+		ContentType string `json:"content_type"`
+		// InsecureSSL is a string or a number.
+		InsecureSSL any `json:"insecure_ssl"`
 	} `json:"config"`
 }
 
-// EnsureWebhook points the repository webhook whose URL ends in suffix (or
-// the hook with existing ID) at url, creating one when none exists. It needs
-// hook administration, so it uses the reader identity.
-// dryRun reports what it would do and writes nothing. It returns the hook ID
+// stands reports whether the hook GitHub shows is the one EnsureWebhook
+// writes for url. GitHub never shows a hook's secret.
+func (h rawHook) stands(url string) bool {
+	have, want := slices.Clone(h.Events), slices.Clone(HookEvents)
+	slices.Sort(have)
+	slices.Sort(want)
+	return h.Active && h.Config.URL == url && h.Config.ContentType == "json" &&
+		(h.Config.InsecureSSL == nil || fmt.Sprint(h.Config.InsecureSSL) == "0") && slices.Equal(have, want)
+}
+
+// ManagedHook is a webhook as EnsureWebhook last left it.
+type ManagedHook struct {
+	ID string
+	// Written is a digest of the secret written to the hook, "" when this
+	// process hasn't written it. It is held in memory only.
+	Written string
+}
+
+// EnsureWebhook makes the repository webhook whose URL ends in suffix (or
+// the one known) the hook for url and secret, creating one when none
+// exists. It writes when what GitHub shows of the hook differs (its URL,
+// events or settings, or it is disabled), or when the secret isn't the one
+// known to be written: GitHub never shows a secret, so one this process
+// hasn't written is written again. It needs hook administration, so it uses
+// the reader identity.
+// dryRun reports what it would do and writes nothing. It returns the hook
 // and whether a write was made.
-func (c *Client) EnsureWebhook(ctx context.Context, repo, url, suffix, secret, existing string, dryRun bool) (string, bool, error) {
+func (c *Client) EnsureWebhook(ctx context.Context, repo, url, suffix, secret string, known ManagedHook, dryRun bool) (ManagedHook, bool, error) {
 	hooks, err := all[rawHook](ctx, c, repo, repoPath(repo, "/hooks"))
 	if err != nil {
-		return "", false, err
+		return known, false, err
 	}
+	written := digest("hook-secret", secret)
 	body := map[string]any{
 		"active": true,
 		"events": HookEvents,
@@ -110,28 +139,28 @@ func (c *Client) EnsureWebhook(ctx context.Context, repo, url, suffix, secret, e
 	}
 	for _, h := range hooks {
 		id := strconv.FormatInt(h.ID, 10)
-		if id != existing && (suffix == "" || !strings.HasSuffix(h.Config.URL, suffix)) {
+		if id != known.ID && (suffix == "" || !strings.HasSuffix(h.Config.URL, suffix)) {
 			continue
 		}
-		if h.Config.URL == url || dryRun {
-			return id, false, nil
+		if dryRun || id == known.ID && known.Written == written && h.stands(url) {
+			return ManagedHook{ID: id, Written: known.Written}, false, nil
 		}
 		if _, err := c.call(ctx, false, repo, http.MethodPatch, repoPath(repo, "/hooks/%s", id), body, nil); err != nil {
-			return "", false, err
+			return known, false, err
 		}
-		return id, true, nil
+		return ManagedHook{ID: id, Written: written}, true, nil
 	}
 	if dryRun {
-		return "", false, nil
+		return ManagedHook{}, false, nil
 	}
 	body["name"] = "web"
 	var created struct {
 		ID int64 `json:"id"`
 	}
 	if _, err := c.call(ctx, false, repo, http.MethodPost, repoPath(repo, "/hooks"), body, &created); err != nil {
-		return "", false, err
+		return known, false, err
 	}
-	return strconv.FormatInt(created.ID, 10), true, nil
+	return ManagedHook{ID: strconv.FormatInt(created.ID, 10), Written: written}, true, nil
 }
 
 // Delivery is what GitHub recorded for a hook's last delivery (the hook's

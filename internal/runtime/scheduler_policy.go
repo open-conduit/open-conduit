@@ -12,6 +12,9 @@ import (
 )
 
 const retryNamespace = "core.scheduler.eligibility"
+
+// retryDueType is the type of the Event an automatic retry's Timer fires.
+const retryDueType = "core.retry.due"
 const retryEventsNamespace = "core.scheduler.retry.events"
 
 // permanentFailure is the BlockedReason of Work whose attempt failed in a
@@ -298,7 +301,7 @@ func (s *Scheduler) failureWithHintInTx(tx storage.Tx, x domain.Execution, resul
 		if er != nil {
 			return er
 		}
-		event := domain.Event{ID: state.RetryEventID, Type: "core.retry.due", Source: "core.retry", DeliveryID: "due/" + string(x.ID), OccurredAt: state.EligibleAt, ReceivedAt: state.EligibleAt, CausationID: trigger, WorkID: w.ID, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
+		event := domain.Event{ID: state.RetryEventID, Type: retryDueType, Source: "core.retry", DeliveryID: "due/" + string(x.ID), OccurredAt: state.EligibleAt, ReceivedAt: state.EligibleAt, CausationID: trigger, WorkID: w.ID, Data: domain.Payload{Schema: "core.retry.due.v1", Data: data}}
 		if err = tx.PutTimer(domain.Timer{ID: state.TimerID, FireAt: state.EligibleAt, Event: event}, 0); err != nil {
 			return err
 		}
@@ -319,7 +322,7 @@ func (s *Scheduler) ProcessRetry(ctx context.Context, eventID domain.ID) error {
 			return err
 		}
 		manual := a.Event.Type == "core.retry.requested" || a.Event.Type == "core.manual.retry"
-		if !manual && a.Event.Type != "core.retry.due" {
+		if !manual && a.Event.Type != retryDueType {
 			return storage.ErrInvalid
 		}
 		if a.Event.WorkID == "" {

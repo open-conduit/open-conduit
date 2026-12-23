@@ -248,6 +248,34 @@ func TestPushMatchesReconcileAndRoute(t *testing.T) {
 	}
 }
 
+// TestOwnCommentIsHistory: a comment marked as the Work's own is recorded on
+// the Work without being input; another Work's is input, and one whose mark
+// names no Work is neither.
+func TestOwnCommentIsHistory(t *testing.T) {
+	meta, _ := json.Marshal(map[string]any{"extensions": []map[string]any{{"type": "bitbucket", "config": json.RawMessage(entry)}}})
+	scope := domain.Scope{ID: "proj", Config: domain.Payload{Data: meta}}
+	key := domain.CorrelationKey{Source: "jira/acme/proj", ExternalID: "issue/PROJ-7"}
+	for _, c := range []struct {
+		author  string
+		edited  bool
+		match   bool
+		deliver extension.RouteDelivery
+	}{
+		{author: "w1", match: true, deliver: extension.DeliverNone},
+		{author: "w1", edited: true},
+		{author: "w2", match: true},
+		{author: ""},
+	} {
+		data, _ := json.Marshal(bitbucket.CommentPayload{Agent: &tracker.Agent{Work: c.author}, Edited: c.edited})
+		e := domain.Event{Type: bitbucket.TypeCommentAgent, Source: "bitbucket/acme/app", CorrelationKey: &key, Data: domain.Payload{Data: data}}
+		d, err := bitbucket.Route{}.Match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope,
+			Work: &domain.Work{ID: "w1", CorrelationKeys: []domain.CorrelationKey{key}}})
+		if err != nil || d.Match != c.match || d.Deliver != c.deliver {
+			t.Errorf("a comment by %q (edited %v): %+v %v", c.author, c.edited, d, err)
+		}
+	}
+}
+
 func jsonInt(n int) string { b, _ := json.Marshal(n); return string(b) }
 
 func TestWebhookHandlerAndEnsureWebhook(t *testing.T) {

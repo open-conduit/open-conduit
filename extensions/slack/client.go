@@ -203,7 +203,9 @@ func (c *Client) PausedUntil() (time.Time, bool) {
 	return until, !until.IsZero()
 }
 
-// credentialCodes are Slack refusals meaning the token cannot be used.
+// credentialCodes are Slack refusals meaning the token cannot be used. Any
+// of them may be a token replaced since it was read, so each has the
+// reference read again.
 var credentialCodes = map[string]bool{"invalid_auth": true, "not_authed": true, "token_revoked": true, "token_expired": true, "account_inactive": true}
 
 // call invokes a Web API method. Reads send form fields; writes send JSON.
@@ -223,10 +225,14 @@ func (c *Client) callHeaders(ctx context.Context, secret, method string, form ur
 	if limit := c.pausedFor(method); limit != nil {
 		return limit
 	}
+	refused := ""
 	for attempt := 0; attempt < 2; attempt++ {
 		token, err := c.bearer(ctx, secret, attempt > 0)
 		if err != nil {
 			return err
+		}
+		if token == refused {
+			return ErrCredential // the reference still holds the token Slack refused
 		}
 		var req *http.Request
 		if body != nil {
@@ -289,10 +295,8 @@ func (c *Client) callHeaders(ctx context.Context, secret, method string, form ur
 				return &RateLimitError{Method: method, Until: until}
 			}
 			if credentialCodes[code] {
-				if attempt == 0 && (code == "invalid_auth" || code == "token_expired") {
-					continue
-				}
-				return ErrCredential
+				refused = token
+				continue
 			}
 			return &APIError{Method: method, Code: code, Detail: detail(envelope.ResponseMetadata.Messages)}
 		}

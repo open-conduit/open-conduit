@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Service is an incident's service.
@@ -222,6 +223,10 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	statuses, services := q["statuses[]"], q["service_ids[]"]
 	var ids []string
 	for id, i := range s.incidents {
+		// Without date_range=all, PagerDuty lists the last month.
+		if at, err := time.Parse(time.RFC3339, i.CreatedAt); err == nil && q.Get("date_range") != "all" && time.Since(at) > 30*24*time.Hour {
+			continue
+		}
 		if (len(statuses) == 0 || slices.Contains(statuses, i.Status)) && (len(services) == 0 || slices.Contains(services, i.Service.ID)) {
 			ids = append(ids, id)
 		}

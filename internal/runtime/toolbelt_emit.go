@@ -130,7 +130,7 @@ func (t *Toolbelt) translatedEmit(ctx context.Context, digest, owner string, op 
 			}
 		}
 		if accepted.Event.ID == "" {
-			accepted, added, er = acceptCausalInTx(tx, now, t.options.CausalLimits, w.ScopeID, parent, floor, e2)
+			accepted, added, er = acceptCausalInTx(tx, now, t.options.CausalLimits, w.ScopeID, parent, floor, causedStep, e2)
 			if errors.Is(er, ErrCausalRejected) {
 				refusal = er
 				return nil

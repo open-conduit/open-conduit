@@ -242,7 +242,7 @@ func (x *Extension) add(e protocol.ConfigEntry, ns string) error {
 		return err
 	}
 	src := &source{name: x.k.Type + "/" + e.ScopeID + "/" + e.Name, scope: scope, config: append(json.RawMessage(nil), e.Config...),
-		settings: settings, service: service, ingress: NewIngress(settings, service, x.now, IngressOptions{}), projector: projector}
+		settings: settings, service: service, ingress: NewIngress(settings, service, x.now, IngressOptions{Store: x.h.Store}), projector: projector}
 	x.mu.Lock()
 	x.sources[ns] = src
 	x.mu.Unlock()

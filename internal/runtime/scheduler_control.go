@@ -276,6 +276,13 @@ func (s *Scheduler) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, err
 // for its outcome to be recorded against the same claim.
 func (s *Scheduler) controlTimeout() time.Duration { return s.options.LeaseDuration / 2 }
 
+// handoffType is the type of the Event that continues a handed-off Work.
+const handoffType = "core.execution.handoff"
+
+// handoffContinuationInTx gives Work whose attempt handed off its next input
+// at once. When the causal limits refuse it, the continuation waits for the
+// next minute on a Timer (the per-minute budget) or the Work is held with the
+// reason (anything else).
 func (s *Scheduler) handoffContinuationInTx(tx storage.Tx, x domain.Execution, now time.Time) error {
 	work, err := tx.Work(x.WorkID)
 	if err != nil {
@@ -285,18 +292,43 @@ func (s *Scheduler) handoffContinuationInTx(tx storage.Tx, x domain.Execution, n
 	if err != nil {
 		return err
 	}
-	event := domain.Event{ID: domain.ID("handoff-event/" + identity(string(x.ID))), Type: "core.execution.handoff", Source: "core.execution", DeliveryID: "handoff/" + string(x.ID), CausationID: trigger, WorkID: x.WorkID, ExecutionID: x.ID, OccurredAt: now, ReceivedAt: now}
+	event := domain.Event{ID: domain.ID("handoff-event/" + identity(string(x.ID))), Type: handoffType, Source: "core.execution", DeliveryID: "handoff/" + string(x.ID), CausationID: trigger, WorkID: x.WorkID, ExecutionID: x.ID, OccurredAt: now, ReceivedAt: now}
 	accepted, _, err := AcceptDerivedInTx(tx, now, s.options.CausalLimits, work.ScopeID, trigger, event)
 	if errors.Is(err, ErrCausalRejected) {
-		return nil
+		timer := domain.Timer{ID: domain.ID("handoff/" + string(x.ID)), FireAt: nextMinute(now), Event: event}
+		if rateRefused(err) {
+			return armDeclaredTimerInTx(tx, now, work.ScopeID, timer)
+		}
+		return holdContinuationInTx(tx, now, timer, err)
 	}
 	if err != nil {
 		return err
 	}
-	if err = putJSON(tx, queueNamespace, queueKey(work.ID, accepted.Sequence), QueuedInput{EventID: accepted.Event.ID, Sequence: accepted.Sequence, Binding: x.ExecutorBinding}); err != nil {
+	return queueHandoffInTx(tx, accepted)
+}
+
+// queueHandoffInTx queues an accepted handoff Event as its Work's next input.
+// One that came late (its Timer fired after the limits put it off) is stale
+// once the Work has ended or another attempt has carried it on.
+func queueHandoffInTx(tx storage.Tx, a domain.AcceptedEvent) error {
+	if a.Routed {
+		return nil
+	}
+	work, err := tx.Work(a.Event.WorkID)
+	if err != nil {
 		return err
 	}
-	return tx.MarkRouted(accepted.Event.ID, work.ID, "handoff")
+	latest, err := latestAttemptInTx(tx, work.ID)
+	if err != nil {
+		return err
+	}
+	if work.State.Terminal() || latest == nil || latest.ID != a.Event.ExecutionID {
+		return tx.MarkRouted(a.Event.ID, "", "stale_handoff")
+	}
+	if err = putJSON(tx, queueNamespace, queueKey(work.ID, a.Sequence), QueuedInput{EventID: a.Event.ID, Sequence: a.Sequence, Binding: latest.ExecutorBinding}); err != nil {
+		return err
+	}
+	return tx.MarkRouted(a.Event.ID, work.ID, "handoff")
 }
 
 // consumeInjectedInTx applies an executor's consumption proof (the generic

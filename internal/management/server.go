@@ -1122,6 +1122,87 @@ func (s *Server) idempotent(c *call, rt *route) error {
 	return nil
 }
 
+// SweepIdempotency deletes the idempotency records that have expired, which
+// idempotent already ignores, and reports how many. It reads a sixteenth of
+// the records at a time without the writer, deletes at most limit in one
+// transaction, and calls pause between the pieces, whose error ends it.
+func (s *Server) SweepIdempotency(ctx context.Context, limit int, pause func(context.Context) error) (int, error) {
+	if limit <= 0 {
+		return 0, storage.ErrInvalid
+	}
+	deleted := 0
+	for i, prefix := range "0123456789abcdef" { // a slot is a hex digest
+		if i > 0 {
+			if err := pause(ctx); err != nil {
+				return deleted, err
+			}
+		}
+		var expired []string
+		if err := s.read(ctx, func(tx storage.Tx) error {
+			expired = nil
+			rows, err := tx.List(idempotencyNamespace, string(prefix))
+			if err != nil {
+				return err
+			}
+			for _, row := range rows {
+				gone, err := s.idemExpired(row.Value)
+				if err != nil {
+					return err
+				}
+				if gone {
+					expired = append(expired, row.Key)
+				}
+			}
+			return nil
+		}); err != nil {
+			return deleted, err
+		}
+		for slots := range slices.Chunk(expired, limit) {
+			if err := pause(ctx); err != nil {
+				return deleted, err
+			}
+			n := 0
+			if err := s.o.Store.Transact(ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+				n = 0
+				for _, slot := range slots {
+					// A request may have reused the key since the read.
+					b, err := tx.Get(idempotencyNamespace, slot)
+					if errors.Is(err, storage.ErrNotFound) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					gone, err := s.idemExpired(b)
+					if err != nil {
+						return err
+					}
+					if !gone {
+						continue
+					}
+					if err = tx.Delete(idempotencyNamespace, slot); err != nil {
+						return err
+					}
+					n++
+				}
+				return nil
+			}); err != nil {
+				return deleted, err
+			}
+			deleted += n
+		}
+	}
+	return deleted, nil
+}
+
+func (s *Server) idemExpired(b []byte) (bool, error) {
+	var r struct{ ExpiresAt time.Time }
+	if err := json.Unmarshal(b, &r); err != nil {
+		return false, err
+	}
+	return !s.o.Now().Before(r.ExpiresAt), nil
+}
+
 func canonicalJSON(b []byte) ([]byte, error) {
 	var v any
 	d := json.NewDecoder(bytes.NewReader(b))

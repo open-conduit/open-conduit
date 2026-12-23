@@ -63,9 +63,14 @@ type TimerFire struct {
 	Event           domain.AcceptedEvent
 	Fired, Rejected bool
 	// Skipped reports a recurrence firing that published no Event by policy.
-	Skipped     bool
+	Skipped bool
+	// Deferred reports a due timer whose Event the per-minute causal budget
+	// refused: it was accepted nowhere and fires again when the minute turns.
+	Deferred    bool
 	WakeEventID domain.ID
 	Diagnostic  string
+	// refusal is why the causal limits refused the Event (Rejected).
+	refusal error
 }
 
 // maxRecurrenceSpec bounds a stored recurrence spec.
@@ -259,9 +264,12 @@ func replacementHash(next *domain.Timer) string {
 }
 
 // FireTimerInTx atomically accepts a due event through the scoped causal boundary
-// and removes/rearms its timer. On causal refusal only the diagnostic, disabled
-// timer and firing ledger commit; no event or recurrence is published. The outer
-// transaction must commit before acknowledging any returned result.
+// and removes/rearms its timer. No event or recurrence is published on causal
+// refusal. A one-shot timer the per-minute budget refused stays armed for the
+// next minute (Deferred); any other refusal disables the timer and commits the
+// diagnostic and firing ledger, and if it was what Work goes on with (a retry, a
+// handoff's continuation) the Work is held with the reason. The outer transaction
+// must commit before acknowledging any returned result.
 func FireTimerInTx(tx storage.Tx, now time.Time, limits CausalLimits, scope domain.ID, id domain.ID, expected domain.Revision, replacement *domain.Timer) (result TimerFire, err error) {
 	return fireTimerInTx(tx, now, limits, nil, scope, id, expected, replacement)
 }
@@ -399,12 +407,20 @@ func fireTimerInTx(tx storage.Tx, now time.Time, limits CausalLimits, recurrence
 	}
 	event.ReceivedAt = now
 	if event.CausationID != "" {
-		result.Event, _, err = AcceptDerivedInTx(tx, now, limits, scope, event.CausationID, event)
+		result.Event, _, err = acceptCausalInTx(tx, now, limits, scope, event.CausationID, "", causalStep(event), event)
 	} else {
 		result.Event, _, err = AcceptInTx(tx, scope, event)
 	}
 	record := timerFiring{TimerID: id, Revision: expected, ParentID: event.CausationID, NextHash: replacementHash(next)}
+	// An execution's deadline can't wait for the next minute: it must fence
+	// the attempt now. A recurrence is one parent deriving over and over,
+	// which is what the budget stops.
+	if rateRefused(err) && next == nil && event.Type != domain.TypeExecutionTimeout {
+		result.Deferred = true
+		return result, deferTimerInTx(tx, now, timer)
+	}
 	if errors.Is(err, ErrCausalRejected) {
+		result.refusal = err
 		if err = rejectExecutionTimeoutInTx(tx, now, event); err != nil {
 			return result, err
 		}
@@ -416,7 +432,12 @@ func fireTimerInTx(tx storage.Tx, now time.Time, limits CausalLimits, recurrence
 		}
 		record.Rejected = true
 		result.Rejected = true
-		err = putJSON(tx, timerFiringNamespace, firingKey(id, expected), record)
+		if err = putJSON(tx, timerFiringNamespace, firingKey(id, expected), record); err != nil {
+			return result, err
+		}
+		if event.Type == retryDueType || event.Type == handoffType {
+			err = holdContinuationInTx(tx, now, timer, result.refusal)
+		}
 		return result, err
 	}
 	if err != nil {
@@ -437,10 +458,38 @@ func fireTimerInTx(tx storage.Tx, now time.Time, limits CausalLimits, recurrence
 			return result, err
 		}
 	}
+	if event.Type == handoffType {
+		if err = queueHandoffInTx(tx, result.Event); err != nil {
+			return result, err
+		}
+	}
 	record.EventID = result.Event.Event.ID
 	result.Fired = true
 	err = putJSON(tx, timerFiringNamespace, firingKey(id, expected), record)
 	return result, err
+}
+
+// deferTimerInTx puts a due timer whose Event the per-minute causal budget
+// refused off until the minute turns, and moves the retry it is for with it, so
+// the Work shows when it will really be tried.
+func deferTimerInTx(tx storage.Tx, now time.Time, timer domain.Timer) error {
+	revision := timer.Revision
+	timer.FireAt = nextMinute(now)
+	if err := tx.PutTimer(timer, revision); err != nil {
+		return err
+	}
+	if timer.Event.Type != retryDueType {
+		return nil
+	}
+	state, err := retryState(tx, timer.Event.WorkID)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && state.RetryEventID != timer.Event.ID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	state.EligibleAt = timer.FireAt
+	return putJSON(tx, retryNamespace, identity(string(state.WorkID)), state)
 }
 
 // rearmInTx replaces (next) or deletes a due timer without accepting its
@@ -526,9 +575,13 @@ func (t *Timers) Fire(ctx context.Context, id domain.ID, expected domain.Revisio
 					}
 					return e
 				}
-				if errors.Is(e, storage.ErrNotFound) {
+				if !errors.Is(e, storage.ErrNotFound) {
+					return e
+				}
+				if current, e = tx.Timer(id); errors.Is(e, storage.ErrNotFound) {
 					return nil
 				}
+				result.Deferred = e == nil && current.Revision != expected
 				return e
 			}
 		}

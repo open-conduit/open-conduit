@@ -408,6 +408,8 @@ func contextWhy(w traceWait) string {
 	switch {
 	case w.meta.Blocked:
 		return "; its wake is blocked by the causal limits"
+	case w.refused == refusedRate:
+		return "; the causal limits would refuse its wake until the minute turns (rate_limit)"
 	case w.refused != "":
 		return "; the causal limits would refuse its wake (" + w.refused + "), which blocks the wait"
 	}
