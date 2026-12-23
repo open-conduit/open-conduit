@@ -682,8 +682,9 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 	return resolved, kept, nil
 }
 
-// latestHold is the latest hold marker on an issue: its body, then its
-// comments in order. A cancel marker drops the hold.
+// latestHold is the latest hold marker on an issue: its body, then the
+// comments of those who may set one (setsHold), in order. A cancel marker
+// drops the hold.
 // unscheduled reports that the issue no longer carries the scheduled label.
 func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, unscheduled bool, err error) {
 	repo := b.issue.Settings.TrackerRepo
@@ -705,8 +706,21 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 	if err != nil {
 		return nil, false, false, err
 	}
+	setters := map[string]bool{}
 	for _, c := range comments {
-		if h, ok := HoldIn(c.Body); ok {
+		h, ok := HoldIn(c.Body)
+		if !ok {
+			continue
+		}
+		who := strings.ToLower(c.User.Login) + "\x00" + c.Association
+		may, known := setters[who]
+		if !known {
+			if may, err = t.setsHold(ctx, b, c); err != nil {
+				return nil, false, false, err
+			}
+			setters[who] = may
+		}
+		if may {
 			found = &h
 		}
 	}
@@ -714,6 +728,48 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 		return nil, true, unscheduled, nil
 	}
 	return found, false, unscheduled, nil
+}
+
+// setsHold reports whether a comment's marker counts: its author is one
+// admit.authors admits, or the comment is this connection's own (the
+// entry's, or the calling binding's). A read that fails for now is an
+// error, so an outage never drops a hold.
+func (t *Tools) setsHold(ctx context.Context, b *bound, c rawComment) (bool, error) {
+	s, login := b.issue.Settings, c.User.Login
+	if s.authorRefusal("comment", login, c.Association, "", false) == "" {
+		return true, nil
+	}
+	if login == "" {
+		return false, nil
+	}
+	_, binding, err := t.bindingClient(b, b.issue)
+	if err != nil {
+		return false, err
+	}
+	for i, client := range []*Client{b.issue.Client, binding} {
+		if i > 0 && client == b.issue.Client {
+			continue
+		}
+		own, err := client.WriterBot(ctx, s.TrackerRepo)
+		if errors.Is(err, ErrStaticToken) {
+			own, err = client.Identity(ctx)
+		}
+		if err != nil && !refused(err) {
+			return false, err
+		}
+		if err == nil && own != "" && strings.EqualFold(own, login) {
+			return true, nil
+		}
+	}
+	n := &normalizer{s: s, c: b.issue.Client}
+	if !n.needsPermission(c.User.Type, login, c.Association, "open") {
+		return false, nil
+	}
+	permission, err := b.issue.Client.CollaboratorPermission(ctx, s.TrackerRepo, login)
+	if err != nil && !refused(err) {
+		return false, err
+	}
+	return err == nil && s.authorRefusal("comment", login, c.Association, permission, false) == "", nil
 }
 
 // HoldStatus reports whether a held issue still has something to wait for.

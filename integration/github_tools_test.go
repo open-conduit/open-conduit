@@ -2673,3 +2673,31 @@ func TestGitHubIssueReleaseDryRun(t *testing.T) {
 		t.Fatalf("a dry run wrote: %v %v", e.fake.Labels(n), e.fake.Writes()[before:])
 	}
 }
+
+// A marker counts in the issue's body, and in a comment by someone
+// admit.authors admits (a private member by their permission) or by this
+// connection; in anyone else's comment it changes nothing.
+func TestGitHubHoldMarkersCountByAuthor(t *testing.T) {
+	e := newToolsEnv(t)
+	e.fake.SetCollaborator("priya", "write")
+	later := e.clock.Now().Add(2 * time.Hour).UTC().Format("2006-01-02T15:04Z")
+	for _, c := range []struct {
+		name, login, association string
+		counts                   bool
+	}{
+		{"an owner", "alice", "OWNER", true},
+		{"a member GitHub calls a contributor", "priya", "CONTRIBUTOR", true},
+		{"this connection", "open-conduit[bot]", "NONE", true},
+		{"a stranger", "mallory", "NONE", false},
+		{"a past contributor", "mallory", "CONTRIBUTOR", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n, w := e.heldClaim("Later: "+c.name, "<!-- runAt: "+later+" -->")
+			id := e.fake.AddComment(n, githubtest.User{Login: c.login, Type: "User"}, "<!-- waitFor: cancel -->")
+			e.fake.SetCommentAssociation(id, c.association)
+			if why := e.runHold(w.ID); (why != "") != c.counts {
+				t.Fatalf("released %q, want the marker to count: %v", why, c.counts)
+			}
+		})
+	}
+}

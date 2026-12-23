@@ -1940,6 +1940,10 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		delete(s.scopes, token)
 		return http.StatusNoContent, nil
 	}
+	if r.URL.Path == "/user" && r.Method == http.MethodGet {
+		u := s.writer(token)
+		return http.StatusOK, map[string]any{"login": u.Login, "type": u.Type}
+	}
 	if r.URL.Path == "/app" && r.Method == http.MethodGet {
 		id := strings.TrimPrefix(token, "app:")
 		slug, _, _ := AppBot(id)
