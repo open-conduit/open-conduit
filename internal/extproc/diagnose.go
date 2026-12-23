@@ -69,6 +69,9 @@ func Diagnose(name string, err error, paths Paths) Diagnostic {
 	case errors.Is(err, ErrConfigure):
 		d.Code, d.Summary = "configure_refused", "the extension refused the configuration or registered names outside its namespace"
 		d.Hint = "check its config entries (open-conduit config check) and " + log
+	case errors.Is(err, ErrKV):
+		d.Code, d.Summary = "store_failed", "the host's store failed, or was too slow, reading or recording the package's KV layout"
+		d.Hint = "the package is not at fault: run open-conduit doctor, and check the disk or database the daemon's state is on"
 	case errors.Is(err, ErrHandshake), errors.Is(err, protocol.ErrTransport), errors.Is(err, context.DeadlineExceeded):
 		d.Code, d.Summary = "handshake_failed", "the process exited or did not answer initialize/configure in time"
 		d.Hint = "see " + log + "; the extension must speak the protocol on stdin/stdout and log only to stderr"
