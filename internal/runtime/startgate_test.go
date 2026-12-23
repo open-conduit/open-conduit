@@ -107,6 +107,9 @@ func TestProductionSchedulerStartGateHoldsTheFirstStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := control.SettleGateHold(ctx, "approvals", "work/other", true, "approved by operator:local", "k1"); !errors.Is(err, storage.ErrConflict) {
+		t.Fatalf("the key reused on other Work: %v", err)
+	}
 	if again, err := control.SettleGateHold(ctx, "approvals", work, true, "approved by operator:local", "k1"); err != nil || again != ev {
 		t.Fatalf("settlement not idempotent: %v %v", again, err)
 	}

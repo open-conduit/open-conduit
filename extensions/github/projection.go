@@ -1071,6 +1071,10 @@ func (p *Projector) command(ctx context.Context, work domain.ID, c CommentPayloa
 		return "", nil
 	case errors.As(err, &oe):
 		return "confused", nil
+	case errors.Is(err, storage.ErrConflict):
+		// The comment was already taken as an action on other Work (its
+		// Event was rerouted, say). Asking again would never change that.
+		return "confused", nil
 	case errors.Is(err, extension.ErrInvalid), errors.Is(err, storage.ErrNotFound), errors.Is(err, storage.ErrInvalid):
 		return "", nil
 	}

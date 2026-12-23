@@ -107,7 +107,17 @@ func audited(tx storage.Tx, scope domain.ID) func(domain.AcceptedEvent, bool, er
 	}
 }
 
-// SubmitEvent accepts an operator event; duplicates return the original.
+// sameKey reports whether two Events are addressed by the same key, or both
+// by none.
+func sameKey(a, b *domain.CorrelationKey) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// SubmitEvent accepts an operator event; duplicates return the original, and
+// a delivery ID reused for another scope, type, Work or key is ErrConflict.
 func (c *Control) SubmitEvent(ctx context.Context, m ManualEvent) (accepted domain.AcceptedEvent, added bool, err error) {
 	if m.ScopeID == "" || !validManualType(m.Type) || !validDelivery(m.DeliveryID) {
 		return accepted, false, storage.ErrInvalid
@@ -118,11 +128,11 @@ func (c *Control) SubmitEvent(ctx context.Context, m ManualEvent) (accepted doma
 	err = c.transact(ctx, func(tx storage.Tx) error {
 		accepted, added, refusal = domain.AcceptedEvent{}, false, nil
 		if old, dup, e := prior(tx, m.DeliveryID); e != nil || dup {
-			accepted = old
 			if e == nil {
-				if s, er := scopeForEvent(tx, old); er != nil || s != m.ScopeID || old.Event.Type != m.Type {
+				if s, er := scopeForEvent(tx, old); er != nil || s != m.ScopeID || old.Event.Type != m.Type || old.Event.WorkID != m.WorkID || !sameKey(old.Event.CorrelationKey, m.CorrelationKey) {
 					return storage.ErrConflict
 				}
+				accepted = old
 			}
 			return e
 		}
@@ -314,8 +324,18 @@ func (c *Control) CancelExecution(ctx context.Context, executionID domain.ID, ex
 	delivery := "cancel-execution/" + key
 	err = c.transact(ctx, func(tx storage.Tx) error {
 		if old, dup, e := prior(tx, delivery); e != nil || dup {
+			if e != nil {
+				return e
+			}
+			var p controlPayload
+			if e = json.Unmarshal(old.Event.Data.Data, &p); e != nil {
+				return e
+			}
+			if p.ExecutionID != executionID {
+				return storage.ErrConflict
+			}
 			event, work = old.Event.ID, old.Event.WorkID
-			return e
+			return nil
 		}
 		x, e := tx.Execution(executionID)
 		if e != nil {

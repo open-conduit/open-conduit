@@ -143,6 +143,14 @@ func TestManagementRequiredFields(t *testing.T) {
 			body["name"] = "ci-" + strconv.Itoa(names)
 		}
 	}
+	// The same delivery for another key is a conflict, so each is its own.
+	deliveries := 0
+	freshDelivery := func(body map[string]any) {
+		if _, ok := body["delivery_id"]; ok {
+			deliveries++
+			body["delivery_id"] = "note-" + strconv.Itoa(deliveries)
+		}
+	}
 	key := map[string]any{"source": "ops", "external_id": "k-1"}
 	wakeKey := map[string]any{"source": "ops", "external_id": "thread-1"}
 	payload := map[string]any{"schema": "fixture.v1", "data": map[string]any{"n": 1}}
@@ -152,8 +160,8 @@ func TestManagementRequiredFields(t *testing.T) {
 	var unrouted string
 	cases := []func() requiredCase{
 		func() requiredCase {
-			return requiredCase{op: "POST /v1/events", want: 201, sample: map[string]any{
-				"scope_id": "ops", "type": "operator.noted", "delivery_id": "note-1", "correlation_key": key, "data": payload,
+			return requiredCase{op: "POST /v1/events", want: 201, prepare: freshDelivery, sample: map[string]any{
+				"scope_id": "ops", "type": "operator.noted", "delivery_id": "note-1", "correlation_key": map[string]any{"source": "ops", "external_id": "note"}, "data": payload,
 			}}
 		},
 		func() requiredCase {
