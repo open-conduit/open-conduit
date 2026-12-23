@@ -960,7 +960,7 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 		return extension.Observation{}, fmt.Errorf("%w: comment without timestamps", errUnreadable)
 	}
 	o, err := n.observation(item, typ, key, updated, SchemaComment, p)
-	if err == nil && typ == TypeCommentHuman && !p.Edited {
+	if err == nil && typ == TypeCommentHuman {
 		n.commenters = append(n.commenters, commenter{user: c.User, association: c.Association, delivery: o.Event.DeliveryID})
 	}
 	return o, err

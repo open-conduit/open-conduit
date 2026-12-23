@@ -30,6 +30,7 @@ func validateObservation(tx storage.Tx, r ingressRegistration, o extension.Obser
 	normalized := o.Event
 	normalized.ID = ""
 	normalized.ReceivedAt = time.Time{}
+	normalized.Revises = false // the host's to say
 	b, err := json.Marshal(normalized)
 	if err != nil {
 		return extension.ErrInvalid
@@ -50,6 +51,53 @@ func validateObservation(tx storage.Tx, r ingressRegistration, o extension.Obser
 		}
 	}
 	return nil
+}
+
+// firstVersion is the first version of an item the host accepted under one
+// correlation key, kept for good under "item/" in its source's namespace.
+type firstVersion struct{ ID, Version string }
+
+// acceptObservationInTx accepts an observation's Event, marked as revising
+// its item when the host accepted another version of it before under the same
+// correlation key. An item whose source moved it to another key is new to
+// whoever owns that one. What is kept is the first version, so a version gets
+// the same answer however often, and by whichever transport, it arrives.
+func acceptObservationInTx(tx storage.Tx, r ingressRegistration, o extension.Observation) (domain.AcceptedEvent, bool, error) {
+	first, err := firstVersionInTx(tx, sourceNamespace(r.source), o.ID, o.Version, o.Event.CorrelationKey)
+	if err != nil {
+		return domain.AcceptedEvent{}, false, err
+	}
+	o.Event.Revises = first != o.Version
+	return acceptInTx(tx, r.source.ScopeID, o.Event)
+}
+
+// firstVersionInTx is the first version of an item accepted under a
+// correlation key, recording it when none is: the version of the last complete
+// scan, if it had that key, for an item accepted before first versions were
+// kept, else version.
+func firstVersionInTx(tx storage.Tx, ns, item, version string, under *domain.CorrelationKey) (string, error) {
+	var k domain.CorrelationKey
+	if under != nil {
+		k = *under
+	}
+	key := identity(item, k.Source, k.ExternalID)
+	var first firstVersion
+	err := getJSON(tx, ns, "item/"+key, &first)
+	if err == nil {
+		return first.Version, nil
+	}
+	if !errors.Is(err, storage.ErrNotFound) {
+		return "", err
+	}
+	var head observationHead
+	if err = getJSON(tx, ns, "current/"+identity(item), &head); err == nil {
+		if head.CorrelationKey == nil && under == nil || head.CorrelationKey != nil && *head.CorrelationKey == k {
+			version = head.Version
+		}
+	} else if !errors.Is(err, storage.ErrNotFound) {
+		return "", err
+	}
+	return version, putJSON(tx, ns, "item/"+key, firstVersion{ID: item, Version: version})
 }
 
 // Validate before assigning a canonical identity or persisting partial staging.
@@ -590,7 +638,7 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 	for _, o := range observations {
 		previous, exists := old[o.ID]
 		if !exists || previous.Version != o.Version {
-			accepted, _, e := AcceptInTx(tx, r.source.ScopeID, o.Event)
+			accepted, _, e := acceptObservationInTx(tx, r, o)
 			if e != nil {
 				return nil, e
 			}
@@ -626,6 +674,11 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 			return nil, err
 		}
 		events = append(events, accepted)
+		// Its head goes, so what the host accepted of it is kept as its
+		// first version: listed again, it is not new.
+		if _, err = firstVersionInTx(tx, ns, id, head.Version, head.CorrelationKey); err != nil {
+			return nil, err
+		}
 		if err = tx.Delete(ns, "current/"+identity(id)); err != nil {
 			return nil, err
 		}

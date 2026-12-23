@@ -727,6 +727,13 @@ func (s *Server) SetBase(n int, base string) {
 	s.issue(n).Updated = s.tick()
 }
 
+// DescribePull rewrites a PR's description.
+func (s *Server) DescribePull(n int, body string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.issue(n).Body, s.issue(n).Updated = body, s.tick()
+}
+
 // PushPull moves a PR head.
 func (s *Server) PushPull(n int, sha string) {
 	s.mu.Lock()

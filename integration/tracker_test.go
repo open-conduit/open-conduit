@@ -38,6 +38,7 @@ type trackerFake struct {
 	addIssue                                func(key, title, status string, labels ...string)
 	comment                                 func(key, user, body string) string
 	relocate                                func(key, to string)
+	edit                                    func(id, body string)
 	move                                    func(key, status string)
 	snapshot                                func(key string) (labels []string, status string, bodies []string)
 	loseComment                             func()
@@ -84,6 +85,7 @@ func linearFakeWith(t *testing.T, clock *ghClock, teams string) *trackerFake {
 			n, _ := strconv.Atoi(number)
 			f.MoveTeam(key, team, n)
 		},
+		edit: f.EditComment,
 		move: func(key, status string) { f.Move(key, status) },
 		snapshot: func(key string) ([]string, string, []string) {
 			labels, state, comments := f.Snapshot(key)
@@ -137,6 +139,7 @@ func jiraFakeWith(t *testing.T, clock *ghClock, transitions string, noCategories
 		addIssue: func(key, title, status string, labels ...string) { f.AddIssue(key, title, status, labels...) },
 		comment:  func(key, user, body string) string { return f.AddComment(key, user, body).ID },
 		relocate: f.MoveProject,
+		edit:     f.EditComment,
 		move:     func(key, status string) { f.Move(key, status) },
 		snapshot: func(key string) ([]string, string, []string) {
 			labels, state, comments := f.Snapshot(key)
@@ -987,6 +990,85 @@ func TestTrackerToolsAndBitbucket(t *testing.T) {
 			if err != nil || checks["state"] != "failed" {
 				t.Fatalf("checks %v %v", checks, err)
 			}
+		})
+	}
+}
+
+// TestTrackerCommentEditedBeforeItIsSeenIsInput: with no push, a comment
+// whose author fixes a typo before the next reconcile is still handed to the
+// agent, once: its later edits, an edit of a comment already handed over, and
+// an original accepted after its edit are not. The same holds for a comment on a Bitbucket PR.
+func TestTrackerCommentEditedBeforeItIsSeenIsInput(t *testing.T) {
+	for name, fake := range trackerKinds() {
+		t.Run(name, func(t *testing.T) {
+			e := newTrackerEnv(t, fake, true)
+			f := e.f
+			f.addIssue(f.key1, "Fix the header", f.open)
+			e.bb.AddPR(1, "Fix it", "agent/issue/"+f.key1, "aaa1111abc")
+			sync := func() {
+				t.Helper()
+				e.reconcile(e.source)
+				e.reconcile("bitbucket/" + f.scope + "/app")
+				e.route()
+			}
+			sync()
+			w, ok := e.workFor("issue/" + f.key1)
+			if !ok {
+				t.Fatal("the issue was not claimed")
+			}
+			human := []string{f.typ + ".comment.human", bb.TypeCommentHuman}
+			heard := func(want int) {
+				t.Helper()
+				for _, typ := range human {
+					got := 0
+					for _, q := range e.queued(w.ID) {
+						if q == typ {
+							got++
+						}
+					}
+					if got != want {
+						t.Fatalf("%s: %d reached the agent, want %d", typ, got, want)
+					}
+				}
+			}
+			id, pr := f.comment(f.key1, "Ada", "make it bleu"), e.bb.AddComment(1, "Ada", "rename thsi").ID
+			e.clock.Add(time.Minute)
+			f.edit(id, "make it blue")
+			e.bb.EditComment(pr, "rename this")
+			sync()
+			heard(1)
+			e.clock.Add(time.Minute)
+			f.edit(id, "make it dark blue")
+			e.bb.EditComment(pr, "rename this one")
+			sync()
+			heard(1)
+
+			id, pr = f.comment(f.key1, "Ada", "and bold"), e.bb.AddComment(1, "Ada", "and here").ID
+			sync()
+			heard(2)
+			e.clock.Add(time.Minute)
+			f.edit(id, "and bolder")
+			e.bb.EditComment(pr, "and there")
+			sync()
+			heard(2)
+
+			// The original, read late (a push that overtook a scan's page),
+			// is accepted after its edit.
+			id, pr = f.comment(f.key1, "Ada", "and italci"), e.bb.AddComment(1, "Ada", "and heer").ID
+			e.clock.Add(time.Minute)
+			f.edit(id, "and italic")
+			e.bb.EditComment(pr, "and here")
+			sync()
+			heard(3)
+			e.clock.Add(-time.Minute)
+			f.edit(id, "and italci")
+			e.bb.EditComment(pr, "and heer")
+			e.clock.Add(time.Minute)
+			if e.reconcile(e.source) == 0 || e.reconcile("bitbucket/"+f.scope+"/app") == 0 {
+				t.Fatal("the original was not accepted")
+			}
+			e.route()
+			heard(3)
 		})
 	}
 }

@@ -80,8 +80,18 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	}
 	edited := human
 	edited.Edited = true
-	if d := match(event(t, tt.CommentHuman, tt.SchemaComment, edited, "issue/ENG-1"), w, domain.Route{}); d.Match {
-		t.Fatal("an edit is not input")
+	early := event(t, tt.CommentHuman, tt.SchemaComment, edited, "issue/ENG-1")
+	if d := match(early, w, domain.Route{}); !d.Match {
+		t.Fatal("a comment edited before it was first seen is input")
+	}
+	early.Event.Revises = true
+	if d := match(early, w, domain.Route{}); d.Match {
+		t.Fatal("an edit of a comment already seen is not input")
+	}
+	late := event(t, tt.CommentHuman, tt.SchemaComment, human, "issue/ENG-1")
+	late.Event.Revises = true
+	if d := match(late, w, domain.Route{}); d.Match {
+		t.Fatal("an original accepted after its edit is not input")
 	}
 	own := CommentPayload{Issue: "ENG-1", ID: "c2", Agent: &Agent{Work: "w1"}}
 	other := CommentPayload{Issue: "ENG-1", ID: "c3", Agent: &Agent{Work: "w9"}}

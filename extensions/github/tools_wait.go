@@ -66,7 +66,7 @@ func peerComments(b *bound) extension.Dependency {
 // route's selfAuthored, from the filter's Work and issue number.
 func (f dependencyFilter) peer(p CommentPayload) bool {
 	a := p.Agent
-	if a == nil || p.Edited || p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
+	if a == nil || p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
 		return false
 	}
 	return a.Work != "" && a.Work != f.Work
@@ -103,10 +103,11 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 		}
 		return false
 	case "pr_comment":
-		// A new comment, review or thread reply on the PR (not an edit), from
-		// anyone but the waiting Work itself.
+		// A new comment, review or thread reply on the PR (not another
+		// version of one already seen), from anyone but the waiting Work
+		// itself.
 		var p CommentPayload
-		return e.Data.Schema == SchemaComment && json.Unmarshal(e.Data.Data, &p) == nil && p.Kind != KindIssue && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && !p.Edited && (p.Agent == nil || p.Agent.Work == "" || p.Agent.Work != f.Work)
+		return e.Data.Schema == SchemaComment && !e.Revises && json.Unmarshal(e.Data.Data, &p) == nil && p.Kind != KindIssue && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo) && (p.Agent == nil || p.Agent.Work == "" || p.Agent.Work != f.Work)
 	case "issue":
 		var p IssuePayload
 		return e.Data.Schema == SchemaIssue && json.Unmarshal(e.Data.Data, &p) == nil && p.Number == f.Number && strings.EqualFold(p.Repo, f.Repo)
@@ -119,7 +120,7 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 			(f.Work == "" || p.Work != f.Work) && (f.Since == nil || !e.OccurredAt.Before(*f.Since))
 	case "peer":
 		var p CommentPayload
-		return e.Data.Schema == SchemaComment && json.Unmarshal(e.Data.Data, &p) == nil && f.peer(p)
+		return e.Data.Schema == SchemaComment && !e.Revises && json.Unmarshal(e.Data.Data, &p) == nil && f.peer(p)
 	case "unscheduled":
 		// The open issue seen without its scheduled label.
 		var p IssuePayload

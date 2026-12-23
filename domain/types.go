@@ -101,6 +101,13 @@ type Event struct {
 	// own (a span link); it grants nothing, and the host drops one that
 	// isn't valid (observability.ParseTraceParent).
 	TraceParent string `json:",omitempty"`
+	// Revises says the Event observes an item (extension.Observation) the
+	// host accepted another version of before under the same CorrelationKey,
+	// so the item is not new to whoever owns that key: false is the first
+	// the host heard of it there, whatever the source says of its age.
+	// Versions are not ordered, so this one may be the older. The host sets
+	// it when it accepts the observation, never from the source.
+	Revises bool `json:",omitempty"`
 }
 
 // AcceptedEvent adds storage metadata without changing the immutable envelope.

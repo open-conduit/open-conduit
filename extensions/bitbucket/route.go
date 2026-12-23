@@ -17,9 +17,9 @@ import (
 // Route is the deterministic `bitbucket` route handler: it selects input for
 // existing Work and never creates Work (a PR belongs to its tracker issue's
 // Work; an unowned PR is only observed). Input: closes and merges, finished
-// checks, human comments and other agents' comments; never edits, bot
-// comments, this Work's own notes, open-state updates or pending checks. This
-// Work's own notes are kept in its history (DeliverNone).
+// checks, human comments and other agents' comments; never edits of comments
+// already seen, bot comments, this Work's own notes, open-state updates or
+// pending checks. This Work's own notes are kept in its history (DeliverNone).
 type Route struct{}
 
 var _ extension.RouteHandler = Route{}
@@ -76,8 +76,8 @@ func (Route) Match(_ context.Context, in extension.RouteInput) (extension.RouteD
 		if json.Unmarshal(e.Data.Data, &p) != nil {
 			return extension.Skip("the comment data is unreadable"), nil
 		}
-		if p.Edited {
-			return extension.Skip("an edited comment is not news"), nil
+		if e.Revises {
+			return extension.Skip("another version of a comment already seen is not news"), nil
 		}
 		if e.Type == TypeCommentAgent && selfAuthored(p.Agent, in.Work) {
 			if p.Agent.Work == "" {

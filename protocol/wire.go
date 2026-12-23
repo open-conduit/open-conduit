@@ -83,10 +83,15 @@ type Event struct {
 	// with: an ingress may keep a delivery's, so the run links to the
 	// sender's trace. The host drops one that isn't valid.
 	TraceParent string `json:"trace_parent,omitempty"`
+	// Revises says the Event observes an item the host accepted another
+	// version of before under the same correlation key; without it, this is
+	// the first the host heard of the item there. The host sets it, as it
+	// sets Actor.
+	Revises bool `json:"revises,omitempty"`
 }
 
 func FromEvent(e domain.Event) Event {
-	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent}
+	out := Event{ID: string(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: string(e.CausationID), WorkID: string(e.WorkID), ExecutionID: string(e.ExecutionID), Data: FromPayload(e.Data), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises}
 	if e.CorrelationKey != nil {
 		k := fromKey(*e.CorrelationKey)
 		out.CorrelationKey = &k
@@ -94,7 +99,7 @@ func FromEvent(e domain.Event) Event {
 	return out
 }
 func (e Event) Domain() domain.Event {
-	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent}
+	out := domain.Event{ID: domain.ID(e.ID), Type: e.Type, Source: e.Source, DeliveryID: e.DeliveryID, OccurredAt: e.OccurredAt, ReceivedAt: e.ReceivedAt, CausationID: domain.ID(e.CausationID), WorkID: domain.ID(e.WorkID), ExecutionID: domain.ID(e.ExecutionID), Data: e.Data.Domain(), Actor: e.Actor, Via: e.Via, TraceParent: e.TraceParent, Revises: e.Revises}
 	if e.CorrelationKey != nil {
 		k := e.CorrelationKey.domain()
 		out.CorrelationKey = &k

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1300,5 +1301,94 @@ func TestIngressPageTimeoutBoundsOnlyThePush(t *testing.T) {
 	}
 	if len(store.deadlines) == 0 || slices.Contains(store.deadlines, true) {
 		t.Fatalf("acceptance ran under the page timeout: %v", store.deadlines)
+	}
+}
+
+// TestIngressMarksARevisedItem: an Event says whether another version of its
+// item was accepted before, by either transport and across an absence; the
+// source's own word for it is not taken.
+func TestIngressMarksARevisedItem(t *testing.T) {
+	ctx := context.Background()
+	db, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), &ingressClock{at: ingressTime})
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	registerIngress(t, r, "source_a", source, f)
+	scan := 0
+	reconcile := func(os ...extension.Observation) []domain.AcceptedEvent {
+		t.Helper()
+		scan++
+		f.pages[""] = extension.Snapshot{ScanID: fmt.Sprint("scan_", scan), Complete: true, Observations: os}
+		var changed []domain.AcceptedEvent
+		for _, a := range reconcilePage(t, r, "source_a").Accepted {
+			if a.Event.Type == changedFamily {
+				changed = append(changed, a)
+			}
+		}
+		return changed
+	}
+	push := func(o extension.Observation) []domain.AcceptedEvent {
+		t.Helper()
+		f.pushed = extension.PushResult{Observations: []extension.Observation{o}}
+		got, err := r.Push(ctx, "source_a", extension.Delivery{ID: "d", ReceivedAt: ingressTime})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	check := func(what string, got []domain.AcceptedEvent, want bool) {
+		t.Helper()
+		if len(got) != 1 || got[0].Event.Revises != want {
+			t.Fatalf("%s: want one Event with Revises %v: %+v", what, want, got)
+		}
+	}
+	version := func(item, v string) extension.Observation { return fixtureObservation(source, item, v) }
+	claims := version("a", "v1")
+	claims.Event.Revises = true
+	check("first seen by a scan, whatever the source says", reconcile(claims), false)
+	check("changed", reconcile(version("a", "v2")), true)
+	check("the first version again", push(version("a", "v1")), false)
+	check("first seen by a push", push(version("b", "v1")), false)
+	check("changed since the push", reconcile(version("a", "v2"), version("b", "v2")), true)
+	reconcile(version("a", "v2")) // b is absent
+	check("listed again, changed", reconcile(version("a", "v2"), version("b", "v3")), true)
+
+	// An item whose key changed is new to the new key's owner, once.
+	rekeyed := func(v string) extension.Observation {
+		o := version("a", v)
+		o.Event.CorrelationKey = &domain.CorrelationKey{Source: source.Namespace, ExternalID: "elsewhere"}
+		return o
+	}
+	check("first seen under another key", push(rekeyed("v4")), false)
+	check("changed under that key", push(rekeyed("v5")), true)
+	check("changed under its own", push(version("a", "v6")), true)
+
+	// An item accepted before first versions were kept is known by its head.
+	reconcile(version("a", "v2"), version("b", "v3"), version("c", "v1"))
+	ns := fmt.Sprintf("core.ingress.%x", sha256.Sum256(fmt.Appendf(nil, "%d:%s", len(source.Namespace), source.Namespace)))
+	if err := db.Transact(ctx, storage.Guard{Now: ingressTime}, func(tx storage.Tx) error {
+		rows, err := tx.List(ns, "item/")
+		if err != nil {
+			return err
+		}
+		if len(rows) != 4 {
+			return fmt.Errorf("%d first versions kept, want 4", len(rows))
+		}
+		for _, row := range rows {
+			if err := tx.Delete(ns, row.Key); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check("changed since the upgrade", push(version("c", "v2")), true)
+	check("rekeyed since the upgrade", push(rekeyed("v7")), false)
+
+	// Only an observation revises an item.
+	e := version("z", "v1").Event
+	e.Revises = true
+	if a, _, err := r.Accept(ctx, "scope_a", e); err != nil || a.Event.Revises {
+		t.Fatalf("a claimed revision was kept: %+v %v", a, err)
 	}
 }

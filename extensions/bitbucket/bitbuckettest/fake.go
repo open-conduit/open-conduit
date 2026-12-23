@@ -107,6 +107,17 @@ func (f *Fake) AddComment(pr int, user, body string) *Comment {
 	return c
 }
 
+// EditComment changes a comment's body now.
+func (f *Fake) EditComment(id int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.Comments {
+		if c.ID == id {
+			c.Body, c.Updated = body, f.Now().UTC()
+		}
+	}
+}
+
 // SetStatus sets a commit status.
 func (f *Fake) SetStatus(sha, key, state, url string) {
 	f.mu.Lock()

@@ -195,6 +195,18 @@ func (f *Fake) AddComment(key, author, body string) *Comment {
 	return c
 }
 
+// EditComment changes a comment's body now.
+func (f *Fake) EditComment(id string, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, c := range f.Comments {
+		if c.ID == id {
+			c.Body, c.Updated = body, f.Now().UTC()
+			f.Issues[c.Issue].Updated = c.Updated
+		}
+	}
+}
+
 // Snapshot returns an issue's labels, status name and comments.
 func (f *Fake) Snapshot(key string) (labels []string, status string, comments []Comment) {
 	f.mu.Lock()
