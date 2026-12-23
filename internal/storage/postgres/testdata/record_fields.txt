@@ -1,4 +1,4 @@
-format 3
+format 4
 AcceptedEvent.Disposition string
 AcceptedEvent.Event struct
 AcceptedEvent.Event.Actor string
@@ -14,6 +14,7 @@ AcceptedEvent.Event.ExecutionID string
 AcceptedEvent.Event.ID string
 AcceptedEvent.Event.OccurredAt struct
 AcceptedEvent.Event.ReceivedAt struct
+AcceptedEvent.Event.Revises bool
 AcceptedEvent.Event.Source string
 AcceptedEvent.Event.TraceParent string
 AcceptedEvent.Event.Type string
@@ -123,6 +124,7 @@ Timer.Event.ExecutionID string
 Timer.Event.ID string
 Timer.Event.OccurredAt struct
 Timer.Event.ReceivedAt struct
+Timer.Event.Revises bool
 Timer.Event.Source string
 Timer.Event.TraceParent string
 Timer.Event.Type string

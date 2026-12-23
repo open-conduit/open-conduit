@@ -44,6 +44,13 @@ func getJSON(tx storage.Tx, ns, key string, value any) error {
 // declarations and derived-event budgets are caller responsibilities. It joins
 // the caller's event/KV/timer/wait transaction and does not acknowledge a commit.
 func AcceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.AcceptedEvent, bool, error) {
+	// Only an ingress observation revises an item (acceptObservationInTx).
+	event.Revises = false
+	return acceptInTx(tx, scopeID, event)
+}
+
+// acceptInTx is AcceptInTx for an Event whose Revises the host has set.
+func acceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.AcceptedEvent, bool, error) {
 	fail := func(err error) (domain.AcceptedEvent, bool, error) { return domain.AcceptedEvent{}, false, err }
 	resolved, err := resolveScope(tx, event, scopeID)
 	if err != nil {

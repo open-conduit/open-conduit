@@ -56,6 +56,10 @@ export const Event = t.object(
     // The W3C traceparent of the request that caused the Event, when the
     // host accepted one with it.
     trace_parent: t.optional(t.string()),
+    // Whether the Event observes an item the host accepted another version of
+    // before under the same correlation key; absent, this is the first the
+    // host heard of the item there. The host sets it.
+    revises: t.optional(t.boolean()),
   },
   open,
 );

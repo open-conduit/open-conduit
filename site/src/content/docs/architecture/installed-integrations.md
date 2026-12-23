@@ -21,7 +21,7 @@ Besides GitHub, Open Conduit ships adapters for Linear and Jira (trackers), Bitb
   - It must have no skip label, and a required label when any are configured.
   - It must not carry the claimed label, unless it is a reopened generation.
   - An optional route `match` on attributes (labels, status, title, team, project, priority, assignee, components, custom fields) selects issues per route.
-  - Input: closes, human comments and other Works' agent comments; never edits, bot comments or the Work's own notes.
+  - Input: closes, human comments and other Works' agent comments; never edits of comments already seen (one edited before it was first seen is new), bot comments or the Work's own notes.
   - An operator's `<type>.claim.requested` overrides the policy. For GitHub this is the entry's `claim` action, accepted under `core.action`.
 - **Projector.** It is level-triggered from durable Work state:
   - Labels: claimed while owned, plus at most one of the help, review or done labels, none while an attempt runs. The claimed label comes off once completed Work's issue is closed: admission never claims a closed issue, and a reopening starts a new generation, which is claimed again. Failed and cancelled Work keep it.
@@ -42,7 +42,7 @@ The runtime holds no tracker vocabulary. Labels and transitions exist only in th
 - **Connection.** `api_url` and `agent_account`. The secret is `token`: a personal key, or `lin_oauth_…` sent as a bearer token.
 - **Entry.** `teams` and `states` (claim-from state types or names; default unstarted, started), plus the kit's fields.
 - **Rate limits and credentials.** A `RATELIMITED` answer pauses the client until `X-RateLimit-Requests-Reset`. A 401 re-resolves the token once.
-- **Marks.** Linear drops HTML comments, so a comment carries a visible line `*open-conduit work=… intent=…*`. The line is visible in Linear: a provisional decision, not yet checked against how Linear renders it.
+- **Marks.** Linear drops HTML comments, so a comment carries a visible line `*open-conduit work=… intent=…*`. The line is visible in Linear: a provisional decision, not yet checked against how Linear renders it. Only the comment's last line counts, and only unquoted, so a person who quotes an agent's comment writes their own.
 - **Webhooks.** `Linear-Signature` (hex HMAC-SHA256), a ten-minute replay window on the signed `webhookTimestamp` (a delivery without one, or dated more than ten minutes ahead, is refused) and `Linear-Delivery` as the identity. `manage_webhook` creates a team's hook, or an all-public-teams hook for several teams. That needs a workspace admin. Linear cannot change a hook's teams once it is made, so a hook at the entry's URL scoped otherwise (a team was added, or one was made by hand for another team) is replaced: the right one is made, then the other deleted.
 - **Labels.** A missing managed label is created on first use.
 
@@ -66,7 +66,7 @@ The runtime holds no tracker vocabulary. Labels and transitions exist only in th
 
 - **Families.** `bitbucket.pull_request.open|closed|merged`, `bitbucket.comment.*`, `bitbucket.checks.pending|passed|failed` (commit statuses, with the preview URL from `preview_pattern`) and the one-shot `bitbucket.delivery`.
 - **Correlation.** A PR is keyed to its tracker issue in the tracker entry's namespace (`tracker {namespace, keys}`). The issue comes from the branch (`agent/issue/KEY`, the claude-code `agent/{key}` branch) first, then from a key in the title or description, and the key uses the issue generation current at the PR's creation. The generation comes from the reopened generations' Work the tracker keeps in the scope (`bitbucket.StoreGenerations`, below). Otherwise the PR keeps `pr/N`.
-- **Route** (`bitbucket`). It never creates Work. Input: merges, closes, finished checks, human comments and other agents' comments. A comment marked as the Work's own is kept in its history (`GET /v1/events?work_id=…`) and is never input.
+- **Route** (`bitbucket`). It never creates Work. Input: merges, closes, finished checks, human comments and other agents' comments, edits of comments already seen excepted. A comment marked as the Work's own is kept in its history (`GET /v1/events?work_id=…`) and is never input.
 - **Tools.** `bitbucket.context`, `.pr.list`, `.pr.view`, `.pr.create` (idempotent by state: an open PR from the branch is the answer; the body gets the issue reference `issue_ref`), `.pr.comment` and `.pr.reply`. `.pr.list` and `.checks` without a number keep only PRs the correlation above gives this Work's issue, since Bitbucket's text search for `PROJ-1` also finds a mention of `PROJ-12`. The comment tools use the outbox with an invisible Markdown mark. `.checks` completes the set.
 - **Webhooks.** `X-Hub-Signature` HMAC, `X-Event-Key`, and `X-Request-UUID` as the identity. Pagination never follows a link off the configured API.
 

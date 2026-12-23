@@ -1091,3 +1091,81 @@ func TestGitHubProjectionPassReadsTheLiveAndChanged(t *testing.T) {
 		}
 	}
 }
+
+// TestGitHubCommentEditedBeforeItIsSeenIsInput: with no push delivery, a
+// comment whose author fixes a typo before the next reconcile reaches the
+// agent, once, and is acknowledged; an edit of one already seen does not, nor
+// an original that arrives after its edit. An
+// edited comment asks for no action, since its author may not be its editor.
+func TestGitHubCommentEditedBeforeItIsSeenIsInput(t *testing.T) {
+	e := newGitHubEnv(t)
+	fk := e.fake
+	acts := 0
+	e.act = func(context.Context, extension.ActRequest) (extension.ActResult, error) {
+		acts++
+		return extension.ActResult{Added: true}, nil
+	}
+	n := fk.OpenIssue("Header", "", ghAlice)
+	e.reconcile()
+	e.route()
+	w, ok := e.workFor("issue/" + strconv.Itoa(n))
+	if !ok {
+		t.Fatal("the issue was not claimed")
+	}
+	heard := func(want int) {
+		t.Helper()
+		e.reconcile()
+		e.route()
+		got := 0
+		for _, typ := range e.queued(w.ID) {
+			if typ == gh.TypeCommentHuman {
+				got++
+			}
+		}
+		if got != want {
+			t.Fatalf("%d comments reached the agent, want %d", got, want)
+		}
+	}
+	early := fk.AddComment(n, ghAlice, "make it bleu")
+	e.clock.Add(time.Minute)
+	fk.EditComment(early, "/answer approve")
+	heard(1)
+	e.converge()
+	if acts != 0 || fk.Reactions(early)["+1"] != 1 {
+		t.Fatalf("an edited comment: %d acts, reactions %v", acts, fk.Reactions(early))
+	}
+	e.clock.Add(time.Minute)
+	fk.EditComment(early, "make it dark blue")
+	heard(1)
+	seen := fk.AddComment(n, ghAlice, "and bold")
+	heard(2)
+	e.clock.Add(time.Minute)
+	fk.EditComment(seen, "and bolder")
+	heard(2)
+
+	// The original's webhook arrives after its edit was accepted.
+	late := fk.AddComment(n, ghAlice, "/answer aprove")
+	original := fk.CommentHook("created", late)
+	e.clock.Add(time.Minute)
+	fk.EditComment(late, "approve it")
+	heard(3)
+	if code := e.deliver("issue_comment", "late", original); code != http.StatusAccepted {
+		t.Fatalf("the late webhook: %d", code)
+	}
+	heard(3)
+	e.converge()
+	if acts != 0 {
+		t.Fatalf("a comment's superseded original asked for %d acts", acts)
+	}
+
+	// A comment on a PR nobody linked is new to the issue it is linked to.
+	pr := fk.OpenPull("Fix it", "", "fix", "aaa1111", ghAlice)
+	moved := fk.AddComment(pr, ghAlice, "see the header too")
+	heard(3)
+	e.clock.Add(time.Minute)
+	fk.DescribePull(pr, "Closes #"+strconv.Itoa(n))
+	heard(4)
+	e.clock.Add(time.Minute)
+	fk.EditComment(moved, "see the footer too")
+	heard(4)
+}

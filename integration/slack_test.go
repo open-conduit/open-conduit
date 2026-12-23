@@ -1964,3 +1964,43 @@ func TestSlackMessageRestartsAThreadWhoseRunFailedPermanently(t *testing.T) {
 		return err
 	})
 }
+
+// slackFaults are the errors Slack documents as passing faults of its own.
+var slackFaults = []string{"service_unavailable", "internal_error", "fatal_error"}
+
+// TestSlackReplySurvivesABriefFault: a reply Slack answers with a fault of
+// its own is not failed. Once the search delay shows it isn't in the thread
+// it is posted again, and one that was posted despite the fault is found.
+func TestSlackReplySurvivesABriefFault(t *testing.T) {
+	for _, code := range slackFaults {
+		for mode, posted := range map[string]int{"refuse:": 0, "posted:": 1} {
+			t.Run(mode+code, func(t *testing.T) {
+				e := newSlackEnv(t, "", sl.IngressOptions{})
+				root := e.fake.Post(slChannel, slAlice, "Password reset email never arrives")
+				e.sync()
+				e.reconcile()
+				e.route()
+				w, _ := e.workFor(root)
+				e.finishAttempt(e.startAttempt(w.ID), domain.WorkReady, "Resent it.")
+				e.fake.FailNextPost(mode + code)
+				if res, err := e.projector.Converge(context.Background(), 50); err != nil || res.Failed != 0 || !slices.Contains(res.Codes, "reply:slack_"+code) {
+					t.Fatalf("fault: %+v %v", res, err)
+				}
+				if got := len(e.fake.AgentReplies(slChannel, root)); got != posted {
+					t.Fatalf("Slack holds %d replies after the fault, want %d", got, posted)
+				}
+				if res := e.converge(); res.Posted+res.Recovered+res.Failed != 0 {
+					t.Fatalf("settled before the search delay: %+v", res)
+				}
+				e.clock.Add(31 * time.Second)
+				if res := e.converge(); res.Posted != 1-posted || res.Recovered != posted {
+					t.Fatalf("after the search delay: %+v", res)
+				}
+				e.clock.Add(time.Hour)
+				if e.converge(); len(e.fake.AgentReplies(slChannel, root)) != 1 {
+					t.Fatalf("Slack holds %d replies", len(e.fake.AgentReplies(slChannel, root)))
+				}
+			})
+		}
+	}
+}

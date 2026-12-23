@@ -422,7 +422,7 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 	}
 	ts, err := p.o.Client.PostMessage(ctx, post)
 	var limit *RateLimitError
-	var refused *APIError
+	refused, isRefused := refusedBy(err)
 	switch {
 	case errors.As(err, &limit), errors.Is(err, ErrCredential):
 		// Refused before Slack published anything: not ambiguous.
@@ -430,11 +430,12 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 			return IntentAttempted, e
 		}
 		return IntentPending, err
-	case errors.As(err, &refused):
-		// Slack answered ok:false; nothing was posted.
+	case isRefused:
+		// Slack refused the post; nothing was posted.
 		return p.finishWith(ctx, key, IntentFailed, "", refused.Code, refused.Detail, false)
 	case err != nil:
-		// Ambiguous: the marker search decides after SearchDelay.
+		// Ambiguous (a lost answer, or a fault of Slack's own): the marker
+		// search decides after SearchDelay.
 		return IntentAttempted, err
 	}
 	if p.o.AfterPost != nil {

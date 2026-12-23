@@ -153,8 +153,18 @@ func TestRouteInputSelection(t *testing.T) {
 	if d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "try again"}), work); d.Renew {
 		t.Fatal("a comment by an author nobody admitted renewed spent retries")
 	}
-	if comment(gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Edited: true}) {
+	early := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Edited: true})
+	if !match(t, scope, early, work).Match {
+		t.Fatal("a comment edited before it was first seen not delivered")
+	}
+	early.Event.Revises = true
+	if match(t, scope, early, work).Match {
 		t.Fatal("edit delivered as new input")
+	}
+	late := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x"})
+	late.Event.Revises = true
+	if match(t, scope, late, work).Match {
+		t.Fatal("an original accepted after its edit delivered as new input")
 	}
 	if comment(gh.TypeCommentBot, gh.CommentPayload{Kind: gh.KindIssue, Body: "beep"}) {
 		t.Fatal("unmarked bot comment delivered")
@@ -378,7 +388,7 @@ func TestRouteClaimsPullRequests(t *testing.T) {
 		"builder's reply":    {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReviewComment, Number: 7, Body: "fixed", Agent: &gh.Agent{Work: "work/3"}}, true},
 		"own review":         {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReview, Number: 7, Body: "please rename", Agent: &gh.Agent{Work: "work/r7"}}, false},
 		"own inline comment": {gh.TypeCommentAgent, gh.CommentPayload{Kind: gh.KindReviewComment, Number: 7, Body: "here", Agent: &gh.Agent{Work: "work/r7"}}, false},
-		"edit":               {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "x", Edited: true}, false},
+		"edited unseen":      {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "x", Edited: true}, true},
 		"empty review":       {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindReview, Number: 7, State: "APPROVED"}, false},
 		"unmarked bot":       {gh.TypeCommentBot, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "deployed"}, false},
 		"conversation":       {gh.TypeCommentHuman, gh.CommentPayload{Kind: gh.KindPullRequest, Number: 7, Body: "looks close"}, true},

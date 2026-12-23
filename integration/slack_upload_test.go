@@ -116,9 +116,8 @@ func TestSlackUploadIsOnceAndWithinTheEntrysLimits(t *testing.T) {
 		t.Fatalf("file shared twice: %+v", res)
 	}
 
-	// The share is refused without being made: the same file is shared
-	// once the search delay shows it isn't in the thread.
-	e.fake.FailNextComplete("refuse:internal_error")
+	// A refusal to share is final.
+	e.fake.FailNextComplete("refuse:is_archived")
 	if _, err := call(sl.OpUpload, "u3", slFile(slPNG+"d")); !errors.As(err, &op) || op.Code != "slack_refused" {
 		t.Fatalf("refusal: %v", err)
 	}
@@ -227,5 +226,35 @@ func TestSlackUploadTakesAFileByReference(t *testing.T) {
 	}
 	if _, err := slUploadCall(t, e, w, attempt)(sl.OpUpload, "u2", input); !errors.As(err, &op) || op.Code != "unsupported" {
 		t.Fatalf("a file by reference without the host's store: %v", err)
+	}
+}
+
+// A share Slack answers with a fault of its own is unconfirmed, not refused:
+// the same file is shared once the search delay shows it isn't in the thread.
+func TestSlackUploadSurvivesABriefFault(t *testing.T) {
+	for _, code := range slackFaults {
+		t.Run(code, func(t *testing.T) {
+			e := newSlackEnv(t, `,"uploads":{"max_bytes":64,"media_types":["image/png"]}`, sl.IngressOptions{})
+			root := e.fake.Post(slChannel, slAlice, "The login page looks broken")
+			e.sync()
+			e.reconcile()
+			e.route()
+			w, _ := e.workFor(root)
+			call := slUploadCall(t, e, w, e.startAttempt(w.ID))
+			// Nothing is reserved: the call may simply be made again.
+			e.fake.FailNextReserve(code)
+			var op *extension.OperationError
+			if out, err := call(sl.OpUpload, "u1", slFile(slPNG+"a")); !errors.As(err, &op) || op.Code != "slack_unavailable" {
+				t.Fatalf("reserving: %v %v", out, err)
+			}
+			e.fake.FailNextComplete("refuse:" + code)
+			if out, err := call(sl.OpUpload, "u1", slFile(slPNG+"a")); err != nil || out["state"] != "pending" {
+				t.Fatalf("sharing: %v %v", out, err)
+			}
+			e.clock.Add(31 * time.Second)
+			if res := e.converge(); res.Posted != 1 || len(e.fake.Uploads(slChannel, root)) != 1 {
+				t.Fatalf("after the search delay: %+v", res)
+			}
+		})
 	}
 }

@@ -257,21 +257,21 @@ func TestOwnCommentIsHistory(t *testing.T) {
 	key := domain.CorrelationKey{Source: "jira/acme/proj", ExternalID: "issue/PROJ-7"}
 	for _, c := range []struct {
 		author  string
-		edited  bool
+		revises bool
 		match   bool
 		deliver extension.RouteDelivery
 	}{
 		{author: "w1", match: true, deliver: extension.DeliverNone},
-		{author: "w1", edited: true},
+		{author: "w1", revises: true},
 		{author: "w2", match: true},
 		{author: ""},
 	} {
-		data, _ := json.Marshal(bitbucket.CommentPayload{Agent: &tracker.Agent{Work: c.author}, Edited: c.edited})
-		e := domain.Event{Type: bitbucket.TypeCommentAgent, Source: "bitbucket/acme/app", CorrelationKey: &key, Data: domain.Payload{Data: data}}
+		data, _ := json.Marshal(bitbucket.CommentPayload{Agent: &tracker.Agent{Work: c.author}})
+		e := domain.Event{Type: bitbucket.TypeCommentAgent, Source: "bitbucket/acme/app", CorrelationKey: &key, Data: domain.Payload{Data: data}, Revises: c.revises}
 		d, err := bitbucket.Route{}.Match(context.Background(), extension.RouteInput{Event: domain.AcceptedEvent{Event: e}, Scope: scope,
 			Work: &domain.Work{ID: "w1", CorrelationKeys: []domain.CorrelationKey{key}}})
 		if err != nil || d.Match != c.match || d.Deliver != c.deliver {
-			t.Errorf("a comment by %q (edited %v): %+v %v", c.author, c.edited, d, err)
+			t.Errorf("a comment by %q (revises %v): %+v %v", c.author, c.revises, d, err)
 		}
 	}
 }

@@ -182,8 +182,8 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 		if json.Unmarshal(e.Data.Data, &p) != nil {
 			return extension.Skip("the comment data is unreadable"), nil
 		}
-		if p.Edited {
-			return extension.Skip("an edited comment is not news"), nil
+		if e.Revises {
+			return extension.Skip("another version of a comment already seen is not news"), nil
 		}
 		if e.Type == t.CommentAgent && selfAuthored(p.Agent, in.Work) {
 			if p.Agent.Work == "" {

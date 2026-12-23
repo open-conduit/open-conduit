@@ -126,9 +126,9 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 		return rec.State, nil
 	}
 	uploadURL, file, err := p.o.Client.UploadURL(ctx, in.Name, int(in.Size))
-	var refused *APIError
+	refused, isRefused := refusedBy(err)
 	switch {
-	case errors.As(err, &refused):
+	case isRefused:
 		// Nothing was reserved, let alone shared.
 		return p.finishUpload(ctx, key, IntentFailed, "", refused.Code, false)
 	case err != nil:
@@ -207,13 +207,13 @@ func (p *Projector) share(ctx context.Context, key string, rec uploadRecord) (st
 func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, again bool) (string, error) {
 	err := p.o.Client.CompleteUpload(ctx, rec.File, rec.Title, rec.Channel, rec.Thread)
 	var limit *RateLimitError
-	var refused *APIError
+	refused, isRefused := refusedBy(err)
 	switch {
 	case errors.As(err, &limit), errors.Is(err, ErrCredential):
 		// Refused before Slack shared anything: the same file is shared
 		// once the limit lifts, by the next call or pass.
 		return IntentAttempted, err
-	case errors.As(err, &refused):
+	case isRefused:
 		if again {
 			if found, e := p.shared(ctx, rec); e != nil {
 				return IntentAttempted, e
@@ -223,7 +223,8 @@ func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, 
 		}
 		return p.finishUpload(ctx, key, IntentFailed, rec.File, refused.Code, false)
 	case err != nil:
-		// Ambiguous: the thread decides after SearchDelay.
+		// Ambiguous (a lost answer, or a fault of Slack's own): the thread
+		// decides after SearchDelay.
 		return IntentAttempted, err
 	}
 	if p.o.AfterPost != nil {

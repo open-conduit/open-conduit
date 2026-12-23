@@ -299,9 +299,9 @@ The record moves through these states:
 
 1. `pending`
 2. `attempted`, recorded before `chat.postMessage`
-3. `posted`, or `failed` when Slack answered `ok:false`. Nothing was posted, so it is never retried blindly, and the tool reports `slack_refused` with what Slack said about it (its `response_metadata` messages, such as which block field it refused, made printable and cut to five messages of 300 bytes).
+3. `posted`, or `failed` when Slack refused the post (`ok:false` with any error but the passing faults below). Nothing was posted, so it is never retried blindly, and the tool reports `slack_refused` with what Slack said about it (its `response_metadata` messages, such as which block field it refused, made printable and cut to five messages of 300 bytes).
 
-A rate limit or a credential failure returns the record to `pending`. A lost answer (a network error or 5xx) leaves it `attempted`. After 30 seconds the projector reads the thread and completes the record when it finds the marker, instead of posting again. A reused intent ID with different content is refused (`intent_conflict`).
+A rate limit or a credential failure returns the record to `pending`. A lost answer (a network error or 5xx) leaves it `attempted`, and so does a fault Slack calls its own (`service_unavailable`, `internal_error` or `fatal_error`), since Slack says the last two may come after the post was made. After 30 seconds the projector reads the thread and completes the record when it finds the marker; when it doesn't, it posts again. Request messages and uploads treat these faults the same way. A reused intent ID with different content is refused (`intent_conflict`).
 
 The marker is message metadata: `event_type` `open_conduit_reply`, with payload `{work, execution, intent}` where intent is `i<digest>`. When Slack returns no metadata for the app's messages, the search falls back to the app's bot user, or its bot ID, posting exactly this text, and normalization still recognizes the app's own messages (`bot_user_id`) as agent messages that are never input. That fallback could confuse two identical replies of different intents in one thread. Links are never unfurled.
 

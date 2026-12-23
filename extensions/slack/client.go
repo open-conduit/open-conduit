@@ -51,6 +51,23 @@ func messageGone(err error) bool {
 	return errors.As(err, &a) && (a.Code == "message_not_found" || a.Code == "channel_not_found")
 }
 
+// ambiguousCodes are the errors Slack documents as a passing fault of its
+// own, not an answer to the request: internal_error and fatal_error may
+// come after part of the operation succeeded. no_ts is this client's, for a
+// post Slack accepted without saying where it is.
+var ambiguousCodes = map[string]bool{"service_unavailable": true, "internal_error": true, "fatal_error": true, "no_ts": true}
+
+// refusedBy returns Slack's definitive refusal of a call: nothing was done,
+// and asking again changes nothing. A passing fault (ambiguousCodes) is not
+// one: whether the call took effect is unknown, as when its answer is lost.
+func refusedBy(err error) (*APIError, bool) {
+	var a *APIError
+	if !errors.As(err, &a) || ambiguousCodes[a.Code] {
+		return nil, false
+	}
+	return a, true
+}
+
 // StatusError is a non-2xx HTTP answer that was not a rate limit.
 type StatusError struct {
 	Method string

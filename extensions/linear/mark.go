@@ -11,7 +11,7 @@ import (
 // marked by a line people can read, naming the Work and the intent, by which
 // an ambiguous post is found again.
 var (
-	conduitMark = regexp.MustCompile(`(?m)^[\W_]*open-conduit((?: [a-z]+=[A-Za-z0-9_.:/@-]+)+)[\W_]*$`)
+	conduitMark = regexp.MustCompile(`^(?:[^\w>]|_)*open-conduit((?: [a-z]+=[A-Za-z0-9_.:/@-]+)+)[\W_]*$`)
 	markAttr    = regexp.MustCompile(`([a-z]+)=([A-Za-z0-9_.:/@-]+)`)
 	markValue   = regexp.MustCompile(`^[A-Za-z0-9_.:/@-]{1,200}$`)
 )
@@ -33,10 +33,14 @@ func WithMark(body string, m tracker.Mark) string {
 	return out + "\n"
 }
 
-// ParseMark finds the agent mark a comment carries, if any.
+// ParseMark finds the agent mark a comment carries, if any: its last line,
+// where WithMark puts it, and unquoted. A mark anywhere else is one a person
+// quoted, whose comment is their own.
 func ParseMark(body string) *tracker.Agent {
 	var a *tracker.Agent
-	if m := conduitMark.FindStringSubmatch(body); m != nil {
+	last := strings.TrimSpace(body)
+	last = strings.TrimSpace(last[strings.LastIndexByte(last, '\n')+1:])
+	if m := conduitMark.FindStringSubmatch(last); m != nil {
 		a = &tracker.Agent{}
 		attrs := m[1]
 		if strings.HasPrefix(strings.TrimSpace(m[0]), "_") {

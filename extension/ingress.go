@@ -31,6 +31,9 @@ type Delivery struct {
 // Observation is opaque state with a canonical event for this version. Push and
 // reconcile MUST produce the same Source/DeliveryID for the same change.
 // Version is an equality token, never an ordered counter. ID identifies an item.
+// The host marks the Event of a version accepted after another version of the
+// same item under the same correlation key (domain.Event.Revises), so a route can tell an item's change from
+// one nobody has heard of yet.
 type Observation struct {
 	ID, Version string
 	Event       domain.Event

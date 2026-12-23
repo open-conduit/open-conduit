@@ -433,7 +433,9 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 }
 
 // commentNews selects a human or agent comment for existing Work: new, with
-// text, and not the Work's own. A person's comment renews spent retries
+// text, and not the Work's own. A comment is news once, in the first version
+// the host accepts, edited or not: any other version (domain.Event.Revises) is
+// not, whichever order they arrive in. A person's comment renews spent retries
 // (RouteDecision.Renew) when admit.authors admits them, the authority that
 // starts Work; on a public repository anyone may comment. An agent's never
 // does.
@@ -442,8 +444,8 @@ func (r Route) commentNews(e domain.Event, s Settings, w *domain.Work) extension
 	if json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the comment data is unreadable")
 	}
-	if p.Edited {
-		return extension.Skip("an edited comment is not news")
+	if e.Revises {
+		return extension.Skip("another version of a comment already seen is not news")
 	}
 	if p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
 		return extension.Skip("a review with no text")

@@ -448,7 +448,7 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 			if err := validateObservation(tx, r, observation); err != nil {
 				return err
 			}
-			event, new, err := AcceptInTx(tx, r.source.ScopeID, observation.Event)
+			event, new, err := acceptObservationInTx(tx, r, observation)
 			if err != nil {
 				return err
 			}

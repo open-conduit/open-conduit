@@ -139,9 +139,9 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 	}
 	peer := filter(map[string]any{"kind": "peer", "number": 5, "work": "work/1"})
 	for _, c := range []struct {
-		agent *gh.Agent
-		edit  bool
-		want  bool
+		agent   *gh.Agent
+		revises bool
+		want    bool
 	}{
 		{&gh.Agent{Work: "work/9"}, false, true},
 		{&gh.Agent{Work: "work/1"}, false, false},
@@ -149,8 +149,10 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 		{nil, false, false},
 		{&gh.Agent{Work: "work/9"}, true, false},
 	} {
-		if got := gh.DependencyFilter(peer, ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Agent: c.agent, Edited: c.edit})); got != c.want {
-			t.Fatalf("peer filter on %+v (edited %v) = %v", c.agent, c.edit, got)
+		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Agent: c.agent})
+		e.Revises = c.revises
+		if got := gh.DependencyFilter(peer, e); got != c.want {
+			t.Fatalf("peer filter on %+v (revises %v) = %v", c.agent, c.revises, got)
 		}
 	}
 	// A push is a new head; any other change to the PR (a title, a label) is not.
@@ -159,18 +161,25 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 		t.Fatal("push filter")
 	}
 	// A new comment, review or thread reply on the PR from anyone but the
-	// waiting Work; not an edit, nor a comment on an issue of the same number.
+	// waiting Work; not another version of one already seen, nor a comment on an issue of the same number.
 	comment := filter(map[string]any{"kind": "pr_comment", "repo": repo, "number": 8, "work": "work/me"})
-	for _, c := range []gh.CommentPayload{{Kind: gh.KindPullRequest}, {Kind: gh.KindReview}, {Kind: gh.KindReviewComment, InReplyTo: 4}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/author"}}} {
+	for _, c := range []gh.CommentPayload{{Kind: gh.KindPullRequest}, {Kind: gh.KindPullRequest, Edited: true}, {Kind: gh.KindReview}, {Kind: gh.KindReviewComment, InReplyTo: 4}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/author"}}} {
 		c.Repo, c.Number = repo, 8
 		if !gh.DependencyFilter(comment, ev(gh.SchemaComment, c)) {
 			t.Fatalf("comment filter rejected %+v", c)
 		}
 	}
-	for _, c := range []gh.CommentPayload{{Kind: gh.KindPullRequest, Edited: true}, {Kind: gh.KindIssue}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/me"}}} {
+	for _, c := range []gh.CommentPayload{{Kind: gh.KindIssue}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/me"}}} {
 		c.Repo, c.Number = repo, 8
 		if gh.DependencyFilter(comment, ev(gh.SchemaComment, c)) {
 			t.Fatalf("comment filter accepted %+v", c)
+		}
+	}
+	for _, edited := range []bool{true, false} {
+		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindPullRequest, Repo: repo, Number: 8, Edited: edited})
+		e.Revises = true
+		if gh.DependencyFilter(comment, e) {
+			t.Fatalf("comment filter accepted another version of a comment (edited %v)", edited)
 		}
 	}
 	// The open issue seen without its scheduled label releases a hold; with

@@ -66,6 +66,8 @@ type Server struct {
 	files        map[string]*upload // reserved files by ID
 	fileSeq      int
 	completeMode string
+	// reserveCode is the next files.getUploadURLExternal's error.
+	reserveCode string
 }
 
 // upload is a file reserved with files.getUploadURLExternal.
@@ -81,6 +83,10 @@ type upload struct {
 // FailNextPost does: "lost" shares the file and then answers 500;
 // "refuse:<code>" answers ok:false without sharing it.
 func (s *Server) FailNextComplete(mode string) { s.mu.Lock(); s.completeMode = mode; s.mu.Unlock() }
+
+// FailNextReserve makes the next files.getUploadURLExternal answer ok:false
+// with code.
+func (s *Server) FailNextReserve(code string) { s.mu.Lock(); s.reserveCode = code; s.mu.Unlock() }
 
 // Uploads returns the thread's messages that share a file.
 func (s *Server) Uploads(channel, thread string) []slack.Message {
@@ -270,7 +276,8 @@ func (s *Server) RateLimit(method string, retryAfter, n int) {
 // FailNextPost makes the next chat.postMessage misbehave: "lost" creates the
 // message and then answers 500 (an ambiguous post); "refuse:<code>" answers
 // ok:false without posting, and "refuse:<code>:<message>" also says why, as
-// Slack's response_metadata messages do.
+// Slack's response_metadata messages do; "posted:<code>" creates the message
+// and answers ok:false all the same, as Slack says internal_error may.
 func (s *Server) FailNextPost(mode string) { s.mu.Lock(); s.postMode = mode; s.mu.Unlock() }
 
 // WithholdMetadata makes listings omit message metadata, as for a token or
@@ -721,6 +728,9 @@ func (s *Server) post(r *http.Request) (apiAnswer, int) {
 	if mode == "lost" {
 		return nil, http.StatusInternalServerError
 	}
+	if code, ok := strings.CutPrefix(mode, "posted:"); ok {
+		return apiAnswer{"ok": false, "error": code}, http.StatusOK
+	}
 	return apiAnswer{"ok": true, "channel": p.Channel, "ts": ts}, http.StatusOK
 }
 
@@ -782,6 +792,10 @@ func (s *Server) react(r *http.Request, add bool) apiAnswer {
 func (s *Server) reserve(r *http.Request) apiAnswer {
 	if !s.granted(slack.FilesScope) {
 		return apiAnswer{"ok": false, "error": "missing_scope", "needed": slack.FilesScope}
+	}
+	if code := s.reserveCode; code != "" {
+		s.reserveCode = ""
+		return apiAnswer{"ok": false, "error": code}
 	}
 	length, err := strconv.Atoi(r.Form.Get("length"))
 	if err != nil || length <= 0 || r.Form.Get("filename") == "" {

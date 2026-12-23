@@ -1039,11 +1039,17 @@ func (p *Projector) acknowledge(ctx context.Context, limit int) (int, error) {
 			break
 		}
 		var c CommentPayload
-		if a.RoutedWorkID == "" || json.Unmarshal(e.Data.Data, &c) != nil || c.Edited || c.ID == 0 {
+		if a.RoutedWorkID == "" || e.Revises || json.Unmarshal(e.Data.Data, &c) != nil || c.ID == 0 {
 			next = a.Sequence
 			continue
 		}
-		reaction, err := p.command(ctx, a.RoutedWorkID, c)
+		reaction := ""
+		var err error
+		if !c.Edited {
+			// An edited comment asks for no action: someone other than its
+			// author may have edited it, and the author would be the caller.
+			reaction, err = p.command(ctx, a.RoutedWorkID, c)
+		}
 		if err != nil {
 			// The host could not take the answer now; ask again next pass.
 			if saveErr := p.saveCursor(ctx, next); saveErr != nil {

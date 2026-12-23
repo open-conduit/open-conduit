@@ -118,6 +118,17 @@ func TestMarks(t *testing.T) {
 	if linear.ParseMark("I set open-conduit work=w-1 up yesterday") != nil {
 		t.Fatal("a mention mid-sentence isn't a mark")
 	}
+	// A person quoting the agent's comment writes their own.
+	quote := "> Done.\n>\n> *open-conduit work=w-1 intent=iabc*"
+	for _, body := range []string{quote + "\n\nThis is wrong, please redo it", "Please redo this:\n\n" + quote, "> " + quote,
+		"Done.\n\n*open-conduit work=w-1 intent=iabc*\n\nThis is wrong, please redo it"} {
+		if a := linear.ParseMark(body); a != nil {
+			t.Fatalf("a quoted mark counts: %q -> %+v", body, a)
+		}
+	}
+	if a := linear.ParseMark(linear.WithMark(quote+"\n\nRedone.", tracker.Mark{Work: "w-2"})); a == nil || a.Work != "w-2" {
+		t.Fatalf("an agent quoting another keeps its own mark: %+v", a)
+	}
 	f := lineartest.New("k", "ENG")
 	defer f.Close()
 	f.AddIssue("ENG", 1, "x", "Todo")

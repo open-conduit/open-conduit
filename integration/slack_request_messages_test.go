@@ -260,3 +260,26 @@ func TestSlackRequestMessageNeedsANamedPerson(t *testing.T) {
 		t.Fatal("sent a request that names no Slack person")
 	}
 }
+
+// A request message Slack answers with a fault of its own is sent again once
+// the marker search shows it wasn't, not given up on.
+func TestSlackRequestMessageSurvivesABriefFault(t *testing.T) {
+	for _, code := range slackFaults {
+		t.Run(code, func(t *testing.T) {
+			e := newSlackEnv(t, `,"request_messages":{"enabled":true}`, sl.IngressOptions{})
+			e.scheduled("job/nightly", "deployer")
+			e.offerRequest("job/nightly", &requestFixture{state: extension.RequestOpen, responders: []string{"slack:" + slAlice}})
+			e.fake.FailNextPost("refuse:" + code)
+			e.converge()
+			if _, ms := e.directMessages(slAlice); len(ms) != 0 {
+				t.Fatalf("sent despite the fault: %+v", ms)
+			}
+			e.clock.Add(31 * time.Second)
+			e.converge()
+			e.converge()
+			if _, ms := e.directMessages(slAlice); len(ms) != 1 {
+				t.Fatalf("messages after the fault: %+v", ms)
+			}
+		})
+	}
+}
