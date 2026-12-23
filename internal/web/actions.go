@@ -590,7 +590,9 @@ type dialogView struct {
 	Pinned     string
 	Generation string
 	Ext        *actionView
-	Err        string
+	// Loss is what ending an extension page's session would lose.
+	Loss string
+	Err  string
 }
 
 // confirmPage confirms a control or an extension action: the whole page
@@ -657,6 +659,11 @@ func (s *Server) confirmPage(w http.ResponseWriter, r *http.Request) {
 		} else {
 			d.Title, d.Call = d.Ext.Label, base+"/actions/"+url.PathEscape(d.Ext.Provider)+"/"+url.PathEscape(d.Ext.ID)
 			d.Control = control{ID: "ext", Enabled: true}
+		}
+	case "end-session":
+		d.Title, d.Tone, d.Loss = "End this session?", "danger", s.lossNow(ctx, v)
+		if d.Control, _ = controlOf(controls(v, d.Pinned), "cancel-work"); !d.Control.Enabled {
+			d.Title, d.Err = "This session has ended", "There is nothing left to end. Its conversation stays here."
 		}
 	default:
 		titles := map[string]string{

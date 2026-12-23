@@ -38,6 +38,37 @@
     if (e.target.value.trim() !== "") e.target.form.requestSubmit();
   });
   document.querySelectorAll("textarea[data-grow]").forEach(grow);
+  // What was typed outlives a refusal, and a session that ends under it: it
+  // goes back in the box, or waits for the next session's. It is stored as
+  // it is sent, and forgotten once a page loads without an error.
+  const KEY = "oc:draft:" + location.pathname;
+  const typedIn = "textarea[data-composer], textarea[name=opening]";
+  const draft = {
+    get() { try { return JSON.parse(sessionStorage.getItem(KEY)); } catch (_) { return null; } },
+    set(text, unsent) { try { sessionStorage.setItem(KEY, JSON.stringify({ text, unsent })); } catch (_) { /* no storage, no draft */ } },
+    drop() { try { sessionStorage.removeItem(KEY); } catch (_) { /* nothing kept */ } },
+  };
+  const sayKept = () => {
+    const p = document.querySelector("[data-draft-kept]");
+    const d = draft.get();
+    if (p) p.hidden = !(d && d.unsent);
+  };
+  const restore = () => {
+    const d = draft.get();
+    if (!d) return;
+    if (!d.unsent && !document.querySelector("[data-toast].tone-warn")) { draft.drop(); return; }
+    const t = document.querySelector(typedIn);
+    if (!t || t.form.hidden || t.value) { draft.set(d.text, true); return; }
+    t.value = d.text;
+    draft.drop();
+    grow(t);
+  };
+  document.addEventListener("submit", (e) => {
+    const t = e.target.querySelector(typedIn);
+    if (t && t.value.trim() !== "") draft.set(t.value, false);
+  });
+  restore();
+  sayKept();
   // The message box answers the open question, or messages when there is
   // none: only what it sends is redrawn, so the box takes its placeholder
   // from the redrawn button, and hides when there is nothing to send.
@@ -46,6 +77,11 @@
     if (!t) return;
     const b = t.form.querySelector("[data-live=page-send] button");
     t.form.hidden = !b;
+    if (!b && t.value.trim() !== "" && document.querySelector("[data-draft-kept]")) {
+      draft.set(t.value, true);
+      t.value = "";
+    }
+    sayKept();
     if (!b) return;
     t.placeholder = b.dataset.placeholder;
     t.setAttribute("aria-label", b.dataset.label);

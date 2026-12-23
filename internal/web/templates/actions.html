@@ -11,7 +11,7 @@ else the content of the confirmation page. */}}
     <h2 id="dlg-title">{{.Title}}</h2>
     {{- if .Part}}<button type="button" class="btn btn-quiet btn-icon" data-close aria-label="Close">✕</button>{{end}}
   </header>
-  {{- if and (ne .Action "ext") .W.Ref}}<p class="dialog-lede">{{.W.Title}}</p>{{end}}
+  {{- if and (ne .Action "ext") (ne .Action "end-session") .W.Ref}}<p class="dialog-lede">{{.W.Title}}</p>{{end}}
   {{- if .Err}}
   <p class="callout">{{.Err}}</p>
   <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Close")}}</footer>
@@ -133,6 +133,11 @@ everyone else. */}}
   <label class="field"><span>Reason</span><input name="reason" placeholder="e.g. Superseded by a newer issue" autocomplete="off"></label>
   {{template "endpoint" .}}
   <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Keep the Work")}}<button class="btn btn-danger">Cancel Work</button></footer>
+</form>
+{{- else if eq .Action "end-session"}}
+<form method="post" action="/pages/end">{{template "dialog-hidden" .}}<input type="hidden" name="confirmed" value="1">
+  <p>{{with .Loss}}{{.}} {{end}}The conversation stays here.</p>
+  <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Keep it open")}}<button class="btn btn-danger">End session</button></footer>
 </form>
 {{- else if eq .Action "attach"}}
 <ul class="consequences">

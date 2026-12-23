@@ -1636,6 +1636,11 @@ a.token {
   background: var(--paper);
   max-width: 820px;
 }
+.convo-foot > [data-live] {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
 .convo-foot > :empty {
   display: none;
 }

@@ -2,10 +2,8 @@ package web
 
 import (
 	"encoding/json"
-	"html"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -186,14 +184,9 @@ func TestPageDrawsTheSessionFromItsPanels(t *testing.T) {
 	if strings.Contains(body, `value="start"`) || strings.Contains(body, "not on this page") {
 		t.Fatalf("start or another provider's panel beside an open session:\n%s", body)
 	}
-	// End session opens a confirmation the confirm page knows.
-	end := regexp.MustCompile(`href="([^"]+)"[^>]*>End session<`).FindStringSubmatch(body)
-	if end == nil {
-		t.Fatalf("no End session link:\n%s", body)
-	}
-	confirm := do(s.Handler(addr), "GET", html.UnescapeString(end[1])+"&part=1", nil, s)
-	if confirm.Code != http.StatusOK || !strings.Contains(confirm.Body.String(), "for good") {
-		t.Fatalf("End session confirmation: %d\n%s", confirm.Code, confirm.Body.String())
+	// Nothing would be lost, so End session just ends it.
+	if !strings.Contains(body, `action="/pages/end"`) {
+		t.Fatalf("no End session:\n%s", body)
 	}
 	// The first compose action offered wins: one box, and it answers.
 	if n := strings.Count(body, "<textarea"); n != 1 || strings.Contains(body, `name="action" value="message"`) || !strings.Contains(body, `data-live="page-send"`) {
@@ -492,7 +485,7 @@ func TestPageSaysWhenTheAgentHasNotReadWhatWasSent(t *testing.T) {
 	if got := foot(func(w *client.Work) { w.Inputs = &none }); got != "" {
 		t.Fatalf("nothing unread: %q", got)
 	}
-	if got := foot(func(w *client.Work) { w.Inputs = &one }); !strings.Contains(got, "hasn't read what was last sent") || !strings.Contains(got, "action=cancel-work") {
+	if got := foot(func(w *client.Work) { w.Inputs = &one }); !strings.Contains(got, "hasn't read what was last sent") || !strings.Contains(got, `action="/pages/end"`) {
 		t.Fatalf("unread input: %q", got)
 	}
 	if got := foot(func(w *client.Work) { w.Hold = &client.Hold{Reason: "budget"} }); !strings.Contains(got, "on hold: budget") || !strings.Contains(got, "action=release") {
@@ -500,6 +493,79 @@ func TestPageSaysWhenTheAgentHasNotReadWhatWasSent(t *testing.T) {
 	}
 	if got := foot(func(w *client.Work) { w.Hold, w.State = nil, "running" }); got != "" {
 		t.Fatalf("a running turn takes its input: %q", got)
+	}
+}
+
+// End session just ends a session that loses nothing by it, and says in a
+// line what one would lose before it does.
+func TestPageEndsASession(t *testing.T) {
+	f, s := candidateFake(t)
+	h := s.Handler(addr)
+	back := notesHref + "?session=" + url.QueryEscape(sessionID)
+	end := func(confirmed string) string {
+		w := do(h, "POST", "/pages/end", url.Values{"csrf": {s.csrf}, "work": {sessionID}, "back": {back}, "confirmed": {confirmed}}, s)
+		if w.Code != http.StatusSeeOther {
+			t.Fatalf("end: %d %s", w.Code, w.Body)
+		}
+		return w.Header().Get("Location")
+	}
+	dialog := func() string {
+		return do(h, "GET", "/work/confirm?part=1&action=end-session&back=%2F&id="+url.QueryEscape(sessionID), nil, s).Body.String()
+	}
+	changes := f.candidate.Changes
+
+	// Undecided and approved changes that make no candidate are all lost.
+	if body := get(t, s, notesHref); !strings.Contains(body, "action=end-session") || strings.Contains(body, `action="/pages/end"`) || strings.Contains(body, "cancel-work") {
+		t.Fatalf("a session with changes ends unasked:\n%s", body)
+	}
+	got := dialog()
+	if !strings.Contains(got, "End this session?") || !strings.Contains(got, "The 3 changes you haven&#39;t applied will be dropped. The conversation stays here.") || strings.Contains(got, "consequences") || strings.Contains(got, `name="reason"`) {
+		t.Fatalf("dialog:\n%s", got)
+	}
+	// A page drawn before the proposal still asks.
+	if to := end(""); !strings.HasPrefix(to, "/work/confirm?action=end-session") || len(f.reasons) != 0 {
+		t.Fatalf("ended without asking: %s %q", to, f.reasons)
+	}
+	f.candidate.Changes = changes[:1]
+	if got := dialog(); !strings.Contains(got, "The change you haven&#39;t applied will be dropped.") {
+		t.Fatalf("one change:\n%s", got)
+	}
+	// What was approved and validates can still be applied afterwards.
+	f.candidate.Changes, f.candidate.CandidateHash = changes[:2], "abc"
+	if got := dialog(); !strings.Contains(got, "The change you haven&#39;t approved will be dropped.") {
+		t.Fatalf("one of two is approved:\n%s", got)
+	}
+	f.candidate.Changes = changes[1:2]
+	if body := get(t, s, notesHref); !strings.Contains(body, `action="/pages/end"`) || strings.Contains(body, "action=end-session") {
+		t.Fatalf("asks though nothing is lost:\n%s", body)
+	}
+	// Either way it comes back to the session, not to starting another.
+	if body := between(t, get(t, s, notesHref), `action="/pages/end"`, `</form>`); !strings.Contains(body, `name="back" value="`+back+`"`) {
+		t.Fatalf("where ending goes:\n%s", body)
+	}
+	// A running turn is lost too.
+	w := f.work[sessionID]
+	w.State = "running"
+	f.work[sessionID] = w
+	if got := dialog(); !strings.Contains(got, "The agent is still working and will be stopped. The conversation stays here.") {
+		t.Fatalf("running:\n%s", got)
+	}
+	if to := end("1"); to != back || len(f.reasons) != 1 {
+		t.Fatalf("confirmed: %s %q", to, f.reasons)
+	}
+	w.State = "waiting"
+	f.work[sessionID] = w
+	if to := end(""); to != back || len(f.reasons) != 2 {
+		t.Fatalf("nothing to lose: %s %q", to, f.reasons)
+	}
+	// One that ended meanwhile is left alone.
+	w.State = "completed"
+	f.work[sessionID] = w
+	if to := end(""); to != back || len(f.reasons) != 2 {
+		t.Fatalf("already ended: %s %q", to, f.reasons)
+	}
+	if got := dialog(); !strings.Contains(got, "This session has ended") || strings.Contains(got, "/pages/end") {
+		t.Fatalf("dialog once ended:\n%s", got)
 	}
 }
 
