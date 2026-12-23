@@ -24,7 +24,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `github.issue.release` | `number`, `project`? | take a backlogged issue off the backlog, so it is worked; the result says if something else (a label a person added) still keeps it back |
 | `github.pr.list` | | the issue's PRs, open or not |
 | `github.pr.create` | `title`, `body`, `base`?, `draft`?, `closes_issue`? | open a PR from the issue's branch; its merge closes the issue unless `closes_issue` is `false` |
-| `github.pr.edit` | `number`, `title`?, `body`?, `draft`? | change the title or description of a PR you opened from the issue's branch, or its draft state (`draft: false` marks it ready for review) |
+| `github.pr.edit` | `number`, `title`?, `body`?, `draft`?, `closes_issue`? | change the title or description of a PR you opened from the issue's branch, or its draft state (`draft: false` marks it ready for review). An edit keeps the line that closes the issue on merge unless `closes_issue` is `false`, which takes it out and keeps it out on later edits; `true` puts it back |
 | `github.pr.view` | `number` | a PR and every comment, inline comment and review on it |
 | `github.pr.comment` | `number`, `body` | comment on a PR's conversation |
 | `github.pr.reply` | `number`, `comment_id`, `body` | reply in an inline review thread |

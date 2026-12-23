@@ -97,6 +97,11 @@ func noIssueLink(src Source, body string) error {
 	return nil
 }
 
+// noIssueToClose refuses closes_issue from Work without an issue.
+func noIssueToClose() error {
+	return refuse("no_issue", "closes_issue applies only to Work that owns an issue; this Work's PR closes none")
+}
+
 // ownedList lists the PRs the Work opened, open or not.
 func (t *Tools) ownedList(ctx context.Context, b *bound, repo string) (any, error) {
 	if repo = strings.TrimSpace(repo); repo != "" {
@@ -160,7 +165,7 @@ func (t *Tools) ownedContext(ctx context.Context, b *bound) (any, error) {
 // branch, and takes it only if it carries this Work's marker.
 func (t *Tools) ownedCreate(ctx context.Context, b *bound, in prCreateInput) (any, error) {
 	if in.ClosesIssue != nil {
-		return nil, refuse("no_issue", "closes_issue applies only to Work that owns an issue; this Work's PR closes none")
+		return nil, noIssueToClose()
 	}
 	src, err := t.pullSource(b, in.Repo)
 	if err != nil {

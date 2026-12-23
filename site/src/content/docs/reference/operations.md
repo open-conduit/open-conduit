@@ -437,11 +437,12 @@ Open a PR from this issue's branch, linked to the issue so its merge closes it u
 
 #### `github.pr.edit`
 
-Change the title, description or draft state of an open PR this Work opened.
+Change the title, description or draft state of an open PR this Work opened, or whether its merge closes the issue; an edit keeps the closing line unless closes_issue is false.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `body` | string |  | the new description, in Markdown; not empty, and the link to this Work's issue is kept |
+| `body` | string |  | the new description, in Markdown; not empty, and the link to this Work's issue is kept, closing or not, as the PR has it |
+| `closes_issue` | boolean |  | whether merging the PR closes this Work's issue: false takes the closing line out and later edits keep it out, true puts it back; left out, the PR stays as it is |
 | `draft` | boolean |  | true to mark the PR as a draft, false to mark it ready for review |
 | `number` | integer | yes | the PR to edit: an open one this Work opened |
 | `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
