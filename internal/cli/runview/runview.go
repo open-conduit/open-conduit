@@ -9,9 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // LogArtifact selects the run's log: the first text artifact, else the first.
@@ -27,9 +31,31 @@ func LogArtifact(r client.Run) (client.Artifact, bool) {
 	return client.Artifact{}, false
 }
 
-// Fit truncates or pads to n runes.
+// maxField is the most of one field a view prints.
+const maxField = 4 << 10
+
+// Printable is one line of text from an agent or a service as a terminal
+// only prints it: without escape sequences or other control characters. A
+// tab is a space.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case unicode.IsControl(r):
+			return -1
+		}
+		return r
+	}, ansi.Strip(s))
+}
+
+// plain is free text as the one printable line a field shows.
+func plain(s string) string { return extension.Clip(ansi.Strip(s), maxField) }
+
+// Fit truncates or pads to n runes, as plain text.
 func Fit(s string, n int) string {
-	r := []rune(s)
+	r := []rune(Printable(s))
+	s = string(r)
 	if len(r) > n {
 		if n <= 1 {
 			return string(r[:n])
@@ -73,7 +99,7 @@ func Outcome(r client.Run) string {
 	if r.Outcome.Summary == "" {
 		return r.Outcome.Kind
 	}
-	return r.Outcome.Kind + ": " + r.Outcome.Summary
+	return r.Outcome.Kind + ": " + plain(r.Outcome.Summary)
 }
 
 // TurnTimeLimit is the outcome of a run whose turn ended at its time limit
@@ -124,7 +150,7 @@ func usageText(u *client.Usage) string {
 func Detail(r client.Run, attempts []client.Run, now time.Time) string {
 	var b strings.Builder
 	line := func(k, v string) {
-		if v != "" {
+		if v = plain(v); v != "" {
 			fmt.Fprintf(&b, "  %-18s %s\n", k, v)
 		}
 	}

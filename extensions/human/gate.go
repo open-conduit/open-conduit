@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -79,6 +81,12 @@ func (t *Tools) Gate(ctx context.Context, a extension.Authority, c extension.Gat
 		matched := entry.Config.gates(c.Operation, c.Input.Data, binding, known)
 		if len(matched) == 0 {
 			allowed = true
+			return nil
+		}
+		if key, ok := repeatedKey(c.Input.Data); ok {
+			// Which of the two the operation would read depends on how it
+			// decodes, so no wording shows a person what they'd approve.
+			decided = refuse("ambiguous_input", "%s needs a person's approval, and its input gives %q more than once (upper and lower case count as the same); give each field once and call again", words.subject, clipText(oneLine(key), 100))
 			return nil
 		}
 		rule := gate(matched)
@@ -202,6 +210,59 @@ type Grant struct {
 	Responder string    `json:"responder"`
 	From      time.Time `json:"from"`
 	Until     time.Time `json:"until"`
+}
+
+// repeatedKey is a key an object in data, at any depth, holds more than once
+// under the case folding encoding/json matches fields with.
+func repeatedKey(data json.RawMessage) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	type level struct {
+		seen map[string]bool // nil in an array
+		key  bool            // the next token is a key
+	}
+	var stack []level
+	for {
+		t, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		top := len(stack) - 1
+		if d, ok := t.(json.Delim); ok && (d == '}' || d == ']') {
+			stack = stack[:top]
+			continue
+		}
+		if top >= 0 && stack[top].seen != nil {
+			if stack[top].key {
+				k, _ := t.(string)
+				f := foldKey(k)
+				if stack[top].seen[f] {
+					return k, true
+				}
+				stack[top].seen[f], stack[top].key = true, false
+				continue
+			}
+			stack[top].key = true
+		}
+		switch t {
+		case json.Delim('{'):
+			stack = append(stack, level{seen: map[string]bool{}, key: true})
+		case json.Delim('['):
+			stack = append(stack, level{})
+		}
+	}
+}
+
+// foldKey is k with each rune the least of those it equals under simple case
+// folding, so two keys strings.EqualFold calls equal fold alike.
+func foldKey(k string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		return least
+	}, k)
 }
 
 // requestHash is a call's identity: its operation and its input, with the

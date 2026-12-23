@@ -38,9 +38,7 @@ func newFaulty(t *testing.T, kind string) *faulty {
 	}
 	f.real = filepath.Join(f.dir, "git-wrapper")
 	script := fmt.Sprintf("#!/bin/sh\ncase $FAULT in\nkilled) kill -9 $$;;\nkilled-after) %s \"$@\" >/dev/null 2>&1; kill -9 $$;;\nesac\nexec %s \"$@\"\n", git, git)
-	if err := os.WriteFile(f.real, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeProgram(t, f.real, script)
 	f.install()
 	return f
 }

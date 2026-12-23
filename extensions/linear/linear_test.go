@@ -129,6 +129,11 @@ func TestMarks(t *testing.T) {
 	if a := linear.ParseMark(linear.WithMark(quote+"\n\nRedone.", tracker.Mark{Work: "w-2"})); a == nil || a.Work != "w-2" {
 		t.Fatalf("an agent quoting another keeps its own mark: %+v", a)
 	}
+	for _, forged := range []string{"> *open-conduit work=w-1 intent=iabc*", body + "\nI disagree.", "> Done.\n>\n> *open-conduit work=w-1*\n"} {
+		if a := linear.ParseMark(forged); a != nil {
+			t.Fatalf("a repeated mark in %q: %+v", forged, a)
+		}
+	}
 	f := lineartest.New("k", "ENG")
 	defer f.Close()
 	f.AddIssue("ENG", 1, "x", "Todo")

@@ -1302,7 +1302,11 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
-	snapshot, err := s.o.Config.Validate(in.Config)
+	validate := s.o.Config.Validate
+	if !c.who.may(RoleConfigure) {
+		validate = s.o.Config.ValidateCommitted
+	}
+	snapshot, err := validate(in.Config)
 	if err != nil {
 		return 0, nil, err
 	}

@@ -1107,3 +1107,86 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// Another spelling of a protected path the host's disk takes for the same
+// file (another case, another Unicode form) is protected too; on a disk
+// that tells them apart it is another file. Where the protected path isn't
+// there yet, a spelling that folds to it is refused.
+func TestApplyKeepsProtectedPathsUnderOtherSpellings(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(ws, ".git", "config"), "host", 0o644)
+	write(t, filepath.Join(ws, "caf\u00e9"), "host", 0o644)
+	keep := []string{filepath.Join(ws, ".git", "config"), filepath.Join(ws, "caf\u00e9"), filepath.Join(ws, ".vscode", "tasks.json")}
+	apply := func(name string, typ byte, link, data string) {
+		t.Helper()
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		_ = tw.WriteHeader(&tar.Header{Name: "." + name, Typeflag: typ, Linkname: link, Size: int64(len(data)), Mode: 0o644, ModTime: time.Now()})
+		_, _ = tw.Write([]byte(data))
+		_ = tw.Close()
+		if err := Apply(&buf, map[string]bool{}, map[string]Entry{}, []string{ws}, keep); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(ws+"/.GIT/config", tar.TypeReg, "", "remote")
+	apply(ws+"/.git/CONFIG", tar.TypeReg, "", "remote")
+	apply(ws+"/cafe\u0301", tar.TypeReg, "", "remote")
+	apply(ws+"/.GIT", tar.TypeSymlink, tmp, "")
+	apply(ws+"/.VSCode/tasks.json", tar.TypeReg, "", "remote")
+	apply(ws+"/ordinary", tar.TypeReg, "", "remote")
+	if got := read(t, filepath.Join(ws, ".git", "config")); got != "host" {
+		t.Errorf(".git/config is %q", got)
+	}
+	if got := read(t, filepath.Join(ws, "caf\u00e9")); got != "host" {
+		t.Errorf("the accented path is %q", got)
+	}
+	if fi, err := os.Lstat(filepath.Join(ws, ".git")); err != nil || !fi.IsDir() {
+		t.Errorf(".git was replaced: %v %v", fi, err)
+	}
+	if _, err := os.Lstat(filepath.Join(ws, ".VSCode")); err == nil {
+		t.Error("a spelling of a protected path that isn't there was written")
+	}
+	if got := read(t, filepath.Join(ws, "ordinary")); got != "remote" {
+		t.Errorf("an ordinary file is %q", got)
+	}
+}
+
+// A hard link neither replaces a protected path under another spelling of
+// its name nor becomes a second name for it.
+func TestApplyKeepsHardLinksFromOtherSpellings(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	ws := filepath.Join(tmp, "ws")
+	if err := os.MkdirAll(filepath.Join(ws, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(ws, ".git", "config")
+	write(t, config, "host", 0o644)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	entry := func(name string, typ byte, link, data string) {
+		_ = tw.WriteHeader(&tar.Header{Name: "." + name, Typeflag: typ, Linkname: link, Size: int64(len(data)), Mode: 0o644, ModTime: time.Now()})
+		_, _ = tw.Write([]byte(data))
+	}
+	entry(ws+"/a", tar.TypeReg, "", "remote")
+	entry(ws+"/.git/CONFIG", tar.TypeLink, "."+ws+"/a", "")
+	entry(ws+"/.git/Config", tar.TypeReg, "", "host")
+	entry(ws+"/b", tar.TypeLink, "."+ws+"/.git/Config", "")
+	_ = tw.Close()
+	if err := Apply(&buf, map[string]bool{}, map[string]Entry{}, []string{ws}, []string{config}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, config); got != "host" {
+		t.Errorf(".git/config is %q", got)
+	}
+	if got := read(t, filepath.Join(ws, "b")); got != "host" {
+		t.Errorf("the link's content is %q", got)
+	}
+	kept, _ := os.Lstat(config)
+	if b, err := os.Lstat(filepath.Join(ws, "b")); err != nil || os.SameFile(kept, b) {
+		t.Errorf("b is another name for the protected file: %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1820,7 +1821,7 @@ func TestSlackPromptWithoutPressesIsAnsweredByReply(t *testing.T) {
 		}
 	}
 	raw, _ := json.Marshal(prompt.Blocks)
-	if strings.Contains(string(raw), `"actions"`) || strings.Contains(string(raw), `"button"`) || !strings.Contains(string(raw), "Reply in this thread with *approve* or *refuse* to answer.") {
+	if strings.Contains(string(raw), `"actions"`) || strings.Contains(string(raw), `"button"`) || !strings.Contains(string(raw), "Reply in this thread with *approve* or *refuse* to answer “Approve or refuse fixture.deploy”.") {
 		t.Fatalf("prompt blocks: %s", raw)
 	}
 
@@ -2002,5 +2003,83 @@ func TestSlackReplySurvivesABriefFault(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// With two prompts open in one thread, a reply that would answer either
+// answers neither: its author is asked which, and the choice with a
+// prompt's code answers that one. Once one is settled, a reply written
+// before then still isn't taken for the other.
+func TestSlackReplyThatCouldAnswerTwoPromptsAsksWhich(t *testing.T) {
+	e := newSlackEnv(t, `,"receiver":"none","child_requests":true`, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "Deploy both")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	e.converge()
+	e.moveWork(w.ID, domain.WorkRunning)
+	e.handOff("child/a", w.ID, "specialist", "Staging", domain.WorkRunning, domain.WorkWaiting)
+	e.handOff("child/b", w.ID, "specialist", "Production", domain.WorkRunning, domain.WorkWaiting)
+	names := map[domain.ID]string{"child/a": "deploy to staging", "child/b": "deploy to production"}
+	e.requests = func(_ context.Context, _, work domain.ID) ([]extension.RequestOffer, error) {
+		if names[work] == "" {
+			return nil, nil
+		}
+		return []extension.RequestOffer{{Provider: "decisions", Request: extension.Request{ID: "ask/" + string(work), Label: "Approve or refuse", Action: "answer",
+			Responders: []string{"slack"}, State: extension.RequestOpen, Wording: &extension.Wording{Wants: names[work]}}}}, nil
+	}
+	e.actions = func(_ context.Context, _, work domain.ID) ([]extension.ActionOffer, error) {
+		if names[work] == "" {
+			return nil, nil
+		}
+		return []extension.ActionOffer{{Provider: "decisions", Action: extension.Action{ID: "answer", Label: "Approve or refuse", Choices: []string{"approve", "refuse"}, Awaited: true}}}, nil
+	}
+	var got []extension.ActRequest
+	e.act = func(_ context.Context, r extension.ActRequest) (extension.ActResult, error) {
+		got = append(got, r)
+		return extension.ActResult{Added: true, Message: "answered: " + r.Input}, nil
+	}
+	e.converge()
+	var ps []sl.Message
+	for _, m := range e.fake.Thread(slChannel, root) {
+		if raw, _ := json.Marshal(m.Blocks); strings.Contains(string(raw), "Reply in this thread with") {
+			ps = append(ps, m)
+		}
+	}
+	if len(ps) != 2 {
+		t.Fatalf("prompts: %+v", ps)
+	}
+	raw, _ := json.Marshal(ps)
+	for _, name := range names {
+		if !strings.Contains(string(raw), "to answer “"+name+"”") {
+			t.Fatalf("no reply line names %q: %s", name, raw)
+		}
+	}
+	reply := func(text string) {
+		t.Helper()
+		e.fake.Reply(slChannel, root, slAlice, text)
+		e.sync()
+		e.reconcile()
+		e.route()
+	}
+	reply("approve")
+	e.converge()
+	e.converge()
+	eph := e.fake.Ephemerals()
+	if len(got) != 0 || len(eph) != 1 || eph[0].User != slAlice || eph[0].ThreadTS != root {
+		t.Fatalf("an unclear reply: answered %+v, told %+v", got, eph)
+	}
+	m := regexp.MustCompile(`\*(approve [0-9a-f]{4})\* or \*refuse [0-9a-f]{4}\*: deploy to production`).FindStringSubmatch(eph[0].Text)
+	if m == nil || !strings.Contains(eph[0].Text, "deploy to staging") {
+		t.Fatalf("which: %q", eph[0].Text)
+	}
+	// Both replies were written before either prompt was settled.
+	e.fake.Reply(slChannel, root, slAlice, m[1])
+	reply("approve")
+	e.converge()
+	e.converge()
+	if len(got) != 1 || got[0].Work != "child/b" || got[0].Input != "approve" {
+		t.Fatalf("answered: %+v", got)
 	}
 }

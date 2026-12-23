@@ -237,6 +237,9 @@ type intentRecord struct {
 	// marks one a reply has answered, so later replies are not taken.
 	Replies  *promptReplies `json:"replies,omitempty"`
 	Answered bool           `json:"answered,omitempty"`
+	// SettledAt is when the prompt was Answered or Closed: a reply written
+	// before then may have meant it.
+	SettledAt time.Time `json:"settled_at,omitzero"`
 }
 
 func (p *Projector) get(tx storage.Tx, key string, v any) (bool, error) {

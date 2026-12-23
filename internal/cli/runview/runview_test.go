@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -36,5 +37,28 @@ func TestDetailSaysWhatWasLost(t *testing.T) {
 	r := client.Run{Execution: client.Execution{ID: "r"}, Segments: []client.RunSegment{{OutputError: "the log could not be stored"}, {}}}
 	if got := Detail(r, nil, time.Now()); !strings.Contains(got, "missing output     the log could not be stored\n") {
 		t.Errorf("detail:\n%s", got)
+	}
+}
+
+// Text from an agent or a service is printed as text: no escape sequence or
+// control character of it reaches the terminal, and it can't add a row.
+func TestAgentTextIsPlain(t *testing.T) {
+	bad := "ok\x1b]52;c;cHduZWQ=\x07\x1b[2J\x1b]0;title\x07 done\u009b31m\r\nforged row"
+	r := client.Run{Execution: client.Execution{ID: "r1", State: "failed", ExecutorBinding: "b\nforged", Outcome: &client.Outcome{Kind: "failed", Summary: bad}}, WorkKind: "k\x1b[31m",
+		Workspace: &client.RunWorkspace{Kind: "workspace", Dir: "/tmp", Summary: bad}, Retry: &client.RetryStatus{Blocked: true, BlockedReason: bad}}
+	now := time.Now()
+	for name, out := range map[string]string{"outcome": Outcome(r), "row": Row(r, now), "detail": Detail(r, []client.Run{r}, now)} {
+		if i := strings.IndexFunc(out, func(c rune) bool { return c != '\n' && unicode.IsControl(c) }); i >= 0 {
+			t.Errorf("%s has a control character: %q", name, out)
+		}
+		if name != "detail" && strings.Contains(out, "\n") || strings.Contains(out, "\nforged") {
+			t.Errorf("%s has a forged row: %q", name, out)
+		}
+		if !strings.Contains(out, "ok done") {
+			t.Errorf("%s lost the text: %q", name, out)
+		}
+	}
+	if got := Printable("\t\x1b[1mbold\x1b[0m\x07"); got != " bold" {
+		t.Errorf("printable: %q", got)
 	}
 }

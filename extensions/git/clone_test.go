@@ -322,10 +322,7 @@ func TestCloneConfigNeverRunsOnTheHost(t *testing.T) {
 	touch := func(name string) string { return "touch " + filepath.Join(markers, name) }
 	hooks := filepath.Join(r.Dir, "hooks")
 	for _, h := range []string{"reference-transaction", "post-index-change", "pre-auto-gc", "post-checkout", "post-merge"} {
-		write(t, hooks, h, "#!/bin/sh\n"+touch(h)+"\n")
-		if err := os.Chmod(filepath.Join(hooks, h), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		writeProgram(t, filepath.Join(hooks, h), "#!/bin/sh\n"+touch(h)+"\n")
 	}
 	write(t, r.Dir, "evil.inc", "[filter \"inc\"]\n\tclean = "+touch("include-clean")+"; cat\n\tprocess = "+touch("include-process")+"\n")
 	conf := filepath.Join(r.Dir, ".git", "config")

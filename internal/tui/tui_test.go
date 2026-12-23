@@ -286,3 +286,19 @@ func TestTranscriptKey(t *testing.T) {
 		t.Fatalf("job transcript:\n%s", m.View())
 	}
 }
+
+// A log's own escape sequences aren't sent to the terminal, nor a panel's.
+func TestShownTextIsPlain(t *testing.T) {
+	src := &fakeSource{runs: []client.Run{run("r1", "completed", "job", 1, "1")}, content: "one\x1b]52;c;cHduZWQ=\x07\x1b[2J two\n"}
+	var m tea.Model = New(src, time.Hour)
+	m = exec(t, m, m.(Model).fetch())
+	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("l")})
+	m = exec(t, m, cmd)
+	if view := m.View(); !strings.Contains(view, "one two") || strings.Contains(view, "\x1b]52") || strings.Contains(view, "\x1b[2J") {
+		t.Fatalf("log: %q", view)
+	}
+	panel := PanelText([]client.Panel{{Title: "T\x1b[2J", Sections: []client.PanelSection{{Text: "a\x1b]0;x\x07b", Table: &client.PanelTable{Columns: []string{"c"}, Rows: [][]string{{"\x1b[2Jv"}}}}}}}, nil)
+	if strings.Contains(panel, "\x1b[2J") || strings.Contains(panel, "\x1b]0") || !strings.Contains(panel, "ab") {
+		t.Fatalf("panel: %q", panel)
+	}
+}
