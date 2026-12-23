@@ -54,6 +54,24 @@ const (
 // signatureAsset is the Sigstore bundle signing checksums.txt.
 const signatureAsset = "checksums.txt.sigstore.json"
 
+// FormatsAsset is the release asset saying what formats its binaries store
+// state at (Formats). It only tells people what an upgrade will do; the daemon
+// decides from the state itself.
+const FormatsAsset = "record-formats.json"
+
+// Format is the versions a release stores a backend's state at.
+type Format struct {
+	Schema  uint32 `json:"schema"`
+	Records uint32 `json:"records"`
+}
+
+// Newer says whether state at f is raised by a release that stores it at to.
+func (f Format) Newer(to Format) bool { return to.Schema > f.Schema || to.Records > f.Records }
+
+// Formats is a release's Format by storage backend; nil when the release
+// doesn't say, as those from before FormatsAsset don't.
+type Formats map[string]Format
+
 // ErrUnsigned reports that a release is from before FirstSigned, so there
 // is no signature to prove the release workflow published it.
 var ErrUnsigned = errors.New("the release is from before releases were signed (v" + FirstSigned + "), so it can't be verified")
@@ -65,6 +83,8 @@ type Release struct {
 	Version string
 	// URL is the release's page.
 	URL string
+	// Formats are what it stores state at, nil when that isn't known.
+	Formats Formats
 }
 
 // ErrHomebrew reports that the running binary belongs to a Homebrew cask,
@@ -160,6 +180,10 @@ func (u *Updater) Latest(ctx context.Context) (Release, error) {
 	var body struct {
 		Tag string `json:"tag_name"`
 		URL string `json:"html_url"`
+		// Assets are the release's files.
+		Assets []struct {
+			Name string `json:"name"`
+		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&body); err != nil {
 		return Release{}, fmt.Errorf("checking for a release: %w", err)
@@ -168,10 +192,36 @@ func (u *Updater) Latest(ctx context.Context) (Release, error) {
 		return Release{}, fmt.Errorf("checking for a release: unexpected tag %q", body.Tag)
 	}
 	r := Release{Version: strings.TrimPrefix(body.Tag, "v"), URL: body.URL}
+	for _, a := range body.Assets {
+		if a.Name == FormatsAsset {
+			r.Formats = u.Formats(ctx, r.Version)
+		}
+	}
 	u.mu.Lock()
 	u.latest, u.checked = r, u.now()
 	u.mu.Unlock()
 	return r, nil
+}
+
+// Formats reads what a release stores state at, nil when it doesn't say or
+// can't be asked: that costs a warning, never an upgrade.
+func (u *Updater) Formats(ctx context.Context, version string) Formats {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	data, err := u.fetch(ctx, u.releaseBase(version)+"/"+FormatsAsset, 1<<20)
+	if err != nil {
+		return nil
+	}
+	var f Formats
+	if json.Unmarshal(data, &f) != nil {
+		return nil
+	}
+	return f
+}
+
+// releaseBase is where a release's files are downloaded from.
+func (u *Updater) releaseBase(version string) string {
+	return u.download() + "/" + Repo + "/releases/download/v" + strings.TrimPrefix(version, "v")
 }
 
 // Cached is the last release Latest found, without waiting on the network.
@@ -308,7 +358,7 @@ func (u *Updater) install(ctx context.Context, version string, allowUnsigned boo
 		goarch = goruntime.GOARCH
 	}
 	archive := fmt.Sprintf("open-conduit_%s_%s_%s.tar.gz", version, goos, goarch)
-	base := u.download() + "/" + Repo + "/releases/download/v" + version
+	base := u.releaseBase(version)
 	dir := filepath.Dir(u.Executable)
 
 	sums, err := u.fetch(ctx, base+"/checksums.txt", 1<<20)

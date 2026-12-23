@@ -523,6 +523,7 @@ release-snapshot:
 	@set -eu; host=$$($(GO) env GOOS)_$$($(GO) env GOARCH); \
 		test $$(ls $(RELEASE_DIR)/open-conduit_*.tar.gz | wc -l) -eq 4; \
 		test $$(wc -l < $(RELEASE_DIR)/checksums.txt) -eq 4; \
+		grep -q '"sqlite"' dist/record-formats.json; \
 		(cd $(RELEASE_DIR) && if command -v sha256sum >/dev/null 2>&1; then sha256sum -c checksums.txt; else shasum -a 256 -c checksums.txt; fi); \
 		archive=$$(ls $(RELEASE_DIR)/open-conduit_*_$$host.tar.gz); \
 		version=$$(basename $$archive .tar.gz); version=$${version#open-conduit_}; version=$${version%_$$host}; \

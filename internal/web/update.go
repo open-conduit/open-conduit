@@ -40,6 +40,8 @@ type updateView struct {
 	Brew       string
 	CheckErr   string
 	Restarting string
+	// FirstStart is what the release's first start does that takes a while.
+	FirstStart string
 	// Manual says nothing restarts the daemon here: no service runs it.
 	Manual bool
 }
@@ -78,6 +80,9 @@ func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Latest, v.Homebrew = rel, s.opts.Updates.Homebrew()
 	v.Newer = upgrade.Newer(v.Running, rel.Version)
+	if v.Newer && s.opts.FirstStart != nil {
+		v.FirstStart = s.opts.FirstStart(ctx, rel)
+	}
 	v.Manual = s.opts.Service == nil || !s.opts.Service.Running()
 	if v.Restarting != "" && v.Running == v.Restarting {
 		v.Restarting = ""

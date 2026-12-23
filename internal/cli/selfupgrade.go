@@ -19,7 +19,8 @@ Installs the latest release in place of this open-conduit and the os beside
 it, then restarts the background service so the daemon runs the new version.
 The release's checksums.txt must carry a signature made by its release
 workflow on main, and the archive must match checksums.txt; otherwise
-nothing is installed.
+nothing is installed. When the release changes the stored record format, it
+says how long its first start will take to back up the state.
 
   --check           only say whether a newer release is out
   --version V       install release V (for example 2.0.0) instead of the latest
@@ -40,6 +41,9 @@ type upgradeResult struct {
 	Homebrew  bool   `json:"homebrew,omitempty"`
 	Installed string `json:"installed,omitempty"`
 	Restarted bool   `json:"restarted,omitempty"`
+	// FirstStart is set when the release changes the stored format, so its
+	// first start is slow.
+	FirstStart *FirstStart `json:"first_start,omitempty"`
 }
 
 func (o *operator) selfUpgrade(args []string) int {
@@ -74,6 +78,16 @@ func (o *operator) selfUpgrade(args []string) int {
 	}
 	res.Latest, res.URL = rel.Version, rel.URL
 	res.Newer = upgrade.Newer(o.version, rel.Version)
+	// firstStart notes, and says, what the release's first start will do.
+	firstStart := func(formats upgrade.Formats) {
+		if o.env.State == nil || o.env.State.FirstStart == nil {
+			return
+		}
+		res.FirstStart = o.env.State.FirstStart(ctx, o.stateDir(), formats)
+		if res.FirstStart != nil && !*asJSON {
+			fmt.Fprintln(o.out, res.FirstStart.Notice())
+		}
+	}
 	print := func() int {
 		if *asJSON {
 			enc := json.NewEncoder(o.out)
@@ -93,6 +107,9 @@ func (o *operator) selfUpgrade(args []string) int {
 				fmt.Fprintf(o.out, "open-conduit %s is up to date (latest release %s)\n", o.version, rel.Version)
 			}
 		}
+		if res.Newer {
+			firstStart(rel.Formats)
+		}
 		return print()
 	}
 	target := *want
@@ -104,6 +121,11 @@ func (o *operator) selfUpgrade(args []string) int {
 			return print()
 		}
 		target = rel.Version
+	}
+	if target == rel.Version {
+		firstStart(rel.Formats)
+	} else {
+		firstStart(u.Formats(ctx, target))
 	}
 	install := u.Install
 	if *allowUnsigned {
@@ -135,6 +157,9 @@ func (o *operator) selfUpgrade(args []string) int {
 	if !*asJSON {
 		if restarted {
 			fmt.Fprintf(o.out, "restarted the background service on %s\n", target)
+			if res.FirstStart != nil {
+				fmt.Fprintln(o.out, "follow its first start with open-conduit service status")
+			}
 		} else {
 			fmt.Fprintln(o.out, "no background service is running: restart open-conduit serve, if it runs, to use the new version")
 		}

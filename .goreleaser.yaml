@@ -15,6 +15,7 @@ before:
     # such as setup from github.com/open-conduit/extension-setup, pinned in
     # go.mod. The daemon finds them beside the real binary; one installed in
     # the config directory replaces the bundled copy.
+    - go run ./cmd/open-conduit record-formats dist/record-formats.json
     - scripts/bundle-packages.sh dist/bundled darwin_amd64 darwin_arm64 linux_amd64 linux_arm64
 
 builds:
@@ -90,6 +91,10 @@ release:
   extra_files:
     - glob: ./site/public/openapi/management-v1.json
       name_template: open-conduit-management-v1.openapi.json
+    # What this release stores state at, by backend. `open-conduit upgrade` and
+    # the web view's update page read it to say when the first start will take
+    # and verify a backup (internal/cli/upgrade, FormatsAsset).
+    - glob: ./dist/record-formats.json
 
 # `brew install open-conduit/tap/open-conduit`. Needs the repo
 # open-conduit/homebrew-tap and a HOMEBREW_TAP_TOKEN secret that can push to

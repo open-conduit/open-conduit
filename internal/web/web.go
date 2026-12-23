@@ -41,6 +41,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
 
 // DefaultAddr and DefaultHost are where the view is served unless told
@@ -134,6 +135,9 @@ type Options struct {
 	// for a binary managed some other way) leaves both out, and /update
 	// answers 404.
 	Updates Updates
+	// FirstStart says what the first start of a release will do that takes a
+	// while, "" for nothing; nil never says.
+	FirstStart func(context.Context, upgrade.Release) string
 	// Service restarts the background service after an update; nil (or
 	// one that isn't running) leaves the restart to the operator.
 	Service Service

@@ -205,6 +205,9 @@ type WebRequest struct {
 	// NoUpdates leaves the update page out (--no-updates), for a binary
 	// managed some other way.
 	NoUpdates bool
+	// StateDir is the local daemon's state directory, which the update page
+	// sizes a first start from.
+	StateDir string
 }
 
 // WebSignInPath is where the web view keeps its sign-in, beside the
@@ -235,7 +238,7 @@ func (o *operator) web(args []string) int {
 		fmt.Fprintln(o.errOut, "open-conduit: web is not available in this binary")
 		return 1
 	}
-	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), Name: f.get("name"), PortalURL: f.get("portal-url"), PortalLabel: f.get("portal-label"), ThemeDomain: f.get("theme-domain"), NoShell: *noShell, BarScript: f.get("bar-script"), NoUpdates: *noUpdates}
+	r := WebRequest{Addr: addr, Host: host, SignIn: WebSignInPath(o.stateDir()), URLOnly: urlOnly, Out: o.out, SubjectHeader: f.get("subject-header"), Name: f.get("name"), PortalURL: f.get("portal-url"), PortalLabel: f.get("portal-label"), ThemeDomain: f.get("theme-domain"), NoShell: *noShell, BarScript: f.get("bar-script"), NoUpdates: *noUpdates, StateDir: o.stateDir()}
 	if r.PortalLabel != "" && r.PortalURL == "" {
 		return usageError(o.errOut, "--portal-label names the link --portal-url makes: give the URL too")
 	}
