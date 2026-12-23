@@ -97,9 +97,12 @@ type entrySession struct {
 	// values the session was started with: a change to either starts
 	// it again.
 	digest, secrets string
-	once            sync.Once
-	s               *session
-	err             error
+	// cancel ends the start, which is the entry's and not any one call's.
+	// done closes once it is over, and s and err are set by then.
+	cancel context.CancelFunc
+	done   chan struct{}
+	s      *session
+	err    error
 }
 
 // New returns a bridge.
@@ -370,7 +373,9 @@ func secretsDigest(secrets map[string]string) string {
 
 // session is the entry's session in the call's scope, started on first
 // use, or again when the entry's config or the values of its secrets
-// have changed.
+// have changed. The start is bounded by the entry's timeout and not by the
+// call that caused it: a call that ends stops waiting for it, and the next
+// one finds the server started.
 func (b *Bridge) session(ctx context.Context, h Host, c Call, cfg Config, secrets map[string]string) (*session, error) {
 	key, d, sd := sessionKey(c.Scope, c.Entry), digest(c.Type, c.Config), secretsDigest(secrets)
 	b.mu.Lock()
@@ -379,20 +384,29 @@ func (b *Bridge) session(ctx context.Context, h Host, c Call, cfg Config, secret
 		if es != nil {
 			go es.close()
 		}
-		es = &entrySession{digest: d, secrets: sd}
+		starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Duration(cfg.timeout())*time.Second)
+		es = &entrySession{digest: d, secrets: sd, cancel: cancel, done: make(chan struct{})}
 		b.sessions[key] = es
+		go func(es *entrySession) {
+			defer close(es.done)
+			defer cancel()
+			if es.s, es.err = b.start(starting, h, c, cfg, secrets); es.err == nil {
+				return
+			}
+			b.mu.Lock()
+			if b.sessions[key] == es {
+				delete(b.sessions, key)
+			}
+			b.mu.Unlock()
+		}(es)
 	}
 	b.mu.Unlock()
-	es.once.Do(func() { es.s, es.err = b.start(ctx, h, c, cfg, secrets) })
-	if es.err != nil {
-		b.mu.Lock()
-		if b.sessions[key] == es {
-			delete(b.sessions, key)
-		}
-		b.mu.Unlock()
-		return nil, es.err
+	select {
+	case <-es.done:
+		return es.s, es.err
+	case <-ctx.Done():
+		return nil, refuse("server_unavailable", "the MCP server hadn't started when the call ended: "+ctx.Err().Error())
 	}
-	return es.s, nil
 }
 
 // drop closes a session whose transport failed, so the next call starts
@@ -401,7 +415,7 @@ func (b *Bridge) drop(c Call, s *session) {
 	key := sessionKey(c.Scope, c.Entry)
 	b.mu.Lock()
 	es := b.sessions[key]
-	if es != nil && es.s == s {
+	if es != nil && es.started() == s {
 		delete(b.sessions, key)
 	} else {
 		es = nil
@@ -412,10 +426,20 @@ func (b *Bridge) drop(c Call, s *session) {
 	}
 }
 
-// close stops the session's server, after its start if one is under
-// way, and fences a start that hasn't begun.
+// started is the session once its start is over, and nil until then.
+func (es *entrySession) started() *session {
+	select {
+	case <-es.done:
+		return es.s
+	default:
+		return nil
+	}
+}
+
+// close stops the session's server, ending its start if one is under way.
 func (es *entrySession) close() {
-	es.once.Do(func() { es.err = refuse("server_unavailable", "the entry's server was stopped") })
+	es.cancel()
+	<-es.done
 	if es.s != nil {
 		_ = es.s.close()
 	}
@@ -526,22 +550,25 @@ func (b *Bridge) launch(ctx context.Context, h Host, c Call, cfg Config, secrets
 	// A server's stderr is its log; it isn't kept, since it may print
 	// what it was given.
 	cmd.Stderr = nil
-	if err := startServer(cmd); err != nil {
+	kill, err := startServer(cmd)
+	if err != nil {
+		_ = os.RemoveAll(dir)
 		return nil, refuse("server_unavailable", "the MCP server's command couldn't be started")
 	}
 	exited := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()
+		kill() // what it started and left running
 		_ = os.RemoveAll(dir)
 		close(exited)
 	}()
 	stop := func() error {
-		// Closing stdin asks the server to exit; it is killed if it
-		// doesn't promptly.
+		// Closing stdin asks the server to exit; its group is killed if
+		// it doesn't promptly.
 		select {
 		case <-exited:
 		case <-time.After(2 * time.Second):
-			_ = cmd.Process.Kill()
+			kill()
 			<-exited
 		}
 		return nil
