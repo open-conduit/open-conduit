@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -208,10 +209,22 @@ func (o *operator) restoreReplicaBeforeServe(r ServeRequest) bool {
 	return true
 }
 
-// parseServe resolves serve's flags (shared with service install); code is
-// the exit code when they are invalid, else -1.
+// servePathFlags are serve's flags that name a file or directory. parseServe
+// resolves each against the current directory, and service install writes
+// the resolved path, since the service runs from another directory.
+var servePathFlags = []string{"config", "policy", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-password-file", "restore-archive-password-file", "restore-start-config", "restore-replica", "restore-artifacts-from", "restore-archive-from", "management-tls-cert", "management-tls-key", "management-client-ca", "web-token-file"}
+
+// parseServe resolves serve's flags; code is the exit code when they are
+// invalid, else -1.
 func (o *operator) parseServe(args []string) (ServeRequest, int) {
-	fs := newFlags("serve", "config", "policy", "accept-policy", "adopt-config", "toolbelt-dir", "lifecycle-log", "backup-dir", "restore", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-database-password-file", "restore-archive-password-command", "restore-archive-password-file", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-start-config", "restore-trust-key", "restore-replica", "restore-artifacts-from", "restore-archive-from", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "management-tls-cert", "management-tls-key", "management-client-ca", "web-subject-header", "web-token-file", "web-name", "web-portal-url", "web-portal-label", "probe-addr", "after-stop")
+	r, _, code := o.parseServeFlags(args)
+	return r, code
+}
+
+// parseServeFlags is parseServe with the parsed flags, their paths resolved,
+// for service install.
+func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
+	fs := newFlags("serve", append(slices.Clone(servePathFlags), "accept-policy", "adopt-config", "restore-database-location", "restore-archive", "restore-archive-location", "restore-database-password-command", "restore-archive-password-command", "restore-artifacts", "restore-artifacts-location", "restore-artifacts-command", "restore-trust-key", "webhook-addr", "tunnel", "tunnel-config", "public-url", "web-addr", "web-host", "management-addr", "web-subject-header", "web-name", "web-portal-url", "web-portal-label", "probe-addr", "after-stop")...)
 	restoreArtifactsArgs := fs.repeated("restore-artifacts-arg")
 	restoreDatabasePasswordArgs := fs.repeated("restore-database-password-arg")
 	restoreArchivePasswordArgs := fs.repeated("restore-archive-password-arg")
@@ -237,97 +250,100 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	for _, a := range args {
 		name, _, _ := strings.Cut(strings.TrimLeft(a, "-"), "=")
 		if msg, ok := retiredTunnelFlags[name]; ok && strings.HasPrefix(a, "-") {
-			return ServeRequest{}, usageError(o.errOut, "--"+name+" is retired: "+msg)
+			return ServeRequest{}, nil, usageError(o.errOut, "--"+name+" is retired: "+msg)
 		}
 	}
 	if pos, err := fs.parse(args); err != nil || len(pos) != 0 || *poll <= 0 || *lease <= 0 || *retention <= 0 || *sweep <= 0 || *call <= 0 || *backups < 0 || *kept < 1 || *upgradeKept < 1 || *upgradeAge < 0 {
-		return ServeRequest{}, usageError(o.errOut, "invalid serve flags")
+		return ServeRequest{}, nil, usageError(o.errOut, "invalid serve flags")
+	}
+	for _, name := range servePathFlags {
+		*fs.values[name] = o.abs(fs.get(name))
 	}
 	switch fs.get("after-stop") {
 	case "", "exit", "park":
 	default:
-		return ServeRequest{}, usageError(o.errOut, "--after-stop is exit or park")
+		return ServeRequest{}, nil, usageError(o.errOut, "--after-stop is exit or park")
 	}
 	kind, rawConfig := fs.get("tunnel"), fs.get("tunnel-config")
 	var tunnelConfig json.RawMessage
 	switch {
 	case kind == "static":
-		return ServeRequest{}, usageError(o.errOut, "--tunnel static is retired: give --public-url alone for a URL that already reaches the listener")
+		return ServeRequest{}, nil, usageError(o.errOut, "--tunnel static is retired: give --public-url alone for a URL that already reaches the listener")
 	case kind != "" && !tunnelType.MatchString(kind):
-		return ServeRequest{}, usageError(o.errOut, "--tunnel is a tunnel type an installed or bundled package provides, such as ngrok or cloudflared")
+		return ServeRequest{}, nil, usageError(o.errOut, "--tunnel is a tunnel type an installed or bundled package provides, such as ngrok or cloudflared")
 	case rawConfig != "" && kind == "":
-		return ServeRequest{}, usageError(o.errOut, "--tunnel-config is the config of the --tunnel type: give --tunnel too")
+		return ServeRequest{}, nil, usageError(o.errOut, "--tunnel-config is the config of the --tunnel type: give --tunnel too")
 	case kind != "" && fs.get("public-url") != "":
-		return ServeRequest{}, usageError(o.errOut, "--public-url is a static URL the operator already routes to the listener; give it or --tunnel, not both")
+		return ServeRequest{}, nil, usageError(o.errOut, "--public-url is a static URL the operator already routes to the listener; give it or --tunnel, not both")
 	case rawConfig != "":
 		var obj map[string]json.RawMessage
 		if json.Unmarshal([]byte(rawConfig), &obj) != nil || obj == nil {
-			return ServeRequest{}, usageError(o.errOut, `--tunnel-config is a JSON object, for example '{"domain": "hooks.example.ngrok.app"}'`)
+			return ServeRequest{}, nil, usageError(o.errOut, `--tunnel-config is a JSON object, for example '{"domain": "hooks.example.ngrok.app"}'`)
 		}
 		tunnelConfig = json.RawMessage(rawConfig)
 	}
-	r := ServeRequest{StateDir: o.stateDir(), ConfigPath: o.abs(fs.get("config")), Socket: o.abs(o.socket), ToolbeltDir: o.abs(fs.get("toolbelt-dir")), LifecycleLog: o.abs(fs.get("lifecycle-log")), PollInterval: *poll, LeaseDuration: *lease, RetentionInterval: *retention, SweepInterval: *sweep, CallTimeout: *call,
+	r := ServeRequest{StateDir: o.stateDir(), ConfigPath: fs.get("config"), Socket: o.abs(o.socket), ToolbeltDir: fs.get("toolbelt-dir"), LifecycleLog: fs.get("lifecycle-log"), PollInterval: *poll, LeaseDuration: *lease, RetentionInterval: *retention, SweepInterval: *sweep, CallTimeout: *call,
 		WebhookAddr: fs.get("webhook-addr"), TunnelKind: kind, TunnelConfig: tunnelConfig, PublicURL: fs.get("public-url"), ProbeAddr: fs.get("probe-addr"), AfterStop: fs.get("after-stop"), NoTunnel: *noTunnel, DryRun: *dryRun}
 	if *usage {
 		fmt.Fprintln(o.errOut, `open-conduit: --claude-usage is retired and does nothing: set "usage": true in a claude-code binding's config`)
 	}
 	// --backup-interval 0 turns the scheduled backups off.
-	r.BackupInterval, r.BackupDir, r.BackupsKept = *backups, o.abs(fs.get("backup-dir")), *kept
+	r.BackupInterval, r.BackupDir, r.BackupsKept = *backups, fs.get("backup-dir"), *kept
 	if r.BackupInterval == 0 {
 		r.BackupInterval = -1
 	}
 	r.UpgradeBundlesKept, r.UpgradeBundlesMaxAge, r.NoUpgradeBundle = *upgradeKept, *upgradeAge, *noUpgradeBundle
 	// --web-addr or --web-host alone also turn the view on.
 	r.WebAddr, r.WebHost = fs.get("web-addr"), fs.get("web-host")
-	r.WebSubjectHeader, r.WebTokenFile = fs.get("web-subject-header"), o.abs(fs.get("web-token-file"))
+	r.WebSubjectHeader, r.WebTokenFile = fs.get("web-subject-header"), fs.get("web-token-file")
 	if (r.WebSubjectHeader == "") != (r.WebTokenFile == "") {
-		return ServeRequest{}, usageError(o.errOut, "--web-subject-header and --web-token-file go together: the view acts for the person the proxy passes, with a credential issued --act-for operator")
+		return ServeRequest{}, nil, usageError(o.errOut, "--web-subject-header and --web-token-file go together: the view acts for the person the proxy passes, with a credential issued --act-for operator")
 	}
 	r.WebName, r.WebPortalURL, r.WebPortalLabel = fs.get("web-name"), fs.get("web-portal-url"), fs.get("web-portal-label")
 	if r.WebPortalLabel != "" && r.WebPortalURL == "" {
-		return ServeRequest{}, usageError(o.errOut, "--web-portal-label names the link --web-portal-url makes: give the URL too")
+		return ServeRequest{}, nil, usageError(o.errOut, "--web-portal-label names the link --web-portal-url makes: give the URL too")
 	}
 	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != ""
 	r.ManagementAddr, r.ManagementTrustedProxy = fs.get("management-addr"), *trustedProxy
-	r.ManagementTLSCert, r.ManagementTLSKey, r.ManagementClientCA = o.abs(fs.get("management-tls-cert")), o.abs(fs.get("management-tls-key")), o.abs(fs.get("management-client-ca"))
+	r.ManagementTLSCert, r.ManagementTLSKey, r.ManagementClientCA = fs.get("management-tls-cert"), fs.get("management-tls-key"), fs.get("management-client-ca")
 	r.WebSignIn = WebSignInPath(r.StateDir)
 	r.NoUpdates = *noUpdates
-	r.Restore = o.abs(fs.get("restore"))
+	r.Restore = fs.get("restore")
 	r.RestoreArtifacts, r.RestoreArtifactsLocation = fs.get("restore-artifacts"), fs.get("restore-artifacts-location")
 	r.RestoreArtifactsCommand, r.RestoreArtifactsArgs = fs.get("restore-artifacts-command"), *restoreArtifactsArgs
 	r.RestoreDatabaseLocation = fs.get("restore-database-location")
 	r.RestoreArchive, r.RestoreArchiveLocation = fs.get("restore-archive"), fs.get("restore-archive-location")
 	if r.Restore == "" && (r.RestoreArchive != "" || r.RestoreArchiveLocation != "") {
-		return ServeRequest{}, usageError(o.errOut, "--restore-archive and --restore-archive-location go with --restore BUNDLE")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-archive and --restore-archive-location go with --restore BUNDLE")
 	}
-	r.RestoreDatabasePassword = passwordSource(fs.get("restore-database-password-command"), o.abs(fs.get("restore-database-password-file")), *restoreDatabasePasswordArgs)
-	r.RestoreArchivePassword = passwordSource(fs.get("restore-archive-password-command"), o.abs(fs.get("restore-archive-password-file")), *restoreArchivePasswordArgs)
+	r.RestoreDatabasePassword = passwordSource(fs.get("restore-database-password-command"), fs.get("restore-database-password-file"), *restoreDatabasePasswordArgs)
+	r.RestoreArchivePassword = passwordSource(fs.get("restore-archive-password-command"), fs.get("restore-archive-password-file"), *restoreArchivePasswordArgs)
 	if r.Restore == "" && (r.RestoreDatabasePassword != nil || r.RestoreArchivePassword != nil) {
-		return ServeRequest{}, usageError(o.errOut, "--restore-database-password-command, --restore-database-password-file, --restore-archive-password-command and --restore-archive-password-file (and their -arg) go with --restore BUNDLE")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-database-password-command, --restore-database-password-file, --restore-archive-password-command and --restore-archive-password-file (and their -arg) go with --restore BUNDLE")
 	}
-	r.RestoreReplica = o.abs(fs.get("restore-replica"))
-	r.RestoreArtifactsFrom, r.RestoreArchiveFrom = o.abs(fs.get("restore-artifacts-from")), o.abs(fs.get("restore-archive-from"))
+	r.RestoreReplica = fs.get("restore-replica")
+	r.RestoreArtifactsFrom, r.RestoreArchiveFrom = fs.get("restore-artifacts-from"), fs.get("restore-archive-from")
 	if r.Restore != "" && r.RestoreReplica != "" {
-		return ServeRequest{}, usageError(o.errOut, "--restore and --restore-replica are alternatives: give one")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore and --restore-replica are alternatives: give one")
 	}
 	if r.RestoreReplica == "" && (r.RestoreArtifactsFrom != "" || r.RestoreArchiveFrom != "") {
-		return ServeRequest{}, usageError(o.errOut, "--restore-artifacts-from and --restore-archive-from go with --restore-replica DATABASE")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-artifacts-from and --restore-archive-from go with --restore-replica DATABASE")
 	}
 	if r.RestoreReplica != "" && r.RestoreDatabaseLocation != "" {
-		return ServeRequest{}, usageError(o.errOut, "--restore-database-location doesn't apply to --restore-replica, which restores into the state directory")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-database-location doesn't apply to --restore-replica, which restores into the state directory")
 	}
 	if r.Restore == "" && r.RestoreReplica == "" && (r.RestoreArtifacts != "" || r.RestoreArtifactsLocation != "" || r.RestoreArtifactsCommand != "" || len(r.RestoreArtifactsArgs) > 0 || r.RestoreDatabaseLocation != "") {
-		return ServeRequest{}, usageError(o.errOut, "--restore-database-location, --restore-artifacts, --restore-artifacts-location, --restore-artifacts-command and --restore-artifacts-arg go with --restore BUNDLE or --restore-replica DATABASE")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-database-location, --restore-artifacts, --restore-artifacts-location, --restore-artifacts-command and --restore-artifacts-arg go with --restore BUNDLE or --restore-replica DATABASE")
 	}
 	if v := fs.get("restore-start-config"); v != "" {
 		if r.Restore == "" && r.RestoreReplica == "" {
-			return ServeRequest{}, usageError(o.errOut, "--restore-start-config goes with --restore BUNDLE or --restore-replica DATABASE")
+			return ServeRequest{}, nil, usageError(o.errOut, "--restore-start-config goes with --restore BUNDLE or --restore-replica DATABASE")
 		}
-		r.RestoreStartConfig = o.abs(v)
+		r.RestoreStartConfig = v
 	}
 	r.RestoreTrustKeys, r.RestoreAcceptUnsigned = splitKeys(fs.get("restore-trust-key")), *restoreAcceptUnsigned
 	if r.Restore == "" && (len(r.RestoreTrustKeys) > 0 || r.RestoreAcceptUnsigned) {
-		return ServeRequest{}, usageError(o.errOut, "--restore-trust-key and --restore-accept-unsigned go with --restore BUNDLE")
+		return ServeRequest{}, nil, usageError(o.errOut, "--restore-trust-key and --restore-accept-unsigned go with --restore BUNDLE")
 	}
 	r.NoTelemetry = *noTelemetry || optedOut(o.env.Getenv("OPEN_CONDUIT_NO_TELEMETRY")) || optedOut(o.env.Getenv("DO_NOT_TRACK"))
 	if r.ConfigPath == "" {
@@ -339,7 +355,7 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	if r.Socket == "" {
 		r.Socket = o.abs(o.env.Getenv("OPEN_CONDUIT_SOCKET"))
 	}
-	r.PolicyPath = o.abs(fs.get("policy"))
+	r.PolicyPath = fs.get("policy")
 	if r.PolicyPath == "" {
 		r.PolicyPath = o.abs(o.env.Getenv("OPEN_CONDUIT_POLICY"))
 	}
@@ -347,11 +363,11 @@ func (o *operator) parseServe(args []string) (ServeRequest, int) {
 	if v := fs.get("adopt-config"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil || n == 0 {
-			return ServeRequest{}, usageError(o.errOut, "--adopt-config takes the stored generation to replace")
+			return ServeRequest{}, nil, usageError(o.errOut, "--adopt-config takes the stored generation to replace")
 		}
 		r.AdoptConfig = n
 	}
-	return r, -1
+	return r, fs, -1
 }
 
 // optedOut reads an opt-out variable: set to anything but "", "0" or
