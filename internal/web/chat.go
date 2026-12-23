@@ -220,9 +220,9 @@ func chatToolOf(t toolCall, at time.Time) chatTool {
 		var b bytes.Buffer
 		obj := map[string]json.RawMessage{}
 		for _, f := range t.Input {
-			v := json.RawMessage(strconv.Quote(f.Value))
+			v, _ := json.Marshal(f.Value) // a string always marshals
 			if json.Valid([]byte(f.Value)) && !isString(f.Value) {
-				v = json.RawMessage(f.Value)
+				v = []byte(f.Value)
 			}
 			obj[f.Key] = v
 		}
