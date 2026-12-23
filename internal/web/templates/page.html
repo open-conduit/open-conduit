@@ -117,10 +117,13 @@ box stays out of them, so typing never holds back what the agent says. */}}
       <div class="convo-foot">
         <div data-live="page-foot">
           {{- if .Ended}}<a class="btn btn-primary" href="{{pageHref $d.P.ID}}">Start a new session</a>
+          <p class="convo-unread" data-draft-kept hidden>What you typed wasn't sent. It is kept for the new session.</p>
           {{- else if .W.Hold}}
-          <p class="convo-unread" role="status">This session is on hold{{with .W.Hold.Reason}}: {{.}}{{end}}. The agent reads what you send once the hold is released. <a href="{{confirmHref "release" .W $p.Back}}" data-action-dialog>Release hold…</a> <a href="{{confirmHref "cancel-work" .W $p.Back}}" data-action-dialog>End session…</a></p>
+          <p class="convo-unread" role="status">This session is on hold{{with .W.Hold.Reason}}: {{.}}{{end}}. The agent reads what you send once the hold is released.</p>
+          <div class="row-gap"><a class="btn btn-xs" href="{{confirmHref "release" .W $p.Back}}" data-action-dialog>Release hold…</a>{{template "page-end" (dict "S" . "P" $p "Back" (sessionHref $d.P.ID .W.ID) "Class" "btn btn-xs")}}</div>
           {{- else if .Unread}}
-          <p class="convo-unread" role="status">The agent hasn't read what was last sent to it, because it is waiting for something else{{with .W.Wait}}{{with .Description}} ({{.}}){{end}}{{end}}. It reads it when that wait ends. If it won't, end this session and start a new one. <a href="{{confirmHref "cancel-work" .W $p.Back}}" data-action-dialog>End session…</a></p>
+          <p class="convo-unread" role="status">The agent hasn't read what was last sent to it, because it is waiting for something else{{with .W.Wait}}{{with .Description}} ({{.}}){{end}}{{end}}. It reads it when that wait ends. If it won't, end this session and start a new one.</p>
+          <div class="row-gap">{{template "page-end" (dict "S" . "P" $p "Back" (sessionHref $d.P.ID .W.ID) "Class" "btn btn-xs")}}</div>
           {{- end}}</div>
         <form method="post" action="/actions" class="composer"{{if not .Compose}} hidden{{end}}>
           <textarea name="input" rows="1" required autocomplete="off"{{with .Compose}} placeholder="{{template "page-placeholder" .}}" aria-label="{{.Label}}"{{end}} data-grow data-composer></textarea>
@@ -153,8 +156,8 @@ box stays out of them, so typing never holds back what the agent says. */}}
         </ul>
         {{- end}}
         {{- if ne .W.Disp.Group "closed"}}
-        <div class="row-gap"><a class="btn btn-quiet" href="{{confirmHref "cancel-work" .W $p.Back}}" data-action-dialog>End session</a></div>
-        <p class="bench-note">Ending a session cancels its Work. Its conversation stays here and on the Work page.</p>
+        <div class="row-gap">{{template "page-end" (dict "S" . "P" $p "Back" (sessionHref $d.P.ID .W.ID) "Class" "btn btn-quiet")}}</div>
+        <p class="bench-note">Once ended, its conversation stays here and on the Work page.</p>
         {{- end}}
       </div>
     </aside>
@@ -210,6 +213,10 @@ box stays out of them, so typing never holds back what the agent says. */}}
 {{- end}}
 </div>
 {{end}}
+
+{{/* End session, asking first only when that would lose something. */}}
+{{define "page-end"}}{{if .S.Loss}}<a class="{{.Class}}" href="{{confirmHref "end-session" .S.W .Back}}" data-action-dialog>End session…</a>
+{{- else}}<form method="post" action="/pages/end"><input type="hidden" name="csrf" value="{{.P.CSRF}}"><input type="hidden" name="back" value="{{.Back}}"><input type="hidden" name="work" value="{{.S.W.ID}}"><button class="{{.Class}}">End session</button></form>{{end}}{{end}}
 
 {{define "page-placeholder"}}{{if .Choices}}Pick a choice above or write your own{{else}}{{.Label}}{{end}} (Shift+Enter for a new line){{end}}
 

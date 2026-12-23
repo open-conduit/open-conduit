@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/open-conduit/open-conduit/client"
 )
@@ -94,6 +95,34 @@ func (s *extSession) Ended() bool { return s.W.Disp.Group == "closed" }
 // waits for, so the agent reads it only once something else does.
 func (s *extSession) Unread() bool {
 	return s.W.State == "waiting" && s.W.Inputs != nil && *s.W.Inputs > 0
+}
+
+// Loss is what ending the session now would lose, or "".
+func (s *extSession) Loss() string { return sessionLoss(s.W, s.Changes) }
+
+// sessionLoss says what ending the session v now would lose, or "" when it
+// loses nothing and needs no asking: a running turn, and the changes only an
+// open session can still take to Apply. Approved changes that make a
+// candidate can be applied after it (changeReview.Deciding), so they aren't
+// lost.
+func sessionLoss(v workView, c *changeReview) string {
+	var out []string
+	if v.State == "running" {
+		out = append(out, "The agent is still working and will be stopped.")
+	}
+	if c != nil {
+		dropped, not := len(c.Open), "applied"
+		if c.Apply {
+			dropped, not = dropped-c.Approved, "approved"
+		}
+		switch {
+		case dropped == 1:
+			out = append(out, "The change you haven't "+not+" will be dropped.")
+		case dropped > 1:
+			out = append(out, "The "+plural(dropped, "change")+" you haven't "+not+" will be dropped.")
+		}
+	}
+	return strings.Join(out, " ")
 }
 
 // Busy is what the session is doing while the operator waits for it, or "".
@@ -484,6 +513,45 @@ func (s *Server) applyChanges(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(w, r, "Applied: generation "+applied.Generation+" is active. The agent hears it next.", rc, nil)
+}
+
+// lossNow is sessionLoss as things stand now, for a session read outside
+// its page. Changes that can't be read may be lost, so it says so.
+func (s *Server) lossNow(ctx context.Context, v workView) string {
+	c, err := s.src.WorkConfigCandidate(ctx, v.ID)
+	var ce *client.Error
+	switch {
+	case err == nil:
+		return sessionLoss(v, review(c, func(string) *actionView { return nil }))
+	case errors.As(err, &ce) && ce.Status == http.StatusNotFound, tooOld(err):
+		return sessionLoss(v, nil)
+	}
+	return strings.TrimSpace(sessionLoss(v, nil) + " Any change you haven't applied may be dropped.")
+}
+
+// endSession ends a page's session, which is the operator's cancellation of
+// its Work. What ending it would lose is asked about first, read now, since
+// the page may have been drawn before the agent proposed something.
+func (s *Server) endSession(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := call(r)
+	defer cancel()
+	work, err := s.src.Work(ctx, r.PostFormValue("work"))
+	if err != nil {
+		s.done(w, r, "", err)
+		return
+	}
+	v := newWork(work, nil, nil, s.opts.Now())
+	if v.Disp.Group == "closed" {
+		s.done(w, r, "The session had already ended.", nil)
+		return
+	}
+	if r.PostFormValue("confirmed") == "" && s.lossNow(ctx, v) != "" {
+		http.Redirect(w, r, confirmHref("end-session", v, back(r)), http.StatusSeeOther)
+		return
+	}
+	res, err := s.src.CancelWork(ctx, work.ID, work.Revision, "Session ended by the operator", s.opts.NewKey())
+	rc := receipt{Summary: "End session", Call: "POST /v1/work/" + shortPath(work.ID) + "/cancel", Event: res.EventID, WorkID: work.ID, Work: workName(v)}
+	s.record(w, r, "Session ended.", rc, err)
 }
 
 // errNothingToApply refuses apply while nothing approved makes a candidate.
