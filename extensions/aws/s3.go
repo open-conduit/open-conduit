@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -158,7 +159,85 @@ func (e *s3Error) Error() string {
 	return fmt.Sprintf("s3 refused the call (%d)", e.Status)
 }
 
+const (
+	// s3Tries is how many times a call is made in all while S3 fails.
+	s3Tries = 4
+	// s3SlowTry is how long a try may take and still be made again: a
+	// large body, or a peer that never answers, isn't sent over and over.
+	s3SlowTry = time.Minute
+)
+
+var (
+	errS3Unreachable = errors.New("s3: unreachable")
+	errS3Unreadable  = errors.New("s3: answer unreadable")
+)
+
+// s3Backoff is the jittered wait after failed try n: up to 100ms, 200ms,
+// 400ms.
+func s3Backoff(n int) time.Duration {
+	step := 100 * time.Millisecond << (n - 1)
+	return step/2 + rand.N(step/2+1)
+}
+
+// s3Passing says an answer is a fault of S3's own that may pass: a 5xx, a
+// 429 (which stores like S3 give for its SlowDown), or a 200 whose body
+// reports one, as a completion's or a copy's can.
+func s3Passing(resp *http.Response) bool {
+	switch {
+	case resp.StatusCode == http.StatusNotImplemented:
+		return false
+	case resp.StatusCode >= 500, resp.StatusCode == http.StatusTooManyRequests:
+		return true
+	case resp.StatusCode != http.StatusOK || resp.Request.Method != http.MethodPut && resp.Request.Method != http.MethodPost:
+		return false
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	var failed *s3Error
+	return errors.As(failedInBody(raw), &failed) && (failed.Code == "InternalError" || failed.Code == "SlowDown" || failed.Code == "ServiceUnavailable")
+}
+
+// do makes a call, and again while it fails for a reason that may pass: S3
+// can't be reached, or answers that it is at fault. An earlier try may have
+// been carried out and only its answer lost, so a caller whose call isn't
+// the same made twice reads the refusal that follows (Put, completed).
 func (s *s3Store) do(ctx context.Context, c S3Config, method, key string, query url.Values, headers map[string]string, body []byte) (*http.Response, error) {
+	backoff := s.o.Backoff
+	if backoff == nil {
+		backoff = s3Backoff
+	}
+	for n := 1; ; n++ {
+		began := time.Now()
+		resp, err := s.once(ctx, c, method, key, query, headers, body)
+		again := errors.Is(err, errS3Unreachable) || errors.Is(err, errS3Unreadable) || err == nil && s3Passing(resp)
+		if !again || n == s3Tries || time.Since(began) > s3SlowTry {
+			return resp, err
+		}
+		t := time.NewTimer(backoff(n))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		case <-t.C:
+		}
+	}
+}
+
+// completed settles the refusal of a multipart upload's completion: an
+// upload S3 no longer knows was completed by an earlier try whose answer
+// was lost, when its object is there with the size it should have.
+func (s *s3Store) completed(ctx context.Context, c S3Config, key string, size int64, err error) error {
+	var refused *s3Error
+	if !errors.As(err, &refused) || refused.Code != "NoSuchUpload" {
+		return err
+	}
+	if have, e := s.size(ctx, c, key); e != nil || have != size {
+		return err
+	}
+	return nil
+}
+
+func (s *s3Store) once(ctx context.Context, c S3Config, method, key string, query url.Values, headers map[string]string, body []byte) (*http.Response, error) {
 	keys, err := s.keys(ctx)
 	if err != nil || keys.AccessKeyID == "" || keys.SecretAccessKey == "" {
 		return nil, errors.New("s3: the daemon has no AWS identity")
@@ -192,8 +271,19 @@ func (s *s3Store) do(ctx context.Context, c S3Config, method, key string, query 
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errors.New("s3: unreachable")
+		return nil, errS3Unreachable
 	}
+	// Every answer is read whole, so a connection lost partway through one
+	// is a failed try too.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	_ = resp.Body.Close()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errS3Unreadable
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	return resp, nil
 }
 
@@ -332,7 +422,7 @@ func (s *s3Store) put(ctx context.Context, c S3Config, key string, f extension.B
 		return err
 	}
 	_, raw, err = s.call(ctx, c, http.MethodPost, key, url.Values{"uploadId": {started.UploadID}}, map[string]string{"Content-Type": "application/xml", "If-None-Match": "*"}, body)
-	if err != nil {
+	if err = s.completed(ctx, c, key, f.Size, err); err != nil {
 		abort()
 		return err
 	}

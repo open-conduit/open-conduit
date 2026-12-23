@@ -357,7 +357,7 @@ func (a *s3Artifacts) initiate(ctx context.Context, key string) (string, error) 
 
 // complete finishes a multipart upload. S3 can answer 200 and report a
 // failure in the body.
-func (a *s3Artifacts) complete(ctx context.Context, key, upload string, parts []s3Part) error {
+func (a *s3Artifacts) complete(ctx context.Context, key, upload string, parts []s3Part, size int64) error {
 	body, err := xml.Marshal(struct {
 		XMLName xml.Name `xml:"CompleteMultipartUpload"`
 		Parts   []s3Part `xml:"Part"`
@@ -366,7 +366,7 @@ func (a *s3Artifacts) complete(ctx context.Context, key, upload string, parts []
 		return err
 	}
 	_, raw, err := a.s3.call(ctx, a.c, http.MethodPost, key, url.Values{"uploadId": {upload}}, map[string]string{"Content-Type": "application/xml"}, body)
-	if err != nil {
+	if err = a.s3.completed(ctx, a.c, key, size, err); err != nil {
 		return err
 	}
 	return failedInBody(raw)
@@ -445,7 +445,7 @@ func (a *s3Artifacts) copyObject(ctx context.Context, from, to string, size int6
 		a.abortUpload(ctx, to, upload)
 		return first
 	}
-	if err := a.complete(ctx, to, upload, parts); err != nil {
+	if err := a.complete(ctx, to, upload, parts, size); err != nil {
 		a.abortUpload(ctx, to, upload)
 		return err
 	}
@@ -517,7 +517,7 @@ func (w *s3Writer) Commit(ctx context.Context) (storage.ArtifactRef, error) {
 		}
 	}
 	w.buf = nil
-	if err := w.a.complete(ctx, pending, w.upload, w.parts); err != nil {
+	if err := w.a.complete(ctx, pending, w.upload, w.parts, ref.Size); err != nil {
 		w.discard(ctx)
 		return storage.ArtifactRef{}, err
 	}
