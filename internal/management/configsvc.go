@@ -583,6 +583,11 @@ func (c *ConfigService) publishLocked(ctx context.Context, s *config.Snapshot, e
 		if err = tx.Put(configNamespace, "generation/"+u64(next), s.Normalized); err != nil {
 			return err
 		}
+		// The old admission_limit default is only in generations published
+		// before this version: a 10 in this one is the operator's.
+		if err = tx.Put(configNamespace, admissionDefaultMigrated, []byte("true")); err != nil {
+			return err
+		}
 		b, _ := json.Marshal(activation{Generation: next, Hash: s.Hash, ActivatedAt: c.now()})
 		if err = tx.Put(configNamespace, "active", b); err != nil || record == nil {
 			return err
