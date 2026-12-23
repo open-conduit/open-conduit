@@ -547,7 +547,7 @@ func (t *toolbelt) callData(f *toolFlags, operation string, input any) int {
 //
 // Only a run whose git config was set before the transport names it: one a
 // daemon from before it launched, which a newer daemon adopted on upgrade
-// and gave its own `os` (the stable toolbelt link). Its git config can't
+// and gave its own `os` (the stable toolbelt). Its git config can't
 // change, so `get` says on stderr, which git shows, how to send this one
 // git command through the transport instead (gitTransportHint).
 func (t *toolbelt) gitCredential(args []string) int {

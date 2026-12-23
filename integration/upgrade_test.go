@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,7 +12,8 @@ import (
 // An upgrade replaces the install directory under a running daemon: Homebrew
 // renames the old version's directory and deletes it. The daemon notices its
 // toolbelt is gone and exits non-zero, so the service manager starts the new
-// version instead of the old one handing executions a missing `os`.
+// version. Until then a turn still running keeps a working `os`, which its
+// git transport and toolbelt calls run.
 func TestDaemonStopsWhenItsInstallIsRemoved(t *testing.T) {
 	d := newDrill(t)
 	install := filepath.Join(d.root, "install")
@@ -34,9 +36,16 @@ func TestDaemonStopsWhenItsInstallIsRemoved(t *testing.T) {
 	}
 	d.bin = filepath.Join(install, "open-conduit")
 	d.start("")
-	// As Homebrew does: the old version's directory is renamed aside.
+	// As Homebrew does: the old version's directory is renamed aside, then
+	// deleted.
 	if err := os.Rename(install, install+".upgrading"); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.RemoveAll(install + ".upgrading"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(filepath.Join(d.state, "toolbelt", "os"), "version").CombinedOutput(); err != nil || !strings.HasPrefix(string(out), "os ") {
+		t.Fatalf("a run's os after its install was removed: %q, %v", out, err)
 	}
 	select {
 	case <-d.exited:
