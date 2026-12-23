@@ -94,6 +94,9 @@ func TestServeWebFlags(t *testing.T) {
 	if r := run("--web-theme-domain", "acme.example"); !r.Web || r.WebThemeDomain != "acme.example" {
 		t.Fatalf("--web-theme-domain: %+v", r)
 	}
+	if r := run("--web-no-shell"); !r.Web || !r.WebNoShell {
+		t.Fatalf("--web-no-shell: %+v", r)
+	}
 	e := Env{Getenv: func(string) string { return "" }, Cwd: root, Serve: func(ServeRequest) int { return 0 }}
 	var out, errOut bytes.Buffer
 	if code := RunOperator("test", "abc", []string{"--data-dir", root, "serve", "--config", filepath.Join(root, "c.json"), "--web-portal-label", "Acme portal"}, e, &out, &errOut); code == 0 || !strings.Contains(errOut.String(), "--web-portal-url") {

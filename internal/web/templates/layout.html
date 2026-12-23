@@ -91,8 +91,12 @@
     {{- with .Page.Flash}}
     <div class="toast{{if $.Page.FlashErr}} tone-warn{{end}}" data-toast>
       <div class="toast-text">{{.Text}}</div>
-      {{- with .Call}}<div class="toast-receipt"><code>{{.}}</code></div>{{end}}
-      {{- with .Event}}<div class="toast-receipt"><code>event {{.}}</code></div>{{end}}
+      {{- if or .Call .Event}}
+      <details class="toast-receipt"><summary>API call</summary>
+        {{- with .Call}}<code>{{.}}</code>{{end}}
+        {{- with .Event}}<code>event {{.}}</code>{{end}}
+      </details>
+      {{- end}}
       <a class="toast-x" href="{{$.Page.Back}}" aria-label="Dismiss" data-dismiss>✕</a>
     </div>
     {{- end}}
@@ -109,13 +113,17 @@
   <div class="state-page">
     {{mark "failed" 18 ""}}
     <h1>The daemon isn't answering</h1>
-    <p>Open Conduit's web view reads everything from the local daemon's management socket, and it didn't respond.</p>
+    <p>Open Conduit's web view reads everything from the {{if shell}}local daemon's management socket{{else}}daemon{{end}}, and it didn't respond.</p>
     <pre class="code-block">{{.Err}}</pre>
+    {{- if shell}}
     <ol class="steps">
       <li><span>Check whether it runs: <code>open-conduit health</code></span></li>
       <li><span>If it's installed as a service: <code>open-conduit service status</code> and the end of its log</span></li>
       <li><span>Otherwise start it: <code>open-conduit serve</code></span></li>
     </ol>
+    {{- else}}
+    <p>If it doesn't come back shortly, tell whoever runs it.</p>
+    {{- end}}
     <div class="row-gap"><a class="btn btn-primary" href="{{.Back}}">Try again</a></div>
   </div>
 </div>

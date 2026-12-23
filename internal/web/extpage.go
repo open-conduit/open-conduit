@@ -515,7 +515,12 @@ func applyErr(err error) string {
 }
 
 // navPage is a page in the navigation.
-type navPage struct{ ID, Title, Href string }
+type navPage struct {
+	ID, Title, Href string
+	// Config says the page is a place to change configuration
+	// (client.ExtensionPage.ProposesConfig).
+	Config bool
+}
 
 // navPages are the extension pages for the navigation, cached briefly:
 // every page draws them.
@@ -523,7 +528,7 @@ func (s *Server) navPages(ctx context.Context) []navPage {
 	read := func() []navPage {
 		var out []navPage
 		for _, p := range s.extensionPages(ctx) {
-			out = append(out, navPage{ID: p.ID, Title: p.Title, Href: pageHref(p.ID)})
+			out = append(out, navPage{ID: p.ID, Title: p.Title, Href: pageHref(p.ID), Config: p.ProposesConfig})
 		}
 		return out
 	}

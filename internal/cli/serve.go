@@ -87,6 +87,9 @@ type ServeRequest struct {
 	// WebThemeDomain is the domain the view shares its light or dark choice
 	// over (web.Options.ThemeDomain).
 	WebThemeDomain string
+	// WebNoShell says the people who use the view can't run commands on the
+	// daemon's machine (web.Options.NoShell).
+	WebNoShell bool
 	// Restore is a bundle to restore into StateDir in place before
 	// serving, once (serve --restore): a container restores from a mounted
 	// bundle with no shell and no separate job.
@@ -239,6 +242,7 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 	noTelemetry := fs.fs.Bool("no-telemetry", false, "")
 	noUpdates := fs.fs.Bool("no-updates", false, "")
 	web := fs.fs.Bool("web", false, "")
+	webNoShell := fs.fs.Bool("web-no-shell", false, "")
 	poll := fs.fs.Duration("poll-interval", time.Second, "")
 	lease := fs.fs.Duration("lease-duration", time.Minute, "")
 	retention := fs.fs.Duration("retention-interval", 10*time.Minute, "")
@@ -306,8 +310,9 @@ func (o *operator) parseServeFlags(args []string) (ServeRequest, *flags, int) {
 	if r.WebPortalLabel != "" && r.WebPortalURL == "" {
 		return ServeRequest{}, nil, usageError(o.errOut, "--web-portal-label names the link --web-portal-url makes: give the URL too")
 	}
+	r.WebNoShell = *webNoShell
 	r.WebThemeDomain = fs.get("web-theme-domain")
-	r.Web = *web || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != "" || r.WebThemeDomain != ""
+	r.Web = *web || r.WebNoShell || r.WebAddr != "" || r.WebHost != "" || r.WebSubjectHeader != "" || r.WebName != "" || r.WebPortalURL != "" || r.WebThemeDomain != ""
 	r.ManagementAddr, r.ManagementTrustedProxy = fs.get("management-addr"), *trustedProxy
 	r.ManagementTLSCert, r.ManagementTLSKey, r.ManagementClientCA = fs.get("management-tls-cert"), fs.get("management-tls-key"), fs.get("management-client-ca")
 	r.WebSignIn = WebSignInPath(r.StateDir)

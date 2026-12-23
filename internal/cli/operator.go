@@ -1054,9 +1054,10 @@ func (o *operator) auth(args []string) int {
 		return o.emit(c.Operators(cx))
 	case "add":
 		f := newFlags("add", "out", "role", "grants", "ttl", "act-for")
+		forHost := f.fs.Bool("for-host", false, "")
 		pos, err := f.parse(args[1:])
 		if err != nil || len(pos) != 1 || f.get("out") == "" {
-			return usageError(o.errOut, "expected auth add NAME --out FILE [--role admin|configure|operate|view] [--grants SCOPE=ROLE,...] [--ttl DURATION] [--act-for KIND]")
+			return usageError(o.errOut, "expected auth add NAME --out FILE [--role admin|configure|operate|view] [--grants SCOPE=ROLE,...] [--ttl DURATION] [--act-for KIND] [--for-host]")
 		}
 		grants, ok := parseGrants(f.get("grants"))
 		if !ok {
@@ -1080,7 +1081,7 @@ func (o *operator) auth(args []string) int {
 		}
 		cx, cancel := ctx()
 		defer cancel()
-		file, err := c.IssueOperator(cx, client.OperatorRequest{Name: pos[0], Role: role, Grants: grants, TTL: f.get("ttl"), ActFor: f.get("act-for")})
+		file, err := c.IssueOperator(cx, client.OperatorRequest{Name: pos[0], Role: role, Grants: grants, TTL: f.get("ttl"), ActFor: f.get("act-for"), ForHost: *forHost})
 		if err != nil {
 			return o.emit(nil, err)
 		}
@@ -1096,6 +1097,9 @@ func (o *operator) auth(args []string) int {
 		}
 		if v := f.get("act-for"); v != "" {
 			added["act_for"] = v
+		}
+		if *forHost {
+			added["for_host"] = true
 		}
 		return o.emit(added, nil)
 	case "issuers":

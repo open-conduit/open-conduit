@@ -1355,6 +1355,7 @@ export interface components {
     };
     AddOperatorRequest: {
       act_for?: string;
+      for_host?: boolean;
       grants?: components["schemas"]["GrantInput"][];
       name: string;
       role?: string;
@@ -1897,6 +1898,7 @@ export interface components {
       act_for?: string;
       created_at: string;
       expires_at?: string;
+      for_host?: boolean;
       grants: components["schemas"]["ManagementGrant"][];
       name: string;
       revoked_at?: string;
@@ -1916,6 +1918,7 @@ export interface components {
       entry: string;
       extension: string;
       id: string;
+      proposes_config: boolean;
       route?: string;
       start: string;
       summary?: string;
@@ -2267,6 +2270,14 @@ export interface components {
       removable: boolean;
       resolves: boolean;
       store: string;
+      used_by: components["schemas"]["SecretUse"][];
+    };
+    SecretUse: {
+      id?: string;
+      kind?: string;
+      name?: string;
+      pointer: string;
+      secret?: string;
     };
     Secrets: {
       default_store: string;

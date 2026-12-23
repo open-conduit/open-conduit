@@ -262,3 +262,42 @@ func TestAPIRoutesDeclareTargets(t *testing.T) {
 		}
 	}
 }
+
+// A credential marked as the host's is listed so, keeps the mark when it is
+// rotated, and may do no more or less for it; the owner's own is the
+// daemon's too, and a person's is neither.
+func TestManagementOperatorForHost(t *testing.T) {
+	ctx := context.Background()
+	h := newManagementHarness(t)
+	owner := h.operatorClient()
+	issued, err := owner.IssueOperator(ctx, client.OperatorRequest{Name: "console", Role: "operate", ForHost: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.AddOperator(ctx, "alice", "view"); err != nil {
+		t.Fatal(err)
+	}
+	console, err := client.New(h.endpoint, issued.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = console.Operators(ctx); err == nil {
+		t.Fatal("the mark gave an operate credential admin")
+	}
+	if _, err = console.Rotate(ctx, issued.TokenID); err != nil {
+		t.Fatal(err)
+	}
+	list, err := owner.Operators(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, o := range list {
+		if o.RevokedAt == "" {
+			got[o.Name] = o.ForHost
+		}
+	}
+	if len(got) != 3 || !got["console"] || !got["local"] || got["alice"] {
+		t.Fatalf("for_host by name: %v", got)
+	}
+}

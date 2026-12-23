@@ -166,6 +166,9 @@ type wirePage struct {
 	Start     string   `json:"start"`
 	Compose   []string `json:"compose,omitempty"`
 	Route     string   `json:"route,omitempty"`
+	// ProposesConfig is that sessions on the page can propose configuration
+	// for an operator to review and apply.
+	ProposesConfig bool `json:"proposes_config"`
 }
 
 // wireExtensions is the installed extension packages.

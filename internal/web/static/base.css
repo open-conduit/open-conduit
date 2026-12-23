@@ -784,19 +784,21 @@ input[type='radio'] {
   font-size: 12px;
   line-height: 1.7;
 }
-.endpoint {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 10px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--rule-2);
+.api-call {
+  margin-top: 14px;
   font-size: 11.5px;
   color: var(--ink-3);
 }
-.endpoint code {
+.api-call summary,
+.toast-receipt summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.api-call code {
+  display: block;
+  margin-top: 4px;
   color: var(--ink-2);
+  overflow-wrap: anywhere;
 }
 .callout {
   padding: 10px 12px;
@@ -927,17 +929,13 @@ input[type='radio'] {
 }
 .toast-receipt {
   margin-top: 6px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
   font-size: 11.5px;
   color: color-mix(in srgb, var(--paper) 70%, transparent);
-  overflow: hidden;
 }
 .toast-receipt code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: block;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
 }
 .toast .sim-tag {
   color: #ffb08a;

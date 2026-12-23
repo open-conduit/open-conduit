@@ -162,6 +162,11 @@ type Options struct {
 	// or oc-theme=dark, which that site reads and writes too. It is Host or
 	// a domain above it; empty keeps the choice to the view's own origin.
 	ThemeDomain string
+	// NoShell says the people who use the view can't run commands on the
+	// daemon's machine, because someone else hosts it: the view leaves out
+	// the commands it would otherwise suggest. It changes nothing anyone
+	// may do.
+	NoShell bool
 }
 
 const (
@@ -459,11 +464,20 @@ func same(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byt
 // browser signed in on.
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	if !same(r.URL.Query().Get("token"), s.login) {
-		http.Error(w, "sign in with the URL open-conduit web url prints", http.StatusUnauthorized)
+		http.Error(w, s.signInHint("sign in with"), http.StatusUnauthorized)
 		return
 	}
 	s.setSession(w, s.newSession())
 	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// signInHint is do ("open") and the sign-in URL, with the command that
+// prints it for someone who can run it.
+func (s *Server) signInHint(do string) string {
+	if s.opts.NoShell {
+		return do + " the sign-in URL you were given"
+	}
+	return do + " the sign-in URL open-conduit web url prints"
 }
 
 // newSession is a fresh sign-in's cookie value, signed with the current key.
@@ -494,7 +508,7 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 			v, ok = decodeSession(key, c.Value, now)
 		}
 		if !ok {
-			http.Error(w, "not signed in, or signed in too long ago: open the sign-in URL open-conduit web url prints", http.StatusUnauthorized)
+			http.Error(w, s.signInHint("not signed in, or signed in too long ago: open"), http.StatusUnauthorized)
 			return
 		}
 		ctx := context.WithValue(r.Context(), sessionKey{}, v.nonce)
@@ -617,7 +631,7 @@ func (s *Server) signOutEverywhere(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
-	fmt.Fprintln(w, "Signed out every browser. Open the sign-in URL open-conduit web url prints to sign in again.")
+	fmt.Fprintln(w, "Signed out every browser. To sign in again, "+s.signInHint("open")+".")
 }
 
 // changed guards a change: the form's CSRF token, and an Origin, when the

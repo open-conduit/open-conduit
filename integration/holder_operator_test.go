@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -81,6 +82,43 @@ func TestHolderOperatorIssuedForASuccessor(t *testing.T) {
 	}
 	f.kept("b")
 	f.issued("c")
+}
+
+// A host that starts on an empty disk each time leaves no record per start:
+// only the last few retired credentials are kept, and none is still active.
+func TestHolderOperatorForgetsOldTakeovers(t *testing.T) {
+	f := newHolderFixture(t)
+	if err := management.BootstrapOperator(context.Background(), f.store, f.now, f.path("first")); err != nil {
+		t.Fatal(err)
+	}
+	at := f.now()
+	f.now = func() time.Time { return at }
+	for i := range 100 {
+		at = at.Add(time.Minute)
+		f.issued(fmt.Sprintf("host-%d", i))
+	}
+	for prefix, name := range map[string]string{"operator/": "credentials", "operator_id/": "token IDs"} {
+		var n int
+		if err := f.store.Transact(context.Background(), storage.Guard{Now: at}, func(tx storage.Tx) error {
+			rows, err := tx.List("core.management.auth", prefix)
+			n = len(rows)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The first host's, the current one and ten retired.
+		if n != 12 {
+			t.Errorf("%d %s kept, want 12", n, name)
+		}
+	}
+	f.kept("first")
+	f.kept("host-99")
+	// The latest retired is still known, so its host gets a new one; one
+	// forgotten is never replaced implicitly.
+	f.issued("host-98")
+	if _, err := f.ensure("host-0"); !errors.Is(err, management.ErrCredentialExists) {
+		t.Fatalf("a forgotten credential: %v", err)
+	}
 }
 
 // An operator's revocation stands: restarting the host must not mint it a new

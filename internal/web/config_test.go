@@ -1,13 +1,17 @@
 package web
 
 import (
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
 
 func cfgRoute(name, handler, binding, policy string) client.ConfigRoute {
@@ -187,8 +191,8 @@ func TestReconcileSendsTheScopeRevision(t *testing.T) {
 func TestConfigWithoutAGeneration(t *testing.T) {
 	f, s, h := configFake(t)
 	f.config.Generation = ""
-	f.pages = []client.ExtensionPage{{ID: "setup", Title: "Setup"}}
-	if body := do(h, "GET", "/config", nil, s).Body.String(); !strings.Contains(body, "No configuration yet") || !strings.Contains(body, `<a class="btn btn-primary" href="/pages/setup">Setup</a>`) {
+	f.pages = []client.ExtensionPage{notesPage, {ID: "setup", Title: "Setup", ProposesConfig: true}}
+	if body := do(h, "GET", "/config", nil, s).Body.String(); !strings.Contains(body, "No configuration yet") || !strings.Contains(body, `<a class="btn btn-primary" href="/pages/setup">Setup</a>`) || strings.Contains(body, `<a class="btn btn-primary" href="/pages/notes">`) {
 		t.Fatal("no fresh state")
 	}
 }
@@ -214,6 +218,86 @@ func TestDoctorSummary(t *testing.T) {
 	} {
 		if got := len(c.d.Flagged()); got != c.flagged || c.d.PassedText() != c.text {
 			t.Errorf("%d flagged, %q; want %d, %q", got, c.d.PassedText(), c.flagged, c.text)
+		}
+	}
+}
+
+// Configuration sends people to the page that can change it, with the
+// commands folded away, and gone where nobody can run them.
+func TestConfigurationSaysHowToChangeIt(t *testing.T) {
+	f, s, h := configFake(t)
+	note := func() string {
+		t.Helper()
+		_, rest, _ := strings.Cut(do(h, "GET", "/config", nil, s).Body.String(), `<div class="head-note">`)
+		out, _, ok := strings.Cut(rest, "</header>")
+		if !ok {
+			t.Fatal("no note")
+		}
+		return out
+	}
+	if n := note(); !strings.Contains(n, "open-conduit config set") || strings.Contains(n, "<details") {
+		t.Fatalf("no page to use: %s", n)
+	}
+	// A page that can't change configuration is no place to send anyone, even
+	// when it comes first.
+	for _, noShell := range []bool{false, true} {
+		s.opts.NoShell, f.pages, s.pat = noShell, []client.ExtensionPage{notesPage}, time.Time{}
+		if n := note(); strings.Contains(n, "/pages/") || strings.Contains(n, "open-conduit config set") == noShell || strings.Contains(n, "Whoever runs this daemon") != noShell {
+			t.Fatalf("with only Notes, no shell %v: %s", noShell, n)
+		}
+		if strings.Contains(do(h, "GET", "/config", nil, s).Body.String(), "Add a scope in") {
+			t.Fatal("Notes offered as the place to add a scope")
+		}
+	}
+	s.opts.NoShell = false
+	f.pages, s.pat = []client.ExtensionPage{notesPage, {ID: "setup", Title: "Setup", ProposesConfig: true}}, time.Time{}
+	if !strings.Contains(do(h, "GET", "/config", nil, s).Body.String(), `<a href="/pages/setup" class="cfg-add">+ Add a scope in Setup</a>`) {
+		t.Fatal("no place to add a scope")
+	}
+	if n := note(); !strings.Contains(n, `<a href="/pages/setup">Setup</a>`) || strings.Index(n, "<details") > strings.Index(n, "open-conduit config set") {
+		t.Fatalf("with Setup: %s", n)
+	}
+	s.opts.NoShell = true
+	if n := note(); !strings.Contains(n, `<a href="/pages/setup">Setup</a>`) || strings.Contains(n, "open-conduit") {
+		t.Fatalf("with no shell: %s", n)
+	}
+}
+
+// With NoShell no page suggests a command. The control is the same pages
+// without it, where they do.
+func TestNoShellSuggestsNoCommand(t *testing.T) {
+	command := regexp.MustCompile(`open-conduit (config|init|doctor|route|work|tui|serve|service|health|upgrade|web|events|runs) ?`)
+	paths := []string{"/", "/config", "/config?scope=open-conduit", "/doctor", "/secrets", "/operators", "/work/start", "/update", "/work/confirm?id=wrk_1&action=attach"}
+	for _, noShell := range []bool{false, true} {
+		f, s, h := configFake(t)
+		f.work = map[string]client.Work{"wrk_1": {ID: "wrk_1", ScopeID: "open-conduit", State: "waiting", Revision: "1"}}
+		s.opts.NoShell = noShell
+		s.opts.Updates = &fakeUpdates{latest: upgrade.Release{Version: "1.0.0"}}
+		found := 0
+		check := func(path, body string) {
+			if m := command.FindString(body); m != "" {
+				found++
+				if noShell {
+					t.Errorf("%s suggests %q", path, m)
+				}
+			}
+		}
+		for _, p := range paths {
+			w := do(h, "GET", p, nil, s)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s: %d", p, w.Code)
+			}
+			check(p, w.Body.String())
+		}
+		f.healthErr = errors.New("no answer")
+		check("unreachable", do(h, "GET", "/config", nil, s).Body.String())
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "open-conduit.localhost:7420"
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		check("signed out", w.Body.String())
+		if !noShell && found < 6 {
+			t.Errorf("the control found commands on only %d pages", found)
 		}
 	}
 }

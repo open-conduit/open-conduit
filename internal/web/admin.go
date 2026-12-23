@@ -44,12 +44,82 @@ type adminView struct {
 	IssuedTo     string
 	Doctor       *client.Doctor
 	Checked      bool
+	// now is when the page is drawn, which an expiry is judged against.
+	now time.Time
+}
+
+// operatorRow is a credential and whether it still works: active, revoked
+// or expired.
+type operatorRow struct {
+	client.Operator
+	State string
+}
+
+// operatorLists are the credentials as the page groups them: the active
+// ones given to people, the active ones the daemon or its host made for
+// itself, and those that no longer work, the latest first.
+type operatorLists struct{ People, Host, Ended []operatorRow }
+
+// Listed groups the page's operators.
+func (v adminView) Listed() operatorLists {
+	var l operatorLists
+	for _, o := range v.Operators {
+		row := operatorRow{Operator: o, State: "active"}
+		if at := parseTime(o.ExpiresAt); !at.IsZero() && !v.now.Before(at) {
+			row.State = "expired"
+		}
+		if o.RevokedAt != "" {
+			row.State = "revoked"
+		}
+		switch {
+		case row.State != "active":
+			l.Ended = append(l.Ended, row)
+		case o.ForHost:
+			l.Host = append(l.Host, row)
+		default:
+			l.People = append(l.People, row)
+		}
+	}
+	slices.SortStableFunc(l.Ended, func(a, b operatorRow) int {
+		return parseTime(b.CreatedAt).Compare(parseTime(a.CreatedAt))
+	})
+	return l
+}
+
+// secretUse is where a secret is read, as the page names it: its scope or
+// connection, linked, else the config pointer.
+type secretUse struct{ Kind, Name, Href, Secret, Pointer string }
+
+// secretUses are x's uses. An older daemon gives only the pointers.
+func secretUses(x client.Secret) []secretUse {
+	var out []secretUse
+	if len(x.UsedBy) == 0 {
+		for _, p := range x.ReferencedBy {
+			out = append(out, secretUse{Pointer: p})
+		}
+		return out
+	}
+	for _, u := range x.UsedBy {
+		use := secretUse{Kind: u.Kind, Name: u.Name, Secret: u.Secret, Pointer: u.Pointer}
+		if use.Name == "" {
+			use.Name = u.ID
+		}
+		switch u.Kind {
+		case "scope":
+			use.Href = "/config?" + url.Values{"scope": {u.ID}}.Encode()
+		case "connection":
+			use.Href = "/config#connection-" + url.PathEscape(u.ID)
+		}
+		out = append(out, use)
+	}
+	return out
 }
 
 // adminRender draws tab, turning the daemon's role refusal into the page's
 // own state with its status.
 func (s *Server) adminRender(w http.ResponseWriter, r *http.Request, title string, v adminView, err error) {
 	p := &page{Title: title, Nav: "admin"}
+	v.now = s.opts.Now()
 	if err != nil {
 		var e *client.Error
 		if errors.As(err, &e) && e.Status == http.StatusForbidden {

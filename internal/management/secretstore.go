@@ -114,7 +114,20 @@ type wireSecret struct {
 	Resolves     bool     `json:"resolves"`
 	Failure      string   `json:"failure,omitempty"`
 	ReferencedBy []string `json:"referenced_by"`
-	Removable    bool     `json:"removable"`
+	// UsedBy is what each of ReferencedBy, in order, belongs to.
+	UsedBy    []wireSecretUse `json:"used_by"`
+	Removable bool            `json:"removable"`
+}
+
+// wireSecretUse is one reference to a secret in the active config: the
+// connection or scope whose secret_refs makes it, under Secret. Kind is empty
+// for a reference that is neither's, which only its pointer describes.
+type wireSecretUse struct {
+	Pointer string `json:"pointer"`
+	Kind    string `json:"kind,omitempty"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Secret  string `json:"secret,omitempty"`
 }
 
 func (s *Server) secretStore() (*config.SecretStore, error) {
@@ -228,6 +241,7 @@ func (s *Server) listSecrets(c *call) (int, *wireSecrets, error) {
 		if w.ReferencedBy == nil {
 			w.ReferencedBy = []string{}
 		}
+		w.UsedBy = secretUses(snapshot, w.ReferencedBy)
 		if s.o.Resolver == nil {
 			w.Failure = "no_resolver"
 		} else if _, rerr := s.o.Resolver.Fresh().Resolve(c.ctx, ref); rerr != nil {
@@ -529,6 +543,43 @@ func secretReferences(snapshot *config.Snapshot) map[string][]string {
 	walk("", root)
 	for _, ps := range out {
 		sort.Strings(ps)
+	}
+	return out
+}
+
+// secretUses names the connection or scope each pointer of secretReferences
+// belongs to. A pointer holds its place in a list, which moves when the
+// config does; the ID and name are what a person knows it by.
+func secretUses(snapshot *config.Snapshot, pointers []string) []wireSecretUse {
+	type owner struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	// The document the pointers point into; one that doesn't read as this
+	// leaves every use with its pointer alone.
+	var doc struct {
+		Scopes      []owner `json:"scopes"`
+		Connections []owner `json:"connections"`
+	}
+	if snapshot != nil {
+		_ = json.Unmarshal(snapshot.Normalized, &doc)
+	}
+	lists := map[string]struct {
+		kind   string
+		owners []owner
+	}{"scopes": {"scope", doc.Scopes}, "connections": {"connection", doc.Connections}}
+	unesc := strings.NewReplacer("~1", "/", "~0", "~")
+	out := make([]wireSecretUse, 0, len(pointers))
+	for _, p := range pointers {
+		use := wireSecretUse{Pointer: p}
+		// "/scopes/2/secret_refs/token" is ["", "scopes", "2", "secret_refs", "token"].
+		if parts := strings.Split(p, "/"); len(parts) == 5 && parts[3] == "secret_refs" {
+			l := lists[parts[1]]
+			if i, err := strconv.Atoi(parts[2]); err == nil && i >= 0 && i < len(l.owners) {
+				use.Kind, use.ID, use.Name, use.Secret = l.kind, l.owners[i].ID, l.owners[i].Name, unesc.Replace(parts[4])
+			}
+		}
+		out = append(out, use)
 	}
 	return out
 }

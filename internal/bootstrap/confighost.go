@@ -217,7 +217,7 @@ func (d *daemon) pages() []management.Page {
 				continue
 			}
 			taken[pg.ID] = true
-			out = append(out, management.Page{Extension: x.Name(), Page: pg})
+			out = append(out, management.Page{Extension: x.Name(), ProposesConfig: x.proposesConfig(), Page: pg})
 		}
 	}
 	return out
