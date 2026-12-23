@@ -113,12 +113,13 @@ func MarkerID(intent string) string { return "i" + digest(intent)[:32] }
 // Deliver publishes an intent at most once as observed through its mark. It
 // returns the durable record state ("posted", "recovered", or
 // "attempted"/"pending" while delivery is in progress or waits for its mark
-// search).
+// search), or an error with "" or "refused" when the tracker turned the
+// comment down (Outbox.Deliver).
 func (p *Projector) Deliver(ctx context.Context, in Intent) (string, error) {
 	if !ValidKey(in.Issue) {
 		return "", storage.ErrInvalid
 	}
-	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable},
+	return p.outbox.Deliver(ctx, OutboxItem{ID: in.ID, Work: in.Work, Target: in.Issue, Body: in.Body, Durable: in.Durable, Derived: !in.Durable},
 		func(ctx context.Context, mark string) (Posted, error) {
 			return p.o.Service.PostComment(ctx, in.Issue, in.Body, Mark{Work: string(in.Work), Intent: mark})
 		},
@@ -541,7 +542,9 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		state, err := p.Deliver(ctx, in)
 		switch {
 		case err != nil:
-			unsettled[in.Work] = true
+			if state != StateRefused { // the record says whether it is tried again
+				unsettled[in.Work] = true
+			}
 			return fail("comment", err)
 		case state == StateRecovered:
 			res.Recovered++
@@ -562,8 +565,8 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			if err != nil {
 				return res, err
 			}
-			if state == StatePosted {
-				continue
+			if state == StatePosted || state == StateRefused {
+				continue // a refused one that is due is finished below
 			}
 			if stop := deliver(in); stop != nil {
 				return res, stop
@@ -575,7 +578,8 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 			return res, err
 		}
 	}
-	// Durable intents (agent tool calls) whose delivery is unfinished.
+	// Intents whose delivery is unfinished and whose record keeps the body:
+	// agent tool calls, and outcome comments refused for lack of access.
 	pending, err := p.outbox.Unfinished(ctx)
 	if err != nil {
 		return res, err
@@ -584,7 +588,7 @@ func (p *Projector) Converge(ctx context.Context, limit int) (ProjectionResult, 
 		if intents >= limit {
 			break
 		}
-		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: true}); stop != nil {
+		if stop := deliver(Intent{ID: it.ID, Work: it.Work, Issue: it.Target, Body: it.Body, Durable: it.Durable}); stop != nil {
 			return res, stop
 		}
 	}

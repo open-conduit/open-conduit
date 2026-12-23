@@ -61,6 +61,12 @@ type Fake struct {
 	RateLimited int
 	// LoseCommentResponse creates the next comments but fails the answer.
 	LoseCommentResponse int
+	// RefuseWrite turns the next comment or issue creation down with this
+	// status (422 as a GraphQL error on a 200, 429 as a rate limit) and WriteReason, making nothing.
+	RefuseWrite int
+	WriteReason string
+	// LoseWrite makes the next comment or issue creation but loses the answer.
+	LoseWrite bool
 	// Unauthorized answers the next N calls with 401.
 	Unauthorized int
 	seq          int
@@ -197,8 +203,28 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"errors": []any{map[string]any{"message": "Rate limit exceeded", "extensions": map[string]any{"code": "RATELIMITED"}}}})
 		return
 	}
-	data, errMsg := f.dispatch(req.Query, req.Variables)
 	w.Header().Set("Content-Type", "application/json")
+	write := strings.Contains(req.Query, "commentCreate(") || strings.Contains(req.Query, "issueCreate(")
+	if write && f.RefuseWrite != 0 {
+		status, ext := f.RefuseWrite, map[string]any{}
+		f.RefuseWrite = 0
+		switch status {
+		case http.StatusTooManyRequests:
+			ext["code"] = "RATELIMITED"
+			w.Header().Set("Retry-After", "30")
+		case http.StatusUnprocessableEntity:
+			status, ext["type"], ext["userError"], ext["userPresentableMessage"] = http.StatusOK, "invalid input", true, f.WriteReason
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{"message": f.WriteReason, "extensions": ext}}})
+		return
+	}
+	data, errMsg := f.dispatch(req.Query, req.Variables)
+	if write && f.LoseWrite {
+		f.LoseWrite = false
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
 	if errMsg != "" {
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": nil, "errors": []any{map[string]any{"message": errMsg}}})
 		return

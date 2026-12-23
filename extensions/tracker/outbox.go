@@ -16,7 +16,12 @@ import (
 // record that moves pending → attempted (recorded before the write) →
 // posted. A write whose answer was lost stays attempted; after SearchDelay
 // the item's mark is searched for and the record completed instead of
-// writing again. A changed body under a reused ID is refused.
+// writing again. A write the service definitely refused (Refused) was not
+// made: its record is forgotten, so a corrected call can try again, or kept
+// as refused for a Derived item. That is final when the service refused the
+// content (RefusedContent); otherwise the item is due again after a growing
+// delay (Unfinished), since access can be put right. One not made for a reason that passes (Unsent) goes back to pending. A changed
+// body under a reused ID is refused.
 type Outbox struct {
 	Store storage.Store
 	// Namespace is the KV namespace of the records.
@@ -40,6 +45,9 @@ type OutboxItem struct {
 	// whose caller is gone (tool calls); other items are re-derived from
 	// durable outcomes instead.
 	Durable bool
+	// Derived marks an item every pass derives again (an outcome's comment),
+	// so a refusal is recorded rather than forgotten.
+	Derived bool
 }
 
 type outboxRecord struct {
@@ -53,7 +61,28 @@ type outboxRecord struct {
 	AttemptedAt time.Time `json:"attempted_at,omitempty"`
 	PostedID    string    `json:"posted_id,omitempty"`
 	URL         string    `json:"url,omitempty"`
-	Body        string    `json:"body,omitempty"`
+	// Body is kept for a Durable item, and for a Derived one refused for
+	// lack of access, which a later pass tries again.
+	Body    string `json:"body,omitempty"`
+	Derived bool   `json:"derived,omitempty"`
+}
+
+// retryAfter is how long an item refused for lack of access waits after its
+// nth attempt: a minute, doubling up to a day.
+func retryAfter(attempts int) time.Duration {
+	d := time.Minute
+	for ; attempts > 1 && d < 24*time.Hour; attempts-- {
+		d *= 2
+	}
+	return min(d, 24*time.Hour)
+}
+
+// due says whether the record alone is enough to try the item now.
+func (r outboxRecord) due(now time.Time) bool {
+	if r.State == StatePosted || r.Body == "" {
+		return false
+	}
+	return r.State != StateRefused || !now.Before(r.AttemptedAt.Add(retryAfter(r.Attempts)))
 }
 
 // Outbox record states (Deliver also returns "recovered" when a lost write
@@ -62,6 +91,7 @@ const (
 	StatePending   = "pending"
 	StateAttempted = "attempted"
 	StatePosted    = "posted"
+	StateRefused   = "refused"
 	StateRecovered = "recovered"
 )
 
@@ -106,7 +136,9 @@ func outboxKey(id string) string { return "intent/" + digest(id)[:40] }
 
 // Deliver writes an item at most once. post performs the write carrying the
 // mark; find searches for a write carrying the mark (used after an
-// ambiguous attempt). It returns the record state.
+// ambiguous attempt). It returns the record state: with an error, attempted
+// means the write may have been made, pending that it was not and still can
+// be, and refused or "" (the record is gone) that the service turned it down.
 func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx context.Context, mark string) (Posted, error), find func(ctx context.Context, mark string) (Posted, bool, error)) (string, error) {
 	if it.ID == "" || it.Target == "" || strings.TrimSpace(it.Body) == "" {
 		return "", storage.ErrInvalid
@@ -131,7 +163,7 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 		}
 		return nil
 	})
-	if err != nil || rec.State == StatePosted {
+	if err != nil || rec.State == StatePosted || rec.State == StateRefused && !rec.due(o.now()) {
 		return rec.State, err
 	}
 	mark := MarkerID(it.ID)
@@ -154,8 +186,12 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 	claimed := false
 	err = o.transact(ctx, func(tx storage.Tx) error {
 		cur, claimed = outboxRecord{}, false
-		if _, err := o.get(tx, key, &cur); err != nil {
+		found, err := o.get(tx, key, &cur)
+		if err != nil {
 			return err
+		}
+		if !found {
+			return storage.ErrConflict // refused by the service meanwhile, and forgotten
 		}
 		if cur.State != rec.State || cur.Attempts != rec.Attempts {
 			return nil
@@ -173,7 +209,28 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 		return cur.State, nil
 	}
 	p, err := post(ctx, mark)
-	if err != nil {
+	switch {
+	case err == nil:
+	case Refused(err):
+		retry := ""
+		if !RefusedContent(err) {
+			retry = it.Body
+		}
+		if e := o.settle(ctx, key, !it.Derived, func(r *outboxRecord) {
+			r.State, r.Body, r.Derived = StateRefused, retry, retry != ""
+		}); e != nil {
+			return StateAttempted, e
+		}
+		if it.Derived {
+			return StateRefused, err
+		}
+		return "", err
+	case Unsent(err):
+		if e := o.settle(ctx, key, false, func(r *outboxRecord) { r.State = StatePending }); e != nil {
+			return StateAttempted, e
+		}
+		return StatePending, err
+	default:
 		// Ambiguous: the mark search decides after SearchDelay.
 		return StateAttempted, err
 	}
@@ -181,6 +238,22 @@ func (o *Outbox) Deliver(ctx context.Context, it OutboxItem, post func(ctx conte
 		o.AfterPost(it.ID)
 	}
 	return o.complete(ctx, key, p, false)
+}
+
+// settle records that an attempt made no write: the record is edited, or
+// forgotten. The caller's end must not leave it looking ambiguous.
+func (o *Outbox) settle(ctx context.Context, key string, forget bool, edit func(*outboxRecord)) error {
+	return o.transact(context.WithoutCancel(ctx), func(tx storage.Tx) error {
+		if forget {
+			return tx.Delete(o.Namespace, key)
+		}
+		var cur outboxRecord
+		if found, err := o.get(tx, key, &cur); err != nil || !found || cur.State != StateAttempted {
+			return err // settled by another caller
+		}
+		edit(&cur)
+		return o.put(tx, key, cur)
+	})
 }
 
 func (o *Outbox) complete(ctx context.Context, key string, p Posted, recovered bool) (string, error) {
@@ -225,7 +298,8 @@ func (o *Outbox) State(ctx context.Context, id string) (string, error) {
 	return rec.State, err
 }
 
-// Unfinished lists the durable items whose write is not yet posted.
+// Unfinished lists the items a pass can finish from their record now: the
+// durable ones not yet posted, and refused ones due another try.
 func (o *Outbox) Unfinished(ctx context.Context) ([]OutboxItem, error) {
 	var out []OutboxItem
 	err := o.transact(ctx, func(tx storage.Tx) error {
@@ -233,8 +307,8 @@ func (o *Outbox) Unfinished(ctx context.Context) ([]OutboxItem, error) {
 		rows, err := tx.List(o.Namespace, "intent/")
 		for _, row := range rows {
 			var rec outboxRecord
-			if json.Unmarshal(row.Value, &rec) == nil && rec.Body != "" && rec.State != StatePosted {
-				out = append(out, OutboxItem{ID: rec.ID, Work: rec.Work, Target: rec.Target, Body: rec.Body, Durable: true})
+			if json.Unmarshal(row.Value, &rec) == nil && rec.due(o.now()) {
+				out = append(out, OutboxItem{ID: rec.ID, Work: rec.Work, Target: rec.Target, Body: rec.Body, Durable: !rec.Derived, Derived: rec.Derived})
 			}
 		}
 		return err

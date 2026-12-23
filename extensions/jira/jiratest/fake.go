@@ -68,6 +68,12 @@ type Fake struct {
 	NoCategories bool
 	// LoseCommentResponse creates the next comments but answers 502.
 	LoseCommentResponse int
+	// RefuseWrite turns the next comment or issue creation down with this
+	// status (429 with Retry-After) and WriteReason, making nothing.
+	RefuseWrite int
+	WriteReason string
+	// LoseWrite makes the next comment or issue creation but loses the answer.
+	LoseWrite bool
 	// TooMany answers the next N calls 429 with Retry-After.
 	TooMany int
 	seq     int
@@ -255,6 +261,22 @@ func (f *Fake) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	p := r.URL.Path
+	if r.Method == http.MethodPost && (p == "/rest/api/2/issue" || reComments.MatchString(p)) {
+		if status := f.RefuseWrite; status != 0 {
+			f.RefuseWrite = 0
+			if status == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "30")
+			}
+			f.write(w, status, map[string]any{"errorMessages": []string{}, "errors": map[string]string{"description": f.WriteReason}})
+			return
+		}
+		if f.LoseWrite {
+			f.LoseWrite = false
+			answer := w
+			w = httptest.NewRecorder()
+			defer answer.WriteHeader(http.StatusBadGateway)
+		}
+	}
 	switch {
 	case p == "/rest/api/2/myself":
 		f.write(w, 200, map[string]any{"displayName": "Fake Owner"})

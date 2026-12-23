@@ -46,10 +46,12 @@ type issueRecord struct {
 // CreateIssue opens an issue in the tracker repository at most once per
 // intent, as observed through its marker. It returns the issue once opened,
 // with the durable state ("posted", or "attempted"/"pending" while an
-// ambiguous create waits for its marker search; Converge finishes it).
+// ambiguous create waits for its marker search; Converge finishes it). An
+// error with no state means GitHub turned the issue down: the intent is
+// forgotten, so a corrected call can try again.
 func (p *Projector) CreateIssue(ctx context.Context, in IssueIntent) (PostedIssue, string, error) {
 	issue, state, err := p.createIssue(ctx, in)
-	if (err != nil || state != intentPosted) && p.o.Wake != nil {
+	if (state == intentPending || state == intentAttempted) && p.o.Wake != nil {
 		p.o.Wake() // left for a later pass, which may be asleep
 	}
 	return issue, state, err
@@ -105,8 +107,12 @@ func (p *Projector) openIssue(ctx context.Context, key string, rec issueRecord) 
 	claimed := false
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		cur, claimed = issueRecord{}, false
-		if _, err := p.get(tx, key, &cur); err != nil {
+		found, err := p.get(tx, key, &cur)
+		if err != nil {
 			return err
+		}
+		if !found {
+			return storage.ErrConflict // refused by GitHub meanwhile, and forgotten
 		}
 		if cur.State != rec.State || cur.Attempts != rec.Attempts {
 			return nil
@@ -125,7 +131,15 @@ func (p *Projector) openIssue(ctx context.Context, key string, rec issueRecord) 
 	}
 	i, err := p.o.Client.CreateIssue(ctx, rec.Repo, rec.Title, WithMarker(rec.Body, string(rec.Work), marker), rec.Labels)
 	if err != nil {
-		return PostedIssue{}, intentAttempted, err
+		state, err := p.settle(ctx, key, false, err, func(tx storage.Tx, state string) error {
+			var cur issueRecord
+			if found, err := p.get(tx, key, &cur); err != nil || !found || cur.State != intentAttempted {
+				return err // settled by another caller
+			}
+			cur.State = state
+			return p.put(tx, key, cur)
+		})
+		return PostedIssue{}, state, err
 	}
 	return p.issueOpened(ctx, key, i.Number, i.HTMLURL)
 }
@@ -145,8 +159,9 @@ func (p *Projector) issueOpened(ctx context.Context, key string, number int, url
 	return PostedIssue{Number: number, URL: url}, intentPosted, nil
 }
 
-// redriveIssues finishes issue creations whose caller is gone.
-func (p *Projector) redriveIssues(ctx context.Context, limit int) error {
+// redriveIssues finishes issue creations whose caller is gone. One that fails
+// is given to fail and the rest carry on, unless fail says to stop.
+func (p *Projector) redriveIssues(ctx context.Context, limit int, fail func(error) error) error {
 	var pending []struct {
 		key string
 		rec issueRecord
@@ -172,7 +187,9 @@ func (p *Projector) redriveIssues(ctx context.Context, limit int) error {
 			return nil
 		}
 		if _, _, err := p.openIssue(ctx, x.key, x.rec); err != nil {
-			return err
+			if stop := fail(err); stop != nil {
+				return stop
+			}
 		}
 	}
 	return nil

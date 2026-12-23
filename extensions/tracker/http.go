@@ -17,7 +17,8 @@ import (
 const MaxResponseBytes = 16 << 20
 
 // Response is one service answer. Body is for the Service's own parsing and
-// must never reach an error, a log or an agent.
+// must never reach an error, a log or an agent; only the service's own error
+// message does (JSONClient.Explain).
 type Response struct {
 	Status int
 	Header http.Header
@@ -70,6 +71,9 @@ type JSONClient struct {
 	Now            func() time.Time
 	// UserAgent is sent with every request.
 	UserAgent string
+	// Explain reads the service's own error message out of a refusal's body
+	// (Reason), for StatusError.Message; nil passes none on.
+	Explain func(body []byte) string
 
 	mu     sync.Mutex
 	paused time.Time
@@ -178,7 +182,11 @@ func (c *JSONClient) Do(ctx context.Context, method, url string, in, out any) (h
 	case resp.Status == http.StatusNotFound || resp.Status == http.StatusGone:
 		return resp.Header, ErrNotFound
 	case resp.Status < 200 || resp.Status > 299:
-		return resp.Header, &StatusError{Status: resp.Status}
+		e := &StatusError{Status: resp.Status}
+		if c.Explain != nil && resp.Status >= 400 && resp.Status < 500 {
+			e.Message = c.Explain(resp.Body)
+		}
+		return resp.Header, e
 	}
 	if out != nil && len(bytes.TrimSpace(resp.Body)) > 0 {
 		if err := json.Unmarshal(resp.Body, out); err != nil {
