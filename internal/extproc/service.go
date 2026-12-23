@@ -782,6 +782,7 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 		}
 		events[i] = e
 	}
+	ctx = storage.WithTransactionName(ctx, "extension."+s.name+".commit")
 	err := s.deps.Store.Transact(ctx, guard, func(tx storage.Tx) error {
 		out = protocol.KVCommitResult{}
 		if err := s.applyKV(tx, p.Checks, nil, nil); err != nil {

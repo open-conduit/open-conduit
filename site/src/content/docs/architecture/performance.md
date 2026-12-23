@@ -167,7 +167,7 @@ Alongside them 1,199 webhook deliveries were acknowledged. Over the latest 600 o
 ### To measure
 
 - Go benchmarks in `internal/storage/sqlite`: `BenchmarkTransactEmpty` (the floor: `BEGIN IMMEDIATE` and `COMMIT` at `synchronous=FULL`), `BenchmarkAcceptEvent`, and `BenchmarkListEvents` at 10,000 and 100,000 rows. Run with `b.RunParallel` to show queueing on the single connection. Record ns/op and the p99 wait for the connection.
-- The daemon times each write transaction, from requesting the connection to `BEGIN IMMEDIATE` succeeding and from there to `COMMIT` or rollback: the `open_conduit.storage.transaction.wait` and `.hold` histograms, and doctor's `transactions` check over the latest 600. `make load-contention` reports them under mixed load (above).
+- The daemon times each write transaction, from requesting the connection to `BEGIN IMMEDIATE` succeeding and from there to `COMMIT` or rollback: the `open_conduit.storage.transaction.wait` and `.hold` histograms, and doctor's `transactions` check over the latest 600, which names those that held the writer for a second or longer. `make load-contention` reports them under mixed load (above).
 
 ## Large-queue recovery
 

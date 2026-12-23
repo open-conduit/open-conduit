@@ -716,6 +716,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 		if d.txTimes, err = newTxTimes(meter.Meter(telemetry.Scope)); err != nil {
 			return err
 		}
+		d.txTimes.log = d.log
 		timer.TimeTransactions(d.txTimes.record)
 		defer timer.TimeTransactions(nil)
 	}

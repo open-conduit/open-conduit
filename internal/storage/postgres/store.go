@@ -678,19 +678,21 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	// has ended and its connection is back in the pool: a slow observer
 	// never lengthens the hold it reports.
 	var (
-		asked, began time.Time
-		held         time.Duration
-		committed    bool
+		asked, began     time.Time
+		held, committing time.Duration
+		committed        bool
+		t                = &transaction{}
 	)
 	if timing := s.timing.Load(); timing != nil {
 		asked = time.Now()
+		name := storage.TransactionName(ctx)
 		defer func() {
 			if began.IsZero() {
 				// It never got the writer: the longest waits end here.
-				(*timing)(storage.TransactionTiming{Wait: time.Since(asked)})
+				(*timing)(storage.TransactionTiming{Name: name, Wait: time.Since(asked)})
 				return
 			}
-			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
+			(*timing)(storage.TransactionTiming{Name: name, Wait: began.Sub(asked), Hold: held, Commit: committing, Statements: t.statements, Rows: t.rows, Began: true, Committed: committed})
 		}()
 	}
 	release, left, err := s.writers.acquire(ctx)
@@ -719,7 +721,7 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 	if !asked.IsZero() {
 		began = time.Now()
 	}
-	t := &transaction{tx: conn, ctx: ctx, now: g.Now, live: true, keepLookups: s.keepLookups, noLookups: s.noLookups}
+	*t = transaction{tx: conn, ctx: ctx, now: g.Now, live: true, keepLookups: s.keepLookups, noLookups: s.noLookups}
 	defer func() { t.live = false }()
 	if fenced {
 		if err = authorizeInstance(r, found, g.Instance); err != nil {
@@ -742,7 +744,10 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(*
 		// aborted the transaction, so nothing can commit.
 		return t.failed
 	}
-	if err = commit(work, conn); err != nil {
+	commitAt := time.Now()
+	err = commit(work, conn)
+	committing = time.Since(commitAt)
+	if err != nil {
 		return mapError(err)
 	}
 	committed = true
@@ -916,6 +921,9 @@ type transaction struct {
 	workStamp time.Time
 	// wrote is whether a statement that may write has run.
 	wrote bool
+	// statements and rows are what the transaction has run and the rows
+	// those returned or changed, for its timing.
+	statements, rows int64
 	// looked holds the transaction's lookups, each until a statement
 	// writes a table it read (lookup).
 	looked map[string]looked
@@ -1097,7 +1105,19 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 	}
 	t.noteWrite(query)
 	r, err := t.tx.ExecContext(t.ctx, query, args...)
+	t.ran(r, err)
 	return r, t.fail(err)
+}
+
+// ran counts a write statement and the rows it changed.
+func (t *transaction) ran(r sql.Result, err error) {
+	t.statements++
+	if err != nil {
+		return
+	}
+	if n, e := r.RowsAffected(); e == nil {
+		t.rows += n
+	}
 }
 
 // remembered is what a lookup by a unique key of a row finds once the
@@ -1144,6 +1164,7 @@ func (t *transaction) execRow(query string, row []remembered, args ...any) error
 		forget(byKey)
 	}
 	result, err := t.tx.ExecContext(t.ctx, query, args...)
+	t.ran(result, err)
 	if err != nil {
 		return t.fail(err)
 	}
@@ -1189,6 +1210,8 @@ func (t *transaction) queryRow(query string, args ...any) row {
 		return row{err: err}
 	}
 	t.noteWrite(query)
+	t.statements++
+	t.rows++
 	return row{t: t, row: t.tx.QueryRowContext(t.ctx, query, args...)}
 }
 
@@ -1198,12 +1221,14 @@ func (t *transaction) each(query string, args []any, fn func(*sql.Rows) error) e
 		return err
 	}
 	t.noteWrite(query)
+	t.statements++
 	rows, err := t.tx.QueryContext(t.ctx, query, args...)
 	if err != nil {
 		return t.fail(err)
 	}
 	defer rows.Close()
 	for rows.Next() {
+		t.rows++
 		if err = fn(rows); err != nil {
 			return err
 		}

@@ -761,19 +761,21 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	// The report is deferred first so it runs last, once the connection is
 	// back in the pool: a slow observer never lengthens the hold it reports.
 	var (
-		asked, began time.Time
-		held         time.Duration
-		committed    bool
+		asked, began     time.Time
+		held, committing time.Duration
+		committed        bool
+		t                *transaction
 	)
 	if timing := s.timing.Load(); timing != nil {
 		asked = time.Now()
+		name := storage.TransactionName(ctx)
 		defer func() {
 			if began.IsZero() {
 				// It never got the writer: the longest waits end here.
-				(*timing)(storage.TransactionTiming{Wait: time.Since(asked)})
+				(*timing)(storage.TransactionTiming{Name: name, Wait: time.Since(asked)})
 				return
 			}
-			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
+			(*timing)(storage.TransactionTiming{Name: name, Wait: began.Sub(asked), Hold: held, Commit: committing, Statements: t.statements, Rows: t.rows, Began: true, Committed: committed})
 		}()
 	}
 	conn, err := s.db.Conn(ctx)
@@ -785,6 +787,7 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	if _, err = conn.ExecContext(work, "BEGIN IMMEDIATE"); err != nil {
 		return mapError(err)
 	}
+	t = &transaction{conn: conn, caller: ctx, ctx: work, now: g.Now, live: true}
 	// Registered before the rollback below, so it runs after it: the hold
 	// is the whole time this transaction kept the writer.
 	if !asked.IsZero() {
@@ -796,7 +799,6 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 			rollback(work, conn)
 		}
 	}()
-	t := &transaction{conn: conn, caller: ctx, ctx: work, now: g.Now, live: true}
 	defer func() { t.live = false }()
 	if fenced {
 		if err = t.authorizeInstance(g.Instance); err != nil {
@@ -814,7 +816,10 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if _, err = conn.ExecContext(work, "COMMIT"); err != nil {
+	commit := time.Now()
+	_, err = conn.ExecContext(work, "COMMIT")
+	committing = time.Since(commit)
+	if err != nil {
 		return mapError(err)
 	}
 	committed = true
@@ -885,6 +890,9 @@ type transaction struct {
 	workStamp time.Time
 	// wrote is whether a statement that may write has run.
 	wrote bool
+	// statements and rows are what the transaction has run and the rows
+	// those returned or changed, for its timing.
+	statements, rows int64
 }
 
 // usable reports why no more statements may run in the transaction, if any.
@@ -920,7 +928,13 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 		return nil, err
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
 	r, err := t.conn.ExecContext(t.ctx, query, args...)
+	if err == nil {
+		if n, e := r.RowsAffected(); e == nil {
+			t.rows += n
+		}
+	}
 	return r, mapError(err)
 }
 
@@ -931,6 +945,8 @@ func (t *transaction) queryRow(query string, args ...any) interface{ Scan(...any
 		return failedRow{err}
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
+	t.rows++
 	return t.conn.QueryRowContext(t.ctx, query, args...)
 }
 
@@ -943,6 +959,7 @@ func (t *transaction) query(query string, args ...any) (*sql.Rows, error) {
 		return nil, err
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
 	return t.conn.QueryContext(t.ctx, query, args...)
 }
 func read[T any](t *transaction, query string, args ...any) (T, error) {
@@ -966,6 +983,7 @@ func list[T any](t *transaction, query string, args ...any) ([]T, error) {
 	for rows.Next() {
 		var b []byte
 		var v T
+		t.rows++
 		if err = rows.Scan(&b); err != nil {
 			return nil, err
 		}
