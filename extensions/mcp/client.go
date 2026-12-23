@@ -16,6 +16,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/open-conduit/open-conduit/protocol/pipe"
 )
 
 // The MCP revisions the bridge speaks. ModernVersion is stateless: each
@@ -478,8 +480,7 @@ func (s *session) close() error { return s.t.close() }
 // waiting for its ID and answers the server's own requests: ping, and
 // method-not-found for the rest (the bridge offers no client capabilities).
 type stdioTransport struct {
-	w       io.WriteCloser
-	wmu     sync.Mutex
+	w       *pipe.Writer
 	mu      sync.Mutex
 	waiting map[int64]chan message
 	done    chan struct{}
@@ -488,7 +489,7 @@ type stdioTransport struct {
 }
 
 func newStdioTransport(stdin io.WriteCloser, stdout io.Reader, stop func() error) *stdioTransport {
-	t := &stdioTransport{w: stdin, waiting: map[int64]chan message{}, done: make(chan struct{}), stop: stop}
+	t := &stdioTransport{w: pipe.NewWriter(stdin, nil), waiting: map[int64]chan message{}, done: make(chan struct{}), stop: stop}
 	go t.read(stdout)
 	return t
 }
@@ -539,14 +540,7 @@ func (t *stdioTransport) answer(m message) {
 	} else {
 		reply, _ = json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": -32601, "message": "the client offers no " + m.Method}})
 	}
-	_ = t.write(reply)
-}
-
-func (t *stdioTransport) write(b []byte) error {
-	t.wmu.Lock()
-	defer t.wmu.Unlock()
-	_, err := t.w.Write(append(b, '\n'))
-	return err
+	t.w.Answer(reply)
 }
 
 func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte, _ http.Header) (message, error) {
@@ -564,7 +558,15 @@ func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte, _ 
 		delete(t.waiting, id)
 		t.mu.Unlock()
 	}()
-	if err := t.write(req); err != nil {
+	cancelled := func() (message, error) {
+		cancel, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
+		t.w.Post(cancel)
+		return message{}, ctx.Err()
+	}
+	if begun, err := t.w.Write(ctx, req); err != nil {
+		if begun && ctx.Err() != nil {
+			return cancelled()
+		}
 		return message{}, fmt.Errorf("writing to the server: %w", err)
 	}
 	select {
@@ -575,14 +577,13 @@ func (t *stdioTransport) roundTrip(ctx context.Context, id int64, req []byte, _ 
 		defer t.mu.Unlock()
 		return message{}, t.err
 	case <-ctx.Done():
-		cancel, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": map[string]any{"requestId": id}})
-		_ = t.write(cancel)
-		return message{}, ctx.Err()
+		return cancelled()
 	}
 }
 
-func (t *stdioTransport) notify(_ context.Context, msg []byte, _ http.Header) error {
-	return t.write(msg)
+func (t *stdioTransport) notify(ctx context.Context, msg []byte, _ http.Header) error {
+	_, err := t.w.Write(ctx, msg)
+	return err
 }
 
 func (t *stdioTransport) close() error {

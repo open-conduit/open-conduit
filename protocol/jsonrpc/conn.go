@@ -17,8 +17,12 @@
 //   - authored errors cross as -32000 with data.code and decode to the
 //     public sentinels (protocol.Decode); unauthored errors cross as
 //     "internal" with no detail;
-//   - "$/cancel" cancels the peer's handler context; the canceller returns
-//     context.Canceled at once and discards a late response.
+//   - "$/cancel" cancels the peer's handler context, however closely it
+//     follows its request; the canceller returns context.Canceled at once
+//     and discards a late response;
+//   - a peer that stops reading holds up no call past its context
+//     (protocol/pipe): a call not yet written is withdrawn, and one partly
+//     written is finished and cancelled when the peer reads again.
 package jsonrpc
 
 import (
@@ -32,6 +36,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/protocol/pipe"
 )
 
 const (
@@ -91,9 +96,7 @@ type Options struct {
 type Conn struct {
 	handler Handler
 	opts    Options
-	wmu     sync.Mutex
-	w       *bufio.Writer
-	closer  io.Closer
+	w       *pipe.Writer
 
 	mu      sync.Mutex
 	next    int64
@@ -115,10 +118,8 @@ func NewConn(r io.Reader, w io.Writer, h Handler, o Options) *Conn {
 	if o.MaxInflight == 0 {
 		o.MaxInflight = protocol.MaxInflight
 	}
-	c := &Conn{handler: h, opts: o, w: bufio.NewWriter(w), pending: map[string]chan message{}, cancels: map[string]context.CancelFunc{}, done: make(chan struct{}), slots: make(chan struct{}, o.MaxInflight), control: make(chan struct{}, protocol.MaxControlInflight)}
-	if cl, ok := w.(io.Closer); ok {
-		c.closer = cl
-	}
+	c := &Conn{handler: h, opts: o, pending: map[string]chan message{}, cancels: map[string]context.CancelFunc{}, done: make(chan struct{}), slots: make(chan struct{}, o.MaxInflight), control: make(chan struct{}, protocol.MaxControlInflight)}
+	c.w = pipe.NewWriter(w, func() { c.shutdown(protocol.ErrTransport) })
 	go c.read(r)
 	return c
 }
@@ -151,27 +152,28 @@ func (c *Conn) shutdown(err error) {
 	}
 	close(c.done)
 	c.mu.Unlock()
-	if c.closer != nil {
-		_ = c.closer.Close()
-	}
+	_ = c.w.Close()
 }
 
-func (c *Conn) write(m message) error {
+func (c *Conn) encode(m message) ([]byte, error) {
 	m.JSONRPC = "2.0"
 	data, err := json.Marshal(m)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) >= c.opts.MaxMessage {
-		return protocol.Errorf(protocol.CodeInvalid, "message exceeds the protocol bound")
+		return nil, protocol.Errorf(protocol.CodeInvalid, "message exceeds the protocol bound")
 	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	if _, err = c.w.Write(append(data, '\n')); err == nil {
-		err = c.w.Flush()
-	}
+	return data, nil
+}
+
+// write sends m, waiting until the peer takes it or the connection ends.
+func (c *Conn) write(m message) error {
+	data, err := c.encode(m)
 	if err != nil {
-		c.shutdown(protocol.ErrTransport)
+		return err
+	}
+	if _, err = c.w.Write(context.Background(), data); err != nil {
 		return protocol.ErrTransport
 	}
 	return nil
@@ -215,11 +217,26 @@ func (c *Conn) read(r io.Reader) {
 			// Never block the reader: it also delivers the responses that
 			// in-flight handlers wait for (nested callbacks), so blocking
 			// here deadlocks. Over the bound, refuse explicitly instead.
-			if release, ok := c.admit(m.Method); ok {
-				go c.serve(m, release)
-			} else {
-				_ = c.write(message{ID: m.ID, Error: &wireError{Code: codeApplication, Message: "too many requests in flight", Data: &errData{Code: protocol.CodeOverloaded}}})
+			release, ok := c.admit(m.Method)
+			if !ok {
+				if data, err := c.encode(message{ID: m.ID, Error: &wireError{Code: codeApplication, Message: "too many requests in flight", Data: &errData{Code: protocol.CodeOverloaded}}}); err == nil {
+					c.w.Answer(data)
+				}
+				continue
 			}
+			// The request can be cancelled from here on: its $/cancel may
+			// be the next message.
+			ctx, cancel := context.WithCancel(context.Background())
+			c.mu.Lock()
+			if c.err != nil {
+				c.mu.Unlock()
+				cancel()
+				release()
+				continue
+			}
+			c.cancels[string(*m.ID)] = cancel
+			c.mu.Unlock()
+			go c.serve(ctx, cancel, m, release)
 		case m.Method != "":
 			// Other notifications are served without a reply.
 			go func() { _, _ = c.handler(context.Background(), m.Method, m.Params) }()
@@ -270,21 +287,15 @@ func (c *Conn) admit(method string) (release func(), ok bool) {
 	}
 }
 
-func (c *Conn) serve(m message, release func()) {
+func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, release func()) {
 	defer release()
-	ctx, cancel := context.WithCancel(context.Background())
-	key := string(*m.ID)
-	c.mu.Lock()
-	if c.err != nil {
-		c.mu.Unlock()
-		cancel()
-		return
+	var result any
+	err := ctx.Err() // cancelled already: there is nothing to serve
+	if err == nil {
+		result, err = c.handler(ctx, m.Method, m.Params)
 	}
-	c.cancels[key] = cancel
-	c.mu.Unlock()
-	result, err := c.handler(ctx, m.Method, m.Params)
 	c.mu.Lock()
-	delete(c.cancels, key)
+	delete(c.cancels, string(*m.ID))
 	c.mu.Unlock()
 	cancelled := ctx.Err() != nil
 	cancel()
@@ -321,10 +332,14 @@ func encodeError(err error, cancelled bool) *wireError {
 }
 
 // Call sends a request and decodes its result into out (which may be nil).
-// It waits for the response, ctx or the end of the connection. Cancelling
-// ctx sends $/cancel and returns ctx.Err() at once; a late response is
-// discarded.
+// It waits for the response, ctx or the end of the connection. When ctx ends
+// it returns ctx.Err() at once, even if the peer isn't reading: a request
+// not yet written is never sent, and one that was is followed by $/cancel
+// and its late response discarded.
 func (c *Conn) Call(ctx context.Context, method string, params, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return protocol.Errorf(protocol.CodeInvalid, "unencodable params")
@@ -339,11 +354,34 @@ func (c *Conn) Call(ctx context.Context, method string, params, out any) error {
 	ch := make(chan message, 1)
 	c.pending[string(id)] = ch
 	c.mu.Unlock()
-	if err := c.write(message{ID: &id, Method: method, Params: raw}); err != nil {
+	forget := func() {
 		c.mu.Lock()
 		delete(c.pending, string(id))
 		c.mu.Unlock()
+	}
+	cancelled := func() error {
+		forget()
+		params, _ := json.Marshal(map[string]json.RawMessage{"id": id})
+		if data, err := c.encode(message{Method: CancelMethod, Params: params}); err == nil {
+			c.w.Post(data)
+		}
+		return ctx.Err()
+	}
+	data, err := c.encode(message{ID: &id, Method: method, Params: raw})
+	if err != nil {
+		forget()
 		return err
+	}
+	if begun, err := c.w.Write(ctx, data); err != nil {
+		switch {
+		case ctx.Err() == nil:
+			forget()
+			return protocol.ErrTransport
+		case begun:
+			return cancelled()
+		}
+		forget()
+		return ctx.Err()
 	}
 	select {
 	case m := <-ch:
@@ -357,12 +395,7 @@ func (c *Conn) Call(ctx context.Context, method string, params, out any) error {
 		}
 		return nil
 	case <-ctx.Done():
-		c.mu.Lock()
-		delete(c.pending, string(id))
-		c.mu.Unlock()
-		params, _ := json.Marshal(map[string]json.RawMessage{"id": id})
-		_ = c.write(message{Method: CancelMethod, Params: params})
-		return ctx.Err()
+		return cancelled()
 	case <-c.done:
 		return protocol.ErrTransport
 	}

@@ -1,12 +1,15 @@
 package jsonrpc_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,5 +227,151 @@ func TestLaneOfIsOnlyForHostRequests(t *testing.T) {
 		if got := protocol.LaneOf(method); got != want {
 			t.Fatalf("%s: lane %d, want %d", method, got, want)
 		}
+	}
+}
+
+// A cancel that arrives straight after its request reaches it (#1178): the
+// reader knows of the request before it reads the next message.
+func TestCancelRightBehindItsRequestIsHonoured(t *testing.T) {
+	const n = 500
+	in, feed := io.Pipe()
+	replies, out := io.Pipe()
+	ext := func(ctx context.Context, _ string, _ json.RawMessage) (any, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	c := jsonrpc.NewConn(in, out, ext, jsonrpc.Options{MaxInflight: n})
+	t.Cleanup(func() { _ = c.Close(); _ = feed.Close(); _ = replies.Close() })
+	go func() {
+		for i := range n {
+			_, _ = fmt.Fprintf(feed, `{"jsonrpc":"2.0","id":%d,"method":"slow"}`+"\n"+`{"jsonrpc":"2.0","method":"$/cancel","params":{"id":%d}}`+"\n", i, i)
+		}
+	}()
+	answered := make(chan int, 1)
+	go func() {
+		got := 0
+		for s := bufio.NewScanner(replies); got < n && s.Scan(); {
+			if strings.Contains(s.Text(), "-32800") {
+				got++
+			}
+		}
+		answered <- got
+	}()
+	select {
+	case got := <-answered:
+		if got != n {
+			t.Fatalf("%d of %d requests were cancelled", got, n)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a cancel was lost: its request is still being served")
+	}
+}
+
+// A call whose context has already ended sends nothing.
+func TestCallWithAnEndedContextIsNotSent(t *testing.T) {
+	var served atomic.Int32
+	ext := func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method == "ended" {
+			served.Add(1)
+		}
+		return "ok", nil
+	}
+	host, _ := pair(t, none, ext, jsonrpc.Options{MaxInflight: 1000})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 500 {
+		if err := host.Call(ctx, "ended", nil, nil); !errors.Is(err, context.Canceled) {
+			t.Fatalf("an ended call: %v", err)
+		}
+	}
+	if err := host.Call(context.Background(), "after", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := served.Load(); n != 0 {
+		t.Fatalf("%d calls were served whose context had already ended", n)
+	}
+}
+
+// slowPipe is a pipe whose peer isn't reading until release closes.
+type slowPipe struct {
+	*io.PipeWriter
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p slowPipe) Write(b []byte) (int, error) {
+	select {
+	case p.entered <- struct{}{}:
+	default:
+	}
+	<-p.release
+	return p.PipeWriter.Write(b)
+}
+
+// A call returns when its context ends even when the peer has stopped
+// reading and the pipe is full (#1178), and so does one queued behind it.
+// The connection outlives them: once the peer reads again, the call that was
+// partly written is cancelled, the queued one was never sent, and later ones
+// are served.
+func TestAFullPipeDoesNotOutlastTheContext(t *testing.T) {
+	var mu sync.Mutex
+	served := map[string]int{}
+	ext := func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		mu.Lock()
+		served[method]++
+		mu.Unlock()
+		if method == "first" {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return "ok", nil
+	}
+	ar, bw := io.Pipe()
+	br, aw := io.Pipe()
+	full := slowPipe{aw, make(chan struct{}, 1), make(chan struct{})}
+	host := jsonrpc.NewConn(ar, full, none, jsonrpc.Options{})
+	peer := jsonrpc.NewConn(br, bw, ext, jsonrpc.Options{MaxInflight: 1})
+	t.Cleanup(func() { _ = host.Close(); _ = peer.Close() })
+
+	call := func(ctx context.Context, method string) chan error {
+		done := make(chan error, 1)
+		go func() { done <- host.Call(ctx, method, nil, nil) }()
+		return done
+	}
+	returned := func(what string, done chan error) {
+		t.Helper()
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("%s call: %v", what, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the %s call outlasted its context", what)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	first := call(ctx, "first")
+	<-full.entered
+	queued := call(ctx, "queued")
+	cancel()
+	returned("first", first)
+	returned("queued", queued)
+
+	close(full.release)
+	// The first call's slot, the only one, is free once its cancel arrives.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := host.Call(context.Background(), "later", nil, nil)
+		if err == nil {
+			break
+		}
+		if protocol.ErrorCode(err) != protocol.CodeOverloaded || time.Now().After(deadline) {
+			t.Fatalf("a call once the peer reads again: %v", err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if served["queued"] != 0 {
+		t.Fatal("a call withdrawn before it was written was served")
 	}
 }

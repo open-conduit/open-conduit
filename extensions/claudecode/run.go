@@ -23,6 +23,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
+	"github.com/open-conduit/open-conduit/protocol/pipe"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -43,7 +44,10 @@ type run struct {
 	done       chan struct{}
 	state      *os.ProcessState
 
-	stdin   io.WriteCloser
+	// stdin takes a line only as fast as claude reads it, so nothing waits
+	// for it while holding mu. sending is held by the one send under way.
+	stdin   *pipe.Writer
+	sending chan struct{}
 	open    bool
 	offset  int64
 	partial string
@@ -427,12 +431,13 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if err = cmd.Start(); err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not start claude process", nil)
 	}
-	rn.pid, rn.done, rn.stdin, rn.open = cmd.Process.Pid, make(chan struct{}), stdin, true
+	rn.pid, rn.done, rn.stdin, rn.open = cmd.Process.Pid, make(chan struct{}), pipe.NewWriter(stdin, nil), true
+	rn.sending = make(chan struct{}, 1)
 	rn.reply = cfg.Reply == ReplyText && !e.o.DryRun
 	_ = writeJSON(filepath.Join(dir, "process.json"), processRecord{PID: rn.pid, Signals: plan.Signals})
-	rn.mu.Lock()
-	rn.write(first)
-	rn.mu.Unlock()
+	// The prompt may be more than the pipe holds; it goes in as claude reads
+	// it, ahead of anything injected, and the run has started either way.
+	rn.stdin.Post(userMessage(first))
 	go func() {
 		state, _ := cmd.Process.Wait()
 		rn.mu.Lock()
@@ -722,38 +727,58 @@ func transcriptExists(configDir, cwd, session string) bool {
 	return false
 }
 
-// write sends a user message on stdin. The caller holds rn.mu.
-func (rn *run) write(text string) bool {
-	if !rn.open || rn.stdin == nil {
-		return false
-	}
+// userMessage is a user message as claude reads it on stdin.
+func userMessage(text string) []byte {
 	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": text}})
-	if _, err := rn.stdin.Write(append(line, '\n')); err != nil {
-		rn.open = false
-		return false
-	}
-	return true
+	return line
 }
 
-// send hands the running turn one injected input.
-func (rn *run) send(id domain.ID, text string) error {
+// send hands the running turn one injected input. It waits for claude to
+// read what is ahead of it on stdin only until ctx ends: an input none of
+// which was written by then is withdrawn, and may be sent again.
+func (rn *run) send(ctx context.Context, id domain.ID, text string) error {
 	rn.readNew()
 	rn.mu.Lock()
+	open := rn.open
+	rn.mu.Unlock()
+	if !open {
+		return ErrNotAccepting
+	}
+	select {
+	case rn.sending <- struct{}{}:
+		defer func() { <-rn.sending }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	rn.mu.Lock()
 	defer rn.mu.Unlock()
+	if !rn.open {
+		return ErrNotAccepting
+	}
 	var in injected
 	_ = readJSON(filepath.Join(rn.dir, "injected.json"), &in)
 	for _, a := range in.Accepted {
-		if a == string(id) && rn.open {
+		if a == string(id) {
 			// A retried ambiguous dispatch of the same Event: it is already
 			// on claude's stdin, so it is not written (or echoed) twice.
 			return nil
 		}
 	}
-	if !rn.write(text) {
-		return ErrNotAccepting
-	}
+	// Waiting before it is written: claude may echo it at once.
 	rn.waiting = append(rn.waiting, pendingInput{id: id, text: text})
-	return rn.recordInjected(string(id), "")
+	rn.mu.Unlock()
+	begun, err := rn.stdin.Write(ctx, userMessage(text))
+	rn.mu.Lock()
+	if err == nil || begun && ctx.Err() != nil {
+		// Part-written when ctx ended, it still reaches claude whole.
+		return rn.recordInjected(string(id), "")
+	}
+	rn.waiting = slices.DeleteFunc(rn.waiting, func(p pendingInput) bool { return p.id == id })
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	rn.open = false
+	return ErrNotAccepting
 }
 
 // recordInjected updates the segment's injected record. The caller holds
@@ -915,9 +940,10 @@ func (rn *run) askReply() bool {
 		return false
 	}
 	rn.replyAsked = true
-	if writeFile(filepath.Join(rn.dir, replyAskedFile), nil) != nil || !rn.write(replyMissing) {
+	if writeFile(filepath.Join(rn.dir, replyAskedFile), nil) != nil {
 		return false
 	}
+	rn.stdin.Post(userMessage(replyMissing))
 	return true
 }
 
