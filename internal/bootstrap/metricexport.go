@@ -112,9 +112,9 @@ func (d *daemon) exportMetricsTo(ctx context.Context, reader sdkmetric.Reader, t
 			defer wg.Done()
 			call, cancel := context.WithTimeout(ctx, metricCallTimeout)
 			defer cancel()
-			code := ""
+			code, cause := "", ""
 			if err := e.ExportMetrics(call, metrics); err != nil {
-				code = "export_failed"
+				code, cause = "export_failed", runtime.ExecutorCause(err)
 				if call.Err() != nil {
 					code = "export_timeout"
 				}
@@ -129,7 +129,7 @@ func (d *daemon) exportMetricsTo(ctx context.Context, reader sdkmetric.Reader, t
 			case code == "":
 				d.clear("metrics", domain.ID(name))
 			case ctx.Err() == nil:
-				d.report("metrics", domain.ID(name), code)
+				d.report("metrics", domain.ID(name), code, cause)
 			}
 		}()
 	}

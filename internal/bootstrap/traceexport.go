@@ -8,6 +8,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/internal/telemetry"
 	"github.com/open-conduit/open-conduit/observability"
 )
@@ -56,9 +57,9 @@ func (d *daemon) exportSpansTo(ctx context.Context, spans []sdktrace.ReadOnlySpa
 			defer wg.Done()
 			call, cancel := context.WithTimeout(ctx, spanCallTimeout)
 			defer cancel()
-			code := ""
+			code, cause := "", ""
 			if err := e.ExportSpans(call, batch); err != nil {
-				code = "export_failed"
+				code, cause = "export_failed", runtime.ExecutorCause(err)
 				if call.Err() != nil {
 					code = "export_timeout"
 				}
@@ -67,7 +68,7 @@ func (d *daemon) exportSpansTo(ctx context.Context, spans []sdktrace.ReadOnlySpa
 			case code == "":
 				d.clear("traces", domain.ID(name))
 			case ctx.Err() == nil:
-				d.report("traces", domain.ID(name), code)
+				d.report("traces", domain.ID(name), code, cause)
 			}
 		}()
 	}

@@ -65,10 +65,6 @@ var (
 	tracesSignal  = signal{tracesPath, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"}
 )
 
-// errEndpointRefused is an export refused before anything was sent or any
-// secret read, because its endpoint fails checkEndpoint.
-var errEndpointRefused = errors.New("endpoint refused")
-
 // Settings is an otlp entry's config.
 type Settings struct {
 	// Endpoint is the collector's OTLP/HTTP base URL, such as
@@ -240,6 +236,7 @@ type dest struct {
 	mu       sync.Mutex
 	headers  string // the resolved headers the exporter was made with
 	exporter *otlpmetrichttp.Exporter
+	sender   *transport // what exporter sends through
 	last     time.Time
 	metrics  int
 	err      string
@@ -249,6 +246,7 @@ type dest struct {
 	traceMu       sync.Mutex
 	traceHeaders  string
 	traceExporter *otlptrace.Exporter
+	traceSender   *transport
 	traceLast     time.Time
 	spans         int
 	traceErr      string
@@ -363,6 +361,8 @@ func (st *state) ExportMetrics(ctx context.Context, metrics []observability.Metr
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, exportTimeout)
+	defer cancel()
 	errs := make([]error, len(dests))
 	var wg sync.WaitGroup
 	for i, d := range dests {
@@ -373,52 +373,61 @@ func (st *state) ExportMetrics(ctx context.Context, metrics []observability.Metr
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return joinRefusals(errs)
 }
 
 func (d *dest) export(ctx context.Context, st *state, h *sdk.Host, rm *metricdata.ResourceMetrics, n int) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	err := d.exportLocked(ctx, st, h, rm)
+	failed := d.exportLocked(ctx, st, h, rm)
 	d.last, d.metrics, d.err = st.o.Now(), n, ""
-	if errors.Is(err, errEndpointRefused) {
-		d.err = "endpoint refused (plain http to another host needs insecure, and it must be an http or https URL with no credentials)"
-		return errors.New("otlp: export to " + d.label + " refused")
-	}
-	if err != nil {
-		// The collector's error text can carry a URL or a response body; the
-		// check shows only that it failed.
-		d.err = "export failed"
-		return errors.New("otlp: export to " + d.label + " failed")
+	if failed != nil {
+		d.err = "export failed: " + failed.text
+		return failed.refusal(d.where())
 	}
 	return nil
 }
 
-func (d *dest) exportLocked(ctx context.Context, st *state, h *sdk.Host, rm *metricdata.ResourceMetrics) error {
+// where names the collector in an error the host logs: its host alone,
+// since a URL's path or query can hold a key.
+func (d *dest) where() string {
+	if u, err := url.Parse(d.settings.Endpoint); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "the environment's endpoint"
+}
+
+func (d *dest) exportLocked(ctx context.Context, st *state, h *sdk.Host, rm *metricdata.ResourceMetrics) *failure {
 	endpoint, err := resolveEndpoint(d.settings, metricsSignal)
 	if err != nil {
-		return errEndpointRefused
+		return errEndpoint
 	}
 	headers, err := d.resolveHeaders(ctx, st, h)
 	if err != nil {
-		return err
+		return errSecret
 	}
 	digest, _ := json.Marshal(headers)
 	if d.exporter == nil || d.headers != string(digest) {
 		if d.exporter != nil {
 			_ = d.exporter.Shutdown(ctx)
+			d.sender.base.CloseIdleConnections()
+			d.exporter = nil
 		}
-		opts := []otlpmetrichttp.Option{otlpmetrichttp.WithHeaders(headers), otlpmetrichttp.WithEndpointURL(endpoint.String())}
+		sender := newTransport(metricsSignal)
+		opts := []otlpmetrichttp.Option{otlpmetrichttp.WithHTTPClient(sender.client(metricsSignal)), otlpmetrichttp.WithHeaders(headers), otlpmetrichttp.WithEndpointURL(endpoint.String())}
 		if endpoint.Scheme == "http" {
 			opts = append(opts, otlpmetrichttp.WithInsecure())
 		}
 		x, err := otlpmetrichttp.New(ctx, opts...)
 		if err != nil {
-			return err
+			return sender.classify(err)
 		}
-		d.exporter, d.headers = x, string(digest)
+		d.exporter, d.sender, d.headers = x, sender, string(digest)
 	}
-	return d.exporter.Export(ctx, rm)
+	if err := d.exporter.Export(ctx, rm); err != nil {
+		return d.sender.classify(err)
+	}
+	return nil
 }
 
 // resolveHeaders reads the entry's header secrets, each export, so a
@@ -465,6 +474,8 @@ func (st *state) ExportSpans(ctx context.Context, spans []observability.Span) er
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, exportTimeout)
+	defer cancel()
 	errs := make([]error, len(dests))
 	var wg sync.WaitGroup
 	for i, d := range dests {
@@ -475,62 +486,74 @@ func (st *state) ExportSpans(ctx context.Context, spans []observability.Span) er
 		}()
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return joinRefusals(errs)
 }
 
 func (d *dest) exportSpans(ctx context.Context, st *state, h *sdk.Host, spans []sdktrace.ReadOnlySpan) error {
 	d.traceMu.Lock()
 	defer d.traceMu.Unlock()
-	err := d.exportSpansLocked(ctx, st, h, spans)
+	failed := d.exportSpansLocked(ctx, st, h, spans)
 	d.traceLast, d.spans, d.traceErr = st.o.Now(), len(spans), ""
-	if errors.Is(err, errEndpointRefused) {
-		d.traceErr = "traces endpoint refused (plain http to another host needs insecure, and it must be an http or https URL with no credentials)"
-		return errors.New("otlp: span export to " + d.label + " refused")
-	}
-	if err != nil {
-		d.traceErr = "span export failed"
-		return errors.New("otlp: span export to " + d.label + " failed")
+	if failed != nil {
+		d.traceErr = "span export failed: " + failed.text
+		return failed.refusal(d.tracesWhere())
 	}
 	return nil
 }
 
-func (d *dest) exportSpansLocked(ctx context.Context, st *state, h *sdk.Host, spans []sdktrace.ReadOnlySpan) error {
+// tracesWhere is where for the collector spans go to.
+func (d *dest) tracesWhere() string {
+	if u, err := url.Parse(d.settings.TracesEndpoint); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return d.where()
+}
+
+func (d *dest) exportSpansLocked(ctx context.Context, st *state, h *sdk.Host, spans []sdktrace.ReadOnlySpan) *failure {
 	endpoint, err := resolveEndpoint(d.settings, tracesSignal)
 	if err != nil {
-		return errEndpointRefused
+		return errEndpoint
 	}
 	headers, err := d.resolveHeaders(ctx, st, h)
 	if err != nil {
-		return err
+		return errSecret
 	}
 	digest, _ := json.Marshal(headers)
 	if d.traceExporter == nil || d.traceHeaders != string(digest) {
 		if d.traceExporter != nil {
 			_ = d.traceExporter.Shutdown(ctx)
+			d.traceSender.base.CloseIdleConnections()
+			d.traceExporter = nil
 		}
-		opts := []otlptracehttp.Option{otlptracehttp.WithHeaders(headers), otlptracehttp.WithEndpointURL(endpoint.String())}
+		sender := newTransport(tracesSignal)
+		opts := []otlptracehttp.Option{otlptracehttp.WithHTTPClient(sender.client(tracesSignal)), otlptracehttp.WithHeaders(headers), otlptracehttp.WithEndpointURL(endpoint.String())}
 		if endpoint.Scheme == "http" {
 			opts = append(opts, otlptracehttp.WithInsecure())
 		}
 		x, err := otlptracehttp.New(ctx, opts...)
 		if err != nil {
-			return err
+			return sender.classify(err)
 		}
-		d.traceExporter, d.traceHeaders = x, string(digest)
+		d.traceExporter, d.traceSender, d.traceHeaders = x, sender, string(digest)
 	}
-	return d.traceExporter.ExportSpans(ctx, spans)
+	if err := d.traceExporter.ExportSpans(ctx, spans); err != nil {
+		return d.traceSender.classify(err)
+	}
+	return nil
 }
 
 func (d *dest) close(ctx context.Context) {
 	d.mu.Lock()
 	if d.exporter != nil {
 		_ = d.exporter.Shutdown(ctx)
+		d.sender.base.CloseIdleConnections()
 		d.exporter = nil
 	}
 	d.mu.Unlock()
 	d.traceMu.Lock()
 	if d.traceExporter != nil {
 		_ = d.traceExporter.Shutdown(ctx)
+		d.traceSender.base.CloseIdleConnections()
 		d.traceExporter = nil
 	}
 	d.traceMu.Unlock()
