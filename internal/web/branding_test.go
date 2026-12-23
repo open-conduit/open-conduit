@@ -1,6 +1,8 @@
 package web
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -70,6 +72,45 @@ func TestRefusesAPortalLinkOffHTTPS(t *testing.T) {
 		o.Addr = addr
 		if _, err := New(newFake(), o); err == nil {
 			t.Errorf("accepted %+v", o)
+		}
+	}
+}
+
+// TestNamesTheDomainTheThemeIsSharedOver: theme.js finds the domain on the
+// page, and a view given none says nothing of one.
+func TestNamesTheDomainTheThemeIsSharedOver(t *testing.T) {
+	for given, want := range map[string]string{
+		"":                  `<html lang="en">`,
+		"acme.example":      `<html lang="en" data-theme-domain="acme.example">`,
+		".Acme.example":     `<html lang="en" data-theme-domain="acme.example">`,
+		"view.acme.example": `<html lang="en" data-theme-domain="view.acme.example">`,
+	} {
+		s, err := New(newFake(), Options{Addr: addr, Host: "view.acme.example", ThemeDomain: given})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "/", nil)
+		req.Host = "view.acme.example"
+		req.AddCookie(&http.Cookie{Name: sessionCookie, Value: testSession(s)})
+		w := httptest.NewRecorder()
+		s.Handler(addr).ServeHTTP(w, req)
+		if !strings.Contains(w.Body.String(), want) {
+			t.Errorf("theme domain %q: missing %s", given, want)
+		}
+	}
+}
+
+// TestRefusesAThemeDomainTheViewIsNotOn: a browser would drop the cookie, so
+// the view says so when it starts.
+func TestRefusesAThemeDomainTheViewIsNotOn(t *testing.T) {
+	for host, domains := range map[string][]string{
+		"view.acme.example": {"other.example", "me.example", "x.view.acme.example", "example", ".", " ", "https://acme.example", "acme.example; Path=/x", "acme.example:443"},
+		"127.0.0.1":         {"127.0.0.1", "0.0.1"},
+	} {
+		for _, d := range domains {
+			if _, err := New(newFake(), Options{Addr: addr, Host: host, ThemeDomain: d}); err == nil {
+				t.Errorf("accepted %q for %s", d, host)
+			}
 		}
 	}
 }
