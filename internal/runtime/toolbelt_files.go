@@ -96,6 +96,10 @@ func (t *Toolbelt) PutFile(ctx context.Context, token, name, mediaType string, c
 	if err != nil {
 		return out, err
 	}
+	began := t.now()
+	defer func() {
+		t.options.CutOffs.answered(ctx, record.Authority.ExecutionID, putFileRecord, began, t.now(), err)
+	}()
 	if t.options.Observer != nil {
 		defer func() { t.observeCall(ctx, record, putFileRecord, "", "", err) }()
 	}
@@ -195,6 +199,10 @@ func (t *Toolbelt) OpenFile(ctx context.Context, token, id string) (out extensio
 	if err != nil {
 		return out, nil, err
 	}
+	began := t.now()
+	defer func() {
+		t.options.CutOffs.answered(ctx, record.Authority.ExecutionID, openFileRecord, began, t.now(), err)
+	}()
 	if t.options.Observer != nil {
 		defer func() { t.observeCall(ctx, record, openFileRecord, "", "", err) }()
 	}

@@ -654,8 +654,50 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID) {
 			}
 			a = launched
 		}
+		d.wg.Add(1)
+		go func() {
+			defer d.wg.Done()
+			d.keepDeadline(ctx, c, a.Lease)
+		}()
 		d.observe(ctx, c, a, lost)
 	}()
+}
+
+// deadlineRetry is how long after a turn's deadline couldn't be applied it is
+// tried again.
+const deadlineRetry = 5 * time.Second
+
+// keepDeadline applies the deadline of the turn ref holds as it falls due.
+// The deadline's Timer does the same from the loop, but a loop held up by a
+// long pass comes to it minutes late, and the run's toolbelt authority ends at
+// the deadline: until it was applied the run worked on with every call
+// refused (#1191). ctx is the attempt's hold, which ends with it.
+func (d *daemon) keepDeadline(ctx context.Context, c *components, ref domain.LeaseRef) {
+	for {
+		wait := deadlineRetry
+		state, err := c.scheduler.InspectAttempt(ctx, ref.ExecutionID)
+		if err == nil {
+			if state.Epoch != ref.Epoch || state.Deadline.IsZero() {
+				return
+			}
+			if left := state.Deadline.Sub(d.now()); left > 0 {
+				wait = left
+			} else {
+				err = c.scheduler.Timeout(ctx, ref)
+				if err == nil || errors.Is(err, storage.ErrLeaseLost) || errors.Is(err, storage.ErrConflict) {
+					return // Applied, here or by the Timer, or the turn is over.
+				}
+			}
+		}
+		//duty:turn_deadline
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
 }
 
 // launchFailed handles an attempt whose launch returned an error. A lost

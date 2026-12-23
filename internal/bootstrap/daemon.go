@@ -268,6 +268,9 @@ type daemon struct {
 	workers workerState
 	// passTimes records how long each pass and its phases take.
 	passTimes *passTimes
+	// cutOffs notes the runs the toolbelt stopped answering, across the
+	// Toolbelts each configuration builds.
+	cutOffs runtime.CutOffs
 	// txTimes records how long write transactions wait for and hold the
 	// writer, when the store reports it.
 	txTimes *txTimes
@@ -1043,7 +1046,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return g, err
 	}, TakenIn: func(ctx context.Context, execution domain.ID) ([]domain.ID, error) {
 		return c.scheduler.TakenIn(ctx, execution)
-	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, Artifacts: d.toolbeltArtifacts()})
+	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, CutOffs: &d.cutOffs, Artifacts: d.toolbeltArtifacts()})
 	if err != nil {
 		return nil, err
 	}

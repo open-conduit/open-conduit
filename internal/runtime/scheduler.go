@@ -2373,8 +2373,18 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 			return s.holdForCapacity(ctx, ref, refused)
 		}
 	}
-	if err := s.complete(ctx, ref, result); err != nil {
+	retried, err := s.retryCutOff(ctx, ref, result)
+	if err == nil && !retried {
+		err = s.complete(ctx, ref, result)
+	}
+	if err != nil {
 		return s.recordLate(ctx, ref, result, err)
+	}
+	if s.options.Toolbelt != nil {
+		s.options.Toolbelt.options.CutOffs.forget(ref.ExecutionID)
+	}
+	if retried {
+		return nil
 	}
 	if result.Outcome.Kind != domain.OutcomeFailed {
 		// Best effort: a turn told again that its workspace was made again

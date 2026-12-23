@@ -65,6 +65,7 @@ var hostDuties = []hostDuty{
 	{Name: "host_loop", Why: "drives the other duties; each one's due time is durable or re-derived at start"},
 	{Name: "install_watch", Why: "watches the files this process runs from; a stopped daemon runs from none"},
 	{Name: "lease_renewal", Why: "only while an attempt runs, which is itself a reason not to stop"},
+	{Name: "turn_deadline", Why: "only while an attempt runs, which is itself a reason not to stop; its Timer is durable"},
 	{Name: "instance_renewal", Why: "only on shared state, where a stopped daemon's lease is meant to lapse so a standby can take over"},
 	{Name: "instance_standby", Why: "a standby asking for the lease; a stopped one asks again when it starts"},
 	{Name: "resource_reconcile", Why: "re-derived from durable leases on the first pass after a start"},

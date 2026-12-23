@@ -147,6 +147,10 @@ type ToolbeltOptions struct {
 	// call whose credential resolves to an execution authority. State changes
 	// made by a call are reported separately by the instrumented store.
 	Observer observability.Observer
+	// CutOffs notes the runs whose last call the host left unanswered, for
+	// Scheduler.Complete. A host that replaces its Toolbelt while runs go on
+	// shares one between them; nil notes nothing.
+	CutOffs *CutOffs
 	// Artifacts holds the files executions send and operations hand back
 	// (extension.ToolbeltFiles). Without it a file is refused: PutFile and
 	// OpenFile fail, and a call naming a file is refused as invalid.
@@ -518,12 +522,14 @@ func (t *Toolbelt) granted(ctx context.Context, token string, execution domain.I
 // grantedNames visits each operation name the token's grant includes and
 // current config still enables, builtin or registered, once, in grant
 // order.
-func (t *Toolbelt) grantedNames(ctx context.Context, token string, execution domain.ID, visit func(string)) error {
+func (t *Toolbelt) grantedNames(ctx context.Context, token string, execution domain.ID, visit func(string)) (err error) {
+	began := t.now()
 	record, err := t.load(ctx, token)
 	if err != nil {
 		return err
 	}
 	a := record.Authority
+	defer func() { t.options.CutOffs.answered(ctx, a.ExecutionID, "a git command", began, t.now(), err) }()
 	if execution != "" && execution != a.ExecutionID {
 		return extension.ErrUnauthorized
 	}
@@ -1020,6 +1026,11 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 	if err != nil {
 		return out, err
 	}
+	// Deferred first, so it hears the answer as the caller does.
+	began := t.now()
+	defer func() {
+		t.options.CutOffs.answered(ctx, record.Authority.ExecutionID, c.Operation, began, t.now(), err)
+	}()
 	// gatedBy is the gate that parked or refused the call, if one did.
 	var gatedBy string
 	if t.options.Observer != nil {
