@@ -64,8 +64,10 @@
     grow(t);
   };
   document.addEventListener("submit", (e) => {
-    const t = e.target.querySelector(typedIn);
-    if (t && t.value.trim() !== "") draft.set(t.value, false);
+    // Any other form, such as End session or Approve, leaves the page with
+    // the text unsent.
+    const t = document.querySelector(typedIn);
+    if (t && t.value.trim() !== "") draft.set(t.value, !e.target.contains(t));
   });
   restore();
   sayKept();
