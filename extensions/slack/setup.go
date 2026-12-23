@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -374,6 +375,9 @@ func askSigningSecret(host extension.SetupHost) (string, error) {
 	return "", errors.New("no valid signing secret entered")
 }
 
+// setupCallLimit bounds each Slack API call setup makes.
+const setupCallLimit = 30 * time.Second
+
 type verified struct {
 	bot, app, team, botUser, channel string
 	missing                          []string
@@ -413,13 +417,13 @@ func verifyTokens(ctx context.Context, host extension.SetupHost, f setupFlags, c
 		return v, err
 	}
 	secrets := map[string]string{SecretBotToken: v.bot, SecretAppToken: v.app}
-	client, err := NewClient(cfg, func(_ context.Context, name string) (string, error) { return secrets[name], nil }, ClientOptions{})
+	// The limit is on each API call, never on the whole check: it waits for
+	// the operator to invite the bot, for as long as that takes.
+	client, err := NewClient(cfg, func(_ context.Context, name string) (string, error) { return secrets[name], nil }, ClientOptions{HTTP: &http.Client{Timeout: setupCallLimit}})
 	if err != nil {
 		return v, err
 	}
-	cx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	id, err := client.AuthTest(cx)
+	id, err := client.AuthTest(ctx)
 	if err != nil {
 		return v, fmt.Errorf("the bot token was refused (auth.test %s)", ErrorCode(err))
 	}
@@ -435,12 +439,12 @@ func verifyTokens(ctx context.Context, host extension.SetupHost, f setupFlags, c
 		// request does, and doctor reports one it refused.
 		host.Printf("Verified: bot %s in workspace %s.\n", id.User, id.Team)
 	} else {
-		if _, err := client.OpenConnection(cx); err != nil {
+		if _, err := client.OpenConnection(ctx); err != nil {
 			return v, fmt.Errorf("the app-level token cannot open Socket Mode (apps.connections.open %s): it needs connections:write and Socket Mode on", ErrorCode(err))
 		}
 		host.Printf("Verified: bot %s in workspace %s; Socket Mode connection allowed.\n", id.User, id.Team)
 	}
-	v.channel, err = pickChannel(cx, host, client, f)
+	v.channel, err = pickChannel(ctx, host, client, f)
 	return v, err
 }
 

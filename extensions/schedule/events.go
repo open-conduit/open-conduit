@@ -2,10 +2,7 @@ package schedule
 
 import (
 	"encoding/json"
-	"path"
-	"regexp"
 	"strings"
-	"sync"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -59,17 +56,7 @@ func (j Job) Matches(d Delivery) bool {
 	}
 	if len(j.On.Branches) > 0 {
 		branch, ok := strings.CutPrefix(d.Ref, "refs/heads/")
-		if !ok {
-			return false
-		}
-		in := false
-		for _, pat := range j.On.Branches {
-			if m, _ := path.Match(pat, branch); m {
-				in = true
-				break
-			}
-		}
-		if !in {
+		if !ok || !globsTake(j.On.Branches, branch) {
 			return false
 		}
 	}
@@ -118,75 +105,4 @@ func EventTrigger(namespace string, j Job, d Delivery, received domain.Event) do
 		DeliveryID: "event/" + j.Name + "/" + string(d.EventID), OccurredAt: received.OccurredAt, CausationID: d.EventID,
 		CorrelationKey: &domain.CorrelationKey{Source: namespace, ExternalID: JobKey(j.Name)},
 		Data:           domain.Payload{Schema: SchemaTrigger, Data: data}}
-}
-
-// PathsMatch reports whether any file is taken by the patterns, as GitHub
-// Actions reads them: a file is taken when the last pattern matching it does
-// not start with !.
-func PathsMatch(patterns, files []string) bool {
-	for _, f := range files {
-		in := false
-		for _, p := range patterns {
-			neg := strings.HasPrefix(p, "!")
-			if globRe(strings.TrimPrefix(p, "!")).MatchString(f) {
-				in = !neg
-			}
-		}
-		if in {
-			return true
-		}
-	}
-	return false
-}
-
-var (
-	globMu    sync.Mutex
-	globCache = map[string]*regexp.Regexp{}
-)
-
-// globRe is a path glob as a regexp: * and ? within a folder, ** across
-// folders, [...] a class.
-func globRe(glob string) *regexp.Regexp {
-	globMu.Lock()
-	defer globMu.Unlock()
-	if re, ok := globCache[glob]; ok {
-		return re
-	}
-	var b strings.Builder
-	b.WriteString("^")
-	for i := 0; i < len(glob); i++ {
-		c := glob[i]
-		switch {
-		case strings.HasPrefix(glob[i:], "**/"):
-			b.WriteString("(?:.*/)?")
-			i += 2
-		case strings.HasPrefix(glob[i:], "**"):
-			b.WriteString(".*")
-			i++
-		case c == '*':
-			b.WriteString("[^/]*")
-		case c == '?':
-			b.WriteString("[^/]")
-		case c == '[':
-			if end := strings.IndexByte(glob[i+1:], ']'); end >= 0 {
-				class := glob[i+1 : i+1+end]
-				if strings.HasPrefix(class, "!") {
-					class = "^" + class[1:]
-				}
-				b.WriteString("[" + class + "]")
-				i += end + 1
-				continue
-			}
-			b.WriteString(`\[`)
-		default:
-			b.WriteString(regexp.QuoteMeta(string(c)))
-		}
-	}
-	b.WriteString("$")
-	re, err := regexp.Compile(b.String())
-	if err != nil {
-		re = regexp.MustCompile("^" + regexp.QuoteMeta(glob) + "$")
-	}
-	globCache[glob] = re
-	return re
 }

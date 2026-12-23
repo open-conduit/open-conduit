@@ -293,6 +293,64 @@ func TestSlackProgressDryRunRetiresEndedRuns(t *testing.T) {
 	})
 }
 
+// A progress message deleted in Slack is not posted again and fails no pass:
+// the reaction still follows the run, which is retired once it ends. The
+// person's own message deleted too, there is nothing to react to.
+func TestSlackProgressSurvivesDeletedMessages(t *testing.T) {
+	for _, personToo := range []bool{false, true} {
+		e := newSlackEnv(t, `,"progress":{"enabled":true}`, sl.IngressOptions{})
+		root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+		e.sync()
+		e.reconcile()
+		e.route()
+		w, _ := e.workFor(root)
+		e.converge()
+		shown := e.progress(root)
+		if len(shown) != 1 {
+			t.Fatalf("progress messages: %+v", shown)
+		}
+		e.fake.Delete(slChannel, shown[0].TS)
+		if personToo {
+			e.fake.Delete(slChannel, root)
+		}
+		pass := func() {
+			t.Helper()
+			if res := e.converge(); len(res.Codes) != 0 {
+				t.Fatalf("person's message deleted %v: %v", personToo, res.Codes)
+			}
+		}
+		e.moveWork(w.ID, domain.WorkRunning)
+		pass()
+		e.moveWork(w.ID, domain.WorkCompleted)
+		pass()
+		calls := func() int {
+			return e.fake.Calls("chat.update") + e.fake.Calls("reactions.add") + e.fake.Calls("reactions.remove")
+		}
+		before := calls()
+		if e.fake.Calls("chat.update") != 1 {
+			t.Fatalf("a deleted message was updated %d times", e.fake.Calls("chat.update"))
+		}
+		pass()
+		if calls() != before || len(e.progress(root)) != 0 {
+			t.Fatal("an ended run with a deleted message was written again")
+		}
+		if got := e.fake.Reactions(slChannel, root); !personToo && !slices.Equal(got, []string{"white_check_mark"}) {
+			t.Fatalf("reactions: %v", got)
+		}
+		e.read(func(tx storage.Tx) error {
+			rows, err := tx.List("slack.projection."+slProjectionNS(), "progress/")
+			if err != nil {
+				return err
+			}
+			var rec struct{ Done bool }
+			if len(rows) != 1 || json.Unmarshal(rows[0].Value, &rec) != nil || !rec.Done {
+				t.Fatalf("the ended run was not retired: %+v", rows)
+			}
+			return nil
+		})
+	}
+}
+
 // slProjectionNS is the projector's state namespace suffix for slNS, as
 // the extension derives it.
 func slProjectionNS() string {
