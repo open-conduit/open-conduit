@@ -96,6 +96,9 @@ type SchedulerOptions struct {
 	// StartFirst names the Work a host starts before the rest, in order
 	// (StartOrderInTx); none means the longest waiting starts first.
 	StartFirst []StartFirst
+	// FinishFirst names the scopes that, with their descendants, finish
+	// what they have started before they start new Work (finishfirst.go).
+	FinishFirst map[domain.ID]bool
 	// Pause is called between the pieces of housekeeping (SweepRetention,
 	// CollectArtifacts), with no transaction open, so a host can give way
 	// to other writers. Its error ends the housekeeping. Nil doesn't pause.
@@ -767,6 +770,16 @@ func NewScheduler(store storage.Store, now func() time.Time, router *Router, o S
 		admission[scope] = limit
 	}
 	o.AdmissionLimits = admission
+	finish := map[domain.ID]bool{}
+	for scope, on := range o.FinishFirst {
+		if scope == "" {
+			return nil, storage.ErrInvalid
+		}
+		if on {
+			finish[scope] = true
+		}
+	}
+	o.FinishFirst = finish
 	pools := map[string]string{}
 	for executor, pool := range o.ExecutorPools {
 		if executor == "" || pool == "" || pool == GlobalPool {
@@ -1601,6 +1614,11 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 				if errors.Is(e, storage.ErrNotFound) {
 					return storage.ErrConflict
 				}
+				return e
+			}
+		}
+		if len(s.options.FinishFirst) > 0 && parked == "" {
+			if e = tx.Delete(finishFirstPassNamespace, identity(string(id))); e != nil {
 				return e
 			}
 		}

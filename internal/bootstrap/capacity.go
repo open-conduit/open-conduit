@@ -47,6 +47,23 @@ func capacityLabel(pool string) string {
 	return pool
 }
 
+// finishFirstCode is the diagnostic code of new Work that waits for its
+// scope's started Work (a scope's finish_first).
+const finishFirstCode = "finish_first"
+
+// behindText says how many started Work new Work waits for.
+func behindText(n int) string {
+	return fmt.Sprintf("waiting for started Work to catch up: %d with unread input (finish_first)", n)
+}
+
+// waitingBehind is the new Work the last pass of starts left waiting for
+// started Work, with how many it waits for.
+func (d *daemon) waitingBehind() map[domain.ID]int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return maps.Clone(d.behind)
+}
+
 func poolOfCode(code string) (string, bool) {
 	switch code {
 	case "capacity_concurrency":
@@ -92,6 +109,20 @@ func (d *daemon) readHeldBack(ctx context.Context) (*runtime.CapacityReading, ma
 	return reading, waiting, nil
 }
 
+// readBehind is waitingBehind without the Work no longer ready.
+func (d *daemon) readBehind(ctx context.Context) (map[domain.ID]int, error) {
+	behind := d.waitingBehind()
+	if len(behind) == 0 {
+		return nil, nil
+	}
+	reading, err := d.current.Load().scheduler.ReadCapacity(ctx, slices.Collect(maps.Keys(behind))...)
+	if err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(behind, func(id domain.ID, _ int) bool { return !reading.Ready(id) })
+	return behind, nil
+}
+
 // waitText says why ready Work that needs pool isn't running, from one
 // reading: the limit that is reached or, when none is, that there is room and
 // a later pass will start it.
@@ -117,6 +148,10 @@ func waitText(r *runtime.CapacityReading, work domain.ID, pool string) string {
 func (d *daemon) capacityCheck(ctx context.Context) runtime.Check {
 	check := runtime.Check{Name: "capacity", Status: runtime.CheckOK, Code: "ok"}
 	reading, waiting, err := d.readHeldBack(ctx)
+	var behind map[domain.ID]int
+	if err == nil {
+		behind, err = d.readBehind(ctx)
+	}
 	if err != nil {
 		check.Status, check.Code, check.Detail = runtime.CheckWarn, "storage_unavailable", "running attempts could not be counted"
 		return check
@@ -130,8 +165,15 @@ func (d *daemon) capacityCheck(ctx context.Context) runtime.Check {
 		check.Status, check.Code = runtime.CheckInfo, "waiting"
 		check.Items = append(check.Items, string(id)+": "+waitText(reading, id, waiting[id]))
 	}
+	for _, id := range slices.Sorted(maps.Keys(behind)) {
+		check.Status, check.Code = runtime.CheckInfo, "waiting"
+		check.Items = append(check.Items, string(id)+": "+behindText(behind[id]))
+	}
 	if n := len(waiting); n > 0 {
 		check.Detail += fmt.Sprintf("; %d Work waiting for capacity", n)
+	}
+	if n := len(behind); n > 0 {
+		check.Detail += fmt.Sprintf("; %d new Work waiting for started Work to catch up", n)
 	}
 	return check
 }
@@ -168,11 +210,14 @@ func (d *daemon) capacityPools(ctx context.Context) ([]management.Pool, error) {
 	return out, nil
 }
 
-// capacityAnnotation says what ready Work whose last start a limit held back
-// is waiting for now.
+// capacityAnnotation says what ready Work whose last start a limit, or its
+// scope's started Work, held back is waiting for now.
 func (d *daemon) capacityAnnotation(ctx context.Context, w domain.Work) []management.Annotation {
 	if w.State != domain.WorkReady {
 		return nil
+	}
+	if n := d.waitingBehind()[w.ID]; n > 0 {
+		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: behindText(n)}}
 	}
 	pool, ok := poolOfCode(d.reportedCode("start", string(w.ID)))
 	if !ok {

@@ -28,7 +28,7 @@ type diagnosis struct {
 const diagnosticsLimit = 20
 
 // holdCode reports whether code is an ordinary hold rather than a failure:
-// Work waiting its turn for capacity, a budget, a resource or the end of a
+// Work waiting its turn for capacity, started Work, a budget, a resource or the end of a
 // drain. Each has a check of its own (capacity, resource_holds, budgets),
 // so runtime_diagnostics leaves them out and the log keeps them at INFO.
 func holdCode(code string) bool {
@@ -36,7 +36,7 @@ func holdCode(code string) bool {
 		return true
 	}
 	switch code {
-	case "container_capacity", "executor_capacity", "over_budget", "resource_held", "draining":
+	case "container_capacity", "executor_capacity", "over_budget", "resource_held", "draining", finishFirstCode:
 		return true
 	}
 	return false

@@ -37,6 +37,22 @@ func enabled(cs []control) map[string]bool {
 	return out
 }
 
+// TestStartPastStartedWork: new Work that waits for started Work offers a
+// release in its menu, but nothing asks for one; other Work offers none.
+func TestStartPastStartedWork(t *testing.T) {
+	w := viewWork("ready", false)
+	if enabled(controls(w, ""))["release"] {
+		t.Fatal("control: a release offered on Work that waits for nothing")
+	}
+	w.Annotations = []client.Annotation{{Source: "runtime", Name: "waiting", Value: "waiting for started Work to catch up: 2 with unread input (finish_first)"}}
+	if got := enabled(controls(w, "")); !got["release"] || !got["hold"] {
+		t.Fatalf("offered %v, want release and hold", got)
+	}
+	if c := primaryControl(w, ""); c != nil {
+		t.Fatalf("waiting for started Work asks for %+v", c)
+	}
+}
+
 func TestControlsFollowTheRuntimeRules(t *testing.T) {
 	failed := boundRun("w1", 1, "failed", "agent")
 	failed.Retry = &client.RetryStatus{FailureCount: 3, Exhausted: true}

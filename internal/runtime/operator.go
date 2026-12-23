@@ -302,6 +302,8 @@ func (c *Control) ClearContinuity(ctx context.Context, workID domain.ID, expecte
 }
 
 // ReleaseWork removes an operator hold; queued input then starts normally.
+// New Work that waits for its scope's started Work (finish first) has no
+// hold: releasing it lets its first attempt start past that.
 func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected domain.Revision, reason, key string) (event domain.ID, err error) {
 	if !validDelivery(key) {
 		return "", storage.ErrInvalid
@@ -327,7 +329,20 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 		if e != nil {
 			return e
 		} else if !held {
-			return ErrHeld
+			waits, e := c.scheduler.finishFirstWaitsInTx(tx, w)
+			if e != nil {
+				return e
+			} else if !waits {
+				return ErrHeld
+			}
+			event, e = c.controlEvent(ctx, tx, w, delivery, domain.EventManualRelease, operatorData("core.manual.release.v1", operatorPayload{Reason: reason, Revision: acted}))
+			if e != nil {
+				return e
+			}
+			if e = passFinishFirstInTx(tx, w.ID, event); e != nil {
+				return e
+			}
+			return tx.PutWork(w, w.Revision)
 		} else if h.Kind == HoldKindGate {
 			return ErrGateHold
 		}
@@ -357,10 +372,20 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 			}
 		}
 		// Releasing an admission hold admits the Work now, past the
-		// limit that held it.
+		// limit that held it, and past finish first, which would only make
+		// the operator release it again.
 		if h.Kind == HoldKindAdmission {
 			if e = admitInTx(tx, c.now(), w.ID, event); e != nil {
 				return e
+			}
+			waits, e := c.scheduler.finishFirstWaitsInTx(tx, w)
+			if e != nil {
+				return e
+			}
+			if waits {
+				if e = passFinishFirstInTx(tx, w.ID, event); e != nil {
+					return e
+				}
 			}
 		}
 		if e = tx.Delete(holdNamespace, identity(string(w.ID))); e != nil {

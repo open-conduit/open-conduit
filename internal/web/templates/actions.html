@@ -41,11 +41,11 @@ else the content of the confirmation page. */}}
 {{- else if eq .Action "release"}}
 <form method="post" action="/work/release">{{template "dialog-hidden" .}}
   <ul class="consequences">
-    {{- with $w.Hold}}<li><span>Removes the hold placed {{since (parseTime .At)}}{{with .Reason}}: “{{.}}”{{end}}.</span></li>{{end}}
+    {{- with $w.Hold}}<li><span>Removes the hold placed {{since (parseTime .At)}}{{with .Reason}}: “{{.}}”{{end}}.</span></li>{{else}}<li><span>This Work no longer waits for the started Work in its scope to catch up.</span></li>{{end}}
     <li><span>Queued input then starts normally, when an agent slot is free.</span></li>
   </ul>
   {{template "endpoint" .}}
-  <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Keep holding")}}<button class="btn btn-primary" autofocus>Release</button></footer>
+  <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" (or (and $w.Hold "Keep holding") "Keep waiting"))}}<button class="btn btn-primary" autofocus>Release</button></footer>
 </form>
 {{- else if eq .Action "retry"}}
 <form method="post" action="/work/retry">{{template "dialog-hidden" .}}

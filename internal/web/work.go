@@ -288,6 +288,8 @@ func dispositionOf(v workView, now time.Time) disposition {
 	if a, ok := capacityWait(v.Annotations); ok {
 		if turn, ok := strings.CutPrefix(a, "waiting for its turn"); ok {
 			d.Detail = "Waiting for its turn" + turn
+		} else if turn, ok := strings.CutPrefix(a, waitingBehind); ok {
+			d.Detail = "Waiting for started Work to catch up" + turn
 		} else {
 			d.Detail = "Waiting for a slot: " + strings.TrimPrefix(a, "limit reached: ")
 		}
@@ -299,8 +301,19 @@ func dispositionOf(v workView, now time.Time) disposition {
 	return d
 }
 
-// capacityWait is the runtime's note that a capacity limit held the Work's
-// last start back, if it made one.
+// waitingBehind begins the runtime's note on new Work that waits for its
+// scope's started Work (finish_first).
+const waitingBehind = "waiting for started Work to catch up"
+
+// behindStarted says whether new Work waits for its scope's started Work,
+// which a release lets it start past.
+func behindStarted(w client.Work) bool {
+	a, ok := capacityWait(w.Annotations)
+	return ok && w.State == "ready" && strings.HasPrefix(a, waitingBehind)
+}
+
+// capacityWait is the runtime's note that a capacity limit, or started Work,
+// held the Work's last start back, if it made one.
 func capacityWait(as []client.Annotation) (string, bool) {
 	for _, a := range as {
 		if a.Source == "runtime" && a.Name == "waiting" {

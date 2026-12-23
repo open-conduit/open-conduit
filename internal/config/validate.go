@@ -159,7 +159,9 @@ type EffectiveScope struct {
 	Name                        string
 	Enabled                     bool
 	Concurrency, AdmissionLimit int
-	Authorization               Authorization
+	// FinishFirst is the scope's own finish_first or an ancestor's.
+	FinishFirst   bool
+	Authorization Authorization
 	// IsolationScope is the scope that set Authorization.Isolation: this
 	// one or the ancestor it is inherited from ("" when none requires it).
 	IsolationScope domain.ID
@@ -251,6 +253,7 @@ type effective struct {
 	enabled     bool
 	concurrency int
 	admission   int
+	finishFirst bool
 	auth        Authorization
 	// isolationScope is the scope that set auth.Isolation, or "".
 	isolationScope string
@@ -470,10 +473,11 @@ func (v *validator) resolve(id string) *effective {
 		e.auth.Isolation = IsolationRequired
 	}
 	if parent != nil {
-		e = &effective{parent.enabled, parent.concurrency, parent.admission, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
+		e = &effective{parent.enabled, parent.concurrency, parent.admission, parent.finishFirst, parent.auth, parent.isolationScope, maps.Clone(parent.refs),
 			parent.bindings.clone(), parent.routes.clone(), parent.extensions.clone(), nil, nil}
 	}
 	e.enabled = e.enabled && sc.Enabled
+	e.finishFirst = e.finishFirst || sc.FinishFirst
 	if a := sc.Authorization; a != nil {
 		categories := []struct {
 			key                string
@@ -1411,7 +1415,7 @@ func (v *validator) snapshot() *Snapshot {
 		id := domain.ID(sc.ID)
 		s.Order = append(s.Order, id)
 		s.Scopes[id] = &EffectiveScope{ID: id, ParentID: domain.ID(sc.Parent), Name: sc.Name, Enabled: e.enabled,
-			Concurrency: e.concurrency, AdmissionLimit: e.admission, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
+			Concurrency: e.concurrency, AdmissionLimit: e.admission, FinishFirst: e.finishFirst, Authorization: e.auth, IsolationScope: domain.ID(e.isolationScope),
 			Bindings: e.activeBindings(), Routes: e.routes.active(), Extensions: e.extensions.active(), SecretRefs: e.refs, Source: sc.Source,
 			EntryOperations: slices.Clone(e.entryOps)}
 	}
@@ -1718,6 +1722,7 @@ type ScopeMetadata struct {
 		Concurrency    int `json:"concurrency"`
 		AdmissionLimit int `json:"admission_limit"`
 	} `json:"limits"`
+	FinishFirst   bool                   `json:"finish_first,omitempty"`
 	Authorization Authorization          `json:"authorization"`
 	Bindings      map[string]bindingMeta `json:"bindings"`
 	Routes        map[string]routeMeta   `json:"routes"`
@@ -1729,7 +1734,7 @@ func (s *Snapshot) DomainScopes() []domain.Scope {
 	out := make([]domain.Scope, 0, len(s.Order))
 	for _, id := range s.Order {
 		e := s.Scopes[id]
-		meta := ScopeMetadata{Enabled: e.Enabled, Authorization: e.Authorization,
+		meta := ScopeMetadata{Enabled: e.Enabled, FinishFirst: e.FinishFirst, Authorization: e.Authorization,
 			Bindings: map[string]bindingMeta{}, Routes: map[string]routeMeta{}, Extensions: slices.Clone(e.Extensions)}
 		meta.Limits.Concurrency, meta.Limits.AdmissionLimit = e.Concurrency, e.AdmissionLimit
 		if meta.Extensions == nil {

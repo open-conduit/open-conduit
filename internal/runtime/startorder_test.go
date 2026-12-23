@@ -83,19 +83,19 @@ func TestStartOrder(t *testing.T) {
 		"entries are ranked": {[]StartFirst{{Scope: "app", Binding: "reviewer"}, {Scope: "bot"}}, []domain.ID{"b-review", "c-bot", "z-old", "a-new"}},
 	} {
 		s := &Scheduler{store: db, now: func() time.Time { return now }, options: SchedulerOptions{StartFirst: c.first}}
-		var ready, idle []domain.ID
+		var order *StartOrder
 		if err := storage.View(ctx, db, now, func(tx storage.Tx) error {
 			works, err := tx.LiveWorks()
 			if err != nil {
 				return err
 			}
-			ready, idle, err = s.StartOrderInTx(tx, works)
+			order, err = s.StartOrderInTx(tx, works)
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(ready, c.want) || !slices.Equal(idle, []domain.ID{"d-idle"}) {
-			t.Errorf("%s: ready %v, want %v; idle %v", name, ready, c.want, idle)
+		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle"}) {
+			t.Errorf("%s: ready %v, want %v; idle %v", name, order.Ready, c.want, order.Idle)
 		}
 	}
 }

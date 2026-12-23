@@ -505,7 +505,7 @@ func (d *daemon) admit(ctx context.Context, c *components) {
 }
 
 func (d *daemon) startReady(ctx context.Context) {
-	var ready, idle []domain.ID
+	order := &runtime.StartOrder{}
 	timed := map[string]bool{}
 	if d.o.DryRun {
 		timed = d.timedKinds()
@@ -514,7 +514,7 @@ func (d *daemon) startReady(ctx context.Context) {
 	// under the writer, so the choice reads a View, off the writer lock,
 	// and the queue once rather than once per Work (#1033).
 	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
-		ready, idle = nil, nil
+		order = &runtime.StartOrder{}
 		// A drain starts nothing. Input stays queued for whichever daemon
 		// next runs on this state.
 		if _, draining, err := runtime.DrainInTx(tx); err != nil || draining {
@@ -532,7 +532,7 @@ func (d *daemon) startReady(ctx context.Context) {
 		// names), so a slot goes to it and newer Work never passes it over.
 		// Idle Work (handed back with no input yet) waits quietly for its
 		// next event instead of reporting invalid_state every pass.
-		ready, idle, err = d.current.Load().scheduler.StartOrderInTx(tx, works)
+		order, err = d.current.Load().scheduler.StartOrderInTx(tx, works)
 		return err
 	})
 	if err != nil {
@@ -544,33 +544,59 @@ func (d *daemon) startReady(ctx context.Context) {
 	d.clear("start", "")
 	// Idle Work is not waiting for a slot: drop any held-back marker its
 	// last start left, so capacity stops counting it.
-	for _, id := range idle {
+	for _, id := range order.Idle {
 		d.clear("start", id)
 	}
 	// The pass reads capacity once, so Work waiting for a slot is held
 	// back without a transaction of its own (#1033). Without the plan each
 	// Claim reads capacity itself.
 	var plan *runtime.CapacityPlan
-	if len(ready) > 0 {
+	if len(order.Ready) > 0 {
 		if p, err := d.current.Load().scheduler.PlanCapacity(ctx); err == nil {
 			plan = p
 		}
 	}
-	for _, id := range ready {
-		if ctx.Err() != nil {
-			return
-		}
+	start := func(id domain.ID) {
 		// Load the generation immediately before each claim, so an attempt
 		// claimed after a reload returned pins the new generation.
 		c := d.current.Load()
 		a, err := c.scheduler.ClaimWithin(ctx, id, plan)
+		order.Settle(id, err)
 		if err != nil {
 			d.report("start", id, errorCode(err), heldBy(err))
-			continue
+			return
 		}
 		d.clear("start", id)
 		d.attend(c, a, id)
 	}
+	// New Work in a finish_first scope waits until the rest has been tried:
+	// by then the started Work still counted is what a limit held back.
+	var later []domain.ID
+	for _, id := range order.Ready {
+		if ctx.Err() != nil {
+			return
+		}
+		if order.Behind(id) > 0 {
+			later = append(later, id)
+			continue
+		}
+		start(id)
+	}
+	behind := map[domain.ID]int{}
+	for _, id := range later {
+		if ctx.Err() != nil {
+			return
+		}
+		if n := order.Behind(id); n > 0 {
+			behind[id] = n
+			d.report("start", id, finishFirstCode)
+			continue
+		}
+		start(id)
+	}
+	d.mu.Lock()
+	d.behind = behind
+	d.mu.Unlock()
 }
 
 // attend holds a claimed attempt from its claim to its end, off the

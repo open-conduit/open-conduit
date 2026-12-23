@@ -92,6 +92,9 @@ func controls(w workView, pinned string) []control {
 			h.Why = "Holds apply between turns; this one is running. Cancel the turn or wait."
 		}
 		out = append(out, h)
+		if behindStarted(w.Work) {
+			out = append(out, control{ID: "release", Label: "Start without waiting for started Work", Enabled: true})
+		}
 	}
 	wake := control{ID: "wake", Label: "Send a wake event…", Enabled: w.Waits() && w.Hold == nil}
 	switch {
@@ -239,6 +242,9 @@ func primaryControl(w workView, pinned string) *control {
 		}
 	}
 	for _, id := range []string{"release", "rebind"} {
+		if id == "release" && w.Hold == nil {
+			continue // New Work behind started Work needs nothing done.
+		}
 		if c, ok := controlOf(cs, id); ok && c.Enabled {
 			return &c
 		}
@@ -458,6 +464,9 @@ func (s *Server) workControl(w http.ResponseWriter, r *http.Request) {
 		rc.Summary, text = "Hold · “"+reasonText+"”", "Held "+label+". No turn starts until you release it."
 	case "release":
 		rc.Summary, text = "Release hold", "Released "+label+"."
+		if work.Hold == nil {
+			rc.Summary, text = "Start without waiting for started Work", label+" no longer waits for started Work."
+		}
 	case "cancel":
 		rc.Summary, text = "Cancel Work · “"+reasonText+"”", "Cancelled "+label+"."
 	case "interrupt":

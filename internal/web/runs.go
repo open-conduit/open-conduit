@@ -651,7 +651,7 @@ func (s *Server) bulk(ctx context.Context, name string, ids []string, why string
 		v := newWork(cw, runs, nil, s.opts.Now())
 		var fn func(context.Context, string, string, string, string) (client.ControlResult, error)
 		switch {
-		case name == "release" && cw.Hold == nil:
+		case name == "release" && cw.Hold == nil && !behindStarted(cw):
 			skipped["not held"]++
 			continue
 		case name == "release":

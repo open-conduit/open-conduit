@@ -92,9 +92,39 @@ An operator can put some Work before the rest with `settings.start_first`, an or
 
 Work matching an earlier entry starts before Work matching a later one, Work matching none starts last, and within each the longest waiting comes first. It is a setting rather than a scope's or binding's own field, so an included folder can't move its own Work forward. It orders starts and reserves nothing: it never stops a running turn, and a steady flow of Work it names can keep the rest waiting. Cap that Work with its scope's `limits.concurrency` where that matters. There is no default: unset, the order is oldest first.
 
+### Finish first
+
+By that order a new issue that has waited longest starts before a reply on Work that is nearly done. A scope with `finish_first: true` finishes what it has started before it starts anything new ([#1220](https://github.com/open-conduit/open-conduit/issues/1220)):
+
+```json
+{"id": "app", "name": "App", "finish_first": true}
+```
+
+While started Work in the scope has unread input that could run now, Work there that has never had a turn doesn't start. It is off by default, and off it changes nothing.
+
+- **What counts.** Started Work counts while it is ready with unread input and only a full pool or scope limit keeps it from starting. Work that is held, waiting to retry, over budget, waiting on a condition or bound to a binding that is gone can't run now, so it holds nothing up. Neither does Work with nothing unread, such as a PR waiting for its checks. The limit of a child scope that is full holds up only new Work in that child scope, since its slot is no use to the rest.
+- **Child scopes.** The setting covers the scope and its descendants together: started Work anywhere in them holds back new Work anywhere in them. A descendant may set it for itself alone, and can't turn an ancestor's off.
+- **Child Work** is part of its parent, which has started, so it counts and never waits.
+- **Standing Work** neither counts nor waits, and nor do its children.
+- **Jobs** (input for an executor with a [capacity pool](#capacity-pools) of its own, such as `shell` or `github-hold`) neither count nor wait, because they take no agent slot. A job's attempt doesn't make Work started: an issue whose hold has just ended is new until its first agent turn.
+- **What it leaves alone.** It never stops a running turn, and never refuses or loses an Event: input keeps queueing, and the Work keeps its place in the order.
+- **Starting one anyway.** `open-conduit work release ID` (or **Start without waiting for started Work** in the web view) lets one new Work's first attempt start past the setting, recorded as `core.manual.release` in its history. It still needs a free slot and takes its turn in the start order. Releasing an admission hold passes the setting as well.
+
+It combines with the other settings like this:
+
+- **`start_first`** orders the Work that may start. New Work an entry names still waits for its scope's started Work, and `finish_first` moves no Work ahead of another scope's.
+- **`admission_limit`** is applied before it. Held Work neither counts nor waits, and new Work it admits then waits for started Work.
+- **`limits.concurrency`** still caps what runs. `finish_first` decides which of the scope's Work gets a slot, never how many it has.
+
+A steady flow of input to started Work can keep new Work waiting for as long as it lasts, which is the point of the setting.
+
+It places no hold and writes nothing. Each pass works it out from the live Work and the queue it already reads: a Work's `LatestExecutor` says whether it has started, and only Work whose latest attempt was a job has its attempts listed. The holds and releases are listed once, when there is new Work to judge. The pass (`StartOrder`) claims everything else first and leaves new Work until last, when `Behind` counts the started Work a limit is still holding back. So Work whose claim fails for any other reason stops counting in that same pass.
+
 ### Waiting for a slot
 
 A start held back by a limit is reported with the code of its setting: `capacity_concurrency`, `capacity_job_concurrency` or `capacity_scope`. `open-conduit doctor` has a `capacity` check: each pool's running attempts against its limit, and each ready Work a limit held back, with what it waits for now. The Work's detail (`GET /v1/work/{id}`, the CLI and the TUI) carries a `waiting` annotation that says the same. Both come from one reading of the attempts holding capacity (`Scheduler.ReadCapacity`): the last refusal says only which pool the Work needs. If that pool or a scope of the Work is full, the text is `limit reached` with the count; if there is room by now, it is `waiting for its turn` with the count, and a later pass starts it. `GET /v1/capacity` gives the same accounting to clients: for each pool (`agents` for `settings.concurrency`, `jobs` for `settings.job_concurrency`), its `limit` (zero: unbounded), the attempts holding a slot (`in_use`) and the ready Work its limit held back (`waiting`). Work held back by a scope limit counts in no pool. `in_use` is read from storage on each request. `waiting` is the daemon's process-local result of its last start pass, so it reads 0 after a restart until the first pass, and for one pass it can disagree with `in_use`. Ready Work skipped as idle (no pending input) is cleared from it.
+
+New Work that waits under [`finish_first`](#finish-first) is reported as `finish_first`. The same check and annotation say `waiting for started Work to catch up` with how many started Work it waits for, as of the last start pass. It counts in no pool's `waiting`, because no limit holds it back.
 
 ## Admission
 

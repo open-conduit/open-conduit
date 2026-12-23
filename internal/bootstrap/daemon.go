@@ -252,6 +252,9 @@ type daemon struct {
 	// reportedAt is when each reported key was last reported, so
 	// pruneReported can drop per-record keys nobody reports any more.
 	reportedAt map[string]time.Time
+	// behind is the new Work the last pass of starts left waiting for its
+	// scope's started Work, with how many it waits for (finish_first).
+	behind map[domain.ID]int
 	// diagnosed is what each reported key carries beyond its code, for the
 	// runtime_diagnostics doctor check (diagnostics.go).
 	diagnosed map[string]diagnosis
@@ -1020,7 +1023,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		Owner: d.owner, LeaseDuration: d.o.LeaseDuration, Generation: c.generation,
 		Executors: executors, HistoricalExecutors: history, EventArchive: d.eventArchive(),
 		GlobalLimit: set.Concurrency, ExecutorPools: pools, PoolLimits: map[string]int{jobPool: set.JobConcurrency},
-		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
+		ScopeLimits: scopeLimits(s), AdmissionLimits: admissionLimits(s), StartFirst: startFirst(s), FinishFirst: finishFirst(s), Pause: d.pace.pause, Retry: runtime.RetryPolicy{Delays: delays}, CausalLimits: limits,
 		Timeout:  time.Duration(set.TimeoutSeconds) * time.Second,
 		Toolbelt: belt, ToolbeltEndpoints: d.endpoints.Serve, ToolbeltDir: d.o.ToolbeltDir, PlaybookDir: d.pluginDir(), Secrets: d.configs.Secrets(d.resolver), Served: &d.served, Environment: d.runEnvironment,
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
@@ -1077,6 +1080,18 @@ func startFirst(s *config.Snapshot) []runtime.StartFirst {
 	out := make([]runtime.StartFirst, 0, len(s.Settings.StartFirst))
 	for _, f := range s.Settings.StartFirst {
 		out = append(out, runtime.StartFirst{Scope: domain.ID(f.Scope), Binding: f.Binding})
+	}
+	return out
+}
+
+// finishFirst gives the scheduler each scope that finishes what it has
+// started before it starts new Work, its own setting or an ancestor's.
+func finishFirst(s *config.Snapshot) map[domain.ID]bool {
+	out := map[domain.ID]bool{}
+	for id, sc := range s.Scopes {
+		if sc.FinishFirst {
+			out[id] = true
+		}
 	}
 	return out
 }

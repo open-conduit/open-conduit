@@ -19,16 +19,17 @@ type StartFirst struct {
 
 // StartOrderInTx splits the ready Work of works into the Work with unread
 // input, in the order a pass of starts should claim it, and the idle Work
-// with none. The order is by the first StartFirst entry the Work matches,
+// with none, and says which new Work waits for started Work (Behind). The order is by the first StartFirst entry the Work matches,
 // Work that matches none last, and then by when its oldest unread input was
 // accepted. New input therefore joins behind what already waits, so while
 // slots come free everything with no entry before it starts. It reads the
 // queue once, and scopes only when an entry names one.
-func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (ready, idle []domain.ID, err error) {
+func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOrder, error) {
 	queued, err := QueuedWorkInTx(tx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	out := &StartOrder{finishing: map[domain.ID]finishing{}, unread: map[domain.ID]map[domain.ID]int{}}
 	type waiting struct {
 		id    domain.ID
 		rank  int
@@ -36,13 +37,28 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (ready, i
 	}
 	var order []waiting
 	chains := map[domain.ID][]domain.ID{}
+	chainOf := func(scope domain.ID) ([]domain.ID, error) {
+		chain, ok := chains[scope]
+		if !ok {
+			var err error
+			if chain, err = scopeChain(tx, scope); err != nil {
+				return nil, err
+			}
+			chains[scope] = chain
+		}
+		return chain, nil
+	}
+	var finish *finishFirstReader
+	if len(s.options.FinishFirst) > 0 {
+		finish = s.finishFirstReader(tx, works)
+	}
 	for _, w := range works {
 		if w.State != domain.WorkReady {
 			continue
 		}
 		oldest, ok := queued.Oldest(w.ID)
 		if !ok {
-			idle = append(idle, w.ID)
+			out.Idle = append(out.Idle, w.ID)
 			continue
 		}
 		rank := len(s.options.StartFirst)
@@ -51,12 +67,9 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (ready, i
 				continue
 			}
 			if first.Scope != "" {
-				chain, ok := chains[w.ScopeID]
-				if !ok {
-					if chain, err = scopeChain(tx, w.ScopeID); err != nil {
-						return nil, nil, err
-					}
-					chains[w.ScopeID] = chain
+				chain, err := chainOf(w.ScopeID)
+				if err != nil {
+					return nil, err
 				}
 				if !slices.Contains(chain, first.Scope) {
 					continue
@@ -66,14 +79,35 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (ready, i
 			break
 		}
 		order = append(order, waiting{w.ID, rank, oldest.Sequence})
+		if finish == nil {
+			continue
+		}
+		chain, err := chainOf(w.ScopeID)
+		if err != nil {
+			return nil, err
+		}
+		f, ok, err := finish.read(w, chain, oldest.Binding)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+		out.finishing[w.ID] = f
+		if f.started {
+			if out.unread[f.root] == nil {
+				out.unread[f.root] = map[domain.ID]int{}
+			}
+			out.unread[f.root][""]++
+		}
 	}
 	slices.SortFunc(order, func(a, b waiting) int {
 		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
 	})
 	for _, w := range order {
-		ready = append(ready, w.id)
+		out.Ready = append(out.Ready, w.id)
 	}
-	return ready, idle, nil
+	return out, nil
 }
 
 // pause gives way between two pieces of housekeeping (SchedulerOptions.Pause).

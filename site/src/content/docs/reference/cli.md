@@ -223,6 +223,7 @@ work wait ID [--timeout D] [--cancel-on-timeout] [--accept-handoff] [--fail-fast
                                --accept-handoff exits 0 for it. --timeout (e.g. 30m) exits 3, and --cancel-on-timeout
                                cancels the Work first. An unreachable daemon is ridden out for 2m before exiting 7
 work cancel|retry|hold|release ID [--revision N] [--reason TEXT] [--key K]
+                               release also starts new Work past its scope's finish_first
 work interrupt ID [--revision N] [--reason TEXT] [--key K]   stop the running turn; the Work and its queued input stay for the next
 work rebind ID --binding B [--revision N] [--reason TEXT] [--key K]
 work attach ID [--keep-held] [--stream]

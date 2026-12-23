@@ -1035,6 +1035,11 @@
           "additionalProperties": false,
           "description": "Limits that narrow the parent's."
         },
+        "finish_first": {
+          "type": "boolean",
+          "default": false,
+          "description": "true makes the scope and its descendants finish what they have started before they start anything new: Work that has never had a turn waits while started Work there has unread input that could run now. Held, paused, retrying, over-budget and waiting Work holds nothing up, and jobs and standing Work neither count nor wait. A descendant can't turn it off. open-conduit work release starts one new Work past it."
+        },
         "authorization": {
           "$ref": "#/$defs/authorization",
           "description": "What executions in the scope may do. Omitted, a child inherits its parent's; given, each list must be a subset of the parent's."
