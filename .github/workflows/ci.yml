@@ -69,6 +69,13 @@ jobs:
           python-version: '3.12'
       - run: make config-deps
       - run: make check-static
+      # The module cache every job restores, saved once for each go.sum and
+      # only by a run that passed, since a saved key can't be replaced.
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push' && steps.go.outputs.modules-hit != 'true'
+        with:
+          path: ${{ steps.go.outputs.modules-path }}
+          key: ${{ steps.go.outputs.modules-key }}
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && !cancelled()
         with:
@@ -239,15 +246,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
-        id: go
-        with:
-          cache: cross-build
       - run: make cross-build
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
-        with:
-          path: ${{ steps.go.outputs.paths }}
-          key: ${{ steps.go.outputs.key }}
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
   # restriction on unprivileged user namespaces relaxed for the job.
@@ -342,17 +341,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
-        id: go
-        with:
-          cache: cross-build
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2"
           install-only: true
-      # The QEMU emulators make image registers for linux/arm64 only reach a
-      # builder when binfmt_misc is mounted on the host. This does nothing
-      # when it already is.
-      - run: mountpoint -q /proc/sys/fs/binfmt_misc || sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
       - run: make release-snapshot
   workflows:
     needs: changes
