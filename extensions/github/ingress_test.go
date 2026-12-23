@@ -1084,6 +1084,27 @@ func TestReviewKeepsItsVersionAcrossForcePush(t *testing.T) {
 	sameIdentity(t, "review", onlyObservation(t, f.push(t, "pull_request_review", "d-review", hook)), after[item])
 }
 
+// Dismissing a review changes only its state: neither the webhook nor a
+// scan observes the review again.
+func TestDismissedReviewIsNotObserved(t *testing.T) {
+	f := newFixture(t, "")
+	fk := f.fake
+	fk.OpenIssue("Header", "wobbles", alice)
+	pr := fk.OpenPull("Blue header", "Closes #1", "feature/blue", "sha1", alice)
+	review := fk.AddReview(pr, alice, "CHANGES_REQUESTED", "rename it")
+	item := "pr/" + strconv.Itoa(pr) + "/review/" + strconv.FormatInt(review, 10)
+	if _, ok := f.scan(t)[item]; !ok {
+		t.Fatal("the review was not observed")
+	}
+	fk.DismissReview(pr, review)
+	if res := f.push(t, "pull_request_review", "d-dismissed", fk.ReviewHook("dismissed", pr, review)); len(res.Observations) != 0 {
+		t.Fatalf("push observed the dismissed review: %+v", res.Observations)
+	}
+	if o, ok := f.scan(t)[item]; ok {
+		t.Fatalf("reconcile observed the dismissed review: %s", o.Event.Data.Data)
+	}
+}
+
 // With acknowledge_issues, each newly opened issue's first generation is
 // also observed under its acknowledgement key, the same way by push and
 // reconcile. The copy carries only what the opening fixed, so a later

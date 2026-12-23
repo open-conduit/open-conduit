@@ -204,6 +204,9 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	n := &normalizer{s: g.s, c: g.c, m: m, received: received}
 	obs, err := g.pushObservations(ctx, n, env.Event, p)
 	if err == nil {
+		obs, err = g.settleReviews(ctx, n, obs)
+	}
+	if err == nil {
 		obs, err = n.withCopies(obs)
 	}
 	if err == nil {
@@ -282,7 +285,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		}
 		return obs, nil
 	case "pull_request_review":
-		if p.PullRequest == nil || p.Review == nil || p.Review.State == "PENDING" || strings.EqualFold(p.Review.State, "pending") || strings.TrimSpace(p.Review.Body) == "" {
+		if p.PullRequest == nil || p.Review == nil || !observedReview(*p.Review) {
 			return nil, nil
 		}
 		n.remember(*p.PullRequest)
@@ -648,6 +651,9 @@ func (g *Ingress) scanPage(ctx context.Context, n *normalizer, c cursor, horizon
 		obs, count, more, next, err = g.commentsPage(ctx, n, c, horizon, b)
 	default:
 		return extension.Snapshot{}, extension.ErrInvalid
+	}
+	if err == nil {
+		obs, err = g.settleReviews(ctx, n, obs)
 	}
 	if err == nil {
 		obs, err = n.withCopies(obs)
