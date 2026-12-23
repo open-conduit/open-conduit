@@ -130,7 +130,7 @@ func (c S3Config) url(key string, query url.Values) string {
 	if c.Endpoint != "" {
 		out = strings.TrimSuffix(c.Endpoint, "/") + "/" + c.Bucket + escaped
 	} else {
-		out = "https://" + c.Bucket + ".s3." + c.Region + ".amazonaws.com" + escaped
+		out = "https://" + c.Bucket + "." + regionalHost("s3", c.Region) + escaped
 	}
 	if len(query) > 0 {
 		out += "?" + strings.ReplaceAll(query.Encode(), "+", "%20")
