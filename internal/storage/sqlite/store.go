@@ -47,14 +47,11 @@ var ErrRecordsNewer = storage.ErrRecordsNewer
 const busyTimeout = 5 * time.Second
 
 // The WAL policy, set on every connection rather than left to SQLite's
-// defaults. walAutocheckpoint is the WAL's length in pages at which a commit
-// checkpoints it. walSizeLimit is the size the WAL file is cut back to when it
+// defaults. The store checkpoints beside its writer (checkpoint.go), so a
+// commit does only past walBackstop. walSizeLimit is the size the WAL file is cut back to when it
 // is next reused: a checkpoint alone never shrinks it, so without a limit one
 // large transaction would keep its disk space for the life of the file.
-const (
-	walAutocheckpoint       = 1000
-	walSizeLimit      int64 = 64 << 20
-)
+const walSizeLimit int64 = 64 << 20
 
 type Store struct {
 	db *sql.DB
@@ -63,6 +60,10 @@ type Store struct {
 	// db's writer or for each other.
 	readers *sql.DB
 	path    string
+	// writers admits one writer at a time to db, background work last.
+	writers storage.WriterQueue
+	// checkpoints copies the WAL into the database beside the writer.
+	checkpoints checkpointer
 	// timing receives each write transaction's timings, when set.
 	timing atomic.Pointer[func(storage.TransactionTiming)]
 	// commits counts the transactions that changed the state. The file is
@@ -137,7 +138,7 @@ func open(ctx context.Context, path string, walLimit int64) (*Store, error) {
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout.Milliseconds()))
 	q.Add("_pragma", "foreign_keys(1)")
 	q.Add("_pragma", "synchronous(FULL)")
-	q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", walAutocheckpoint))
+	q.Add("_pragma", fmt.Sprintf("wal_autocheckpoint(%d)", walBackstop))
 	q.Add("_pragma", fmt.Sprintf("journal_size_limit(%d)", walLimit))
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
@@ -192,12 +193,17 @@ func open(ctx context.Context, path string, walLimit int64) (*Store, error) {
 	if err = s.check(ctx, "quick_check"); err != nil {
 		return nil, err
 	}
+	if s.checkpoints.db, err = sql.Open("sqlite", u.String()); err != nil {
+		return nil, err
+	}
+	s.checkpoints.db.SetMaxOpenConns(1)
 	q.Add("_pragma", "query_only(1)")
 	u.RawQuery = q.Encode()
 	if s.readers, err = sql.Open("sqlite", u.String()); err != nil {
 		return nil, err
 	}
-	s.readers.SetMaxOpenConns(readerConns)
+	// One more than Views need, for a backup's copy (backup).
+	s.readers.SetMaxOpenConns(readerConns + 1)
 	ok = true
 	return s, nil
 }
@@ -463,7 +469,7 @@ func enableWAL(ctx context.Context, db *sql.DB) error {
 	}
 }
 func (s *Store) Close() error {
-	return errors.Join(s.readers.Close(), s.db.Close())
+	return errors.Join(s.checkpoints.close(), s.readers.Close(), s.db.Close())
 }
 func (s *Store) SchemaVersion() uint32 { return SchemaVersion }
 
@@ -596,6 +602,7 @@ var indexes = []string{
 	`CREATE INDEX IF NOT EXISTS events_unrouted_execution ON events(` + eventExecution + `, sequence) WHERE ` + unrouted,
 	`CREATE INDEX IF NOT EXISTS events_unrouted_key ON events(` + eventKeySource + `, ` + eventKeyID + `, sequence) WHERE ` + unrouted,
 	`CREATE INDEX IF NOT EXISTS events_unrouted_type ON events(` + eventType + `, sequence) WHERE ` + unrouted,
+	`CREATE INDEX IF NOT EXISTS events_key ON events(` + eventKeySource + `, ` + eventKeyID + `, sequence)`,
 	auditTable,
 	// event_tombstones holds what RetireEvent leaves of an Event. Record
 	// format 9 keeps a binary that doesn't read it from opening the store
@@ -761,20 +768,29 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	// The report is deferred first so it runs last, once the connection is
 	// back in the pool: a slow observer never lengthens the hold it reports.
 	var (
-		asked, began time.Time
-		held         time.Duration
-		committed    bool
+		asked, began     time.Time
+		held, committing time.Duration
+		committed        bool
+		t                *transaction
 	)
 	if timing := s.timing.Load(); timing != nil {
 		asked = time.Now()
+		name := storage.TransactionName(ctx)
 		defer func() {
 			if began.IsZero() {
 				// It never got the writer: the longest waits end here.
-				(*timing)(storage.TransactionTiming{Wait: time.Since(asked)})
+				(*timing)(storage.TransactionTiming{Name: name, Wait: time.Since(asked)})
 				return
 			}
-			(*timing)(storage.TransactionTiming{Wait: began.Sub(asked), Hold: held, Began: true, Committed: committed})
+			(*timing)(storage.TransactionTiming{Name: name, Wait: began.Sub(asked), Hold: held, Commit: committing, Statements: t.statements, Rows: t.rows, Began: true, Committed: committed})
 		}()
+	}
+	mine := s.writers.Ask(ctx)
+	defer mine.End()
+	select {
+	case <-mine.Ready():
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
@@ -785,6 +801,7 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	if _, err = conn.ExecContext(work, "BEGIN IMMEDIATE"); err != nil {
 		return mapError(err)
 	}
+	t = &transaction{conn: conn, caller: ctx, ctx: work, now: g.Now, live: true}
 	// Registered before the rollback below, so it runs after it: the hold
 	// is the whole time this transaction kept the writer.
 	if !asked.IsZero() {
@@ -796,7 +813,6 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 			rollback(work, conn)
 		}
 	}()
-	t := &transaction{conn: conn, caller: ctx, ctx: work, now: g.Now, live: true}
 	defer func() { t.live = false }()
 	if fenced {
 		if err = t.authorizeInstance(g.Instance); err != nil {
@@ -814,15 +830,49 @@ func (s *Store) run(ctx context.Context, g storage.Guard, fenced bool, fn func(s
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	if _, err = conn.ExecContext(work, "COMMIT"); err != nil {
+	commit := time.Now()
+	_, err = conn.ExecContext(work, "COMMIT")
+	committing = time.Since(commit)
+	if err != nil {
 		return mapError(err)
 	}
 	committed = true
+	s.wrote(t.pages)
 	// The lease's own transactions change who may write, not the state.
 	if fenced && t.wrote {
 		s.commits.Committed()
 	}
 	return nil
+}
+
+// inTurn runs fn, which writes to the file outside a transaction, in the
+// writer's turn, and reports it as one: fn says how many rows, or pages, it
+// moved.
+func (s *Store) inTurn(ctx context.Context, fn func() (int64, error)) error {
+	asked := time.Now()
+	mine := s.writers.Ask(ctx)
+	defer mine.End()
+	timed := storage.TransactionTiming{Name: storage.TransactionName(ctx)}
+	select {
+	case <-mine.Ready():
+	case <-ctx.Done():
+		timed.Wait = time.Since(asked)
+		s.report(timed)
+		return ctx.Err()
+	}
+	began := time.Now()
+	rows, err := fn()
+	timed.Wait, timed.Hold, timed.Began, timed.Committed = began.Sub(asked), time.Since(began), true, err == nil
+	timed.Statements, timed.Rows = 1, rows
+	mine.End()
+	s.report(timed)
+	return err
+}
+
+func (s *Store) report(x storage.TransactionTiming) {
+	if timing := s.timing.Load(); timing != nil {
+		(*timing)(x)
+	}
 }
 
 // View runs fn in a read transaction on one of the reader connections. In
@@ -885,6 +935,11 @@ type transaction struct {
 	workStamp time.Time
 	// wrote is whether a statement that may write has run.
 	wrote bool
+	// statements and rows are what the transaction has run and the rows
+	// those returned or changed, for its timing.
+	statements, rows int64
+	// pages is about how many pages it has written (writePages).
+	pages int64
 }
 
 // usable reports why no more statements may run in the transaction, if any.
@@ -920,7 +975,19 @@ func (t *transaction) exec(query string, args ...any) (sql.Result, error) {
 		return nil, err
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
+	t.pages += writePages
+	for _, a := range args {
+		if b, ok := a.([]byte); ok {
+			t.pages += int64(len(b) / pageBytes)
+		}
+	}
 	r, err := t.conn.ExecContext(t.ctx, query, args...)
+	if err == nil {
+		if n, e := r.RowsAffected(); e == nil {
+			t.rows += n
+		}
+	}
 	return r, mapError(err)
 }
 
@@ -931,6 +998,8 @@ func (t *transaction) queryRow(query string, args ...any) interface{ Scan(...any
 		return failedRow{err}
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
+	t.rows++
 	return t.conn.QueryRowContext(t.ctx, query, args...)
 }
 
@@ -943,6 +1012,7 @@ func (t *transaction) query(query string, args ...any) (*sql.Rows, error) {
 		return nil, err
 	}
 	t.wrote = t.wrote || mayWrite(query)
+	t.statements++
 	return t.conn.QueryContext(t.ctx, query, args...)
 }
 func read[T any](t *transaction, query string, args ...any) (T, error) {
@@ -966,6 +1036,7 @@ func list[T any](t *transaction, query string, args ...any) ([]T, error) {
 	for rows.Next() {
 		var b []byte
 		var v T
+		t.rows++
 		if err = rows.Scan(&b); err != nil {
 			return nil, err
 		}

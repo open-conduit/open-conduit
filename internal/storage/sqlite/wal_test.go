@@ -31,8 +31,8 @@ func TestWALPolicyIsSetOnEveryConnection(t *testing.T) {
 		if err := read("PRAGMA journal_size_limit", &limit); err != nil {
 			t.Fatal(err)
 		}
-		if pages != walAutocheckpoint || limit != walSizeLimit {
-			t.Errorf("%s: wal_autocheckpoint=%d journal_size_limit=%d, want %d and %d", name, pages, limit, walAutocheckpoint, walSizeLimit)
+		if pages != walBackstop || limit != walSizeLimit {
+			t.Errorf("%s: wal_autocheckpoint=%d journal_size_limit=%d, want %d and %d", name, pages, limit, walBackstop, walSizeLimit)
 		}
 	}
 }
@@ -52,8 +52,9 @@ func TestWALSizeLimitReclaimsALargeWrite(t *testing.T) {
 	}
 }
 
-// walAfterLargeWrite commits about 2 MB in one transaction, checkpoints, and
-// commits once more so the WAL is reused, then returns the WAL file's size.
+// walAfterLargeWrite commits about 2 MB in one transaction, lets the store
+// checkpoint it, and commits once more so the WAL is reused, then returns the
+// WAL file's size.
 func walAfterLargeWrite(t *testing.T, limit int64) int64 {
 	t.Helper()
 	ctx := context.Background()
@@ -75,7 +76,13 @@ func walAfterLargeWrite(t *testing.T, limit int64) int64 {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)"); err != nil {
+	// The store checkpoints a write this large by itself. Another checkpoint
+	// meanwhile is turned away as busy, so wait for the store's to finish.
+	s.checkpoints.done.Wait()
+	s.checkpoints.mu.Lock()
+	err = s.checkpoints.failed
+	s.checkpoints.mu.Unlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Transact(ctx, guard, func(tx storage.Tx) error { return tx.Put("test.wal", "next", []byte("x")) }); err != nil {

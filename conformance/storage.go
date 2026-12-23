@@ -103,6 +103,7 @@ func StorageCases() []StorageCase {
 		{"work_events_follow_naming_and_routing", workEvents},
 		{"event_scope_recorded_once_and_indexed", scopeEvents},
 		{"type_events_follow_type_scope_cursor_and_limit", typeEvents},
+		{"correlation_events_follow_key_cursor_and_limit", correlationEvents},
 		{"unrouted_input_follows_work_attempts_and_keys", unroutedInput},
 		{"work_queries_select_order_page_and_count", workQueries},
 		{"view_reads_committed_state_alongside_writes", viewAlongsideWrites},
@@ -2254,6 +2255,71 @@ func typeEvents(s storage.Store) error {
 			}
 			if joined := strings.Join(parts, " "); joined != q.want {
 				return fmt.Errorf("type events %s: %q, want %q", q.label, joined, q.want)
+			}
+		}
+		return nil
+	})
+}
+
+// correlationEvents: CorrelationEvents returns exactly the Events carrying one
+// key, routed or not, in acceptance order after the cursor and within the
+// limit. Both parts of the key count, and a retired Event is omitted.
+func correlationEvents(s storage.Store) error {
+	c := NewClock()
+	if err := seed(s, c); err != nil {
+		return err
+	}
+	return transact(s, c, func(tx storage.Tx) error {
+		wanted := domain.CorrelationKey{Source: "test.keys", ExternalID: "wanted"}
+		seq := map[domain.ID]uint64{}
+		for _, r := range []struct {
+			id  domain.ID
+			key *domain.CorrelationKey
+		}{
+			{"k1", &wanted}, {"none", nil}, {"k2", &wanted},
+			{"source", &domain.CorrelationKey{Source: "test.others", ExternalID: "wanted"}},
+			{"external", &domain.CorrelationKey{Source: "test.keys", ExternalID: "other"}},
+			{"k3", &wanted}, {"k4", &wanted},
+		} {
+			e := event(r.id, c.Now())
+			e.CorrelationKey = r.key
+			a, _, err := tx.AcceptEvent(e)
+			if err != nil {
+				return err
+			}
+			seq[r.id] = a.Sequence
+		}
+		for _, id := range []domain.ID{"k2", "k4"} {
+			if err := tx.MarkRouted(id, "", "ignored"); err != nil {
+				return err
+			}
+		}
+		if err := tx.RetireEvent("k4"); err != nil {
+			return err
+		}
+		for _, q := range []struct {
+			key         domain.CorrelationKey
+			after       uint64
+			limit       int
+			want, label string
+		}{
+			{wanted, 0, 0, "k1 k2 k3", "of a key"},
+			{wanted, seq["k1"], 0, "k2 k3", "after a cursor"},
+			{wanted, seq["k1"], 1, "k2", "after a cursor, limited"},
+			{wanted, seq["k4"], 0, "", "after the last"},
+			{domain.CorrelationKey{Source: "test.keys", ExternalID: "missing"}, 0, 0, "", "of a missing key"},
+			{domain.CorrelationKey{Source: "test.keys"}, 0, 0, "", "of a key with an empty part"},
+		} {
+			got, err := tx.CorrelationEvents(q.key, q.after, q.limit)
+			if err != nil {
+				return err
+			}
+			var parts []string
+			for _, a := range got {
+				parts = append(parts, string(a.Event.ID))
+			}
+			if joined := strings.Join(parts, " "); joined != q.want {
+				return fmt.Errorf("correlation events %s: %q, want %q", q.label, joined, q.want)
 			}
 		}
 		return nil

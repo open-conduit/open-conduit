@@ -31,7 +31,7 @@ func drainOrigin(stateDir string) string {
 func logDrainInForce(ctx context.Context, store storage.Store, now time.Time, log *slog.Logger, stateDir string, leased bool) error {
 	var drain runtime.Drain
 	var on bool
-	if err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, store, now, func(tx storage.Tx) error {
 		var err error
 		drain, on, err = runtime.DrainInTx(tx)
 		return err

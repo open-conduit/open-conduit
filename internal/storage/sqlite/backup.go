@@ -47,11 +47,34 @@ func (s *Store) backup(ctx context.Context, destination string, oldest uint32) (
 		return err
 	}
 	defer os.Remove(temporary)
-	conn, err := s.db.Conn(ctx)
+	// The copy is read from one snapshot on a reader's connection, beside
+	// the writer: on the writer's, every write waited for all of it (#1191).
+	// State an older binary left is read before it has readers.
+	from := s.readers
+	if from == nil {
+		from = s.db
+	}
+	conn, err := from.Conn(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
+	work := context.WithoutCancel(ctx)
+	if from == s.readers {
+		// Its first read takes the snapshot, which the copy then keeps to:
+		// outside a transaction, each write would start it again.
+		if _, err = conn.ExecContext(work, "BEGIN"); err != nil {
+			return mapError(err)
+		}
+		defer rollback(work, conn)
+		var version int
+		if err = conn.QueryRowContext(work, "PRAGMA user_version").Scan(&version); err == nil {
+			err = conn.QueryRowContext(work, "SELECT count(*) FROM sqlite_master").Scan(&version)
+		}
+		if err != nil {
+			return mapError(err)
+		}
+	}
 	err = conn.Raw(func(raw any) error {
 		source, ok := raw.(interface {
 			NewBackup(string) (*modernsqlite.Backup, error)

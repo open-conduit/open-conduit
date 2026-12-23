@@ -319,7 +319,7 @@ func (d *daemon) packagesWanted(ctx context.Context, s *config.Snapshot) map[str
 	firstRun := errors.Is(noFile, os.ErrNotExist)
 	issuers, _ := management.IssuerTypes(ctx, d.coord, d.now)
 	var armed map[string]bool
-	_ = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	_ = storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		var err error
 		armed, err = runtime.ArmedRecurrencesInTx(tx)
 		return err
@@ -466,7 +466,7 @@ func (d *daemon) liveHolds(ctx context.Context, s *config.Snapshot) (map[string]
 		}
 		out[name][id] = true
 	}
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		clear(out)
 		live, err := runtime.HeldExecutionsInTx(tx)
 		if err != nil {
@@ -689,7 +689,7 @@ func (d *daemon) drainPackages(ctx context.Context) {
 		x.change.Lock()
 		defer x.change.Unlock()
 		live := map[domain.ID]bool{}
-		err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 			clear(live)
 			execs, err := runtime.HeldExecutionsInTx(tx)
 			for _, e := range execs {

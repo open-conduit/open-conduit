@@ -96,6 +96,10 @@ func (t *Toolbelt) PutFile(ctx context.Context, token, name, mediaType string, c
 	if err != nil {
 		return out, err
 	}
+	began := t.now()
+	defer func() {
+		t.options.CutOffs.answered(ctx, record.Authority.ExecutionID, putFileRecord, began, t.now(), err)
+	}()
 	if t.options.Observer != nil {
 		defer func() { t.observeCall(ctx, record, putFileRecord, "", "", err) }()
 	}
@@ -109,7 +113,7 @@ func (t *Toolbelt) PutFile(ctx context.Context, token, name, mediaType string, c
 	}
 	digest := TokenDigest(token)
 	ref := record.Authority.Lease
-	if err = t.store.Transact(ctx, storage.Guard{Now: t.now(), Lease: &ref}, func(tx storage.Tx) error {
+	if err = storage.View(ctx, t.store, t.now(), func(tx storage.Tx) error {
 		_, _, _, _, e := t.authorizedInTx(tx, digest)
 		return e
 	}); err != nil {
@@ -195,6 +199,10 @@ func (t *Toolbelt) OpenFile(ctx context.Context, token, id string) (out extensio
 	if err != nil {
 		return out, nil, err
 	}
+	began := t.now()
+	defer func() {
+		t.options.CutOffs.answered(ctx, record.Authority.ExecutionID, openFileRecord, began, t.now(), err)
+	}()
 	if t.options.Observer != nil {
 		defer func() { t.observeCall(ctx, record, openFileRecord, "", "", err) }()
 	}
@@ -203,8 +211,7 @@ func (t *Toolbelt) OpenFile(ctx context.Context, token, id string) (out extensio
 		return out, nil, fmt.Errorf("%w: this host keeps no files", extension.ErrUnsupported)
 	}
 	digest := TokenDigest(token)
-	ref := record.Authority.Lease
-	err = t.store.Transact(ctx, storage.Guard{Now: t.now(), Lease: &ref}, func(tx storage.Tx) error {
+	err = storage.View(ctx, t.store, t.now(), func(tx storage.Tx) error {
 		if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
 			return e
 		}

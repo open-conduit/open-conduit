@@ -612,7 +612,7 @@ func callError(err error) string {
 	case errors.As(err, &api):
 		return api.Error()
 	case errors.Is(err, context.DeadlineExceeded):
-		return fmt.Sprintf("no answer from the management endpoint within %s; the operation may still finish, and a retry with the same request ID never repeats it", callTimeout)
+		return fmt.Sprintf("no answer from the management endpoint within %s. This is temporary (Open Conduit, or the service behind the operation, is slow) and not a refusal: make the same call again. It may still have finished, and a retry with the same request ID never repeats it. If it goes on, hand your turn back as unfinished, saying what wasn't done, and Open Conduit tries it again", callTimeout)
 	case errors.Is(err, client.ErrUnreachable) && errors.As(err, &errno):
 		return "management endpoint unreachable: " + errno.Error()
 	case errors.Is(err, client.ErrUnreachable) && errors.As(err, &op) && op.Err != nil:

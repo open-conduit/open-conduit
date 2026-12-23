@@ -420,7 +420,7 @@ func (c *Causal) RecordRejection(ctx context.Context, err error) error {
 	return c.store.Transact(ctx, storage.Guard{Now: c.now()}, func(tx storage.Tx) error { return recordCausalRejection(tx, err) })
 }
 func (c *Causal) Rejections(ctx context.Context) (out []CausalRejection, err error) {
-	err = c.store.Transact(ctx, storage.Guard{Now: c.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, c.store, c.now(), func(tx storage.Tx) error {
 		out = []CausalRejection{}
 		rows, er := tx.List(causalRejections, "")
 		if er != nil {

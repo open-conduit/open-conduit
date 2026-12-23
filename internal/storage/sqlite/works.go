@@ -232,6 +232,7 @@ func (t *transaction) strings(query string, args ...any) ([]string, error) {
 	defer rows.Close()
 	out := []string{}
 	for rows.Next() {
+		t.rows++
 		var s string
 		if err = rows.Scan(&s); err != nil {
 			return nil, err

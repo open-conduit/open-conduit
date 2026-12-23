@@ -492,7 +492,7 @@ func (s *Scheduler) SettleBudgets(ctx context.Context) error {
 // current ledger window has used.
 func (s *Scheduler) BudgetsFor(ctx context.Context, work domain.ID) (out []BudgetUsage, err error) {
 	now := s.now()
-	err = s.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		w, e := tx.Work(work)
 		if e != nil {
 			return e

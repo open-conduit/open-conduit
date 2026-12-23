@@ -41,13 +41,11 @@ func TestTimeTransactionsReportsWaitAndHold(t *testing.T) {
 		})
 	}()
 	<-entered
-	before := store.db.Stats().WaitCount
 	second := make(chan error, 1)
 	go func() {
 		second <- store.Transact(ctx, guard, func(storage.Tx) error { return errors.New("roll back") })
 	}()
-	// The pool counts a waiter once it is queued for the one connection.
-	for store.db.Stats().WaitCount == before {
+	for store.writers.Waiting() == 0 {
 		runtime.Gosched()
 	}
 	queued := time.Now()
@@ -137,14 +135,13 @@ func TestTimeTransactionsReportsOnesThatNeverBegan(t *testing.T) {
 	}
 	// Queued behind the holder on the store's one connection, then cancelled.
 	store.TimeTransactions(report)
-	before := store.db.Stats().WaitCount
 	queued, cancel := context.WithCancel(ctx)
 	defer cancel()
 	gaveUp := make(chan error, 1)
 	go func() {
 		gaveUp <- store.Transact(queued, guard, func(storage.Tx) error { return nil })
 	}()
-	for store.db.Stats().WaitCount == before {
+	for store.writers.Waiting() == 0 {
 		runtime.Gosched()
 	}
 	cancel()

@@ -676,7 +676,7 @@ func (i *Ingress) DueSources(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var last string
-	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, i.store, i.now(), func(tx storage.Tx) error {
 		last = ""
 		e := getJSON(tx, "core.ingress.scheduler", "last_source", &last)
 		if errors.Is(e, storage.ErrNotFound) {

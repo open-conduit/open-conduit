@@ -1461,7 +1461,7 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 		return 0, nil, storage.ErrNotFound
 	}
 	var w domain.Work
-	if err := s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+	if err := storage.View(c.ctx, s.o.Store, s.o.Now(), func(tx storage.Tx) error {
 		var err error
 		w, err = tx.Work(domain.ID(c.params[0]))
 		return err

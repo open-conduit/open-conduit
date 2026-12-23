@@ -65,6 +65,7 @@ var hostDuties = []hostDuty{
 	{Name: "host_loop", Why: "drives the other duties; each one's due time is durable or re-derived at start"},
 	{Name: "install_watch", Why: "watches the files this process runs from; a stopped daemon runs from none"},
 	{Name: "lease_renewal", Why: "only while an attempt runs, which is itself a reason not to stop"},
+	{Name: "turn_deadline", Why: "only while an attempt runs, which is itself a reason not to stop; its Timer is durable"},
 	{Name: "instance_renewal", Why: "only on shared state, where a stopped daemon's lease is meant to lapse so a standby can take over"},
 	{Name: "instance_standby", Why: "a standby asking for the lease; a stopped one asks again when it starts"},
 	{Name: "resource_reconcile", Why: "re-derived from durable leases on the first pass after a start"},
@@ -110,7 +111,7 @@ type dutyClock struct {
 func (d *daemon) loadDuty(ctx context.Context, name string, at time.Time, interval time.Duration) (dutyRecord, error) {
 	r := dutyRecord{NextDue: at}
 	if d.coord != nil {
-		err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 			raw, e := tx.Get(dutyNamespace, name)
 			if errors.Is(e, storage.ErrNotFound) {
 				return nil
@@ -216,7 +217,7 @@ func (d *daemon) quiescence(ctx context.Context) (management.Quiescence, error) 
 	var timer time.Time
 	stored := map[string]dutyRecord{}
 	sleeps := map[string]taskSleep{}
-	err := d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
 		clear(stored)
 		clear(sleeps)
 		q.Startup = nil

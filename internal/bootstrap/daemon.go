@@ -268,6 +268,9 @@ type daemon struct {
 	workers workerState
 	// passTimes records how long each pass and its phases take.
 	passTimes *passTimes
+	// cutOffs notes the runs the toolbelt stopped answering, across the
+	// Toolbelts each configuration builds.
+	cutOffs runtime.CutOffs
 	// txTimes records how long write transactions wait for and hold the
 	// writer, when the store reports it.
 	txTimes *txTimes
@@ -716,6 +719,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 		if d.txTimes, err = newTxTimes(meter.Meter(telemetry.Scope)); err != nil {
 			return err
 		}
+		d.txTimes.log = d.log
 		timer.TimeTransactions(d.txTimes.record)
 		defer timer.TimeTransactions(nil)
 	}
@@ -1042,7 +1046,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		return g, err
 	}, TakenIn: func(ctx context.Context, execution domain.ID) ([]domain.ID, error) {
 		return c.scheduler.TakenIn(ctx, execution)
-	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, Artifacts: d.toolbeltArtifacts()})
+	}, Observer: d.pipeline, AuthorizeAlias: d.authorizeAlias, Refusal: d.configs.Refusal, CutOffs: &d.cutOffs, Artifacts: d.toolbeltArtifacts()})
 	if err != nil {
 		return nil, err
 	}
@@ -1099,7 +1103,7 @@ func (d *daemon) checks() []func(context.Context) runtime.Check {
 		status, code, detail := d.pipeline.Health()
 		return runtime.Check{Name: "telemetry", Status: status, Code: code, Detail: detail}
 	}
-	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
+	checks := append(append([]func(context.Context) runtime.Check{pipelineCheck}, d.packageChecks(false)...), d.filesystemCheck, d.webhookCheck, d.backupCheck, d.recoveryCheck, d.eventArchiveCheck, d.ownershipCheck, d.resourceCheck, d.executorStateCheck, d.capacityCheck, d.diagnosticsCheck, d.loopCheck, d.transactionsCheck, d.memoryCheck, d.metricsCheck, d.extensionCheck, d.trustCheck, d.grantCheck)
 	if d.policy != nil {
 		checks = append(checks, d.policyCheck)
 	}

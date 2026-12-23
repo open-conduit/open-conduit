@@ -267,23 +267,29 @@ func outstanding(tx storage.Tx, a Ask, now time.Time) (bool, error) {
 // acceptance order, and the sequence they were read through.
 func answers(tx storage.Tx, a Ask, through uint64) ([]Given, uint64, error) {
 	after := max(a.Sequence, through)
-	all, err := tx.Events(after, 0)
+	key := a.Key()
+	// Read before the answers, so any at or below it is among them even
+	// where the two reads aren't one snapshot (sdk.Store).
+	latest, err := tx.LatestSequence()
 	if err != nil {
 		return nil, after, err
 	}
-	key := a.Key()
+	all, err := tx.CorrelationEvents(key, after, 0)
+	if err != nil {
+		return nil, after, err
+	}
 	f := filterPayload(a)
 	var out []Given
 	for _, e := range all {
-		after = e.Sequence
-		if e.Event.CorrelationKey == nil || *e.Event.CorrelationKey != key || !DependencyFilter(f, e.Event) {
+		latest = max(latest, e.Sequence)
+		if !DependencyFilter(f, e.Event) {
 			continue
 		}
 		var p AnswerPayload
 		_ = json.Unmarshal(e.Event.Data.Data, &p)
 		out = append(out, Given{Event: e.Event.ID, Sequence: e.Sequence, Responder: p.Responder, Answer: p.Answer, At: e.Event.ReceivedAt})
 	}
-	return out, after, nil
+	return out, max(after, latest), nil
 }
 
 func filterPayload(a Ask) domain.Payload {

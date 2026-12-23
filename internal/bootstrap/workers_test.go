@@ -269,3 +269,40 @@ func TestTransactionsCheckSummarisesTimings(t *testing.T) {
 		t.Fatalf("untimed check %+v", none)
 	}
 }
+
+// TestTransactionsCheckNamesLongHolds: a transaction that held the writer
+// for a second or longer is logged as it ends, and doctor warns and names it
+// until an hour has passed. One just under is neither.
+func TestTransactionsCheckNamesLongHolds(t *testing.T) {
+	x, err := newTxTimes(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	now := time.Unix(1000, 0)
+	x.log, x.now = slog.New(slog.NewTextHandler(&out, nil)), func() time.Time { return now }
+	d := &daemon{txTimes: x}
+	held := func(name string, hold time.Duration) {
+		x.record(storage.TransactionTiming{Name: name, Hold: hold, Commit: time.Millisecond, Statements: 3, Rows: 9, Began: true, Committed: true})
+	}
+	held("runtime.Quick", slowHold-time.Nanosecond)
+	if c := d.transactionsCheck(context.Background()); c.Status != runtime.CheckOK || out.Len() != 0 {
+		t.Fatalf("a hold under the bound: %+v, logged %q", c, out.String())
+	}
+	held("runtime.Slow", 2*time.Second)
+	held("runtime.Slower", 5*time.Second)
+	held("runtime.Slow", 3*time.Second)
+	c := d.transactionsCheck(context.Background())
+	if c.Status != runtime.CheckWarn || c.Code != "slow_transaction" || len(c.Items) != 4 ||
+		c.Items[2] != "slow: runtime.Slower, 1 of them, longest 5s (1ms committing, 3 statements, 9 rows)" ||
+		!strings.HasPrefix(c.Items[3], "slow: runtime.Slow, 2 of them, longest 3s") {
+		t.Fatalf("check %+v", c)
+	}
+	if n := strings.Count(out.String(), "transaction=runtime.Slow"); n != 3 {
+		t.Fatalf("logged %d of 3 long holds: %s", n, out.String())
+	}
+	now = now.Add(slowFor + time.Second)
+	if c = d.transactionsCheck(context.Background()); c.Status != runtime.CheckOK {
+		t.Fatalf("still warning after %s: %+v", slowFor, c)
+	}
+}

@@ -34,7 +34,7 @@ const AuditActionAdmissionDefault = "core.config.admission_default_dropped"
 // Any other value is what the operator wrote, and it stays.
 func (c *ConfigService) dropImplicitAdmissionLimit(ctx context.Context) error {
 	done := false
-	if err := c.store.Transact(ctx, storage.Guard{Now: c.now()}, func(tx storage.Tx) error {
+	if err := storage.View(ctx, c.store, c.now(), func(tx storage.Tx) error {
 		_, err := tx.Get(configNamespace, admissionDefaultMigrated)
 		done = err == nil
 		if errors.Is(err, storage.ErrNotFound) {

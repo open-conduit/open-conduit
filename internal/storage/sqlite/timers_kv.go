@@ -165,6 +165,7 @@ func (t *transaction) List(ns, prefix string) ([]storage.Entry, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
+		t.rows++
 		var e storage.Entry
 		if err = rows.Scan(&e.Key, &e.Value); err != nil {
 			return nil, err

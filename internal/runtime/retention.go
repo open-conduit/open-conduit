@@ -282,28 +282,45 @@ func ReleaseRetention(tx storage.Tx, id string) error {
 	return tx.Delete(retentionHoldNamespace, id)
 }
 
-// retentionHeld reports whether a retention hold is live at now, and
-// removes the ones that lapsed.
-func retentionHeld(tx storage.Tx, now time.Time) (bool, error) {
+// retentionHeld reports whether a retention hold is live at now, and which
+// have lapsed.
+func retentionHeld(tx storage.Tx, now time.Time) (held bool, lapsed []string, err error) {
 	rows, err := tx.List(retentionHoldNamespace, "")
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
-	held := false
 	for _, row := range rows {
 		var h retentionHold
 		if err = json.Unmarshal(row.Value, &h); err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if now.Before(h.Until) {
 			held = true
 			continue
 		}
-		if err = tx.Delete(retentionHoldNamespace, row.Key); err != nil {
-			return false, err
-		}
+		lapsed = append(lapsed, row.Key)
 	}
-	return held, nil
+	return held, lapsed, nil
+}
+
+// dropLapsedHolds removes the holds lapsed names, unless one was renewed
+// since.
+func (s *Scheduler) dropLapsedHolds(ctx context.Context, lapsed []string) error {
+	if len(lapsed) == 0 {
+		return nil
+	}
+	return s.transact(ctx, nil, func(tx storage.Tx) error {
+		_, still, err := retentionHeld(tx, s.now())
+		if err != nil {
+			return err
+		}
+		for _, id := range still {
+			if err = tx.Delete(retentionHoldNamespace, id); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // indexRetentionPending adds every unreleased ledger entry to the pending
@@ -413,7 +430,7 @@ func (s *Scheduler) claimContent(ctx context.Context, refs []domain.ArtifactRef,
 			}
 			if len(holders) > 0 {
 				if !holdRead {
-					if holdLive, e = retentionHeld(tx, s.now()); e != nil {
+					if holdLive, _, e = retentionHeld(tx, s.now()); e != nil {
 						return e
 					}
 					holdRead = true
@@ -832,16 +849,20 @@ func (s *Scheduler) SweepRetention(ctx context.Context, limit int) (result Reten
 	if err = s.pause(ctx); err != nil {
 		return result, err
 	}
-	// The holds are read in the transaction that reads what to release
+	// The holds are read in the snapshot that reads what to release
 	// (HoldRetention says why that is enough).
 	var pending []retentionRecord
-	if err = s.transact(ctx, nil, func(tx storage.Tx) (e error) {
-		if result.Held, e = retentionHeld(tx, s.now()); e != nil {
+	var lapsed []string
+	if err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (e error) {
+		if result.Held, lapsed, e = retentionHeld(tx, s.now()); e != nil {
 			return e
 		}
 		pending, e = pendingRetention(tx)
 		return e
 	}); err != nil {
+		return result, err
+	}
+	if err = s.dropLapsedHolds(ctx, lapsed); err != nil {
 		return result, err
 	}
 	for _, r := range pending {

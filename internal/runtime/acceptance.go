@@ -176,7 +176,7 @@ func (i *Ingress) Pending(ctx context.Context, after uint64, limit int) (page Pe
 	if limit < 1 || limit > 200 {
 		return page, storage.ErrInvalid
 	}
-	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+	err = storage.View(ctx, i.store, i.now(), func(tx storage.Tx) error {
 		page = PendingPage{Items: []PendingEvent{}, NextSequence: after}
 		events, e := tx.UnroutedEvents(after, limit+1)
 		if e != nil {

@@ -228,7 +228,18 @@ func (s *Scheduler) installPendingSubscriptions(ctx context.Context, limit int, 
 		}
 		var refused []RefusedDependency
 		var requests []SubscriptionRequest
-		for len(p.Requests) > 0 {
+		var active bool
+		if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+			w, er := tx.Wait(p.WaitID)
+			active = er == nil && w.State == domain.WaitActive
+			if errors.Is(er, storage.ErrNotFound) {
+				return nil
+			}
+			return er
+		}); err != nil {
+			return err
+		}
+		for active && len(p.Requests) > 0 {
 			err := s.Subscribe(ctx, p.Requests[0])
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return err
@@ -597,16 +608,20 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 	if meta.Blocked || now.Before(meta.RetryAt) {
 		return "", nil
 	}
-	all, err := waitCandidatesInTx(tx, wait, meta)
+	inherited, err := inheritedKeysInTx(tx, work)
 	if err != nil {
 		return "", err
 	}
-	winner, err := waitWinnerInTx(tx, wait, meta, work, all)
+	all, through, err := waitCandidatesInTx(tx, wait, meta, inherited)
+	if err != nil {
+		return "", err
+	}
+	winner, err := waitWinnerInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
 		return "", err
 	}
 	if winner.Event.ID == "" {
-		if err = advanceWaitScanInTx(tx, wait.ID, &meta, all); err != nil {
+		if err = advanceWaitScanInTx(tx, wait.ID, &meta, through); err != nil {
 			return "", err
 		}
 	}
@@ -950,36 +965,48 @@ func wakeRefusalInTx(tx storage.Tx, now time.Time, limits CausalLimits, wait dom
 }
 
 // waitCandidatesInTx is the accepted input that may wake wait, in acceptance
-// order: everything after its boundary that no earlier scan has already
-// judged (meta.Scanned), and its timeout Event should that precede where the
-// scan starts.
-func waitCandidatesInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata) ([]domain.AcceptedEvent, error) {
+// order: what carries one of the keys it could match (its own, or one work
+// inherited, which waitWinnerInTx reads as work's) after its boundary that no
+// earlier scan has already judged (meta.Scanned), and its timeout Event. It
+// reads each key's own Events, never the log, since it runs while holding the
+// writer (#1191). through is the sequence it judged everything up to.
+func waitCandidatesInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, inherited []domain.CorrelationKey) (all []domain.AcceptedEvent, through uint64, err error) {
 	start := max(wait.AfterSequence, meta.Scanned)
-	all, err := tx.Events(start, 0)
-	if err != nil {
-		return nil, err
+	if through, err = tx.LatestSequence(); err != nil {
+		return nil, 0, err
+	}
+	read := map[domain.CorrelationKey]bool{}
+	for _, key := range slices.Concat(wait.Match.Keys, inherited) {
+		if read[key] {
+			continue
+		}
+		read[key] = true
+		events, er := tx.CorrelationEvents(key, start, 0)
+		if er != nil {
+			return nil, 0, er
+		}
+		all = append(all, events...)
 	}
 	if meta.Timer.ID != "" {
-		if t, er := tx.Event(meta.Timer.Event.ID); er == nil && t.Sequence <= start {
-			all = append([]domain.AcceptedEvent{t}, all...)
-		} else if er != nil && !errors.Is(er, storage.ErrNotFound) {
-			return nil, er
+		t, er := tx.Event(meta.Timer.Event.ID)
+		if er != nil && !errors.Is(er, storage.ErrNotFound) {
+			return nil, 0, er
+		}
+		if er == nil && !slices.ContainsFunc(all, func(a domain.AcceptedEvent) bool { return a.Sequence == t.Sequence }) {
+			all = append(all, t)
 		}
 	}
-	return all, nil
+	slices.SortFunc(all, func(a, b domain.AcceptedEvent) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	return all, max(through, start), nil
 }
 
-// advanceWaitScanInTx records that the candidates in all were judged and
-// none woke the Wait, so the next scan starts after the last of them.
-func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, all []domain.AcceptedEvent) error {
-	last := meta.Scanned
-	for _, a := range all {
-		last = max(last, a.Sequence)
-	}
-	if last == meta.Scanned {
+// advanceWaitScanInTx records that everything up to through was judged and
+// none woke the Wait, so the next scan starts after it.
+func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, through uint64) error {
+	if through <= meta.Scanned {
 		return nil
 	}
-	meta.Scanned = last
+	meta.Scanned = through
 	return putJSON(tx, waitNamespace, identity(string(id)), *meta)
 }
 
@@ -987,8 +1014,8 @@ func advanceWaitScanInTx(tx storage.Tx, id domain.ID, meta *waitMetadata, all []
 // acceptance order: a candidate that matches it, its timeout, or queued
 // input whose route wakes the Work from any Wait. It is empty when there is
 // none.
-func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
-	matched, err := waitMatchInTx(tx, wait, meta, work, all)
+func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
+	matched, err := waitMatchInTx(tx, wait, meta, work, inherited, all)
 	if err != nil {
 		return domain.AcceptedEvent{}, err
 	}
@@ -1011,11 +1038,7 @@ func waitWinnerInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work dom
 
 // waitMatchInTx is the first candidate that matches wait and that the Work
 // has not already consumed, or its timeout.
-func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
-	inherited, err := inheritedKeysInTx(tx, work)
-	if err != nil {
-		return domain.AcceptedEvent{}, err
-	}
+func waitMatchInTx(tx storage.Tx, wait domain.Wait, meta waitMetadata, work domain.Work, inherited []domain.CorrelationKey, all []domain.AcceptedEvent) (domain.AcceptedEvent, error) {
 	for _, a := range all {
 		if !waitMatches(wait, asSuccessorInput(inherited, work, a)) && !timeoutMatches(meta, a) {
 			continue
@@ -1181,7 +1204,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 	var sub subscription
 	var scopes []domain.Scope
 	var duplicate bool
-	err := s.transact(ctx, nil, func(tx storage.Tx) error {
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		sub, duplicate = subscription{}, false
 		var old subscription
 		er := getJSON(tx, subscriptionNamespace, identity(request.Namespace)+"/"+identity(request.ID), &old)
@@ -1209,7 +1232,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		return s.authorizeAlias(ctx, sub)
 	}
 	requested := request
-	err = s.transact(ctx, nil, func(tx storage.Tx) error {
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		request = requested
 		wait, er := tx.Wait(request.WaitID)
 		if er != nil {
@@ -1309,30 +1332,16 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		if wait.State != domain.WaitActive {
 			return errWaitOver
 		}
-		if er = putSubscriptionInTx(tx, key, sub); er != nil {
-			return er
-		}
-		// With an archive the scan runs after this commit (below). Without
-		// one, an unanswered filter leaves the subscription installed,
-		// stopped before that Event: the next pass asks again. The scan
-		// advances its own copy, so a rerun scans from the start again.
-		if s.options.EventArchive != nil {
-			return nil
-		}
-		scanned := sub
-		_, er = s.reconcileSubscriptionInTx(tx, key, &scanned, nil)
-		return er
+		return putSubscriptionInTx(tx, key, sub)
 	}); err != nil {
 		return err
 	}
-	if s.options.EventArchive == nil {
-		return nil
-	}
-	// Installed, the subscription pins every Event after its checkpoint in
-	// the live log (RetirementGuard), so what it needs from the archive can
-	// no longer change. A failed archive read leaves it installed at its
-	// checkpoint, and the next pass reads again and reports it.
-	_, err = s.reconcileSubscription(ctx, key, sub)
+	// The scan runs once this has committed, off the writer. Installed, the
+	// subscription pins every Event after its checkpoint in the live log
+	// (RetirementGuard), so what it needs from the archive can no longer
+	// change. A failed archive read leaves it installed at its checkpoint,
+	// and the next pass reads again and reports it.
+	_, err = s.reconcileSubscription(ctx, key)
 	if errors.Is(err, ErrDependencyArchiveUnavailable) {
 		return nil
 	}
@@ -1344,58 +1353,163 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 // pass an archived Event by for good.
 var ErrDependencyArchiveUnavailable = errors.New("runtime: dependency could not read the event archive")
 
-// reconcileSubscription runs one authorized scan of an installed
-// subscription, with its source's archived Events read before the write
-// transaction so that no write waits on the archive.
-func (s *Scheduler) reconcileSubscription(ctx context.Context, key string, sub subscription) ([]*DependencyFilterError, error) {
-	if s.now().Before(sub.RetryAt) {
-		return nil, nil
+// subscriptionPage bounds the source Events one step of a scan reads.
+const subscriptionPage = 100
+
+// sourceStep is one step of a subscription's scan, decided without the
+// writer: everything after the checkpoint from up to through was judged, and
+// none matched but event, or event is where the filter couldn't answer (err).
+type sourceStep struct {
+	from, through uint64
+	event         *domain.AcceptedEvent
+	err           error
+	// ended is a subscription whose Wait or Work is over; done one with
+	// nothing after through.
+	ended, done bool
+	scopes      []domain.Scope
+}
+
+// reconcileSubscription scans an installed subscription's source from its
+// checkpoint to the end of the log. Each step reads the source key's own
+// Events in a View, and the archive's, and asks the dependency filter outside
+// any transaction: only what a step found is written, in a short transaction
+// that checks the subscription hasn't moved since. So neither a long log nor
+// a slow filter holds up a write (#1191). A step that found nothing new
+// writes nothing.
+func (s *Scheduler) reconcileSubscription(ctx context.Context, key string) ([]*DependencyFilterError, error) {
+	var failed []*DependencyFilterError
+	for {
+		step, err := s.scanSource(ctx, key)
+		if err != nil {
+			return failed, err
+		}
+		if !step.ended && step.event == nil && step.through <= step.from {
+			return failed, nil
+		}
+		var f *DependencyFilterError
+		var active bool
+		if err = s.transact(ctx, nil, func(tx storage.Tx) error {
+			f, active = nil, false
+			for _, old := range step.scopes {
+				current, er := tx.Scope(old.ID)
+				if er != nil {
+					return er
+				}
+				if !reflect.DeepEqual(old, current) {
+					return storage.ErrConflict
+				}
+			}
+			var current subscription
+			if er := getJSON(tx, subscriptionNamespace, key, &current); er != nil {
+				return er
+			}
+			if !current.Active || current.Checkpoint != step.from {
+				return nil // Another scan of it moved it on.
+			}
+			var er error
+			f, er = s.applySourceStepInTx(tx, key, &current, step)
+			active = current.Active
+			return er
+		}); err != nil {
+			return failed, err
+		}
+		if f != nil {
+			failed = append(failed, f)
+		}
+		if !active || step.done || f != nil && f.Held {
+			return failed, nil
+		}
 	}
-	var scopes []domain.Scope
+}
+
+// scanSource decides the next step of the subscription at key.
+func (s *Scheduler) scanSource(ctx context.Context, key string) (sourceStep, error) {
+	var step sourceStep
+	var sub subscription
+	var live []domain.AcceptedEvent
+	var idle bool // over, or refused until the minute turns
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
-		var er error
-		scopes, er = captureAliasScopesInTx(tx, sub.Request.SourceScopeID, sub.TargetScopeID)
-		return er
+		step, sub, live = sourceStep{}, subscription{}, nil
+		if er := getJSON(tx, subscriptionNamespace, key, &sub); er != nil {
+			return er
+		}
+		step.from, step.through = sub.Checkpoint, sub.Checkpoint
+		if idle = !sub.Active || s.now().Before(sub.RetryAt); idle {
+			return nil
+		}
+		wait, er := tx.Wait(sub.Request.WaitID)
+		if er != nil {
+			return er
+		}
+		work, er := tx.Work(sub.WorkID)
+		if er != nil {
+			return er
+		}
+		if step.scopes, er = captureAliasScopesInTx(tx, sub.Request.SourceScopeID, sub.TargetScopeID); er != nil {
+			return er
+		}
+		if step.ended = wait.State != domain.WaitActive || work.State.Terminal(); step.ended {
+			return nil
+		}
+		latest, er := tx.LatestSequence()
+		if er != nil {
+			return er
+		}
+		if latest <= sub.Checkpoint {
+			return nil
+		}
+		if live, er = tx.CorrelationEvents(sub.Request.SourceKey, sub.Checkpoint, subscriptionPage); er != nil {
+			return er
+		}
+		step.through, step.done = latest, true
+		if len(live) == subscriptionPage {
+			step.through, step.done = live[len(live)-1].Sequence, false
+		}
+		return nil
 	}); err != nil {
-		return nil, err
+		return step, err
+	}
+	if idle {
+		return step, nil
 	}
 	if err := s.authorizeAlias(ctx, sub); err != nil {
-		return nil, err
+		return step, err
+	}
+	if step.ended || step.through <= step.from {
+		return step, nil
 	}
 	var archived []domain.AcceptedEvent
 	if s.options.EventArchive != nil {
 		var err error
 		if archived, err = s.options.EventArchive.CorrelationEvents(ctx, sub.Request.SourceKey, sub.Checkpoint, 0); err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return step, ctx.Err()
 			}
-			return nil, fmt.Errorf("%w: wait %s: %w", ErrDependencyArchiveUnavailable, sub.Request.WaitID, err)
+			return step, fmt.Errorf("%w: wait %s: %w", ErrDependencyArchiveUnavailable, sub.Request.WaitID, err)
 		}
 	}
-	var failed []*DependencyFilterError
-	err := s.transact(ctx, nil, func(tx storage.Tx) error {
-		failed = nil
-		for _, old := range scopes {
-			current, er := tx.Scope(old.ID)
-			if er != nil {
-				return er
+	for _, source := range mergeArchivedEvents(live, archived, sub.Checkpoint) {
+		if source.Sequence > step.through {
+			break
+		}
+		if len(sub.Request.Types) > 0 && !slices.Contains(sub.Request.Types, source.Event.Type) {
+			continue
+		}
+		if sub.Request.Filter != nil {
+			if s.options.AliasFilter == nil {
+				continue
 			}
-			if !reflect.DeepEqual(old, current) {
-				return storage.ErrConflict
+			match, err := s.options.AliasFilter(sub.Request.Namespace, *sub.Request.Filter, source.Event)
+			if err == nil && !match {
+				continue
 			}
+			step.err = err
 		}
-		var current subscription
-		if er := getJSON(tx, subscriptionNamespace, key, &current); er != nil {
-			return er
-		}
-		if !current.Active {
-			return nil
-		}
-		var er error
-		failed, er = s.reconcileSubscriptionInTx(tx, key, &current, archived)
-		return er
-	})
-	return failed, err
+		step.event = &source
+		step.through, step.done = source.Sequence, false
+		break
+	}
+	return step, nil
 }
 
 // mergeArchivedEvents adds to the live page the archived records after the
@@ -1520,7 +1634,7 @@ func (s *Scheduler) ReconcileSubscriptionsWhile(ctx context.Context, limit int, 
 		}); err != nil {
 			return pass, err
 		}
-		failed, err := s.reconcileSubscription(ctx, row.key, sub)
+		failed, err := s.reconcileSubscription(ctx, row.key)
 		if errors.Is(err, ErrDependencyArchiveUnavailable) {
 			unanswered = append(unanswered, err)
 			continue
@@ -1549,15 +1663,14 @@ func (s *Scheduler) ReconcileSubscriptionsWhile(ctx context.Context, limit int, 
 	return pass, errors.Join(unanswered...)
 }
 
-// reconcileSubscriptionInTx scans the subscription's source from its
-// checkpoint, aliasing the first matching Event onto the waiting Work. When
-// the dependency filter can't answer about an Event, the checkpoint stays
-// before it, so a later pass asks again rather than passing a one-time
-// occurrence (a merge) by, and failed names it (Held). Past the bounds
-// (unansweredPasses, unansweredFor) the Event is passed by instead, recorded
-// on the subscription and in failed. archived is the source key's records
-// from the archive, read before this transaction.
-func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *subscription, archived []domain.AcceptedEvent) (failed []*DependencyFilterError, err error) {
+// applySourceStepInTx applies one step of the subscription's scan: it aliases
+// the Event that matched onto the waiting Work and moves the checkpoint past
+// what the step judged. When the dependency filter couldn't answer about an
+// Event, the checkpoint stays before it, so a later pass asks again rather
+// than passing a one-time occurrence (a merge) by, and failed names it
+// (Held). Past the bounds (failedPasses, failedFor) the Event is passed by
+// instead, recorded on the subscription and in failed.
+func (s *Scheduler) applySourceStepInTx(tx storage.Tx, key string, sub *subscription, step sourceStep) (failed *DependencyFilterError, err error) {
 	wait, err := tx.Wait(sub.Request.WaitID)
 	if err != nil {
 		return nil, err
@@ -1575,104 +1688,77 @@ func (s *Scheduler) reconcileSubscriptionInTx(tx storage.Tx, key string, sub *su
 		return nil, err
 	}
 	sub.RetryAt = time.Time{}
-	all, err := tx.Events(sub.Checkpoint, 0)
+	sub.Checkpoint = step.through
+	if step.err != nil {
+		if failed = s.unansweredInTx(sub, *step.event, step.err); failed.Held {
+			sub.Checkpoint = max(step.from, step.event.Sequence-1)
+		}
+		return failed, putSubscriptionInTx(tx, key, *sub)
+	}
+	if sub.Unanswered != nil && sub.Unanswered.Sequence <= step.through {
+		sub.Unanswered = nil
+	}
+	if step.event == nil {
+		return nil, putSubscriptionInTx(tx, key, *sub)
+	}
+	source := *step.event
+	scope, err := scopeForEvent(tx, source)
 	if err != nil {
 		return nil, err
 	}
-	for _, source := range mergeArchivedEvents(all, archived, sub.Checkpoint) {
-		before := sub.Checkpoint
-		sub.Checkpoint = source.Sequence
-		if source.Event.CorrelationKey == nil || *source.Event.CorrelationKey != sub.Request.SourceKey {
-			continue
-		}
-		typeMatch := len(sub.Request.Types) == 0
-		for _, typ := range sub.Request.Types {
-			if source.Event.Type == typ {
-				typeMatch = true
-			}
-		}
-		if !typeMatch {
-			continue
-		}
-		if sub.Request.Filter != nil {
-			if s.options.AliasFilter == nil {
-				continue
-			}
-			match, er := s.options.AliasFilter(sub.Request.Namespace, *sub.Request.Filter, source.Event)
-			if er != nil {
-				f := s.unansweredInTx(sub, source, er)
-				failed = append(failed, f)
-				if f.Held {
-					sub.Checkpoint = before
-					return failed, putSubscriptionInTx(tx, key, *sub)
-				}
-				continue
-			}
-			if sub.Unanswered != nil && sub.Unanswered.Sequence == source.Sequence {
-				sub.Unanswered = nil
-			}
-			if !match {
-				continue
-			}
-		}
-		scope, er := scopeForEvent(tx, source)
-		if er != nil {
-			return nil, er
-		}
-		if scope != sub.Request.SourceScopeID {
-			return nil, errSubscriptionRefused
-		}
-		data, _ := json.Marshal(struct {
-			Subscription string `json:"subscription"`
-			Event        string `json:"event"`
-			SourceType   string `json:"source_type"`
-			Label        string `json:"label,omitempty"`
-		}{sub.Request.ID, string(source.Event.ID), source.Event.Type, sub.Request.Label})
-		parent := source.Event.ID
-		if meta.Released != "" {
-			parent = meta.Released
-		}
-		event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: "core.subscription", DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: parent, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
-		_, _, er = AcceptDerivedInTx(tx, s.now(), s.options.CausalLimits, work.ScopeID, parent, event)
-		if errors.Is(er, ErrCausalRejected) {
-			// The source may happen only once (a merge), so a refusal never
-			// passes it by: the checkpoint stays before it.
-			sub.Checkpoint = before
-			if rateRefused(er) {
-				sub.RetryAt = nextMinute(s.now())
-				return failed, putSubscriptionInTx(tx, key, *sub)
-			}
-			if e := putSubscriptionInTx(tx, key, *sub); e != nil {
-				return nil, e
-			}
-			return failed, blockWaitInTx(tx, s.now(), work, wait, meta, source.Event.ID, er)
-		}
-		if er != nil {
-			return nil, er
-		}
-		if er = putSubscriptionInTx(tx, key, *sub); er != nil {
-			return nil, er
-		}
-		if _, er = WakeWaitInTx(tx, s.now(), s.options.CausalLimits, wait.ID); er != nil {
-			return nil, er
-		}
-		current, er := tx.Wait(wait.ID)
-		if er != nil {
-			return nil, er
-		}
-		if current.State != domain.WaitActive {
-			sub.Active = false
-			break
-		}
-		if er = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); er != nil {
-			return nil, er
-		}
-		if meta.Blocked {
-			// The alias is accepted; blocking the wait ended its scan.
-			return failed, nil
-		}
+	if scope != sub.Request.SourceScopeID {
+		return nil, errSubscriptionRefused
 	}
-	return failed, putSubscriptionInTx(tx, key, *sub)
+	data, _ := json.Marshal(struct {
+		Subscription string `json:"subscription"`
+		Event        string `json:"event"`
+		SourceType   string `json:"source_type"`
+		Label        string `json:"label,omitempty"`
+	}{sub.Request.ID, string(source.Event.ID), source.Event.Type, sub.Request.Label})
+	parent := source.Event.ID
+	if meta.Released != "" {
+		parent = meta.Released
+	}
+	event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: "core.subscription", DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: parent, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
+	_, _, err = AcceptDerivedInTx(tx, s.now(), s.options.CausalLimits, work.ScopeID, parent, event)
+	if errors.Is(err, ErrCausalRejected) {
+		// The source may happen only once (a merge), so a refusal never
+		// passes it by: the checkpoint stays before it.
+		sub.Checkpoint = max(step.from, source.Sequence-1)
+		if rateRefused(err) {
+			sub.RetryAt = nextMinute(s.now())
+			return nil, putSubscriptionInTx(tx, key, *sub)
+		}
+		if e := putSubscriptionInTx(tx, key, *sub); e != nil {
+			return nil, e
+		}
+		sub.Active = false // Blocking the wait ends its scans.
+		return nil, blockWaitInTx(tx, s.now(), work, wait, meta, source.Event.ID, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err = putSubscriptionInTx(tx, key, *sub); err != nil {
+		return nil, err
+	}
+	if _, err = WakeWaitInTx(tx, s.now(), s.options.CausalLimits, wait.ID); err != nil {
+		return nil, err
+	}
+	current, err := tx.Wait(wait.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != domain.WaitActive {
+		sub.Active = false
+		return nil, putSubscriptionInTx(tx, key, *sub)
+	}
+	if err = getJSON(tx, waitNamespace, identity(string(wait.ID)), &meta); err != nil {
+		return nil, err
+	}
+	if meta.Blocked {
+		sub.Active = false // The alias is accepted; blocking the wait ended its scan.
+	}
+	return nil, nil
 }
 
 // unansweredInTx counts one more pass whose filter couldn't answer about
