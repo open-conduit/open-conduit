@@ -1616,12 +1616,34 @@ a.token {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+/* The message box, or what stands in for it once a session has ended. */
+.convo-foot {
+  display: grid;
+  gap: 8px;
   padding: 12px 0 4px;
   border-top: 1px solid var(--rule);
   position: sticky;
   bottom: var(--status-h);
   background: var(--paper);
   max-width: 820px;
+}
+.convo-foot > :empty {
+  display: none;
+}
+.convo-unread {
+  margin: 0;
+  font-size: var(--t-small);
+  color: var(--ink-2);
+}
+/* The changes to decide and apply close the conversation. */
+.convo-changes {
+  display: grid;
+  gap: 10px;
+  max-width: 720px;
+}
+.convo-changes .change-bar {
+  margin-bottom: 0;
 }
 .composer input,
 .composer textarea {

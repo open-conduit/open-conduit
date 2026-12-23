@@ -22,7 +22,9 @@ import (
 // beside it, with one message box sending the first of its Compose actions
 // offered. When the session proposes configuration, core reviews it: each
 // change's title, reason and every value it adds or removes, with the
-// actions that decide it, and Apply, which only the operator does.
+// actions that decide it, and Apply, which only the operator does. They
+// close the conversation, by the message box, so the next step is always
+// where the person is; the list of every change stands beside it.
 
 const (
 	pagePastSessions = 5
@@ -75,6 +77,7 @@ type extSession struct {
 	// Awaited are the actions the Work waits for a person to take that
 	// neither a panel beside the conversation nor the message box draws,
 	// such as a request for a secret, which the message box must never send.
+	// The conversation draws them, where the person is asked.
 	Awaited []actionView
 	Changes *changeReview
 	// Doctor is the daemon's checks once a change was applied.
@@ -83,6 +86,15 @@ type extSession struct {
 
 // CheckMark is the mark for a doctor check's status.
 func (*extSession) CheckMark(status string) string { return configData{}.CheckMark(status) }
+
+// Ended says the session is over: nothing more can be sent to it.
+func (s *extSession) Ended() bool { return s.W.Disp.Group == "closed" }
+
+// Unread says something was sent to the session that didn't end what it
+// waits for, so the agent reads it only once something else does.
+func (s *extSession) Unread() bool {
+	return s.W.State == "waiting" && s.W.Inputs != nil && *s.W.Inputs > 0
+}
 
 // Busy is what the session is doing while the operator waits for it, or "".
 func (s *extSession) Busy() string {
@@ -125,6 +137,11 @@ type changeReview struct {
 	Apply, Invalid       bool
 	Applied              bool
 }
+
+// Deciding says the conversation shows the changes with their controls:
+// while some are open and the operator can still act on them. A session that
+// ended takes no decision, but what was approved in it can still be applied.
+func (c *changeReview) Deciding(ended bool) bool { return len(c.Open) > 0 && (!ended || c.Apply) }
 
 // changeView is a change waiting on the operator, or approved and not yet
 // applied: what it adds and removes (Lines), its edits with their before
