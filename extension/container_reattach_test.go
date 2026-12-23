@@ -184,8 +184,8 @@ func TestContainerReattach(t *testing.T) {
 				p.containers["c1"].Ref.Labels = map[string]string{extension.ContainerLabelHost: "host-a", extension.ContainerLabelExecution: "y"}
 				return p
 			}, wantNone: true},
-			"a_container_started_before_its_pin": {change: func(_ *containerHost, p *reattaching, pin *extension.ContainerPin) extension.ContainerProvider {
-				p.containers["c1"].StartedAt = pin.At.Add(-time.Second)
+			"a_container_never_started": {change: func(_ *containerHost, p *reattaching, _ *extension.ContainerPin) extension.ContainerProvider {
+				p.containers["c1"].StartedAt = time.Time{}
 				return p
 			}, wantNone: true},
 			"a_workspace_on_the_old_host": {change: func(a *containerHost, p *reattaching, pin *extension.ContainerPin) extension.ContainerProvider {
