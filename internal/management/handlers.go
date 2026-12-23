@@ -1028,7 +1028,7 @@ func (s *Server) artifactContent(c *call) (int, any, error) {
 	}
 	c.w.WriteHeader(status)
 	c.written = true
-	_, _ = io.CopyN(c.w, r, end-start+1)
+	_, _ = io.CopyN(extendingWriter(c), r, end-start+1)
 	return status, nil, nil
 }
 
