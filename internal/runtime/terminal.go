@@ -151,7 +151,7 @@ func (c *Control) CloseTerminal(ctx context.Context, t TerminalSession, reason s
 		if !release {
 			return nil
 		}
-		return unblockWaitsInTx(tx, c.now(), c.limits, w.ID, event)
+		return resumeRefusedInTx(tx, c.now(), c.limits, w.ID, event)
 	})
 }
 

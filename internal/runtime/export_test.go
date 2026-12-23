@@ -92,3 +92,22 @@ func (s *Scheduler) QueuedRenewals() int {
 	defer s.renewals.mu.Unlock()
 	return len(s.renewals.queue)
 }
+
+// PutPendingSubscriptions records requests as wait's dependencies to install,
+// as registering a declared wait does.
+func PutPendingSubscriptions(tx storage.Tx, wait domain.ID, requests ...SubscriptionRequest) error {
+	return putJSON(tx, pendingSubscriptionNamespace, identity(string(wait)), pendingSubscriptions{WaitID: wait, Requests: requests})
+}
+
+// RefuseTimerAsBefore leaves an armed timer as an earlier release left one the
+// causal limits refused: gone, with only the refusal on record.
+func RefuseTimerAsBefore(tx storage.Tx, id domain.ID) error {
+	timer, err := tx.Timer(id)
+	if err != nil {
+		return err
+	}
+	if err = tx.DeleteTimer(id, timer.Revision); err != nil {
+		return err
+	}
+	return putJSON(tx, timerFiringNamespace, firingKey(id, timer.Revision), timerFiring{TimerID: id, Revision: timer.Revision, ParentID: timer.Event.CausationID, Rejected: true})
+}
