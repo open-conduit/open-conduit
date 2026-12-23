@@ -53,10 +53,12 @@ The bridge lists before each call rather than caching the list, so a change is c
 
 The toolbelt replays a committed result for a retried `request_id` within an execution, but it can't make the downstream server idempotent. A call cut off after it reached the server and before its result was recorded would be sent again. So every tool declares whether that is safe, and by default it isn't.
 
-For a tool without `retry_safe`, the bridge marks the request in its KV (`mcp.calls`, keyed by scope, entry, operation and request ID) before sending it, and records the outcome once it has one:
+For a tool without `retry_safe`, the bridge marks the request in its KV (`mcp.calls`, keyed by scope, entry, operation, request ID and the Work that calls) before sending it, and records the outcome once it has one:
 
 - The same request again, once its outcome is recorded, gets the same answer without reaching the server. A result larger than 256 KiB isn't kept, so its repeat is refused as `already_done`.
 - The same request again while the mark has no outcome, because the call went out and nothing came back, is refused as `unknown_outcome`. The agent is told to check the system the tool acts on before asking again with a new request.
+- The same request ID with a different input is refused as `request_id_reused`, and isn't sent. Another Work's call under the same request ID is a call of its own.
+- A request a release before marks named the Work already marked is refused as `unknown_outcome` until that mark is swept, since the mark doesn't say whose call it was.
 - A call with no request ID isn't marked.
 - A call that became a [task](#tasks) records the task's ID with its mark, and its outcome is the answer that the call is running. The same request again gets that answer, so it never starts a second task. A call cut off before the server's answer came back is `unknown_outcome`, as any other is, so it isn't sent again either, even if the server started a task for it.
 

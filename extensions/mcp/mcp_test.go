@@ -442,8 +442,8 @@ func TestRetries(t *testing.T) {
 		t.Fatalf("the server served %v", got)
 	}
 	// A mark with no outcome: the call went out and nothing came back.
-	c := Call{Scope: "org", Entry: "crm", Operation: "lookup", RequestID: "req-3"}
-	raw, _ := json.Marshal(callMark{At: time.Now().UTC().Format(time.RFC3339)})
+	c := Call{Scope: "org", Entry: "crm", Operation: "lookup", RequestID: "req-3", Input: domain.Payload{Data: json.RawMessage(`{"id":"c-1"}`)}}
+	raw, _ := json.Marshal(callMark{At: time.Now().UTC().Format(time.RFC3339), Input: inputHash(c.Input)})
 	_ = h.Update(context.Background(), CallsNamespace, markKey(c), func([]byte, bool) ([]byte, error) { return raw, nil })
 	if _, err := f.call(t, b, h, "lookup", "req-3", `{"id":"c-1"}`); code(err) != "unknown_outcome" {
 		t.Fatalf("an unrecorded outcome: %v", err)
@@ -941,5 +941,40 @@ func TestLimitCutsBetweenCharacters(t *testing.T) {
 	got := limit(strings.Repeat("x", 1999) + "é and more")
 	if !utf8.ValidString(got) || !strings.HasPrefix(got, strings.Repeat("x", 1999)+"… (11 more bytes)") {
 		t.Fatalf("limited to %q", got[1990:])
+	}
+}
+
+// A request ID is its Work's own: another Work's call under it is sent and
+// answered for itself, and the same Work's with another input is refused.
+// A mark from before marks named the Work is neither answered from nor
+// taken for no call.
+func TestRequestIDsAreEachWorks(t *testing.T) {
+	b, h := New(Options{}), &fakeHost{t: t}
+	c := Call{Scope: "org", Entry: "crm", Operation: "lookup", RequestID: "req-1", Work: "w1", Input: domain.Payload{Data: json.RawMessage(`{"id":"c-1","n":1}`)}}
+	ctx := context.Background()
+	if _, err, done := b.mark(ctx, h, c); done || err != nil {
+		t.Fatalf("a first call: %v %v", err, done)
+	}
+	b.settle(ctx, h, c, domain.Payload{Schema: ResultSchema, Data: json.RawMessage(`{"content":["w1"]}`)}, nil)
+	same := c
+	same.Input.Data = json.RawMessage(` {"n":1, "id":"c-1"}`)
+	if out, err, done := b.mark(ctx, h, same); !done || err != nil || string(out.Data) != `{"content":["w1"]}` {
+		t.Fatalf("the repeat: %s %v %v", out.Data, err, done)
+	}
+	other := c
+	other.Work = "w2"
+	if out, err, done := b.mark(ctx, h, other); done || err != nil {
+		t.Fatalf("another Work's call: %s %v %v", out.Data, err, done)
+	}
+	changed := c
+	changed.Input.Data = json.RawMessage(`{"id":"c-2"}`)
+	if _, err, done := b.mark(ctx, h, changed); !done || code(err) != "request_id_reused" {
+		t.Fatalf("another input: %v %v", err, done)
+	}
+	old := c
+	old.RequestID = "req-2"
+	_ = h.Update(ctx, CallsNamespace, earlierMarkKey(old), func([]byte, bool) ([]byte, error) { return []byte(`{"done":true,"kept":true}`), nil })
+	if _, err, done := b.mark(ctx, h, old); !done || code(err) != "unknown_outcome" {
+		t.Fatalf("an earlier release's mark: %v %v", err, done)
 	}
 }

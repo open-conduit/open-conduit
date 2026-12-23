@@ -295,7 +295,7 @@ func TestTaskCallRetries(t *testing.T) {
 	if err != nil || again.Schema != SchemaTask || string(again.Data) != string(first.Data) {
 		t.Fatalf("the repeat = %s %s %v", again.Schema, again.Data, err)
 	}
-	raw, _, _ := h.Get(context.Background(), CallsNamespace, markKey(Call{Scope: "org", Entry: "ci", Operation: "deploy", RequestID: "req-1"}))
+	raw, _, _ := h.Get(context.Background(), CallsNamespace, markKey(Call{Scope: "org", Entry: "ci", Operation: "deploy", RequestID: "req-1", Work: "w1"}))
 	var m callMark
 	if json.Unmarshal(raw, &m) != nil || m.Task != "task-1" {
 		t.Fatalf("mark = %s", raw)
