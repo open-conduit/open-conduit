@@ -141,6 +141,9 @@ serve [--config PATH] [--toolbelt-dir DIR] [--lifecycle-log PATH] [--poll-interv
                            host or a domain above it); without it the choice is the view's alone
       [--web-no-shell]     the people who use the view can't run commands on the daemon's machine (someone else
                            hosts it), so leave out the commands it would suggest
+      [--web-bar-script PATH]
+                           let a script the proxy in front serves at PATH on the view's own origin draw the bar
+                           at the top, and show the status and administration pages as one group
       [--management-addr HOST:PORT --management-tls-cert FILE --management-tls-key FILE [--management-client-ca FILE]]
       [--management-addr 127.0.0.1:PORT --management-trusted-proxy]
                            also serve the management API over the network: TLS (mutual TLS with a client CA),
@@ -299,7 +302,7 @@ tui                        the run history in the terminal
 ### `open-conduit web`
 
 ```text
-web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--name NAME] [--portal-url URL [--portal-label LABEL]] [--theme-domain DOMAIN] [--no-shell] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator), and the proxy is the only sign-in; --name names the deployment beside the wordmark and --portal-url links back to the portal in front of the view (an https:// URL or a path starting with /, labelled LABEL or Portal); --theme-domain shares the light or dark choice with your own site, in a cookie on DOMAIN (the view's host or a domain above it); --no-shell leaves out the commands it would suggest, for people who can't run any on the daemon's machine; --no-updates leaves out the update page (installing a release from it needs the admin role)
+web [--addr 127.0.0.1:7420] [--host open-conduit.localhost] [--subject-header HEADER] [--name NAME] [--portal-url URL [--portal-label LABEL]] [--theme-domain DOMAIN] [--no-shell] [--bar-script PATH] [--no-updates]   the same view in a browser on this machine (prints a sign-in URL); with --subject-header, it acts for the person a sign-in proxy passes the credential of in HEADER (its own credential needs --act-for operator), and the proxy is the only sign-in; --name names the deployment beside the wordmark and --portal-url links back to the portal in front of the view (an https:// URL or a path starting with /, labelled LABEL or Portal); --theme-domain shares the light or dark choice with your own site, in a cookie on DOMAIN (the view's host or a domain above it); --no-shell leaves out the commands it would suggest, for people who can't run any on the daemon's machine; --bar-script lets a script the proxy in front serves at PATH on the view's own origin draw the bar at the top; --no-updates leaves out the update page (installing a release from it needs the admin role)
 web url [--addr ADDR] [--host NAME]   print the web view's sign-in URL (it lasts across restarts)
 ```
 

@@ -48,6 +48,9 @@ type page struct {
 	// ThemeDomain is the domain the theme choice is shared over, for
 	// theme.js (Options.ThemeDomain).
 	ThemeDomain string
+	// BarScript draws the host's bar (Options.BarScript). Tab is the
+	// page's own among GroupTabs, when it is in that group.
+	BarScript, Tab string
 }
 
 // ConfigPage is the first extension page that can change configuration, nil
@@ -84,7 +87,7 @@ func (p *page) Here() string {
 }
 
 // pageNames are the page templates; each is parsed with the shared ones.
-var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start"}
+var pageNames = []string{"terminal", "fresh", "view", "config", "page", "output", "confirm", "update", "admin", "start", "status"}
 
 // shared are the templates every page can use.
 var shared = []string{"templates/layout.html", "templates/panels.html", "templates/conversation.html", "templates/actions.html"}
@@ -146,6 +149,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, name string, p *
 	p.SignOut = s.opts.SubjectHeader == ""
 	p.Name, p.PortalURL, p.PortalLabel = s.opts.Name, s.opts.PortalURL, s.opts.PortalLabel
 	p.ThemeDomain = s.opts.ThemeDomain
+	p.BarScript = s.opts.BarScript
 	p.Flash, p.FlashErr = takeFlash(w, r)
 	s.shell(r.Context(), p)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -87,5 +87,15 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		}
 		d.Receipts = append(d.Receipts, v)
 	}
-	s.showView(w, r, p, view{Needs: s.rows(ctx, r, wd.Scopes).needs(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
+	needs := s.rows(ctx, r, wd.Scopes).needs(d)
+	if s.opts.BarScript != "" {
+		// The page is a tab of the Work list, so it shows the others.
+		cl, errs := s.closedFor(ctx, parseRunsQuery(nil), 0)
+		if p.Err == "" && len(errs) > 0 {
+			p.Err = errs[0]
+		}
+		list := s.rows(ctx, r, wd.Scopes).list(runsView(wd, cl, nil, s.opts.Now(), s.labeler(ctx)))
+		needs.Tabs = needsTab(list.Tabs, s.needsYou(ctx), true)
+	}
+	s.showView(w, r, p, view{Needs: needs, Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }

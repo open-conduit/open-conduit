@@ -68,3 +68,14 @@ action's Event cannot be taken back. */}}
 {{- /* What a failed turn's executor said beyond its summary: what happened
 and what to do next (failureNote). */}}
 {{define "failure-more"}}{{with .Detail}}<p class="fail-detail"><code>{{.}}</code></p>{{end}}{{with .Remedy}}<p class="fail-remedy">{{.}}</p>{{end}}{{end}}
+
+{{/* The tabs of the group a host's bar links to once (page.GroupTabs). */}}
+{{define "group-tabs"}}
+{{- with .GroupTabs}}
+  <nav class="tabs group-tabs" aria-label="Configuration and administration">
+    {{- range .}}{{$on := eq .ID $.Tab}}
+    <a href="{{.Href}}"{{if $on}} class="is-on" aria-current="page"{{end}}>{{.Label}}</a>
+    {{- end}}
+  </nav>
+{{- end}}
+{{- end}}

@@ -167,6 +167,10 @@ type Options struct {
 	// the commands it would otherwise suggest. It changes nothing anyone
 	// may do.
 	NoShell bool
+	// BarScript is a script the host serves on the view's own origin, by
+	// its path ("/host/bar.js"), that draws the host's bar in place of the
+	// view's (hostbar.go). Empty keeps the view's own bar and status bar.
+	BarScript string
 }
 
 const (
@@ -382,6 +386,9 @@ func (s *Server) Handler(addr string) http.Handler {
 	mux.HandleFunc("POST /operators/revoke", s.authed(s.changed(s.revokeOperator)))
 	mux.HandleFunc("GET /doctor", s.authed(s.doctorPage))
 	mux.HandleFunc("POST /doctor", s.authed(s.changed(s.checkDoctor)))
+	if s.opts.BarScript != "" {
+		mux.HandleFunc("GET /status", s.authed(s.statusPage))
+	}
 	mux.HandleFunc("GET /palette.json", s.authed(s.palette))
 	mux.HandleFunc("GET /work/confirm", s.authed(s.confirmPage))
 	mux.HandleFunc("GET /work/start", s.authed(s.startPage))

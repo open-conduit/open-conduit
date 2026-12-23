@@ -1,5 +1,5 @@
 // Needs you: what is blocked on a person.
-import { RowText } from "./list.tsx";
+import { RowText, StateTabs } from "./list.tsx";
 import { usePage } from "./page.ts";
 import {
   actionKey,
@@ -31,6 +31,11 @@ export function NeedsYou({ needs }: { needs: Needs }) {
         }
       />
       <Problems />
+      {needs.tabs && (
+        <div className="toolbar2">
+          <StateTabs tabs={needs.tabs} />
+        </div>
+      )}
       <div className="stack narrow-col">
         {needs.decisions.map((d) => (
           <Sheet key={d.id}>

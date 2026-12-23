@@ -135,6 +135,9 @@ function showStatus(s: Status): void {
 
 /** Keeps the count in the page's header and title, which the server drew. */
 function showCount(n: number): void {
+  const host = document.getElementById("host-bar");
+  if (host && host.dataset.needsYou !== String(n))
+    host.dataset.needsYou = String(n);
   const link = document.querySelector('.nav a[href="/attention"]');
   if (!link) return;
   let badge = link.querySelector(".nav-count");

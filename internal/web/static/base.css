@@ -94,6 +94,32 @@ p {
   background: var(--paper);
   border-bottom: 1px solid var(--rule);
 }
+/* The bar the view's host draws (--web-bar-script). It takes the place of the
+   view's own, at the same height, once its script marks it ready. */
+.host-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  min-width: 0;
+  height: var(--bar-h);
+  background: var(--paper);
+}
+.host-bar:not([data-ready]),
+.host-bar[data-ready] + .bar {
+  display: none;
+}
+.has-host-bar {
+  --status-h: 0px;
+}
+.group-tabs {
+  flex-wrap: wrap;
+}
+.status-signout {
+  margin-top: 20px;
+}
+.pool-name {
+  text-transform: capitalize;
+}
 .wordmark {
   display: flex;
   align-items: center;

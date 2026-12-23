@@ -209,6 +209,52 @@ Some pages suggest a command, such as `open-conduit config set` on Configuration
 
 Mark the credentials you make for the server's own use with `auth add … --for-host`, such as `web-console` above. **Admin → Operators** then lists them under "The daemon's own", apart from the ones you gave people.
 
+### Draw your own bar
+
+If people use the view beside pages of your own, two bars for one product get in the way. `--web-bar-script /host/bar.js` (`--bar-script` for `open-conduit web`) lets your bar take the place of the view's. The value is a path on the view's own name that your proxy serves in front of the view. A URL on another origin is refused, and the view's Content-Security-Policy wouldn't run it.
+
+The view loads the script with `defer` on every page and gives it an empty element to fill, `#host-bar`:
+
+| On `#host-bar` | Says |
+| --- | --- |
+| `data-section` | The part of the view the page is in: `work`, `attention` (Needs you), `config`, `admin` (Secrets, Operators, Doctor, Status and Update) or `page` (an extension's page) |
+| `data-page` | The extension page's ID when the section is `page`, otherwise empty |
+| `data-needs-you` | How many Works need a person. It changes when a page that keeps itself up to date reads a new count, so watch it with a `MutationObserver`. |
+| `data-pages` | The extension pages in the navigation, as JSON: `[{"id": "setup", "title": "Setup", "href": "/pages/setup"}]` |
+
+The element is hidden, and the view's own bar shown, until the script sets `data-ready` on it. So if the script doesn't load, people keep the view's navigation. Set it once the bar is drawn:
+
+```js
+const bar = document.getElementById("host-bar");
+const link = (href, text, on) => {
+  const a = document.createElement("a");
+  a.href = href;
+  a.textContent = text;
+  if (on) a.setAttribute("aria-current", "page");
+  return a;
+};
+const draw = () => {
+  const { section, page, needsYou, pages } = bar.dataset;
+  bar.replaceChildren(
+    link("/", "Work", section === "work"),
+    link("/attention", `Needs you (${needsYou})`, section === "attention"),
+    ...JSON.parse(pages).map((p) => link(p.href, p.title, p.id === page)),
+    link("/config", "Advanced", section === "config" || section === "admin"),
+  );
+};
+draw();
+new MutationObserver(draw).observe(bar, { attributeFilter: ["data-needs-you"] });
+bar.setAttribute("data-ready", "");
+```
+
+- **Pages to link to**: `/` (Work), `/attention`, `/config` and whatever `data-pages` lists.
+- **Size**: the element is as tall as the view's own bar (`--bar-h`, 56px) and stays at the top, so nothing moves when they swap.
+- **Styles and requests**: the policy allows only the view's own origin, and no inline `<style>` or `style` attributes. Load a stylesheet from a path your proxy serves.
+- **Theme**: `data-theme` on `<html>` is `light` or `dark` once a person has chosen one, and absent while the view follows their system.
+- **Buttons**: a button in your bar with `data-palette` opens Jump to Work, `data-help` the keyboard shortcuts, and `data-theme-toggle` switches the theme. Put them in the page itself, not in a shadow root. The keyboard shortcuts work without them.
+
+With the option set, the view also folds its internals away, whether or not the script loads. There is no status bar. Configuration, Secrets, Operators, Doctor and a Status page are one group with its own tabs, so one link to `/config` reaches them all. Status shows what the status bar did: the daemon's state and version, the active generation, the slots in use, a newer release and **Sign out everywhere**, where those apply. Needs you is a tab of the Work page.
+
 ## 5. Runs on other machines
 
 By default runs execute on the server, as `conduit`. To keep heavy builds or untrusted repositories off it, give a binding a [remote runner](../remote-runners/) or a [container](../sandboxes/#containers). The daemon stays on the server and still checks every toolbelt call.

@@ -5,11 +5,13 @@
   <header class="page-head"><div><h1>{{.Page.Title}}</h1>
     <p class="page-sub">{{if eq $d.Tab "secrets"}}Values go in and never come back out.{{else if eq $d.Tab "operators"}}Who can reach this daemon, and with what role.{{else}}Whether this daemon can do its work.{{end}}</p>
   </div></header>
+  {{- if .Page.GroupTabs}}{{template "group-tabs" .Page}}{{else}}
   <nav class="tabs" aria-label="Admin">
     <a href="/secrets"{{if eq $d.Tab "secrets"}} class="is-on" aria-current="page"{{end}}>Secrets</a>
     <a href="/operators"{{if eq $d.Tab "operators"}} class="is-on" aria-current="page"{{end}}>Operators</a>
     <a href="/doctor"{{if eq $d.Tab "doctor"}} class="is-on" aria-current="page"{{end}}>Doctor</a>
   </nav>
+  {{- end}}
   {{- if $d.Refused}}
   <div class="empty"><h2>This needs the admin role</h2><p>{{$d.Refused}}</p></div>
   {{- else if eq $d.Tab "secrets"}}

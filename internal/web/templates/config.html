@@ -3,6 +3,7 @@
 {{define "content"}}{{$d := .Data}}{{$c := $d.Config}}
 {{if not $c.Generation}}
 <div class="page">
+  {{- template "group-tabs" .Page}}
   <div class="state-page">
     <h1>No configuration yet</h1>
     <p>The daemon is running without a configuration generation, so nothing is watched and nothing can route.</p>
@@ -27,6 +28,7 @@
       {{- end}}
     </div>
   </header>
+  {{- template "group-tabs" .Page}}
 
   <div class="cfg-layout">
     <nav class="cfg-nav" aria-label="Scopes">

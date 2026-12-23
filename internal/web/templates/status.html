@@ -1,0 +1,27 @@
+{{define "scripts"}}{{end}}
+
+{{define "content"}}{{$p := .Page}}
+<div class="page admin">
+  <header class="page-head"><div><h1>Status</h1>
+    <p class="page-sub">What the daemon runs, and how busy it is.</p>
+  </div></header>
+  {{template "group-tabs" $p}}
+  <dl class="kv update-kv">
+    {{- with $p.Health}}
+    <dt>Daemon</dt>
+    <dd>{{.State}}</dd>
+    <dt>Version</dt>
+    <dd>v{{.Version}}{{with $p.Update}} · <a href="/update">v{{.Version}} available</a>{{end}}</dd>
+    <dt>Configuration</dt>
+    <dd><a href="/config">generation {{or .ConfigGeneration "—"}}</a></dd>
+    {{- end}}
+    {{- with $p.Bar}}{{range .Slots}}
+    <dt><span class="pool-name">{{poolName .Pool}}</span> slots</dt>
+    <dd{{with .Setting}} title="{{.}}"{{end}}>{{.InUse}}{{.Rest}}</dd>
+    {{- end}}{{end}}
+  </dl>
+  {{- if $p.SignOut}}
+  <form method="post" action="/signout" class="row-gap status-signout"><input type="hidden" name="csrf" value="{{$p.CSRF}}"><button type="submit" class="btn">Sign out everywhere</button><span class="quiet small">Ends every browser's session. The sign-in URL still works.</span></form>
+  {{- end}}
+</div>
+{{end}}

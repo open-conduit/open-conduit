@@ -289,7 +289,7 @@ func (s *Server) configPage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := call(r)
 	defer cancel()
 	q := r.URL.Query()
-	p := &page{Title: "Configuration", Nav: "config"}
+	p := &page{Title: "Configuration", Nav: "config", Tab: "config"}
 	cfg, err := s.src.Config(ctx)
 	switch {
 	case tooOld(err):

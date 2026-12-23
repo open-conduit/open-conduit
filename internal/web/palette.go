@@ -45,6 +45,11 @@ func (s *Server) palette(w http.ResponseWriter, r *http.Request) {
 		paletteItem{Label: "Needs you", Hint: "page", Href: "/attention"},
 		paletteItem{Label: "Configuration", Hint: "page", Href: "/config"},
 	)
+	if s.opts.BarScript != "" {
+		for _, t := range groupTabs[1:] {
+			items = append(items, paletteItem{Label: t.Label, Hint: "page", Href: t.Href})
+		}
+	}
 	for _, p := range s.navPages(r.Context()) {
 		items = append(items, paletteItem{Label: p.Title, Hint: "page", Href: p.Href})
 	}

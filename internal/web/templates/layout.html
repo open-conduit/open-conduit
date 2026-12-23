@@ -12,11 +12,17 @@
 <link rel="stylesheet" href="/static/views.css">
 <script src="/static/theme.js"></script>
 <script src="/static/app.js" defer></script>
+{{- with .Page.BarScript}}
+<script src="{{.}}" defer></script>
+{{- end}}
 {{block "scripts" .}}{{end}}
 </head>
 <body>
-<div class="app">
+<div class="app{{if .Page.BarScript}} has-host-bar{{end}}">
   <a href="#main" class="skip">Skip to content</a>
+  {{- if .Page.BarScript}}
+  <div class="host-bar" id="host-bar" data-section="{{.Page.Section}}" data-page="{{.Page.PageID}}" data-needs-you="{{.Page.NeedsYou}}" data-pages="{{.Page.PagesJSON}}"></div>
+  {{- end}}
   <header class="bar">
     <a class="wordmark" href="/" aria-label="Open Conduit, all Work">
       <svg width="22" height="22" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="5" fill="var(--ink)"/><path d="M7 11h11a4 4 0 0 1 0 8h-4" stroke="var(--signal)" stroke-width="3" fill="none" stroke-linecap="round"/><circle cx="10" cy="19" r="2.5" fill="var(--paper)"/></svg>
@@ -67,6 +73,8 @@
   {{template "content" .}}{{end}}
   </main>
 
+  {{- if not .Page.BarScript}}
+
   <footer class="status" aria-label="System status">
     {{- with .Page.Bar}}
     <span class="st-item" data-status="daemon"><span class="st-dot {{if .Ready}}is-up{{else}}is-wait{{end}}" aria-hidden="true"></span><span>{{.Daemon}}</span></span>
@@ -86,6 +94,7 @@
     {{- end}}{{end}}
     <button type="button" class="st-item st-help" data-help hidden aria-label="Keyboard shortcuts"><kbd class="kbd">?</kbd></button>
   </footer>
+  {{- end}}
 
   <div class="toasts" role="status" aria-live="polite">
     {{- with .Page.Flash}}

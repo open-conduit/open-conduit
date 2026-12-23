@@ -421,6 +421,8 @@ type needsView struct {
 	Held      []heldItem     `json:"held"`
 	Watch     []workRow      `json:"watch"`
 	Receipts  []receiptItem  `json:"receipts"`
+	// Tabs are the Work list's, when Needs you is one of them (needsTab).
+	Tabs []tabView `json:"tabs,omitempty"`
 }
 
 type decisionView struct {

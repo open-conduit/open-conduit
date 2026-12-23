@@ -118,7 +118,7 @@ func secretUses(x client.Secret) []secretUse {
 // adminRender draws tab, turning the daemon's role refusal into the page's
 // own state with its status.
 func (s *Server) adminRender(w http.ResponseWriter, r *http.Request, title string, v adminView, err error) {
-	p := &page{Title: title, Nav: "admin"}
+	p := &page{Title: title, Nav: "admin", Tab: v.Tab}
 	v.now = s.opts.Now()
 	if err != nil {
 		var e *client.Error

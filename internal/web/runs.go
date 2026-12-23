@@ -523,7 +523,11 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Start = s.mayStart(ctx)
-	s.showView(w, r, p, view{List: s.rows(ctx, r, wd.Scopes).list(d), Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
+	list := s.rows(ctx, r, wd.Scopes).list(d)
+	if s.opts.BarScript != "" {
+		list.Tabs = needsTab(list.Tabs, s.needsYou(ctx), false)
+	}
+	s.showView(w, r, p, view{List: list, Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }
 
 // closedFor reads the closed Work the Work list shows for rq: what every
