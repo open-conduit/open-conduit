@@ -487,6 +487,22 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// CodeStarting is the error code of every answer from a daemon that holds its
+// state but doesn't serve yet.
+const CodeStarting = "starting"
+
+// StartingHandler answers every request for a daemon that is still starting
+// with what it is doing. It reads no credential, since there is no state open
+// to check one against, so it is only for the owner-only socket.
+func StartingHandler(message func() string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rid := requestID()
+		w.Header().Set("X-Request-Id", rid)
+		w.Header().Set("Retry-After", "5")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": map[string]any{"code": CodeStarting, "message": message(), "request_id": rid}})
+	})
+}
+
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)

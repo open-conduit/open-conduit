@@ -68,6 +68,7 @@ var hostDuties = []hostDuty{
 	{Name: "turn_deadline", Why: "only while an attempt runs, which is itself a reason not to stop; its Timer is durable"},
 	{Name: "instance_renewal", Why: "only on shared state, where a stopped daemon's lease is meant to lapse so a standby can take over"},
 	{Name: "instance_standby", Why: "a standby asking for the lease; a stopped one asks again when it starts"},
+	{Name: "start_report", Why: "logs a start still under way; a stopped daemon isn't starting"},
 	{Name: "resource_reconcile", Why: "re-derived from durable leases on the first pass after a start"},
 	{Name: "container_reconcile", Why: "re-derived from durable attempts on the first pass after a start"},
 	{Name: "package_drain", Why: "retiring packages exist only in a running process"},

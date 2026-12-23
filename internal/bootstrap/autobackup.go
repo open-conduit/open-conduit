@@ -114,16 +114,12 @@ func scheduledBundles(dir string) ([]string, []time.Time, error) {
 // as a container on ephemeral disk with its store elsewhere.
 func (d *daemon) startBackups(name string, db storage.Database) error {
 	d.backups.name, d.backups.db = name, db
+	clearStages(d.o.BackupDir)
 	if d.o.BackupInterval < 0 {
 		return nil
 	}
 	if err := os.MkdirAll(d.o.BackupDir, 0o700); err != nil {
 		return err
-	}
-	if stale, err := filepath.Glob(filepath.Join(d.o.BackupDir, ".conduit-snapshot-*")); err == nil {
-		for _, p := range stale {
-			_ = os.RemoveAll(p)
-		}
 	}
 	names, times, err := scheduledBundles(d.o.BackupDir)
 	if err != nil {
