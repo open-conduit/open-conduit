@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 	modernsqlite "modernc.org/sqlite"
 )
@@ -249,23 +250,14 @@ func Restore(ctx context.Context, snapshotPath, destination string, now time.Tim
 	return publishFile(temporary, destination)
 }
 
-// openCopy copies a verified snapshot to the absent path temporary through
-// the online backup API, so the snapshot is never written, and opens the
-// copy, raised to this binary's versions and not fenced. The caller removes
-// temporary and its -wal and -shm.
+// openCopy copies a verified snapshot to the absent path temporary and opens
+// the copy, raised to this binary's versions and not fenced. A snapshot is a
+// complete file nothing writes, so it is copied as one, and what was verified
+// in it isn't verified again beyond Open's own check. Whatever lies beside it
+// is left behind. The caller removes temporary and its -wal and -shm.
 func openCopy(ctx context.Context, snapshot, temporary string) (*Store, error) {
-	sourceDB, err := readonlyDB(snapshot)
-	if err != nil {
+	if err := localfs.CopyPrivate(ctx, snapshot, temporary); err != nil {
 		return nil, err
-	}
-	source := &Store{db: sourceDB, path: snapshot}
-	err = source.Backup(ctx, temporary)
-	closeErr := sourceDB.Close()
-	if err != nil {
-		return nil, err
-	}
-	if closeErr != nil {
-		return nil, closeErr
 	}
 	return Open(ctx, temporary)
 }

@@ -172,8 +172,9 @@ func absorbWAL(ctx context.Context, path string) error {
 	return nil
 }
 
-// ReadSnapshot restores the snapshot to a private file beside it and reads
-// that, so a snapshot of an older format is read as Open would raise it.
+// ReadSnapshot verifies the snapshot as Restore does, then opens and fences a
+// private copy beside it and reads that, so a snapshot of an older format is
+// read as Open would raise it.
 func (backend) ReadSnapshot(ctx context.Context, snapshot string, now time.Time, read func(storage.Tx) error) error {
 	if read == nil {
 		return storage.ErrInvalid
@@ -187,15 +188,20 @@ func (backend) ReadSnapshot(ctx context.Context, snapshot string, now time.Time,
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	copied := filepath.Join(tmp, "conduit.db")
-	if err := Restore(ctx, abs, copied, now); err != nil {
+	if now.IsZero() {
+		return storage.ErrInvalid
+	}
+	if err := verifySnapshot(ctx, abs); err != nil {
 		return err
 	}
-	s, err := Open(ctx, copied)
+	s, err := openCopy(ctx, abs, filepath.Join(tmp, "conduit.db"))
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	if err := s.fenceRestored(ctx, now); err != nil {
+		return err
+	}
 	return s.View(ctx, read)
 }
 

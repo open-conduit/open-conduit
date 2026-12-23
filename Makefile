@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -266,6 +266,13 @@ bench-history:
 # the state an outage leaves, on real SQLite. Not part of check.
 bench-backlog:
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -run '^$$' -bench 'BenchmarkBacklogDrain' -benchtime 3x -benchmem ./integration
+
+# #1248 the bundle a first start on a new record format takes and verifies
+# before the daemon answers. UPGRADE_BENCH_MB and UPGRADE_BENCH_ARTIFACTS size
+# the state, and UPGRADE_BENCH_STATE keeps it, to time two builds on one state.
+# Not part of check.
+bench-upgrade:
+	$(GO) test -timeout 60m -count=1 -run '^$$' -bench 'BenchmarkUpgradeBundle' -benchtime 1x ./internal/bootstrap
 
 # #703 the load harness: the composed daemon on real SQLite, with fakes only.
 # Each target appends its tables to OC_LOAD_REPORT, and writes the raw

@@ -137,7 +137,7 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 		return "", false, err
 	}
 	within := d.upgradeVerifyDir()
-	if err := verifyUpgradeBundle(ctx, stage, within, backendName, now); err != nil {
+	if err := verifyUpgradeBundle(ctx, stage, within, now); err != nil {
 		return "", false, fmt.Errorf("verifying it by restoring it into %s: %w", within, err)
 	}
 	staged, err := backup.Inspect(stage)
@@ -186,26 +186,19 @@ func (d *daemon) upgradeVerifyDir() string {
 	return d.o.BackupDir
 }
 
-// verifyUpgradeBundle restores the bundle into a private directory within
-// dir, as backup verify does. The bundle was made here a moment ago, so it is
-// checked for being whole, not for who signed it.
-//
-// A backend whose state is on a server has no private place to restore to, so
-// its bundle is checked as a restore checks it, with the snapshot read and not
-// restored.
-func verifyUpgradeBundle(ctx context.Context, bundle, dir, backendName string, now time.Time) error {
+// verifyUpgradeBundle checks the bundle as a restore would, in a private
+// directory within dir: its database is copied, verified, opened and raised,
+// and every artifact and archived Event it needs is read back against its
+// digest. Nothing is kept, so nothing is imported. The bundle was made here a
+// moment ago, so it is checked for being whole, not for who signed it.
+func verifyUpgradeBundle(ctx context.Context, bundle, dir string, now time.Time) error {
 	tmp, err := os.MkdirTemp(dir, upgradeVerifyPrefix)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	dest := filepath.Join(tmp, "state")
-	inDirectory, err := restoresIntoDirectory(ctx, backendName, dest)
-	if err != nil {
-		return err
-	}
-	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: !inDirectory}
-	return backup.Restore(ctx, bundle, dest, backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
+	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: true}
+	return backup.Restore(ctx, bundle, filepath.Join(tmp, "state"), backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
 }
 
 // upgradeBundles are the pre-upgrade bundles in dir, oldest first, with their

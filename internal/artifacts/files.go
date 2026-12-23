@@ -65,6 +65,9 @@ type Store struct {
 	closed bool
 	// readOnly is a store OpenReadOnly opened: no lock, no writes.
 	readOnly bool
+	// deferSync is a store OpenBundle opened: nothing in it is durable
+	// until Sync.
+	deferSync bool
 	// fault is an internal test seam at flush/publication boundaries.
 	fault func(string) error
 }
@@ -128,8 +131,44 @@ func Open(root string) (*Store, error) {
 
 // OpenBundle is Open for the store inside a backup bundle being written. A
 // bundle has one writer and its digests catch a bad copy, so unlike live
-// state it may be written to a mounted network volume.
-func OpenBundle(root string) (*Store, error) { return open(root) }
+// state it may be written to a mounted network volume. Nobody reads it before
+// it is published whole, so a commit syncs nothing: the writer calls Sync once
+// it has everything, before it publishes.
+func OpenBundle(root string) (*Store, error) {
+	s, err := open(root)
+	if err == nil {
+		s.deferSync = true
+	}
+	return s, err
+}
+
+// Sync makes everything committed so far durable, for a store OpenBundle
+// opened. Any other store's commits already are.
+func (s *Store) Sync(ctx context.Context) error {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if !s.deferSync {
+		return nil
+	}
+	return localfs.SyncTree(ctx, s.root)
+}
+
+// syncFile and syncDir make a commit's step durable, unless Sync will.
+func (s *Store) syncFile(f *os.File) error {
+	if s.deferSync {
+		return nil
+	}
+	return f.Sync()
+}
+func (s *Store) syncDir(path string) error {
+	if s.deferSync {
+		return nil
+	}
+	return syncDir(path)
+}
 
 func open(root string) (*Store, error) {
 	root, err := filepath.Abs(root)
@@ -441,7 +480,7 @@ func (w *writer) Commit(ctx context.Context) (ref storage.ArtifactRef, err error
 	if err = s.stage("data_sync"); err != nil {
 		return ref, err
 	}
-	if err = w.file.Sync(); err != nil {
+	if err = s.syncFile(w.file); err != nil {
 		return ref, err
 	}
 	if err = w.file.Close(); err != nil {
@@ -463,13 +502,13 @@ func (w *writer) Commit(ctx context.Context) (ref storage.ArtifactRef, err error
 	}
 	_, err = f.Write(bytes)
 	if err == nil {
-		err = f.Sync()
+		err = s.syncFile(f)
 	}
 	err = errors.Join(err, f.Close())
 	if err != nil {
 		return ref, err
 	}
-	if err = syncDir(w.dir); err != nil {
+	if err = s.syncDir(w.dir); err != nil {
 		return ref, err
 	}
 	if err = ctx.Err(); err != nil {
@@ -495,13 +534,13 @@ func (w *writer) Commit(ctx context.Context) (ref storage.ArtifactRef, err error
 	if err = s.stage("directory_sync"); err != nil {
 		return ref, err
 	}
-	if err = syncDir(filepath.Dir(destination)); err != nil {
+	if err = s.syncDir(filepath.Dir(destination)); err != nil {
 		return ref, err
 	}
-	if err = syncDir(s.objects()); err != nil {
+	if err = s.syncDir(s.objects()); err != nil {
 		return ref, err
 	}
-	if err = syncDir(filepath.Join(s.root, "pending")); err != nil {
+	if err = s.syncDir(filepath.Join(s.root, "pending")); err != nil {
 		return ref, err
 	}
 	if err = ctx.Err(); err != nil {

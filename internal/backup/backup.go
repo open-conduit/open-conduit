@@ -27,6 +27,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/artifacts"
+	"github.com/open-conduit/open-conduit/internal/localfs"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -310,6 +311,7 @@ func compose(ctx context.Context, stage string, key ed25519.PrivateKey, backend 
 	defer output.Close()
 	m := manifest{Version: 1, Schema: schema, Build: build, CreatedAt: now, Archive: archived}
 	// Sorting makes manifests reproducible apart from their creation time.
+	var held []domain.ArtifactRef
 	for _, ref := range sortedRefs(refs) {
 		if !live[ref.ID] {
 			m.Omitted = append(m.Omitted, ref)
@@ -323,20 +325,28 @@ func compose(ctx context.Context, stage string, key ed25519.PrivateKey, backend 
 			m.SharedArtifacts = append(m.SharedArtifacts, e)
 			continue
 		}
-		r, err := files.Open(ctx, ref)
-		if err != nil {
+		held = append(held, ref)
+	}
+	if len(held) > 0 {
+		m.Artifacts = make([]entry, len(held))
+		if err := inParallel(ctx, len(held), func(ctx context.Context, i int) error {
+			r, err := files.Open(ctx, held[i])
+			if err != nil {
+				return err
+			}
+			h := sha256.New()
+			err = output.Import(ctx, held[i], io.TeeReader(r, h))
+			if err := errors.Join(err, r.Close()); err != nil {
+				return err
+			}
+			m.Artifacts[i] = entry{held[i], hex.EncodeToString(h.Sum(nil))}
+			return nil
+		}); err != nil {
 			return err
 		}
-		h := sha256.New()
-		err = output.Import(ctx, ref, io.TeeReader(r, h))
-		readCloseErr := r.Close()
-		if err != nil {
+		if err := output.Sync(ctx); err != nil {
 			return err
 		}
-		if readCloseErr != nil {
-			return readCloseErr
-		}
-		m.Artifacts = append(m.Artifacts, entry{ref, hex.EncodeToString(h.Sum(nil))})
 	}
 	if backend != DefaultBackend {
 		m.Backend = backend
@@ -460,11 +470,14 @@ type Target struct {
 	EventArchive         storage.EventArchiveBackend
 	EventArchiveLocation string
 	// CheckOnly checks the bundle as a restore would and publishes the
-	// directory without a database: the snapshot is read through the
-	// backend's ReadSnapshot, which verifies it as Restore would, and not
-	// restored, and record isn't called. It is how a bundle is verified
-	// whose backend keeps its state on a server, where there is no private
-	// place to restore it to. Database must be empty.
+	// directory empty: the snapshot is read through the backend's
+	// ReadSnapshot, which verifies it as Restore would, and not restored,
+	// every artifact is read against its digests and not imported, the
+	// archive's records are checked and not imported, and record isn't
+	// called. It is how a bundle is verified by a caller with no use for
+	// the restored state, and the only way for one whose backend keeps its
+	// state on a server, where there is no private place to restore it to.
+	// Database must be empty.
 	CheckOnly bool
 	// Read, when set, is called once inside the snapshot read, after the
 	// bundle's references have been checked, over the state the restore
@@ -616,7 +629,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			return err
 		}
 	}
-	if target.ArtifactLocation != "" {
+	if target.ArtifactLocation != "" && !target.CheckOnly {
 		if external, err = openEmpty(ctx, target.Artifacts, target.ArtifactLocation); err != nil {
 			return err
 		}
@@ -635,7 +648,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 	}
 	published, err = publish(ctx, destination, func(stage string) error {
 		output := external
-		if output == nil {
+		if output == nil && !target.CheckOnly {
 			staged, err := openEmpty(ctx, target.Artifacts, filepath.Join(stage, "artifacts"))
 			if err != nil {
 				return err
@@ -680,14 +693,28 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			}
 			return nil
 		}
-		for _, item := range m.Artifacts {
-			if err := restoreItem(item, func() (io.ReadCloser, error) { return input.Open(ctx, item.Ref) }); err != nil {
+		if target.CheckOnly {
+			if err := checkArtifacts(ctx, m, input, shelf); err != nil {
 				return err
 			}
-		}
-		for _, item := range m.SharedArtifacts {
-			if err := restoreItem(item, func() (io.ReadCloser, error) { return openObject(shelf, item) }); err != nil {
-				return err
+			for _, items := range [][]entry{m.Artifacts, m.SharedArtifacts} {
+				for _, item := range items {
+					if seen[item.Ref.ID] {
+						return fmt.Errorf("backup: duplicate artifact")
+					}
+					seen[item.Ref.ID] = true
+				}
+			}
+		} else {
+			for _, item := range m.Artifacts {
+				if err := restoreItem(item, func() (io.ReadCloser, error) { return input.Open(ctx, item.Ref) }); err != nil {
+					return err
+				}
+			}
+			for _, item := range m.SharedArtifacts {
+				if err := restoreItem(item, func() (io.ReadCloser, error) { return openObject(shelf, item) }); err != nil {
+					return err
+				}
 			}
 		}
 		omitted := map[string]domain.ArtifactRef{}
@@ -710,7 +737,7 @@ func Restore(ctx context.Context, bundle, destination string, trust Trust, now t
 			// locations alone. A named archive is only checked here and
 			// imported once the whole bundle has been.
 			var staged storage.EventArchive
-			if m.Archive != nil && named == nil {
+			if m.Archive != nil && named == nil && !target.CheckOnly {
 				var err error
 				if staged, err = target.EventArchive.Open(ctx, filepath.Join(stage, ArchiveDir)); err != nil {
 					return err
@@ -990,42 +1017,14 @@ func digestFile(ctx context.Context, path string) (string, error) {
 }
 
 // copyDigest copies source to an absent owner-only file and returns the
-// digest of the bytes it wrote.
+// digest of the bytes the copy holds.
 func copyDigest(ctx context.Context, source, destination string) (string, error) {
-	in, err := os.Open(source)
-	if err != nil {
+	// The copy may be a clone, whose bytes never pass through here, so it is
+	// the copy that is read for the digest.
+	if err := localfs.CopyPrivate(ctx, source, destination); err != nil {
 		return "", err
 	}
-	defer in.Close()
-	out, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return "", err
-	}
-	defer out.Close()
-	h := sha256.New()
-	w := io.MultiWriter(out, h)
-	buffer := make([]byte, 64<<10)
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		n, err := in.Read(buffer)
-		if n > 0 {
-			if _, err := w.Write(buffer[:n]); err != nil {
-				return "", err
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return "", err
-		}
-	}
-	if err := out.Close(); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return digestFile(ctx, destination)
 }
 
 func writeDurable(path string, data []byte) error {
