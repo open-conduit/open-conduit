@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,11 +57,12 @@ type Ingress struct {
 	answered map[string]int
 	memoID   string
 	history  map[string]history
-	// listed are the items the current scan's listing observed, and
-	// followed the current keys of issues that left the entry while a
-	// live Work owned them.
-	listed   map[string]bool
-	followed map[string]bool
+	// listed are the items the current scan's listing observed.
+	listed map[string]bool
+	// followed has the issues that left the entry while a live Work owned
+	// them: by current key, the key the Work owns. It says where to look;
+	// whether that Work is still live is always read from the store.
+	followed map[string]string
 }
 
 var _ extension.Ingress = (*Ingress)(nil)
@@ -83,7 +85,7 @@ func NewIngress(s Settings, svc Service, now func() time.Time, o IngressOptions)
 		o.MaxRepeats = 3
 	}
 	return &Ingress{s: s, svc: svc, now: now, o: o, answered: map[string]int{}, history: map[string]history{},
-		listed: map[string]bool{}, followed: map[string]bool{}}
+		listed: map[string]bool{}, followed: map[string]string{}}
 }
 
 // Settings returns the bound entry settings.
@@ -212,14 +214,55 @@ func (g *Ingress) liveKeys(ctx context.Context) ([]string, error) {
 }
 
 // mine reports whether an issue is the entry's: in its teams or projects,
-// or one that left them while a live Work owned it.
-func (g *Ingress) mine(key string) bool {
+// or one that left them and that a live Work still owns.
+func (g *Ingress) mine(ctx context.Context, key string) (bool, error) {
 	if !ValidKey(key) {
-		return false
+		return false, nil
+	}
+	if g.svc.Owns(key) {
+		return true, nil
 	}
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	return g.svc.Owns(key) || g.followed[key]
+	owned, ok := g.followed[key]
+	g.mu.Unlock()
+	if !ok {
+		return false, nil
+	}
+	live, err := g.liveKeys(ctx)
+	if err != nil {
+		return false, err
+	}
+	if slices.Contains(live, owned) {
+		return true, nil
+	}
+	g.mu.Lock()
+	delete(g.followed, key)
+	g.mu.Unlock()
+	return false, nil
+}
+
+// observes reports whether an observation about an issue is the entry's to
+// make. For an issue outside its teams or projects, that is only one for a
+// live Work: a later generation (the issue reopened there) is another
+// entry's to claim, or nobody's.
+func (g *Ingress) observes(ctx context.Context, key string, o extension.Observation) (bool, error) {
+	if g.svc.Owns(key) {
+		return true, nil
+	}
+	if g.o.Store == nil {
+		return false, nil
+	}
+	live := false
+	err := storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+		w, err := tx.WorkByCorrelation(*o.Event.CorrelationKey)
+		if errors.Is(err, storage.ErrNotFound) {
+			live = false
+			return nil
+		}
+		live = err == nil && !w.State.Terminal()
+		return err
+	})
+	return live, err
 }
 
 // Push normalizes one verified delivery: it reads the issues and comments
@@ -246,7 +289,12 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	var issues, comments []string
 	for _, key := range hook.Issues {
 		key = strings.ToUpper(key)
-		if seen[key] || !g.mine(key) {
+		if seen[key] {
+			continue
+		}
+		if ok, err := g.mine(ctx, key); err != nil {
+			return extension.PushResult{}, err
+		} else if !ok {
 			continue
 		}
 		seen[key] = true
@@ -264,15 +312,23 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 			return extension.PushResult{}, err
 		}
 		g.remember(n, i)
-		out.Observations = append(out.Observations, o)
+		if ok, err := g.observes(ctx, i.Key, o); err != nil {
+			return extension.PushResult{}, err
+		} else if ok {
+			out.Observations = append(out.Observations, o)
+		}
 	}
 	for _, ref := range hook.Comments {
 		if ref.ID == "" || seen["comment/"+ref.ID] {
 			continue
 		}
 		seen["comment/"+ref.ID] = true
-		if ref.Issue != "" && !g.mine(strings.ToUpper(ref.Issue)) {
-			continue
+		if ref.Issue != "" {
+			if ok, err := g.mine(ctx, strings.ToUpper(ref.Issue)); err != nil {
+				return extension.PushResult{}, err
+			} else if !ok {
+				continue
+			}
 		}
 		key, c, err := g.svc.ReadComment(ctx, ref)
 		if errors.Is(err, ErrNotFound) {
@@ -282,7 +338,9 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 			return extension.PushResult{}, err
 		}
 		key = strings.ToUpper(key)
-		if !g.mine(key) {
+		if ok, err := g.mine(ctx, key); err != nil {
+			return extension.PushResult{}, err
+		} else if !ok {
 			continue
 		}
 		comments = append(comments, c.ID)
@@ -290,7 +348,11 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 		if err != nil {
 			return extension.PushResult{}, err
 		}
-		out.Observations = append(out.Observations, o)
+		if ok, err := g.observes(ctx, key, o); err != nil {
+			return extension.PushResult{}, err
+		} else if ok {
+			out.Observations = append(out.Observations, o)
+		}
 	}
 	t := TypesOf(g.s.Type)
 	data, _ := json.Marshal(DeliveryPayload{Event: hook.Event, Delivery: hook.ID, Issues: issues, Comments: comments})
@@ -442,7 +504,11 @@ func (p *pageRead) observe(ctx context.Context, issue Issue) error {
 	p.g.mu.Lock()
 	p.g.listed[o.ID] = true
 	p.g.mu.Unlock()
-	p.snap.Observations = append(p.snap.Observations, o)
+	if ok, err := p.g.observes(ctx, issue.Key, o); err != nil {
+		return err
+	} else if ok {
+		p.snap.Observations = append(p.snap.Observations, o)
+	}
 	comments, err := p.g.svc.Comments(ctx, issue.Key)
 	p.units++
 	if err != nil && !errors.Is(err, ErrNotFound) {
@@ -457,7 +523,11 @@ func (p *pageRead) observe(ctx context.Context, issue Issue) error {
 		if err != nil {
 			return err
 		}
-		p.snap.Observations = append(p.snap.Observations, o)
+		if ok, err := p.g.observes(ctx, issue.Key, o); err != nil {
+			return err
+		} else if ok {
+			p.snap.Observations = append(p.snap.Observations, o)
+		}
 	}
 	return nil
 }
@@ -533,7 +603,7 @@ func (p *pageRead) follow(ctx context.Context, after string) error {
 			continue
 		}
 		p.g.mu.Lock()
-		p.g.followed[issue.Key] = true
+		p.g.followed[issue.Key] = key
 		p.g.mu.Unlock()
 		if err := p.observe(ctx, issue); err != nil {
 			return err

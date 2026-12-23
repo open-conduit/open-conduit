@@ -563,6 +563,77 @@ func TestTrackerWorkFollowsAMovedIssue(t *testing.T) {
 	}
 }
 
+// TestTrackerDropsAMovedIssueOnceItsWorkEnds covers an issue that left the
+// entry's teams or projects: reopened there it is not the entry's, whether
+// its Work has ended or not, and once the Work has ended nothing about it is.
+func TestTrackerDropsAMovedIssueOnceItsWorkEnds(t *testing.T) {
+	const moved = "OPS-70"
+	for name, make := range trackerKinds() {
+		for _, ended := range []bool{false, true} {
+			t.Run(name+"/ended="+strconv.FormatBool(ended), func(t *testing.T) {
+				e := newTrackerEnv(t, make, false)
+				f := e.f
+				deliveries := 0
+				push := func(comment string) int {
+					t.Helper()
+					deliveries++
+					id := "d" + strconv.Itoa(deliveries)
+					hook := tracker.Hook{ID: id, Event: "change", Issues: []string{moved}}
+					if comment != "" {
+						hook.Comments = []tracker.CommentRef{{Issue: moved, ID: comment}}
+					}
+					body, _ := json.Marshal(hook)
+					res, err := e.adapter.Push(context.Background(), extension.Source{Namespace: f.ns, ScopeID: domain.ID(f.scope)},
+						extension.Delivery{ID: id, ReceivedAt: e.clock.Now(), ContentType: tracker.DeliveryContentType(f.typ), Body: body})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return len(res.Observations)
+				}
+				f.addIssue(f.key1, "Header wobbles", f.open)
+				e.reconcile(e.source)
+				e.route()
+				w, ok := e.workFor("issue/" + f.key1)
+				if !ok {
+					t.Fatal("no Work")
+				}
+				e.clock.Add(time.Minute)
+				f.relocate(f.key1, moved)
+				e.reconcile(e.source)
+				e.route()
+				if got := push(f.comment(moved, "Ada", "still yours")); got != 2 {
+					t.Fatalf("while its Work is live, a push made %d observations", got)
+				}
+				if ended {
+					e.finishAttempt(e.startAttempt(w.ID), domain.WorkCompleted, nil)
+					// No reconcile has run since the Work ended.
+					if got := push(f.comment(moved, "Ada", "after the end")); got != 0 {
+						t.Fatalf("after its Work ended, a push made %d observations", got)
+					}
+				}
+
+				e.clock.Add(time.Minute)
+				f.move(moved, f.done)
+				e.clock.Add(time.Minute)
+				f.move(moved, f.open)
+				e.clock.Add(time.Minute)
+				if got := push(f.comment(moved, "Ada", "reopened")); got != 0 {
+					t.Fatalf("reopened outside the entry, a push made %d observations", got)
+				}
+				e.reconcile(e.source)
+				e.route()
+				e.read(func(tx storage.Tx) error {
+					works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(f.scope)})
+					if err == nil && len(works) != 1 {
+						t.Errorf("an issue reopened outside the entry started Work: %d in all", len(works))
+					}
+					return err
+				})
+			})
+		}
+	}
+}
+
 // TestTrackerClaimsAMovedIssueByItsCurrentKey covers an issue moved before
 // any Work owned it: its Work is known by the key people see.
 func TestTrackerClaimsAMovedIssueByItsCurrentKey(t *testing.T) {
