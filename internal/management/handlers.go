@@ -469,7 +469,7 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	ask, err := with(q, "route")
+	ask, err := with(q, "route", "description")
 	if err != nil {
 		return 0, nil, err
 	}
@@ -480,10 +480,11 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 		}
 	}
 	var out []wireEventWith
+	var found []domain.AcceptedEvent // the Events of out, for their descriptions
 	var next string
 	start := after
 	err = s.read(c.ctx, func(tx storage.Tx) error {
-		out, next, after = []wireEventWith{}, "", start
+		out, found, next, after = []wireEventWith{}, nil, "", start
 		bound := uint64(0)
 		if q.cursor != nil {
 			last, _ := strconv.ParseUint(q.cursor.Last, 10, 64)
@@ -551,6 +552,7 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 					next = s.sign(cursor{Endpoint: "events", Filters: q.norm, Bound: u64(bound), Last: u64(a.Sequence - 1), Expires: s.o.Now().Add(15 * time.Minute).Unix()})
 					return nil
 				}
+				found = append(found, a)
 				if !ask["route"] {
 					out = append(out, wireEventWith{wireEvent: toEvent(a, scope)})
 					continue
@@ -565,6 +567,11 @@ func (s *Server) listEvents(c *call) (int, *wireList[wireEventWith], error) {
 	})
 	if err != nil {
 		return 0, nil, err
+	}
+	if ask["description"] {
+		if err := s.describeEvents(c.ctx, out, found); err != nil {
+			return 0, nil, err
+		}
 	}
 	return 200, &wireList[wireEventWith]{Items: out, NextCursor: next}, nil
 }

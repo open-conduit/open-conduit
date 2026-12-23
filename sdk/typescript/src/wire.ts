@@ -3654,6 +3654,8 @@ export const Provides = t.object(
     start_gate: t.optional(t.boolean()),
     // Renders its own families for agent prompts (event.render).
     render: t.optional(t.boolean()),
+    // Says what its own families' Events are to a person reading a Work's history (event.describe).
+    describe_events: t.optional(t.boolean()),
     // Wait target kinds it resolves (target.resolve).
     targets: t.optional(t.array(t.string())),
     // Told when an execution's container segment ends (segment.ended).
@@ -3981,6 +3983,36 @@ export const EventRenderResult = t.object(
   open,
 );
 export type EventRenderResult = Infer<typeof EventRenderResult>;
+
+export const EventDescribeParams = t.object(
+  {
+    work: Work,
+    events: t.nullable(t.array(Event)),
+  },
+  open,
+);
+export type EventDescribeParams = Infer<typeof EventDescribeParams>;
+
+export const EventDescription = t.object(
+  {
+    event_id: t.string(),
+    speaker: t.optional(t.string()),
+    author: t.optional(t.string()),
+    summary: t.string(),
+    text: t.optional(t.string()),
+    links: t.optional(t.array(PanelLink)),
+  },
+  open,
+);
+export type EventDescription = Infer<typeof EventDescription>;
+
+export const EventDescribeResult = t.object(
+  {
+    descriptions: t.optional(t.array(EventDescription)),
+  },
+  open,
+);
+export type EventDescribeResult = Infer<typeof EventDescribeResult>;
 
 export const EventRenderOwnedParams = t.object(
   {

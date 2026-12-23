@@ -133,6 +133,8 @@ export type {
   RecurrenceCall,
   RecurrenceFn,
   RecurrenceNext,
+  DescribeFn,
+  Description,
   RenderFn,
   ResolvedTarget,
   SegmentEndFn,

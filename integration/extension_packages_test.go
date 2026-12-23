@@ -216,6 +216,12 @@ func TestExternalSlackRoundTrip(t *testing.T) {
 	if text, ok := r.Render(context.Background(), accepted.Event); !ok || !strings.Contains(text, "the export is broken") {
 		t.Fatalf("render: %q %v", text, ok)
 	}
+	foreign := accepted.Event
+	foreign.ID, foreign.Data.Schema = "foreign", "slack.message.v9"
+	said, err := r.DescribeEvents(context.Background(), work, []domain.Event{accepted.Event, foreign})
+	if d := said[accepted.Event.ID]; err != nil || len(said) != 1 || d.Speaker != extension.SpeakerPerson || !strings.Contains(d.Text, "the export is broken") || len(d.Links) != 1 {
+		t.Fatalf("descriptions: %+v %v", said, err)
+	}
 	if n := r.Service().Refused(); n != 0 {
 		t.Fatalf("%d unauthorized host calls", n)
 	}

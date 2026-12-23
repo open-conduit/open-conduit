@@ -100,6 +100,11 @@ type Options struct {
 	// call: within the provider timeout and the view deadline, and skipped
 	// while it is known to be timing out (providerHealth). Optional.
 	Annotators func() []Annotator
+	// Describers are the extensions that say what their own Events are to a
+	// person reading a Work's history, by the name their Event families are
+	// prefixed by. GET /events?with=description asks them within the
+	// provider timeout and the view deadline, as Annotators. Optional.
+	Describers func() map[string]extension.EventDescriber
 	// Actions returns the extension action providers of a scope by
 	// provider name (an extension entry or package). Optional.
 	Actions func(ctx context.Context, scope domain.ID) map[string]extension.ActionProvider

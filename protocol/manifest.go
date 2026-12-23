@@ -318,6 +318,9 @@ type Provides struct {
 	// Render marks an extension that renders its own families for agent
 	// prompts (event.render).
 	Render bool `json:"render,omitempty"`
+	// DescribeEvents marks an extension that says what its own families'
+	// Events are to a person reading a Work's history (event.describe).
+	DescribeEvents bool `json:"describe_events,omitempty"`
 	// Targets are the wait target kinds the extension resolves
 	// (target.resolve; inproc.Targeter), such as "job" for a `job:<name>`
 	// wait another extension's wait operation names.
@@ -1548,6 +1551,7 @@ func (m Manifest) Enabled() []string {
 	set("panels", p.Panels)
 	set("config_candidate", p.ConfigCandidate)
 	set("render", p.Render)
+	set("describe_events", p.DescribeEvents)
 	set("targets", len(p.Targets) > 0)
 	set("segment_end", p.SegmentEnd)
 	set("probes", len(p.Probes) > 0)

@@ -101,6 +101,7 @@ var Methods = []Method{
 	{Name: "operation.gate", Direction: HostToExtension, Provides: "operation_gate", Permission: PermissionOperationGate, Contract: []string{"extension.Registration.Gate", "extension.Gate", "extension.GateCall", "extension.GateRefusal"}},
 	{Name: "dependency.filter", Direction: HostToExtension, Provides: "dependency_filter", InTransaction: true, Contract: []string{"extension.Registration.DependencyFilter"}},
 	{Name: "event.render", Direction: HostToExtension, Provides: "render", Contract: []string{"host:renderEvents chain (<extension>.RenderEvent)"}},
+	{Name: "event.describe", Direction: HostToExtension, Provides: "describe_events", Contract: []string{"extension.EventDescriber.DescribeEvents", "extension.EventDescription"}},
 	{Name: "event.render_owned", Direction: ExtensionToHost, Provides: "executors", Contract: []string{"inproc.Host.Render"}},
 	{Name: "target.resolve", Direction: HostToExtension, Provides: "targets", Contract: []string{"inproc.Targeter.Targets"}},
 	{Name: "wait.target", Direction: ExtensionToHost, Provides: "operations.wait", Contract: []string{"inproc.Host.WaitTarget"}},

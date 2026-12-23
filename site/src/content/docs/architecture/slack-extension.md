@@ -228,7 +228,7 @@ Handler `slack` reads only the detached Event, Scope and Work, and its own route
 - **Unowned threads.** A human, non-deleted message creates `slack.conversation` Work. The kind is namespaced because B02 requires every Work kind to be. It must also pass the start policy: it is a top-level message (`all`), or it mentions the bot (`mention`), and it was received within `start_window_hours` of being written. In a [direct message](#direct-messages) it is a top-level message from a person `direct_messages` admits. Its thread must also have begun at or after the channel's [start point](#start-points) and hold no reply marked by Work this daemon has no record of. A parent first seen in its edited form still starts the conversation, because its push may have been missed.
 - **Existing conversations receive:** human messages (including edits) and replies marked by *another* Work.
 - **Never delivered:**
-  - The Work's own replies.
+  - The Work's own replies. They are attached to it (`deliver: none`), so its history shows what it answered.
   - The app's unmarked messages.
   - Other bots' messages, tombstones, removals and absence.
 

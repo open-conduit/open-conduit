@@ -21,6 +21,7 @@ import type {
   DependencyFilterFn,
   OperationGateFn,
   RecurrenceFn,
+  DescribeFn,
   RenderFn,
   SegmentEndFn,
   StartGateFn,
@@ -180,6 +181,7 @@ import {
   WorkRequestsParams,
   ProbeRunParams,
   DependencyFilterParams,
+  EventDescribeParams,
   EventRenderParams,
   OperationGateParams,
   RecurrenceNextParams,
@@ -938,6 +940,7 @@ export class Extension {
   #startGate: StartGateFn | undefined;
   #segmentEnd: SegmentEndFn | undefined;
   #render: RenderFn | undefined;
+  #describe: DescribeFn | undefined;
   #migrate: MigrateFn | undefined;
   #certification: CertificationFile | undefined;
 
@@ -1784,6 +1787,20 @@ export class Extension {
     return this;
   }
 
+  /**
+   * Registers what Events of the extension's own families say to a person
+   * reading a Work's history and declares it (manifest describe_events;
+   * event.describe). It is called when a view is read, so it is quick and
+   * writes nothing.
+   */
+  describe(fn: DescribeFn): this {
+    if (this.#describe !== undefined)
+      throw new Error("sdk: describe is registered twice");
+    this.#describe = fn;
+    this.manifest.provides.describe_events = true;
+    return this;
+  }
+
   #permit(permission: string): void {
     const permissions = (this.manifest.permissions ??= []);
     if (!permissions.includes(permission)) permissions.push(permission);
@@ -1944,6 +1961,7 @@ export class Extension {
     startGate: StartGateFn | undefined;
     segmentEnd: SegmentEndFn | undefined;
     render: RenderFn | undefined;
+    describe: DescribeFn | undefined;
     migrate: MigrateFn | undefined;
   } {
     return {
@@ -1978,6 +1996,7 @@ export class Extension {
       startGate: this.#startGate,
       segmentEnd: this.#segmentEnd,
       render: this.#render,
+      describe: this.#describe,
       migrate: this.#migrate,
     };
   }
@@ -2548,6 +2567,19 @@ export class Server {
         if (served.render === undefined) throw notFound(method);
         const text = await served.render(p.event, { host: this.host, signal });
         return text === undefined ? { ok: false } : { text, ok: true };
+      }
+      case "event.describe": {
+        const p = params(EventDescribeParams, raw);
+        if (served.describe === undefined) throw notFound(method);
+        const descriptions = [];
+        for (const event of p.events ?? []) {
+          const d = await served.describe(event, p.work, {
+            host: this.host,
+            signal,
+          });
+          if (d !== undefined) descriptions.push({ event_id: event.id, ...d });
+        }
+        return { descriptions };
       }
       case "task.run": {
         const fn = served.tasks.get(params(TaskRunParams, raw).task);

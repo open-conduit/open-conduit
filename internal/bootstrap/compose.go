@@ -553,6 +553,18 @@ func (d *daemon) annotators() []management.Annotator {
 	return out
 }
 
+// describers are the packages that describe their own Events for a Work's
+// history, by package name, which their families are prefixed by.
+func (d *daemon) describers() map[string]extension.EventDescriber {
+	out := map[string]extension.EventDescriber{}
+	for _, x := range d.extensionPackages() {
+		if x.m.Provides.DescribeEvents {
+			out[x.Name()] = x
+		}
+	}
+	return out
+}
+
 func (d *daemon) packageRender(e domain.Event) (string, bool) {
 	for _, x := range d.extensionPackages() {
 		ctx, cancel := context.WithTimeout(d.lifetime(), 5*time.Second)

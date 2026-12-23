@@ -208,6 +208,17 @@ func TestManagementListForms(t *testing.T) {
 	if len(events.Items) < 3 || len(events.Items) != len(plainEvents.Items) {
 		t.Fatalf("events: %d, %d", len(events.Items), len(plainEvents.Items))
 	}
+	// with=description adds what each Event says, and only when asked.
+	described, err := c.EventsDescribed(ctx, url.Values{"work_id": {work}})
+	if err != nil || len(described.Items) != len(events.Items) {
+		t.Fatalf("described: %d %v", len(described.Items), err)
+	}
+	if e := events.Items[0]; e.Description != nil {
+		t.Fatalf("a description nobody asked for: %+v", e.Description)
+	}
+	if e := described.Items[0]; e.Route == nil {
+		t.Fatalf("a described Event lost its route: %+v", e)
+	}
 	routed, unrouted := 0, 0
 	for i, e := range events.Items {
 		route, err := c.EventRoute(ctx, e.ID)

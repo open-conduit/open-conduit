@@ -1,0 +1,54 @@
+package github_test
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
+	gh "github.com/open-conduit/open-conduit/extensions/github"
+)
+
+func TestDescribeEvent(t *testing.T) {
+	work := domain.Work{ID: "work/1", Kind: gh.WorkKind}
+	mark := "\n\n<!-- open-conduit:agent work=work/1 -->\n"
+	for name, c := range map[string]struct {
+		typ, schema string
+		payload     any
+		speaker     extension.EventSpeaker
+		author      string
+		summary     string
+		text        string
+		link        string
+	}{
+		"issue":            {gh.TypeIssueOpen, gh.SchemaIssue, gh.IssuePayload{Number: 12, Title: "Broken", Body: "It breaks.<!-- template -->", Author: "ada", URL: "https://github.com/o/r/issues/12"}, extension.SpeakerPerson, "ada", "opened issue #12", "It breaks.", "Issue #12"},
+		"own comment":      {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Done." + mark, Agent: &gh.Agent{Work: "work/1"}, URL: "https://github.com/o/r/issues/12#c"}, extension.SpeakerWork, "", "commented on the issue", "Done.", "Comment"},
+		"another's":        {gh.TypeCommentAgent, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Number: 12, Author: "bot", Body: "Mine.", Agent: &gh.Agent{Work: "work/9"}}, extension.SpeakerOther, "Another agent", "commented on the issue", "Mine.", ""},
+		"review":           {gh.TypeCommentHuman, gh.SchemaComment, gh.CommentPayload{Kind: gh.KindReview, Number: 13, State: "CHANGES_REQUESTED", Author: "bea", Body: "Rename it."}, extension.SpeakerPerson, "bea", "asked for changes to PR #13", "Rename it.", ""},
+		"own PR":           {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Body: "x" + mark, Author: "bot[bot]", AuthorType: "Bot", URL: "https://github.com/o/r/pull/13"}, extension.SpeakerWork, "", "opened PR #13", "fix: it", "PR #13"},
+		"someone else's":   {gh.TypePullOpen, gh.SchemaPull, gh.PullPayload{Number: 13, Title: "fix: it", Author: "ada"}, extension.SpeakerPerson, "ada", "opened PR #13", "fix: it", ""},
+		"merged":           {gh.TypePullMerged, gh.SchemaPull, gh.PullPayload{Number: 13, URL: "https://github.com/o/r/pull/13"}, "", "", "PR #13 was merged", "", "PR #13"},
+		"failed checks":    {gh.TypeChecksFailed, gh.SchemaChecks, gh.ChecksPayload{Number: 13, Failed: []string{"lint", "test"}}, "", "", "Checks failed on PR #13: lint, test", "", ""},
+		"unreadable check": {gh.TypeChecksFailed, "other.v1", gh.ChecksPayload{}, "", "", "", "", ""},
+	} {
+		data, err := json.Marshal(c.payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, ok := gh.DescribeEvent(work, domain.Event{ID: "e", Type: c.typ, Data: domain.Payload{Schema: c.schema, Data: data}})
+		if ok != (c.summary != "") {
+			t.Errorf("%s: described %v", name, ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		link := ""
+		if len(d.Links) > 0 {
+			link = d.Links[0].Label
+		}
+		if err := d.Validate(); err != nil || d.Speaker != c.speaker || d.Author != c.author || d.Summary != c.summary || d.Text != c.text || link != c.link {
+			t.Errorf("%s: %+v %v", name, d, err)
+		}
+	}
+}

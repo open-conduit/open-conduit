@@ -1354,6 +1354,32 @@
         ],
         "type": "object"
       },
+      "EventDescription": {
+        "properties": {
+          "author": {
+            "type": "string"
+          },
+          "links": {
+            "items": {
+              "$ref": "#/components/schemas/Link"
+            },
+            "type": "array"
+          },
+          "speaker": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary"
+        ],
+        "type": "object"
+      },
       "EventRoute": {
         "properties": {
           "attempts": {
@@ -1428,6 +1454,9 @@
           },
           "delivery_id": {
             "type": "string"
+          },
+          "description": {
+            "$ref": "#/components/schemas/EventDescription"
           },
           "disposition": {
             "type": "string"
@@ -5588,7 +5617,7 @@
             }
           },
           {
-            "description": "Adds to each item what its own endpoint returns, comma-separated.",
+            "description": "Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history.",
             "in": "query",
             "name": "with",
             "required": false,
@@ -7771,7 +7800,7 @@
             }
           },
           {
-            "description": "Adds to each item what its own endpoint returns, comma-separated.",
+            "description": "Adds to each item what its own endpoint returns, comma-separated. On events, `description` adds what the event says to a person reading its Work's history.",
             "in": "query",
             "name": "with",
             "required": false,

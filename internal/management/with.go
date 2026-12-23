@@ -14,8 +14,8 @@ import (
 )
 
 // List forms (issue #124): GET /work?with=actions,panels and
-// GET /events?with=route add to each listed item what its single-target
-// endpoint returns, so a view needs one request per page rather than one
+// GET /events?with=route,description add to each listed item what its
+// single-target endpoint returns (a description, only the list gives), so a view needs one request per page rather than one
 // per item. Actions and panels come from extension providers, so a page
 // that asks for them holds at most maxWithLimit Work, decorated
 // viewWorkers at a time within one ViewDeadline.
@@ -342,10 +342,12 @@ func (s *Server) decorate(ctx context.Context, items []wireWorkWith, ask map[str
 	}
 }
 
-// wireEventWith is a listed Event with its routing explanation.
+// wireEventWith is a listed Event with its routing explanation and what it
+// says to a person.
 type wireEventWith struct {
 	wireEvent
-	Route *wireEventRoute `json:"route,omitempty"`
+	Route       *wireEventRoute       `json:"route,omitempty"`
+	Description *wireEventDescription `json:"description,omitempty"`
 }
 
 // ---- configuration settings ----

@@ -87,8 +87,8 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	other := CommentPayload{Issue: "ENG-1", ID: "c3", Agent: &Agent{Work: "w9"}}
 	// The connection's agent account wrote it, with no Work in a mark.
 	account := CommentPayload{Issue: "ENG-1", ID: "c4", Agent: &Agent{}}
-	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, own, "issue/ENG-1"), w, domain.Route{}); d.Match {
-		t.Fatal("own note handed back")
+	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, own, "issue/ENG-1"), w, domain.Route{}); !d.Match || d.Deliver != extension.DeliverNone {
+		t.Fatal("own note not kept in the history alone")
 	}
 	if d := match(event(t, tt.CommentAgent, tt.SchemaComment, account, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("the agent account's note handed back")
@@ -98,6 +98,13 @@ func TestRouteAdmissionMatchAndInput(t *testing.T) {
 	}
 	if d := match(event(t, tt.CommentBot, tt.SchemaComment, human, "issue/ENG-1"), w, domain.Route{}); d.Match {
 		t.Fatal("bot comments are never input")
+	}
+	mine := domain.Work{ID: "w1"}
+	if d, ok := DescribeEvent("linear", mine, event(t, tt.CommentAgent, tt.SchemaComment, CommentPayload{Issue: "ENG-1", Body: "Done.", Agent: &Agent{Work: "w1"}}, "issue/ENG-1").Event); !ok || d.Validate() != nil || d.Speaker != extension.SpeakerWork || d.Text != "Done." {
+		t.Fatalf("own note described %+v", d)
+	}
+	if d, ok := DescribeEvent("linear", mine, event(t, tt.IssueOpen, tt.SchemaIssue, IssuePayload{Key: "ENG-1", Title: "Fix it", Author: "Ada", URL: "https://linear.app/x"}, "issue/ENG-1").Event); !ok || d.Validate() != nil || d.Author != "Ada" || d.Summary != "opened ENG-1" || d.Text != "Fix it" || len(d.Links) != 1 {
+		t.Fatalf("issue described %+v", d)
 	}
 	// A manual claim overrides labels but only an operator makes one.
 	claim := event(t, tt.ClaimRequested, "", nil, "issue/ENG-1")

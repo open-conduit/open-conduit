@@ -624,7 +624,8 @@ func TestSlackAmbiguousReplyIsRecoveredByMarker(t *testing.T) {
 	if q := e.queued(w.ID); len(q) != 0 {
 		t.Fatalf("own reply became input: %v", q)
 	}
-	if !agent[0].Routed || agent[0].Disposition != "unmatched" || agent[0].RoutedWorkID != "" {
+	// It is in the Work's history all the same.
+	if !agent[0].Routed || agent[0].Disposition != extension.DispositionAttach || agent[0].RoutedWorkID != w.ID {
 		t.Fatalf("own reply disposition %q work %q", agent[0].Disposition, agent[0].RoutedWorkID)
 	}
 }

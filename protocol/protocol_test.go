@@ -54,6 +54,7 @@ var useCases = map[string][]string{
 	"work.admit":                  {"human"},
 	"work.settle_hold":            {"human"},
 	"dependency.filter":           {"github"},
+	"event.describe":              {"github", "slack", "human", "linear"},
 	"event.render":                {"github", "slack", "introspection"},
 	"executor.run":                {"shell", "claude-code", "github"},
 	"executor.wait":               {"shell", "claude-code", "github"},

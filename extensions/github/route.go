@@ -352,6 +352,11 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 		return extension.RouteDecision{Match: true, Reason: "the hold ended; the agent starts"}, nil
 	case TypeCommentHuman, TypeCommentAgent:
 		return r.commentNews(e, s, in.Work), nil
+	case TypePullOpen:
+		var p PullPayload
+		if e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && openedBy(p, in.Work.ID) {
+			return ownHistory("a PR this Work opened", true), nil
+		}
 	}
 	return extension.Skip(e.Type + " is not passed to the agent"), nil
 }
@@ -421,7 +426,7 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	default:
 		return extension.Skip(e.Type + " is not passed to the agent")
 	}
-	if d.Match {
+	if d.Match && d.Deliver != extension.DeliverNone {
 		d.Deliver = extension.DeliverCurrent
 	}
 	return d
@@ -444,9 +449,19 @@ func (r Route) commentNews(e domain.Event, s Settings, w *domain.Work) extension
 		return extension.Skip("a review with no text")
 	}
 	if e.Type == TypeCommentAgent && selfAuthored(p.Agent, w) {
-		return extension.Skip("the agent's own comment")
+		return ownHistory("the agent's own comment", p.Agent.Work != "")
 	}
 	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && r.Commenters.admits(s, p.Author), Reason: "a comment for the agent"}
+}
+
+// ownHistory keeps what the Work itself did in its history without making it
+// input, so a person can see what came of the Work and its agent isn't told
+// what it already knows. sure is that the Event is marked as this Work's.
+func ownHistory(reason string, sure bool) extension.RouteDecision {
+	if !sure {
+		return extension.Skip(reason)
+	}
+	return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: reason}
 }
 
 // matchPull is a pull_requests route: it creates Work for an open PR's

@@ -3,7 +3,6 @@ package slack
 import (
 	"context"
 	"encoding/json"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -112,7 +111,8 @@ func (s Settings) asks(p MessagePayload) bool {
 //     lets start the Work also renews its spent retries (renews).
 //   - Agent replies marked by another Work are input; the Work's own replies,
 //     unmarked app messages and other bots' messages never are, so a reply
-//     cannot start an event loop.
+//     cannot start an event loop. The Work's own replies are kept in its
+//     history (DeliverNone).
 //   - Deletions are recorded but are not input.
 //
 // A thread a Work posted (TypeThreadOpened, which the projector accepts when a post is made) is
@@ -225,7 +225,11 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	case TypeMessageAgent:
 		self := p.Agent == nil || p.Agent.Work == "" || p.Agent.Work == string(in.Work.ID)
 		if self {
-			return extension.Skip("the conversation's own reply"), nil
+			if p.Agent != nil && p.Agent.Work != "" && e.Type == TypeMessageAgent {
+				// Part of the Work's history, never its input.
+				return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "the conversation's own reply"}, nil
+			}
+			return extension.Skip("the app's own message"), nil
 		}
 		d := extension.RouteDecision{Match: true, Reason: "another Work's reply in the thread"}
 		if posted {
@@ -434,14 +438,7 @@ func Display(p MessagePayload, name string) *domain.WorkDisplay {
 		name = extension.Clip(p.User, extension.MaxDisplayRequester)
 	}
 	d := &domain.WorkDisplay{Title: title, Requester: name}
-	thread := p.Thread
-	if thread == "" {
-		thread = p.TS
-	}
-	link := "https://app.slack.com/client/" + url.PathEscape(p.Team) + "/" + url.PathEscape(p.Channel) + "/thread/" + url.PathEscape(p.Channel+"-"+thread)
-	if p.Team != "" && p.Channel != "" && thread != "" && extension.DisplayURL(link) {
-		d.Links = []domain.Link{{Label: "Slack thread", URL: link}}
-	}
+	d.Links = threadLinks(p.Team, p.Channel, p.Thread, p.TS)
 	return d
 }
 

@@ -155,6 +155,8 @@ import {
   ActionSubmitParams,
   DependencyFilterResult,
   EventRenderOwnedParams,
+  EventDescribeResult,
+  EventDescription,
   EventRenderResult,
   type Key,
   OperationGateResult,
@@ -2281,6 +2283,33 @@ export class TestHost {
         await this.#conn.call("event.render", { event }),
       );
       return out.ok ? (out.text ?? "") : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * What the extension says of an Event in work's history (event.describe),
+   * as the host asks: undefined, shown by its type, for an extension without
+   * describe_events, a family it doesn't own, or a failed call.
+   */
+  async describe(
+    event: Event,
+    work: Work,
+  ): Promise<EventDescription | undefined> {
+    if (
+      !this.#ext.manifest.provides.describe_events ||
+      !this.#ownFamily(event.type)
+    )
+      return undefined;
+    try {
+      this.#checkWrite(event.data);
+      const out = result(
+        EventDescribeResult,
+        "event.describe",
+        await this.#conn.call("event.describe", { work, events: [event] }),
+      );
+      return out.descriptions?.find((d) => d.event_id === event.id);
     } catch {
       return undefined;
     }

@@ -82,6 +82,10 @@ type Extension struct {
 	// both maps runs from CheckRuns.
 	CheckRuns map[string]func(ctx context.Context, h *Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error)
 	Render    func(domain.Event) (string, bool)
+	// DescribeEvents says what Events of the extension's own families are to a
+	// person reading a Work's history (Manifest.Provides.DescribeEvents;
+	// extension.EventDescriber).
+	DescribeEvents func(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error)
 	// TargetResolvers resolve the wait target kinds the extension declares
 	// (Manifest.Provides.Targets; inproc.Targeter): the correlation key and
 	// Event types, of its own families, that end the target named in scope.
@@ -515,6 +519,28 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 		}
 		text, ok := s.ext.Render(e)
 		return protocol.EventRenderResult{Text: text, OK: ok}, nil
+	case "event.describe":
+		var p protocol.EventDescribeParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if s.ext.DescribeEvents == nil {
+			return nil, notFound(method)
+		}
+		events := make([]domain.Event, 0, len(p.Events))
+		for _, w := range p.Events {
+			e := w.Domain()
+			var err error
+			if e.Data, err = s.Upcast(e.Data); err != nil {
+				return nil, err
+			}
+			events = append(events, e)
+		}
+		ds, err := s.ext.DescribeEvents(ctx, p.Work.Domain(), events)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.EventDescribeResult{Descriptions: protocol.FromDescriptions(events, ds)}, nil
 	case "task.run":
 		var p protocol.TaskRunParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

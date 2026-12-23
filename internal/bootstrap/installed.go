@@ -667,6 +667,12 @@ func (x *installed) Render(ctx context.Context, e domain.Event) (string, bool) {
 	return x.r.Render(ctx, e)
 }
 
+// DescribeEvents describes the package's own families among events, in the
+// scopes it is configured for.
+func (x *installed) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+	return x.r.DescribeEvents(ctx, work, events)
+}
+
 // Tasks are the manifest's tasks, paced by their intervals.
 func (x *installed) Tasks() []task {
 	var out []task

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -437,6 +438,39 @@ func (r *Remote) Render(ctx context.Context, e domain.Event) (string, bool) {
 		return "", false
 	}
 	return out.Text, out.OK
+}
+
+// DescribeEvents asks the package what its own Events say to a person
+// reading work's history (event.describe). One whose payload the manifest
+// can't read isn't asked about, one it wasn't asked about is dropped, and so
+// is one that can't be shown (extension.EventDescription.Validate).
+func (r *Remote) DescribeEvents(ctx context.Context, work domain.Work, events []domain.Event) (map[domain.ID]extension.EventDescription, error) {
+	if !r.m.Provides.DescribeEvents {
+		return nil, nil
+	}
+	out := map[domain.ID]extension.EventDescription{}
+	var asked []protocol.Event
+	for _, e := range events {
+		if r.readable(e.Data) {
+			asked = append(asked, protocol.FromEvent(e))
+		}
+	}
+	for part := range slices.Chunk(asked, extension.MaxDescribeEvents) {
+		known := map[string]bool{}
+		for _, e := range part {
+			known[e.ID] = true
+		}
+		var res protocol.EventDescribeResult
+		if err := r.p.Call(ctx, "event.describe", protocol.EventDescribeParams{Work: protocol.FromWork(work), Events: part}, &res); err != nil {
+			return nil, err
+		}
+		for _, w := range res.Descriptions {
+			if d := w.Extension(); known[w.EventID] && d.Validate() == nil {
+				out[domain.ID(w.EventID)] = d
+			}
+		}
+	}
+	return out, nil
 }
 
 // Target resolves a wait target of a kind the package declares (manifest
