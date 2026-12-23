@@ -16,7 +16,7 @@ func markSVG(kind string, size int, title string) template.HTML {
 	f := func(v float64) string { return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".") }
 	var class, body string
 	switch kind {
-	case "decision", "asked", "review":
+	case "decision", "asked":
 		class = "mark-signal"
 		body = fmt.Sprintf(`<path d="M%s 0.5 L%s %s L%s %s L0.5 %sZ" fill="currentColor"/>`, f(c), f(s-0.5), f(c), f(c), f(s-0.5), f(c))
 	case "repair":

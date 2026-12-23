@@ -64,7 +64,7 @@
       }
     ],
     "primary": {
-      "label": "Answer",
+      "label": "Open",
       "href": "/work?id=w-help"
     },
     "holdable": true,
@@ -79,6 +79,7 @@
     "summary": "Couldn't read the import's logs; asked for the log.",
     "idle": "It runs again when something new comes in from Slack.",
     "ask": {
+      "for": "an answer",
       "text": "replied in Slack",
       "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eCan you send me last night\u0026#39;s \u003ccode\u003eimport.log\u003c/code\u003e? I can\u0026#39;t read that machine.\u003c/p\u003e\u003c/div\u003e",
       "at": 1793181540000,
@@ -89,7 +90,7 @@
         }
       ],
       "dismiss": {
-        "label": "Finish without answering",
+        "label": "Finish without an answer",
         "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-help\u0026id=w-help"
       }
     },

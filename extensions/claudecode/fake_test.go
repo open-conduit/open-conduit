@@ -431,6 +431,7 @@ func waitFor(t *testing.T, what string, fn func() bool) {
 
 type outcomeData struct {
 	Status     string             `json:"status"`
+	Asks       string             `json:"asks"`
 	Reason     string             `json:"reason"`
 	Kind       string             `json:"kind"`
 	Models     []string           `json:"models"`

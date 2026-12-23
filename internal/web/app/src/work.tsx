@@ -219,11 +219,8 @@ function Now({ work, now }: { work: Detail; now: number }) {
     );
   } else if (work.ask) {
     const { text, body: words, at, links, dismiss } = work.ask;
-    const review = work.kind === "review";
     const here = !!work.message || work.extra.some(takesText);
-    title = review
-      ? "It is ready for your review"
-      : "The agent asked something and is waiting for an answer";
+    title = `The agent asked for ${work.ask.for} and is waiting for it`;
     body = (
       <>
         {words && (
@@ -242,11 +239,7 @@ function Now({ work, now }: { work: Detail; now: number }) {
           {work.wait?.due
             ? `If nothing comes by ${clock(work.wait.due, now)}, the agent carries on anyway. `
             : ""}
-          {work.idle}{" "}
-          {here &&
-            (review
-              ? "You can also send it a message below."
-              : "You can also answer in a message below.")}
+          {work.idle} {here && "You can also reply in a message below."}
         </p>
         <div className="row-gap">
           <Confirm item={dismiss} className="btn" />

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
@@ -46,6 +47,9 @@ type Config struct {
 	PluginDir string `json:"plugin_dir,omitempty"`
 	// Args is the playbook's argument template (default {number}).
 	Args string `json:"args,omitempty"`
+	// Asks says which statuses leave the Work with a person and for what,
+	// over the playbooks' own (modelprovider.DefaultAsks).
+	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Operations narrows which granted operations become tools: exact
 	// names, or a namespace as "github.*". Unset offers every granted
 	// operation. wait and declare_outcome are always offered when granted.
@@ -145,6 +149,9 @@ func ParseConfig(data []byte) (Config, error) {
 	if c.Args == "" {
 		c.Args = "{number}"
 	}
+	if c.Asks, err = c.Asks.Resolve(); err != nil {
+		return Config{}, configError(err.Error())
+	}
 	for _, op := range c.Operations {
 		if !operationName.MatchString(op) {
 			return Config{}, configError("operations must be operation names or namespaces as name.*")
@@ -226,6 +233,7 @@ func BindingFields() []protocol.FieldDecl {
 		{Name: "playbook", Help: "the playbook a turn starts on; none (or -) starts it on the rendered Work alone"},
 		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default"},
 		{Name: "args", Help: "the playbook's argument template", Default: "{number}"},
+		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},
 		{Name: "operations", Help: "narrows which granted operations become tools: names, or name.* for a namespace"},
 		{Name: "max_rounds", Help: "the most requests one attempt makes", Default: "30"},
 		{Name: "timeout_seconds", Help: "one request's time limit", Default: "300"},

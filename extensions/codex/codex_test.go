@@ -487,9 +487,12 @@ func TestTurnsOnTheWorksThread(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := f.executor()
-	cfg := f.config(map[string]any{"playbook": "work-issue", "plugin_dir": plugin, "model": "gpt-test"}, nil)
+	cfg := f.config(map[string]any{"playbook": "work-issue", "plugin_dir": plugin, "model": "gpt-test", "asks": map[string]string{"review": "a sign-off"}}, nil)
 	comment := domain.Event{ID: "ev-1", Type: "github.issue.comment", Data: domain.Payload{Data: []byte(`{"author":"alex","body":"please fix"}`)}}
 	res := run(t, e, request("work-1", "exec-1", cfg, comment))
+	if turn, _ := domain.TurnOf(&res.Outcome); turn.Asked() != "a sign-off" {
+		t.Fatalf("the turn asks for %q", turn.Asked())
+	}
 	if res.Outcome.Kind != domain.OutcomeHandoff || res.Outcome.Summary != "turn 1" || res.Outcome.Data.Schema != domain.TurnSchema {
 		t.Fatalf("first turn: %+v", res.Outcome)
 	}

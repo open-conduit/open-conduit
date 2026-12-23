@@ -13,8 +13,8 @@
     "scope_name": "Shop",
     "requester": "Priya",
     "group": "attention",
-    "kind": "review",
-    "label": "Ready for review",
+    "kind": "asked",
+    "label": "Needs a review",
     "line": "Opened PR #226; its checks pass.",
     "since": 1793170800000,
     "life": {
@@ -64,7 +64,7 @@
       }
     ],
     "primary": {
-      "label": "Review",
+      "label": "Open",
       "href": "/work?id=w-review"
     },
     "holdable": true,
@@ -84,6 +84,10 @@
     "summary": "Opened PR #226; its checks pass.",
     "idle": "It runs again when something new comes in from GitHub.",
     "ask": {
+      "for": "a review",
+      "text": "opened PR #226",
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eLoad the stock levels in one query\u003c/p\u003e\u003c/div\u003e",
+      "at": 1793170740000,
       "links": [
         {
           "label": "PR #226",
@@ -91,7 +95,7 @@
         }
       ],
       "dismiss": {
-        "label": "Finish without reviewing",
+        "label": "Finish without a review",
         "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-review\u0026id=w-review"
       }
     },
@@ -115,15 +119,8 @@
       "text": "Speed up the stock page"
     },
     "came": {
-      "at": 1793170740000,
-      "text": "opened PR #226",
-      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eLoad the stock levels in one query\u003c/p\u003e\u003c/div\u003e",
-      "links": [
-        {
-          "label": "PR #226",
-          "url": "https://example.com/pull/226"
-        }
-      ]
+      "at": 1793170800000,
+      "body": "\u003cdiv class=\"prose\"\u003e\u003cp\u003eOpened PR #226; its checks pass.\u003c/p\u003e\u003c/div\u003e"
     },
     "story": [
       {

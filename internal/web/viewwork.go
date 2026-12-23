@@ -58,15 +58,17 @@ type waitView struct {
 	Due   int64    `json:"due,omitempty"`
 }
 
-// askView is what a turn that ended asking for an answer or a review left a
-// person to do (its row's Kind says which).
+// askView is what a turn that ended asking something of a person left them
+// to do.
 type askView struct {
-	// Text and Body are what the agent asked and At when, as in storyItem;
-	// empty when no words of its own are known.
+	// For is what it asked for, in words that follow "needs".
+	For string `json:"for"`
+	// Text and Body are what the agent last wrote and At when, as in
+	// storyItem; empty when no words of its own are known.
 	Text string `json:"text,omitempty"`
 	Body string `json:"body,omitempty"`
 	At   int64  `json:"at,omitempty"`
-	// Links are where to answer, or what to review.
+	// Links are where it wrote that, or what it made.
 	Links []client.DisplayLink `json:"links,omitempty"`
 	// Dismiss finishes the Work instead.
 	Dismiss *menuItem `json:"dismiss"`
@@ -189,7 +191,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 			v.Panels = append(v.Panels, p)
 		}
 	}
-	switch asks := w.Disp.asksPerson(); {
+	switch asks := w.Disp.Kind == "asked"; {
 	case w.Disp.Group == "waiting", asks && w.Waits():
 		v.Wait = m.wait(w.Wait)
 	case w.Disp.Group == "idle", asks:
@@ -213,7 +215,7 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	followed(v.Runs)
 	v.Story = m.story(w, v.Runs)
 	v.Request, v.Came, v.Message = askedOf(w, v.Story), cameOf(v.Story, v.Runs), messageTo(w)
-	if w.Disp.asksPerson() {
+	if w.Disp.Kind == "asked" {
 		v.Ask, v.Came = m.ask(w, v.Story, v.Runs)
 	}
 	turns := eventTurns(w)

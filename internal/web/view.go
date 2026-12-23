@@ -254,9 +254,7 @@ func (m rowMaker) row(w workView) workRow {
 	case w.Disp.Kind == "decision":
 		r.Primary = &menuItem{Label: "Answer", Href: workHref(w.ID, 0)}
 	case w.Disp.Kind == "asked":
-		r.Primary = &menuItem{Label: "Answer", Href: workHref(w.ID, 0)}
-	case w.Disp.Kind == "review":
-		r.Primary = &menuItem{Label: "Review", Href: workHref(w.ID, 0)}
+		r.Primary = &menuItem{Label: "Open", Href: workHref(w.ID, 0)}
 	case c != nil && c.Enabled:
 		r.Primary = &menuItem{Label: c.Label, Href: confirmHref(c.ID, w, m.back)}
 	}
@@ -447,21 +445,17 @@ type decisionView struct {
 	Extra []client.Action `json:"extra"`
 }
 
-// askItem is Work whose last turn asked a person for an answer or a review.
+// askItem is Work whose last turn asked something of a person.
 type askItem struct {
 	workRow
 	// Dismiss finishes the Work instead.
 	Dismiss *menuItem `json:"dismiss,omitempty"`
 }
 
-// dismissal finishes Work that asked a person something without their
-// answering: the way to clear it from Needs you.
+// dismissal finishes Work that asked something of a person without it: the
+// way to clear it from Needs you.
 func (m rowMaker) dismissal(w workView) *menuItem {
-	label := "Finish without answering"
-	if w.Disp.Kind == "review" {
-		label = "Finish without reviewing"
-	}
-	return &menuItem{Label: label, Href: confirmHref("cancel-work", w, m.back)}
+	return &menuItem{Label: "Finish without " + w.Last().declared().Asked(), Href: confirmHref("cancel-work", w, m.back)}
 }
 
 type repairItem struct {

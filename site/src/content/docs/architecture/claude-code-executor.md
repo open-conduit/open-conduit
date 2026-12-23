@@ -218,6 +218,7 @@ The config is strict and validated at load. A refusal names each field that is w
 | `args` | Default `{number}`. |
 | `structured` | Default true. |
 | `status_schema` | The outcome data schema (default `core.turn.v1`). |
+| `asks` | Which turn statuses leave the Work with a person, and for what: `{status: words}` over the default `{"help": "an answer", "review": "a review"}`. An empty value asks for nothing. The words go in the result as `asks` ([outcomes](../execution-scheduling/#outcomes-handoff-and-retry)). |
 | `reply` | `text` says a turn's final text is its reply, as for Work a person talks to through a client. A turn that ends cleanly without any is sent `## Your reply is missing` on stdin once, before stdin closes, so it writes the reply and ends again; its outcome data says `reply_asked`. Not in a dry run, nor once a stop was asked. Left out, a turn's text is left as it is. |
 | `branch`, `workspace_mode` | The workspace request. |
 | `dir` | An absolute folder a workspace-free binding's sessions run in, used as-is. A folder that has gone fails only that binding's turns, as `workspace_unavailable`, never the config. In an [included folder](../config-management/#included-folders), `dir` defaults to the folder (unless the binding has a resource), and a relative `dir` or `plugin_dir` resolves against it. |

@@ -21,6 +21,14 @@ func TestTurnOfReadsOnlyTheCoreSchema(t *testing.T) {
 	}
 }
 
+func TestAskedIsOneShortLine(t *testing.T) {
+	for in, want := range map[string]string{"": "", " \n": "", "an answer": "an answer", "a\nsign-off ": "a sign-off", strings.Repeat("é", 100): strings.Repeat("é", domain.MaxTurnAsks)} {
+		if got := (domain.TurnDeclaration{Asks: in}).Asked(); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
+
 func TestValidTurnStatusChecksShapeNotVocabulary(t *testing.T) {
 	for s, want := range map[string]bool{
 		"review": true, "finished": true, "approved": true, "needs-qa": true, "stage_2": true, "a": true,

@@ -251,8 +251,8 @@
             "scope_name": "Shop",
             "requester": "Priya",
             "group": "attention",
-            "kind": "review",
-            "label": "Ready for review",
+            "kind": "asked",
+            "label": "Needs a review",
             "line": "Opened PR #226; its checks pass.",
             "since": 1793170800000,
             "life": {
@@ -302,7 +302,7 @@
               }
             ],
             "primary": {
-              "label": "Review",
+              "label": "Open",
               "href": "/work?id=w-review"
             },
             "holdable": true
@@ -432,7 +432,7 @@
               }
             ],
             "primary": {
-              "label": "Answer",
+              "label": "Open",
               "href": "/work?id=w-help"
             },
             "holdable": true

@@ -182,6 +182,12 @@ func TestConfigValidation(t *testing.T) {
 			t.Errorf("%s: status schema %q (%v), want %q", in, c.StatusSchema, err, want)
 		}
 	}
+	if c, err := claudecode.ParseConfig([]byte(`{"asks":{"review":""}}`)); err != nil || c.Asks["review"] != "" || c.Asks["help"] != "an answer" {
+		t.Errorf("asks: %v (%v)", c.Asks, err)
+	}
+	if err := e.ValidateConfig(json.RawMessage(`{"asks":{"Not a status":"x"}}`), nil); err == nil {
+		t.Error("asks of no possible status accepted")
+	}
 }
 
 // TestHostTokenFile points the MCP server at the host-kept token file and
@@ -275,7 +281,7 @@ func TestTurnInvocationEnvironmentAndResult(t *testing.T) {
 		t.Fatalf("outcome %+v", res.Outcome)
 	}
 	d := dataOf(t, res)
-	if d.Status != "review" || d.Reason != "status" || d.Kind != "start" || d.ToolCalls != 2 || d.ModelCalls != 2 || d.Models[0] != "claude-x" {
+	if d.Status != "review" || d.Asks != "a review" || d.Reason != "status" || d.Kind != "start" || d.ToolCalls != 2 || d.ModelCalls != 2 || d.Models[0] != "claude-x" {
 		t.Fatalf("data %+v", d)
 	}
 	if strings.Contains(string(res.Outcome.Data.Data), "note 1") || strings.Contains(string(res.Outcome.Data.Data), "session") {

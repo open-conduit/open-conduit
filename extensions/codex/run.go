@@ -287,6 +287,8 @@ type resultFields struct {
 	// Status is the turn's reported state (building, review, help, done,
 	// finished) for projections; empty without a status.
 	Status string `json:"status,omitempty"`
+	// Asks is what the status asks of a person (domain.TurnDeclaration.Asks).
+	Asks   string `json:"asks,omitempty"`
 	Reason string `json:"reason"`
 	// Detail and Remedy explain a turn the model provider refused: what it
 	// said, with anything credential-shaped hidden, and what to do.
@@ -416,7 +418,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, *extension.Re
 		f.Reason = "no_status"
 		return failed("codex ended its turn without a status")
 	}
-	f.Reason, f.Status, f.Report = "status", s.State, truncate(s.Report, maxReport)
+	f.Reason, f.Status, f.Asks, f.Report = "status", s.State, turn.Asks[s.State], truncate(s.Report, maxReport)
 	kind := domain.OutcomeHandoff
 	if s.State == StateFinished {
 		kind = domain.OutcomeCompleted

@@ -158,6 +158,7 @@ The config is strict and validated at load. Every field is optional:
 | `plugin_dir` | Where the playbooks are (`skills/<name>/SKILL.md`). Default: the host's. |
 | `args` | Default `{number}`. |
 | `structured` | Default true. |
+| `asks` | Which turn statuses leave the Work with a person, and for what: `{status: words}` over the default `{"help": "an answer", "review": "a review"}`. An empty value asks for nothing. The words go in the result as `asks` ([outcomes](../execution-scheduling/#outcomes-handoff-and-retry)). |
 | `branch`, `workspace_mode` | The workspace request. |
 | `dir` | An absolute folder a workspace-free binding's turns run in. |
 | `env`, `pass_env`, `secret_env` | The environment. `pass_env` here admits variables of the executor's own process only, with a `config check` warning (`ConfigWarnings`); name the daemon's variables in the binding's `pass_env`. |

@@ -12,6 +12,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
 
 // Config is the strictly checked binding `config` object owned by this
@@ -49,6 +50,9 @@ type Config struct {
 	// A source-named "<source>.status.v1" (written by earlier setups) is
 	// read as domain.TurnSchema.
 	StatusSchema string `json:"status_schema,omitempty"`
+	// Asks says which statuses leave the Work with a person and for what,
+	// over the playbooks' own (modelprovider.DefaultAsks).
+	Asks modelprovider.Asks `json:"asks,omitempty"`
 	// Branch is the optional workspace branch template ({key}, {number},
 	// {work}) requested from a `work` resource.
 	Branch string `json:"branch,omitempty"`
@@ -250,6 +254,11 @@ func parseConfig(data []byte) (c Config, ce *extension.ConfigError, decoded bool
 	}
 	if c.StatusSchema == "" || legacyStatusSchema(c.StatusSchema) {
 		c.StatusSchema = domain.TurnSchema
+	}
+	if asks, err := c.Asks.Resolve(); err != nil {
+		ce.Add("/asks", "invalid_asks", err.Error())
+	} else {
+		c.Asks = asks
 	}
 	if c.WorkspaceMode == "" {
 		c.WorkspaceMode = "work"

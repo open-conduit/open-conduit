@@ -141,7 +141,7 @@ export interface Needs {
   /** The Work list's tabs, when this page is one of them. */
   tabs?: Tab[];
   decisions: (Row & { panels: Panel[]; extra: Action[] })[];
-  /** The last turn asked for an answer or a review (kind). */
+  /** The last turn asked something of a person. */
   asks: (Row & { dismiss?: MenuItem })[];
   repairs: (Row & { failure?: Failure; history: string })[];
   held: (Row & { reason: string; release: string })[];
@@ -244,9 +244,10 @@ export interface Detail extends Row {
   wait?: { said?: string; types?: string[]; due?: number };
   /** What starts the next run, when the last ended without a wait. */
   idle?: string;
-  /** What the last turn left a person to do; kind says whether it asked for
-   * an answer or a review. */
+  /** What the last turn left a person to do. */
   ask?: {
+    /** What it asked for, in words that follow "needs". */
+    for: string;
     text?: string;
     body?: string;
     at?: number;

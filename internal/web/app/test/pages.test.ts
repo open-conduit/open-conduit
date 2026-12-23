@@ -194,15 +194,15 @@ test("every state says what is happening and what to do", async () => {
   has(text(await page("missing")), "No such Work");
 });
 
-test("a turn that asked for an answer or a review says who has to act", async () => {
+test("a turn that asked something of a person says who has to act", async () => {
   const html = await page("help", "/work?id=w-help");
   const seen = text(html);
   has(
     seen,
     "Needs you",
-    "The agent asked something and is waiting for an answer",
-    "You can also answer in a message below.",
-    "Finish without answering",
+    "The agent asked for an answer and is waiting for it",
+    "You can also reply in a message below.",
+    "Finish without an answer",
   );
   has(html, 'href="https://example.com/thread/3.4"', "action=cancel-work");
   // The question is what happens next, not also what came of it.
@@ -219,7 +219,11 @@ test("a turn that asked for an answer or a review says who has to act", async ()
   assert.ok(!seen.includes("Nothing is left to do"));
 
   const review = await page("review", "/work?id=w-review");
-  has(text(review), "It is ready for your review", "Finish without reviewing");
+  has(
+    text(review),
+    "The agent asked for a review and is waiting for it",
+    "Finish without a review",
+  );
   has(review, 'href="https://example.com/pull/226"');
   assert.ok(!text(review).includes("Nothing is left to do"));
 
@@ -228,8 +232,8 @@ test("a turn that asked for an answer or a review says who has to act", async ()
     text(needs),
     "Needs an answer",
     "asked for the log.",
-    "Ready for review",
-    "Finish without answering",
+    "Needs a review",
+    "Finish without an answer",
   );
   has(needs, 'href="/work?id=w-help"', 'href="/work?id=w-review"');
 });

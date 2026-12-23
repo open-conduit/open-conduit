@@ -305,14 +305,6 @@ func dispositionOf(v workView, now time.Time) disposition {
 	return d
 }
 
-// The turn statuses that leave Work with a person: the playbooks' words for
-// having asked something the agent can't go on without, and for having
-// something ready to look at. Any other status, or none, asks nothing.
-const (
-	statusHelp   = "help"
-	statusReview = "review"
-)
-
 // declared is what the turn said of how it ended (core.turn.v1), if it did.
 func (t turnInfo) declared() domain.TurnDeclaration {
 	if t.Outcome == nil || t.Outcome.Data == nil {
@@ -322,9 +314,10 @@ func (t turnInfo) declared() domain.TurnDeclaration {
 	return d
 }
 
-// leftWithPerson is the disposition of Work whose last turn ended asking a
-// person for an answer or a review, with nothing come in since: neither a
-// Wait nor the lack of one changes who has to act next.
+// leftWithPerson is the disposition of Work whose last turn ended asking
+// something of a person (domain.TurnDeclaration.Asks), with nothing come in
+// since: neither a Wait nor the lack of one changes who has to act next. The
+// turn's status is never read: what it means is for whoever declared it.
 func (v workView) leftWithPerson() (disposition, bool) {
 	last := v.Last()
 	if last == nil || last.State == "failed" || last.State == "cancelled" {
@@ -339,15 +332,11 @@ func (v workView) leftWithPerson() (disposition, bool) {
 		// Ready Work with a parked turn has been woken.
 		return disposition{}, false
 	}
-	d := disposition{Group: "attention", Detail: v.Summary, Since: v.Updated}
-	switch last.declared().Status {
-	case statusHelp:
-		d.Kind, d.Label = "asked", "Needs an answer"
-	case statusReview:
-		d.Kind, d.Label = "review", "Ready for review"
-	default:
+	asks := last.declared().Asked()
+	if asks == "" {
 		return disposition{}, false
 	}
+	d := disposition{Group: "attention", Kind: "asked", Label: "Needs " + asks, Detail: v.Summary, Since: v.Updated}
 	if d.Detail == "" {
 		d.Detail = d.Label
 	}
@@ -358,9 +347,6 @@ func (v workView) leftWithPerson() (disposition, bool) {
 	}
 	return d, true
 }
-
-// asksPerson says whether the last turn left the Work with a person.
-func (d disposition) asksPerson() bool { return d.Kind == "asked" || d.Kind == "review" }
 
 // waitingBehind begins the runtime's note on new Work that waits for its
 // scope's started Work (finish_first).

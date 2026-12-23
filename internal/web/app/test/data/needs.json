@@ -199,12 +199,12 @@
           }
         ],
         "primary": {
-          "label": "Answer",
+          "label": "Open",
           "href": "/work?id=w-help"
         },
         "holdable": true,
         "dismiss": {
-          "label": "Finish without answering",
+          "label": "Finish without an answer",
           "href": "/work/confirm?action=cancel-work\u0026back=%2Fattention\u0026id=w-help"
         }
       },
@@ -217,8 +217,8 @@
         "scope_name": "Shop",
         "requester": "Priya",
         "group": "attention",
-        "kind": "review",
-        "label": "Ready for review",
+        "kind": "asked",
+        "label": "Needs a review",
         "line": "Opened PR #226; its checks pass.",
         "since": 1793170800000,
         "life": {
@@ -268,12 +268,12 @@
           }
         ],
         "primary": {
-          "label": "Review",
+          "label": "Open",
           "href": "/work?id=w-review"
         },
         "holdable": true,
         "dismiss": {
-          "label": "Finish without reviewing",
+          "label": "Finish without a review",
           "href": "/work/confirm?action=cancel-work\u0026back=%2Fattention\u0026id=w-review"
         }
       }

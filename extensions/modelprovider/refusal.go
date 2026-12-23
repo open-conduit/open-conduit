@@ -3,7 +3,8 @@
 // provider's refusal means, whether trying again could help, and how to say
 // so to a person. Each executor finds the refusal in its own tool's output
 // and asks this package what it is, so the same refusal has the same reason
-// code and the same words whichever executor met it.
+// code and the same words whichever executor met it. It also holds what a
+// turn's status asks of a person (Asks), which they share too.
 package modelprovider
 
 import (

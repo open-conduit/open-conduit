@@ -13,6 +13,7 @@ func BindingFields() []protocol.FieldDecl {
 		{Name: "plugin_dir", Help: "holds the playbooks as <dir>/skills/<playbook>/SKILL.md; the host's own by default"},
 		{Name: "args", Help: "the playbook's argument template", Default: "{number}"},
 		{Name: "structured", Help: "ask for the turn status with --output-schema", Default: "true"},
+		{Name: "asks", Help: "which turn statuses leave the Work with a person, and for what, as {status: words}, over the default of help: an answer and review: a review; an empty value asks for nothing"},
 		{Name: "branch"},
 		{Name: "workspace_mode"},
 		{Name: "dir", Help: "an absolute folder a workspace-free binding runs in"},
