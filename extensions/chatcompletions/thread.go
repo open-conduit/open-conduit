@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -726,10 +727,18 @@ func unreadable(err error) bool {
 	return errors.As(err, &syntax) || errors.As(err, &typ) || errors.Is(err, os.ErrPermission)
 }
 
+// tailed is an output's last tail bytes (all of it when tail is not
+// positive), less the end of a character the cut left at their start.
 func tailed(name, media string, content []byte, tail int64) extension.LiveOutput {
 	size := int64(len(content))
 	if tail > 0 && size > tail {
 		content = content[size-tail:]
+		for i := 0; i < len(content) && i < utf8.UTFMax; i++ {
+			if utf8.RuneStart(content[i]) {
+				content = content[i:]
+				break
+			}
+		}
 	}
 	return extension.LiveOutput{Name: name, MediaType: media, Size: size, Content: content}
 }

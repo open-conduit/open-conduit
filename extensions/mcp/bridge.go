@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -609,11 +610,15 @@ func text(content []json.RawMessage) string {
 	return strings.Join(parts, "\n")
 }
 
-// limit bounds a message the caller sees.
+// limit bounds a message the caller sees, cutting it between characters.
 func limit(s string) string {
 	const max = 2000
 	if len(s) <= max {
 		return s
 	}
-	return s[:max] + fmt.Sprintf("… (%d more bytes)", len(s)-max)
+	cut := max
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + fmt.Sprintf("… (%d more bytes)", len(s)-cut)
 }

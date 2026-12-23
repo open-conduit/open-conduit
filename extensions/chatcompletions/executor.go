@@ -993,12 +993,7 @@ func (e *Executor) Live(ctx context.Context, id domain.ID, tail int64) ([]extens
 	if finished {
 		return nil, extension.ErrNotLive
 	}
-	b := encodeTranscript(system, messages)
-	size := int64(len(b))
-	if tail > 0 && size > tail {
-		b = b[size-tail:]
-	}
-	return []extension.LiveOutput{{Name: "transcript", MediaType: TranscriptMediaType, Size: size, Content: b}}, nil
+	return []extension.LiveOutput{tailed("transcript", TranscriptMediaType, encodeTranscript(system, messages), tail)}, nil
 }
 
 func firstNonEmpty(s ...string) string {

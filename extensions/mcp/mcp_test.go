@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -932,5 +933,13 @@ func TestStopTakesTheServersChildren(t *testing.T) {
 			t.Fatalf("child %d outlived its server", pid)
 		}
 		runtime.Gosched()
+	}
+}
+
+// A message cut to its limit is cut between characters (#1180).
+func TestLimitCutsBetweenCharacters(t *testing.T) {
+	got := limit(strings.Repeat("x", 1999) + "é and more")
+	if !utf8.ValidString(got) || !strings.HasPrefix(got, strings.Repeat("x", 1999)+"… (11 more bytes)") {
+		t.Fatalf("limited to %q", got[1990:])
 	}
 }
