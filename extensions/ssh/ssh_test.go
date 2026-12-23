@@ -356,6 +356,113 @@ func TestApplyTakesALongName(t *testing.T) {
 	}
 }
 
+// #1177: a file the run gave a second name comes back under both: tar sends
+// the second as a hard link to the first.
+func TestHardLinksComeBack(t *testing.T) {
+	f := newFakeRemote(t)
+	ctx := context.Background()
+	plan, err := f.bind(nil).Launch(ctx, f.needs(), f.launch(`echo made > new.txt; ln new.txt again.txt; mkdir deps; ln a.txt deps/a.txt; ln .git/config deps/config`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.helper(plan.Argv, nil); code != 0 {
+		t.Fatalf("the helper exited %d: %s", code, out)
+	}
+	for name, want := range map[string]string{"new.txt": "made\n", "again.txt": "made\n", "a.txt": "alpha\n", "deps/a.txt": "alpha\n", "deps/config": "[core]\n"} {
+		if got := read(t, filepath.Join(f.ws, name)); got != want {
+			t.Errorf("%s is %q, want %q", name, got, want)
+		}
+	}
+	same := func(a, b string) bool {
+		x, errX := os.Stat(filepath.Join(f.ws, a))
+		y, errY := os.Stat(filepath.Join(f.ws, b))
+		return errX == nil && errY == nil && os.SameFile(x, y)
+	}
+	if !same("new.txt", "again.txt") {
+		t.Error("the two names came back as two files")
+	}
+	if same(".git/config", "deps/config") {
+		t.Error("the run got a name it can write a protected file by")
+	}
+}
+
+// Apply links within a write root, copies across roots, and says what it
+// can't bring back once the rest is.
+func TestApplyHardLinks(t *testing.T) {
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	ws, out := filepath.Join(tmp, "ws"), filepath.Join(tmp, "out")
+	for _, d := range []string{ws, out} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept, outside := filepath.Join(ws, "kept"), filepath.Join(tmp, "outside")
+	write(t, kept, "host", 0o644)
+	write(t, outside, "private", 0o600)
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	entry := func(name string, typ byte, link, data string) {
+		_ = tw.WriteHeader(&tar.Header{Name: "." + name, Typeflag: typ, Linkname: link, Size: int64(len(data)), Mode: 0o644, ModTime: time.Unix(1_700_000_000, 0)})
+		_, _ = tw.Write([]byte(data))
+	}
+	entry(ws+"/a", tar.TypeReg, "", "data")
+	entry(ws+"/b", tar.TypeLink, "."+ws+"/a", "")
+	entry(out+"/c", tar.TypeLink, "."+ws+"/a", "")
+	entry(kept, tar.TypeReg, "", "changed by the run")
+	entry(ws+"/d", tar.TypeLink, "."+kept, "")
+	entry(ws+"/e", tar.TypeLink, "."+outside, "")
+	// GNU tar's: a path given twice, and a second name for a symbolic link.
+	entry(ws+"/a", tar.TypeLink, "."+ws+"/a", "")
+	entry(ws+"/s", tar.TypeSymlink, "a", "")
+	entry(ws+"/s", tar.TypeLink, "."+ws+"/s", "")
+	entry(ws+"/s2", tar.TypeLink, "."+ws+"/s", "")
+	entry(ws+"/last", tar.TypeReg, "", "after")
+	_ = tw.Close()
+	err := Apply(&buf, map[string]bool{}, map[string]Entry{}, []string{ws, out}, []string{kept})
+	if err == nil || !strings.Contains(err.Error(), ws+"/d was not brought back") || !strings.Contains(err.Error(), ws+"/e was not brought back") {
+		t.Fatalf("err = %v, want both links that have no content here", err)
+	}
+	for path, want := range map[string]string{ws + "/a": "data", ws + "/b": "data", out + "/c": "data", ws + "/last": "after", kept: "host", outside: "private"} {
+		if got := read(t, path); got != want {
+			t.Errorf("%s is %q, want %q", path, got, want)
+		}
+	}
+	info := func(path string) os.FileInfo {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	if !os.SameFile(info(ws+"/a"), info(ws+"/b")) || os.SameFile(info(ws+"/a"), info(out+"/c")) {
+		t.Error("a link belongs within a write root, and a copy across them")
+	}
+	for _, name := range []string{"s", "s2"} {
+		if where, err := os.Readlink(filepath.Join(ws, name)); err != nil || where != "a" {
+			t.Errorf("%s leads to %q, %v", name, where, err)
+		}
+	}
+	for _, lost := range []string{"d", "e"} {
+		if _, err := os.Lstat(filepath.Join(ws, lost)); !os.IsNotExist(err) {
+			t.Errorf("%s is here: %v", lost, err)
+		}
+	}
+}
+
+// A reattached run's hard links name the paths it was launched with too.
+func TestRenamedHardLinks(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Name: "./old/b", Typeflag: tar.TypeLink, Linkname: "./old/a"})
+	_ = tw.Close()
+	out, done := renamed(&buf, func(p string) string { return strings.Replace(p, "/old", "/new", 1) })
+	defer done()
+	h, err := tar.NewReader(out).Next()
+	if err != nil || h.Name != "./new/b" || h.Linkname != "./new/a" {
+		t.Fatalf("%+v, %v", h, err)
+	}
+}
+
 func TestStopAndRecover(t *testing.T) {
 	f := newFakeRemote(t)
 	ctx := context.Background()

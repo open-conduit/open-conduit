@@ -1,4 +1,5 @@
 {{define "conversation"}}
+{{- with .Lost}}<p class="tx-note">Some of this run's output was not kept: {{.}}.</p>{{end}}
 {{- with .Conv}}{{with .Trimmed}}<p class="tx-note">The first {{size .}} of this run's transcript are not shown. <a class="link-btn" href="/output?run={{$.Run.ID}}&amp;pick=transcript">Raw transcript</a></p>{{end}}{{end}}
 {{- if not .Conv}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This run recorded no activity ({{.Missing}}). Executors that are not agents report only their outcome. <a class="link-btn" href="/output?run={{.Run.ID}}&amp;pick=log">Log</a>{{end}}</p>
 {{- else if not .Chat.Blocks}}<p class="tx-empty">{{if .Live}}Waiting for the first output from the executor…{{else}}This run recorded no activity. Executors that are not agents report only their outcome.{{end}}</p>

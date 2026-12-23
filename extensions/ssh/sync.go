@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +124,9 @@ func writeTree(w io.Writer, roots, skip, write []string, toolbelt string) (map[s
 // keep; a file the archive holds unchanged from the manifest is left
 // alone. A path the host copied and the remote no longer has is removed,
 // unless it changed on the host since. Nothing but directories, regular
-// files and links is written, and no set-ID bit.
+// files and links is written, and no set-ID bit. A second name for a file
+// (a hard link) is one here too, or a copy where it can't be; one whose
+// content can't be had is in the error, once everything else is back.
 func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry, write, keep []string) error {
 	allowed := func(path string) bool {
 		return filepath.IsAbs(path) && filepath.Clean(path) == path && extension.Within(path, write) && !extension.Within(path, keep)
@@ -131,6 +134,8 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 	// Every directory holding a kept path is pinned: it may only stay a
 	// directory, so a run can't replace .git to get round .git/config.
 	pinned := pinnedDirs(keep)
+	links := linker{write: write, pinned: pinned, placed: map[string]bool{}, kept: map[string]string{}, symlinks: map[string]string{}}
+	var missing []error
 	tr := tar.NewReader(archive)
 	for {
 		h, err := tr.Next()
@@ -140,15 +145,20 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 		if err != nil {
 			return err
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "."), "/")
-		if !strings.HasPrefix(name, "/") {
-			name = "/" + name
-		}
-		if !allowed(name) {
-			continue
-		}
+		name := archived(h.Name)
 		mode := fs.FileMode(h.Mode).Perm()
-		if pinned[name] && h.Typeflag != tar.TypeDir {
+		if h.Typeflag == tar.TypeSymlink {
+			links.symlinks[name] = h.Linkname
+		}
+		if !allowed(name) || pinned[name] && h.Typeflag != tar.TypeDir {
+			if h.Typeflag == tar.TypeReg {
+				// A later entry may be another name for it.
+				content := sha256.New()
+				if _, err := io.Copy(content, tr); err != nil {
+					return err
+				}
+				links.kept[name] = hex.EncodeToString(content.Sum(nil))
+			}
 			continue
 		}
 		switch h.Typeflag {
@@ -157,6 +167,7 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 				return err
 			}
 		case tar.TypeReg:
+			links.placed[name] = true
 			// The same size, time and mode don't prove a file unchanged: the
 			// time is to the second, and a run can set it. Its content does.
 			unchanged := ""
@@ -178,15 +189,21 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 					continue
 				}
 			}
-			if err := safeParent(name, write, pinned); err != nil {
+			if err := links.symlink(name, h.Linkname); err != nil {
 				return err
 			}
-			if err := removeAny(name); err != nil {
+		case tar.TypeLink:
+			lost, err := links.link(name, archived(h.Linkname), mode, h.ModTime)
+			if err != nil {
 				return err
 			}
-			if err := os.Symlink(h.Linkname, name); err != nil {
-				return err
+			if lost != nil {
+				missing = append(missing, lost)
 			}
+		case tar.TypeFifo, tar.TypeChar, tar.TypeBlock:
+			// Not content: these stay with the run.
+		default:
+			missing = append(missing, fmt.Errorf("%s was not brought back: the archive has it as an entry of type %q", name, h.Typeflag))
 		}
 	}
 	// What the remote no longer has goes, deepest first, unless the host
@@ -220,7 +237,123 @@ func Apply(archive io.Reader, listed map[string]bool, manifest map[string]Entry,
 			}
 		}
 	}
-	return nil
+	return errors.Join(missing...)
+}
+
+// archived is the host path an archive's entry or hard link names.
+func archived(entry string) string {
+	name := strings.TrimSuffix(strings.TrimPrefix(entry, "."), "/")
+	if !strings.HasPrefix(name, "/") {
+		name = "/" + name
+	}
+	return name
+}
+
+// linker makes the second names tar sends as hard links: the content is in
+// the archive once, under the name that comes first.
+type linker struct {
+	write  []string
+	pinned map[string]bool
+	// placed are the regular files Apply has written or left as they were.
+	placed map[string]bool
+	// kept are the SHA-256 of the regular files the archive has and Apply
+	// doesn't write (a protected path's).
+	kept map[string]string
+	// symlinks are where the archive's symbolic links lead, written or not.
+	symlinks map[string]string
+}
+
+// symlink makes name a symbolic link to where, replacing what is there.
+func (l linker) symlink(name, where string) error {
+	if err := safeParent(name, l.write, l.pinned); err != nil {
+		return err
+	}
+	if err := removeAny(name); err != nil {
+		return err
+	}
+	return os.Symlink(where, name)
+}
+
+// link makes name another name for target. Both are in one write root when
+// they are linked: a link across roots would tie a workspace to a file
+// outside it, so that is a copy, as is one the file system refuses. A
+// protected target is never linked, which would give a run a way to write
+// it: name is a copy of it while the run left it as the host has it. A
+// second name for a symbolic link is another symbolic link. GNU tar sends a
+// path it is given twice as a link to itself, which says nothing new. lost
+// says why the content can't be had.
+func (l linker) link(name, target string, mode fs.FileMode, mtime time.Time) (lost, err error) {
+	gone := func(why string) (error, error) {
+		return fmt.Errorf("%s was not brought back: it is a hard link to %s, %s", name, target, why), nil
+	}
+	if name == target {
+		return nil, nil
+	}
+	if where, ok := l.symlinks[target]; ok {
+		return nil, l.symlink(name, where)
+	}
+	sum, kept := l.kept[target]
+	switch {
+	case l.placed[target]:
+		// Nothing on the way to it may have become a link since.
+		if err := safeParent(target, l.write, l.pinned); err != nil {
+			return nil, err
+		}
+	case !kept:
+		return gone("which the archive doesn't have")
+	}
+	from, err := os.Lstat(target)
+	if err != nil || !from.Mode().IsRegular() {
+		return gone("which is not a file on this host")
+	}
+	if kept {
+		if have, err := fileSum(target); err != nil || have != sum {
+			return gone("a protected file that is not as the run had it")
+		}
+	}
+	if err := safeParent(name, l.write, l.pinned); err != nil {
+		return nil, err
+	}
+	if !kept && slices.ContainsFunc(l.write, func(root string) bool {
+		return extension.Within(name, []string{root}) && extension.Within(target, []string{root})
+	}) {
+		if fi, err := os.Lstat(name); err == nil && os.SameFile(fi, from) {
+			return nil, nil
+		}
+		tmp := filepath.Join(filepath.Dir(name), ".open-conduit-link.tmp")
+		_ = os.Remove(tmp)
+		if os.Link(target, tmp) == nil {
+			if fi, err := os.Lstat(name); err == nil && fi.IsDir() {
+				if err := os.RemoveAll(name); err != nil {
+					return nil, errors.Join(err, os.Remove(tmp))
+				}
+			}
+			if err := os.Rename(tmp, name); err != nil {
+				return nil, errors.Join(err, os.Remove(tmp))
+			}
+			return nil, nil
+		}
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return nil, writeFile(name, f, mode, mtime, "")
+}
+
+// fileSum is a file's SHA-256.
+func fileSum(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	content := sha256.New()
+	if _, err := io.Copy(content, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(content.Sum(nil)), nil
 }
 
 // safeParent checks every directory from path's write root down to its
@@ -396,13 +529,12 @@ func renamed(archive io.Reader, rename func(string) string) (out io.Reader, done
 				return
 			}
 			dir := strings.HasSuffix(h.Name, "/")
-			name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "."), "/")
-			if !strings.HasPrefix(name, "/") {
-				name = "/" + name
-			}
-			h.Name = "." + rename(filepath.Clean(name))
+			h.Name = "." + rename(filepath.Clean(archived(h.Name)))
 			if dir {
 				h.Name += "/"
+			}
+			if h.Typeflag == tar.TypeLink {
+				h.Linkname = "." + rename(filepath.Clean(archived(h.Linkname)))
 			}
 			if err := tw.WriteHeader(h); err != nil {
 				pw.CloseWithError(err)

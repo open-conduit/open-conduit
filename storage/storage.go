@@ -16,6 +16,9 @@ var (
 	ErrInvalid   = errors.New("invalid record or transition")
 	ErrLeaseLost = errors.New("lease expired or superseded")
 	ErrClaimed   = errors.New("execution or work already claimed")
+	// ErrUnsupported refuses what this host or backend doesn't offer at all
+	// (a host with no artifact store): asking again can't cure it.
+	ErrUnsupported = errors.New("not supported by this store")
 	// ErrReadOnly refuses a write in a View.
 	ErrReadOnly = errors.New("write in a read-only view")
 	// ErrTransient aborts a transaction for a reason that says nothing

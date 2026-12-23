@@ -3735,6 +3735,9 @@
             },
             "type": "array"
           },
+          "output_error": {
+            "type": "string"
+          },
           "parked": {
             "type": "boolean"
           },

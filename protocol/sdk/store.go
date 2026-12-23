@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -704,7 +705,8 @@ var _ storage.Store = (*Store)(nil)
 
 // Artifacts is storage.Artifacts over the host's artifact.* methods: Create
 // writes in acknowledged chunks of at most protocol.MaxChunkBytes and Commit
-// publishes the immutable artifact. Open reads content the host lets the
+// publishes the immutable artifact. A host with no artifact store refuses
+// Create with storage.ErrUnsupported. Open reads content the host lets the
 // extension read (artifact.read): a file a toolbelt call it is serving
 // names (extension.CallFiles), while it serves that call; the host refuses
 // any other. Delete is host-only.
@@ -716,6 +718,9 @@ func NewArtifacts(h *Host) *Artifacts { return &Artifacts{h: h} }
 func (a *Artifacts) Create(ctx context.Context, mediaType string) (storage.ArtifactWriter, error) {
 	var created protocol.ArtifactCreateResult
 	if err := a.h.Call(ctx, "artifact.create", protocol.ArtifactCreateParams{MediaType: mediaType}, &created); err != nil {
+		if errors.Is(err, extension.ErrUnsupported) {
+			return nil, fmt.Errorf("%w: %w", storage.ErrUnsupported, err)
+		}
 		return nil, err
 	}
 	return &artifactWriter{h: a.h, ctx: ctx, id: created.Writer}, nil

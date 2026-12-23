@@ -58,6 +58,10 @@ type turnState struct {
 	// Presented are the inputs the open turn has been shown, so a later
 	// attempt shows only those it hasn't.
 	Presented []domain.ID `json:"presented,omitempty"`
+	// Taken are the inputs injected into the open turn. Core presents them
+	// to no later attempt once a reply has proved them taken in, so a
+	// conversation started afresh in the turn's middle is shown them again.
+	Taken []domain.Event `json:"taken,omitempty"`
 	// Nudged is true once the open turn was reminded to end itself.
 	Nudged bool `json:"nudged,omitempty"`
 	// Note is the last ended turn's summary, which a fresh conversation

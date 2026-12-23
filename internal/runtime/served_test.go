@@ -135,15 +135,15 @@ func TestScrubResult(t *testing.T) {
 		Outcome:   domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "said " + secret, Data: domain.Payload{Schema: "x.v1", Data: []byte(`{"log":"` + leaky.ID + `","note":"` + secret + `"}`)}},
 		Artifacts: []domain.ArtifactRef{leaky, clean, unreadable},
 	}
-	if out := scrubResult(ctx, a, in, nil); out.Outcome.Summary != in.Outcome.Summary || len(out.Artifacts) != 3 {
+	if out := scrubResult(ctx, a, storage.RetryPolicy{Attempts: 1}, in, nil); out.Outcome.Summary != in.Outcome.Summary || len(out.Artifacts) != 3 {
 		t.Fatalf("no values changed the result: %+v", out)
 	}
-	out := scrubResult(ctx, a, in, []string{secret})
+	out := scrubResult(ctx, a, storage.RetryPolicy{Attempts: 1}, in, []string{secret})
 	if strings.Contains(out.Outcome.Summary, secret) || strings.Contains(string(out.Outcome.Data.Data), secret) {
 		t.Fatalf("outcome kept the secret: %+v", out.Outcome)
 	}
-	if len(out.Artifacts) != 2 || out.Artifacts[1] != clean {
-		t.Fatalf("artifacts = %+v", out.Artifacts)
+	if len(out.Artifacts) != 2 || out.Artifacts[1] != clean || !strings.HasPrefix(out.OutputError, "1 of the turn's 3 artifacts") {
+		t.Fatalf("artifacts = %+v, output error %q", out.Artifacts, out.OutputError)
 	}
 	scrubbed := out.Artifacts[0]
 	if scrubbed.ID == leaky.ID || a.read(scrubbed.ID) != "printed "+Redacted+" here" {
@@ -159,11 +159,11 @@ func TestScrubResult(t *testing.T) {
 	b := &memArtifacts{content: map[string][]byte{}}
 	ref := b.put(t, secret)
 	b.failCreate = true
-	if out := scrubResult(ctx, b, extension.Result{Artifacts: []domain.ArtifactRef{ref}}, []string{secret}); len(out.Artifacts) != 0 {
+	if out := scrubResult(ctx, b, storage.RetryPolicy{Attempts: 1}, extension.Result{Artifacts: []domain.ArtifactRef{ref}}, []string{secret}); len(out.Artifacts) != 0 {
 		t.Fatalf("an unscrubbed artifact was published: %+v", out.Artifacts)
 	}
 	// Without an artifact store nothing can be checked, so nothing is published.
-	if out := scrubResult(ctx, nil, extension.Result{Artifacts: []domain.ArtifactRef{clean}}, []string{secret}); len(out.Artifacts) != 0 {
+	if out := scrubResult(ctx, nil, storage.RetryPolicy{Attempts: 1}, extension.Result{Artifacts: []domain.ArtifactRef{clean}}, []string{secret}); len(out.Artifacts) != 0 {
 		t.Fatalf("published unchecked: %+v", out.Artifacts)
 	}
 	// Live output is scrubbed in place.
@@ -210,7 +210,7 @@ func TestScrubbedHandleRepeats(t *testing.T) {
 	ref := a.put(t, "x secret-1")
 	inner := &repeatHandle{r: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}, Artifacts: []domain.ArtifactRef{ref}}}
 	h := &scrubbedHandle{RunHandle: inner, scrub: func(ctx context.Context, r extension.Result) extension.Result {
-		return scrubResult(ctx, a, r, []string{"secret-1"})
+		return scrubResult(ctx, a, storage.RetryPolicy{Attempts: 1}, r, []string{"secret-1"})
 	}}
 	first, _ := h.Wait(ctx)
 	again, _ := h.Wait(ctx)

@@ -78,16 +78,27 @@ func (p RetryPolicy) run(ctx context.Context, once func() error) error {
 		if final {
 			return err
 		}
-		if p.Backoff != nil {
-			if d := p.Backoff(n); d > 0 {
-				t := time.NewTimer(d)
-				select {
-				case <-ctx.Done():
-					t.Stop()
-					return err
-				case <-t.C:
-				}
-			}
+		if !p.wait(ctx, n) {
+			return err
 		}
+	}
+}
+
+// wait waits out the backoff after failure n, false when ctx ended first.
+func (p RetryPolicy) wait(ctx context.Context, n int) bool {
+	if p.Backoff == nil {
+		return true
+	}
+	d := p.Backoff(n)
+	if d <= 0 {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
 	}
 }

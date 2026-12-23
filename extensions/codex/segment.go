@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,7 +79,12 @@ func RunSegment(args []string) int {
 		for _, d := range digests {
 			_ = writeFile(filepath.Join(inbox, "taken", d), nil)
 		}
+		before := turnsStarted(filepath.Join(dir, eventsFile))
 		code = runTurn(dir, spec, thread, interjection(pending))
+		if code != 0 && turnsStarted(filepath.Join(dir, eventsFile)) == before {
+			// codex never took the events in: they stay pending.
+			return code
+		}
 		// The follow-up turn has had the events: acknowledge them, so the
 		// result proves consumption, whatever that turn's outcome.
 		for _, d := range digests {
@@ -125,6 +131,12 @@ func runTurn(dir string, spec segmentSpec, thread, message string) int {
 		return 127
 	}
 	return 0
+}
+
+// turnsStarted counts the turns codex says it started in an events file.
+func turnsStarted(path string) int {
+	b, _ := os.ReadFile(path)
+	return bytes.Count(b, []byte(`"turn.started"`))
 }
 
 // threadOf is the session `codex exec --json` started: its first

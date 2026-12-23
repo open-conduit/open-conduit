@@ -86,6 +86,10 @@ type Options struct {
 	Store storage.Store
 	// Artifacts receives each segment's transcript and log. Optional.
 	Artifacts storage.Artifacts
+	// PublishRetry is how long a failing artifact store is tried again for
+	// before a result is given without what it could not take (default
+	// storage.DefaultPublishRetry).
+	PublishRetry storage.RetryPolicy
 	// Driver is the segment driver's argv; the run directory is appended.
 	// Default: this executable's `segment` subcommand (RunSegment).
 	Driver []string
@@ -405,7 +409,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	if err != nil {
 		return e.preset(ctx, rn, "invalid_config", "the binding's playbook "+cfg.Playbook+" was not found")
 	}
-	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(r.Inputs))
+	inputs := r.Inputs
+	if thread == "" {
+		inputs = extension.MergeInputs(inputs, rec.Taken)
+	}
+	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
 	if remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
 	}
@@ -594,10 +602,12 @@ func (e *Executor) preset(ctx context.Context, rn *run, reason, summary string) 
 // presetWith is preset, saying whether trying again could help: a
 // misconfigured binding or resource fails the same way every time.
 func (e *Executor) presetWith(ctx context.Context, rn *run, reason, summary string, permanent bool) (extension.RunHandle, error) {
-	rn.permanent = permanent
 	out := domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary}
 	out.Data = resultData(ResultSchema, resultFields{Reason: reason})
-	if _, err := e.finalizeWith(ctx, rn, &out); err != nil {
+	if err := writeJSON(filepath.Join(rn.dir, presetFile), presetRecord{Outcome: out, Permanent: permanent}); err != nil {
+		return nil, err
+	}
+	if _, err := e.finalize(ctx, rn); err != nil {
 		return nil, err
 	}
 	e.register(rn)
@@ -801,7 +811,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return nil, err
 	}
 	if !alive {
-		if !exists(filepath.Join(dir, "exit")) && !exists(filepath.Join(dir, "stop.json")) {
+		if !exists(filepath.Join(dir, "exit")) && !exists(filepath.Join(dir, "stop.json")) && !exists(filepath.Join(dir, presetFile)) {
 			// A container's exit stands for the wrapper's lost one, once the
 			// host proves it is the container pinned.
 			if r.Context.Container == nil {

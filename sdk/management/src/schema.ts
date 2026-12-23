@@ -2306,6 +2306,7 @@ export interface components {
       container?: components["schemas"]["Container"];
       ended_at?: string;
       launch?: components["schemas"]["LaunchPhase"][];
+      output_error?: string;
       parked?: boolean;
       recovered?: boolean;
       relaunched?: boolean;

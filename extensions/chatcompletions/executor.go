@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -75,6 +76,10 @@ type Options struct {
 	StateDir string
 	// Artifacts receives each attempt's transcript. Optional.
 	Artifacts storage.Artifacts
+	// PublishRetry is how long a failing artifact store is tried again for
+	// before a result is given without what it could not take (default
+	// storage.DefaultPublishRetry).
+	PublishRetry storage.RetryPolicy
 	// HTTPClient makes the requests (default: one with no overall timeout;
 	// each request has the binding's timeout_seconds).
 	HTTPClient *http.Client
@@ -436,6 +441,7 @@ type data struct {
 	ToolCalls     int             `json:"tool_calls"`
 	Injected      injected        `json:"injected"`
 	Transcript    string          `json:"transcript,omitempty"`
+	ArtifactError string          `json:"artifact_error,omitempty"`
 	ContextTokens uint64          `json:"context_tokens,omitempty"`
 }
 
@@ -457,8 +463,8 @@ type attemptState struct {
 	d        data
 	consumed []domain.ID
 	// publish writes the conversation as the attempt's transcript, once
-	// there is one.
-	publish func() *domain.ArtifactRef
+	// there is one, or says why it could not.
+	publish func() (*domain.ArtifactRef, string)
 }
 
 func (s *attemptState) round(u roundUsage) {
@@ -552,7 +558,7 @@ func (e *Executor) attempt(ctx context.Context, rn *run, r extension.RunRequest)
 	notSaved := func() extension.Result {
 		return s.fail(rn, reasonState, stateDetail("the Work's conversation could not be saved", unsaved), nil, false)
 	}
-	s.publish = func() *domain.ArtifactRef { return e.transcript(ts.system, th.Messages) }
+	s.publish = func() (*domain.ArtifactRef, string) { return e.transcript(ts.system, th.Messages) }
 
 	// Begin or continue the turn.
 	if th.Open && len(th.Messages) > 0 && !th.Oversize {
@@ -702,6 +708,11 @@ func (e *Executor) begin(th *thread, s *attemptState, cfg Config, r extension.Ru
 		playbookText = text
 	}
 	ins := inputs(r)
+	if th.Open {
+		ins = extension.MergeInputs(ins, th.Taken)
+	} else {
+		th.Taken = nil
+	}
 	args, b := body(kind, expand(cfg.Args, r.Work), note, RenderEvents(ins))
 	if kind == kindStart || kind == kindHandoff {
 		th.restart()
@@ -825,6 +836,7 @@ func (e *Executor) fold(rn *run, th *thread) []domain.ID {
 	}
 	if len(fresh) > 0 {
 		th.Messages = append(th.Messages, Message{Role: "user", Content: interjection(fresh)})
+		th.Taken = append(th.Taken, fresh...)
 	}
 	return ids
 }
@@ -848,7 +860,7 @@ func (s *attemptState) end(rn *run, out callOutcome, th *thread) extension.Resul
 	rn.mu.Lock()
 	rn.closed = true
 	rn.mu.Unlock()
-	th.Open, th.Nudged, th.Presented = false, false, nil
+	th.Open, th.Nudged, th.Presented, th.Taken = false, false, nil, nil
 	th.Note = strings.TrimSpace(out.summary)
 	rn.ended = th
 	s.d.Status, s.d.Asks, s.d.Result = out.status, s.asks[out.status], out.result
@@ -909,7 +921,8 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	rn.mu.Unlock()
 	var artifacts []domain.ArtifactRef
 	if s.publish != nil {
-		if ref := s.publish(); ref != nil {
+		var ref *domain.ArtifactRef
+		if ref, s.d.ArtifactError = s.publish(); ref != nil {
 			s.d.Transcript = ref.ID
 			artifacts = []domain.ArtifactRef{*ref}
 		}
@@ -920,7 +933,7 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	}
 	raw, _ := json.Marshal(s.d)
 	o.Data = domain.Payload{Schema: schema, Data: raw}
-	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, Artifacts: artifacts}
+	res := extension.Result{Outcome: o, RetryHint: hint, Permanent: permanent, ConsumedInputs: s.consumed, Artifacts: artifacts, OutputError: s.d.ArtifactError}
 	u := &res.Usage
 	in, out, cached := s.d.Tokens.Input, s.d.Tokens.Output, s.d.Tokens.Cached
 	if len(s.d.Rounds) > 0 {
@@ -936,27 +949,24 @@ func (s *attemptState) result(rn *run, o domain.Outcome, hint *extension.RetryHi
 	return res
 }
 
-// transcript publishes the conversation as an artifact.
-func (e *Executor) transcript(system string, messages []Message) *domain.ArtifactRef {
+// transcript publishes the conversation as an artifact, trying a store that
+// fails again, or says why it could not.
+func (e *Executor) transcript(system string, messages []Message) (*domain.ArtifactRef, string) {
 	if e.o.Artifacts == nil || len(messages) == 0 {
-		return nil
+		return nil, ""
 	}
 	b := encodeTranscript(system, messages)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	w, err := e.o.Artifacts.Create(ctx, TranscriptMediaType)
-	if err != nil {
-		return nil
+	store := &storage.Publisher{Artifacts: e.o.Artifacts, Retry: e.o.PublishRetry}
+	ref, err := store.Publish(ctx, "the transcript", TranscriptMediaType, func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil })
+	switch {
+	case err == nil:
+		return &ref, ""
+	case ctx.Err() != nil:
+		return nil, "the transcript could not be stored: the artifact store did not answer"
 	}
-	if _, err := w.Write(b); err != nil {
-		_ = w.Close()
-		return nil
-	}
-	ref, err := w.Commit(ctx)
-	if err != nil {
-		return nil
-	}
-	return &ref
+	return nil, store.Err()
 }
 
 // encodeTranscript is the conversation in the transcript's form: one

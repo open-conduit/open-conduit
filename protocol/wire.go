@@ -928,6 +928,7 @@ type Result struct {
 	Outcome        Outcome          `json:"outcome"`
 	Usage          Usage            `json:"usage"`
 	Artifacts      []ArtifactRef    `json:"artifacts,omitempty"`
+	OutputError    string           `json:"output_error,omitempty"`
 	RetryAfter     bool             `json:"retry_after,omitempty"`
 	RetryResetAt   *time.Time       `json:"retry_reset_at,omitempty"`
 	Permanent      bool             `json:"permanent,omitempty"`
@@ -936,7 +937,7 @@ type Result struct {
 }
 
 func FromResult(r extension.Result) Result {
-	out := Result{Outcome: FromOutcome(r.Outcome), Usage: Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: fromArtifacts(r.Artifacts)}
+	out := Result{Outcome: FromOutcome(r.Outcome), Usage: Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: fromArtifacts(r.Artifacts), OutputError: r.OutputError}
 	if r.RetryHint != nil {
 		out.RetryAfter, out.RetryResetAt = true, r.RetryHint.ResetAt
 	}
@@ -950,7 +951,7 @@ func FromResult(r extension.Result) Result {
 	return out
 }
 func (r Result) Extension() extension.Result {
-	out := extension.Result{Outcome: r.Outcome.Domain(), Usage: extension.Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: toArtifacts(r.Artifacts)}
+	out := extension.Result{Outcome: r.Outcome.Domain(), Usage: extension.Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: toArtifacts(r.Artifacts), OutputError: r.OutputError}
 	if r.RetryAfter {
 		out.RetryHint = &extension.RetryHint{ResetAt: r.RetryResetAt}
 	}

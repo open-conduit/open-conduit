@@ -496,6 +496,9 @@ type Segment struct {
 	// park's or the attempt's final one (#592). The execution keeps them
 	// all (domain.Execution.AllArtifacts); this names the turn of each.
 	Artifacts []domain.ArtifactRef `json:",omitempty"`
+	// OutputError says what the segment's turn wrote that Artifacts leaves
+	// out, and why (extension.Result.OutputError).
+	OutputError string `json:",omitempty"`
 	// Launch is the segment's launch, phase by phase, as it went: each
 	// phase is recorded as it begins and again as it ends.
 	Launch []LaunchPhase `json:",omitempty"`
@@ -2019,7 +2022,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			if s.options.Artifacts != nil {
 				artifacts = releaseGuarded{s.options.Artifacts, s}
 			}
-			return scrubResult(ctx, artifacts, r, served.Values(id))
+			return scrubResult(ctx, artifacts, storage.DefaultPublishRetry, r, served.Values(id))
 		}}
 	}
 	attempt.Handle = handle
@@ -2303,7 +2306,7 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 		state.Excluded = excluded
 		state.LaunchState = "failed"
 		state.Result, state.landedAt = &result, s.now()
-		state.turnArtifacts(result.Artifacts)
+		state.turnOutput(result)
 		if err = putAttemptState(tx, state); err != nil {
 			return err
 		}
@@ -2491,7 +2494,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		state.Excluded = true
 		state.LaunchState = string(x.State)
 		state.Result, state.landedAt = &result, s.now()
-		state.turnArtifacts(result.Artifacts)
+		state.turnOutput(result)
 		if err = putAttemptState(tx, state); err != nil {
 			return err
 		}

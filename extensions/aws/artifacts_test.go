@@ -64,7 +64,7 @@ func fixtureKeys(context.Context) (Keys, error) {
 // testBackend copies in parts of 3 bytes above maxCopy, so a multipart
 // copy of the suite's small contents has several parts in flight.
 func testBackend(part, maxCopy int64) *artifactBackend {
-	return &artifactBackend{o: Options{Now: time.Now}, keys: fixtureKeys, part: part, maxCopy: maxCopy, copyPart: 3}
+	return &artifactBackend{o: Options{Now: time.Now, Backoff: func(int) time.Duration { return 0 }}, keys: fixtureKeys, part: part, maxCopy: maxCopy, copyPart: 3}
 }
 
 // testInstallation is the installation the tests claim stores for.

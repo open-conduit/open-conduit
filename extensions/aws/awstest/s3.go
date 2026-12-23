@@ -130,7 +130,11 @@ func (s *Server) s3(w http.ResponseWriter, r *http.Request, body []byte) {
 		parts[n] = part
 	case r.Method == http.MethodPost && uploadID != "":
 		parts, ok := s.uploads[uploadID]
-		if !ok || strings.Count(string(body), "<Part>") != len(parts) || s.started[uploadID].key != key {
+		if !ok {
+			s3Fail(w, 404, "NoSuchUpload")
+			return
+		}
+		if strings.Count(string(body), "<Part>") != len(parts) || s.started[uploadID].key != key {
 			s3Fail(w, 400, "InvalidPart")
 			return
 		}

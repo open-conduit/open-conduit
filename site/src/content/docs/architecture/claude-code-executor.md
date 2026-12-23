@@ -71,7 +71,7 @@ The outcome data schema is the binding's optional `status_schema`. The default i
 - `models`, `model_calls`, `tool_calls` and `tokens` (input, output, cache read, cache creation)
 - `limited` and `resets_at`
 - `exit_code` and `injected`
-- the `transcript` and `log` artifact IDs
+- the `transcript` and `log` artifact IDs, and `artifact_error` when the artifact store [would not take one](../shell-executor/#output-the-store-wont-take)
 - `workspace` `{ref, schema, data}`
 - `tasks_unwatched`: how many of the Work's [tasks](#background-tasks) were still running when the turn ended without parking on them, when any were
 
@@ -102,6 +102,7 @@ The end is fenced by the attempt's lease too. An epoch that lost the lease while
 
 The resume and handoff rules are:
 
+- Injected inputs that turns took in and then failed are kept in the record until a turn ends. A resumed session has them. A fresh one is shown them again with its inputs, since core presents a consumed input to no later attempt.
 - A session whose transcript exists in the workspace (`<config>/projects/<cwd with non-alphanumerics as ->/<session>.jsonl`) resumes, even when its first turn never ended.
 - A session with a handoff note that was never written starts afresh from the note.
 - A session is *large* when its last turn ended with more than `handoff_tokens` of context (default 400000; 0 turns this off). A large session starts a fresh session from the note, even while its cache is warm: one cache write of the small new context soon costs less than reading the large one on every call. The context is the last main-thread model call's input (cached or not) and output, from that message's `usage` in the stream-json output; a subagent's calls don't count.

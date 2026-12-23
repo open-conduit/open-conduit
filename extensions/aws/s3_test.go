@@ -23,7 +23,7 @@ func s3Harness(t *testing.T) (*s3Store, extension.BackupTarget, *awstest.Server)
 	fake.Now = func() time.Time { return at }
 	t.Cleanup(fake.Close)
 	fake.AddKey(FixtureKeyID, FixtureSecret, FixtureAccount, "arn:aws:iam::"+FixtureAccount+":user/open-conduit")
-	store := &s3Store{o: Options{Now: fake.Now}, keys: func(context.Context) (Keys, error) {
+	store := &s3Store{o: Options{Now: fake.Now, Backoff: func(int) time.Duration { return 0 }}, keys: func(context.Context) (Keys, error) {
 		return Keys{AccessKeyID: FixtureKeyID, SecretAccessKey: FixtureSecret}, nil
 	}}
 	raw, _ := json.Marshal(S3Config{Bucket: "backups", Region: FixtureRegion, Prefix: "oc/prod", Endpoint: fake.URL})

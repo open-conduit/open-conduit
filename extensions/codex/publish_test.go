@@ -1,0 +1,156 @@
+package codex_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extensions/codex"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// faultyArtifacts is a store that fails while down is above zero, once for
+// each count, after calling failed.
+type faultyArtifacts struct {
+	*memoryArtifacts
+	down   atomic.Int64
+	failed func()
+}
+
+func (s *faultyArtifacts) Create(ctx context.Context, media string) (storage.ArtifactWriter, error) {
+	if s.down.Load() > 0 {
+		s.down.Add(-1)
+		if s.failed != nil {
+			s.failed()
+		}
+		return nil, errors.New("s3 refused the call: SlowDown (503)")
+	}
+	return s.memoryArtifacts.Create(ctx, media)
+}
+
+// #1177: a turn whose output is cut off while it is published records
+// nothing, and one whose store stays down says what is missing. Either way a
+// later recovery publishes what is still there.
+func TestTurnOutputPublishedLater(t *testing.T) {
+	for _, cut := range []bool{true, false} {
+		f := newFixture(t)
+		art := &faultyArtifacts{memoryArtifacts: f.art}
+		art.down.Store(1000)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		if cut {
+			art.failed = cancel
+		}
+		executor := func() *codex.Executor {
+			return f.executorWith(func(o *codex.Options) {
+				o.Artifacts, o.PublishRetry = art, storage.RetryPolicy{Attempts: 2}
+			})
+		}
+		var saved domain.Payload
+		r := request("work-p", "exec-p", f.config(nil, nil))
+		r.PersistRecovery = func(p domain.Payload) error { saved = p; return nil }
+		handle, err := executor().Run(context.Background(), r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := handle.Wait(ctx)
+		if cut {
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("a cut-off wait gave %+v, %v", res, err)
+			}
+		} else if err != nil || data(t, res).Status != "review" || res.OutputError != "the transcript could not be stored: the artifact store failed" {
+			t.Fatalf("%v, outcome %+v, output error %q", err, res.Outcome, res.OutputError)
+		}
+		art.down.Store(0)
+		again, err := executor().Recover(context.Background(), r, saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res, err = again.Wait(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		d := data(t, res)
+		if d.Status != "review" || res.OutputError != "" || len(res.Artifacts) != 1 || !strings.Contains(string(f.art.data[d.Transcript]), "turn.completed") {
+			t.Fatalf("recovered result %+v, data %s", res, res.Outcome.Data.Data)
+		}
+	}
+}
+
+// failedFollowUp runs a turn whose follow-up on an injected Event fails.
+func failedFollowUp(t *testing.T, f *fixture, env map[string]string) (extension.RunRequest, extension.Result) {
+	t.Helper()
+	barrier := filepath.Join(f.fake, "go")
+	env["FAKE_BARRIER"] = barrier
+	e := f.executor()
+	r := request("work-k", "exec-k1", f.config(nil, env), domain.Event{ID: "first", Type: "github.comment.human", Data: domain.Payload{Data: json.RawMessage(`{"author":"alice","body":"please fix"}`)}})
+	handle, err := e.Run(context.Background(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitFile(filepath.Join(f.fake, "started-1")); err != nil {
+		t.Fatal(err)
+	}
+	more := domain.Event{ID: "more", Type: "github.comment.human", Data: domain.Payload{Data: json.RawMessage(`{"author":"bob","body":"also the footer"}`)}}
+	if err := e.Inject(context.Background(), "exec-k1", more); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(barrier, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := handle.Wait(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Outcome.Kind != domain.OutcomeFailed {
+		t.Fatalf("the follow-up didn't fail: %+v", res.Outcome)
+	}
+	return r, res
+}
+
+// #1177: a message a turn took in before it failed is core's no longer, so a
+// new thread is shown it again, until a turn ends.
+func TestNewThreadIsShownWhatAFailedTurnTookIn(t *testing.T) {
+	f := newFixture(t)
+	home := filepath.Join(f.fake, "home")
+	if err := os.WriteFile(filepath.Join(f.fake, "context"), []byte("250000"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r, res := failedFollowUp(t, f, map[string]string{"CODEX_HOME": home, "FAKE_FAIL_RESUMED": "started"})
+	if len(res.ConsumedInputs) != 1 {
+		t.Fatalf("consumed %v, want the message", res.ConsumedInputs)
+	}
+	lose := func() {
+		t.Helper()
+		if err := os.RemoveAll(home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lose()
+	r.Context.Config = f.config(nil, map[string]string{"CODEX_HOME": home})
+	r.Execution.ID, r.Execution.Attempt = "exec-k2", 2
+	run(t, f.executor(), r)
+	if in := f.read("stdin-3"); strings.Contains(f.read("call-3"), "\nresume\n") || strings.Count(in, "also the footer") != 1 || !strings.Contains(in, "please fix") {
+		t.Fatalf("the new thread's prompt:\n%s", in)
+	}
+	lose()
+	r.Execution.ID, r.Execution.Attempt = "exec-k3", 3
+	run(t, f.executor(), r)
+	if in := f.read("stdin-4"); strings.Contains(in, "also the footer") {
+		t.Fatalf("shown again after a turn ended:\n%s", in)
+	}
+}
+
+// #1177: codex that fails before its turn starts (it is signed out, say)
+// has not taken the message in, so it stays core's to present.
+func TestUnstartedFollowUpConsumesNothing(t *testing.T) {
+	if _, res := failedFollowUp(t, newFixture(t), map[string]string{"FAKE_FAIL_RESUMED": "early"}); len(res.ConsumedInputs) != 0 {
+		t.Fatalf("consumed %v by a turn that never started", res.ConsumedInputs)
+	}
+}

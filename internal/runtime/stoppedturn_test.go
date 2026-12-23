@@ -110,6 +110,31 @@ func TestProductionCollectStoppedWaitsOnceForTheStoppedTurn(t *testing.T) {
 	}
 }
 
+// #1177: a stopped turn whose output could not be stored says so on its
+// segment, though it has no artifacts to record.
+func TestProductionStoppedTurnSaysWhatItLost(t *testing.T) {
+	r := interruptFixture(t, domain.Capabilities{Inject: true, Interrupt: true}, "")
+	r.interruptRunning(t)
+	lost := extension.Result{Outcome: stoppedTranscript.Outcome, OutputError: "the log could not be stored"}
+	if ok, err := r.s.RecordStopped(context.Background(), r.attempt.Lease, lost); err != nil || !ok {
+		t.Fatalf("recorded %v, %v", ok, err)
+	}
+	if g := lastSegment(t, r.run(t)); g.ArtifactsPending || g.OutputError != lost.OutputError {
+		t.Fatalf("pending %v, output error %q", g.ArtifactsPending, g.OutputError)
+	}
+}
+
+// #1177: a turn that ended normally says on its segment what output it lost.
+func TestProductionEndedTurnSaysWhatItLost(t *testing.T) {
+	r := interruptFixture(t, domain.Capabilities{Inject: true, Interrupt: true}, "")
+	if err := r.s.Complete(context.Background(), r.attempt.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "done for now"}, OutputError: "the transcript could not be stored"}); err != nil {
+		t.Fatal(err)
+	}
+	if g := lastSegment(t, r.run(t)); g.OutputError != "the transcript could not be stored" {
+		t.Fatalf("output error %q", g.OutputError)
+	}
+}
+
 // TestProductionRecordStoppedNeedsAnEndedUnstoppedAttempt is the negative
 // control: a running attempt, another epoch's result and one that comes
 // after the stop is confirmed record nothing, and a confirmed stop leaves

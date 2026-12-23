@@ -26,7 +26,8 @@ import (
 // the segment driver reads what is pending, starts `codex exec resume`
 // with it (marking each event inbox/taken/<id digest> as it starts) and, once
 // that turn has run, acknowledges each event with
-// inbox/consumed/<id digest>. Beside each entry Inject writes the event
+// inbox/consumed/<id digest>, unless the turn failed before it started (codex
+// missing, or signed out), when the thread never had them. Beside each entry Inject writes the event
 // as the follow-up turn shows it (<order>-<id digest>.md), which a
 // container's driver reads in place of the .json. The result reports acknowledged events, and
 // only those core put in the inbox, as Result.ConsumedInputs. The inbox
@@ -128,15 +129,27 @@ func inboxEntries(dir string) ([]string, error) {
 // not delivered is ignored.
 func consumedInputs(runDir string) []domain.ID { return markedInputs(runDir, "consumed") }
 
-// markedInputs is the delivered events the driver has marked in any of the
-// inbox's marks directories, in delivery order.
+// consumedEvents are those events themselves.
+func consumedEvents(runDir string) []domain.Event { return markedEvents(runDir, "consumed") }
+
+// markedInputs are the IDs of markedEvents.
 func markedInputs(runDir string, marks ...string) []domain.ID {
+	var out []domain.ID
+	for _, ev := range markedEvents(runDir, marks...) {
+		out = append(out, ev.ID)
+	}
+	return out
+}
+
+// markedEvents is the delivered events the driver has marked in any of the
+// inbox's marks directories, in delivery order.
+func markedEvents(runDir string, marks ...string) []domain.Event {
 	dir := filepath.Join(runDir, inboxDir)
 	names, err := inboxEntries(dir)
 	if err != nil {
 		return nil
 	}
-	var out []domain.ID
+	var out []domain.Event
 	for _, name := range names {
 		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
 		if !slices.ContainsFunc(marks, func(mark string) bool { return exists(filepath.Join(dir, mark, digest)) }) {
@@ -146,7 +159,7 @@ func markedInputs(runDir string, marks ...string) []domain.ID {
 		if readJSON(filepath.Join(dir, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
 			continue
 		}
-		out = append(out, domain.ID(ev.ID))
+		out = append(out, ev.event())
 	}
 	return out
 }

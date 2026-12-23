@@ -2313,6 +2313,15 @@ func (r Run) TurnTimeLimit() bool {
 	return r.Interrupt != nil && r.Interrupt.Type == domain.TypeExecutionTimeout
 }
 
+// OutputError is what the run's latest turn wrote that its artifacts leave
+// out, and why; "" when nothing is missing.
+func (r Run) OutputError() string {
+	if n := len(r.Segments); n > 0 {
+		return r.Segments[n-1].OutputError
+	}
+	return ""
+}
+
 // Active is the run's active time as of now: ActiveMS plus the segment
 // running now, if any.
 func (r Run) Active(now time.Time) time.Duration {
@@ -2351,6 +2360,9 @@ type RunSegment struct {
 	// Artifacts are the ones the segment's turn published (its transcript,
 	// activity, ...); a run's own Artifacts are its last turn's.
 	Artifacts []Artifact `json:"artifacts,omitempty"`
+	// OutputError says what the turn wrote that Artifacts leaves out, and
+	// why (the artifact store stayed down).
+	OutputError string `json:"output_error,omitempty"`
 	// ArtifactsPending says the segment has ended but its artifacts may
 	// still come: the run ended while the turn ran (an interrupt, a
 	// cancel, a deadline) and its process is not yet confirmed stopped.

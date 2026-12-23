@@ -179,6 +179,7 @@ Host watch and telemetry events are extension adapters on the public observabili
 - attach containers (`attaches` in `GET /v1/runs`): each container an operator attached to the attempt's session in after it ended (`open-conduit container attach`), with when it was pinned and its plan, image and daemon, as a segment's container is shown ([attach in a container](../sandboxes/#attach-in-a-container)).
 - losses (`losses` in `GET /v1/runs`): work the attempt left in a workspace that went with its machine, with when the host learned of it, the workspace, its site, the reason and a line saying what was lost ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)). The last 20 are kept, and the TUI's run detail shows each on a `lost` line.
 - usage and input count
+- output a turn could not keep: a segment's `output_error` says what its turn wrote that its artifacts leave out, and why (the artifact store stayed down, or an artifact could not be cleared of served secrets). `GET /v1/runs/{id}` gives it, and the TUI's run detail and the web view's activity show it.
 - wait and wake links
 - the Work's retry eligibility when this is the latest failed attempt
 - retention status, and `dropped_artifacts`: IDs the attempt's results named whose content had already been released, so they were not attached

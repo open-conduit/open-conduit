@@ -62,6 +62,9 @@ const (
 type Options struct {
 	Now  func() time.Time
 	HTTP *http.Client
+	// Backoff is the wait after S3 fails a call for the nth time, before it
+	// is made again (default s3Backoff; tests).
+	Backoff func(n int) time.Duration
 	// Ambient replaces the daemon's ambient identity (tests).
 	Ambient func(profile string) func(context.Context) (Keys, error)
 	// Getenv replaces the package's environment, which the secret

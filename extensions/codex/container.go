@@ -47,6 +47,7 @@ turn() {
 thread() {
   sed -n 's/.*"type":"thread\.started".*"thread_id":"\([^"]*\)".*/\1/p;s/.*"thread_id":"\([^"]*\)".*"type":"thread\.started".*/\1/p' "$d/` + eventsFile + `" 2>/dev/null | head -n 1
 }
+started() { sed -n '/"turn\.started"/p' "$d/` + eventsFile + `" 2>/dev/null | wc -l; }
 turn "$d/` + promptFile + `" "$@"; c=$?
 n=0
 while :; do
@@ -69,7 +70,9 @@ while :; do
   } >"$d/` + followUpFile + `"
   mkdir -p "$d/` + inboxDir + `/taken"
   for g in $q; do : >"$d/` + inboxDir + `/taken/$g"; done
+  was=$(started)
   turn "$d/` + followUpFile + `" "$@"; c=$?
+  if [ "$c" -ne 0 ] && [ "$(started)" = "$was" ]; then exit "$c"; fi
   for g in $q; do : >"$d/` + inboxDir + `/consumed/$g"; done
   n=$((n+1))
 done`
