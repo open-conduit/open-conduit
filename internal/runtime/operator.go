@@ -504,6 +504,40 @@ func RecordAttachInTx(tx storage.Tx, execution domain.ID, pin extension.Containe
 	return putAttemptState(tx, state)
 }
 
+// MaxLosses bounds the losses an attempt's history keeps, and
+// maxLossSummary the length of what a provider says of each.
+const (
+	MaxLosses      = 20
+	maxLossSummary = 500
+)
+
+// WorkspaceLoss is work that went with an attempt's resource, and when the
+// host learned of it.
+type WorkspaceLoss struct {
+	At              time.Time
+	Ref, Site       string
+	Reason, Summary string
+}
+
+// RecordLossInTx records what an attempt lost with its resource's site, for
+// history. A loss whose owner names another Work or scope than the
+// attempt's is storage.ErrNotFound: a provider can't write on a run it
+// never served.
+func RecordLossInTx(tx storage.Tx, now time.Time, loss extension.ResourceLoss) error {
+	state, err := attemptState(tx, loss.Owner.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if state.WorkID != loss.Owner.WorkID || state.ScopeID != loss.Owner.ScopeID {
+		return storage.ErrNotFound
+	}
+	state.Losses = append(state.Losses, WorkspaceLoss{At: now.UTC(), Ref: loss.Ref, Site: loss.Site, Reason: loss.Reason, Summary: extension.Clip(loss.Summary, maxLossSummary)})
+	if n := len(state.Losses); n > MaxLosses {
+		state.Losses = state.Losses[n-MaxLosses:]
+	}
+	return putAttemptState(tx, state)
+}
+
 // AttemptStateInTx exposes an attempt's trusted scheduling record (executor
 // registration, binding and generation) to composition and management.
 func AttemptStateInTx(tx storage.Tx, execution domain.ID) (AttemptState, error) {

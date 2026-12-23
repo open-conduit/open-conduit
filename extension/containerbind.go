@@ -1094,6 +1094,23 @@ func RemoveContainers(ctx context.Context, p ContainerProvider, owner ResourceOw
 	return errors.Join(errs...)
 }
 
+// ContainersStopped returns nil once no container of owner runs, and
+// ErrContainerRunning while one does. It removes nothing: the host asks it
+// in place of RemoveContainers for a resource at a site, which has to be
+// released before the container goes, since the site may go with it.
+func ContainersStopped(ctx context.Context, p ContainerProvider, owner ResourceOwner) error {
+	listed, err := p.List(ctx, owner)
+	if err != nil {
+		return err
+	}
+	for _, st := range listed {
+		if st.Running {
+			return fmt.Errorf("%w: %s", ErrContainerRunning, st.Ref.ID)
+		}
+	}
+	return nil
+}
+
 // ContainerMounts are the host paths live containers of owner mount, for a
 // resource sweep's in-use check. A listing that fails is an error.
 func ContainerMounts(ctx context.Context, p ContainerProvider, owner ResourceOwner) ([]string, error) {
@@ -1193,6 +1210,15 @@ const reconcileStopGrace = 10 * time.Second
 // (RemoveContainer); one that can't be collected stays, and is an error.
 // It returns how many entries it removed.
 func ReconcileHostContainers(ctx context.Context, p ContainerProvider, hosts ContainerHosts, keep func([]domain.ID) (map[domain.ID]ContainerKeep, error)) (int, error) {
+	return ReconcileLeavingContainers(ctx, p, hosts, keep, nil)
+}
+
+// ReconcileLeavingContainers is ReconcileHostContainers, calling leaving,
+// when set, once with the executions whose containers it is about to
+// remove, after stopping those still running and before removing any. The
+// host lets resource providers settle what they have at the containers'
+// sites then, because removing one may destroy its machine.
+func ReconcileLeavingContainers(ctx context.Context, p ContainerProvider, hosts ContainerHosts, keep func([]domain.ID) (map[domain.ID]ContainerKeep, error), leaving func([]domain.ID)) (int, error) {
 	listed, err := p.List(ctx, ResourceOwner{})
 	if err != nil {
 		return 0, err
@@ -1215,6 +1241,8 @@ func ReconcileHostContainers(ctx context.Context, p ContainerProvider, hosts Con
 	}
 	removed := 0
 	var errs []error
+	var going []ContainerRef
+	var executions []domain.ID
 	for _, st := range listed {
 		id := domain.ID(st.Ref.Labels[ContainerLabelExecution])
 		label := st.Ref.Labels[ContainerLabelHost]
@@ -1229,14 +1257,26 @@ func ReconcileHostContainers(ctx context.Context, p ContainerProvider, hosts Con
 			continue
 		}
 		// A running one is stopped before it is collected, so what it
-		// wrote comes back as it would from a stop.
-		if Collects(p) && st.Running {
+		// wrote comes back as it would from a stop. So is one at a
+		// placement, so nothing still writes in a workspace there while
+		// its provider settles it.
+		_, places := p.(ContainerPlacer)
+		if st.Running && (Collects(p) || places && leaving != nil) {
 			if err := p.Stop(ctx, st.Ref, reconcileStopGrace); err != nil {
 				errs = append(errs, err)
 				continue
 			}
 		}
-		if err := RemoveContainer(ctx, p, st.Ref); err != nil {
+		going = append(going, st.Ref)
+		if !slices.Contains(executions, id) {
+			executions = append(executions, id)
+		}
+	}
+	if leaving != nil && len(going) > 0 {
+		leaving(executions)
+	}
+	for _, ref := range going {
+		if err := RemoveContainer(ctx, p, ref); err != nil {
 			errs = append(errs, err)
 			continue
 		}

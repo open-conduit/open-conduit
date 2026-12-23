@@ -2081,6 +2081,32 @@
         ],
         "type": "object"
       },
+      "Loss": {
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "site": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "reason",
+          "ref",
+          "site"
+        ],
+        "type": "object"
+      },
       "ManagementGrant": {
         "properties": {
           "role": {
@@ -3293,6 +3319,12 @@
           },
           "lease": {
             "$ref": "#/components/schemas/Lease"
+          },
+          "losses": {
+            "items": {
+              "$ref": "#/components/schemas/Loss"
+            },
+            "type": "array"
           },
           "outcome": {
             "$ref": "#/components/schemas/Outcome"

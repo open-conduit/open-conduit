@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +27,16 @@ import (
 // can't be reached, or its provider can't name it any more. A command that
 // ran and failed is not an error but a SiteResult with its exit code.
 var ErrSiteUnavailable = errors.New("site unavailable")
+
+// ErrSiteGone means a site is gone for good, with everything on it: its
+// provider knows the machine was destroyed and never gives the placement
+// again. It is also ErrSiteUnavailable, for a caller that only asks whether
+// the command ran. A resource provider told it has nothing left to clean up
+// there and settles what it kept (ResourceReport.Lost), where plain
+// ErrSiteUnavailable is worth another try. A provider that can't tell a
+// destroyed machine from one it can't reach, or a placement it never gave,
+// answers ErrSiteUnavailable.
+var ErrSiteGone = fmt.Errorf("%w: it is gone for good", ErrSiteUnavailable)
 
 // SiteCommand is one command to run at a site: its argv, the directory it
 // runs in ("" for the site's home), its environment (nothing of the site's
@@ -89,7 +100,9 @@ type Placement struct {
 //     ErrSandboxUnavailable.
 //   - SiteRun runs a command at a placement Place gave, for any binding
 //     that uses the provider, after the execution too (a reconcile). A
-//     placement the provider can't name or reach is ErrSiteUnavailable.
+//     placement the provider can't name or reach is ErrSiteUnavailable;
+//     one whose machine it knows was destroyed (with the run's container,
+//     say) is ErrSiteGone, which it goes on answering.
 //
 // Plan then plans on ContainerPolicy.Placement, and the container Create
 // makes there reports the placement's Daemon.
@@ -171,7 +184,8 @@ func layered(layer map[string]string, env []string) []string {
 // gave the resource provider's type in an acquisition, of a container
 // provider a binding still pairs with that type, and refuses any other
 // with ErrSiteUnavailable, as it does a site whose provider can't be
-// reached.
+// reached. A site whose provider says it is gone for good answers a command
+// with ErrSiteGone.
 type SiteResolver func(ctx context.Context, id string) (Site, error)
 
 // ResourceSiteUser is an optional ResourceProvider capability: one that

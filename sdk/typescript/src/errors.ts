@@ -28,6 +28,7 @@ export const Code = {
   ContainerRunning: "container_running",
   ContainerUnconfirmed: "container_unconfirmed",
   SiteUnavailable: "site_unavailable",
+  SiteGone: "site_gone",
   NoCapacity: "no_capacity",
   RetryAfter: "retry_after",
   Reentrant: "reentrant_call",

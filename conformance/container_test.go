@@ -230,11 +230,14 @@ func TestCheckContainerCollector(t *testing.T) {
 type memPlacer struct {
 	*memContainers
 	placed    map[string]bool
+	destroyed map[string]bool
 	plannedAt string
 }
 
+func (m *memPlacer) destroy(id string) error { m.destroyed[id] = true; return nil }
+
 func newMemPlacer() *memPlacer {
-	return &memPlacer{memContainers: &memContainers{containers: map[string]extension.ContainerState{}}, placed: map[string]bool{}}
+	return &memPlacer{memContainers: &memContainers{containers: map[string]extension.ContainerState{}}, placed: map[string]bool{}, destroyed: map[string]bool{}}
 }
 
 func (m *memPlacer) Place(_ context.Context, _ extension.ResourceOwner, _ extension.ContainerPolicy, prefer string) (extension.Placement, error) {
@@ -247,6 +250,9 @@ func (m *memPlacer) Place(_ context.Context, _ extension.ResourceOwner, _ extens
 }
 
 func (m *memPlacer) SiteRun(ctx context.Context, placement string, cmd extension.SiteCommand) (extension.SiteResult, error) {
+	if m.destroyed[placement] {
+		return extension.SiteResult{}, extension.ErrSiteGone
+	}
 	if !m.placed[placement] {
 		return extension.SiteResult{}, extension.ErrSiteUnavailable
 	}
@@ -315,6 +321,28 @@ func (r runsAnywhere) SiteRun(ctx context.Context, _ string, cmd extension.SiteC
 	return extension.SiteResult{}, extension.ErrSiteUnavailable
 }
 
+// goneIsUnavailable never says a machine is gone for good.
+type goneIsUnavailable struct{ *memPlacer }
+
+func (g goneIsUnavailable) SiteRun(ctx context.Context, at string, cmd extension.SiteCommand) (extension.SiteResult, error) {
+	r, err := g.memPlacer.SiteRun(ctx, at, cmd)
+	if errors.Is(err, extension.ErrSiteGone) {
+		err = extension.ErrSiteUnavailable
+	}
+	return r, err
+}
+
+// unknownIsGone says a placement it never gave is gone for good.
+type unknownIsGone struct{ *memPlacer }
+
+func (u unknownIsGone) SiteRun(ctx context.Context, at string, cmd extension.SiteCommand) (extension.SiteResult, error) {
+	r, err := u.memPlacer.SiteRun(ctx, at, cmd)
+	if errors.Is(err, extension.ErrSiteUnavailable) {
+		err = extension.ErrSiteGone
+	}
+	return r, err
+}
+
 // ignoresDir runs every command in the site's home.
 type ignoresDir struct{ *memPlacer }
 
@@ -353,8 +381,11 @@ func TestCheckContainerCapacity(t *testing.T) {
 
 func TestCheckContainerPlacer(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
-	fixture := func(p placer) PlacerFixture { return PlacerFixture{Provider: p, Dir: dir} }
-	if err := CheckContainerPlacer(fixture(newMemPlacer())); err != nil {
+	fixture := func(p placer, m *memPlacer) PlacerFixture {
+		return PlacerFixture{Provider: p, Dir: dir, Destroy: m.destroy}
+	}
+	m := newMemPlacer()
+	if err := CheckContainerPlacer(fixture(m, m)); err != nil {
 		t.Fatalf("a placer that keeps the contract fails: %v", err)
 	}
 	for name, broken := range map[string]func(*memPlacer) placer{
@@ -363,8 +394,11 @@ func TestCheckContainerPlacer(t *testing.T) {
 		"created elsewhere than placed":      func(m *memPlacer) placer { return createsElsewhere{m} },
 		"runs at a placement it never gave":  func(m *memPlacer) placer { return runsAnywhere{m} },
 		"the command's directory is ignored": func(m *memPlacer) placer { return ignoresDir{m} },
+		"a destroyed machine is unavailable": func(m *memPlacer) placer { return goneIsUnavailable{m} },
+		"an unknown placement is gone":       func(m *memPlacer) placer { return unknownIsGone{m} },
 	} {
-		if err := CheckContainerPlacer(fixture(broken(newMemPlacer()))); err == nil {
+		m := newMemPlacer()
+		if err := CheckContainerPlacer(fixture(broken(m), m)); err == nil {
 			t.Errorf("%s: the suite passed a placer that breaks the contract", name)
 		}
 	}

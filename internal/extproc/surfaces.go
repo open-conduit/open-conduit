@@ -989,6 +989,9 @@ func (p *remoteProvider) Reconcile(ctx context.Context, status extension.Resourc
 	if err := p.r.p.Call(ctx, "provider.reconcile", protocol.ProviderReconcileParams{Type: p.typ, Reconcile: id}, &out); err != nil {
 		return extension.ResourceReport{}, err
 	}
+	if out.Failed {
+		return out.Extension(), errors.New("the pass failed for some of the provider's leases")
+	}
 	return out.Extension(), nil
 }
 

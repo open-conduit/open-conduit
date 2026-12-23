@@ -155,6 +155,13 @@ func Detail(r client.Run, attempts []client.Run, now time.Time) string {
 		}
 		line("workspace", v)
 	}
+	for _, l := range r.Losses {
+		v := l.Summary
+		if v == "" {
+			v = l.Reason + " work went with " + l.Site
+		}
+		line("lost", v)
+	}
 	// The sandbox each segment ran under, once per change of plan.
 	var last string
 	for _, g := range r.Segments {

@@ -514,6 +514,17 @@ test("reconcile and sweep read owner status from the host while they run", async
             retainUntil: new Date("2026-11-01T00:00:00Z"),
           },
         ],
+        lost: [
+          {
+            owner,
+            ref: "r",
+            mode: "fresh",
+            site: "pool/m1",
+            reason: "unpushed",
+            summary: "lost 1 unpushed commit",
+          },
+        ],
+        gone: ["pool/m1"],
       }),
     }),
   );
@@ -531,6 +542,17 @@ test("reconcile and sweep read owner status from the host while they run", async
         retain_until: "2026-11-01T00:00:00.000Z",
       },
     ],
+    lost: [
+      {
+        owner,
+        ref: "r",
+        mode: "fresh",
+        site: "pool/m1",
+        reason: "unpushed",
+        summary: "lost 1 unpushed commit",
+      },
+    ],
+    gone: ["pool/m1"],
   });
 });
 

@@ -186,6 +186,8 @@ export interface PlacerFixture {
   dir: string;
   /** What a command run in dir reports as its directory there; dir itself when left out. */
   pwd?: string;
+  /** Destroys a placement's machine, for a provider that can say one is gone for good. */
+  destroy?: (placement: string) => void | Promise<void>;
 }
 
 /**
@@ -194,7 +196,8 @@ export interface PlacerFixture {
  * preferring it gives it back; a command runs there in its directory,
  * with its environment and stdin, and one that fails is its exit code,
  * not an error; a placement the provider can't name is site_unavailable;
- * and a container planned at the placement is created on its daemon.
+ * a container planned at the placement is created on its daemon; and one
+ * whose machine was destroyed is site_gone, each time it is asked.
  */
 export async function checkContainerPlacer(f: PlacerFixture): Promise<void> {
   const p = f.provider;
@@ -264,6 +267,19 @@ export async function checkContainerPlacer(f: PlacerFixture): Promise<void> {
       fail(
         `created on ${show(created.daemon)}, not at the placement's ${show(at.daemon)}`,
       );
+    if (!f.destroy) return;
+    await f.destroy(at.id);
+    for (let i = 0; i < 2; i++) {
+      const gone = await p
+        .siteRun(at.id, { argv: ["/bin/sh", "-c", "true"] })
+        .then(
+          () => "no error",
+          (err: unknown) =>
+            (err as { code?: string }).code === "site_gone" ? "" : String(err),
+        );
+      if (gone !== "")
+        fail(`site run at a destroyed machine: ${gone}, want site_gone`);
+    }
   } finally {
     await p.remove(created.ref).catch(() => undefined);
   }

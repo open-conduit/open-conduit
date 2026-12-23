@@ -2666,6 +2666,7 @@ export class TestHost {
           work_done: st.workDone ?? false,
           work_succeeded: st.workSucceeded ?? false,
           ...(st.mounts?.length ? { mounts: st.mounts } : {}),
+          ...(st.siteLeaving ? { site_leaving: true } : {}),
         };
       }
       case "site.run": {

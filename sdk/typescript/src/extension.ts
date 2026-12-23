@@ -706,7 +706,8 @@ export interface ForwardMaterial {
  * policy, Code.SandboxUnavailable when the provider can't run the launch,
  * Code.NoCapacity (with resetAt when known) when it has no room now, and
  * Code.SiteUnavailable from siteRun for a placement it can't name or
- * reach. Anything else thrown crosses as internal, which the host treats
+ * reach, or Code.SiteGone, from then on, for one whose machine it knows was
+ * destroyed. Anything else thrown crosses as internal, which the host treats
  * as the container being unavailable, so nothing runs.
  *
  * The optional capabilities are declared by being given: forward names

@@ -148,9 +148,17 @@ type lease struct {
 	// ending, so it goes whatever it holds.
 	NextAttempt   time.Time `json:"next_attempt,omitempty"`
 	RetentionOver bool      `json:"retention_over,omitempty"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
-	RetainUntil   time.Time `json:"retain_until,omitempty"`
+	// Checked is what a site lease's workspace held when it was last
+	// looked at before its site might go, nil when it hasn't been. Leaving
+	// says the site might have gone since, so Reconcile asks. SiteGone says
+	// it has, while the Work the lease is of goes on: nothing is there any
+	// more, and the Work's next attempt makes the workspace elsewhere.
+	Checked     *siteCheck `json:"checked,omitempty"`
+	Leaving     bool       `json:"site_leaving,omitempty"`
+	SiteGone    bool       `json:"site_gone,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	RetainUntil time.Time  `json:"retain_until,omitempty"`
 }
 
 // workspace is Resource.Data (WorkspaceSchema).
@@ -887,12 +895,18 @@ func (p *Provider) Reconcile(ctx context.Context, status extension.ResourceStatu
 	}
 	var errs []error
 	for _, l := range all {
-		if ctx.Err() != nil {
-			return report, ctx.Err()
+		// Cut short, the pass still reports what it found lost: the leases
+		// that said so are dropped.
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
 		}
 		if err := p.reconcileOne(ctx, l.Ref, status, &report); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := p.forgetSites(&report); err != nil {
+		errs = append(errs, err)
 	}
 	return report, errors.Join(errs...)
 }
@@ -934,6 +948,12 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 		}
 		report.Removed++
 		return p.drop(l.Ref)
+	}
+	if l.Site != "" {
+		status = askedOnce(status)
+		if settled, err := p.settleSite(ctx, &l, status, report); settled || err != nil {
+			return err
+		}
 	}
 	switch l.State {
 	case stateRetained:
@@ -981,12 +1001,12 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 	case extension.ResourceWork, ModeClone:
 		switch {
 		case !st.Known:
-			return retain("owner_unknown")
+			return p.retainChecked(ctx, &l, "owner_unknown", retain, report)
 		case st.WorkDone && st.WorkSucceeded && l.State != stateAcquiring:
 			report.Released++
 			return remove()
 		case st.WorkDone:
-			return retain("failed_work")
+			return p.retainChecked(ctx, &l, "failed_work", retain, report)
 		}
 	}
 	report.Active++

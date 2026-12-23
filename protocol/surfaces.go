@@ -313,7 +313,7 @@ type AcquireSite struct {
 // Type (extension.SiteResolver): one it gave the resource type in an
 // acquisition, of a container provider a binding still pairs with it,
 // with no toolbelt. A site the host can't
-// run at is CodeSiteUnavailable.
+// run at is CodeSiteUnavailable, and one gone for good CodeSiteGone.
 type SiteRunParams struct {
 	Type    string      `json:"type"`
 	Call    string      `json:"call,omitempty"`
@@ -338,17 +338,40 @@ type ResourceReport struct {
 	Removed   int                   `json:"removed"`
 	Retained  int                   `json:"retained"`
 	Attention []ResourceLeaseReport `json:"attention,omitempty"`
+	// Lost and Gone are extension.ResourceReport's.
+	Lost []ResourceLoss `json:"lost,omitempty"`
+	Gone []string       `json:"gone,omitempty"`
+	// Failed says the pass also failed for some leases. What it lost is
+	// said only once, so the report crosses with the failure.
+	Failed bool `json:"failed,omitempty"`
+}
+
+// ResourceLoss is work that went with a resource's site
+// (extension.ResourceLoss).
+type ResourceLoss struct {
+	Owner   ResourceOwner `json:"owner"`
+	Ref     string        `json:"ref"`
+	Mode    string        `json:"mode"`
+	Site    string        `json:"site"`
+	Reason  string        `json:"reason"`
+	Summary string        `json:"summary,omitempty"`
 }
 
 func FromReport(r extension.ResourceReport) ResourceReport {
-	out := ResourceReport{Active: r.Active, Released: r.Released, Removed: r.Removed, Retained: r.Retained}
+	out := ResourceReport{Active: r.Active, Released: r.Released, Removed: r.Removed, Retained: r.Retained, Gone: r.Gone}
+	for _, l := range r.Lost {
+		out.Lost = append(out.Lost, ResourceLoss{Owner: FromOwner(l.Owner), Ref: l.Ref, Mode: l.Mode, Site: l.Site, Reason: l.Reason, Summary: l.Summary})
+	}
 	for _, a := range r.Attention {
 		out.Attention = append(out.Attention, ResourceLeaseReport{Ref: a.Ref, Mode: a.Mode, State: a.State, Code: a.Code, RetainUntil: a.RetainUntil})
 	}
 	return out
 }
 func (r ResourceReport) Extension() extension.ResourceReport {
-	out := extension.ResourceReport{Active: r.Active, Released: r.Released, Removed: r.Removed, Retained: r.Retained}
+	out := extension.ResourceReport{Active: r.Active, Released: r.Released, Removed: r.Removed, Retained: r.Retained, Gone: r.Gone}
+	for _, l := range r.Lost {
+		out.Lost = append(out.Lost, extension.ResourceLoss{Owner: l.Owner.Extension(), Ref: l.Ref, Mode: l.Mode, Site: l.Site, Reason: l.Reason, Summary: l.Summary})
+	}
 	for _, a := range r.Attention {
 		out.Attention = append(out.Attention, extension.ResourceLeaseReport{Ref: a.Ref, Mode: a.Mode, State: a.State, Code: a.Code, RetainUntil: a.RetainUntil})
 	}
@@ -370,13 +393,16 @@ type OwnerStatus struct {
 	// Mounts are the host paths live containers hold, so a sweep keeps a
 	// resource beneath or holding one (extension.ResourceOwnerStatus).
 	Mounts []string `json:"mounts,omitempty"`
+	// SiteLeaving says the owner's container at a site is about to be
+	// removed, and the site may go with it.
+	SiteLeaving bool `json:"site_leaving,omitempty"`
 }
 
 func FromOwnerStatus(s extension.ResourceOwnerStatus) OwnerStatus {
-	return OwnerStatus{Known: s.Known, ExecutionDone: s.ExecutionDone, ExecutionSucceeded: s.ExecutionSucceeded, WorkDone: s.WorkDone, WorkSucceeded: s.WorkSucceeded, Mounts: s.Mounts}
+	return OwnerStatus{Known: s.Known, ExecutionDone: s.ExecutionDone, ExecutionSucceeded: s.ExecutionSucceeded, WorkDone: s.WorkDone, WorkSucceeded: s.WorkSucceeded, Mounts: s.Mounts, SiteLeaving: s.SiteLeaving}
 }
 func (s OwnerStatus) Extension() extension.ResourceOwnerStatus {
-	return extension.ResourceOwnerStatus{Known: s.Known, ExecutionDone: s.ExecutionDone, ExecutionSucceeded: s.ExecutionSucceeded, WorkDone: s.WorkDone, WorkSucceeded: s.WorkSucceeded, Mounts: s.Mounts}
+	return extension.ResourceOwnerStatus{Known: s.Known, ExecutionDone: s.ExecutionDone, ExecutionSucceeded: s.ExecutionSucceeded, WorkDone: s.WorkDone, WorkSucceeded: s.WorkSucceeded, Mounts: s.Mounts, SiteLeaving: s.SiteLeaving}
 }
 
 // ProviderReconcileParams carries the reconcile ID the extension quotes in
@@ -1799,7 +1825,8 @@ func (r SiteResult) Extension() extension.SiteResult {
 // ContainerProviderSiteRunParams asks a provider declared with place to
 // run a command at one of its placements
 // (container_provider.site_run; extension.ContainerPlacer.SiteRun). A
-// placement it can't name or reach is CodeSiteUnavailable.
+// placement it can't name or reach is CodeSiteUnavailable, and one whose
+// machine was destroyed CodeSiteGone.
 type ContainerProviderSiteRunParams struct {
 	Type      string      `json:"type"`
 	Placement string      `json:"placement"`

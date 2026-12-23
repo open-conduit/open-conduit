@@ -140,10 +140,12 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return out.Extension(), err
 		}
 		rep, err := prov.Reconcile(ctx, status)
-		if err != nil {
+		if err != nil && len(rep.Lost)+len(rep.Gone) == 0 {
 			return nil, err
 		}
-		return protocol.FromReport(rep), nil
+		out := protocol.FromReport(rep)
+		out.Failed = err != nil
+		return out, nil
 	case "provider.sweep":
 		var p protocol.ProviderReconcileParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

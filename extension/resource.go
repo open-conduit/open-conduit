@@ -151,6 +151,13 @@ type ResourceOwnerStatus struct {
 	// process table (a container) holds. A resource beneath or holding one
 	// is in use.
 	Mounts []string
+	// SiteLeaving says the host is about to remove the container the
+	// owner's run had at a site, and the machine may go with it: this is
+	// the provider's last sure chance to look at what it has there. A
+	// provider that keeps resources at sites settles or inspects the
+	// owner's now, so it can say what was lost if the site is then
+	// ErrSiteGone. The host doesn't wait for more than this one pass.
+	SiteLeaving bool
 }
 
 // ResourceStatusFunc reports owner status from trusted durable state.
@@ -162,10 +169,33 @@ type ResourceLeaseReport struct {
 	RetainUntil            time.Time
 }
 
-// ResourceReport summarizes one reconcile pass.
+// Reasons a ResourceLoss gives.
+const (
+	LossUncommitted = "uncommitted" // changes that were never committed
+	LossUnpushed    = "unpushed"    // commits no other copy has
+	LossUnreadable  = "unreadable"  // the provider couldn't read what was there
+	LossUnchecked   = "unchecked"   // it went before the provider could look
+)
+
+// ResourceLoss is work that went with a resource's site (ErrSiteGone)
+// before the provider could keep it: whose it was, why it was worth keeping
+// (Reason, one of the Loss constants or the provider's own word) and one
+// line for a person. The host records it with the owner's run.
+type ResourceLoss struct {
+	Owner           ResourceOwner
+	Ref, Mode, Site string
+	Reason, Summary string
+}
+
+// ResourceReport summarizes one reconcile pass. Lost is what the pass found
+// gone with its site, each loss reported once. Gone are the IDs of sites
+// that answered ErrSiteGone and that the provider keeps nothing at any
+// more, so the host can forget it gave them.
 type ResourceReport struct {
 	Active, Released, Removed, Retained int
 	Attention                           []ResourceLeaseReport
+	Lost                                []ResourceLoss
+	Gone                                []string
 }
 
 // ResourceSpare is one spare resource a sweep found: why it was spare

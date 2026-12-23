@@ -2582,6 +2582,9 @@ export const OwnerStatus = t.object(
     work_succeeded: t.boolean(),
     // Host paths live containers hold.
     mounts: t.optional(t.array(t.string())),
+    // The owner's container at a site is about to be removed, and the site
+    // may go with it.
+    site_leaving: t.optional(t.boolean()),
   },
   open,
 );
@@ -2610,6 +2613,20 @@ export const ResourceLeaseReport = t.object(
 );
 export type ResourceLeaseReport = Infer<typeof ResourceLeaseReport>;
 
+/** Work that went with a resource's site. */
+export const ResourceLoss = t.object(
+  {
+    owner: ResourceOwner,
+    ref: t.string(),
+    mode: t.string(),
+    site: t.string(),
+    reason: t.string(),
+    summary: t.optional(t.string()),
+  },
+  open,
+);
+export type ResourceLoss = Infer<typeof ResourceLoss>;
+
 export const ResourceReport = t.object(
   {
     active: t.integer(),
@@ -2617,6 +2634,10 @@ export const ResourceReport = t.object(
     removed: t.integer(),
     retained: t.integer(),
     attention: t.optional(t.array(ResourceLeaseReport)),
+    lost: t.optional(t.array(ResourceLoss)),
+    gone: t.optional(t.array(t.string())),
+    // The pass also failed for some leases.
+    failed: t.optional(t.boolean()),
   },
   open,
 );
