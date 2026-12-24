@@ -44,6 +44,8 @@ type dependencyFilter struct {
 	// Since bounds a turn wait that counts history: only turns ending at or
 	// after it meet it (when a work_active refusal saw the agent busy).
 	Since *time.Time `json:"since,omitempty"`
+	// Item is the busy agent (busyItem) such a turn wait is on.
+	Item string `json:"item,omitempty"`
 }
 
 // unscheduledLabel labels the dependency that releases a held issue when
@@ -394,11 +396,12 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 			// keys, `pull_request/N` for the PR's own Work (a reviewer) and
 			// `pr/N` for Work that opened it without an issue. The issue's
 			// agent is issue:<n>:<state>.
-			since, err := t.busySince(ctx, b, busyItem(CondPR, scope, c.Number()))
+			item := busyItem(CondPR, scope, c.Number())
+			since, err := t.busySince(ctx, b, item)
 			if err != nil {
 				return r, err
 			}
-			filter := filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since})
+			filter := filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since, Item: item})
 			r.dep.SourceKey = domain.CorrelationKey{Source: codeSrc.Settings.Namespace, ExternalID: PullRequestKey(c.Number())}
 			r.dep.Types, r.dep.FromNow, r.dep.Filter = []string{domain.TypeTurnEnded}, since == nil, filter
 			opener := r.dep
@@ -433,12 +436,13 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 		} else {
 			// The next turn ending in that state, not an earlier one, or
 			// since a work_active refusal this turn saw the agent busy.
-			since, err := t.busySince(ctx, b, busyItem(CondIssue, scope, c.Number()))
+			item := busyItem(CondIssue, scope, c.Number())
+			since, err := t.busySince(ctx, b, item)
 			if err != nil {
 				return r, err
 			}
 			r.dep.Types, r.dep.FromNow = []string{domain.TypeTurnEnded}, since == nil
-			r.dep.Filter = filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since})
+			r.dep.Filter = filterPayload(dependencyFilter{Kind: "turn", Repo: repo, Number: c.Number(), State: c.On, Work: string(b.work.ID), Since: since, Item: item})
 		}
 	}
 	return r, nil
@@ -468,6 +472,9 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 			return extension.WaitPlan{}, refusal(err)
 		}
 		if err = t.watchChecks(ctx, b.work.ID, plan); err != nil {
+			return extension.WaitPlan{}, err
+		}
+		if err = t.parkedOn(ctx, b, plan); err != nil {
 			return extension.WaitPlan{}, err
 		}
 		return plan, nil

@@ -328,7 +328,7 @@ func TestToolsRegistration(t *testing.T) {
 	}
 	r := tools.Registration()
 	if r.Version != extension.ContractVersion || r.Name != gh.Type || r.DependencyFilter == nil ||
-		!slices.Equal(r.EventTypes, []string{gh.TypeHoldReleased, gh.TypePullOwned}) || !slices.Equal(r.SealedEventTypes, []string{gh.TypePullOwned}) {
+		!slices.Equal(r.EventTypes, []string{gh.TypeHoldReleased, gh.TypePullOwned, gh.TypeDependencyMet}) || !slices.Equal(r.SealedEventTypes, []string{gh.TypePullOwned, gh.TypeDependencyMet}) {
 		t.Fatalf("registration %+v", r)
 	}
 	names := map[string]bool{}
