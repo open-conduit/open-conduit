@@ -472,6 +472,76 @@ func TestSkipLeavesTestsOut(t *testing.T) {
 	}
 }
 
+// -run keeps only the top-level tests that match, before anything else
+// looks at them: a test it doesn't keep is not counted as left out by
+// -skip, doesn't run alone and is not in the durations the run records.
+func TestRunKeepsOnlyTheTestsThatMatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "durations.txt")
+	code, out, log := pool(t, options{only: "^Test(T|Five|Alone)", skip: "^Test(Two|One)", alone: "^(TestAlone|TestFour)", record: path})
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	want := []string{"TestAloneMeasures", "TestFive", "TestThree"}
+	if got := names(ranBy(log)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ran %v\nwant %v", got, want)
+	}
+	if last := log[len(log)-1]; !strings.HasSuffix(last, " TestAloneMeasures") {
+		t.Errorf("the test that runs alone wasn't last: %v", log)
+	}
+	for _, line := range []string{
+		fmt.Sprintf("4 of the package's %d tests match -run ^Test(T|Five|Alone)", len(sampleTests)),
+		"2 of 2 tests in ",
+		"1 tests left out (-skip",
+		"1 tests on their own",
+	} {
+		if !strings.Contains(out, line) {
+			t.Errorf("no %q in:\n%s", line, out)
+		}
+	}
+	recorded, err := readDurations(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, five := recorded["TestFive"]; !five || len(recorded) != 2 {
+		t.Fatalf("recorded %v, want TestFive and TestThree", recorded)
+	}
+
+	// Slices are of what -run keeps: between them they run it once.
+	all := map[string]int{}
+	for i := 1; i <= 2; i++ {
+		code, out, log := pool(t, options{only: "^TestT|^TestF", slice: fmt.Sprintf("%d/2", i)})
+		if code != 0 {
+			t.Fatalf("slice %d: exit %d\n%s", i, code, out)
+		}
+		for name, by := range ranBy(log) {
+			all[name] += len(by)
+		}
+	}
+	if want := map[string]int{"TestFails": 1, "TestFive": 1, "TestFour": 1, "TestThree": 1, "TestTwo": 1}; !reflect.DeepEqual(all, want) {
+		t.Fatalf("two slices ran %v\nwant %v", all, want)
+	}
+}
+
+// A -run that matches nothing stops the run: it is a mistake in the
+// command, and a run of no tests would pass.
+func TestRunThatMatchesNothingIsAnError(t *testing.T) {
+	for only, want := range map[string]string{
+		"^TestNoSuchThing": fmt.Sprintf("none of ./testdata/sample's %d tests matches -run ^TestNoSuchThing", len(sampleTests)),
+		"TestOne(":         "-run: ",
+	} {
+		log := filepath.Join(t.TempDir(), "log")
+		t.Setenv("POOL_SAMPLE_LOG", log)
+		var out bytes.Buffer
+		code, err := run(context.Background(), options{pkg: "./testdata/sample", procs: 2, slice: "1/1", durations: filepath.Join(t.TempDir(), "none.txt"), only: only, goBin: "go", timeout: time.Minute}, &out)
+		if code != 2 || err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("-run %s: exit %d, %v\n%s", only, code, err, out.String())
+		}
+		if raw, _ := os.ReadFile(log); len(raw) != 0 {
+			t.Errorf("-run %s: something ran: %q", only, raw)
+		}
+	}
+}
+
 // A process's processor time is its tests' by how long each ran.
 func TestCostsShareAProcessesTimeByHowLongEachTestRan(t *testing.T) {
 	r := &ran{cpu: 8 * time.Second, tests: []*tested{{name: "TestA", wall: 3 * time.Second}, {name: "TestB", wall: time.Second}, {name: "TestC"}}}
