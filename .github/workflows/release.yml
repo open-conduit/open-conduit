@@ -1,7 +1,8 @@
 # Cuts a release by hand: Actions → release → Run workflow. It releases the
-# commit main was at when the run started. The full checks run first on that
-# commit (ci.yml, the same jobs a push to main runs), and what merges in the
-# meantime waits for the next release. scripts/release.sh then has
+# commit main was at when the run started. The checks come first (ci.yml,
+# the same jobs a push to main runs): whichever of them have not already
+# passed on that commit's files run now (scripts/checked.py). What merges in
+# the meantime waits for the next release. scripts/release.sh then has
 # semantic-release read the Conventional Commits since the last tag, pick the
 # next version and tag the commit (main is protected, so nothing is committed
 # back to it; the GitHub release is the changelog), and
