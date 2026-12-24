@@ -51,7 +51,9 @@ type Note struct {
 // execution and the logging Work as its source describes it (the Work's
 // display: who asked for it, its ref and first link). A reviewer reads it
 // to tell a correction an untrusted author's text led to from one the
-// owner gave.
+// owner gave. It can't vouch for one: Requester is who asked for the Work,
+// not who wrote the text that triggered the turn, so a stranger's comment on
+// the owner's issue still shows the owner.
 type Origin struct {
 	Trigger       string `json:"trigger,omitempty"`
 	TriggerType   string `json:"trigger_type,omitempty"`

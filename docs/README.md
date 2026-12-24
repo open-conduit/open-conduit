@@ -20,6 +20,6 @@ The user docs site lives in `site/` and is built with [Starlight](https://starli
 
 ## Architecture
 
-The architecture documents are published as [the Architecture section of the docs site](https://open-conduit.github.io/open-conduit/architecture/), and their source is in `site/src/content/docs/architecture/`. Each page separates current behaviour and guarantees from the design decisions (B01 to B08) and from a History section recording how that part was built. [Performance](https://open-conduit.github.io/open-conduit/architecture/performance/) gathers the performance evidence and what is still unmeasured.
+The architecture documents are published as [the Architecture section of the docs site](https://open-conduit.github.io/open-conduit/architecture/), and their source is in `site/src/content/docs/architecture/`. They hold what Open Conduit guarantees, how to operate it and the design decisions (B01 to B11). [Performance](https://open-conduit.github.io/open-conduit/architecture/performance/) gathers the performance evidence and what is still unmeasured.
 
 This directory keeps only [the configuration schema](architecture/config.schema.json) and [its fixtures](architecture/examples/config/README.md), which `make config-check` and the config tests read.

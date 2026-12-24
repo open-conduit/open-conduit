@@ -562,7 +562,8 @@ func outermost(paths []string) []string {
 // HUP on, and exits with the command's status. A trap cuts a wait short
 // (its status is the signal's), so the stub waits again for the command's
 // own; a wait with nothing left to collect (127) after one a trap ran
-// during keeps that one's status.
+// during keeps that one's status. A non-interactive shell starts a
+// background job with INT ignored, so nothing may rely on INT to stop it.
 const entryStub = `if [ -n "$2" ]; then . "$2" || exit 125; rm -f "$2"; fi
 m=$1; shift 2; c=; p=; g=; l=
 f() { g=1; if [ -n "$c" ]; then kill -"$1" "$c" 2>/dev/null; else p=$1; fi; }

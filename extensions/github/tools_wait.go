@@ -732,8 +732,9 @@ func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, u
 
 // setsHold reports whether a comment's marker counts: its author is one
 // admit.authors admits, or the comment is this connection's own (the
-// entry's, or the calling binding's). A read that fails for now is an
-// error, so an outage never drops a hold.
+// entry's, or the calling binding's). Anyone who can comment can write a
+// marker, and it mustn't let them release or move a hold. A read that fails
+// for now is an error, so an outage never drops a hold.
 func (t *Tools) setsHold(ctx context.Context, b *bound, c rawComment) (bool, error) {
 	s, login := b.issue.Settings, c.User.Login
 	if s.authorRefusal("comment", login, c.Association, "", false) == "" {

@@ -211,7 +211,10 @@ func (b *Bridge) send(ctx context.Context, h Host, c Call, s *session, tool Tool
 }
 
 // pinned checks the server still offers the tool with the description
-// and input schema that were approved.
+// and input schema that were approved. The description is text the agent
+// reads as guidance, so a server that rewrote it unnoticed could steer the
+// agent. listed is read afresh for each call: a server need not announce a
+// change, so a kept list could miss one.
 func pinned(t Tool, listed []ServerTool) error {
 	for _, l := range listed {
 		if l.Name != t.Name {

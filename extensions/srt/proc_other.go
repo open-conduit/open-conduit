@@ -58,5 +58,6 @@ func startTime(pid int) (time.Time, error) {
 }
 
 // namespaced is Linux's; on macOS the boundary is Seatbelt's, inherited by
-// every process the root starts.
+// every process the root starts. Asking Seatbelt itself (sandbox_check)
+// would need cgo, which the release builds don't use.
 func namespaced(int, []process) error { return nil }

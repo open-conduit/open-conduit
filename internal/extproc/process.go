@@ -340,7 +340,8 @@ var HostExecutable = os.Executable
 
 // Argv resolves the manifest's command: the host's own executable for one
 // run on the host (protocol.Manifest.RunsOnHost), never a file the package
-// ships under that name; otherwise a relative
+// ships under that name, since the executable, platform and digest checks
+// other commands get don't look at one; otherwise a relative
 // argv[0] that names a path, or a file inside the extension directory, is
 // resolved against it.
 func (f Found) Argv() []string {

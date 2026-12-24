@@ -1,235 +1,323 @@
 ---
 title: "Engineering tools, waits and playbooks"
-description: "The agent-facing GitHub workflow: tool operations, translated waits, scheduled holds, checks timing and the playbooks."
+description: "What the GitHub operations guarantee an agent and its operator: which repositories they reach, how work lands, what a wait means, scheduled holds, checks and playbooks."
 ---
 
-The engineering workflow is what an agent working a GitHub issue uses: GitHub tool operations on its toolbelt, waits on other issues, PRs and jobs, scheduled holds, and the playbooks that tell it how to work. It is built on public extension points. The pieces are:
+An agent working on GitHub uses operations on its toolbelt: it reads and writes issues and PRs, waits on other work, and follows a playbook.
+This page says what those operations guarantee, what they refuse and what an operator can change.
+They are built on public extension points, and nothing about issues, PRs or labels is in the core.
 
-- the GitHub tool operations ([`extensions/github/tools.go`](https://github.com/open-conduit/open-conduit/blob/main/extensions/github/tools.go), [`tools_wait.go`](https://github.com/open-conduit/open-conduit/blob/main/extensions/github/tools_wait.go)), registered through `extension.Registrar`;
-- translated waits: a public `Operation.Wait` contract and the runtime that declares and installs them ([`internal/runtime/toolbelt_wait.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/toolbelt_wait.go), [`waits.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits.go));
-- scheduled holds: the `github-hold` route and executor ([`extensions/github/hold.go`](https://github.com/open-conduit/open-conduit/blob/main/extensions/github/hold.go));
-- the playbooks ([`extensions/github/playbooks`](https://github.com/open-conduit/open-conduit/tree/main/extensions/github/playbooks)); the setup guide is the `setup` package's ([`playbooks`](https://github.com/open-conduit/extension-setup/tree/main/playbooks) in open-conduit/extension-setup, bundled with the release);
-- composition in [`internal/bootstrap/tools.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/tools.go).
-
-No domain condition, issue, PR or label type is in core. Core carries only generic, extension-neutral support: an operation kind that translates to a wait, opaque dependency filters, a request identity for handlers, and authored refusals.
-
-## Contract additions (B03/B04)
-
-| Addition | Meaning |
-| --- | --- |
-| `extension.Operation.Wait` | Set instead of `Handler`. It returns a `WaitPlan`: a `WaitRequest` on the current Work's own keys (types plus an optional timeout), `Dependencies` and an `Output`. The toolbelt runs it outside storage after the fenced authority check, then declares the request exactly like the builtin `wait`: same fence, watermark and immediate authority release, applied by the trusted host handshake when the segment finishes or suspends. The reference toolbelt double supports pure handlers only. |
-| `extension.Dependency` | A B04 authorized dependency subscription: `SourceKey` (another Work's correlation, or one nobody owns yet), `Types`, `AliasType`, an opaque `Filter`, a short `Label`, an optional `SourceScopeID` and `FromNow`. `FromNow` scans only Events accepted after the declaration (an occurrence such as "the next turn ends"); otherwise all accepted history counts, so an already-met state wakes the wait at once. |
-| `Registration.DependencyFilter` | A pure function that decides whether a type-matching source Event satisfies a dependency's opaque filter (for example, one PR among several keyed to the same issue). Core calls it inside the reconcile transaction through `SchedulerOptions.AliasFilter` (`Toolbelt.DependencyFilter`), keyed by the registration name, which is the subscription namespace. It returns an error only when it could not answer (a package's call timed out or its process is restarting); the subscription then stops before that Event and asks again on a later pass rather than passing it by, within bounds ([in-transaction calls](../extension-protocol/)); `extension.PureFilter` wraps an in-process filter. |
-| `extension.CallRequestID(ctx)` | The caller's toolbelt request ID, so handlers derive stable intent identities for non-re-derivable writes. |
-| `extension.OperationError` | A refusal the handler authors: a stable code and a short, secret-free message the agent can act on ("PR #12 is already merged: no need to wait, carry on now"). The management API returns it as `422` with that code and message instead of a generic failure. |
-
-Runtime (B04): a translated wait's dependencies are stored in the toolbelt declaration and persisted as pending subscriptions *in the wait-registration transaction*. If an own-key match already woke the wait, nothing is pending. They are then installed through `Scheduler.Subscribe`, which authorizes outside storage, revalidates scopes and backscans source history. Installation runs best-effort right after `Complete`, and durably on every `ReconcileSubscriptions` pass, so a crash between registration and installation only delays it. Refused installations are recorded and not retried. `SubscriptionRequest` carries `After` (the source scan start), `Filter` and `Label`. The alias payload (`core.subscription.alias.v1`) carries `subscription`, `event`, `source_type` and `label`: lineage, never the provider body. A cross-scope dependency is checked at declaration (`ToolbeltOptions.AuthorizeAlias`, which refuses the call and keeps authority) and again at installation and reconcile (`SchedulerOptions.AuthorizeAlias`). Bootstrap answers both from B05: the waiting scope must list the source scope in `authorization.read_scopes`.
+An agent calls an operation through the MCP `call` tool or with `os call <operation> --data <json>`.
 
 ## Tool operations
 
-An agent reaches an operation as MCP `call {operation, input}` or `os call <operation> --data <json>`. The MCP `call` tool sends its `input` object as the payload's data; an explicit `{schema, data}` payload still passes through. Every handler reads the Work it serves from durable state, finds the issue it owns (`issue/N` in a registered namespace) and acts on that issue and its repository. With a shared tracker, PR operations use the code repository whose entry names the tracker.
+- **Authority is checked where the call is served.**
+  No prompt, playbook or PR text can widen what an operation does.
+  The Work a call serves is read from stored state, never from the caller.
+- **A post is made once.**
+  Comments, replies, reviews and new issues are recorded before they are sent and carry a hidden marker.
+  A retry, a lost response or a restart finds the post by its marker rather than posting again.
+  Until then the call answers `pending`, as it does under a rate limit, and a later pass finishes it.
+  A post GitHub refuses leaves nothing behind, and the refusal gives GitHub's reason (`github_unprocessable`, `github_forbidden`, `not_found` or `github_refused`).
+- **An agent doesn't hear itself.**
+  Posts carry the Work's marker, so its own comments and reviews never come back as news.
+- **A permission refusal names what is missing.**
+  `github_forbidden` says which permission GitHub, or the App's installation, lacks.
+- **Dry run covers posts and edits.**
+  With `projection.dry_run`, comments, reviews, issues, labels, PR creation and edits, resolving threads and uploads report `dry_run` and change nothing.
+  `github.pr.merge`, `github.pr.update-branch` and `github.workflow.run` don't read that setting, so don't grant them to an agent you are trying out.
 
-`github.pr.view`, `github.pr.diff`, `github.pr.comment`, `github.pr.reply`, `github.pr.resolve`, `github.pr.review`, `github.checks`, `github.pr.merge` and `github.pr.update-branch` also act on a PR the Work doesn't own, so Work started elsewhere (a Slack request to review a PR, a job) can read and answer one:
+The [toolsets](../toolbelt-management/#toolsets) `@github.author`, `@github.reviewer`, `@github.workspace` and `@github.holds` grant what each role needs.
+None includes `github.pr.merge`, `github.pr.update-branch`, `github.workflow.run` or `github.pr.search`: grant those by name.
 
-- They take an optional `repo`. Without it they use the Work's own code repository, or the scope's only registered repository when the Work owns no issue. A scope with several refuses `repo_required` and lists them, and a repository the scope doesn't register is refused `unregistered_repo`.
-- Posts are the same marked durable intents, carrying the calling Work's marker, so they are exactly-once, recovered by marker and never handed back to the caller. The PR's key is never attached to the calling Work: the PR stays keyed to its tracker issue, and the Work that owns it hears the posts as another agent's comments.
-- `github.checks` needs `number` outside the Work's own issue. View's reply calls carry `repo` there.
-- `github.wait` also binds Work without an issue: see below.
-- `github.issue.list`, `.view`, `.comment`, `.create` and `.release` bind any Work in the scope, so Work without an issue (a triage, a scheduled job, a Slack thread) can find and file issues. Without `project` they act on the Work's own tracker, or the scope's first registered tracker when the Work owns no issue, else the repository the Work's binding grants ([below](#which-repositories-a-work-may-use)); `no_repository` when there is neither. `view` and `comment` then need `number` (`number_required`), and view's reply calls carry it.
-- A PR's [own Work](../github-extension/#pull-request-work) can also read links in its PR's repository with `github.attachment.get`. A reviewer can then read the issue its PR closes with `github.issue.view`.
-- `github.pr.create`, `github.pr.list`, `github.pr.edit`, `github.context` and `github.git.credential` also serve Work that owns no issue, which does code work of its own: see below.
-- Every other operation (`github.attachment.upload`, holds) still needs the Work's own issue and refuses `no_issue` without one. An acknowledgement refuses the PR operations with `acknowledgement`, and a PR's [own Work](../github-extension/#pull-request-work) refuses `github.pr.create`, `.edit` and `.list` (except with `open`) with `pull_request_work`.
-- `github.pr.list` with `open: true` binds any Work and lists every open PR in the repository (`repo`, else the Work's own or the scope's only one), whoever opened it, drafts included, each with its `number`, `draft`, `branch`, `head`, `author`, `title` and `url`: what a release job needs to tell whether work is in flight.
-- `github.pr.search` binds any Work and reads the repository's PRs, whoever opened them, so Work without an issue (a question handed on from Slack, a job) can answer "what is the newest PR" or "is there a PR for this branch". It picks the repository as `github.pr.view` does (`repo`, else the Work's own or the scope's only one; `repo_required`, `unregistered_repo`). It filters by `state` (`open` by default, `closed` without merging, `merged`, `all`), `author`, `head` (a branch of the repository, or `owner:branch` for a fork's) and `base`, sorts newest first by `created` or `updated`, and returns up to `limit` PRs (1 to 100, default 30), each with its `number`, `title`, `author`, `state`, `draft`, `branch`, `base`, `created_at`, `updated_at`, `merged_at` once merged, and `url`, but no body (`github.pr.view` reads one in full). State, head, base and sort are GitHub's list filters; author and merged-or-not are applied to what it lists, reading at most ten pages of a hundred, so `more` is true when there are further matches or pages it didn't read. It is a separate operation from `github.pr.list`, which keeps its meaning of this Work's own PRs, so an operator grants the repository-wide read on its own; the toolsets don't include it. Its counterpart for issues is `github.issue.list`, which lists the open issues.
+### Which Work may call what
+
+Most operations serve any Work in the scope, so a Slack thread, a job or a triage can review a PR or file an issue.
+
+| Operations | Which Work | Which repository |
+| --- | --- | --- |
+| `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.update-branch`, `github.file.view`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
+| `github.context`, `github.wait` | any | as above |
+| `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
+| `github.pr.create`, `.edit`, `.list` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
+| `github.attachment.get` | Work with an issue or PR | see [files](#files-and-logs) |
+| `github.attachment.upload`, holds | an issue's Work | the issue's |
+
+The refusals say which rule applied:
+
+- `repo_required`: the scope registers several repositories, and the call must name one.
+- `unregistered_repo`: neither the scope nor the binding allows that repository.
+- `other_repo`: an issue's Work named a repository other than its own for its PR.
+- `number_required`: Work without an issue must name the one it means.
+- `no_issue`: the operation needs an issue's Work.
+- `acknowledgement`: [acknowledgement Work](../github-extension/#acknowledgement-work) can't open or edit PRs, upload files, hold an issue or release one.
+- `pull_request_work`: a PR's [own Work](../github-extension/#pull-request-work) opens no PRs.
+- `no_repository`: the scope registers no repository and the binding grants none.
+
+**Another PR stays its owner's.**
+Commenting on or reviewing a PR never attaches it to the calling Work.
+The Work that owns it hears the post as another agent's.
+
+**Another scope's issues need a grant.**
+`project` names a scope by ID or name.
+Creating, commenting or releasing needs that scope in the caller's `authorization.file_scopes`; listing and viewing accept `file_scopes` or `read_scopes`.
+`not_allowed` names the grant to add, and `no_project` means there is no such scope or it has no tracker.
+The call uses the other scope's connection, and an issue created there can't be held (`hold_unsupported`), because that scope's own routes decide when it starts.
+
+### Which repositories a Work may use
+
+Which events start Work and which repositories an agent may use are separate decisions, and both are the operator's, in config:
+
+- **An entry** registers its repository and brings that repository's events to the scope.
+- **A binding** that names a `github` connection and a `git` resource whose `repository` is on that connection's host may use that repository with no entry in the scope.
+  It acts as the binding's connection.
+
+The allowed set is both together.
+A prompt can only name one of them.
+A repository only a binding grants brings no events, so waiting on its PRs or issues is refused (`not_registered`).
+
+### Issues
+
+- **`github.issue.create`** opens follow-up work.
+  `wait` or `until` holds it ([scheduled holds](#scheduled-holds)).
+  `backlog: true` adds the project's backlog skip label, so no route claims it.
+  The two can't be combined, and a project with no skip labels refuses `backlog_unsupported`.
+- **`github.issue.release`** takes an issue off the backlog.
+  It removes only that label, since any other skip label is a person's to remove.
+  `kept_back` in the answer says what else still keeps the issue from starting, and `not_on_backlog` means there was nothing to remove.
+
+### Pull requests
+
+- **`github.pr.create`** closes the issue on merge (`Closes #N`), or only refers to it with `closes_issue: false`, which suits every PR but the last of several.
+  A retried create returns the open PR.
+- **`github.pr.edit`** changes only a PR the Work opened.
+  The marker in the PR's body isn't proof, because whoever opens a PR writes its body.
+  An issue's Work also needs the PR to be from its own branch in the repository itself, which only someone who can push could make.
+  Work without an issue can edit only a PR it was given when it opened it.
+  Any other PR is refused `not_own_pull_request`.
+  Whether the merge closes the issue changes only through `closes_issue`, whatever keyword a new body uses.
+- **`github.pr.diff`** leaves nothing out silently.
+  Results come in pages: `complete` is true only when no page is left and GitHub listed every file, and a file without a patch says why.
+  A page asked for after the PR has changed is refused `diff_moved`.
+  `since` shows what changed since a commit.
+- **`github.pr.resolve`** may resolve any thread on a PR the Work can reach, if GitHub allows the connection to.
+  `no_thread` means the comment isn't in a review thread.
+  There is no unresolve: say so in a new comment.
+- **`github.pr.search`** finds the repository's PRs whoever opened them.
+  It reads at most a thousand, and `more` says when it may have missed some.
+
+#### Whose review it is
+
+GitHub records a review as the connection's writer: the bot App (`bot_app_id`) when there is one, otherwise the token's account.
+It is never the person who asked for it.
+
+- GitHub doesn't let the account that opened a PR approve it or request changes.
+  An agent reviewing a PR opened by the same connection is refused `own_pull_request`, and can only comment.
+- Whether an approval satisfies branch protection is GitHub's rule.
+  An App can't be a code owner, so where code-owner review is required a person still has to approve.
+
+**A reviewer's own writer.**
+Give the reviewing binding another `github` connection, such as `"connection": "github-reviewer"`, typically a second App.
+Its comments, replies, reviews, wait notes, thread resolutions, backlog releases and git pushes then go out as that connection, so it can approve PRs the builder's binding opened.
+Reads, labels and opening issues and PRs stay with the entry's connection.
+
+The connection must have the same `api_url` as the entry's.
+If it doesn't, or the connection has gone, the call is refused `github_writer`.
+A binding that names no `github` connection writes as the entry's.
+`open-conduit doctor --check-secrets` signs in as each such connection and reports it under `github-auth`.
+
+### Files and logs
+
+- **Uploads** go to an `open-conduit-attachments` branch in the repository, up to 100 MiB each.
+- **`github.attachment.get` fetches only what the Work may read.**
+  That is a link under its own repositories, another its scope registers, or one registered by a scope in its `read_scopes` or `file_scopes`.
+  Otherwise a link could reach any repository the connection's token happens to see.
+  Any other link on GitHub is refused `not_allowed`, and one on another host `foreign_link`.
+  A comment attachment's link doesn't name its repository, so name the `project` when it isn't the Work's own.
+- **`github.checks.log` reads only GitHub Actions logs**, on a PR's head or in a workflow run named by ID or link, in a repository the Work may use.
+  It returns the failed step's part, at most 64 KiB, and `save_to` saves up to the last 10 MiB.
+- **No token reaches the run.**
+  With a GitHub App, each fetch signs in with a read-only token for just those repositories, revoked afterwards.
+  A redirect away from GitHub is followed without it.
+
+### Git sign-in
+
+The host signs git in through the toolbelt's [git transport](../toolbelt-management/#git-transport), using `github.git.credential`.
+Grant that operation (or `@github.workspace`) to a binding that pushes, with `git` set to `bot` on its connection ([git as the bot](../github-extension/#git-as-the-bot)).
+
+- **The agent never holds the token.**
+  Only the host can ask for it; an agent's own call is refused `capability_only`.
+- **The token carries no more than the grants.**
+  It covers one repository, with Contents write, the issue or PR write that the execution's granted operations already allow, and any `git_permissions` the connection adds.
+  What the App's installation doesn't hold is left out, and doctor warns `git_permission_missing`.
+- **It is revoked** when the execution's segment ends.
+- **It needs a GitHub App.**
+  A token connection is refused `github_static_token`.
+  `git_token_unaccepted` means GitHub's git service still refused a newly made token, and the next request tries again.
+
+With Issues write, a pushed commit's closing keyword (`Closes #12`) closes the issue as the bot.
+
+### Starting a workflow
+
+`github.workflow.run` starts only a workflow file the repository's entry lists in `workflows`; any other is refused `workflow_not_allowed`.
+A retried call doesn't start a second run: it looks first for the run an earlier attempt may have started.
+It needs Actions write.
 
 ### Code work without an issue
 
-Work that owns no GitHub issue (a Slack thread, a scheduled job, a webhook delivery, an operator's Work, child Work from `create_work`) can open and keep PRs of its own in a repository its scope registers or its binding grants. This is for teams that track work elsewhere (Jira, Linear) and keep only code on GitHub (issue #590), and for an agent started elsewhere that works on a repository its scope takes no events from (issue #1101).
+Work that owns no GitHub issue (a Slack thread, a job, a webhook delivery, child Work) can open and keep PRs of its own.
+This suits teams that track work elsewhere and keep only code on GitHub.
 
-#### Which repositories a Work may use
+- **It names its branch.**
+  `head` is a branch the agent pushed (`head_required`).
+  It must be in the repository itself (`invalid_head`) and not an issue's branch (`issue_branch`).
+- **It may not link an issue.**
+  A closing or reference keyword in the body is refused (`issue_link`), because the PR's news would then go to that issue's Work.
+  `closes_issue` is refused `no_issue`.
+- **The PR becomes the Work's own.**
+  Its merge, close, conflicts, finished checks, human comments and other agents' comments reach the Work as input.
+  Only the operation that opened the PR can give it to the Work, so no executor can claim one.
+  An open PR on that branch that isn't the Work's is refused `head_taken`.
+- **When no news can come, the call says so.**
+  A PR in a repository only the binding grants is opened, but its `note` says its news won't arrive.
+- **Nothing is projected.**
+  There is no issue to label, so the PR and run history are the trace.
 
-Which events start Work in a scope and which repositories its agents may use are separate decisions, and both are the operator's, in config:
-
-- **An entry** registers its repository and brings that repository's events to the scope.
-- **A binding** that names a `github` connection (`connection`) and a `git` resource whose `repository` is on that connection's web host (`https://github.com/acme/web.git`, `git@github.com:acme/web.git`) may use that repository, with no entry in the scope (`granted.go`). Its runs act as the binding's connection. Nothing of the repository's reaches the scope through it: it has no namespace.
-
-The allowed set is the scope's entries' repositories plus the binding's. The prompt only ever names one of them. `github.wait` conditions on a repository only the binding grants are refused `not_registered`, since none of its news could wake the wait.
-
-- **The repository.** `github.pr.create`, `.list` and `.edit` take `repo` and pick the repository as the other PR operations do: the scope's only registered one without it, else the binding's when the scope registers none; `repo_required` when it registers several; `unregistered_repo` for one neither the scope registers nor the binding grants. A binding granting another repository beside an entry doesn't change which one a call without `repo` gets. An issue's Work naming another repository than its own is refused `other_repo`.
-- **Opening.** Without an issue there is no `agent/issue-N` branch, so `head` names the branch the agent pushed (`head_required` without it). It must be a branch of the repository itself (`invalid_head` for `owner:branch`) and not one the entry's branch pattern gives to an issue (`issue_branch`). The body may not link an issue with a closing or reference keyword (`issue_link`), and `closes_issue` is refused (`no_issue`): either would key the PR to that issue, and its news would go to the issue's Work. The body ends with the Work's marker, as an issue's PR does. A retried or lost create finds the open PR from the branch and takes it only if its body carries this Work's marker and it comes from the repository itself; any other open PR from that branch is refused `head_taken`.
-- **The PR becomes the Work's.** Once the PR is open, the tools accept `github.pull_request.owned` (`github.pull_request.owned.v1`: the entry's namespace, the repository, the PR's number and URL) for the calling Work, derived from its attempt's trigger, through the host's `AcceptDerivedInTx` (`ToolsOptions.Own`). Its delivery is the PR's, so it is accepted once, and a PR is given to one Work. The family is sealed (`Registration.SealedEventTypes`, `"sealed": true` in the manifest), so no executor can emit it with the builtin emit and take a PR. Every `github` route attaches the PR's key `pr/N` (`PullKey`, the key its observations carry when no tracker issue claims it) to that Work without making it input ([routing](../github-extension/#prs-that-work-without-an-issue-opened)). A PR that couldn't be given (a causal bound) is still open, and the result's `note` says its news won't arrive. So is a PR in a repository only the binding grants: no entry brings its news, so it is opened but not given, and the `note` says so.
-- **Its news.** The PR's merge, close, conflicts, completed checks, human comments and reviews with a body, and other agents' comments reach the Work as input, queued on the binding it runs on. A wait it declares is woken by the same news (below).
-- **Listing and editing.** `github.pr.list` lists the PRs the Work owns (`pr/N` keys in its scope's entries' namespaces), in every registered repository or the one `repo` names, each with its `repo`. `github.pr.edit` proves a PR is the Work's own by that key, which only its own create gave it, plus its marker and a head in the repository itself, in place of an issue's branch. A new body may not link an issue (`issue_link`).
-- **Context.** `github.context` returns `repo` and `base` (or `repos` and a note when the scope registers several), the PRs the Work owns (`prs`: `repo`, `number`, `url`), and `work`, `scope` and `rules`. A scope that registers no repository, with a binding that grants none, refuses `no_repository`.
-- **Git.** `github.git.credential` mints its token for the repository git asks for (the path it sends) when the scope registers it or the binding grants it, else the repository a call without `repo` would get; any other repository git names gets `{}`. The binding's repository is minted by the binding's connection, so a repository on another host, or one its App isn't installed on, gets no token, and the run environment ([git as the bot](../github-extension/#git-as-the-bot)) gives a run on it the connection's git identity and transport as for an entry's. The token keeps its limits: one repository, the permissions the execution's grants need, revoked when the segment ends. A `git` resource in `clone` or `work` mode names its branch from `branch_template` (`{work}`, `{scope}`); nothing in its acquire path reads an issue ([workspaces](../workspaces/)).
-- **Status.** Projection only touches issues a Work owns, so such Work gets no labels or notices; `projection.disabled` and an entry with `track_issues: false` both run this way. The PR's description, with the Work's marker, is its trace on GitHub; run history links the triggering Event, the Work, the `github.pull_request.owned` Event and each piece of PR news.
-- **Approval gates** on `github.pr.create` or `github.git.credential` hold the call at the host before the handler runs, as for an issue's Work. A held sign-in fails git with `os: no git sign-in yet:` and the gate's instruction, and the approval tells the agent to run the same git command again, not to call the operation.
-
-`github.issue.list`, `.view`, `.comment`, `.create` and `.release` take an optional `project` naming another scope by ID or name, as a wait condition's `<project>/` does, so an agent can find and file issues where the work belongs without knowing its repository or connection. The call acts on that scope's first registered issue tracker, reading and writing on its entry's connection (a binding's own `connection` is granted in the calling scope, so it isn't used there). Creating, commenting or releasing needs the scope in the caller's `authorization.file_scopes` (`ToolsOptions.MayFile`, answered by `config.Snapshot.AuthorizeFile`); listing or viewing needs it in `file_scopes` or `read_scopes`. A refusal is `not_allowed` and names the grant to add; an unknown scope or one with no tracker is `no_project`. `view` and `comment` need `number` there (`number_required`), and `create` refuses `wait`/`until` (`hold_unsupported`): the new issue is routed by that scope's own routes. Writes are the same marked intents, held by the target entry's projector, so a retry opens or posts once.
-
-| Operation | Notes |
-| --- | --- |
-| `github.context` | repo, tracker, issue and URL, branch (`agent/issue-N` when the branch pattern allows it), base branch (`base_branch` or the repository default). For a PR's [own Work](../github-extension/#pull-request-work): repo, `pr` and `pr_url`. For Work without an issue: repo and base (or `repos`), and the PRs it opened ([above](#code-work-without-an-issue)). |
-| `github.issue.view` / `.list` | Each comment carries its author, agent marker and the reply call. |
-| `github.issue.comment` | Posted through `Projector.Deliver` as a durable intent `call/<execution>/<request id>` (or the digest of the input when no request ID is given), carrying a marker, so the Work never hears its own note. A lost response returns `pending`, as does a comment that a projector pass took up first and is still posting (once posted, the call returns the posted comment). Converge finishes it by marker search, and the comment is never posted twice. A comment GitHub refuses posts nothing and leaves nothing to redo: the refusal gives GitHub's reason (`github_unprocessable`, `github_forbidden`, `not_found`, `github_refused`). Under a rate limit it returns `pending` with a note saying until when, and Converge posts it after. `number` reaches another agent's issue. |
-| `github.issue.create` | Follow-up child work as a marked, intent-backed issue: an ambiguous create is found again by its marker, and a refused or rate-limited one is treated as a comment's is. With `wait`/`until`, the conditions are validated and the hold marker and `scheduled` label are added; the result's `held` says what it waits for. With `backlog: true`, the project's backlog skip label (the one named `backlog`, else the first skip label) is added at creation so no route claims it; it can't be combined with a hold, and a project with no skip labels refuses it. |
-| `github.issue.release` | `{number, project?}` takes an issue off the backlog, so an agent that orchestrates the work starts a backlogged issue once its turn comes, as `github.issue.create` with `backlog: true` put it there. It removes the project's backlog skip label (`Labels.Backlog`) and nothing else, written as the binding's own connection when it names one (`bindingWriterOps`), which needs Issues write (`opPermissions`, so doctor's permission check covers it); a 403 is refused `github_forbidden`, naming what GitHub says is missing. In a dry run it removes nothing and returns `state: dry_run` saying what it would remove; the call itself is the Work's record of it (`toolbelt.called`). The issue's next observation no longer carries the label, so the route claims it as it would a new one. The result's `state` is `released`, or `not_on_backlog` when the label wasn't there (a retry, or an issue never backlogged), which changes nothing. Other skip labels are a person's to remove, so they stay, and `kept_back` gives the route's reason when one of them, a missing required label or the claimed label still keeps the issue back. A closed issue is refused `issue_closed`, a PR `not_an_issue`, a missing number `number_required`, and a project with no skip labels `backlog_unsupported`. An acknowledgement Work may not call it. It joined the `@github.author` toolset in version 6. |
-| `github.pr.list` / `.view` / `.create` | For Work without an issue, list and create work as [above](#code-work-without-an-issue). For an issue's Work, create adds `Closes #N` (or `owner/repo#N`), or `Refs #N` when the input sets `closes_issue: false` (every PR but the last of a multi-PR issue, so its merge leaves the issue open), unless the body already names the issue with a closing or reference keyword. It ends the body with the Work's marker (`<!-- open-conduit:agent work=<id> -->`, without the comment marker's intent or legacy marker), which is how `github.pr.edit` knows the PR as the Work's own; a marker already in the input is dropped first. It uses GitHub's one-open-PR-per-head rule for idempotency: a retried or lost create returns the open PR. View includes inline comments and reviews with reply calls. View lists the PR's changed files under `changes`, the first 100 with their counts and no patches, with the `total`; `github.pr.diff` reads the changes. |
-| `github.pr.edit` | `{number, title?, body?, draft?, closes_issue?, repo?}` changes a PR the Work opened: one from the Work's own branch (`agent/issue-N`) in the repository itself, not a fork, whose body carries the calling Work's marker. The marker alone isn't proof, since whoever opens a PR writes its body and the Work ID is in every comment it posts; only someone who can push to the repository can make the branch. Any other PR is refused `not_own_pull_request`, so a reviewer, another Work or a fork carrying a copied marker can't rewrite it, and a closed or merged PR is refused `pull_request_closed`. A new `body` gets the marker back, and the issue link (`Closes #N` or `Refs #N`, as the PR had it) when the new body drops it. Whether the merge closes the issue changes only through `closes_issue`: `false` takes the closing line out and leaves `Refs #N`, `true` puts `Closes #N` back, with or without a new `body`. Left out, the PR stays as it is whatever keyword the new body uses: `Closes #N` replaces a `Refs #N` line on a PR that closes its issue, and a closing keyword for the issue becomes `Refs #N` on one that doesn't. The description is the only record of the choice; keywords in commit messages aren't touched. Work without an issue is refused `closes_issue` (`no_issue`). Title and body go through REST (`PATCH /pulls/N`); `draft: false` marks the PR ready for review and `draft: true` converts it to a draft through GraphQL (`markPullRequestReadyForReview` / `convertPullRequestToDraft`), since REST can't change draft state. All of it is done as the entry's connection, the one that opened the PR. Only what differs from the PR is sent, so applying the same edit again returns `unchanged` and makes no request to change anything. GitHub's refusals map as elsewhere: `github_forbidden` names the missing Pull requests write. The issue's Work doesn't hear its own edit: its routes pass on no PR edits, while a PR's [own Work](../github-extension/#pull-request-work) hears a retitle, a new body or a draft change as it does a person's. |
-| `github.pr.diff` | `{number, repo?, paths?, since?, next?}` reads what a PR changes, for Work without a checkout: each file's `path`, `previous_path`, `status`, `additions`, `deletions` and `patch`, with the `head`, `base` and `merge_base` commits they were read at. The PR is read before and after its files, and again if it moved. A diff once read is kept in memory (up to 64 MiB of them) for that head and base, so each further page costs one read of the PR (and with `since` one comparison), not another listing of up to 30 requests; one dropped, or lost to a restart, is listed again. Each patch line starts with its number and side as `github.pr.review` takes them (`R12`, `L12`). A page holds about 48 KB: `next` reads on, part way through a patch when one file is more than a page, and is refused `diff_moved` once the PR has changed. Nothing is left out silently. A file without a patch says why in `no_patch` (binary, renamed, too large for GitHub), a part of a patch says which `patch_lines` it holds, `unmatched_paths` names what matched no file, and `complete` is true only when no page is left and GitHub listed every file (it lists 3,000 of a PR's and 300 of a comparison's). `since` (a commit's SHA, never a branch or range) compares that commit with the head. Only lines that are also in the PR's own diff are marked `R` there, since GitHub takes comments on no others. A file the PR's own diff doesn't change, such as one a merge of the base brought in, is listed without its patch unless `paths` names it. After a rebase the changes are since the last commit the two share, and `since_base` and the note say so. |
-| `github.file.view` | `{path, commit, start?, end?, repo?}` reads a text file at a commit's SHA, its lines numbered, at most about 48 KB a call with the line to go on from in `note`. The repository is picked as the other PR operations pick it, so it is one the Work's scope registers or its binding grants. A binary file, a directory and a file over 10 MiB are refused. |
-| `github.pr.comment` / `.reply` | Durable intents. A reply records `ReplyTo` and recovers by searching the PR's review comments. |
-| `github.pr.resolve` | `{number, comment_id, repo?}` resolves the review thread holding an inline comment, the one that opened it or any reply, once its point is addressed. The agent names the comment by the ID it sees in `github.pr.view` or a reply hint; the extension finds the thread by paging the PR's `reviewThreads` through GitHub's GraphQL API (`/graphql`, or `/api/graphql` on Enterprise) and calls `resolveReviewThread` as the binding's writer, the same connection a reply goes out as. Resolving is idempotent: an already resolved thread returns `resolved` with a note and makes no change. It may resolve any thread on a PR the Work can reach; GitHub's own rule, Pull requests write and Contents write on the connection, is the authority, and its refusal is `github_forbidden`. That refusal, like `github.pr.edit`'s and `github.pr.review`'s, says what is missing as GitHub reports it: the permissions its `X-Accepted-GitHub-Permissions` header names when it sends one, else what the operation needs that the writer's GitHub App installation lacks, else GitHub's own message with what the operation needs. It never guesses. A comment that is no thread's (a conversation comment, a review's body, or one past a thread's first hundred comments) is refused `no_thread`. There is no unresolve: a reopened point is a new comment. |
-| `github.pr.review` | `{number, event, body, comments?, repo?}` submits one review: `event` is `approve`, `request_changes` or `comment`, and `comments` are inline `{path, line, side?, body}` on lines of the diff (`side` `RIGHT`, the default, or `LEFT`). It is a durable intent like a comment, recovered by searching the PR's reviews for its marker, so a retry or a lost response submits one review. The review and each inline comment carry the Work's marker, so neither the review nor GitHub's thread around an inline comment is handed back as a person's news. `body` may be empty only for an approval. GitHub's refusals post nothing and are not redone: `own_pull_request` (see below), `github_unprocessable` (a line outside the diff, or a closed PR) and `github_forbidden` (the connection lacks Pull requests write). |
-| `github.checks` | The PR head's evaluated runs, failures and preview, using the ingress evaluation. It also returns the base branch's `required` checks with their sources, any `missing` ones, the states `waiting on required checks` and `required checks missing`, and a note when a source was refused. |
-| `github.checks.log` | `{check?, number?, run?, repo?, save_to?}` reads a GitHub Actions job's log, on the PR's current head or in the workflow run `run` names. On a PR, the job is looked up among the head's workflow runs (latest attempt). `run` is for a run that has no PR, such as a deploy or a scheduled run on the default branch: its ID, its link, or a link to one of its attempts or jobs, whatever commit it ran on. Either way the repository, including the one a link names, must be one the Work may read, so a call can't name another repository's job. `number` and `run` together are refused. `check` may be left out when exactly one job failed; a name that recurs on the head means its newest failed job. The result names the `step` that failed: the first to fail, not one that ran after it to report or clean up. It holds at most 64 KB of log: the whole log if it fits, else the failed step's part (matched by the step's times, since the log doesn't name its steps), with `truncated` set. A part still too long, or a log whose step can't be told, is cut to the lines around each `##[error]` marker, else to its end. With `save_to`, the log's last 10 MiB goes to that path through the generic file result, which the extension hands back by reference ([toolbelt files](../extension-protocol/#toolbelt-files)). With a GitHub App the log is read with a token minted for that repository with Actions read alone and revoked afterwards, and GitHub's redirect to signed storage drops it; no token reaches the run. A connection without Actions read is refused `github_forbidden` naming it, an unfinished job `job_running`. A check from another CI has no log here and is refused with a pointer to its link. |
-| `github.attachment.upload` | Committed to the orphan `open-conduit-attachments` branch at `<issue>/<intent digest>-<name>`, so a retry keeps one file. The file is at most 100 MiB (`MaxAttachment`), the most GitHub's contents API takes in one file: it reaches the extension by reference, read from the host while the call is served ([toolbelt files](../extension-protocol/#toolbelt-files)), so no protocol message bounds it. `content_base64` in place of `file` still takes a file of up to 10 MiB inline. |
-| `github.attachment.get` | Fetches a link a comment holds. Only links the Work may read are fetched: ones under its own repositories (`<host>/<owner>/<repo>/…`, `<api>/repos/<owner>/<repo>/…`, `raw.githubusercontent.com/<owner>/<repo>/…`), under another repository its project registers or one registered by a project in its `authorization.read_scopes` (or `file_scopes`), and comment attachments (`<host>/user-attachments/…`). Any other link on the host, or one with a dot segment or an encoded slash, is refused `not_allowed` without a request; one on another host is refused `foreign_link`. A repository link is sent signed in for that repository. A comment attachment's link doesn't name its repository, so it is signed in for the Work's own tracker and code repository (both in one token when they share a connection and owner), or with `project` for that project's, which needs the same grant as reading its issues (`not_allowed` otherwise). An attachment on another host without `project` is refused `not_allowed`, and one GitHub doesn't find in the Work's own repositories is refused `not_found`; both say to pass `project`. With a GitHub App the token is minted for just those repositories with Contents, Issues and Pull requests read only, and revoked after the fetch. A token connection's own token is sent, bounded by the same repository check. Comment images (`user-images` and `private-user-images.githubusercontent.com`, whose links carry their own signature) and `camo.githubusercontent.com` (GitHub's proxy for images hosted elsewhere) are fetched without a token. A redirect that leaves the host drops `Authorization`. The result uses the generic `open-conduit.toolbelt.file.v1` schema, naming the file the extension wrote as an artifact; the `os` client reads it from the host and writes it to `save_to` in the agent's own directory. A `file_path` input is sent to the host and named as `file` the same way ([toolbelt files](../extension-protocol/#toolbelt-files)). A download is at most 100 MiB (`MaxFetch`). |
-| `github.pr.merge` | `{number, head, method?, repo?}` merges a PR, squashing unless `method` is `merge` or `rebase`, at the head the caller read, once no agent on the PR is still working and GitHub, under the repository's own branch protection and rulesets, will merge it; otherwise it refuses with a code and a message saying what is missing and what to wait on, GitHub's reason relayed. Both are checked where the call is served, so no prompt, playbook or PR text can relax them: see [Landing work](#landing-work). An already merged PR answers `merged` and merges nothing. |
-| `github.pr.update-branch` | `{number, head, repo?}` brings a PR's branch up to date with its base (`PUT /pulls/N/update-branch` with `expected_head_sha`), from the head the caller read. A head that already holds every commit of its base answers `up_to_date` and pushes nothing. It refuses `head_moved`, `pull_request_closed`, `draft`, `conflicts` (the author resolves those) and `work_active` as merge does, since its push goes to the branch an agent on the PR may be pushing to. |
-| `github.workflow.run` | `{workflow, ref?, inputs?, repo?}` starts a `workflow_dispatch` run of a workflow file the repository's entry lists in `workflows`, on `ref` (default the base branch), with up to 25 string, number or boolean `inputs`. Any other workflow is refused `workflow_not_allowed`, saying which the entry allows, so a release job granted it starts `release.yml` and nothing else. A call is one intent, keyed as a comment's is (`call/<execution>/<request id>`, else the input's digest), in the extension's `github.tools.dispatch` KV: it is recorded before the dispatch and marked started after, so a retried call answers `started` without dispatching again, and a retry after an unacknowledged dispatch first looks for a `workflow_dispatch` run of that workflow and ref created since the intent and dispatches only when there is none. GitHub's outright refusal (`404`, `403`, `422` as `workflow_refused`) clears the intent. It needs Actions write. |
-| `github.wait` | See below. |
-| `github.hold.status` / `github.hold` | Used by the hold executor. |
-| `github.git.credential` | `{protocol, host, path?}`, git's credential request. It serves the `git.credential` capability ([Extensions](../extensions/)), so it sits behind the toolbelt's git transport ([toolbelt and management](../toolbelt-management/#git-transport)), which the GitHub extension's run environment layer sets for every run whose binding's GitHub connection (its own, else the scope's) has `git` `bot` ([GitHub extension](../github-extension/#git-as-the-bot)). The host calls it itself when git opens a session, and keeps the token in memory in that session: the token never enters the run. Any other call is refused `capability_only`, saying git signs in by itself, gated or not: an agent's own toolbelt call (the MCP `call` tool or `os call`) and any request that names the capability. Agents aren't told of it ([extensions](../extensions/)). On a GitHub App connection it returns `{username, password, expires_at}`: an installation token minted for the Work's code repository alone (or the scope's only one), with `contents: write`, the write permissions the execution's granted operations need (`gitOpPermissions`: `issues: write` for `github.issue.comment` or `github.issue.create`, `pull_requests: write` for `github.pr.create`, `github.pr.edit`, `github.pr.comment`, `github.pr.reply`, `github.pr.review` or `github.pr.resolve`; reads add nothing) and whatever the minting connection's `git_permissions` add (`{"workflows": "write"}`, say: any GitHub permission name and level, only ever widening the token), each only if the App's installation holds it on the repository, read afresh (GitHub refuses to mint more than that, so a missing one is left out rather than failing the push, and doctor's `github-auth` warns `git_permission_missing`). The agent never holds the token, but the host signs in with it for whatever git the agent runs, so it carries no more than the grants already allow; with `issues: write`, a pushed commit's closing keyword (`Closes #12`) closes the issue as the bot. It comes from the bot App when there is one, of the calling binding's own `github` connection (`Authority.Connection`) when it names one, else of the entry's (one that can't be used refuses `github_writer`). It answers only for `https` on the connection's web host and that repository's path, and it reuses the execution's token while more than five minutes remain. A newly minted token is handed out only once GitHub's git service accepts it for push ([GitHub extension](../github-extension/)); one it still refuses after about 16 seconds refuses `git_token_unaccepted`, and the next request mints afresh. Any other URL gets `{}`. A token connection refuses `github_static_token`, and a call with a request ID refuses `request_id_refused`, so the token is never kept for replay. The host revokes an execution's tokens when its segment ends (`RevokeGitTokens`) and sweeps those of executions that aren't running (`SweepGitTokens`). |
-
-Dry-run is handled per entry by `projection.dry_run`: writes report `dry_run` and make no change.
-
-**Whose review it is.** GitHub records a review as the connection's writer: the bot App (`bot_app_id`) when there is one, otherwise the token's account. It is never the person who asked for the review or approved the decision to submit it. Two consequences follow:
-
-- GitHub doesn't let the account that opened a PR approve it or request changes on it. Agents open their PRs as the same connection, so on an agent's own PR the operation refuses `own_pull_request` and a `comment` review is the only kind it can submit, unless the reviewing binding names a connection of its own (below).
-- An approval counts toward branch protection's required reviews only when the writer is an identity whose approval that rule accepts: an account with write access, a code owner where code-owner review is required, and not the account that pushed last where that is excluded. Where protection needs a particular person's review, the agent's approval doesn't satisfy it, and a person still has to approve.
-
-**A reviewer's own writer.** A binding whose `connection` is another `github` connection, such as `"connection": "github-reviewer"`, writes as it. That binding's comments, review-thread replies, wait notes and reviews (everything that goes through `Projector.Deliver`) then go out as that connection's writer, typically a second bot App, so its reviews aren't the PR author's and it can approve and request changes on PRs the builder's binding opened. Everything else stays on the entry's connection: reads, ingest, label projection, `github.issue.create` and `github.pr.create`. A binding that names no connection, the entry's own, or one of another type (a `slack` connection) writes as the entry's connection. This uses only the host's generic surface for acting as a binding's connection ([`Authority.Connection`](../extension-protocol/), `config.Snapshot.ExtensionConnection`), so an outside extension could do the same.
-
-- **Which writer.** The toolbelt reads the connection pinned on the calling execution's authority (`Authority.Connection`), and `gh.Writers` builds and keeps a client for it from the config and secrets the host resolves (`ToolsOptions.Writers`). The connection is recorded on the intent (`Intent.Writer`), so a retry, a recovery by marker search and a `Converge` that finishes the delivery later all post as the same writer. Marker searches read with the entry's connection, since any identity that can read the PR finds the marker.
-- **Same GitHub.** The connection must have the same `api_url` as the entry's, since its writes land on the entry's repository. That, an invalid config, or a connection the host no longer supplies (removed since the attempt started) fails the intent with `writer_unavailable`, and the tool refuses `github_writer`. Config check validates the binding's `connection` as for any binding: defined and granted by the scope authorization.
-- **Doctor.** Under `check_secrets`, `github-auth` also verifies each other `github` connection a binding in the entry's scope names, as it verifies a bot writer: signed in as that connection, it reads the entry's repository (`Client.Verify`). The item reads `binding connection <id>: bot writer authenticated`, or a failure code.
-- **Approvals.** Whether the second App's approval satisfies required reviews depends on the rule, as above. GitHub doesn't document App approvals explicitly; reports are that an App installed with Pull requests write counts toward a plain required-approvals count. It can't be a code owner, so where code-owner review is required a person still has to approve. Open Conduit's own `main` requires no approving reviews, only checks.
+[Approval gates](../toolbelt-management/#gates) apply as they do for an issue's Work.
+A held sign-in fails git with `os: no git sign-in yet:`, and the agent runs the same git command again once it is approved.
 
 ## Landing work
 
-`github.pr.merge` asks GitHub whether the PR can merge and merges if it can. Whether a PR may merge (approvals, required checks, being up to date with the base, the merge methods allowed) is the repository's policy, which GitHub owns and enforces through branch protection and rulesets, so the operation keeps no copy of those rules that could drift from them. It adds only what GitHub can't know, and holds the merge to GitHub's own reading of those rules, checked in this order, each refusal naming the PR, the head and what to do next:
+`github.pr.merge` merges a PR at the head the caller read.
+Whether a PR may merge is the repository's policy, which GitHub enforces through branch protection and rulesets.
+Open Conduit keeps no copy of those rules.
+It adds only what GitHub can't know, and checks in this order:
 
-- **The PR as read.** It is open (`pull_request_closed`) and still at the `head` the caller read (`head_moved`, naming the new head, so a push during the caller's check can't slip in). The head is also passed to GitHub as the merge's `sha`, and GitHub's `409` for a head that moves during the merge is `head_moved` too.
-- **Nobody still working** (`work_active`). Every live Work on the PR other than the caller's own must have handed back: the Work that owns the PR's issue, the PR's [own Work](../github-extension/#pull-request-work) (a reviewer) and Work that opened the PR without an issue, found by the keys each entry registering the repository gives the PR's news (its tracker issue's key or `pr/N`, and `pull_request/N`), in any scope. Handed back means no attempt of it is mid-turn (pending or running; a parked attempt, which a `resume` binding keeps when its turn ends on a wait, has ended its turn and is judged by that turn's declaration like one that has ended, issue #642); nothing for it is unread, whether queued or accepted and not yet routed (the host's [`state.pending`](../extension-protocol/), so a comment that has just arrived on the issue counts even though the Work is `ready`); and its newest attempt ended in a turn declared `review` or `done`. The newest attempt decides however it ended: one cancelled or failed mid-turn has consumed what it read and declared nothing, so an earlier attempt's `review` doesn't stand in for it. The refusal says which Work and why ("has 1 unread input(s) (github.comment.human)", "ended its last turn in building") and, for every Work it names, the conditions to wait on: `issue:eng/12:review` and `issue:eng/12:done` for an issue's Work, `pr:review/625:review` and `pr:review/625:done` for the PR's own Work or Work that opened it without an issue, each in that Work's scope. They are met by the host's turn-ended Event, so a reviewer that approves and hands back without posting anything still wakes the merge bot (issue #627); a merge bot that waited on the PR's news alone lost that wake, and news it made by hand woke the reviewer too. Such Work in a scope the caller's may not read is refused `not_allowed`, saying which scope to add to `authorization.read_scopes`, since whether it has finished can't be checked; a host without `state.pending` can't rule unread input out and refuses too.
-- **What GitHub reports.** The PR's `mergeable_state`, GitHub's own reading of the repository's rules for this PR, is `clean`, `unstable` (a check the rules don't require has failed) or `has_hooks`. The merge call alone isn't enough: GitHub doesn't hold an identity that may bypass the rules (an admin where branch protection doesn't enforce admins, a ruleset's bypass actor, often a token connection) to them, and such an identity merges straight through. What lands mustn't depend on how far the connection reaches, and GitHub still reports `blocked` or `behind` to an identity that could bypass, so those are refused up front, as below. `unknown` (GitHub still working it out, as just after a push) is `mergeability_unknown`: wait a minute with `github.wait` and `until`, then try again.
+1. **The PR is as the caller read it.**
+   It is open (`pull_request_closed`) and at the same head (`head_moved`), so a push during the caller's check can't slip in.
+2. **Nobody is still working on it** (`work_active`).
+   Every other live Work on the PR, in any scope, must have handed back: the issue's agent, the PR's own Work and Work that opened it.
+   Handed back means no turn is running, no input is unread, and its newest attempt ended in a turn declared `review` or `done`.
+   A cancelled or failed attempt hasn't handed back, because what it read is unanswered.
+   If such Work is in a scope the caller may not read, the merge is refused `not_allowed` and names the scope to add to `read_scopes`.
+3. **GitHub reports it mergeable** under the repository's rules.
+   The merge call alone isn't enough, because GitHub lets an identity that may bypass the rules merge straight through.
+   What lands mustn't depend on how far the connection reaches.
 
-Then it merges at that head (`PUT /pulls/N/merge` with `sha`) as the entry's connection. A refusal, whether from the state read beforehand or from GitHub's merge call (`405` or `422`, for a change between the read and the merge, after which the PR is read again), is relayed with GitHub's message where there is one and told apart by `mergeable_state`:
+The `work_active` refusal names the conditions to wait on, such as `issue:eng/12:review`.
+A hand-back that lands between the refusal and the wait still wakes the waiter.
 
-- `method_not_allowed`: the repository doesn't allow that merge method (GitHub's "… are not allowed on this repository").
-- `out_of_date` (`behind`): the repository requires branches to be up to date with the base and this one isn't. The refusal says to call `github.pr.update-branch` with the head and wait for the new head's checks. A repository that doesn't require it merges a PR that is behind as it is.
-- `conflicts` (`dirty`), and `draft`: the PR's author resolves these, so the caller waits for the PR to change.
-- `blocked`: a required review or check is missing or a change request stands; `github.pr.view` and `github.checks` show which, and the caller waits for the PR to change.
-- `not_mergeable`: any other refusal, with GitHub's reason.
+GitHub's own refusals are passed on with its reason:
 
-A repository with no branch protection or ruleset on the base therefore merges a PR nobody is working on, reviewed and green or not; a project that wants approval or checks before a merge requires them on GitHub. Those rules hold for `github.pr.merge` even when its connection could bypass them, because it goes by `mergeable_state` and not by whether the merge call would succeed. Merging and updating a branch need Pull requests and Contents write.
+| Code | What to do |
+| --- | --- |
+| `mergeability_unknown` | GitHub is still working it out. Wait a minute and try again. |
+| `out_of_date` | The repository requires branches to be up to date. Call `github.pr.update-branch`, then wait for the new head's checks. |
+| `conflicts`, `draft` | The PR's author resolves these. Wait for the PR to change. |
+| `blocked` | A required review or check is missing, or a change request stands. `github.pr.view` and `github.checks` show which. |
+| `method_not_allowed` | The repository doesn't allow that merge method. The default is `squash`. |
+| `not_mergeable` | Any other refusal, with GitHub's reason. |
 
-A merge bot is a PR's own Work granted only the read operations, these two and `github.wait`: it tries once a turn, updates a branch the merge refused as `out_of_date`, waits with the conditions a `work_active` refusal names, and otherwise waits for the PR's news.
+**A repository with no rules merges anything nobody is working on**, reviewed and green or not.
+If a project wants approval or checks first, require them on GitHub.
+
+`github.pr.update-branch` makes the same checks for the head, drafts, conflicts and other agents, because it pushes to a branch an agent may be using.
+It answers `up_to_date` when there is nothing to bring in, and `update_refused` when GitHub won't do it.
+Both need Pull requests and Contents write.
 
 ## Waits
 
-`github.wait {conditions, until, reason}` takes `pr:N[:merged|closed|commented|pushed|checks|<turn state>]`, `issue:N[:closed|<turn state>]` (any turn status: the playbook's `review`, or a job's `approved`), `job:<name>`, `<project>/` prefixes and `until`. It translates as follows:
+`github.wait {conditions, until, reason}` parks the Work until any one condition is met or the time comes.
+It is the last call of a turn.
+Waiting then uses no process ([waits](../timers-waits/#waits)).
 
-| Condition | Source key | Types | Filter | History |
-| --- | --- | --- | --- | --- |
-| `pr:N:merged`, `pr:N:closed` | the PR's correlation (its issue's, by branch or closing keyword, else `pr/N`) | `merged`, `closed` (either ends the wait) | `{kind: pr, repo, number}` | all |
-| `pr:N:commented` | the PR's correlation | `github.comment.human`, `github.comment.agent` | `{kind: pr_comment, …, work}`: a new (not edited) PR conversation comment, review or review comment, not marked as the waiting Work's own | from now |
-| `pr:N:pushed` | the PR's correlation | `github.pull_request.open` | `{kind: pr_push, …, head}`: a head SHA other than the one read at registration; refused on a closed PR | from now |
-| `pr:N:checks` | the PR's correlation | `github.checks.passed`, `failed`, `none`, `missing`, and `github.pull_request.open`, `merged`, `closed` | `{kind: pr_checks, …, head}`: a result for the head read at registration, a push of another head, or a merge or close (the wake says which); refused on a closed PR, and refused as already met when that head's checks have finished (a hold keeps it, met from history by that head's result) | from now while the checks are pending, so an earlier run's result never counts |
-| `pr:N:<state>` | `pull_request/N` (the PR's own Work) and `pr/N` (Work that opened it without an issue), in the named scope's entry | `core.execution.turn` | `{kind: turn, …, state, work, since?}`: the Event's `status`, from a Work other than the waiting one, at or after `since` | from now, or history since a `work_active` refusal this turn saw the agent busy |
-| `issue:N:closed` | `issue/N` at its current generation | `github.issue.closed` | `{kind: issue, …}` | all |
-| `issue:N:<state>` | `issue/N` | `core.execution.turn` | `{kind: turn, …, state, work, since?}`: the Event's `status`, from a Work other than the waiting one, at or after `since` | from now, or history since a `work_active` refusal this turn saw the agent busy |
-| `until` | (none) | (none) | (none) | core timeout timer |
+| Condition | Met by |
+| --- | --- |
+| `pr:N`, `pr:N:merged`, `pr:N:closed` | the PR merging or closing, whichever comes first |
+| `pr:N:commented` | the next new comment or review by anyone but the waiting Work |
+| `pr:N:pushed` | the next new head |
+| `pr:N:checks` | the current head's checks finishing, or a push, merge or close |
+| `issue:N`, `issue:N:closed` | the issue closing |
+| `issue:N:<status>`, `pr:N:<status>` | the next turn of the issue's agent, or the PR's own, that ends in that status, such as `review`; the waiting Work's own turns don't count |
+| `job:<name>` | the [job's next run](../schedule-extension/#job-waits) ending, in any way |
 
-Behaviour:
+A `<project>/` prefix, as in `issue:web/12:closed`, names another scope, which the waiting scope must list in `authorization.read_scopes`.
 
-- **Refusals.** The call checks each condition before any side effect and refuses one that has already happened (`already_met`: carry on), an unknown project, a project this scope may not read (`not_allowed`, saying to add it to `authorization.read_scopes`; `ToolsOptions.MayRead`, answered as `AuthorizeAlias` is), a past time or nothing to wait for. A race between that read and registration is closed by the subscription backscan.
-- **Jobs.** `job:<name>` is a FromNow dependency on the job's key in its schedule entry, over the `schedule.run.completed|failed|cancelled|handoff` Events the host announces for each finished run, so the job's next run wakes it ([job waits](../schedule-extension/#job-waits)). A job the scope's schedule entries do not declare refuses with `no_job`.
-- **Work without an issue.** `github.wait` binds any Work in the scope and takes an optional `repo`, resolved like the PR operations' (`repo_required`, `unregistered_repo`). Conditions without a project name that repository. A scope that registers no repository (a Slack scope) can still wait on conditions that name another project (`issue:web/12:closed`); one without a project is refused `no_repository` as it resolves ([Slack to PR](../../workflows/slack-to-pr/)). Holds stay issue-bound.
-- **Wait description.** The plan describes the Wait in the condition's words (`checks on PR #137`, `PR #12 to merge, or 25 Oct 2026 09:00 UTC`, `until …` for a time alone), which operator views show from the Wait record ([wait descriptions](../extension-protocol/#work-display-and-wait-descriptions)).
-- **The reason.** It is posted on the issue with the hold marker, so people see what is awaited. Work without an issue has nowhere on GitHub to put it: the call returns it, and the agent tells its own conversation (a Slack thread) if people should know. Nothing goes on the PR.
-- **What wakes the Wait.** The Wait matches the Work's own keys with the alias type plus the own-key inputs that still reach a waiting agent: human comments, closes, merges and check results. A comment therefore wakes the agent. Work without an issue matches only the alias type (and its time), since GitHub can't tell its own surface's input from its own posts, unless it owns PRs it opened: then the same own-key inputs on those PRs' keys wake it too.
-- **Pull request Work.** A PR's [own Work](../github-extension/#pull-request-work) may wait with no condition and no time: its Wait matches its PR key's own-key inputs (as above: human comments, merges and closes, conflicts and check results) and new versions of the open PR (a push), plus the peer dependency for other agents' comments. Conditions and `until` add to that. Nothing is posted; the description names the PR.
-- **Ignoring news.** `ignore` names own-key news the Wait leaves out, so a role is woken only by what it acts on: `conflicts` (`github.pull_request.conflicts`) or `checks` (the four check results). The subscription is the waiting agent's to declare, not the extension's: a PR's reviewer parks with `"ignore": ["conflicts"]`, leaves the rebase to the PR's author and is woken by the push that resolves it, while the author's wait, ignoring nothing, is woken by the conflicts (issue #460). Ignored news still reaches the Work as input, handed over with whatever wakes it. A merge, a close, a comment, a push and a met condition can't be ignored; any other name refuses with `invalid_ignore` before any side effect.
-- **One wake.** One wake ends a core Wait, so the agent waits again if the prerequisite is still pending. The playbook says so. Agent comments are excluded, because the wait's own reason comment is one.
-- **Injected comments.** A comment injected into a running turn that claude echoed is consumed with its turn (`Result.ConsumedInputs`), on every outcome and even when the turn ends before the dispatch acknowledgement commits, so it is never listed again ([Claude Code executor](../claude-code-executor/#prompt-inputs-and-injection)).
-- **Unmeetable holds.** A hold condition nothing here can meet (an unknown job or project, or a project this scope may not read) leaves only the hold's time; with no time the issue starts at once and its first turn says why, with the condition's refusal (how to allow it, for an unreadable project), rather than being held for ever or failing and retrying a wait that can't register until the config changes. A hold that parks on its time alone says in its outcome which conditions it can't wait on and why.
-- **Ending the turn.** `github.wait` releases authority, so it is the turn's last call. Not waiting is the cancel.
+- **What has already happened is refused** as `already_met`, so the agent carries on.
+  Something that happens while the wait is being registered isn't missed.
+- **A wait that can't be met is refused** before anything is posted: a project the scope may not read (`not_allowed`), an unknown job (`no_job`), a past time (`time_past`) or nothing to wait for (`nothing_to_wait_for`).
+- **A misspelt status waits for ever.**
+  `pr:9:merge` waits for a turn status nobody declares.
+  Give such a wait an `until`.
+- **News wakes it too.**
+  An issue's agent is also woken by comments, check results, merges and closes on its issue and PRs.
+  A PR's own Work can wait with no condition and is woken by any news of its PR, a push included.
+  Work without an issue is woken by the news of PRs it opened.
+- **`ignore` leaves out `conflicts` or `checks`**, so a role is woken only by what it acts on.
+  A reviewer ignores conflicts, which are the author's to resolve.
+  The ignored news still arrives with whatever wakes the Work.
+  Anything else is refused `invalid_ignore`.
+- **One wake ends the wait.**
+  If the condition is still pending, the agent waits again.
+  An issue that was held keeps its earlier conditions when its agent waits, so waiting never drops what it was held for.
+- **The reason is posted on the issue**, so people see what is awaited.
+  Work without an issue has nowhere on GitHub to put it, so the agent tells its own conversation.
 
-`issue:N:<state>` and `pr:N:<state>` wait on the host's turn-ended Event (`core.execution.turn`, [execution scheduling](../execution-scheduling/)), which every turn declaring `core.turn.v1` publishes on its Work's keys, whatever source the Work came from. The issue's key selects the issue's agent, and the PR's own keys (`pull_request/N`, `pr/N`) the PR's own agent rather than its issue's; the filter selects the state and leaves out the waiting Work's own turns, so a merge bot keyed to the PR it waits on isn't woken by its own. Such a condition is the agent's next turn from the wait on, unless a `work_active` refusal (`github.pr.merge`, `github.pr.update-branch`) told the waiting Work in its current turn that this agent hadn't handed back: then any turn the agent ended since the refusal meets it, read from history, so a hand-back that lands between the refusal and the wait wakes the waiter at once rather than being lost (issue #648). The extension keeps, per Work, the agents each refusal saw busy and when, for the turn (the attempt and its trigger) it was told in. A Work that wasn't refused, such as one that has just asked an agent for a change, still waits for that agent's next turn, not the report it made before. A PR condition's state is any turn status other than the PR's own words (`merged`, `closed`, `commented`, `pushed`, `checks`), so a misspelt one (`pr:9:merge`) waits for a turn status nobody declares: give such a wait an `until`. In another project, a PR condition names the entry registering the waiting Work's repository there, else that project's only one, so a project that tracks no issues (one that reviews PRs) can be named. The `github` route never delivers it. A wait registered on the `github.agent.turn` Event of earlier releases is not met by the new Event: give it an `until`, or wait again after upgrading.
-
-The renderer (`RenderEvent`, which the host asks through `event.render` for an agent's prompt) uses this wording: `You were waiting for PR #50 to merge. That has happened: PR #50 was merged.` A timeout reads that the latest time has come. Comments carry their reply call (for example `call github.pr.reply {"number": 4, "comment_id": 77, …}`). A `github.pull_request.open` copy names the PR's head (`### PR #4 is open at abcdef1`), its author and creation time on their own line, and says the same notice comes again whenever anything about the PR changes (a push, or its title, body, labels, base branch or draft state), so a push doesn't read as a repeat of the PR's opening (issue #331). A render states what happened and never what to do about it, because the same text reaches every Work subscribed to the item, the issue's agent and a PR's reviewer alike: a conflict reads `### PR #4 has conflicts with main at abcdef1` and `It can't merge until they're resolved.`, and the response (rebase, or leave it to the author) is in each role's playbook (issue #460). A pointer to the operation that shows more, such as `github.checks` for failed checks, is information and stays.
+The text an agent wakes to says what happened, never what to do about it, because the same text reaches every Work on the item.
+What to do is in each role's playbook.
 
 ## Scheduled holds
 
-A scope enables holds with a `github-hold` route ahead of its `github` route, bound to a `github-hold` binding (executor `github-hold`, toolbelt `sdk`, operations `@github.holds`: `emit`, `github.hold.status`, `github.hold`). The flow is:
+A held issue isn't started until a condition is met or a time comes.
+It carries the `scheduled` label and a hidden marker saying what it waits for, which `github.issue.create` writes.
 
-1. **Claim.** The route claims an open issue carrying the `scheduled` label that otherwise passes admission (skip, require and claimed rules) as `github.issue.held` Work. The `github` route never claims scheduled issues.
-2. **Hold.** The executor runs in the GitHub package's own process and calls the toolbelt with the attempt's own credential over the attempt's own toolbelt endpoint. It reads the latest marker (the issue's body, then comments by people `admit.authors` admits or by this connection; a marker in anyone else's comment is ignored; a cancel marker drops it) and declares the translated hold with `github.hold`: dependency aliases plus a core timeout. The attempt then parks. If the host loses the attempt's lease while it decides (a stalled host missing its renewals), the old credential is refused from then on. Recovery adopts the attempt under a new epoch: `Recover` re-acknowledges its recovery state, hands the attempt the new credential, and decides again under it a decision its old credential got refused. A refused call changed nothing, and each call it makes is idempotent.
-3. **Already met.** A condition that already happened is aliased from history at registration and wakes the hold at once. This is the same core path as every wait.
-4. **Release.** When the hold ends, the executor emits `github.hold.released {why}` and hands off. The reason is a dependency met, the time come, a cancel marker, or "no marker", which is a scheduled task that starts now. The `github` route queues the release for the agent binding, so the first agent turn starts with text such as "This issue was held, waiting for PR #61 to merge. That has happened: …".
-5. **Moved time.** A time-out re-reads the marker first, so a time moved in the issue's body, or in a comment by someone `admit.authors` admits, is honoured.
-6. **Unscheduled.** The owner taking the `scheduled` label off releases the hold at once, whatever the marker says. The hold carries one more dependency, on the issue's own key: the next `github.issue.open` seen without the label (filter `unscheduled`). The hold status also reports `unscheduled` when the label is already gone, so a hold read after the owner took it off (the first attempt, a time-out) starts too. The first turn reads "The scheduled label was taken off this issue, so it starts now."
+To enable holds, add a `github-hold` route ahead of the scope's `github` route, on a binding with the `github-hold` executor, the `sdk` toolbelt and the `@github.holds` operations.
 
-Projections: held Work carries only `scheduled` (not claimed) until its first agent turn starts. The projection never adds `scheduled` back to held Work: taking it off is how the owner starts the issue. Work parked on an agent's wait carries `claimed` and `scheduled` and no status. `scheduled` is a managed label.
+- **No process waits.**
+  The hold is a core wait, so it survives restarts.
+- **The first turn is told why it started**, for example that PR #61 merged.
+- **Taking the `scheduled` label off starts the issue at once**, whatever the marker says.
+  Open Conduit never puts the label back on held Work.
+- **The time can be moved** by editing the marker in the issue's body or posting a new one in a comment.
+  It is read when the old time comes.
+- **Only trusted markers count**: the issue's body, and comments by people `admit.authors` admits or by Open Conduit's own connection.
+  Otherwise any commenter could release or move a hold.
+- **A hold nobody can meet doesn't hold for ever.**
+  A condition that names an unknown job or an unreadable project is left out, and the rest still count.
+  With no other condition and no time, the issue starts at once and its first turn says why.
 
 ## Checks timing
 
-- **Checks without the Checks permission.** A fine-grained personal access token cannot be granted Checks, and GitHub answers its check-run reads with an ordinary 403. Rather than fail every reconcile once a PR exists:
-  - The client falls back to the head's GitHub Actions workflow runs (Actions: read).
-  - When those are refused too, only commit statuses are evaluated, and a head with nothing readable is never reported as having no checks.
-  - The `github.checks` tool returns state `unknown` with a note.
-  - Doctor's `github-auth` reports `workflow_runs` as a note and `checks_unreadable` as a warning. A GitHub App covers check runs fully.
-- **No checks.** `github.checks.none` is the no-checks event. An open PR head with no runs or statuses is observed as having no checks once its commit is older than `no_checks_minutes` (default 10; `-1` disables). The occurrence is the commit time plus the delay, so it is deterministic for push and reconcile. The route delivers it, and the renderer prints the "No checks ran" text. A failed commit read observes nothing rather than failing a scan.
-- **Required checks.** GitHub already names the checks a PR needs, so there is no new setting. The checks the PR's base branch requires come from two sources:
-  - the branch read's `protection.required_status_checks`, which needs no Administration permission;
-  - the branch rules read (`rules/branches/{branch}`, rulesets).
-
-  Both are conditional GETs under the client's rate-limit pause, and each evaluation memoizes them per base branch. When the evaluation would be a pass, the extension compares the head's runs and statuses with the required names:
-  - **Something missing.** A head missing a required check is held: it is observed as `github.checks.pending` with `missing`, which is never delivered. Once `no_checks_minutes` has passed since the commit, it becomes `github.checks.missing`. Its occurrence is the later of the last run and the commit time plus the delay, so push and reconcile agree. The agent hears "Required checks never reported on PR #N at sha: …" with its advice, not "Checks passed".
-  - **Nothing ran at all.** A head with no runs or statuses on a branch that requires checks reports `github.checks.missing` naming every required check, never "No checks ran".
-  - **A failure too.** A failed head lists its missing checks as well ("These required checks never reported either").
-
-  States stay deduplicated, with no debounce. The playbook gains the "Required checks never reported" line.
-- **Degrading explicitly.** Required checks can be unreadable in three ways, and none of them fails a reconcile:
-  - **A refused source.** GitHub can refuse a source with 403 or 404: a token without the permission, or rulesets on a plan that lacks them, as on a private GitHub Free repository. That source is skipped and recorded under `refused`. The `github.checks` tool's note says which sources were read. Doctor's `github-auth` names the required checks and their source. It notes refused rulesets and warns `required_checks_unreadable` when the protection read is refused.
-  - **No check runs.** Required names are job names, while Actions workflow runs carry workflow names. So when check runs are refused, required checks are not verified at all, rather than every job looking missing. The note and doctor say so.
-  - **Rate limits and failed reads.** These stay errors, so a missing requirement is never inferred from them.
-- **No debounce.** There is no debounce. Deliveries are state-versioned aggregates, so repeated evaluations of one head state deduplicate. A check suite that starts after the others completed can still produce an early `passed`.
+- **Checks without the Checks permission.**
+  A fine-grained personal access token can't be granted Checks.
+  Open Conduit then reads the head's Actions workflow runs, and if those are refused too, only commit statuses.
+  A head it can't read is reported as `unknown`, never as having no checks.
+  Doctor's `github-auth` warns `checks_unreadable`.
+  A GitHub App reads everything.
+- **No checks.**
+  A head with no runs or statuses is reported as such only once its commit is older than `no_checks_minutes` (default 10; `-1` turns this off).
+- **Required checks.**
+  The names come from the base branch's protection and rulesets, so there is nothing to configure.
+  A head that is otherwise green but lacks one is held back rather than reported as passed.
+  After `no_checks_minutes` the agent hears which required checks never reported.
+- **When required checks can't be read**, reconciling carries on and says so.
+  A refused source (403 or 404) is skipped and noted, and doctor warns `required_checks_unreadable` when branch protection is refused.
+  If check runs themselves are refused, required checks aren't verified, because workflow runs carry different names.
+  A rate limit or failed read is an error, so a missing requirement is never inferred from one.
+- **An early pass is possible.**
+  Results aren't delayed to see whether more follow.
+  A check suite that starts after the others have finished can arrive after a `passed`, unless the branch requires it.
 
 ## Playbooks and setup
 
-- **work-issue.** `extensions/github/playbooks/work-issue.md` carries the operational instructions, with tool calls using the operations above. Its frontmatter lists them (`operations:`), and the `@github.author` [toolset](../toolbelt-management/#toolsets) grants every one, which a test checks, so a scope that grants the toolset never refuses an operation the playbook tells the agent to use; doctor's `grants` check reports a binding that isn't granted one. The turn runs in the issue's workspace, and cleanup is host removal on completion. Waits follow the one-wake rule. The playbook covers what the GitHub extension owns: its operations, its events, waits, turns and end states, and how GitHub renders `#<number>`. Operations other extensions add (`introspection.correction`, `introspection.problem`, `introspection.report-issue`, `human.ask`) come with their own guidance through the toolbelt's MCP instructions, served only when the binding grants them, so the playbook only points at them (issue #208). It leaves house workflow to the project: how to sort issues, start and report comments, what to do with a preview, and when to comment on another agent's issue. This repository keeps its own in `.open-conduit/playbooks/work-issue.md` (issue #193).
-- **Setup guide.** `playbooks/setup.md` in the [setup package](https://github.com/open-conduit/extension-setup) is the setup guide for Open Conduit's JSON config, `config validate|apply`, scopes, bindings, routes, the GitHub entry and the git resource. It also covers `init`, `config set`, `secret set`, webhooks, permissions, dry run and the TUI controls. It opens with a plain-language picture of the tool and defines each term (scope, binding, route, hold, reconcile) where a question first needs it. It covers a daemon that has run before (the stored generation, adopting a valid config file when the stored generation no longer validates, never deleting the state directory), the `human` and `introspection` extensions, pinning the GitHub account `cmd:` resolves to with a login check that can't print a token, and checking for unfinished Work before removing a scope or renaming an entry. Its example config validates against the daemon's registry. `init --with claude` starts Claude Code with the guide ([operator setup](../operator-setup/#setup-from-nothing)). The docs site also publishes it as plain Markdown at `/setup-guide.md` (`site/src/pages/setup-guide.md.ts`, without its browser-session section), which [Point your agent here](/open-conduit/start/agents/) hands to any coding agent the owner already uses.
-- **Plugin.** Bootstrap writes the plugin (`.claude-plugin/plugin.json`, `skills/<name>/SKILL.md`) to `<state>/playbooks/plugin` at every start. A `claude-code` binding without `plugin_dir` uses it.
-- **Project additions.** Read from the turn's workspace at `.open-conduit/playbooks/<playbook>.md`. The additions are appended as "This project's additions to the playbook". On the host they are read with `extension.ReadWorkspaceFile`: a regular file within the workspace (a link that leaves it isn't followed), up to 128 KiB. Over that they aren't loaded, and the turn says so.
-
-## Verification
-
-```sh
-go test -race ./extensions/github/... ./internal/cli ./extensions/claudecode
-go test -race -run 'TestTranslatedWait|TestGitHubTools|TestGitHubWait|TestGitHubAlready|TestGitHubHeld|TestGitHubCrossScope|TestGitHubNoChecks|TestGitHubRequiredChecks|TestGitHubToolWrites|TestSetupGuide|TestDaemonGitHub' ./integration
-```
-
-- **Translated waits.** [`translated_wait_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/translated_wait_test.go) runs translated waits through the production toolbelt and scheduler on SQLite, persistent and reopened. It covers an already-met dependency waking at once with alias lineage and no key transfer, `FromNow` ignoring history and then waking once, a filter selecting the named item, own-key input still waking, cross-scope refusal and authorization, and the timeout timer.
-- **Tools and holds.** [`github_tools_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/github_tools_test.go) runs against the GitHub fake, through the real toolbelt, router, scheduler, projector and hold executor. It covers:
-  - every tool, including retried comments, PRs, replies, uploads, notes and issues being written once, and authenticated fetch with no token leaving the host;
-  - lost responses recovered by marker;
-  - `TestGitHubWaitOnAnotherPRWakesTheAgentWhenItMerges`, `TestGitHubAlreadyMetWaits`, `TestGitHubHeldIssueStartsWhenAnotherAgentReports`, and a held issue starting at its time (`TestGitHubHeldIssueStartsAtItsTime`);
-  - a cross-scope wait and no-checks.
-- **Daemon.** [`TestDaemonGitHubHeldIssueAndTools`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_github_test.go) drives the composed daemon: config validation of the operations, the hold route, the hold executor over the real socket, a timer release, and `os call github.issue.comment` posting once.
-- **Unit and contract tests.** These cover condition and marker parsing, filters, routes, rendering and the registration, the playbooks naming only registered operations, plugin preparation, project additions, and the `os` client's file conventions.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- **03-04** delivered the tool operations, translated waits and their contract additions (B03/B04 clarifications), scheduled holds, `github.checks.none`, the playbooks, the plugin and the setup guide. No real GitHub write or real Claude Code session ran; real-issue evidence of the tools, waits and holds was left to 03-06. Job waits were not yet available, so a `job:` condition could only be met by the hold's time. The setup command and operator controls were left to 03-05, and the `github.notes` sweep and triage to stage 05.
-- **03-05** delivered `init --with claude` and extended the setup guide with `init`, `config set`, `secret set`, webhooks, permissions, dry run and the TUI controls.
-- **03-06** added the Actions workflow-run and commit-status fallback for checks after a fine-grained token, refused check runs, failed every reconcile on the real sandbox once a PR existed. It also made an injected comment that claude echoed consumed with its turn.
-- **04-02** extended that consumption proof to turns that end before the dispatch acknowledgement commits and to waiting and failed turns. The playbook's "may be listed again" caveat was removed.
-- **05-02** delivered `job:<name>` waits.
-- **05-03** made sweep and triage consume `github.notes` through the introspection extension. Issue #70 removed `github.correction`, `github.problem` and `github.notes`: agents log notes with `introspection.correction` and `introspection.problem`.
-- **08-01** added required checks: `github.checks.missing`, the `required` and `missing` fields of `github.checks`, the degraded-source handling and the playbook's "Required checks never reported" line.
+- **The `work-issue` playbook** covers only what the GitHub extension owns: its operations, events, waits and end states.
+  `@github.author` grants every operation it names, and doctor's `grants` check reports a binding that lacks one.
+  Operations from other extensions bring their own guidance.
+- **House workflow is the project's.**
+  Put it in `.open-conduit/playbooks/<playbook>.md` in the repository, and it is added to the playbook at each turn.
+  It must be a regular file inside the workspace of at most 128 KiB.
+  A larger one isn't loaded, and the turn says so.
+- **The plugin** holding the playbooks is written to `<state>/playbooks/plugin` at every start.
+  A `claude-code` binding without `plugin_dir` uses it.
+- **The setup guide** comes with the [setup package](https://github.com/open-conduit/extension-setup).
+  `open-conduit init --with claude` starts Claude Code with it ([operator setup](../operator-setup/#setup-from-nothing)), and [Point your agent here](/open-conduit/start/agents/) gives it to any other coding agent.

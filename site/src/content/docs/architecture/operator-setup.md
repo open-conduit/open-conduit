@@ -3,17 +3,11 @@ title: "Operator setup, doctor and engineering controls"
 description: "How an operator sets up, checks and controls Open Conduit: init and config commands, secrets, doctor checks, Work controls, webhooks and tunnels, and dry run."
 ---
 
-An operator sets up and runs Open Conduit on a repository with the `init`, `config` and `secret` commands, the GitHub and Claude Code doctor checks, the Work controls in the management API, the CLI and the TUI, the webhook listener with its tunnels, and dry run. All of it uses public surfaces:
-
-- the management API ([B05](../config-management/));
-- the extension contracts;
-- composition in [`internal/bootstrap`](https://github.com/open-conduit/open-conduit/tree/main/internal/bootstrap).
-
-Core has only domain-free controls (rebind, hold/release, scope reconcile).
+This page covers what an operator does to set up, check and control a daemon, and what each step guarantees.
+Everything here goes through public surfaces: the management API ([B05](../config-management/)) and the extension contracts.
+For day-to-day use see the [operating guide](../../guides/operating/) and the [CLI reference](../../reference/cli/).
 
 ## Setup from nothing
-
-These are the documented steps, which [`TestDaemonFreshInstallGitHubIssue`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_operator_test.go) runs end to end:
 
 ```sh
 open-conduit init github --repo acme/web --scope web --checkout ~/Code/web   # or --no-workspace; --holds; --token REF
@@ -25,265 +19,352 @@ open-conduit doctor --check-secrets
 open-conduit tui
 ```
 
-- **`init`** lists the setups the registered extensions offer, and **`init <type>`** runs one (setup is extension-owned; see [extension-owned setup](#extension-owned-setup)). **`init github`**:
-  - It detects the current directory's GitHub remote.
-  - It adds one scope for a repository: a `github` connection (default secret `cmd:gh auth token`), an agent binding on `claude-code` with the GitHub tools, the `github` route, and the `github-hold` binding and route with `--holds`.
-  - It adds a `git` work resource only when there is a checkout, and then also grants the binding and the scope `github.git.credential` (`WorkspaceOperations`): the host calls it for git's transport, which a connection with `git` `bot` installs, so the owner never has to know to add it. `--no-workspace` writes a workspace-free scope whose turns run in a private directory.
-  - It merges into an existing config and never replaces a scope without `--force`.
-  - `--dry-run` prints the result without writing it.
-  - It refuses a token literal: `--token` takes only a reference.
-- **`config path|show|get|set|unset|check`** work on JSON pointers:
-  - Array elements are addressed by `id` or `name`, for example `/scopes/web/bindings/agent/config/model`.
-  - Edits keep the owner's key order and untouched text, including handwritten routes.
-  - `show` and `get` redact `secret_refs`.
-  - `set` refuses a value that is not a reference under `secret_refs`.
-  - Every edit is validated offline by `bootstrap.ValidateConfig` before saving: the same registrations as `serve`, without a daemon, storage or secret resolution. An installed package checks its own entries' config: it is started for `validate` alone, without a coordination store and on a throwaway state directory ([packaging](../extension-protocol/#doctor-checks)). An invalid edit leaves the file unchanged. A running daemon changes only through `config apply`, so a disk edit never alters it.
-- **`config include add [FOLDER] --parent SCOPE`** and **`config include remove [FOLDER]`** add or remove an [included folder](../config-management/#included-folders) in the config file's `includes`. FOLDER defaults to the current directory and is written as an absolute path. Both validate before saving, like `set`.
-- **`secret set NAME`**:
-  - It reads the value from stdin, with no echo on a terminal, and never takes it as an argument.
-  - It stores the value where the config file's `settings.secret_store` says, as the daemon's store does. A provider's store (`aws-sm`, say) is written through the running daemon (`PUT /v1/secrets/{name}`), since only the daemon runs the package that writes it; with no daemon running, it says so and stores nothing anywhere else.
-  - The keyring and the file are written locally by the daemon's own store code, under the policy `OPEN_CONDUIT_POLICY` names: the platform keyring under the `open-conduit` service (on macOS through `security -i`, so the value is not in any argv; on Linux through `secret-tool`), falling back, and saying so, to the owner-only `secrets.json` beside the config when `settings.secret_store` doesn't name the keyring.
-  - It prints only the reference. `--store keyring|file|SCHEME` picks the store instead.
-  - The daemon's resolver reads `file:` references from that file.
-- **`init --with EXECUTOR`** starts an executor's own CLI on the setup playbook in the owner's terminal, through the executor's interactive launch (`extension.InteractiveLauncher`, protocol control `interactive_launch`, method `executor.interactive_launch`). The core names no CLI: `--with` takes any installed or bundled executor that declares the control, by its name or by one of the `launch_names` its manifest declares (`--with claude` is claude-code's), and the error for any other name lists the executors that offer one. The bundled ones are [Claude Code](../claude-code-executor/#interactive-launch) and [Codex](../codex-executor/#setup).
-  - The setup playbook ([`playbooks/setup.md`](https://github.com/open-conduit/extension-setup/blob/main/playbooks/setup.md) in the setup package, which the release bundles in `extensions/setup/` beside the binary, or an installed copy in `<config dir>/extensions/setup`) is rendered with `{{bin}}` as the agent runs open-conduit. The daemon also adds it to the turn plugin, as it does every package's playbooks, so a setup session's binding (`playbook: setup`) starts on it. With the argument `session` (the setup binding's `args`) the playbook runs in session mode: it probes instead of using a shell and proposes changes for the operator to approve and apply instead of running `config set` and `config apply` ([setup sessions](../setup-sessions/#the-setup-playbook-under-a-session)).
-  - The host decides what has authority and sends it in the request: the playbook's text and name, the commands the session may run without asking (`open-conduit config`, `doctor`, `health`, `secret path` and `init TYPE --dry-run` for each registered or installed setup other than the first-run one), the working directory and `<state>/playbooks/<name>` as a directory for the files the launch needs. The executor only expresses them in its CLI's terms and answers the argv, the directory and any variables to add to the environment. It never sees the operator's environment. An executor whose CLI has no list of commands to allow leaves them to ask, which is the safe side.
-  - The host starts the executor's package for the one call, with the grant the config gives it, like any other package process, then checks the answer's program is on `PATH`. The session's environment is the operator's with `OPEN_CONDUIT_CONFIG` set and the toolbelt credentials (`OS_TOKEN`, `OS_ENDPOINT`, `OS_TOKEN_FILE`) removed, plus the executor's variables. A launch that would set an `OS_*` variable or `OPEN_CONDUIT_CONFIG` is refused.
-  - The guide teaches `init`, `config set`, `secret set`, webhooks, permissions, dry run and the TUI controls. Its example config still validates against the daemon registry.
-- **`init github --executor codex`** writes the agent binding on the [Codex executor](../codex-executor/) instead of `claude-code`, with the same playbook, tools, branch and workspace. Its playbook comes from the host's playbook directory, so the binding needs no path. The `github-capability` check treats either executor's agent binding the same.
+- **`init`** lists the setups the extensions offer, and **`init <type>`** runs one ([extension-owned setup](#extension-owned-setup)).
+  It merges into an existing config and never replaces a scope without `--force`.
+  `--dry-run` prints the result and writes nothing.
+- **`init github`** detects the current directory's GitHub remote and adds one scope for a repository.
+  - The token defaults to `cmd:gh auth token`.
+    `--token` takes only a reference and refuses a literal.
+  - `--no-workspace` writes a scope with no checkout, whose turns run in a private directory.
+    With a checkout, the binding also gets `github.git.credential`, so its pushes can go out as a bot when the connection is set to do that.
+  - `--holds` adds the binding and route for scheduled holds.
+  - `--executor codex` uses the [Codex executor](../codex-executor/) instead of `claude-code`, with the same playbook, tools, branch and workspace.
+- **`config path|show|get|set|unset|check`** work on JSON pointers, which address array elements by `id` or `name`, such as `/scopes/web/bindings/agent/config/model`.
+  - Edits keep your key order and any text they don't touch.
+    `show` and `get` redact `secret_refs`, and `set` refuses a value there that isn't a reference.
+  - Every edit is validated offline before it is saved, without a daemon or resolving a secret, and an invalid edit leaves the file unchanged.
+    An installed package checks its own entries' config.
+  - A running daemon changes only through `config apply`, never because the file did.
+- **`config include add [FOLDER] --parent SCOPE`** and **`config include remove [FOLDER]`** add or remove an [included folder](../config-management/#included-folders).
+  FOLDER defaults to the current directory and is written as an absolute path.
+- **`config edit`** opens a full-screen editor with the adapters' documented fields, validated before saving ([installed integrations](../installed-integrations/)).
+- **`secret set NAME`** reads the value from stdin, with no echo on a terminal, and never takes it as an argument.
+  It prints only the reference.
+  - It stores the value where `settings.secret_store` says.
+    A provider's store, such as `aws-sm`, is written through the running daemon.
+    With no daemon running, the command says so and stores nothing anywhere else.
+  - Without that setting it uses the platform keyring and, if that refuses, says so and falls back to the owner-only `secrets.json` beside the config.
+    `--store keyring|file|SCHEME` picks the store instead.
 
-`config edit` opens a full-screen editor with the adapters' documented fields, validated before saving ([installed integrations](../installed-integrations/)). The commands above cover the same outcomes from a script: validated edits, add/remove bindings, references for secrets and handwritten routes kept.
+### Setup with a coding agent
+
+**`init --with EXECUTOR`** starts an executor's own CLI on the [setup playbook](https://github.com/open-conduit/extension-setup/blob/main/playbooks/setup.md) in your terminal.
+It takes any installed or bundled executor that offers an interactive launch, by name or by a launch name it declares.
+[Claude Code](../claude-code-executor/#interactive-launch) (`--with claude`) and [Codex](../codex-executor/#setup) are bundled, and an unknown name lists the executors that offer one.
+
+- **The host decides what the session may do.**
+  Without asking, it may run only `open-conduit config`, `doctor`, `health`, `secret path` and `init TYPE --dry-run`.
+  The executor only expresses that in its CLI's terms, and a CLI with no such list asks instead.
+- **The session gets no toolbelt credentials.**
+  Its environment is yours without them, with `OPEN_CONDUIT_CONFIG` set and any variables the executor adds.
+  The executor never sees your environment, and a launch that would set `OS_*` or `OPEN_CONDUIT_CONFIG` is refused.
+
+The same playbook runs in the browser as a [setup session](../setup-sessions/), where the agent only proposes changes.
 
 ## Doctor
 
-`GET /v1/doctor` (`open-conduit doctor [--check-secrets]`) runs the core checks ([doctor](../observability-history/#doctor)) and the extensions' checks, each listed under its own name: first-party ones and an installed package's declared checks alike ([`check.run`](../extension-protocol/#doctor-checks)). The `extensions` check reports the packages' own health, and fails for each ingress source a package declared that the runtime refused to register, with its code (`ingress_namespace_owned`, `ingress_name_taken`, `not_own`), its scope, the source that holds its namespace or name, and what fixes it: such a source takes no Events, so its scope never hears of its repository. Every extension check runs on the host's read-only view of the configuration (`protocol.CheckConfig`): the scopes that use the extension, their routes and bindings, its own entries and the connections of its types they name, never secret text.
+`open-conduit doctor [--check-secrets]` (`GET /v1/doctor`) runs the [core checks](../observability-history/#doctor) and each extension's own, listed under its name.
+An installed package's checks appear the same way as a bundled one's.
+Details carry codes, identifiers and counts, never references or secret values.
 
-The GitHub extension contributes `github`, `github-capability`, `github-git-bot` and `github-auth` through `inproc.Checker`. `github` reports the entries the extension registered (registration, rate limit, projection, each entry's webhook route and managed hook, dry run), and `github-auth` resolves the credentials it verifies through the host's scoped resolver (`inproc.Host.Secrets`). `github-capability` and `github-git-bot` read nothing but the configuration view and the machine, so they are `Offline` checks: `open-conduit doctor` runs them without a daemon too. Details carry codes, identifiers and counts, never references or values.
+The `extensions` check reports the packages' own health.
+It fails for each ingress source the runtime refused to register (`ingress_namespace_owned`, `ingress_name_taken`, `not_own`), and names the scope, the source in the way and the fix.
+A refused source takes no Events.
 
 | Check | Status and codes |
 | --- | --- |
-| `github` | Per entry: registration failures (`fail`, for example `github_connection_required`), rate-limit pauses, reconcile state (`reconcile_failing` with the scan error code and failure count, first scan pending, or the age of the last complete scan), projection failures (`projection_failing`, with the failed write's `stage:code`, or `store_failed` or a GitHub read's code for a pass that failed outside any write, logged with its error as `github projection failed`), dry run, and each webhook route with its managed hook: whether it is set (`ok`, `dry_run`, `hook_permission_denied`, …) and how GitHub says its last delivery went (`no delivery yet`, `last delivery 202`, or `hook_delivery_failing` as `warn` with GitHub's status and message, such as `last delivery 502 failed to connect to host`). No service calls: the extension reads the hook's last delivery back from GitHub in the background. |
-| `github-auth` | Only with `check_secrets=true`. Resolves each entry's credentials privately, authenticates the reader and any bot writer, and reads the repository (`Client.Verify`), through the client the registered entry runs with, not one built from the current config. When the two differ in who writes go out as (`Client.Writer`) or whether git works as the bot, it warns `restart_required` and names both; each other `github` connection a binding in the entry's scope names is verified the same way, as its own item. Codes: `verified`; `credential_unavailable`, `credential_rejected`, `repo_unreachable` or `rate_limited` (`fail`); `read_only` when a token's user cannot push and projections are live; `hook_admin_missing` when `manage_webhook` lacks hook admin (a token's admin role, an App's Webhooks write); for a connection that signs in as a GitHub App, and for a bot App, the installation's own permissions on the repository, read from `GET /repos/<repo>/installation` as the App (GitHub answers an installation token's `GET /repos/<repo>` with a user-role `permissions` object that is all false, so it isn't read): each App's item lists what it holds of Contents, Issues, Pull requests, Checks, Commit statuses and Webhooks on each repository a feature acts on, read for that repository, and warns `permission_missing` naming the one permission a configured feature lacks there (for reconcile, the sign-in App needs Issues read on the tracker repository and Contents, Pull requests, Checks and Commit statuses read on the code repository, and `manage_webhook` needs Webhooks write on the code repository; the App writes go out as needs Issues write on the tracker and Contents and Pull requests write on the code repository for live projection, and Contents write there for `git` `bot`) or `installation_unreadable` when GitHub doesn't answer for that repository; `base_unprotected` when the base branch (`base_branch`, else the default branch) has neither branch protection nor a ruleset rule, read from the same branch and rules reads as the required checks (a refused read says nothing), since `github.git.credential` mints `contents: write` and nothing on GitHub would stop a push to it; `public_unconfined` when the repository is public, the entry sets no `labels.require` and a binding a `github` route starts runs with no sandbox or container (`protocol.CheckBinding.Isolation` empty); `permission_missing` when a binding in the entry's scope is granted an operation whose permissions (`opPermissions`: Pull requests write for `github.pr.create`, `github.pr.edit`, `github.pr.reply` and `github.pr.review`, and Contents write too for `github.pr.resolve`, `github.pr.merge` and `github.pr.update-branch`; Actions write for `github.workflow.run`; Issues write for `github.issue.release`) the GitHub App that operation writes as lacks on the code repository (the binding's own connection's for `github.pr.reply`, `github.pr.review`, `github.pr.resolve` and `github.issue.release` when it names one, the entry's otherwise; `github.pr.create`, `github.pr.edit`, `github.pr.merge`, `github.pr.update-branch` and `github.workflow.run` always go out as the entry's), read afresh from `GET /repos/<repo>/installation`; `git_permission_missing` when a binding granted `github.git.credential` is granted operations that add a permission to its git token (`gitOpPermissions`: Issues write for `github.issue.comment`, `github.issue.create` and `github.issue.release`, Pull requests write for the PR write operations) that the App the token is minted from (the binding's own connection's when it names one, else the entry's) lacks, so the token goes without it and a pushed closing keyword doesn't close its issue, or that its connection's `git_permissions` add (the same App's, named with the permission); a token connection, whose permissions GitHub doesn't report, adds nothing; `workflows_unguarded` when a binding granted `github.git.credential` has Workflows write through its connection's `git_permissions` and the code repository lacks a protection GitHub offers for workflow changes, each named: an owner for `.github/workflows` in CODEOWNERS (read from `.github/CODEOWNERS`, `CODEOWNERS` or `docs/CODEOWNERS` on the base branch), a code owner's review and approval of the most recent push on the base branch (a ruleset's `pull_request` rule, else branch protection's `required_pull_request_reviews`, which needs Administration read), and no repository or organisation Actions secrets open to every workflow (Secrets read); a read GitHub refuses says nothing, and none of them is required to turn the setting on. Reports `pull/push/admin` for a token. |
-| `github-access` | For each binding that reaches GitHub (it names a `github` connection or is granted a GitHub operation): the repositories its runs may use and where each comes from, `octo/widgets (entry widgets)` or `octo/web (binding resource, as github)` ([which repositories a Work may use](../engineering-tools/#which-repositories-a-work-may-use)). `resource_other_host` (`warn`) when the binding's `git` resource is on another host than its connection's, and `resource_no_connection` (`warn`) when it clones a GitHub repository with no `github` connection and no entry for it, so it gets no GitHub access to it. |
-| `github-capability` | Config gaps the validator accepts but that stop GitHub work: no `github` route, a route whose binding has no toolbelt, a claude-code binding without `github.context`/`declare_outcome`, a hold route that does not bind `github-hold` or comes after `github`, and (info) scheduled issues not claimed without a hold route. |
-| `github-git-bot` | For each git workspace binding in a scope whose GitHub connection has `git` `bot`: whether it is granted `github.git.credential` and whether its push remote goes through the toolbelt's git transport. `git_credential_not_granted` (`warn`) when the binding lacks the operation, so every push is refused; `ssh_remote` (`warn`) when the remote is SSH (`ssh://` or `git@host:path`), whose pushes use the operator's own key; `not_configured` (info) without one. Runs offline too. |
-| `grants` | Operation grants that leave an agent short (`config.GrantWarnings`, [toolsets](../toolbelt-management/#toolsets)): a binding whose playbook uses operations the binding or its scope doesn't grant, naming the scope, binding and operations, and an operations list that names an earlier version of a toolset's operations instead of the toolset, with the `config set` that adopts it. `granted` (`ok`) or `drift` (`warn`), each finding an item. Runs offline too. |
-| `webhooks` | `reconcile_only` (info) with no listener; otherwise the bound address, the tunnel and public URL (`tunnel_down` while it has none yet; `tunnel_failed`, with why the run stopped and how often it has, while the host restarts it; `tunnel_unreachable` as `warn` when the public URL stopped answering the host's probe, with why; otherwise when a probe through it last answered, or that it isn't probed with `probe: false`; `tunnel_invalid` or `tunnel_unavailable` as `fail` when the provider refused the config or no package provides the type, and the host stopped trying), where the address and the tunnel came from (`serve flags` or `settings.webhooks`), with a forwarder, how many requests it forwarded and how many were refused, with the last reason, `restart_required` when an applied generation changed `settings.webhooks` since `serve` started, and when a delivery last reached a package's route (`no deliveries since serve started` before the first). Each extension's own check lists its entries' routes, a missing `webhook_secret` (not mounted) and the managed hook state (`ok`, `dry_run`, `hook_permission_denied`, …), and the GitHub extension how the hook's last delivery went. |
-| `ngrok`, `cloudflared` | The tunnel package's own check: the configured provider's version (`ok`), or `tunnel_unavailable` as `fail` when it doesn't run; `not_configured` (info) when the webhook tunnel is another type. Runs offline too, on `settings.webhooks`. |
-| `srt` | The srt package's check, when a binding declares an srt sandbox: `srt <version> at <path>` (`ok`, or `untested_version` as `warn`); `srt_unavailable`, `userns_unavailable`, `seccomp_unavailable` or `preflight_failed` as `fail`, when sandboxed bindings run nothing ([B09](../sandboxes/#doctor)). |
-| `docker` | The docker package's check, when a binding runs in a docker container: for each context and image, the daemon reachable (`docker_unreachable`, naming `settings.extensions.docker.pass_env` when the CLI may lack a variable), Engine 28 or later (`docker_too_old`), the shared path (`shared_path_failed`), the gateway image (`gateway_unset`, `gateway_unpinned`, `gateway_missing`) and the network preflight (`preflight_failed`, `ipv6_gateway`), each `fail`, when docker container bindings run nothing ([containers](../sandboxes/#the-docker-provider)). Then, for each binding whose executor gives a version probe (Claude Code's `claude --version`), it runs the probe in a container from the binding's image and reports the version, or `probe_failed` as `fail`, naming the image. |
-| `ssh` | The ssh package's check, when a binding runs on a remote: for each remote, reachable with its pinned key (`remote_unreachable`, naming `settings.extensions.ssh.pass_env` when no agent is granted and the key was refused), the tools a run needs (`remote_missing_tool`) and the state directory's path writable there (`remote_unwritable`), each `fail` ([the SSH provider](../sandboxes/#the-ssh-provider)). |
-| `claude-code` | The claude-code executor's own check (named `claude_code` before it moved into the executor), which offline doctor runs too. Runs `--version` for each claude-code binding's binary on the host (`installed`, or `claude_missing` as `fail`); reports dry run. A binding in a docker container uses the binary in its image, not the host's, so this check only names it and the `docker` check runs its `--version` in the image; when every binding is in a container it is `info` (`in_container`), and the host needs no `claude`. A binding in a container whose provider runs no probe (ssh, a runner) never runs the host's `claude` either, so it isn't looked for on the host: the check names it as not checked, and is `info` (`in_container`) when no binding runs on the host. For a binding that sets `usage: true` it also reads the subscription's 5-hour and 7-day usage windows (the undocumented OAuth endpoint, with that binding's Claude login, its `CLAUDE_CONFIG_DIR` or the default) and warns at 90%. A read failure is "usage unknown", never a fault. Usage reading is opt-in because it reads the login token; `serve --claude-usage`, which turned it on for the whole daemon, is retired and only warns. |
+| `github` | For each entry: registration failures (`fail`, such as `github_connection_required`), rate-limit pauses, dry run, the state of its last scan (`reconcile_failing`), writes to GitHub that fail (`projection_failing`, with the write's `stage:code`, `store_failed` or a read's code), and each webhook route with its managed hook: whether it is set (`ok`, `dry_run`, `hook_permission_denied`) and how its last delivery went (`hook_delivery_failing` as `warn`, with GitHub's status and message). It makes no service calls. |
+| `github-auth` | Only with `--check-secrets`. Signs in as each entry's credentials and reads the repository ([codes](#github-auth-codes)). |
+| `github-access` | For each binding that reaches GitHub, the repositories its runs may use and where each comes from ([which repositories a Work may use](../engineering-tools/#which-repositories-a-work-may-use)). `resource_other_host` (`warn`) when its `git` resource is on another host than its connection's. `resource_no_connection` (`warn`) when it clones a GitHub repository with no `github` connection and no entry for it, so it gets no GitHub access to it. |
+| `github-capability` | Valid configuration that still stops GitHub work: no `github` route, a route whose binding has no toolbelt, a claude-code binding without `github.context` or `declare_outcome`, a hold route that doesn't bind `github-hold` or comes after `github`, and (info) scheduled issues not claimed for want of a hold route. |
+| `github-git-bot` | For each git workspace whose connection has `git` `bot`: `git_credential_not_granted` (`warn`) when the binding lacks `github.git.credential`, so every push is refused; `ssh_remote` (`warn`) when the push remote is SSH, whose pushes use the operator's own key; `not_configured` (info) without one. |
+| `grants` | Bindings whose playbook uses operations that they or their scope don't grant, and operation lists that name an earlier version of a toolset instead of the toolset, with the `config set` that adopts it ([toolsets](../toolbelt-management/#toolsets)). `granted` or `drift` (`warn`). |
+| `webhooks` | `reconcile_only` (info) with no listener. Otherwise the bound address, the tunnel and public URL, where each setting came from, forwarded and refused requests, and when a delivery last arrived. `tunnel_down` while there is no URL yet; `tunnel_failed` while a stopped run restarts; `tunnel_unreachable` (`warn`) when the public URL stopped answering; `tunnel_invalid` or `tunnel_unavailable` (`fail`) when the provider refused the config or no package provides the type; `restart_required` when `settings.webhooks` changed since `serve` started. |
+| `ngrok`, `cloudflared` | The configured provider's version, or `tunnel_unavailable` (`fail`) when it doesn't run. `not_configured` (info) when the tunnel is another type. |
+| `srt` | When a binding declares an srt sandbox: its version and path, `untested_version` (`warn`), or `srt_unavailable`, `userns_unavailable`, `seccomp_unavailable` or `preflight_failed` (`fail`), when sandboxed bindings run nothing ([B09](../sandboxes/#doctor)). |
+| `docker` | When a binding runs in a docker container, each as `fail`: `docker_unreachable`, `docker_too_old` (Engine 28 or later is needed), `shared_path_failed`, `gateway_unset`, `gateway_unpinned`, `gateway_missing`, `preflight_failed` and `ipv6_gateway`, when those bindings run nothing, and `probe_failed` when the executor's CLI doesn't run in the binding's image ([containers](../sandboxes/#the-docker-provider)). |
+| `ssh` | When a binding runs on a remote, each as `fail`: `remote_unreachable`, `remote_missing_tool` and `remote_unwritable` ([the SSH provider](../sandboxes/#the-ssh-provider)). |
+| `claude-code` | The version of each claude-code binding's binary on the host (`installed`, or `claude_missing` as `fail`), and dry run. `in_container` (info) when every binding runs in a container, so the host needs no `claude`. A binding with `usage: true` also reads the subscription's 5-hour and 7-day usage and warns at 90%. That is opt-in because it reads the login token, and a failed read is "usage unknown", never a fault. |
+
+`github-access`, `github-capability`, `github-git-bot`, `grants`, `ngrok`, `cloudflared`, `srt` and `claude-code` also run with no daemon.
+
+### `github-auth` codes
+
+The check signs in with the client the running entry uses, and with each other `github` connection that a binding in the entry's scope names.
+`verified` means it worked.
+`installation_unreadable` means GitHub didn't answer for an App's installation.
+Protections that GitHub won't let the check read raise no warning.
+
+| Code | What it means |
+| --- | --- |
+| `credential_unavailable`, `credential_rejected`, `repo_unreachable`, `rate_limited` | `fail`: the credential doesn't resolve, or GitHub refused it or the repository. |
+| `restart_required` | The current config changes who writes go out as, or whether git works as the bot, and the running entry doesn't have it yet. |
+| `read_only` | The token's user can't push, and projections are live. |
+| `hook_admin_missing` | `manage_webhook` is on and the credential can't administer hooks. |
+| `permission_missing` | A GitHub App's installation lacks a permission that a configured feature, or an operation granted to a binding, needs on that repository. The permission is named. |
+| `git_permission_missing` | The App that git's token is minted from lacks a permission that the binding's operations or the connection's `git_permissions` add. The token goes without it, so a pushed closing keyword, for example, doesn't close its issue. |
+| `base_unprotected` | The base branch has neither branch protection nor a ruleset rule. `github.git.credential` gives write access to contents, so nothing on GitHub would stop a push to it. |
+| `public_unconfined` | The repository is public, the entry sets no `labels.require`, and a binding a `github` route starts runs with no sandbox or container. |
+| `workflows_unguarded` | A binding can push workflow changes, and the repository lacks a protection GitHub offers for them, each named: an owner for `.github/workflows` in CODEOWNERS, a code owner's review and approval of the most recent push on the base branch, and no Actions secrets open to every workflow. None is required to turn the setting on. |
+
+A token connection's permissions aren't checked one by one, because GitHub doesn't report them.
+The check shows `pull`, `push` and `admin` for it instead.
 
 ## Operator controls
 
-Every control is a management call with the operator credential and an `Idempotency-Key`. It commits an accepted `core.manual.*` control Event, marked routed as `control`, in the same transaction as its state change. History, `events chain` and telemetry therefore explain it. None launches an executor or forces a wake.
+Each control is a management call with an operator credential and an `Idempotency-Key`.
+[B05](../config-management/#api-version-1) lists the requests.
 
-A key belongs to the one target it was first used on. The same key on the same target returns the first request's answer; for the same control on another Work, execution, Event or scope it is refused as `409 state_conflict` and does nothing, so a script that reuses one key in a loop is told rather than answered as if it had acted.
+- **It leaves a trail.**
+  The control commits a `core.manual.*` Event in the same transaction as its state change, so history, `events chain` and telemetry explain it.
+- **It never launches an executor or forces a wake.**
+- **A key belongs to its first target.**
+  The same key on the same target returns the first answer.
+  The same control under that key on another Work, execution, Event or scope is refused as `409 state_conflict` and does nothing, so a script that reuses one key in a loop is told.
+- **`expected_revision` is optional.**
+  Given, the control acts only if the record is still at that revision (`409 revision_conflict`).
+  Omitted, it acts on the current one.
+  The Event records which it was.
 
-A control's `expected_revision` (of the Work, the execution or the scope) is optional. Given, the control acts only if the record is still at that revision (`409 revision_conflict` otherwise). Omitted, it acts on the record's current revision when it commits (`runtime.CurrentRevision`), as the CLI does without `--revision`. Either way the control Event records the revision it acted on. A value that is not an unsigned decimal string is refused as `400 malformed`, naming the field.
-
-Beside these, `POST /work/{id}/cancel` ends the Work, `POST /executions/{id}/cancel` ends one attempt and holds the Work for an explicit retry, and `POST /work/{id}/interrupt` (below) ends the running attempt and keeps the Work going.
-
-| Endpoint | Semantics |
+| Control | What to rely on |
 | --- | --- |
-| `POST /work/{id}/rebind` `{expected_revision,binding,reason}` | B05 rebind. Ready Work with no live or parked attempt only. The binding must be an enabled binding of the Work's scope. Moves every queued input (and the retry state) to it. `core.manual.rebind` records the binding, the previous bindings and the scheduler's generation. Never moves scope. |
-| `POST /work/{id}/hold`, `/release` `{expected_revision,reason}` | A domain-free scheduling hold (`core.manual.hold`/`release`), held in its own KV record. While held, `Start` refuses (`not_eligible`), including a parked attempt's resume, but input keeps queueing and Waits keep resolving. Release lets the next attempt see everything that arrived. New Work waiting under [`finish_first`](../execution-scheduling/#finish-first) has no hold, and a release lets it start past that. Allowed on nonterminal Work with no pending or running attempt. `GET /work/{id}` shows `hold`. |
-| `POST /work/{id}/interrupt` `{expected_revision,reason}` | Stops running Work's current attempt without ending the Work (`runtime.Control.InterruptWork`), for an operator who wants a turn to stop and read what has queued for it. It commits `core.manual.interrupt` (with the attempt's `execution_id`) and an interrupt intent against the running attempt and its lease epoch, then dispatches it through the same path as a route with policy `interrupt` ([active-event policies](../runtime-semantics/#active-event-policies-and-acknowledgements)): the attempt is fenced (`cancelled`), the Work is left `ready` with its queued input kept, and the executor's `Interrupt` is called. The next attempt takes that input (for claude-code, a `--resume` turn); with none queued, the Work waits ready for its next input. The run records the Event that ended it as `interrupt_event_id`. Only `running` Work (`state_conflict` otherwise). Fails closed: when the running attempt was not pinned with the `interrupt` capability, or its executor doesn't implement it, the call is refused as `interrupt_unsupported` and nothing is stopped; there is no fallback to cancel, and a failed dispatch never takes the binding's `control_error_fallback`. Returns 202 with `event_id`, `work_id` and `execution_id`. |
-| `POST /work/{id}/attach` `{}` | Held Work with no pending or running attempt. Returns the attach command (`argv`, `dir`) of the executor registration that ran the latest attempt, through the optional public `extension.AttachExecutor` (`attach_unsupported`, `nothing_to_attach`). Work any of whose segments ran in a sandbox is refused as `attach_sandboxed` before the executor is asked, since the command runs on the host, outside the sandbox ([process sandboxes](../sandboxes/#attach)). Work that ran in a container gets `open-conduit container attach <work>` from its executor, and any other command is refused as `attach_sandboxed` ([attach in a container](../sandboxes/#attach-in-a-container)). For claude-code this is `claude --resume <session>` in the workspace, and the handoff note is cleared, so the next turn continues the attached session. No environment is returned: the operator's own shell supplies it. |
-| `GET /work/{id}/continuity` `?tail` | What the executor of the Work's latest attempt keeps for it between attempts, through the optional public `extension.ContinuityExecutor` (`continuity_unsupported`, `no_continuity`): each output's name, media type, size and last `tail` bytes, as `GET /runs/{id}/live` gives them. For chat-completions this is the stored conversation ([private continuity](../chat-completions-executor/#private-continuity)). Needs `view`. |
-| `POST /work/{id}/clear-continuity` `{expected_revision,reason}` | Has that executor discard it, so the Work's next attempt starts as its first did, then commits `core.manual.clear_continuity`. Refused with `state_conflict` while an attempt is pending or running; a parked one stays parked. |
-| `POST /work/{id}/container-attach` `{}` | Held Work with no pending or running attempt whose segments ran in a container (`not_contained` otherwise; `attach_sandboxed` if any ran in a process sandbox). Makes an attach container under the binding's current container policy for what the executor's `ContainerAttach` says, records its pin with the latest attempt, and returns its `ref` and the `argv` that starts it attached (`container_unavailable` when the container can't be made). `open-conduit container attach` and `work attach` call it. |
-| `POST /work/{id}/container-detach` `{"ref"}` | Removes one of the Work's attach containers, with its gateway and networks, stopping it first if it still runs. |
-| `GET /work/{id}/terminal` `?cols&rows&term&keep_held` | An operator's terminal on the Work's session from any machine, over a WebSocket: binary messages are the terminal's bytes, text messages are control (`resize` from the client, `exit` with the code from the host). Needs `operate`, though it opens with a GET. `runtime.Control.OpenTerminal` commits `core.manual.terminal_opened` with the operator as actor, places a hold unless the Work is already held, and records the session. The host then runs what attach would, under a pseudo-terminal, with the same refusals: `attach_sandboxed` for a process sandbox, and for Work that ran in a container only the provider's attach container, from the `Argv` its `Create` returned, so any provider serves a terminal with no method of its own. A host attach gets a short allowlist of the daemon's environment, never its credentials. The session ends when the process exits, the client closes, or a ping goes unanswered; the host then ends the process, stops and removes the attach container, and commits `core.manual.terminal_closed`, removing only a hold the terminal placed. While the record exists no attempt of the Work starts, whichever hold is on it and whatever removed that hold (an admission pass, a gate), and a release, a local attach and a second terminal are refused (`terminal_open`). If the attach container can't be removed the terminal is stranded (`core.manual.terminal_stranded`): its record stays, keeping the session to itself, and each container reconcile retries until the container is gone. A terminal lives in the daemon's process, so at startup every one on record has the attach containers pinned since it opened stopped and removed, and is then closed under the operator who opened it. |
-| `POST /scopes/{id}/reconcile` `{expected_revision}` | B05 operator reconcile. Accepts `core.manual.reconcile` in the scope and makes every ingress source registered for the scope due now. The scan is the normal asynchronous reconcile. A generation already under way when the request commits (a page in flight, or part way through its pages) completes and leaves the source due, so a fresh generation always starts after the request. Returns 202 with the Event and the source names. |
+| `work cancel` | Ends the Work. |
+| `POST /executions/{id}/cancel` | Ends one attempt and holds the Work for an explicit retry. |
+| `work rebind` | Moves every queued input, and the retry state, to another enabled binding of the Work's scope. Only for ready Work with no live or parked attempt. It takes effect at the next scheduling decision and never moves scope. |
+| `work hold`, `work release` | While held, no attempt starts or resumes, but input keeps queueing and Waits keep resolving. The next attempt after a release sees everything that arrived. A release also lets new Work start past [`finish_first`](../execution-scheduling/#finish-first). Only for nonterminal Work with no pending or running attempt. |
+| `work interrupt` | Stops the running attempt and keeps the Work ready with its queued input, which the next attempt takes. With none queued, the Work waits for its next input. An attempt whose executor can't be interrupted is refused as `interrupt_unsupported` and nothing is stopped: it never turns into a cancel. The run records the Event that ended it as `interrupt_event_id`. |
+| `work attach` | Holds the Work, runs the executor's own session command in your terminal, and releases the hold it placed (`--keep-held` keeps it). Your shell supplies the environment. Refused as `attach_unsupported` or `nothing_to_attach`, and as `attach_sandboxed` for Work that ran in a [process sandbox](../sandboxes/#attach), because the command would run outside it. Work that ran in a container is attached in [a new container](../sandboxes/#attach-in-a-container) under the binding's current policy (`not_contained`, `container_unavailable`). |
+| `work attach --stream`, or the web view's **Attach to session** | The same from any machine; see [terminals](#terminals). |
+| `work continuity`, with `--clear` | Shows what the executor keeps for the Work between attempts, or discards it so the next attempt starts as the first did (`continuity_unsupported`, `no_continuity`). Clearing is refused while an attempt is pending or running. |
+| `scopes reconcile` | Makes every source of the scope due now. A scan already under way finishes, and a fresh one always starts after the request. |
 
-`GET /work/{id}` also carries `annotations`: display-only lines an extension contributes. Management asks every annotating extension at once, each bounded like an action provider's call, and skips one that keeps timing out until it answers again, so a slow annotator costs a read at most its timeout and doctor's `providers` check names it. For GitHub these are the issue, its URL, a held issue's state, projection dry run and the counts of corrections and problems the agent logged (`github.Annotate`, durable state only).
+The TUI and the web view offer the same controls; the [operating guide](../../guides/operating/) lists the keys.
 
-**Web view.** **Attach to session** opens `/work/terminal`, an [xterm.js](https://xtermjs.org/) terminal vendored under `internal/web/static/vendor/xterm`. Its WebSocket goes to the view, which opens `GET /work/{id}/terminal` as whoever the request acts for, so the daemon checks that person's role and records them. A browser lets any page open a WebSocket with a site's cookies, so the view requires an `Origin` naming its own host and the session's form token, sent as a subprotocol to keep it out of URLs. A refusal arrives as a message the page shows. When the browser goes, the view detaches and the daemon releases the hold. This page alone allows inline styles, because xterm.js writes its own style element; scripts stay same-origin.
+### Terminals
 
-**CLI.** The CLI adds:
+`GET /v1/work/{id}/terminal` streams a Work's session over a WebSocket.
+It needs the `operate` role, although it is a GET.
+Binary messages are the terminal's bytes, and text messages are control: `resize` from the client, and `exit` with the code from the host.
 
-- `work rebind|hold|release|interrupt`;
-- `work attach ID [--keep-held] [--stream]`, which holds (refetching the revision when the host moved the Work), attaches, runs the command with the terminal and releases the hold it placed. With `--stream`, or over an `https://` endpoint, it opens `GET /work/{id}/terminal` instead, and the daemon does all of that;
-- `work continuity ID [--json]`, which prints what the executor keeps for the Work, and `work continuity ID --clear`, which discards it;
-- `scopes reconcile ID`;
-- `claim [SCOPE#]N [--entry NAME]`, which invokes the scope's `claim` action;
-- `actions list (--scope S | --work W)` and `actions run PROVIDER ID (--scope S | --work W) [--input TEXT] [--opening TEXT]`; `--opening` is the opening message, for an action that takes one.
+- **One writer at a time.**
+  While a terminal is open, no attempt of the Work starts, whatever happens to its hold.
+  A release, a local attach and a second terminal are refused (`terminal_open`).
+- **It cleans up after itself.**
+  The session ends when the process exits, the client closes or a ping goes unanswered.
+  The host then ends the process, removes any attach container, and releases only a hold the terminal placed.
+  After a daemon restart it does the same for every terminal on record.
+- **A container it can't remove keeps the Work back.**
+  The terminal is recorded as `core.manual.terminal_stranded`, and the host retries until the container is gone.
+- **The daemon's credentials stay out.**
+  The process gets a short allowlist of the daemon's environment.
+- **The web view acts as you.**
+  The daemon checks your role and records you.
+  The view requires an `Origin` naming its own host and the session's form token, because a browser lets any page open a WebSocket with a site's cookies.
 
-**Extension actions.** An extension declares the actions available on a scope or Work now (`extension.ActionProvider`, or `work.actions` and `work.act` for a package), each with a stable ID, a label and an optional input prompt. An action is `awaited` when the Work is waiting for a person to take it (a question it asked, an approval it needs); one a person may take at any time, such as sending a message to an open thread, is not. Only the provider knows which it is, so it says, and of the actions offered on waiting Work, only an awaited one puts it in the web view's Needs you: Work that offers only standing actions shows under Waiting with its Wait's description. Needs you also lists Work whose last turn says it asks something of a person (`asks` in [`core.turn.v1`](../execution-scheduling/#outcomes-handoff-and-retry)) with nothing come in since, unless it has an awaited action, which already asks. The view shows those words and never reads the turn's status. `GET /v1/scopes/{id}/actions` and `GET /v1/work/{id}/actions` list them by provider (a GitHub entry or a package). Each listing call to a provider has a 2 second timeout, and all of a request's calls 4 seconds; a provider that fails or times out contributes nothing (`GET /v1/work?with=actions,panels` lists them for a page of Work). `POST …/actions/{provider}/{action}` with `{"input": "…"}` and an `Idempotency-Key` invokes one. The call carries the caller (`{kind: "operator", id: "local"}` on the management socket). The provider authorises it and either refuses with its own code and message, leaving no Event, or returns the one Event to accept. The host accepts that Event under the source `core.action`, as the root of its own chain, with delivery `provider/action/key`, and records the Work it was invoked on (`core.action.target`), so the same key on other Work is refused as `409 state_conflict`. An Event that names a correlation key is addressed by that key. Otherwise an action on Work produces an Event for that Work. Only this path assigns `core.action`, so posting an Event of the same family and key through `POST /v1/events` grants none of an action's authority.
+### Extension actions
 
-**Acting for people on other surfaces.** An extension whose surface has real identities (a GitHub repository, a Slack workspace) can invoke an action for a person it identified there: `inproc.Host.Act` in process, or `action.submit` for a package with the `action.submit` permission. The request names the scope, the Work (if any), the action, optionally its provider (otherwise the one provider offering that action on the target now), the input, the person's ID and an idempotency key. The host always makes the caller `{kind: <the extension's name>, id: <the person's ID>}`, so an extension vouches only for identities on its own surface: GitHub's callers are `github:<login>`, never `operator:local`. `operator` is a reserved extension name, and the host refuses an `operator` kind outright, so nothing can act as the local operator this way. The provider then authorises that caller as it would any other, and the Event goes down the same path under `core.action`, with the key kept apart from other callers' as `<kind>:<key>`. A request with a key already used returns the first Event (`added` false) without asking the provider again, so a retried answer is the same answer, not a refused second one. The management API's `Idempotency-Key` replays the same way. A request nothing offers is refused with `no_action`, and two providers offering it with `ambiguous`. To show a person what they can do, the extension lists what every provider offers on the target now (`inproc.Host.Actions`, or `action.list` under the same permission), each with its provider, ID, label, prompt, choices and detail; Slack posts the detail with the choices as buttons. An action's `Detail` is the provider's plain-text account of what a person is deciding (a question, or the call an approval is for), for surfaces that show the action away from the Work's panels. A provider can also report the requests its awaited actions answer (`extension.RequestProvider`, listed with `inproc.Host.Requests` or `request.list` under the same permission): each with its ID, label, detail, the action that answers it (set only while that action, offered now, answers this request alone), who may answer it now (`Responders`, each `kind` or `kind:id`), and its state, `open` until it is `answered`, `refused`, `expired` or `withdrawn`, with who settled it and when (`SettledAt`). A request may also carry its `Wording` (issue #762): the same request in a person's words, in parts a surface lays out itself, without knowing what it means. For an approval, `Wants` is what the asker wants to do, a phrase after "wants to" ("sign in to git for acme/backend"); for a question, `Question`. `Fields` are the named values it is about, `Input` the whole input when a value is nested, `Note` anything else to know, and `Choices` each choice's label, tone (`affirm` or `danger`) and confirmation. Slack builds its message from these; a request without wording reads as its label and detail. `human` words each ask: an approval says what the call does from its gate's `label`, else the operation's own `Wants` (an operation's sentence for a person, which the toolbelt hands every gate as `GateCall.Wants`), else "call <operation>"; its gate's `fields` pick and name the input's values, and its `confirm` the choice to confirm. `conformance.CheckRequests` checks those rules. `human` reports each of a Work's asks this way, settled as its next pass would settle it, so an answer shows at once; an approval answered with anything but **approve** is `refused`. A surface uses them to show a request's state where it can't, or needn't, offer the means to answer it. `human` also announces each change of a request as an Event of its own sealed families (issue #758): `human.request.opened`, `human.request.escalated` once it escalates, and `human.request.settled` with how it ended and who settled it, each once and in that order, with schema `human.request.v1` carrying the request as it then stood (its Work, entry, binding, kind, operation, label, detail, responders, expiry, state and settler). Its settling task announces them from the ask records after settling them (`human.Announce`), in each record's own transaction, so a change made anywhere is announced the same way and none is lost across a restart; asks recorded before announcing began are never announced. They are roots on the request's own key `human`/`request/<id>`, which the asker doesn't own, so they never wake it, and they confer no authority: an answer still goes through the action. The `human` route gives each request a `human.request` Work on its binding (opened starts it, the later Events are its input) and takes only Events of source `human`, so one posted through `POST /v1/events` starts nothing. A deployment tells responders through that binding however it likes, and answers through the action as anyone else.
+An extension can offer actions on a scope or a Work, such as claiming an issue or answering a question.
+`open-conduit actions list` and `actions run` use them from the command line.
+`GET /v1/scopes/{id}/actions` and `GET /v1/work/{id}/actions` list them, and `POST …/actions/{provider}/{action}` invokes one.
 
-A manual claim is the GitHub entry's `claim` scope action. It refuses any caller but the local operator, input that is not an issue number, and an issue that already has Work. Otherwise it produces `github.claim.requested` keyed to the entry's `issue/N` (schema `github.claim.v1`). The `github` route creates `github.issue` Work for it whatever the labels. The route only accepts the Event from `core.action`, never feeds existing Work, ignores generation keys, and renders it for the agent as "claimed by hand".
+- **The provider decides who may act.**
+  It refuses with its own code and message and leaves no Event, or returns the one Event the host accepts.
+- **An action's authority can't be forged.**
+  Only this path gives an Event the source `core.action`, so posting one like it through `POST /v1/events` grants nothing.
+- **A slow provider costs little.**
+  One that fails or times out is left out of the list ([provider calls](../config-management/#provider-calls)).
+- **Needs you means a person is needed.**
+  Work appears there when it waits for an action its provider marks as awaited, or when its last turn asked something of a person and nothing has come in since.
+  Work that offers only standing actions stays under Waiting.
 
-A `human` entry offers `answer` on Work parked on one of its asks, only while the ask is open (see [human decisions](../../workflows/human-decisions/)). It refuses a caller outside the entry's `responders` and input that matches none of the ask's options. Otherwise it produces `human.answer` (schema `human.answer.v1`) on the ask's own key, `human`/`ask/<id>`, which no Work owns. The ask's wait depends on that key, with a filter that counts only this provider's `core.action` answer, so the asking Work wakes on the alias `human.answered`. The asker's renderer reads the answer through the alias's causation. The ask records live in the coordination namespace `human.asks`, and a daemon pass settles them as answered (the first answer accepted, with later ones recorded as late), expired or withdrawn.
+**Acting for people on other surfaces.**
+An extension whose surface has real identities, such as a GitHub repository or a Slack workspace, can invoke an action for a person it identified there.
+A package needs the `action.submit` [permission](../extension-protocol/#permissions).
 
-**Extension panels.** An action provider may also show panels (`extension.PanelProvider`, or `view.render` with manifest `panels` for a package). A panel is a constrained document: a title and sections of text, key/value fields, a table, http(s) links and buttons, each button naming one of the provider's action IDs. `GET /v1/scopes/{id}/panels` and `GET /v1/work/{id}/panels` return them by provider. The host leaves out a panel that fails `extension.Panel.Validate` (size limits, control characters, a link that is not http or https) and resolves each button to the action as listed on the same target now, dropping one that is not listed, so a panel offers nothing the action path would refuse. The web view and the TUI render the same document, so no extension code runs in the browser; a button invokes its action through the actions route like any other. The `conformance.CheckPanels` case certifies a provider. The `human` entry shows a question panel on Work with an open ask: the question, its context, the options as a table, who may answer, its status and deadline, and the answer button while the ask can be answered. Its annotation is then just the question, for lists and the CLI.
+- **It vouches only for its own people.**
+  The host always names the caller `<extension>:<id>`, such as `github:<login>`.
+  Nothing can act as the local operator this way.
+- **The provider authorises that caller** as it would any other.
+- **A repeated key returns the first Event** without asking the provider again, so a retried answer is the same answer.
+- **An action nobody offers is refused** (`no_action`), and so is one two providers offer when the request names neither (`ambiguous`).
 
-**TUI.** The shared view keeps one run model for every executor. With a controlling source (`tui.Operator`) it adds these keys:
+An extension can also list the requests Work is waiting on, with who may answer each and how it ended, so a surface can show one it can't answer.
+[Human decisions](../../workflows/human-decisions/) covers the questions and approvals the `human` extension asks this way.
 
-- `c` lists the scopes' actions (claim among them); a number picks one, then its prompt or a y/n;
-- `R` runs or retries after a y/n prompt, since a retry starts a new turn;
-- `H` reads the Work's current hold: held Work is released, otherwise it asks for a reason (`enter` alone records `operator (tui)`) and holds with it, so history says why;
-- `a` attaches, through `tea.Exec` with the same hold/release flow;
-- `i` interrupts a running attempt after a y/n prompt, keeping the Work and its queued input for the next attempt;
-- `x` cancels the attempt and `X` the Work, each after a y/n prompt;
-- `l` opens a run's log; on a running run it shows the output so far and follows it;
-- `t` opens a run's transcript (live or final) from the list or detail, and in the log view steps to the next output (log, stream-json transcript, stderr).
+**Claiming by hand.**
+`open-conduit claim [SCOPE#]N [--entry NAME]` starts Work for a GitHub issue whatever its labels.
+Only an operator may, and an issue that already has Work is refused.
 
-In a detail or log, `q` goes back like `esc`; it quits only from the list (`ctrl+c` quits anywhere). The footers and the key table in the [operating guide](/open-conduit/guides/operating/) both render from `tui.Keys`, and `TestDocsTUIKeys` (part of `make docs-check`) fails when the guide's table differs.
-
-Detail shows the Work's correlation keys, hold, annotations and active or woken Waits as data, and its actions numbered `1`–`9`, with no executor or domain branch. A refused action shows the provider's code and message. A read-only source shows none of this.
+**Panels.**
+An action provider may also show a panel: a title and sections of text, fields, a table, links and buttons.
+The host leaves out a panel that breaks the size and content limits, and drops a button whose action isn't offered now.
+The web view and the TUI draw the same document, so no extension code runs in the browser.
 
 ## Webhooks, tunnels and reconcile-only operation
 
-Webhooks are an accelerator: reconcile always runs, so with no listener the daemon is **reconcile-only** and loses only latency (`settings.reconcile_seconds`, default 15 minutes). `serve --no-tunnel` forces this.
+Webhooks only make things faster.
+Reconcile always runs, so with no listener the daemon is **reconcile-only** and loses only latency (`settings.reconcile_seconds`, default 15 minutes).
+`serve --no-tunnel` forces this.
 
-- **Stored settings.** The owner records the listener and tunnel once in the config, and a bare `open-conduit serve` uses them:
+```json
+"settings": {"webhooks": {"addr": "127.0.0.1:8787", "tunnel": {"provider": "ngrok", "config": {"domain": "hooks.example.ngrok.app"}}}}
+```
 
-  ```json
-  "settings": {"webhooks": {"addr": "127.0.0.1:8787", "tunnel": {"provider": "ngrok", "config": {"domain": "hooks.example.ngrok.app"}}}}
-  ```
+- **`addr`** is required, and any free local port works.
+  `serve` exits with the reason if it can't bind.
+- **`tunnel`** names a type that a bundled (`ngrok`, `cloudflared`) or installed package provides.
+  `config` is that package's own, and `open-conduit adapters <type>` lists its fields.
+  `config check` and `config apply` refuse a type no package declares (`unknown_registration`) and a config the package refuses (`invalid_config`).
+- **`public_url`**, in place of `tunnel`, is a URL you already route to the listener, such as a reverse proxy's.
+  It is an http(s) URL with no credentials.
+- **`probe: false`** turns off the host's probe of a `public_url`.
+  It is refused with a `tunnel`, whose probe is how the host notices a dead URL.
+- **`forwarder`** names a [forwarder](#behind-a-forwarder) in front of the listener.
+- **For one run**, `serve --webhook-addr`, `--tunnel TYPE` with `--tunnel-config '<JSON object>'`, and `--public-url` override it.
+  The address and the tunnel override separately, and a tunnel flag replaces the whole stored tunnel.
+- **Changes take effect at the next restart.**
+  Doctor reports `restart_required` until then.
 
-  - `addr` is required. Then either `tunnel` or `public_url`, not both:
-    - `tunnel` is an object. `provider` is a tunnel type that an installed or bundled package declares (manifest `tunnels`): `ngrok`, `cloudflared` or any other. `config` is that package's tunnel config. The host knows nothing of its fields: `config check` and `config apply` refuse a type no package declares (`unknown_registration`), and they ask the package to check the config (`validate` with kind `tunnel`, `invalid_config` when it refuses). `serve` passes the config to `tunnel.run` exactly as written. `open-conduit adapters <type>` lists each type's fields.
-    - `public_url` alone is a URL the operator already routes to the listener (a reverse proxy, say). It is an http(s) URL with no credentials, and no tunnel runs for it.
-  - `probe: false` turns off the host's probe of a static `public_url` ([tunnel](#webhooks-tunnels-and-reconcile-only-operation)), for a route the operator watches already. The daemon then makes no request through it, and doctor's `webhooks` check says it isn't probed. A tunnel's probe is how the host notices a dead URL and restarts the run, so `probe: false` with a `tunnel`, or without `public_url`, is refused.
-  - `forwarder` names a [forwarder](#behind-a-forwarder) in front of the listener: `name`, `secret` (a secret reference) and `max_age_seconds` (default 86400, 60 to 2592000).
-  - The flat per-type fields of earlier releases (`tunnel_domain`, `tunnel_name`, `tunnel_hostname`, a `tunnel` string, `static`) are refused with `moved_field`, and each diagnostic gives its replacement.
-  - `serve --webhook-addr`, `--tunnel TYPE` with `--tunnel-config '<JSON object>'`, and `--public-url` override it for one run. The address and the tunnel override separately, and any tunnel flag replaces the whole stored tunnel, config included. The retired `--tunnel-domain`, `--tunnel-name`, `--tunnel-hostname` and `--tunnel-binary` are refused with their replacement (the binary is the tunnel config's `binary`). A tunnel given by flags is checked by its package when the run starts: a config it refuses stops with `tunnel_invalid`.
-  - The listener starts with `serve`, so a change made with `config apply` takes effect at the next restart (doctor reports `restart_required` until then).
-- **Listener.** `settings.webhooks.addr` (or `serve --webhook-addr HOST:PORT`) binds a separate HTTP server on its own TCP address. Any free local port works (the docs use 8787 as an example); if the bind fails, `serve` exits saying why (for example, the address is already in use) and suggests another port. It serves only the routes that registered entries name:
-  - `POST /github/<scope>/<entry>` for each GitHub entry that names a `webhook_secret`, and `POST /github/<connection>` for each GitHub connection whose `secret_refs` name one, the one URL of an App's or organisation's webhook ([GitHub extension](../github-extension/#one-webhook-for-a-connection));
-  - `POST /slack/<scope>/<entry>` for each Slack entry with `receiver: http` and a `signing_secret`, and `POST /slack/<connection>` for each Slack connection whose `secret_refs` name a `signing_secret`, the one Request URL of a Slack app ([Slack extension](../slack-extension/#one-request-url-for-a-connection)); the default Slack receiver is Socket Mode, which needs no listener or tunnel;
-  - `POST /linear/…`, `POST /jira/…` and `POST /bitbucket/<scope>/<entry>` for tracker and code-host entries ([installed integrations](../installed-integrations/));
-  - `POST /schedule/<scope>/<entry>/<job>/<token>`, a schedule job's signed URL ([scheduled jobs](../schedule-extension/));
-  - the paths an installed extension package registers when it is configured ([extension packaging](../extension-packaging/)).
+Fields and flags from earlier releases are refused with their replacement (`moved_field`).
 
-  Anything else is 404, including `/v1/...`. It never sees management credentials and never forwards to the Unix socket.
-  - Each request is verified by its extension against the entry's or connection's secret from the current generation before anything is parsed or accepted. For GitHub that is `github.RoutedHandler` (HMAC before parsing, 401 on a bad signature).
-  - A delivery is pushed to each entry it is for, and 202 is returned only after every one durably accepted it. A refusal is 503, or 422 for a delivery that can never be accepted: GitHub may redeliver, and reconcile recovers the state either way. A delivery for no configured entry is 421, so the sender's delivery log shows the misroute, and the `github` or `slack` check counts it.
-- **Tunnel.** A package provides each tunnel type, and a bundled one gets no privileges an installed one lacks. Two are bundled beside the binary, both from `extensions/tunnel` ([extension protocol](../extension-protocol/), manifest `tunnels`): `ngrok` (config `domain` for a reserved domain, `binary`) and `cloudflared` (a quick tunnel, or config `name` with `hostname` for a named one, and `binary`). An installed package's type (a Tailscale Funnel package, say) is selected the same way. `public_url` runs nothing: the operator already routes that URL to the listener, so the host uses it as the public URL.
-  - The host keeps the listener and decides what it serves. It holds the package's `tunnel.run` open for the daemon's life, giving it the listener's address and the tunnel config, and takes each public URL the package reports through `tunnel.url`.
-  - A run that stops (ngrok or cloudflared exited, or the package restarted) is started again with a growing wait (5 seconds, doubling to 5 minutes, back to 5 seconds once a run reports a URL). Each start, URL and stop is in the daemon's log, and doctor's `webhooks` check shows the last failure. A config the provider refuses, or a type no package provides, is not started again.
-  - A provider reporting a URL doesn't prove anything reaches the listener through it: a cloudflared quick tunnel can keep running while its URL answers nothing. So the host checks the whole path itself. Once a minute (the first a minute after the URL appears) it sends `GET <public URL>/.open-conduit/probe/<token>` with a 15-second timeout. The token is random for each daemon, and only the listener answers it, with the token. If three probes in a row fail (a 502 from the tunnel's edge, no answer, a redirect or another server's answer), the URL is unreachable, unless a delivery reached a package's route while they were failing. That delivery proves the path works and only the probe fails (this machine's DNS or egress, say), so the host logs it and starts counting again rather than restart a working tunnel. The host logs a warning, raises the `tunnel` diagnostic `tunnel_unreachable`, records the telemetry event `webhooks.public_url_unreachable` (provider, URL, probes, cause; its capture is given at most 2 seconds, after the run is ended) and ends the provider's run, which starts again as a stopped run does, after the growing wait. The new run's URL then reaches the extensions, so a managed hook is re-pointed at it. A run whose URL never answered doesn't reset the wait. A static `public_url` is the operator's to fix: the host reports it the same way and keeps probing, and when the URL answers again it clears the diagnostic and records `webhooks.public_url_answering`. With `probe: false` a static URL isn't probed at all. The probe goes out from the daemon's machine, so a `public_url` that only resolves from outside that machine shows as unreachable even when deliveries arrive.
-  - The provider forwards only to the webhook listener. Its process sees only the sanitized baseline environment, including `HOME`, so ngrok's and cloudflared's own config files still apply; a variable such as `NGROK_AUTHTOKEN` reaches it only through the operator's grant, `settings.extensions.ngrok.pass_env` ([extension packaging](../extension-packaging/#process-environment)).
-- **Managed hooks.** An entry with `"manage_webhook": true` (which requires `webhook_secret`), on a connection that names no `webhook_secret` of its own, has its repository webhook created or re-pointed at `<public URL>/github/<scope>/<entry>`, with the secret and the events the normalizer understands (`github.HookEvents`). The host finds the hook by its path suffix after a restart, makes no write when it already matches, and retries failures after a minute. After a write it pings the hook, since GitHub keeps the last delivery's result across a re-point. Every five minutes (30 seconds after a ping; a full five minutes after a ping that failed, which is logged, so a real delivery can replace the old URL's result first) it reads the hook's `last_response` back from GitHub. A delivery that didn't get through (a status outside 2xx, or no answer) is the extension's `hook_delivery_failing` diagnostic and a `warn` in the `github` check. This catches failures the host's probe can't see, such as a hook whose secret no longer matches (401). Without `manage_webhook` the owner adds the webhook by hand.
+### The listener
 
-**Minimum GitHub permissions.** These apply to the connection identity on each repository:
+The listener is a separate HTTP server that serves only the routes registered entries name.
+Anything else is 404, including `/v1`.
+It never sees management credentials.
 
-- **Reads.** Issues, pull requests, checks, commit statuses, contents and metadata, for reconcile, push enrichment and the agent's reads.
-- **Writes.** Issues and pull requests (labels, comments, reactions, opening PRs and editing them with `github.pr.edit`, submitting reviews with `github.pr.review`, resolving review threads with `github.pr.resolve`, which also needs Contents write), and contents (attachment uploads). A review is submitted as the writer (the bot App, or else the token's account), which must not be the account that opened the PR to approve it or request changes ([whose review it is](../engineering-tools/#tool-operations)).
-- **Hooks.** Hook administration (an App's or fine-grained token's Webhooks write) only for `manage_webhook`.
+| Path | For |
+| --- | --- |
+| `POST /github/<scope>/<entry>` | a GitHub entry with a `webhook_secret` |
+| `POST /github/<connection>` | a GitHub connection with one: an App's or organisation's [single webhook](../github-extension/#one-webhook-for-a-connection) |
+| `POST /slack/<scope>/<entry>` | a Slack entry with `receiver: http` and a `signing_secret`. The default receiver, Socket Mode, needs no listener. |
+| `POST /slack/<connection>` | a Slack connection with one: an app's [single Request URL](../slack-extension/#one-request-url-for-a-connection) |
+| `POST /linear/…`, `/jira/…`, `/bitbucket/<scope>/<entry>` | [tracker and code-host entries](../installed-integrations/) |
+| `POST /schedule/<scope>/<entry>/<job>/<token>` | a [scheduled job's](../schedule-extension/) signed URL |
+| paths a package registers | [installed extensions](../extension-packaging/) |
 
-That maps to these grants:
+Each request is verified by its extension against the current secret before anything is accepted.
+A GitHub or Slack delivery is answered like this:
 
-- **Fine-grained token.** Issues, Pull requests and Contents read/write; Commit statuses, Metadata and Actions read; Webhooks read/write for `manage_webhook`. A fine-grained token cannot be granted Checks. CI is then read from Actions workflow runs and commit statuses, and doctor says so.
-- **GitHub App.** The same, plus Checks read.
-- **Classic token.** `repo`, plus `admin:repo_hook` for `manage_webhook`.
-- **Bot App (`bot_app_id`).** It performs the writes and needs only the write permissions.
-- **Reviewer App (a binding's own `github` connection).** It posts that binding's comments, replies and reviews: Issues and Pull requests read/write on each repository it reviews, and Contents read/write to resolve review threads with `github.pr.resolve`, which GitHub refuses an App with Contents read.
+| Answer | Meaning |
+| --- | --- |
+| 202 | every entry it is for durably accepted it |
+| 401 | bad signature |
+| 421 | no configured entry matches it. The sender's delivery log shows the misroute, and the extension's check counts it. |
+| 422 | it can never be accepted |
+| 503 | not accepted now. The sender may redeliver, and reconcile recovers the state either way. |
+
+### Tunnels
+
+- **The host keeps the listener** and decides what it serves.
+  The tunnel package only forwards to it, and sees only a minimal environment.
+  Grant it a variable such as `NGROK_AUTHTOKEN` with `settings.extensions.ngrok.pass_env` ([process environment](../extension-packaging/#process-environment)).
+- **A stopped tunnel restarts** after a growing wait, from 5 seconds to 5 minutes.
+  A config the provider refuses, or a type no package provides, isn't tried again.
+- **The host checks the whole path.**
+  A tunnel can keep running while its URL answers nothing, so once a minute the host requests a path only its own listener answers through the public URL.
+  After three failures in a row the URL is unreachable (`tunnel_unreachable`, and the telemetry event `webhooks.public_url_unreachable`), unless a delivery arrived meanwhile, which proves the path works.
+  The host restarts a provider's tunnel.
+  A `public_url` is yours to fix, and `webhooks.public_url_answering` records its recovery.
+- **The probe leaves from the daemon's machine**, so a `public_url` that resolves only from outside it shows as unreachable even while deliveries arrive.
+
+### Managed hooks
+
+With `"manage_webhook": true`, an entry's repository webhook is created, and re-pointed when the public URL changes.
+The entry needs a `webhook_secret`, on a connection that names none of its own.
+The extension also reads each hook's last delivery back from GitHub about every five minutes and reports one that didn't get through (`hook_delivery_failing`).
+That catches what the probe can't, such as a secret that no longer matches.
+Without `manage_webhook`, add the webhook by hand.
+
+### Minimum GitHub permissions
+
+The connection's identity needs these on each repository:
+
+| Credential | Grants |
+| --- | --- |
+| Fine-grained token | Issues, Pull requests and Contents read/write; Commit statuses, Metadata and Actions read; Webhooks read/write for `manage_webhook`. It can't be granted Checks, so CI is read from Actions workflow runs and commit statuses, and doctor says so. |
+| GitHub App | The same, plus Checks read. |
+| Classic token | `repo`, plus `admin:repo_hook` for `manage_webhook`. |
+| Bot App (`bot_app_id`) | Only the write permissions, because it performs the writes. |
+| Reviewer App (a binding's own `github` connection) | Issues and Pull requests read/write on each repository it reviews, and Contents read/write to resolve review threads with `github.pr.resolve`. |
+
+A review is submitted as the writer, which can't be the account that opened the PR if it is to approve it or request changes ([whose review it is](../engineering-tools/#whose-review-it-is)).
 
 ### Behind a forwarder
 
-Something the operator puts in front of the listener (a queue, an API gateway, a company's ingress tier) can receive deliveries, store them, and forward them once the daemon is up, so a delivery that arrives while it restarts isn't lost. That matters most for what reconcile can't recover: `github.delivery`, generic webhook and schedule POSTs, Slack deletions and button presses. The listener already fits: it matches on path alone, never reads `Host`, and answers 2xx only once a delivery is durably accepted, so a forwarder retries anything else. Three things would still go wrong with a held delivery: a sender that signs a timestamp (Slack's 5 minutes, Linear's 10, a generic hook's `tolerance_seconds`) would be refused as a replay; a retried POST to a generic hook with no `delivery_key` would be a new Event; and a static URL would be probed through the forwarder every minute. `settings.webhooks.forwarder` and `probe: false` deal with them:
+A forwarder is something you put in front of the listener, such as a queue or an API gateway, that stores deliveries and forwards them once the daemon is up.
+It matters most for what reconcile can't recover: `github.delivery`, generic webhook and schedule POSTs, and Slack deletions and button presses.
+The listener answers 2xx only once a delivery is durably accepted, so the forwarder retries anything else.
 
 ```json
 "webhooks": {"addr": "127.0.0.1:8787", "public_url": "https://hooks.example.com", "probe": false,
              "forwarder": {"name": "edge", "secret": "keyring:webhook-forwarder", "max_age_seconds": 86400}}
 ```
 
-- With a forwarder configured, the listener serves only requests it signed (apart from the host's own probe). Each carries `X-Open-Conduit-Forwarded-At`, the RFC 3339 time the forwarder first received the delivery; `X-Open-Conduit-Forward-Id`, its own ID for the delivery, the same on every retry (letters, digits, `.`, `_`, `:` and `-`, at most 128); and `X-Open-Conduit-Forward-Signature`, `v1=` and the hex HMAC-SHA256, keyed with the secret, of `v1`, the method, the path and query as the listener receives them, the two header values and the body, each of the first five followed by a newline (`extension.ForwardSignature`). The host checks them before it looks for a route, so no package sees a request it refuses: 401 with no signature, a bad one, a malformed time or ID, a time more than `max_age_seconds` ago (so the secret doesn't make an old capture replayable) or more than 5 minutes ahead; 503 when the secret doesn't resolve, so the forwarder holds the delivery. Refusals are driven by whoever reaches the listener, so they are coalesced: at most one a minute is logged and recorded as the telemetry event `webhooks.forward_refused` (forwarder, reason, how many were refused since the last, and the package the path names only when the daemon runs one by that name, so a caller never chooses the text). Doctor's `webhooks` check counts every forwarded and refused request and names the last refusal's reason.
-- The forwarder attests when and that it forwarded, not what the sender said: each extension still verifies the sender's own signature. The host passes the attested time and ID to the package as its request's receipt (`extension.WebhookReceipt`, `webhook.handle`'s `received_at` and `forward_id`) and removes the forwarder's headers. A sender's signed timestamp is judged against the attested time, so a Slack callback held for an hour is as fresh as when it arrived, and a generic hook or schedule job with no delivery key of its own takes the forwarder's ID as the delivery's identity, so a retry is one Event (a generic hook's answer says `duplicate`).
-- Without a forwarder nothing changes: the receipt is the listener's own clock, and the forwarder headers on a request, which nothing verified, are ignored and removed.
-- Where the forwarder itself holds the sender's secret it needs none of this: it can verify the sender, then re-sign the request in the sender's own scheme, at the time it forwards, with a secret it shares with the daemon. The entry's `webhook_secret` or `signing_secret` is the secret of whoever signs the request the listener receives.
+With `forwarder` set, the listener serves only requests the forwarder signed, apart from the host's own probe.
+`max_age_seconds` defaults to 86400 and takes 60 to 2592000.
+Each request carries three headers:
+
+| Header | Value |
+| --- | --- |
+| `X-Open-Conduit-Forwarded-At` | the RFC 3339 time the forwarder first received the delivery |
+| `X-Open-Conduit-Forward-Id` | its own ID for the delivery, the same on every retry: letters, digits, `.`, `_`, `:` and `-`, at most 128 |
+| `X-Open-Conduit-Forward-Signature` | `v1=` and the hex HMAC-SHA256, keyed with the secret, of `v1`, the method, the path and query as the listener receives them, the two header values and the body, each of the first five followed by a newline |
+
+- **A refused request reaches no package.**
+  The answer is 401 for a missing or bad signature, a malformed time or ID, or a time more than `max_age_seconds` ago or 5 minutes ahead.
+  It is 503 when the secret doesn't resolve, so the forwarder keeps the delivery.
+  Doctor counts refusals and names the last reason, and at most one a minute is logged and recorded (`webhooks.forward_refused`).
+- **The sender's own signature is still checked.**
+  The forwarder attests when it received the delivery and that it forwarded it, not what the sender said.
+- **A held delivery stays fresh.**
+  A sender's signed timestamp is judged against the time the forwarder received it.
+- **A retry is one Event.**
+  A generic hook or schedule job with no delivery key of its own takes the forwarder's ID as the delivery's identity.
+- **Without a forwarder configured**, these headers are ignored and removed.
+
+A forwarder that holds the sender's secret needs none of this.
+It can verify the sender and re-sign the request in the sender's own scheme, at the time it forwards, with a secret it shares with the daemon.
+That is then the entry's `webhook_secret` or `signing_secret`.
 
 ## Dry run
 
-`serve --dry-run` makes no external writes:
+`serve --dry-run` lets you watch what would happen:
 
-- Every GitHub entry runs with `projection.dry_run`, so labels, comments, reactions and the GitHub tools' writes report `dry_run`.
-- Managed hooks are only reported (`dry_run`).
-- Claude Code turns run as stubs on a cheap model (`claudecode.Options.DryRun`, model `haiku`), told to do nothing and call no tools.
+- GitHub gets no labels, comments, reactions, reviews, issues or PRs, which report `dry_run`, and managed hooks are only reported.
+  Merging a PR, updating its branch and starting a workflow [aren't covered](../engineering-tools/#tool-operations), so don't grant those operations while you are only watching.
+- Claude Code turns run as stubs on a cheap model, told to do nothing and call no tools.
+- Shell executions still run, because they are your own commands.
+  Jobs follow [their own rules](../schedule-extension/#dry-run).
 
-Continuity, outcomes and history behave as usual. Shell executions are not altered, since they are the operator's own commands. Jobs follow their own dry-run rules ([scheduled jobs](../schedule-extension/#dry-run)). Doctor reports dry run on `github` and `claude-code`.
-
-## Host loop and attempt state
-
-- The host loop skips idle `ready` Work (handed back, with no input) quietly rather than reporting it as `invalid_state` on every pass.
-- `runtime.AttemptStateInTx` exposes an attempt's pinned executor registration to composition and management.
+Continuity, outcomes and history behave as usual.
+Doctor reports dry run on `github` and `claude-code`.
 
 ## Extension-owned setup
 
-Setup belongs to extensions, not the core CLI. The public, optional [`extension.Setup`](https://github.com/open-conduit/open-conduit/blob/main/extension/setup.go) contract has two methods. `SetupInfo` gives the type, a summary and a usage line. `Setup(ctx, host, args)` returns a `SetupResult`: connections, one scope, summary lines and next steps.
+Setup belongs to extensions, so an installed package can offer an `init <type>` the core knows nothing about.
+GitHub, Slack, Linear, Jira and setup itself are bundled.
+The contract is [`extension.Setup`](https://github.com/open-conduit/open-conduit/blob/main/extension/setup.go); a package declares `setup` in its manifest and serves [`setup.run`](../extension-protocol/).
 
-`open-conduit init` lists the registered setups. `init <type> [flags]` runs one. Core keeps only the host:
+- **The extension proposes** connections, one scope, summary lines and next steps.
+- **The host owns the terminal, the secrets and the file.**
+  It asks the questions, stores secrets as `secret set` does and gives the extension only the reference.
+  It keeps an existing connection with the same ID, validates the result offline and saves it.
+- **Its own flags** are `--config`, `--force`, `--dry-run` and `--with`.
+  Every other argument goes to the extension.
+- **A refusal reaches you** in the extension's words, and a usage error exits 2.
+  Any other failure keeps its text in the package's log.
 
-- **Its own flags.** `--config`, `--force`, `--dry-run` and `--with` are removed wherever they appear; every other argument goes to the extension.
-- **The `SetupHost`.** It offers prompts (a secret prompt does not echo on a terminal), a numbered choice, a browser opener and a `LookPath`. It runs a helper command attached to the terminal. `StoreSecret` stores as `secret set` does, where `settings.secret_store` says, and returns only the reference. A dry run stores nothing and returns the reference it would use.
-- **Merge and save.** `MergeSetup` keeps an existing connection with the same id and replaces a scope only with `--force`. The result is validated offline against the daemon registry, then saved 0600 (or printed with `--dry-run`).
+`init setup [--scope ID]` writes the scope a [setup session](../setup-sessions/) runs in.
+With `--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]`, its agent runs on [`chat-completions`](../chat-completions-executor/) at that endpoint.
+[Slack](../slack-extension/#setup-init-slack), [Linear and Jira](../installed-integrations/) describe their own setups.
 
-An `extension.ErrSetupUsage` refusal is a usage error (exit 2). A flow in a package returns its refusals across `setup.run` with their text, which it writes for the operator: a usage error as `invalid` and an `ErrSetupNoInput` (a question, browser or command the host can't serve) as `unsupported`. The host turns them back into `ErrSetupUsage` and `ErrSetupNoInput`, as for a flow in process. Any other failure crosses as `internal` without its text, which stays in the package's log.
-
-The setups are the packages' own (manifest `setup`): GitHub, Slack, Linear, Jira and setup are bundled, and an installed package can add one. The entrypoint finds them through `cli.Env.Extensions.Setups`, and `init TYPE` runs the flow in its package over `setup.run`, with the host answering its prompts, secret storage and commands (`setup.*`). An extension served through `inprocsdk` offers its flow by implementing `inproc.SetupFlower`. `init setup [--scope ID]` writes the scope a [setup session](../setup-sessions/) runs in, the same scope the daemon runs on when it starts with no config file; with `--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]` it writes one whose agent runs on [`chat-completions`](../chat-completions-executor/) at that endpoint instead. `internal/cli` imports no extension. The B01 checker forbids it, and `scripts/check-boundaries` has explicit direct and transitive cases for core CLI and TUI. The GitHub init (remote detection, `ScopeConfig`, the toolsets it grants) lives in [`extensions/github/setup.go`](https://github.com/open-conduit/open-conduit/blob/main/extensions/github/setup.go) as `init github`, with the same flags and behavior. Slack's setup is described in the [Slack extension](../slack-extension/#setup-init-slack).
-
-## Other setup and recovery commands
-
-- **Trackers and code hosts.** `init linear` and `init jira` (each with an optional `--bitbucket` code host), `adapters [TYPE]`, `route KEY`, `config edit`, and the tracker, Bitbucket and PostHog doctor checks and webhook routes are described in [installed integrations](../installed-integrations/).
-- **Offline recovery.** `backup create|verify|restore`, `state check` and `auth recover` are described in [recovery](../recovery/). The state commands take the daemon lock and refuse while a daemon owns the directory.
-
-## Verification
-
-```sh
-go test -race ./internal/cli ./internal/tui ./extensions/tunnel ./extensions/github/... ./extensions/claudecode
-go test -race -run 'TestManagementOperatorControls|TestOfflineValidation|TestSetupCommand|TestSetupGuide|TestDaemonFreshInstall|TestDaemonGitHubWebhookListener|TestDaemonGitHubDryRun' ./integration
-make check && GOTOOLCHAIN=go1.24.2 make check && make cross-build && make drill
-```
-
-- **Fresh installation.** [`TestDaemonFreshInstallGitHubIssue`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_operator_test.go) runs the following steps against the composed daemon, the GitHub fake and a fake claude:
-  1. `init`, `secret set` (file store, never echoed), `config set` and `config check`.
-  2. Daemon start, and doctor with `--check-secrets` passing (`github-auth verified`, `claude-code installed`, `github-capability ok`, `webhooks reconcile_only`), with no reference or value in the report.
-  3. The issue claimed and worked, with labels converging and annotations shown.
-  4. `work attach` holding during the session and releasing after, both as `core.manual` Events in the Work's history.
-  5. A manual claim of a skip-labelled issue, and a scope reconcile.
-  6. A revoked token diagnosed as `reconcile_failing` and `credential_rejected`.
-- **Webhooks.** [`TestDaemonGitHubWebhookListener`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_operator_test.go) checks the listener on an ephemeral port, a static public URL creating the managed hook, a signed `issues` delivery accepted (202) and worked well before the next reconcile, and refusals for a bad signature (401), an unknown route and `/v1/health` (404).
-- **Dry run.** [`TestDaemonGitHubDryRun`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_operator_test.go) checks that the issue is still claimed and worked while GitHub records no writes and no hook, and that doctor reports the dry run.
-- **Controls.** [`TestManagementOperatorControls`](https://github.com/open-conduit/open-conduit/blob/main/integration/operator_controls_test.go) runs on SQLite through the real server and CLI. It covers rebind (refused for an unknown binding or a stale revision, queued input moved, the Event payload), hold blocking `Start` and release allowing it, attach refused without executor support and leaving an existing hold in place, and scope reconcile making a source due.
-- **Offline validation and setup.** [`setup_guide_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/setup_guide_test.go) installs the pinned setup package beside a config file, as `extension install` would, and checks that offline validation accepts the guide's example and every scope `init` writes and rejects an unknown executor, and that the setup command builds the right plugin, arguments and environment.
-- **Tunnels.** [`TestDaemonPackagedTunnel`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_operator_test.go) runs the bundled cloudflared package against a fake cloudflared and checks that the URL it reports reaches doctor and the managed hook, and that the package's check passes.
-- **Unit tests.** They cover JSON pointer editing, `init`/`secret`/`config` behavior, the tunnel providers (fake ngrok and cloudflared processes, the URL over the wire, a refused config) and the host's supervision of a run (restart after a stop or once its URL stops answering the probe, no restart after a refusal or with no provider), the probe itself, `Verify`, `EnsureWebhook` (create, unchanged, re-point by suffix, dry run), the manual claim route, annotations, Claude Code `Version`, `Usage` against a fake endpoint, the dry-run turn, and TUI controls with confirmation, the claim prompt and Work context.
-
-`LoginToken` is not exercised in tests, because on macOS it reads the real Keychain.
+Offline recovery (`backup`, `state check` and `auth recover`) is described in [recovery](../recovery/).
 
 ## Limitations
 
-- **Root command.** A bare `open-conduit` prints help; it does not choose between the daemon and the TUI.
-- **No admission cap by default.** `init` does not write `settings.admission_limit`, and it has no default, so a new config caps no scope's open Work ([admission](../execution-scheduling/#admission)).
-- **Rebind and reload.** A rebind takes effect at the next scheduling decision, which pins the binding from the generation the scheduler runs.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- **03-05** made the GitHub path operable for the first deployment: `init github`, the `config` and `secret` commands, `init --with claude`, the GitHub and Claude Code doctor checks, the operator controls, the webhook listener and tunnels, and dry run. Before it the daemon's resolver had no secrets file configured. It also stopped the host loop reporting idle `ready` Work as `invalid_state` and exposed `runtime.AttemptStateInTx`.
-- At 03-05 no real GitHub write, webhook, tunnel process or Claude Code session ran; all evidence used fixtures. Real evidence (a real repository, a real tunnel and a real agent turn) was left to 03-06.
-- At 03-05 the schema-driven interactive config editor was not ported (deferred to 06-01), nor a rendered transcript and activity view (raw transcripts were reachable as artifacts with `t`), nor automatic headless/TUI selection on the root command (left to 06-03 packaging). `settings.admission_limit` was a 02-09 open item.
-- **03-06** added the fine-grained-token fallback to Actions workflow runs and commit statuses, and doctor's note about it.
-- **04-01** mounted `POST /slack/<scope>/<entry>` on the webhook listener for Slack entries with `receiver: http`, and set out the intended setup flow: a generic optional extension `Setup` hook that core `init <type>` dispatches to, with core supplying only the setup host.
-- **04-02** moved setup out of the core CLI into the extension-owned `extension.Setup` contract, with `init github` keeping the same flags and behaviour. At that point the injected setups were GitHub and Slack.
-- **05-04** fixed scope reconcile: before it, a request that arrived while a generation was under way was absorbed, and the next scan waited a full interval.
-- **06-01** added `init linear`, `init jira`, `adapters`, `route`, `config edit` (the full-screen editor) and the tracker, Bitbucket and PostHog doctor checks and webhook routes. A rendered activity artifact for Claude Code turns, shown by the TUI and `runs log`, was added alongside them.
-- **06-02** added the offline recovery commands.
-- **07-01** renamed the attach refusal `no_session` to `nothing_to_attach`.
-- **Issue #235** moved the `github` and `github_auth` checks out of `internal/bootstrap` into the GitHub extension (`gh.Extension`, on the in-process list). Their results are unchanged; `github_auth` now reports `credential_unavailable` for an entry whose connection the current generation no longer names, where before it signed in with the registration's connection.
-- **Issue #240** moved `github_capability` and `git_bot` into the GitHub extension too, as `Offline` checks on the host's configuration view, so `internal/bootstrap` has no GitHub doctor code left. Their results are unchanged. An installed package's checks, until then folded into the `extensions` check, are listed under their own names and receive the same view, and `config check` has its packages validate their own entries without a daemon.
-- **Issue #461** had `init github` grant toolsets (`@github.author`, `@github.workspace` with a git workspace, `@github.holds` with `--holds`) instead of lists of operation names, so a scope it wrote gets the operations a later release adds to those roles, and added doctor's `grants` check.
-- **Issue #303** had `init github` and `migrate` grant `github.git.credential` to a binding with a git workspace, and `git_bot` warn (`git_credential_not_granted`) about one in a git `bot` scope that is not granted it. Before, a scope setup wrote could not push as the bot.
-- **Issue #506** made `settings.webhooks.tunnel` an object, `{"provider": …, "config": …}`, naming any tunnel type a package declares, with a config only that package reads: it checks the config through `validate` kind `tunnel`, and the host passes it to `tunnel.run` as written. Before this the core listed the types (`ngrok`, `cloudflared`, `static`) and each one's fields (`tunnel_domain`, `tunnel_name`, `tunnel_hostname`, `--tunnel-binary`), so an installed tunnel package couldn't be selected. Those fields and flags are refused now, and each diagnostic names its replacement. `public_url` alone replaces `static`, and `service install` no longer looks for the tunnel's program.
-- **Issue #739** let the listener sit behind a forwarder that holds and retries deliveries (`settings.webhooks.forwarder`), and let the operator turn the probe of a static URL off (`probe: false`). Before, a held delivery whose sender signs a timestamp was refused as a replay, a forwarder's retry to a generic hook without a `delivery_key` made a second Work, and the host's `received_at` was dropped by the SDK, so every handler judged freshness by its own clock.
-- **Issue #552** had the host probe its webhook public URL end to end and restart a provider's tunnel whose URL stopped answering (`tunnel_unreachable`), and had the GitHub extension read each managed hook's last delivery back from GitHub (`hook_delivery_failing`). Before, a cloudflared quick tunnel whose process kept running while its URL answered nothing went unnoticed for hours: nothing was logged, and doctor reported `listening` and `hook ok` while every delivery failed.
-- **Issue #597** had `github-auth` read a GitHub App sign-in's installation permissions (and a bot App's) from `GET /repos/<repo>/installation` and report them against the minimum permissions, naming any one a configured feature lacks. Before, it read the user-role `permissions` of `GET /repos/<repo>`, which GitHub fills with all false for an installation token, so an App that could write and manage hooks was reported `read_only` with `pull=false push=false admin=false`.
+- **Root command.**
+  A bare `open-conduit` prints help.
+  It doesn't choose between the daemon and the TUI.
+- **No admission cap by default.**
+  `init` doesn't write `settings.admission_limit`, so a new config caps no scope's open Work ([admission](../execution-scheduling/#admission)).

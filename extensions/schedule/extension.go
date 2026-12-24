@@ -136,7 +136,9 @@ func (*Extension) Routes() map[string]extension.RouteHandler {
 }
 
 // WorkKinds: job Work is standing, with the one-pending-run trigger
-// selection, and timed, so a dry run starts no job.
+// selection, and timed, so a dry run starts no job. Standing Work arms no
+// automatic retry (an executor may still hint one): a job is often not safe
+// to repeat (posting, deploying), and its next trigger is its retry.
 func (*Extension) WorkKinds() []inproc.WorkKind {
 	return []inproc.WorkKind{{Kind: WorkKind, Standing: true, Timed: true, Trigger: SelectTrigger}}
 }

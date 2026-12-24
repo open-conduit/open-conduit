@@ -32,6 +32,10 @@ type HelperOptions struct {
 // recorded first as one the host sent (retrying until the container runs),
 // and exits with the container's code from `docker wait`; 125 when the
 // container never ran.
+//
+// A bare `docker start -a` can't carry TERM to the container. The helper is
+// Go and not a shell relay because dash ignores `set -m`, so a script
+// couldn't give the CLI its group.
 func RunHelper(args []string, o HelperOptions) int {
 	if o.Docker == "" {
 		o.Docker = "docker"
