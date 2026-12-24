@@ -3,6 +3,7 @@ package integration_test
 import (
 	"bufio"
 	"context"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"os"
@@ -27,27 +28,7 @@ import (
 // state, with the view still served where it was; and an interrupt stops
 // everything, leaving no process or directory behind.
 func TestDev(t *testing.T) {
-	bin := daemonBinary(t)
-	dir := t.TempDir()
-	service := filepath.Join(dir, "notes.json")
-	if err := os.WriteFile(service, []byte(`{"notes":[]}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	claude, err := extensiontest.FakeClaude(filepath.Join(dir, "agent"), extensiontest.Turn{
-		Calls: []extensiontest.Call{{Operation: "notes.lookup", Input: map[string]any{"id": "missing"}, RequestID: "lookup"}},
-		State: "finished",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	pkg, err := filepath.Abs("../protocol/examples/notes")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cmd := exec.Command(bin, "dev", pkg, "--agent", claude.Path, "--watch-interval", "50ms",
-		"--entry", `notes={"service":"`+service+`","scope":"test"}`, "--secret", "api_key=test-key")
-	cmd.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+filepath.Join(dir, "claude-config"))
+	cmd, claude, pkg := devOnNotes(context.Background(), t)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -178,6 +159,64 @@ func TestDev(t *testing.T) {
 		t.Fatalf("dev left %s: %v", filepath.Dir(state), err)
 	}
 	waitFor(t, "every process dev started to exit", func() bool { return len(devscope.Alive(started)) == 0 })
+}
+
+// TestDevStopsWhenItsViewCannotListen: dev binds the web view's address
+// before it builds anything and keeps it, so an address it can't listen on
+// stops it at once with the reason. It used to leave the binding to its
+// daemon, which carries on without a view it can't start: dev then printed
+// a sign-in URL that nothing of its own answered and went on watching.
+func TestDevStopsWhenItsViewCannotListen(t *testing.T) {
+	held, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	// The bound is for a dev that carries on. It is interrupted then, so
+	// that it stops the daemon it started, and the test fails on what it
+	// printed.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd, _, _ := devOnNotes(ctx, t, "--web-addr", held.Addr().String())
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGINT) }
+	cmd.WaitDelay = time.Minute
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	want := "the web view cannot listen on " + held.Addr().String()
+	if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() <= 0 || !strings.Contains(stderr.String(), want) || stdout.Len() != 0 {
+		t.Fatalf("dev with its view's address taken: %v, want it to stop with %q before it prints anything\nstdout:\n%s\nstderr:\n%s", err, want, stdout.String(), stderr.String())
+	}
+}
+
+// devOnNotes is `open-conduit dev` on the notes example, not yet started:
+// the command (with more after its own arguments), the scripted agent its
+// Work runs, whose one turn looks up a note the package doesn't have, and
+// the package's directory.
+func devOnNotes(ctx context.Context, t *testing.T, more ...string) (*exec.Cmd, *extensiontest.Claude, string) {
+	t.Helper()
+	bin := daemonBinary(t)
+	dir := t.TempDir()
+	service := filepath.Join(dir, "notes.json")
+	if err := os.WriteFile(service, []byte(`{"notes":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claude, err := extensiontest.FakeClaude(filepath.Join(dir, "agent"), extensiontest.Turn{
+		Calls: []extensiontest.Call{{Operation: "notes.lookup", Input: map[string]any{"id": "missing"}, RequestID: "lookup"}},
+		State: "finished",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := filepath.Abs("../protocol/examples/notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := append([]string{"dev", pkg, "--agent", claude.Path, "--watch-interval", "50ms",
+		"--entry", `notes={"service":"` + service + `","scope":"test"}`, "--secret", "api_key=test-key"}, more...)
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+filepath.Join(dir, "claude-config"))
+	return cmd, claude, pkg
 }
 
 // devClient is the operator's client for dev's daemon.
