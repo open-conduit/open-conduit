@@ -81,12 +81,18 @@ func buildDaemonDir(dir string) error {
 	}
 	// The setup package is bundled beside the binary, as the release
 	// archive has it (#243), so a drill with no config starts on its
-	// first-run configuration.
-	if err := copySetup(dir); err != nil {
-		return err
+	// first-run configuration. So are the packages open-conduit serves
+	// itself (#428). The two are laid out at the same time, each in a
+	// directory of its own: the first waits for the setup package to be
+	// built and the second starts the binary fifty times, and nearly every
+	// test waits for this directory.
+	setup := make(chan error, 1)
+	go func() { setup <- copySetup(dir) }()
+	err := bundleHostPackages(dir)
+	if serr := <-setup; serr != nil {
+		return serr
 	}
-	// So are the packages open-conduit serves itself (#428).
-	return bundleHostPackages(dir)
+	return err
 }
 
 // bundleHostPackages lays out the packages the open-conduit in dir
