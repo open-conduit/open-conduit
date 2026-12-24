@@ -577,7 +577,7 @@ export class TestHost {
     string,
     (ids: string[]) => Iterable<string> | Promise<Iterable<string>>
   >();
-  /** The reconciles and sweeps in progress, by ID: what provider.owner_status quoting it answers. */
+  /** The reconciles, sweeps and acquisitions in progress, by ID: what provider.owner_status quoting it answers. */
   readonly #reconciles = new Map<string, TestStatusFn>();
   /** The acquisitions in progress at a site, by call ID: where site.run quoting it runs. */
   readonly #siteCalls = new Map<string, { type: string; site: string }>();
@@ -1517,6 +1517,7 @@ export class TestHost {
         const stepCall = randomBytes(8).toString("hex");
         const steps: string[] = [];
         this.#stepCalls.set(stepCall, { type, steps });
+        if (r.status) this.#reconciles.set(stepCall, r.status);
         try {
           const out = await call(ResourceResult, "provider.acquire", {
             owner,
@@ -1539,6 +1540,7 @@ export class TestHost {
         } finally {
           if (siteCall) this.#siteCalls.delete(siteCall);
           this.#stepCalls.delete(stepCall);
+          this.#reconciles.delete(stepCall);
         }
       },
       lookup: async (owner, ref) =>
@@ -2759,7 +2761,7 @@ export class TestHost {
         if (status === undefined)
           throw new ProtocolError(
             Code.Conflict,
-            "no provider.reconcile in progress under that ID",
+            "no provider call in progress under that ID",
           );
         const st = await status(p.owner);
         return {
@@ -3533,6 +3535,8 @@ export interface TestResourceProvider {
       hostEnv?: Record<string, string>;
       /** The site the launch is placed at (TestHostOptions.sites), given only to a type declared with sites. */
       site?: string;
+      /** What the acquisition's status answers of another owner; without it, asking is refused. */
+      status?: TestStatusFn;
     },
   ): Promise<TestAcquired>;
   lookup(owner: ResourceOwner, ref: string): Promise<Resource>;

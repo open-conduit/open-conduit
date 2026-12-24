@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
 )
 
 type recordingSite struct {
@@ -48,6 +51,64 @@ func TestProviderStepIsBoundToItsAcquisition(t *testing.T) {
 	}
 	if len(said) != 1 || said[0] != "making it" {
 		t.Fatalf("steps %q", said)
+	}
+}
+
+// An acquisition's owner status is answered under its call while it runs, and
+// refused once it is over. A host that gives neither steps nor status names
+// no call.
+func TestOwnerStatusDuringAnAcquisition(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
+		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: "acme", Modes: []string{"shared"}}}}}
+	s, err := NewService(m, Deps{Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ew := io.Pipe()
+	er, hw := io.Pipe()
+	host := jsonrpc.NewConn(hr, hw, s.Handle, jsonrpc.Options{})
+	var ext *jsonrpc.Conn
+	other := protocol.ResourceOwner{ScopeID: "eng", WorkID: "w1", ExecutionID: "x1"}
+	ask := func(ctx context.Context, call string) (out protocol.OwnerStatus, err error) {
+		err = ext.Call(ctx, "provider.owner_status", protocol.OwnerStatusParams{Reconcile: call, Owner: other}, &out)
+		return out, err
+	}
+	var calls []string
+	ready := make(chan struct{})
+	ext = jsonrpc.NewConn(er, ew, func(ctx context.Context, _ string, raw json.RawMessage) (any, error) {
+		<-ready
+		var p protocol.ProviderAcquireParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		calls = append(calls, p.Call)
+		if p.Call == "" {
+			return protocol.ResourceResult{Resource: protocol.Resource{Ref: "unasked"}}, nil
+		}
+		st, err := ask(ctx, p.Call)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ResourceResult{Resource: protocol.Resource{Ref: fmt.Sprintf("done=%v", st.ExecutionDone)}}, nil
+	}, jsonrpc.Options{})
+	close(ready)
+	t.Cleanup(func() { _ = host.Close(); _ = ext.Close() })
+	p, ok := (&Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}).Provider("acme")
+	if !ok {
+		t.Fatal("no such provider")
+	}
+	ctx := context.Background()
+	res, err := p.Acquire(ctx, extension.ResourceAcquisition{Status: func(_ context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+		return extension.ResourceOwnerStatus{Known: true, ExecutionDone: o == other.Extension()}, nil
+	}})
+	if err != nil || res.Ref != "done=true" {
+		t.Fatalf("acquired %+v %v", res, err)
+	}
+	if _, err := ask(ctx, calls[0]); protocol.ErrorCode(err) != protocol.CodeConflict {
+		t.Errorf("asked once the acquisition was over: %v, want conflict", err)
+	}
+	if res, err := p.Acquire(ctx, extension.ResourceAcquisition{}); err != nil || res.Ref != "unasked" {
+		t.Errorf("with nothing to answer: %+v %v", res, err)
 	}
 }
 

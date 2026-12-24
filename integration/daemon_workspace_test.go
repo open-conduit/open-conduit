@@ -237,6 +237,63 @@ func TestDaemonGitWorkspaces(t *testing.T) {
 	}
 }
 
+// queuedScript notes the version its run starts on beside the newest one, then
+// pushes the next from another clone just before it ends.
+const queuedScript = `set -e
+echo "$(cat a.txt) $(cat "$DRILL_DIR/other/a.txt")" >> "$DRILL_DIR/starts"
+cd "$DRILL_DIR/other"
+echo "after $(wc -l < "$DRILL_DIR/starts" | tr -d ' ')" | tr ' ' - > a.txt
+git -c user.email=t@t -c user.name=t -c commit.gpgsign=false commit -qam next
+git push -q origin HEAD:main
+`
+
+// TestDaemonQueuedRunsCatchUpASharedCheckout (#1294): Work queued on one
+// shared checkout, a run at a time, starts each run on what the one before it
+// pushed. The next run starts as soon as the last ends, so it can't count on
+// a resource pass having released the checkout in between.
+func TestDaemonQueuedRunsCatchUpASharedCheckout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs a daemon")
+	}
+	const queued = 5
+	d := newDrill(t)
+	checkout := workspaceRepo(t, d.root)
+	cfg, _ := json.Marshal(map[string]any{
+		"version": 1, "settings": map[string]any{"retry_delays_seconds": []int{}}, "connections": []any{},
+		"scopes": []any{map[string]any{
+			"id": "shared", "name": "shared", "limits": map[string]any{"concurrency": 1},
+			"authorization": map[string]any{"connections": []any{}, "operations": []string{"read_context"}, "read_scopes": []any{}},
+			"bindings": []any{map[string]any{"name": "run", "executor": "shell", "requires": map[string]any{"workspace": true}, "operations": []string{"read_context"}, "secret_names": []any{},
+				"config":   map[string]any{"command": queuedScript, "env": map[string]string{"DRILL_DIR": d.root}},
+				"resource": map[string]any{"provider": "git", "config": map[string]any{"checkout": checkout}}}},
+			"routes":      []any{map[string]any{"name": "incoming", "handler": "manual", "binding": "run", "active_policy": "queue", "config": map[string]any{}}},
+			"secret_refs": map[string]any{},
+		}},
+	})
+	if err := os.WriteFile(d.config, cfg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	for i := range queued {
+		key := "q" + strconv.Itoa(i)
+		if _, err := d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "shared", Type: "ws.queued", DeliveryID: key, CorrelationKey: &client.Key{Source: "ws", ExternalID: key}}, "submit-"+key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.until("every queued Work completed", 60*time.Second, func() bool {
+		page, err := d.c.Works(context.Background(), url.Values{"scope_id": {"shared"}, "state": {"completed"}})
+		return err == nil && len(page.Items) == queued
+	})
+	want := "v2 v2\n"
+	for i := 1; i < queued; i++ {
+		v := "after-" + strconv.Itoa(i)
+		want += v + " " + v + "\n"
+	}
+	if got := readFile(t, filepath.Join(d.root, "starts")); got != want {
+		t.Fatalf("runs started on (and the newest was)\n%swant\n%s", got, want)
+	}
+}
+
 func mustReal(t *testing.T, path string) string {
 	t.Helper()
 	real, err := filepath.EvalSymlinks(path)

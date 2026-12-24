@@ -129,6 +129,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 				// What the host shows meanwhile is no reason to fail.
 				_ = s.conn.Call(ctx, "provider.step", protocol.ProviderStepParams{Type: p.Type, Call: p.Call, Step: step}, nil)
 			}
+			a.Status = s.ownerStatus(p.Call)
 		}
 		res, err := prov.Acquire(ctx, a)
 		out := protocol.ResourceResult{Resource: protocol.FromResource(res), Log: log.String()}
@@ -176,12 +177,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		status := func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
-			var out protocol.OwnerStatus
-			err := s.conn.Call(ctx, "provider.owner_status", protocol.OwnerStatusParams{Reconcile: p.Reconcile, Owner: protocol.FromOwner(o)}, &out)
-			return out.Extension(), err
-		}
-		rep, err := prov.Reconcile(ctx, status)
+		rep, err := prov.Reconcile(ctx, s.ownerStatus(p.Reconcile))
 		if err != nil && len(rep.Lost)+len(rep.Gone) == 0 {
 			return nil, err
 		}
@@ -197,12 +193,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		status := func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
-			var out protocol.OwnerStatus
-			err := s.conn.Call(ctx, "provider.owner_status", protocol.OwnerStatusParams{Reconcile: p.Reconcile, Owner: protocol.FromOwner(o)}, &out)
-			return out.Extension(), err
-		}
-		rep, err := prov.Sweep(ctx, status)
+		rep, err := prov.Sweep(ctx, s.ownerStatus(p.Reconcile))
 		if err != nil {
 			return nil, err
 		}
@@ -884,4 +875,14 @@ func (s *Server) workspaceCheck(p protocol.ValidateParams) (any, error) {
 		return protocol.ValidateResult{Config: config}, nil
 	}
 	return protocol.ValidateResult{}, nil
+}
+
+// ownerStatus reads an owner's durable status from the host while the call
+// it named id runs (extension.ResourceStatusFunc).
+func (s *Server) ownerStatus(id string) extension.ResourceStatusFunc {
+	return func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+		var out protocol.OwnerStatus
+		err := s.conn.Call(ctx, "provider.owner_status", protocol.OwnerStatusParams{Reconcile: id, Owner: protocol.FromOwner(o)}, &out)
+		return out.Extension(), err
+	}
 }

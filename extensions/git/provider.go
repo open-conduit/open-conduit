@@ -474,7 +474,7 @@ func summary(w workspace) string {
 }
 
 // shared hands out the main checkout. The first user catches it up with a
-// fast-forward only; while another execution holds it, it is only compared,
+// fast-forward only; while another execution uses it, it is only compared,
 // and the run is told how far behind it is and why.
 func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a extension.ResourceAcquisition) (extension.Resource, error) {
 	ref := refFor(extension.ResourceShared, a.Owner)
@@ -500,7 +500,7 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 		return extension.Resource{}, err
 	}
 	for _, x := range all {
-		if x.Mode == extension.ResourceShared && x.Ref != ref && x.Checkout == checkout && x.State == stateActive {
+		if x.Mode == extension.ResourceShared && x.Ref != ref && x.Checkout == checkout && x.State == stateActive && !over(ctx, a.Status, x.Owner) {
 			others = append(others, x.Ref)
 		}
 	}
@@ -531,6 +531,21 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 	}
 	return resource(l, w), nil
 }
+
+// over reports whether the host says the execution holding a shared lease has
+// finished with it, so the lease only waits for a pass to drop it. Without an
+// answer the execution may still be running.
+func over(ctx context.Context, status extension.ResourceStatusFunc, o extension.ResourceOwner) bool {
+	if status == nil {
+		return false
+	}
+	st, err := status(ctx, o)
+	return err == nil && sharedOver(st)
+}
+
+// sharedOver reports whether an owner in this state no longer uses the
+// checkout it shared.
+func sharedOver(st extension.ResourceOwnerStatus) bool { return !st.Known || st.ExecutionDone }
 
 // fresh creates a detached worktree at the base branch's remote head for one
 // execution; acquiring again (a resumed segment) reuses it.
@@ -1068,7 +1083,7 @@ func (p *Provider) reconcileOne(ctx context.Context, ref string, status extensio
 	}
 	switch l.Mode {
 	case extension.ResourceShared:
-		if !st.Known || st.ExecutionDone {
+		if sharedOver(st) {
 			report.Released++
 			return p.drop(l.Ref)
 		}

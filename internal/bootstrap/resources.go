@@ -139,8 +139,23 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		}
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
+	p = answeringProvider{p, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+		return d.ownerStatus(ctx, d.current.Load(), o)
+	}}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
 	return phasedResources{d.rememberedResources(broker, state.WorkID, *desc.Declared()), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
+}
+
+// answeringProvider gives each acquisition the host's word on the other
+// owners the provider knows (extension.ResourceAcquisition.Status).
+type answeringProvider struct {
+	extension.ResourceProvider
+	status extension.ResourceStatusFunc
+}
+
+func (p answeringProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	a.Status = p.status
+	return p.ResourceProvider.Acquire(ctx, a)
 }
 
 // resourceEnv is the host's values of the variables a binding's resource

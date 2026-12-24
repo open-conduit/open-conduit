@@ -21,6 +21,7 @@ import {
   type ResourceOut,
   type ResourceProviderSpec,
   ResourceSetupError,
+  type ResourceStatusFn,
 } from "./resources.ts";
 import type { SandboxProviderSpec } from "./sandbox.ts";
 import { t } from "./schema.ts";
@@ -510,6 +511,48 @@ test("what an acquisition says it is doing reaches the host in order, and no lat
     (await quiet.resourceProvider("mem").acquire(owner, {})).steps,
     [],
   );
+});
+
+test("an acquisition reads another owner's status from the host, and no later", async () => {
+  const holder = { ...owner, work_id: "w0", execution_id: "e0" };
+  let late: ResourceStatusFn | undefined;
+  const h = await testHost(
+    extension("s", { version: "0" }).resourceProvider("s", {
+      modes: ["shared"],
+      acquire: async (a) => {
+        late = a.status;
+        const st = await a.status?.(holder);
+        return {
+          kind: "dir",
+          ref: st?.executionDone ? "free" : "held",
+          data: {},
+        };
+      },
+      lookup: () => ({ kind: "dir", ref: "r", data: {} }),
+      reconcile: () => ({ active: 0, released: 0, removed: 0, retained: 0 }),
+    }),
+  );
+  const p = h.resourceProvider("s");
+  const asked: string[] = [];
+  for (const executionDone of [true, false]) {
+    const got = await p.acquire(
+      owner,
+      {},
+      {
+        status: (o) => {
+          asked.push(o.execution_id);
+          return { known: true, executionDone };
+        },
+      },
+    );
+    assert.equal(got.resource.ref, executionDone ? "free" : "held");
+  }
+  assert.deepEqual(asked, ["e0", "e0"]);
+  // Once the acquisition is over, or from a host that doesn't answer, it is refused.
+  const refused = (err: unknown) =>
+    err instanceof ProtocolError && err.code === Code.Conflict;
+  await assert.rejects(async () => late?.(holder), refused);
+  await assert.rejects(p.acquire(owner, {}), refused);
 });
 
 test("a failed setup answers the resource with setup_failed, and refusals cross with their codes", async () => {

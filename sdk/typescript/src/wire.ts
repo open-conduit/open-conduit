@@ -2612,7 +2612,7 @@ export const ProviderAcquireParams = t.object(
     // The host's values of the variables the binding's resource names in its pass_env.
     host_env: t.optional(t.record(t.string())),
     files: t.optional(t.array(t.string())),
-    // Names this acquisition for provider.step, while it runs.
+    // Names this acquisition for provider.step and provider.owner_status, while it runs.
     call: t.optional(t.string()),
     // Given only to a provider declared with sites.
     site: t.optional(AcquireSite),
