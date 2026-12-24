@@ -22,7 +22,8 @@ A binding whose `connection` is another `github` connection writes as that one, 
 
 **Changing config.**
 A change to how the connection signs in (`auth`, the App IDs, `app_api_url`, `git` or its `secret_refs`) applies in place.
-A changed or removed entry, an entry moved to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
+An entry that is removed, renamed, moved to another scope or given another `namespace` takes effect at the apply too.
+Any other change to an entry, its move to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
 Routes read the current config, and so do the issue and hold operations for `labels` and `admit.authors`, so those two take effect there at once.
 
 **Entry fields the reference doesn't list:**

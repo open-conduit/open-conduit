@@ -51,12 +51,11 @@ type entry struct {
 	ingress    *Ingress
 	projector  *Projector
 	projection string // the last projection pass's code
+	// cause is why a projection is store_failed (storeAnswer).
+	cause string
 	// shared is whether the entry's connection names a webhook_secret, so
 	// the connection's webhook route delivers its repository's deliveries.
 	shared bool
-	// unconfigured is an entry the latest configure didn't name: its scope
-	// is disabled or gone.
-	unconfigured bool
 }
 
 // unmatched records the deliveries a webhook route verified that no entry
@@ -87,8 +86,8 @@ type hook struct {
 	failing  bool
 }
 
-// registry is the extension's entries for the daemon's lifetime: a
-// registration is immutable, so a changed entry reports restart_required.
+// registry is the entries the applied config names (register). A registration
+// is immutable, so a changed entry reports restart_required.
 type registry struct {
 	mu        sync.Mutex
 	entries   map[string]*entry // by namespace
@@ -237,10 +236,37 @@ func (x *Extension) report(task, code string) {
 	}
 }
 
-// register registers every enabled scope's entry not yet registered, and
-// points a registered entry's client at its connection when that changed.
+// register makes the registered entries those the config names. It lets go of
+// one the config no longer names, or now names in another scope or for
+// another namespace: the host refuses this extension a scope the config
+// doesn't have, so every pass over an entry kept there would fail. Then it
+// registers every enabled scope's entry not yet registered, and points a
+// registered entry's client at its connection when that changed.
 func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 	r := x.own
+	type key struct{ namespace, name string }
+	named, namespaces := map[key]bool{}, map[string]bool{}
+	for _, e := range p.Entries {
+		if e.Type != Type {
+			continue
+		}
+		if settings, err := ParseExtension(e.Config, e.Secrets); err == nil && settings.Scope == e.ScopeID {
+			named[key{settings.Namespace, Type + "/" + e.ScopeID + "/" + e.Name}] = true
+			namespaces[settings.Namespace] = true
+		}
+	}
+	r.mu.Lock()
+	for ns, e := range r.entries {
+		if !named[key{ns, e.name}] {
+			delete(r.entries, ns)
+		}
+	}
+	for ns := range r.failed {
+		if !namespaces[ns] {
+			delete(r.failed, ns)
+		}
+	}
+	r.mu.Unlock()
 	restart := false
 	for _, e := range p.Entries {
 		if e.Type != Type {
@@ -280,16 +306,7 @@ func (x *Extension) register(ctx context.Context, p protocol.ConfigureParams) {
 		}
 		r.mu.Unlock()
 	}
-	named := make(map[string]bool, len(p.Entries))
-	for _, e := range p.Entries {
-		if e.Type == Type {
-			named[Type+"/"+e.ScopeID+"/"+e.Name] = true
-		}
-	}
 	r.mu.Lock()
-	for _, e := range r.entries {
-		e.unconfigured = !named[e.name]
-	}
 	r.public = p.PublicURL
 	var failed []string
 	for _, c := range r.failed {
@@ -420,16 +437,6 @@ func (x *Extension) list() []*entry {
 	return out
 }
 
-// configuredEntries are the registered entries the latest configure still
-// names. An entry stays registered after its scope is disabled or removed,
-// and such an entry neither takes a webhook nor resolves a shared secret.
-func (x *Extension) configuredEntries() []*entry {
-	entries := x.list()
-	x.own.mu.Lock()
-	defer x.own.mu.Unlock()
-	return slices.DeleteFunc(entries, func(e *entry) bool { return e.unconfigured })
-}
-
 func (x *Extension) toolSources() []Source {
 	var out []Source
 	for _, e := range x.list() {
@@ -455,7 +462,7 @@ func (x *Extension) Webhook(path string) http.Handler {
 	if !strings.Contains(path, "/") {
 		return x.connectionWebhook(path)
 	}
-	for _, e := range x.configuredEntries() {
+	for _, e := range x.list() {
 		if e.name == Type+"/"+path && e.ingress.Settings().WebhookSecret != "" {
 			src := e
 			route := func(ctx context.Context, d extension.Delivery) (Routed, error) {
@@ -494,8 +501,8 @@ func (x *Extension) WebhookPaths() []string {
 // its webhook_secret, or nil when none of its entries' connection names one.
 func (x *Extension) connectionWebhook(conn string) http.Handler {
 	var entries []*entry
-	for _, e := range x.configuredEntries() {
-		if x.own == nil || e.connection != conn {
+	for _, e := range x.list() {
+		if e.connection != conn {
 			continue
 		}
 		x.own.mu.Lock()
@@ -785,21 +792,25 @@ func (x *Extension) project(ctx context.Context) error {
 			converge = func(ctx context.Context, limit int) (ProjectionResult, error) { return x.own.converge(ctx, e, limit) }
 		}
 		res, err := converge(ctx, passLimit)
-		code := strings.Join(res.Codes, ",")
+		code, cause := strings.Join(res.Codes, ","), ""
 		if err != nil && code == "" && ctx.Err() == nil {
-			code = projectionCode(err)
+			if code = projectionCode(err); code == storeFailed {
+				cause = storeAnswer(err)
+			}
 			if h := x.svc(); h.Log != nil {
 				h.Log.Warn("github projection failed", "name", e.name, "code", code, "error", err.Error())
 			}
 		}
 		x.own.mu.Lock()
 		if ctx.Err() == nil {
-			e.projection = code
+			e.projection, e.cause = code, cause
 		}
 		x.own.projected = x.own.projected || res.Labeled+res.Posted+res.Recovered+res.Reacted > 0
 		x.own.next = k + 1
 		x.own.mu.Unlock()
 	}
+	// An apply during the pass may have let go of an entry it covered.
+	entries = x.list()
 	var codes []string
 	x.own.mu.Lock()
 	for _, e := range entries {
@@ -810,6 +821,24 @@ func (x *Extension) project(ctx context.Context) error {
 	x.own.mu.Unlock()
 	x.report("projection", strings.Join(codes, ","))
 	return nil
+}
+
+// storeFailed is a projection pass the host's store failed or refused.
+const storeFailed = "store_failed"
+
+// storeAnswer is why the host's store failed or refused a pass, for doctor,
+// which shows no secret: the host's own authored answer, or the fixed text of
+// a transaction still aborted after its retries. projectionCode calls any
+// error it doesn't know store_failed, so any other text is left in the log.
+func storeAnswer(err error) string {
+	var answer *protocol.Error
+	switch {
+	case errors.As(err, &answer):
+		return answer.Error()
+	case errors.Is(err, storage.ErrTransient):
+		return storage.ErrTransient.Error()
+	}
+	return "the error is in this extension's own log"
 }
 
 // projectionCode is the code of a projection pass that failed outside any
@@ -825,7 +854,7 @@ func projectionCode(err error) string {
 	case errors.As(err, &status):
 		return errorCode(err)
 	}
-	return "store_failed"
+	return storeFailed
 }
 
 // manageHooks keeps each manage_webhook entry's repository webhook pointed at
@@ -1044,7 +1073,7 @@ func (x *Extension) ownView() View {
 	r.mu.Unlock()
 	for _, e := range x.list() {
 		r.mu.Lock()
-		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection}
+		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection, ProjectionCause: e.cause}
 		r.mu.Unlock()
 		if until, paused := e.client.PausedUntil(); paused {
 			ve.PausedUntil = until

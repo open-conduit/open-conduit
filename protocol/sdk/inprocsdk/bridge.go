@@ -617,11 +617,16 @@ func (b *Bridge) configure(ctx context.Context, h *sdk.Host, p protocol.Configur
 	w, hooks := b.x.(inproc.Webhooker)
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	// A source declared as before keeps its registration. One no longer
+	// declared is let go, as the host does, so its name serves what is
+	// declared under it next.
+	registered := b.sources
+	b.sources = map[string]inproc.Source{}
 	for _, s := range i.Sources() {
-		if _, known := b.sources[s.Name]; !known {
-			b.sources[s.Name] = s
+		if prior, ok := registered[s.Name]; ok && prior.Source == s.Source {
+			s = prior
 		}
-		s = b.sources[s.Name]
+		b.sources[s.Name] = s
 		decl := protocol.SourceDecl{Name: s.Name, Source: protocol.FromSource(s.Source), IntervalSeconds: int(s.Interval / time.Second)}
 		if s.Ingress != nil {
 			for _, f := range s.Ingress.Spec().Families {
