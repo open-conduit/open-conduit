@@ -108,7 +108,10 @@ type stretch struct {
 	Failure *failureNote `json:"failure,omitempty"`
 	// Report is the write-up the run left, as HTML.
 	Report string `json:"report,omitempty"`
-	// Followed says what became of a run that failed.
+	// Refused is that it never started, for want of a runner
+	// (client.Run.NoCapacity).
+	Refused bool `json:"refused,omitempty"`
+	// Followed says what became of a run that failed or was refused.
 	Followed string `json:"followed,omitempty"`
 	// event is the Event that woke it, when one is known.
 	event string
@@ -332,6 +335,8 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 	last.Tone = tone
 	switch {
 	case t.Live():
+	case t.NoCapacity():
+		last.Refused, last.Summary = true, "No runner was free, so it waited for one."
 	case t.TurnTimeLimit():
 		last.Summary = "Stopped at its time limit. The next run carries on."
 	case t.Outcome != nil:

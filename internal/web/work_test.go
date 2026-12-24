@@ -36,6 +36,8 @@ func TestDisposition(t *testing.T) {
 	retrying.Retry = &client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: at0(3 * time.Hour)}
 	unarmed := failed
 	unarmed.Retry = &client.RetryStatus{FailureCount: 1}
+	refused := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
+	refused.LaunchState = "no_capacity"
 	handoff := turnRun(1, "handoff", time.Hour, 2*time.Hour)
 	handoff.Outcome = &client.Outcome{Kind: "handoff", Summary: "Opened PR #12; waiting on checks"}
 	limited := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
@@ -74,6 +76,7 @@ func TestDisposition(t *testing.T) {
 		{name: "a failure with input queued for the next run is queued", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{unarmed}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "retries left is queued", work: client.Work{State: "ready"}, runs: []client.Run{retrying}, group: "queued", kind: "queued", detail: "Retrying after turn 1 failed"},
 		{name: "an operator-cancelled turn is a repair", work: client.Work{State: "ready"}, runs: []client.Run{turnRun(1, "cancelled", time.Hour, 2*time.Hour)}, group: "attention", kind: "repair", label: "Run cancelled"},
+		{name: "a run no runner was free for is tried again", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{refused}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "a turn ended at its time limit carries on", work: client.Work{State: "ready", Inputs: &one}, runs: []client.Run{limited}, group: "queued", kind: "queued", detail: "Ready for the next turn"},
 		{name: "waiting says what for", work: client.Work{State: "waiting"}, runs: []client.Run{turnRun(1, "parked", time.Hour, 2*time.Hour)}, wait: wait, group: "waiting", kind: "waiting", detail: "checks on PR #137", waiting: "github"},
 		{name: "a wait with progress", work: client.Work{State: "waiting"}, wait: &client.Wait{State: "active", Description: "checks on PR #137", Progress: "3 of 7 checks finished"}, group: "waiting", kind: "waiting", detail: "checks on PR #137 · 3 of 7 checks finished", waiting: "events"},
@@ -352,5 +355,35 @@ func TestTurnTimeLimitShown(t *testing.T) {
 	cancelled := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
 	if r := m.stretches(newTurn(cancelled), nil, nil)[0]; r.Summary != "Cancelled" || r.Tone != "muted" {
 		t.Fatalf("control: a cancelled run's entry %+v", r)
+	}
+}
+
+// A run no runner was free for reads as that, not as cancelled, in the
+// Work's history and its own activity, and offers nothing to repair (#1292).
+// The control: an operator's cancel does.
+func TestRefusedRunShown(t *testing.T) {
+	now := t0.Add(5 * time.Hour)
+	m := rowMaker{label: testLabel, scope: scopeNamer(nil)}
+	for launch, want := range map[string]struct {
+		summary, activity string
+		refused, retry    bool
+	}{
+		"no_capacity": {"No runner was free, so it waited for one.", "Not started: no runner was free. The Work waits for one and is tried again", true, false},
+		"cancelled":   {"Cancelled", "Cancelled", false, true},
+	} {
+		r := turnRun(1, "cancelled", time.Hour, 2*time.Hour)
+		r.LaunchState = launch
+		w := newWork(client.Work{ID: "w", State: "ready", CreatedAt: at0(0), UpdatedAt: at0(2 * time.Hour)}, []client.Run{r}, nil, now)
+		if s := m.stretches(w.Turns[0], nil, nil)[0]; s.Summary != want.summary || s.Refused != want.refused || s.Tone != "muted" {
+			t.Errorf("%s: history entry %+v", launch, s)
+		}
+		c := chat{Blocks: []chatBlock{{Kind: "system", At: t0.Add(time.Hour)}}}
+		c.orchestrate(r)
+		if n := len(c.Blocks); n != 2 || c.Blocks[1].Text != want.activity {
+			t.Errorf("%s: activity %+v", launch, c.Blocks)
+		}
+		if retry := controls(w, "")[0]; retry.ID != "retry" || retry.Enabled != want.retry {
+			t.Errorf("%s: %+v", launch, retry)
+		}
 	}
 }

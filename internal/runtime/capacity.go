@@ -50,7 +50,8 @@ const (
 	maxCapacityReason = 500
 
 	// capacityLaunchState is the LaunchState of a fresh attempt ended by a
-	// refusal.
+	// refusal. It tells one from a cancelled attempt: client.Run.NoCapacity
+	// reads it.
 	capacityLaunchState = "no_capacity"
 )
 

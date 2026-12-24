@@ -62,3 +62,16 @@ func TestAgentTextIsPlain(t *testing.T) {
 		t.Errorf("printable: %q", got)
 	}
 }
+
+// TestOutcomeOfARefusedRun: a run no runner was free for says so, where its
+// state alone reads as cancelled. The control: a cancelled run says nothing.
+func TestOutcomeOfARefusedRun(t *testing.T) {
+	r := client.Run{Execution: client.Execution{State: "cancelled"}, LaunchState: "no_capacity"}
+	if got := Outcome(r); got != NoCapacity {
+		t.Fatalf("outcome %q", got)
+	}
+	r.LaunchState = "cancelled"
+	if got := Outcome(r); got != "" {
+		t.Fatalf("control: outcome %q", got)
+	}
+}

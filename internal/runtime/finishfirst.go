@@ -29,10 +29,11 @@ const finishFirstPassNamespace = "core.finish_first.pass"
 // host claims Ready in order, tells Settle how each claim went, and leaves
 // Work with Behind above zero until it has tried the rest.
 type StartOrder struct {
-	// Ready is the Work with unread input, in the order to claim it. Idle
-	// is the ready Work with none.
-	Ready, Idle []domain.ID
-	finishing   map[domain.ID]finishing
+	// Ready is the Work with unread input, in the order to claim it. Held is
+	// such Work that is held, so no claim would start it, and Idle the ready
+	// Work with no unread input.
+	Ready, Held, Idle []domain.ID
+	finishing         map[domain.ID]finishing
 	// unread counts, per finish-first scope, the started Work with unread
 	// input, by the scope whose limit refused its claim ("" when none did,
 	// or a pool's did).
@@ -66,8 +67,9 @@ func (o *StartOrder) Behind(work domain.ID) int {
 
 // Settle records how the claim of work went. Started Work goes on counting
 // only while a capacity limit is all that holds it back: claimed, its input
-// is read, and refused for anything else (a hold, a retry's backoff, a
-// budget, a binding that is gone) it can't run now, so it holds up nothing.
+// is read, and refused for anything else (a hold placed since, a retry's
+// backoff, a budget, a binding that is gone) it can't run now, so it holds up
+// nothing.
 func (o *StartOrder) Settle(work domain.ID, err error) {
 	f, ok := o.finishing[work]
 	if !ok || !f.started {

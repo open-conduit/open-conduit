@@ -53,22 +53,43 @@ func HoldInTx(tx storage.Tx, work domain.ID) (Hold, bool, error) {
 	return h, err == nil, err
 }
 
+// ErrWorkHeld is a start refused because the Work is held, whatever placed
+// the hold, or has an open terminal: it waits, and nothing is wrong. It
+// matches ErrNotEligible.
+var ErrWorkHeld = fmt.Errorf("%w: held", ErrNotEligible)
+
 func heldInTx(tx storage.Tx, work domain.ID) error {
 	_, held, err := HoldInTx(tx, work)
 	if err != nil {
 		return err
 	}
 	if held {
-		return ErrNotEligible
+		return ErrWorkHeld
 	}
 	// An open terminal keeps the session to itself whichever hold is on the
 	// Work, and whatever released it.
 	if _, open, err := TerminalInTx(tx, work); err != nil {
 		return err
 	} else if open {
-		return ErrNotEligible
+		return ErrWorkHeld
 	}
 	return nil
+}
+
+// heldKeysInTx is the identity of every Work heldInTx refuses, in two reads
+// however much Work there is.
+func heldKeysInTx(tx storage.Tx) (map[string]bool, error) {
+	held := map[string]bool{}
+	for _, namespace := range []string{holdNamespace, terminalNamespace} {
+		rows, err := tx.List(namespace, "")
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			held[row.Key] = true
+		}
+	}
+	return held, nil
 }
 
 type operatorPayload struct {

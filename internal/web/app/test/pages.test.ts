@@ -282,6 +282,22 @@ test("a launch under way shows its steps", async () => {
   );
 });
 
+test("a run no runner was free for says so, and is never what came of it", async () => {
+  const html = text(await page("refused"));
+  has(
+    html,
+    "What came of it Nothing yet.",
+    "An agent is working on it now",
+    "Issue assigned. No runner was free, so it waited for one. View activity It was tried again 56 seconds later.",
+    "No runner was free, so it waited for one. View activity It was tried again 3 minutes later.",
+    "The agent has been working for 5m.",
+  );
+  assert.ok(!html.includes("Cancelled"));
+  assert.ok(!html.includes("The agent ran for"));
+  // Trying again is no new reason to run.
+  assert.equal(html.split("Issue assigned").length, 2);
+});
+
 test("an awaited action no panel shows is still offered", async () => {
   has(await page("asking"), "Approve the plan", 'value="approve"');
   // Not under the other question's words.

@@ -56,6 +56,9 @@ func TestCameOf(t *testing.T) {
 		"answered in its run":    {[]storyItem{said}, []stretch{{A: 10, B: 20, Summary: "Answered."}}, cameView{At: 15, Text: "replied", Body: "answer"}},
 		"a later run":            {[]storyItem{said}, []stretch{{A: 10, B: 20}, {A: 30, B: 40, Summary: "Merged."}}, cameView{At: 15, Text: "replied", Body: "answer", Since: "Merged."}},
 		"a later failure":        {[]storyItem{said}, []stretch{{A: 10, B: 20}, {A: 30, B: 40, Tone: "fail", Summary: "No key."}}, cameView{At: 15, Text: "replied", Body: "answer", Since: "No key.", Failed: true}},
+		"refused a runner":       {nil, []stretch{{A: 10, B: 20, Refused: true, Summary: "No runner."}, {A: 30}}, cameView{}},
+		"refused after a run":    {nil, []stretch{{A: 10, B: 20, Summary: "Merged."}, {A: 30, B: 40, Refused: true, Summary: "No runner."}}, cameView{At: 20, Body: string(prose("Merged."))}},
+		"refused after failing":  {nil, []stretch{{A: 10, B: 20, Tone: "fail", Summary: "No key."}, {A: 30, B: 40, Refused: true, Summary: "No runner."}}, cameView{Since: "No key.", Failed: true}},
 		"an old failure is past": {nil, []stretch{{A: 10, B: 20, Tone: "fail", Summary: "No key."}, {A: 30, B: 40}}, cameView{}},
 	} {
 		got := cameOf(c.story, c.runs)
@@ -74,5 +77,28 @@ func TestStoryWithoutDescriptions(t *testing.T) {
 	m := rowMaker{label: func(s string) string { return s }}
 	if got := m.story(w, nil); len(got) != 1 || got[0].Text != "Order placed" || got[0].Kind != "note" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// TestFollowed: a run refused a runner says when it was tried again, and a
+// failure before it what the next run to start came to.
+func TestFollowed(t *testing.T) {
+	const s = int64(1000)
+	fail, refused := stretch{A: 0, B: 10 * s, Tone: "fail"}, stretch{A: 40 * s, B: 41 * s, Refused: true}
+	for name, c := range map[string]struct {
+		runs []stretch
+		want []string
+	}{
+		"refused, then run":         {[]stretch{refused, {A: 71 * s, B: 80 * s}}, []string{"It was tried again 30 seconds later.", ""}},
+		"refused, and waiting":      {[]stretch{refused}, []string{""}},
+		"failed, refused, then run": {[]stretch{fail, refused, {A: 55 * s, B: 80 * s}}, []string{"It was tried again 45 seconds later, and that run finished.", "It was tried again 14 seconds later.", ""}},
+		"failed, and waiting":       {[]stretch{fail, refused}, []string{"It is to be tried again when a runner is free.", ""}},
+	} {
+		followed(c.runs)
+		for i, r := range c.runs {
+			if r.Followed != c.want[i] {
+				t.Errorf("%s: run %d: %q, want %q", name, i+1, r.Followed, c.want[i])
+			}
+		}
 	}
 }
