@@ -192,10 +192,10 @@ jobs:
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
-  # The TypeScript SDK's checks on current Node, and the CLI's
-  # certification of the built packages. The certifier's own tests
-  # (TestCertification) run in the integration job with the rest of their
-  # package.
+  # The CLI's certification of the built packages, the TypeScript ones on
+  # current Node. The certifier's own tests (TestCertification) run in the
+  # integration job with the rest of their package, and the TypeScript
+  # packages' own checks in the ts job.
   certify:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -210,7 +210,6 @@ jobs:
         with:
           node-version: 24
       - run: make ts-deps
-      - run: make ts-check
       - run: make certify-packages
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && !cancelled()
@@ -224,7 +223,7 @@ jobs:
   # its needs, not in the ruleset: a skipped job reports no result under a
   # matrix name, so requiring jobs directly blocks PRs that skip them.
   check:
-    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
+    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
@@ -236,17 +235,23 @@ jobs:
             echo "A part of check failed; see its job."
             exit 1
           fi
-  # The TypeScript SDK's typecheck and tests on the oldest Node its
-  # package.json supports (engines: >=22.18).
-  ts-node22:
+  # The TypeScript SDK's, web view's and example packages' format check,
+  # typecheck and tests, on the oldest Node the SDK's package.json supports
+  # (engines: >=22.18) and on the current one.
+  ts:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    name: ts (node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.18', '24']
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.18'
+          node-version: ${{ matrix.node }}
       - run: make ts-deps
       - run: make ts-check
   cross-build:
