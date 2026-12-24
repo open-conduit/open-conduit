@@ -96,6 +96,18 @@ func New(email, token string) *Fake {
 // Close stops the server.
 func (f *Fake) Close() { f.Server.Close() }
 
+// HookURLs are the URLs of the webhooks it has, sorted.
+func (f *Fake) HookURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, h := range f.Webhooks {
+		out = append(out, fmt.Sprint(h["url"]))
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (f *Fake) status(id string) Status {
 	for _, s := range f.Statuses {
 		if s.ID == id || s.Name == id {

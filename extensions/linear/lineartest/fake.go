@@ -92,6 +92,18 @@ func (f *Fake) URL() string { return f.Server.URL + "/graphql" }
 // Close stops the server.
 func (f *Fake) Close() { f.Server.Close() }
 
+// HookURLs are the URLs of the webhooks it has, sorted.
+func (f *Fake) HookURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, h := range f.Webhooks {
+		out = append(out, fmt.Sprint(h["url"]))
+	}
+	sort.Strings(out)
+	return out
+}
+
 func (f *Fake) next(prefix string) string {
 	f.seq++
 	return fmt.Sprintf("%s-%04d", prefix, f.seq)
