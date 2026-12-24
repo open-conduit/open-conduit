@@ -855,6 +855,10 @@ type ResourceDecl struct {
 	// resources hold work that exists only there, through provider.unsaved
 	// (extension.ResourceUnsavedReporter).
 	Unsaved bool `json:"unsaved,omitempty"`
+	// Refresh marks a provider whose resources have versions and that finds
+	// out the newest one when a run asks, through provider.refresh
+	// (extension.ResourceRefresher).
+	Refresh bool `json:"refresh,omitempty"`
 	// Sites marks a provider that makes resources at the site a launch is
 	// placed at (extension.ResourceSiteUser): provider.acquire hands it the
 	// site, it runs commands there and later at the sites its resources
@@ -1528,6 +1532,7 @@ func (m Manifest) Enabled() []string {
 	for _, r := range p.Resources {
 		set("resources.sweep", r.Sweep)
 		set("resources.unsaved", r.Unsaved)
+		set("resources.refresh", r.Refresh)
 		set("resources.sites", r.Sites)
 	}
 	set("sandboxes", len(p.Sandboxes) > 0)

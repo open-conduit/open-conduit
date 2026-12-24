@@ -65,7 +65,9 @@ export interface ResourceFixture {
  * with resource_not_found, never creating one; reconcile keeps the lease of an
  * owner still running, and runs again, once the owner is done, without
  * failing. A provider that names the version a resource holds (snapshot)
- * names the same one however an unchanged resource is handed out.
+ * names the same one however an unchanged resource is handed out. One that
+ * finds out the newest (refresh) says so of the owner's lease alone, and
+ * leaves the version the resource holds as it was.
  */
 export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
   const p = f.provider;
@@ -123,6 +125,28 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       p.lookup({ ...owner, execution_id: "conformance-next-execution" }, ref),
       Code.ResourceNotFound,
     );
+  const newest = await p.refresh(owner, f.config, { ref }).catch((err) => {
+    if (code(err) === Code.MethodNotFound) return undefined;
+    return fail(`refresh of the owner's lease: ${String(err)}`);
+  });
+  if (newest !== undefined) {
+    if (newest.snapshot !== first.resource.snapshot)
+      fail(
+        `refresh says the resource holds ${show(newest.snapshot)}, which was made at ${show(first.resource.snapshot)}`,
+      );
+    if (newest.latest !== newest.snapshot && !newest.next)
+      fail("refresh doesn't say how to bring the newer version in");
+    const after = await p.lookup(owner, ref);
+    if (after.snapshot !== first.resource.snapshot)
+      fail(
+        `refresh moved the resource from ${show(first.resource.snapshot)} to ${show(after.snapshot)}`,
+      );
+    await refused(
+      "refresh of a lease by another Work",
+      p.refresh(other, f.config, { ref }),
+      Code.ResourceNotFound,
+    );
+  }
   const unknown = `conformance-unknown-${randomBytes(4).toString("hex")}`;
   await refused(
     "lookup of a reference no lease has",

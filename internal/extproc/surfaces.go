@@ -474,7 +474,7 @@ func (r *Remote) WebhookBodyLimit() int64 {
 func (r *Remote) Provider(typ string) (extension.ResourceProvider, bool) {
 	for _, d := range r.m.Provides.Resources {
 		if d.Type == typ {
-			p := &remoteProvider{r: r, typ: typ}
+			p := &remoteProvider{r: r, typ: typ, refresh: d.Refresh}
 			if d.Sweep && d.Unsaved {
 				return reportingProvider{sweepingProvider{p}}, true
 			}
@@ -549,6 +549,22 @@ func (r *Remote) endOwnerStatus(id string) {
 type remoteProvider struct {
 	r   *Remote
 	typ string
+	// refresh is whether the type is declared with refresh.
+	refresh bool
+}
+
+// Refresh asks a provider declared with refresh (extension.ResourceRefresher),
+// and answers for any other that it can't.
+func (p *remoteProvider) Refresh(ctx context.Context, r extension.ResourceRefresh) (extension.ResourceVersion, error) {
+	if !p.refresh {
+		return extension.ResourceVersion{}, extension.ErrUnsupported
+	}
+	var out protocol.ResourceVersion
+	err := p.r.p.Call(ctx, "provider.refresh", protocol.ProviderRefreshParams{Type: p.typ, Owner: protocol.FromOwner(r.Owner), Config: protocol.FromPayload(r.Config), HostEnv: r.HostEnv, Ref: r.Ref}, &out)
+	if err != nil {
+		return extension.ResourceVersion{}, err
+	}
+	return extension.ResourceVersion(out), nil
 }
 
 // Sandbox returns the process sandbox provider adapter of a declared type.

@@ -153,6 +153,20 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.ResourceResult{Resource: protocol.FromResource(res)}, nil
+	case "provider.refresh":
+		var p protocol.ProviderRefreshParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Providers[p.Type].(extension.ResourceRefresher)
+		if !ok {
+			return nil, notFound(method)
+		}
+		v, err := prov.Refresh(ctx, extension.ResourceRefresh{Owner: p.Owner.Extension(), Config: p.Config.Domain(), HostEnv: p.HostEnv, Ref: p.Ref})
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ResourceVersion(v), nil
 	case "provider.reconcile":
 		var p protocol.ProviderReconcileParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

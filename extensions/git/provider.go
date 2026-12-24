@@ -901,6 +901,13 @@ func (p *Provider) removeWorkspace(ctx context.Context, l lease) error {
 	return nil
 }
 
+// usableBy reports whether the lease is one o holds, in a state to be handed
+// out: a work or clone lease is its Work's, any other its execution's.
+func (l lease) usableBy(o extension.ResourceOwner) bool {
+	return l.Owner.ScopeID == o.ScopeID && l.Owner.WorkID == o.WorkID && (perWork(l.Mode) || l.Owner.ExecutionID == o.ExecutionID) &&
+		(l.State == stateActive || l.State == stateSetupFailed)
+}
+
 // Lookup returns an existing lease owned by the caller without creating,
 // fetching or running setup. A work lease is owned by its Work; other leases
 // by their execution.
@@ -913,8 +920,7 @@ func (p *Provider) Lookup(ctx context.Context, o extension.ResourceOwner, ref st
 	if err != nil {
 		return extension.Resource{}, err
 	}
-	owned := ok && l.Owner.ScopeID == o.ScopeID && l.Owner.WorkID == o.WorkID && (perWork(l.Mode) || l.Owner.ExecutionID == o.ExecutionID)
-	if !owned || (l.State != stateActive && l.State != stateSetupFailed) {
+	if !ok || !l.usableBy(o) {
 		return extension.Resource{}, extension.ErrResourceNotFound
 	}
 	// A workspace at a site is checked there by the launch placed at it.

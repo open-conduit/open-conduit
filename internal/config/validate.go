@@ -15,8 +15,9 @@ import (
 // ErrDenied is returned when current configuration does not authorize a call.
 var ErrDenied = errors.New("configuration authority denied")
 
-// Builtins are always registered toolbelt operations.
-var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context"}
+// Builtins are the operations the host itself always serves: the toolbelt's
+// builtins and extension.RefreshResource.
+var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context", extension.RefreshResource}
 
 // Registry is supplied in-process by first-party registration.
 type Registry struct {

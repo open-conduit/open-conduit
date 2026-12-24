@@ -70,6 +70,7 @@ Each has a `record_id`, which is the same when a record is sent again.
 | `timer.armed`, `.fired`, `.cancelled` | Timers. |
 | `wait.registered`, `.woken`, `.cancelled` | Waits, and the Event that woke one. |
 | `toolbelt.called`, `.rejected`, `.declared` | An execution's toolbelt calls. `toolbelt.refusal` says why one was refused ([refusals](../toolbelt-management/#refusals)). |
+| `resource.refreshed` | An agent asked for its resource's latest version. `resource.result` says whether its Work `moved` to it, was already at the `latest`, is `behind`, or the latest is `unknown`. |
 | `ingress.scan_started`, `.scan_page`, `.scan_completed`, `.scan_partial`, `.scan_failed` | A source being read, with the error when it fails. |
 | `provider.timing_out`, `provider.answering` | An extension that views ask stopped answering in time, or answers again. |
 | `secret.resolved`, `secret.refused` | A secret asked of a package. It never holds the value, and the reference appears only as part of a digest. |

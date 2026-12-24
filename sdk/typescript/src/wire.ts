@@ -2642,6 +2642,30 @@ export const ProviderLookupParams = t.object(
 );
 export type ProviderLookupParams = Infer<typeof ProviderLookupParams>;
 
+/** Asks a provider declared with refresh for the newest version of a resource, the one an owner's lease ref holds or one it has none of yet. */
+export const ProviderRefreshParams = t.object(
+  {
+    type: t.string(),
+    owner: ResourceOwner,
+    config: Payload,
+    host_env: t.optional(t.record(t.string())),
+    ref: t.optional(t.string()),
+  },
+  open,
+);
+export type ProviderRefreshParams = Infer<typeof ProviderRefreshParams>;
+
+/** provider.refresh's answer (extension.ResourceVersion). */
+export const ResourceVersion = t.object(
+  {
+    snapshot: t.optional(t.string()),
+    latest: t.optional(t.string()),
+    next: t.optional(t.string()),
+  },
+  open,
+);
+export type ResourceVersion = Infer<typeof ResourceVersion>;
+
 /** A command a resource provider runs at a site (site.run): at its acquisition's site under call, or at a site it names. */
 export const SiteRunParams = t.object(
   {
@@ -3267,6 +3291,8 @@ export const ResourceDecl = t.object(
     sweep: t.optional(t.boolean()),
     // It reports the resources holding work that exists only there (provider.unsaved).
     unsaved: t.optional(t.boolean()),
+    // It finds out the newest version of its resources when a run asks (provider.refresh).
+    refresh: t.optional(t.boolean()),
     // It makes resources at the site a launch is placed at (site.run, validate resource_site).
     sites: t.optional(t.boolean()),
     settings: t.optional(t.array(SettingDecl)),

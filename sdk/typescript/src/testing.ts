@@ -100,6 +100,7 @@ import {
   type Span,
   type TelemetryRecord,
   type ResourceUnsaved,
+  ResourceVersion,
   SandboxPlan,
   SiteRunParams,
   TunnelURLParams,
@@ -1543,6 +1544,15 @@ export class TestHost {
       lookup: async (owner, ref) =>
         (await call(ResourceResult, "provider.lookup", { owner, ref }))
           .resource,
+      refresh: async (owner, config, r = {}) =>
+        call(ResourceVersion, "provider.refresh", {
+          owner,
+          config: { schema: "core.config.resource.v1", data: config ?? {} },
+          ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
+            ? { host_env: r.hostEnv }
+            : {}),
+          ...(r.ref ? { ref: r.ref } : {}),
+        }),
       reconcile: (status) =>
         passes(status, (id) =>
           call(ResourceReport, "provider.reconcile", { reconcile: id }),
@@ -3526,6 +3536,12 @@ export interface TestResourceProvider {
     },
   ): Promise<TestAcquired>;
   lookup(owner: ResourceOwner, ref: string): Promise<Resource>;
+  /** Asks a provider with refresh for the newest version: of the lease ref, or with none made yet. */
+  refresh(
+    owner: ResourceOwner,
+    config: unknown,
+    request?: { ref?: string; hostEnv?: Record<string, string> },
+  ): Promise<ResourceVersion>;
   reconcile(status: TestStatusFn): Promise<ResourceReport>;
   sweep(status: TestStatusFn): Promise<ResourceSweepReport>;
   unsaved(): Promise<ResourceUnsaved[]>;

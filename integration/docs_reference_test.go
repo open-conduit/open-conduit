@@ -454,6 +454,16 @@ See [configuration](../config/#authorization) for the fields and [toolbelt autho
 		inputTable(&b, op.InputSchema)
 	}
 
+	b.WriteString("\n## Resource operations\n\nServed by the host itself, for a binding with a `resource`. A list grants them by name, and they are called through `call`.\n")
+	for _, op := range bootstrap.HostOperations() {
+		fmt.Fprintf(&b, "\n### `%s`\n\n%s\n", op.Name, op.Summary)
+		var in map[string]any
+		if err := json.Unmarshal(op.Input, &in); err != nil {
+			t.Errorf("%s: input schema: %v", op.Name, err)
+		}
+		inputTable(&b, in)
+	}
+
 	b.WriteString("\n## Toolsets\n\nThe operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.\n")
 	for _, ts := range bootstrap.Toolsets() {
 		fmt.Fprintf(&b, "\n### `@%s`\n\n%s\n\n| Operation | Since version |\n| --- | --- |\n", ts.Name, ts.Summary)

@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { createServer as createHTTPServer } from "node:http";
 import { type AddressInfo, type Server, createServer, connect } from "node:net";
 import { test } from "node:test";
-import { Code, ConfigError, ProtocolError } from "./errors.ts";
+import { Code, ConfigError, OperationError, ProtocolError } from "./errors.ts";
 import { extension } from "./extension.ts";
 import {
   type ResourceOut,
@@ -64,6 +64,12 @@ type ResourceBreaks = {
   releasesRunning?: boolean;
   /** Names another version each time a resource is handed out. */
   driftingSnapshot?: boolean;
+  /** Brings the newest version into the resource when it is asked for it. */
+  refreshBringsIn?: boolean;
+  /** Refreshes a lease whoever asks. */
+  refreshesAnyones?: boolean;
+  /** Says there is a newer version, and nothing of how to get it. */
+  silentRefresh?: boolean;
 };
 
 interface Lease {
@@ -71,6 +77,8 @@ interface Lease {
   owner: ResourceOwner;
   mode: string;
   site?: string;
+  /** The version it holds. */
+  at: string;
 }
 
 /** The reference provider: leases in memory, a directory name for each. */
@@ -93,7 +101,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
     dir: `/ws/${l.ref}`,
     data: { schema: "mem.lease.v1", data: { mode: l.mode } },
     remadeNote: "Unsaved files are gone.",
-    snapshot: breaks.driftingSnapshot ? `v${++n}` : "v1",
+    snapshot: breaks.driftingSnapshot ? `v${++n}` : l.at,
     ...(l.site ? { site: l.site } : {}),
   });
   return {
@@ -123,7 +131,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
       let l = leases.get(k);
       const created = l === undefined || breaks.alwaysCreated === true;
       if (l === undefined) {
-        l = { ref: `lease-${++n}`, owner: a.owner, mode };
+        l = { ref: `lease-${++n}`, owner: a.owner, mode, at: "v1" };
         if (a.site) l.site = a.site.id;
         leases.set(k, l);
       }
@@ -152,11 +160,31 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
           return out(l);
       const held = [...leases.values()].some((l) => l.ref === ref);
       if (breaks.lookupCreates && !held) {
-        const l = { ref, owner: o, mode: "fresh" };
+        const l = { ref, owner: o, mode: "fresh", at: "v1" };
         leases.set(`made/${ref}`, l);
         return out(l);
       }
       throw new ProtocolError(Code.ResourceNotFound, "no such lease");
+    },
+    refresh: (r) => {
+      const latest = `v2${r.hostEnv.CHANNEL ?? ""}`;
+      if (r.config.remote)
+        throw new OperationError("offline", "the archive is closed");
+      if (r.ref === "") return { snapshot: latest, latest };
+      const l = [...leases.values()].find(
+        (l) =>
+          l.ref === r.ref &&
+          (breaks.refreshesAnyones || l.owner.work_id === r.owner.work_id),
+      );
+      if (l === undefined)
+        throw new ProtocolError(Code.ResourceNotFound, "no such lease");
+      const snapshot = l.at;
+      if (breaks.refreshBringsIn) l.at = latest;
+      return {
+        snapshot,
+        latest,
+        next: breaks.silentRefresh ? "" : "Copy it in.",
+      };
     },
     reconcile: async (status) => {
       const report = { active: 0, released: 0, removed: 0, retained: 0 };
@@ -224,6 +252,7 @@ test("the manifest declares each provider type with what its spec gives", () => 
       sandbox: true,
       sweep: true,
       unsaved: true,
+      refresh: true,
       sites: true,
     },
     {
@@ -285,6 +314,12 @@ test("providers that break the lease contract fail the check", async () => {
       { driftingSnapshot: true },
       /acquiring again named the snapshot "v\d+" of a resource nothing changed/,
     ],
+    [{ refreshBringsIn: true }, /refresh moved the resource from "v1" to "v2"/],
+    [
+      { refreshesAnyones: true },
+      /refresh of a lease by another Work: answered/,
+    ],
+    [{ silentRefresh: true }, /doesn't say how to bring the newer version in/],
   ];
   for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));
@@ -356,9 +391,37 @@ test("validate answers the resource config check kinds", async () => {
     pp.sweep(() => ({})),
     (err) => err instanceof ProtocolError && err.code === Code.MethodNotFound,
   );
+  for (const call of [pp.unsaved(), pp.refresh(owner, {})])
+    await assert.rejects(
+      call,
+      (err) => err instanceof ProtocolError && err.code === Code.MethodNotFound,
+    );
+});
+
+test("a refresh is asked of the owner's lease, or of none yet", async () => {
+  const h = await testHost(resourceExtension(referenceResources()));
+  const p = h.resourceProvider("mem");
+  assert.deepEqual(
+    await p.refresh(owner, {}, { hostEnv: { CHANNEL: "-beta" } }),
+    { snapshot: "v2-beta", latest: "v2-beta" },
+  );
+  const { ref } = (await p.acquire(owner, {}, { mode: "work" })).resource;
+  assert.deepEqual(await p.refresh(owner, {}, { ref }), {
+    snapshot: "v1",
+    latest: "v2",
+    next: "Copy it in.",
+  });
+  // A refusal in the provider's own words reaches the agent as it is.
   await assert.rejects(
-    pp.unsaved(),
-    (err) => err instanceof ProtocolError && err.code === Code.MethodNotFound,
+    p.refresh(owner, { remote: true }),
+    (err) =>
+      err instanceof OperationError &&
+      err.code === "offline" &&
+      err.message === "the archive is closed",
+  );
+  await assert.rejects(
+    p.refresh(owner, { mode: 3 }),
+    (err) => err instanceof ProtocolError && err.code === Code.Invalid,
   );
 });
 

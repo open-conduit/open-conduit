@@ -1466,8 +1466,8 @@ export class Extension {
 
   /**
    * Registers a resource provider type and declares it (manifest
-   * resources), with mode_default, sandbox, sweep, unsaved and sites as
-   * the spec gives them: a binding's resource config may then name the
+   * resources), with mode_default, sandbox, sweep, unsaved, refresh and
+   * sites as the spec gives them: a binding's resource config may then name the
    * type, the host checks it through validate (kind resource, and the
    * resource_mode, resource_sandbox and resource_site checks) and binds it
    * to each attempt through provider.*.
@@ -2778,6 +2778,7 @@ export class Server {
       }
       case "provider.acquire":
       case "provider.lookup":
+      case "provider.refresh":
       case "provider.reconcile":
       case "provider.sweep":
       case "provider.unsaved": {

@@ -46,6 +46,12 @@ const (
 	ReadContext    = "read_context"
 )
 
+// RefreshResource is the operation an execution asks for the latest version
+// of its binding's resource with (ResourceRefresher). The host serves it, but
+// it isn't a builtin: like an extension's operation it is called through
+// `call`, described to agents and open to a gate.
+const RefreshResource = "resource.refresh"
+
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
 // operations, which no extension may declare and no gate decides on.
 func BuiltinOperation(name string) bool {

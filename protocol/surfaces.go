@@ -416,6 +416,26 @@ type ProviderLookupParams struct {
 	Owner ResourceOwner `json:"owner"`
 	Ref   string        `json:"ref"`
 }
+
+// ProviderRefreshParams ask a provider declared with refresh for the newest
+// version of a resource (extension.ResourceRefresh): the one an owner's lease
+// Ref holds, or one it has none of yet.
+type ProviderRefreshParams struct {
+	Type   string        `json:"type"`
+	Owner  ResourceOwner `json:"owner"`
+	Config Payload       `json:"config"`
+	// HostEnv is the acquisition's (ProviderAcquireParams.HostEnv).
+	HostEnv map[string]string `json:"host_env,omitempty"`
+	Ref     string            `json:"ref,omitempty"`
+}
+
+// ResourceVersion is provider.refresh's answer (extension.ResourceVersion).
+type ResourceVersion struct {
+	Snapshot string `json:"snapshot,omitempty"`
+	Latest   string `json:"latest,omitempty"`
+	Next     string `json:"next,omitempty"`
+}
+
 type ResourceLeaseReport struct {
 	Ref         string    `json:"ref"`
 	Mode        string    `json:"mode"`

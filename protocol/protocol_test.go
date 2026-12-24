@@ -80,6 +80,7 @@ var useCases = map[string][]string{
 	"resource.lookup":             {"claude-code"},
 	"provider.acquire":            {"git"},
 	"provider.lookup":             {"git"},
+	"provider.refresh":            {"git"},
 	"provider.reconcile":          {"git"},
 	"provider.owner_status":       {"git"},
 	"provider.step":               {"git"},
@@ -393,7 +394,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Verifiers = []protocol.VerifierDecl{{Type: "chat-idp"}}
 	m.Provides.SecretSchemes = []protocol.SecretSchemeDecl{{Scheme: "chat-vault", Writable: true}}
 	m.Provides.BackupDestinations = []protocol.BackupDestinationDecl{{Type: "chat-bucket", Prune: true}}
-	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Sites = true, true, true
+	m.Provides.Resources[0].Sweep, m.Provides.Resources[0].Unsaved, m.Provides.Resources[0].Refresh, m.Provides.Resources[0].Sites = true, true, true, true
 	m.Provides.Probes = []protocol.ProbeInfo{{Name: "accounts", Summary: "the signed-in accounts"}}
 	for _, p := range protocol.KnownPermissions {
 		m.Permissions = append(m.Permissions, p.Name)
