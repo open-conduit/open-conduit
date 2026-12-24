@@ -304,10 +304,12 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	default:
 		d = r.matchIssue(in, rc)
 	}
-	if len(rc.Authors) > 0 && in.Work != nil && d.Match && d.Deliver == extension.DeliverRoute {
+	if in.Work != nil && in.Work.Kind != WorkKindHeld && d.Match && d.Deliver == extension.DeliverRoute {
 		// News of existing Work doesn't say who opened the issue or PR, so
-		// this route also hears of Work a later route claimed. That Work
-		// stays with the agent it has.
+		// the first route to hear it may not be the one that claimed the
+		// Work, which stays with the agent it has. A held issue's Work runs
+		// on the hold's binding, so the route's own takes its input,
+		// comments that arrive during the hold included.
 		d.Deliver = extension.DeliverCurrent
 	}
 	return d, nil

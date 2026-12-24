@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -16,8 +17,8 @@ import (
 )
 
 // newAuthorsEnv is the tools environment with a route for a tracker bot's
-// issues (or PRs) on a binding of its own, before the team's.
-func newAuthorsEnv(t *testing.T, claim string) *toolsEnv {
+// issues (or PRs) on a binding of its own, and the team's before or after it.
+func newAuthorsEnv(t *testing.T, claim string, teamFirst bool) *toolsEnv {
 	t.Helper()
 	fake := githubtest.New(ghRepo, "tok")
 	t.Cleanup(fake.Close)
@@ -29,13 +30,17 @@ func newAuthorsEnv(t *testing.T, claim string) *toolsEnv {
 	}})
 	agent := domain.Capabilities{Toolbelt: extension.ToolbeltCLI}
 	config := func(raw string) domain.Payload { return domain.Payload{Data: json.RawMessage(raw)} }
+	routes := []domain.Route{
+		{Name: "tracker", Handler: "github", Binding: "triager", ActivePolicy: "queue", Config: config(`{"claim":"` + claim + `","authors":["some-tracker[bot]"]}`)},
+		{Name: "team", Handler: "github", Binding: "agent", ActivePolicy: "queue", Config: config(`{"claim":"` + claim + `"}`)}}
+	if teamFirst {
+		slices.Reverse(routes)
+	}
 	if err := e.store.Transact(context.Background(), storage.Guard{Now: e.clock.Now()}, func(tx storage.Tx) error {
 		return tx.PutScope(domain.Scope{ID: ghScope, Name: ghScope,
 			Bindings: []domain.Binding{{Name: "triager", Executor: "fixture", Requires: agent}, {Name: "agent", Executor: "fixture", Requires: agent}},
-			Routes: []domain.Route{
-				{Name: "tracker", Handler: "github", Binding: "triager", ActivePolicy: "queue", Config: config(`{"claim":"` + claim + `","authors":["some-tracker[bot]"]}`)},
-				{Name: "team", Handler: "github", Binding: "agent", ActivePolicy: "queue", Config: config(`{"claim":"` + claim + `"}`)}},
-			Config: domain.Payload{Schema: "core.config.scope.v1", Data: meta}}, 0)
+			Routes:   routes,
+			Config:   domain.Payload{Schema: "core.config.scope.v1", Data: meta}}, 0)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +72,21 @@ func (e *toolsEnv) runsOn(key string, n int, binding string) {
 	}
 }
 
+// eachOrder runs a test with the team's route after the bot's, then before.
+func eachOrder(t *testing.T, claim string, run func(*testing.T, *toolsEnv)) {
+	for name, teamFirst := range map[string]bool{"authors first": false, "authors last": true} {
+		t.Run(name, func(t *testing.T) { run(t, newAuthorsEnv(t, claim, teamFirst)) })
+	}
+}
+
 // A route naming a bot starts its issues, a second route goes on taking the
 // team's, each Work's later turns stay on the binding it started on, and
-// nobody else's issue starts anything.
+// nobody else's issue starts anything, whichever route is listed first.
 func TestGitHubIssuesRouteNamesAuthors(t *testing.T) {
-	e := newAuthorsEnv(t, "issues")
+	eachOrder(t, "issues", testIssuesRouteNamesAuthors)
+}
+
+func testIssuesRouteNamesAuthors(t *testing.T, e *toolsEnv) {
 	bots := e.fake.OpenIssue("TypeError in checkout", "", ghTracker, "bug")
 	team := e.fake.OpenIssue("Header wobbles", "", ghAlice, "bug")
 	other := e.fake.OpenIssue("Bump lodash", "", githubtest.User{Login: "other[bot]", Type: "Bot"}, "bug")
@@ -105,7 +120,10 @@ func TestGitHubIssuesRouteNamesAuthors(t *testing.T) {
 
 // The same holds between two pull_requests routes.
 func TestGitHubPullRequestsRouteWithAuthorsLeavesOthersTheirBinding(t *testing.T) {
-	e := newAuthorsEnv(t, "pull_requests")
+	eachOrder(t, "pull_requests", testPullRequestsRouteNamesAuthors)
+}
+
+func testPullRequestsRouteNamesAuthors(t *testing.T, e *toolsEnv) {
 	bots := e.fake.OpenPull("Bump lodash", "", "deps/lodash", "s1", ghTracker)
 	e.fake.SetAssociation(bots, "NONE")
 	team := e.fake.OpenPull("Steady the header", "", "header", "s2", ghAlice)

@@ -307,6 +307,14 @@ func TestIssuesRouteNamesAuthors(t *testing.T) {
 	if d := matchRoute(t, scope, `{}`, released, held); !d.Match || d.Deliver != extension.DeliverRoute {
 		t.Fatalf("a held issue's release on the next route: %+v", d)
 	}
+	// A comment during the hold must not queue on the hold's own binding.
+	comment := event(gh.TypeCommentHuman, "issue/1", gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "also the footer"})
+	if d := matchRoute(t, scope, `{}`, comment, held); !d.Match || d.Deliver != extension.DeliverRoute {
+		t.Fatalf("a comment on a held issue: %+v", d)
+	}
+	if d := matchRoute(t, scope, `{}`, comment, &domain.Work{ID: "work/1", Kind: gh.WorkKind}); !d.Match || d.Deliver != extension.DeliverCurrent {
+		t.Fatalf("a comment on a claimed issue: %+v", d)
+	}
 }
 
 // A pull_requests route claims each open PR's copy as the PR's own Work,
@@ -592,9 +600,9 @@ func TestRouteGivesAnOwnedPRToTheWorkThatOpenedIt(t *testing.T) {
 	if d := match(t, scope, event(gh.TypePullOpen, gh.PullKey(7), gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7, State: "open"}), opener); d.Match {
 		t.Fatalf("a push was input: %+v", d)
 	}
-	// An issue's Work hears its PRs on its route's binding, as before.
+	// An issue's Work hears its PRs on the binding it runs on too.
 	issueWork := &domain.Work{ID: "work/issue", Kind: gh.WorkKind, CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: gh.IssueKey(3, "")}}}
-	if d := match(t, scope, event(gh.TypeChecksFailed, gh.IssueKey(3, ""), gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 7}), issueWork); !d.Match || d.Deliver != extension.DeliverRoute {
+	if d := match(t, scope, event(gh.TypeChecksFailed, gh.IssueKey(3, ""), gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 7}), issueWork); !d.Match || d.Deliver != extension.DeliverCurrent {
 		t.Fatalf("issue's checks: %+v", d)
 	}
 }
