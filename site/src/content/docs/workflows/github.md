@@ -33,7 +33,7 @@ Once the daemon runs, it starts an agent on each open issue that passes all of t
 
 A route that claims pull requests applies the same author rule, and never picks up a PR from a fork.
 
-To trust more people, widen the entry's `admit`, for example `"admit": {"authors": ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]}` (`["*"]` for anyone), and `"admit": {"forks": true}` for PRs from forks. Claiming an issue by hand starts it whatever its author or labels.
+To trust more people, widen the entry's `admit`, for example `"admit": {"authors": ["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]}` (`["*"]` for anyone), and `"admit": {"forks": true}` for PRs from forks. To trust one bot, such as an error tracker, without trusting strangers, add a `github` route whose config names it: `{"authors": ["some-tracker[bot]"]}`. Claiming an issue by hand starts it whatever its author or labels, on the route without `authors`.
 
 To see what would be picked up before anything happens, run `open-conduit serve --dry-run`: it makes no GitHub writes and runs agents as stubs. Each event's route trace says why an issue was or wasn't picked up, such as "the issue's author mallory is NONE on the repository".
 
