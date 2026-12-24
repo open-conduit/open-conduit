@@ -73,7 +73,7 @@ type ViewEntry struct {
 	// Scan is the entry's last reconcile, when the ingress reports one.
 	Scan *Scan
 	// Projection is the code of the entry's last failing projection pass,
-	// and ProjectionCause why, when that is store_failed (storeAnswer).
+	// and ProjectionCause why, when that is store_failed (inproc.HostAnswer).
 	Projection, ProjectionCause string
 }
 
@@ -229,9 +229,6 @@ func (x *Extension) Checks() []inproc.Check {
 	return []inproc.Check{{Run: x.check}, {Offline: true, Run: capabilityCheck}, {Offline: true, Run: gitBotCheck}, {Offline: true, Run: accessCheck}, {Deep: true, Run: x.authCheck}}
 }
 
-// maxCause bounds the error a doctor item quotes.
-const maxCause = 200
-
 func rank(status string) int {
 	switch status {
 	case inproc.CheckFail:
@@ -288,7 +285,7 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 			if e.ProjectionCause != "" {
 				// This process's own log isn't always within the operator's
 				// reach, so the check says why.
-				note += " (" + extension.ClipText(e.ProjectionCause, maxCause) + ")"
+				note += " (" + e.ProjectionCause + ")"
 			}
 			notes = append(notes, note)
 		}

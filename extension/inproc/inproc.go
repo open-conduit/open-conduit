@@ -504,9 +504,11 @@ type Source struct {
 }
 
 // Ingester extensions register ingress sources. Sources is read after
-// every Configure; a registration is immutable for the daemon's lifetime,
-// so a source already registered keeps its first registration until
-// restart.
+// every Configure, and answers the sources of the entries that Configure
+// named and no other. A source answered as before, by name, namespace and
+// scope, keeps its first registration until restart. One no longer answered,
+// or now answered for another namespace or scope, is let go at that
+// Configure.
 type Ingester interface {
 	Sources() []Source
 }
@@ -698,3 +700,24 @@ type Exporting interface {
 type Sink interface {
 	Capture(ctx context.Context, scope, name string, at time.Time, props map[string]any) error
 }
+
+// maxHostAnswer bounds what HostAnswer quotes.
+const maxHostAnswer = 200
+
+// HostAnswer is why the host failed or refused a call that ended in err, for
+// a doctor item, which must show no secret: the host's own authored answer,
+// or the fixed text of a transaction still aborted after its retries. It is
+// "" for any other error, whose text nothing vouches for.
+func HostAnswer(err error) string {
+	var answer *protocol.Error
+	switch {
+	case errors.As(err, &answer):
+		return extension.ClipText(answer.Error(), maxHostAnswer)
+	case errors.Is(err, storage.ErrTransient):
+		return storage.ErrTransient.Error()
+	}
+	return ""
+}
+
+// InLog says where to look for an error HostAnswer doesn't quote.
+const InLog = "the error is in this extension's own log"
