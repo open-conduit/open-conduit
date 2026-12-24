@@ -128,6 +128,7 @@ type Options struct {
 // Executor implements extension.Executor with interrupt, inject and resume.
 type Executor struct {
 	o     Options
+	procs processTable
 	mu    sync.Mutex
 	runs  map[domain.ID]*run
 	tasks tasks
@@ -203,7 +204,7 @@ func (e *Executor) Open(o Options) error {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	e.o, e.runs = o, map[domain.ID]*run{}
+	e.o, e.procs, e.runs = o, hostProcesses, map[domain.ID]*run{}
 	return nil
 }
 
@@ -302,7 +303,7 @@ func (e *Executor) Recover(ctx context.Context, r extension.RunRequest, state do
 		return adopt()
 	}
 	if fresh {
-		if err := rn.load(); err != nil {
+		if err := rn.load(e.procs); err != nil {
 			return nil, extension.ErrNotAdoptable
 		}
 	}
@@ -583,7 +584,7 @@ func (e *Executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 			rn.pid, rn.done = held.pid, held.done
 		}
 		e.mu.Unlock()
-		if err := rn.load(); err != nil {
+		if err := rn.load(e.procs); err != nil {
 			return err
 		}
 		if err := e.stopTree(ctx, rn); err != nil {
@@ -614,8 +615,10 @@ func (e *Executor) Forget(ctx context.Context, id domain.ID) error {
 			continue
 		}
 		rn := &run{id: id, dir: dir, nonce: entry.Name()}
-		if err := rn.load(); err != nil {
-			continue
+		if err := rn.load(e.procs); errors.Is(err, errUnidentified) {
+			return err // It may be this segment's process.
+		} else if err != nil {
+			continue // Unreadable metadata names no process to protect.
 		}
 		if alive, err := e.leaderAlive(rn); err != nil {
 			return err

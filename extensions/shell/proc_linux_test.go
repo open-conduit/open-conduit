@@ -11,7 +11,7 @@ import (
 )
 
 // A process reaped between the open and the read of its /proc files fails
-// the read with ESRCH, not ENOENT. inspectProcess must report it absent:
+// the read with ESRCH, not ENOENT. readProcess must report it absent:
 // an adopted segment that exits while Wait observes it is finished, not an
 // executor error.
 func TestProcGoneAfterReapBetweenOpenAndRead(t *testing.T) {
@@ -33,7 +33,7 @@ func TestProcGoneAfterReapBetweenOpenAndRead(t *testing.T) {
 		if err == nil || !procGone(err) {
 			t.Fatalf("%s read after reap: %v is not reported gone", name, err)
 		}
-		if _, ok, err := inspectProcess(cmd.Process.Pid); ok || err != nil {
+		if _, ok, err := readProcess(cmd.Process.Pid); ok || err != nil {
 			t.Fatalf("reaped process: alive %v, err %v", ok, err)
 		}
 	}

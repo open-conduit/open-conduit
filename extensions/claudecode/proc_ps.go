@@ -21,34 +21,37 @@ func psList(args ...string) ([]procInfo, error) {
 	} else if err != nil {
 		return nil, err
 	}
+	return parsePS(string(out)), nil
+}
+
+func parsePS(out string) []procInfo {
 	var list []procInfo
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out, "\n") {
 		var fields [3]string
 		rest := line
-		ok := true
 		for i := range fields {
 			rest = strings.TrimLeft(rest, " \t")
 			end := strings.IndexAny(rest, " \t")
 			if end < 0 {
-				ok = false
-				break
+				end = len(rest)
 			}
 			fields[i], rest = rest[:end], rest[end:]
-		}
-		if !ok {
-			continue
 		}
 		pid, err1 := strconv.Atoi(fields[0])
 		pgid, err2 := strconv.Atoi(fields[1])
 		if err1 != nil || err2 != nil || strings.Contains(fields[2], "Z") {
 			continue
 		}
-		list = append(list, procInfo{PID: pid, PGID: pgid, Args: strings.TrimSpace(rest)})
+		// ps gives a process whose arguments it can't read as its name in
+		// parentheses.
+		args := strings.TrimSpace(rest)
+		bare := args == "" || strings.HasPrefix(args, "(") && strings.HasSuffix(args, ")")
+		list = append(list, procInfo{PID: pid, PGID: pgid, Args: args, Bare: bare})
 	}
-	return list, nil
+	return list
 }
 
-func inspectProcess(pid int) (procInfo, bool, error) {
+func readProcess(pid int) (procInfo, bool, error) {
 	if pid <= 1 {
 		return procInfo{}, false, nil
 	}

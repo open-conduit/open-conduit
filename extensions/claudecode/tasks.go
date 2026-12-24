@@ -584,29 +584,30 @@ func (e *Executor) stopTask(t taskRecord, reason string) error {
 			return err
 		}
 	}
-	pid, ok := e.taskLeader(t)
-	if !ok {
-		return nil
+	pid, ok, err := e.taskLeader(t)
+	if err != nil || !ok {
+		return err
 	}
 	return signalGroup(pid, sigTerm)
 }
 
 // taskLeader is the task wrapper's PID, re-verified as a group leader
-// carrying the task's nonce, so a reused PID is never signaled.
-func (e *Executor) taskLeader(t taskRecord) (int, bool) {
+// carrying the task's nonce, so a reused PID is never signaled. An error
+// says only that it couldn't be told, not that the task is gone.
+func (e *Executor) taskLeader(t taskRecord) (int, bool, error) {
 	b, err := os.ReadFile(filepath.Join(e.taskDir(t.ID), "pid"))
 	if err != nil {
-		return 0, false
+		return 0, false, nil
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
 	if err != nil || pid <= 1 {
-		return 0, false
+		return 0, false, nil
 	}
-	p, ok, err := inspectProcess(pid)
+	p, ok, err := e.procs.inspect(pid)
 	if err != nil || !ok || p.PGID != p.PID || !strings.Contains(p.Args, taskMarker+t.Nonce) {
-		return 0, false
+		return 0, false, err
 	}
-	return pid, true
+	return pid, true, nil
 }
 
 // TaskWait parks the Work until one of the tasks ends (claude-code.task.wait).
@@ -831,7 +832,7 @@ func (e *Executor) observeTask(t taskRecord, now time.Time, workDone bool) (*tas
 	e.tasks.mu.Lock()
 	reaping := e.tasks.live[t.ID]
 	e.tasks.mu.Unlock()
-	pid, alive := e.taskLeader(t)
+	pid, alive, unsure := e.taskLeader(t)
 	if hook, _ := testHookObserved.Load().(func(string)); hook != nil {
 		hook(t.ID)
 	}
@@ -857,6 +858,9 @@ func (e *Executor) observeTask(t taskRecord, now time.Time, workDone bool) (*tas
 			t.Signal = signalName(code - 128)
 		}
 		return e.ended(t, now), false
+	}
+	if unsure != nil {
+		return nil, false // the next sweep looks again
 	}
 	if !alive && !reaping {
 		if !exists(filepath.Join(dir, "pid")) && now.Sub(t.Started) < taskStartGrace {

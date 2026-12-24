@@ -12,8 +12,10 @@ import (
 	"syscall"
 )
 
-// inspectProcess reads /proc. A zombie or vanished process is reported absent.
-func inspectProcess(pid int) (procInfo, bool, error) {
+// readProcess reads /proc. A zombie or vanished process is reported absent.
+// The kernel gives an empty cmdline until exec has laid out the arguments, and
+// again once an exiting process has let go of its memory.
+func readProcess(pid int) (procInfo, bool, error) {
 	if pid <= 1 {
 		return procInfo{}, false, nil
 	}
@@ -46,7 +48,7 @@ func inspectProcess(pid int) (procInfo, bool, error) {
 	} else if err != nil {
 		return procInfo{}, false, err
 	}
-	return procInfo{PID: pid, PGID: pgid, Args: strings.TrimSpace(string(bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '})))}, true, nil
+	return procInfo{PID: pid, PGID: pgid, Args: strings.TrimSpace(string(bytes.ReplaceAll(cmdline, []byte{0}, []byte{' '}))), Bare: len(cmdline) == 0}, true, nil
 }
 
 // procGone reports whether a /proc read failed because the process is gone:
@@ -67,7 +69,7 @@ func scanProcesses() ([]procInfo, error) {
 		if err != nil {
 			continue
 		}
-		if p, ok, err := inspectProcess(pid); err == nil && ok {
+		if p, ok, err := readProcess(pid); err == nil && ok {
 			out = append(out, p)
 		}
 	}
