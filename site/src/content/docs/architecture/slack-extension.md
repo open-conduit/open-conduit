@@ -73,7 +73,8 @@ A route with neither claims everything the entry observes, and one with only `ch
 
 - **Secrets are read when needed**, and again after Slack refuses one, so a rotated token needs no restart.
   A failure never shows the reference or its value.
-- **A changed entry** reports `restart_required` until the daemon restarts.
+- **An entry that is removed, renamed, moved to another scope or given another `namespace`** takes effect at the apply.
+  Any other change to an entry reports `restart_required` until the daemon restarts.
 
 ## Identity and event families
 

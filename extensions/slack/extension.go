@@ -38,7 +38,11 @@ type source struct {
 	ingress   *Ingress
 	projector *Projector
 	socket    *Socket // receiver socket only
-	started   bool
+	// stop ends the socket's receiver, nil until it is started.
+	stop context.CancelFunc
+	// replies is the last projection pass's code, and cause why the pass
+	// failed when that wasn't Slack's answer (inproc.HostAnswer).
+	replies, cause string
 	// deliver is the code of the last failed delivery to the host ("" once
 	// one succeeds): an unregistered source refuses every push.
 	deliver string
@@ -68,10 +72,9 @@ type Extension struct {
 	book *Book
 
 	mu      sync.Mutex
-	sources map[string]*source // by namespace, for the daemon's lifetime
+	sources map[string]*source // by namespace, the entries the applied config names
 	failed  map[string]string
-	replies map[string]string // last projection code by namespace
-	next    int               // the entry the next projection pass starts at
+	next    int // the entry the next projection pass starts at
 	codes   map[string]string
 	// unmatched is by route ("slack/<connection>" or an entry's name).
 	unmatched map[string]*unmatched
@@ -88,7 +91,7 @@ type Extension struct {
 // New returns the Slack extension.
 func New() *Extension {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Extension{book: NewBook(), sources: map[string]*source{}, failed: map[string]string{}, replies: map[string]string{}, codes: map[string]string{}, unmatched: map[string]*unmatched{}, stopping: ctx, stop: cancel}
+	return &Extension{book: NewBook(), sources: map[string]*source{}, failed: map[string]string{}, codes: map[string]string{}, unmatched: map[string]*unmatched{}, stopping: ctx, stop: cancel}
 }
 
 var (
@@ -219,11 +222,18 @@ type codeError string
 
 func (e codeError) Error() string { return string(e) }
 
-// Configure registers every enabled scope's entry not yet registered.
-// Registrations are immutable for one runtime instance: a changed entry
-// keeps its registration until restart and reports restart_required.
+// Configure makes the registered entries those the config names. It lets go
+// of one the config no longer names, or now names in another scope or for
+// another namespace: the host refuses this extension a scope the config
+// doesn't have, so every pass over an entry kept there would fail. Then it
+// registers every enabled scope's entry not yet registered. A registration is
+// immutable, so an entry changed in any other way keeps its own until restart
+// and reports restart_required.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
-	restart := false
+	type key struct{ namespace, name string }
+	named, namespaces := map[key]bool{}, map[string]bool{}
+	var entries []protocol.ConfigEntry
+	var parsed []Settings // each entry's
 	for _, e := range p.Entries {
 		if e.Type != Type {
 			continue
@@ -232,6 +242,29 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		if err != nil || settings.Scope != e.ScopeID {
 			continue
 		}
+		named[key{settings.Namespace, entryName(e)}], namespaces[settings.Namespace] = true, true
+		entries, parsed = append(entries, e), append(parsed, settings)
+	}
+	x.mu.Lock()
+	for ns, s := range x.sources {
+		if !named[key{ns, s.name}] {
+			delete(x.sources, ns)
+			// Slack redelivers what the socket hadn't acknowledged to
+			// another of the app's, such as the moved entry's new one.
+			if s.stop != nil {
+				s.stop()
+			}
+		}
+	}
+	for ns := range x.failed {
+		if !namespaces[ns] {
+			delete(x.failed, ns)
+		}
+	}
+	x.mu.Unlock()
+	restart := false
+	for i, e := range entries {
+		settings := parsed[i]
 		x.mu.Lock()
 		prev, ok := x.sources[settings.Namespace]
 		x.mu.Unlock()
@@ -260,6 +293,7 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		x.mu.Unlock()
 	}
 	x.mu.Lock()
+	x.dropUnmatchedLocked()
 	var failed []string
 	for _, c := range x.failed {
 		failed = append(failed, c)
@@ -275,6 +309,9 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	x.report("register", code)
 	x.wakeTask("sockets") // a socket of this process's may not be started yet
 }
+
+// entryName is the registration name of e's source, and its webhook's path.
+func entryName(e protocol.ConfigEntry) string { return Type + "/" + e.ScopeID + "/" + e.Name }
 
 func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Settings) error {
 	if e.Connection == nil {
@@ -320,7 +357,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		return codeError("slack_state_unavailable")
 	}
 	x.book.Load(reg)
-	s := &source{name: Type + "/" + e.ScopeID + "/" + e.Name, scope: scope, config: append(json.RawMessage(nil), e.Config...), settings: settings, client: client, projector: projector,
+	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...), settings: settings, client: client, projector: projector,
 		connection: conn, shared: slices.Contains(e.Connection.Secrets, SecretSigning)}
 	s.ingress = NewIngress(settings, client, x.now, IngressOptions{ActiveThreads: x.activeThreads(settings),
 		StartPoint: func(channel string) (time.Time, bool) { return settings.StartPoint(x.book, channel) },
@@ -358,21 +395,22 @@ func (x *Extension) push(s *source) func(context.Context, extension.Delivery) er
 
 // startSockets starts the Socket Mode receiver of every registered entry
 // that has none running yet. It runs as a task, so after configure has
-// registered the entries' sources. Receivers stop with the daemon; their
-// unacknowledged envelopes are redelivered by Slack and reconcile recovers
-// the rest.
+// registered the entries' sources. A receiver stops when its entry is let go
+// (Configure) or with the daemon; its unacknowledged envelopes are redelivered
+// by Slack and reconcile recovers the rest.
 func (x *Extension) startSockets(context.Context) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, s := range x.sources {
-		if s.socket == nil || s.started || x.stopped {
+		if s.socket == nil || s.stop != nil || x.stopped {
 			continue
 		}
-		s.started = true
+		ctx, stop := context.WithCancel(x.stopping)
+		s.stop = stop
 		x.sockets.Add(1)
 		go func(s *source) {
 			defer x.sockets.Done()
-			s.socket.Run(x.stopping, x.push(s))
+			s.socket.Run(ctx, x.push(s))
 		}(s)
 	}
 	return nil
@@ -749,6 +787,22 @@ func (x *Extension) recordUnmatched(route, team, channel string) {
 	u.at, u.team, u.channel = x.now(), team, channel
 }
 
+// dropUnmatchedLocked forgets the callbacks of routes no registered entry
+// serves any more.
+func (x *Extension) dropUnmatchedLocked() {
+	served := map[string]bool{}
+	for _, s := range x.sources {
+		for _, route := range []string{s.name, Type + "/" + s.connection} {
+			served[route], served[route+"/"+InteractivityPath] = true, true
+		}
+	}
+	for route := range x.unmatched {
+		if !served[route] {
+			delete(x.unmatched, route)
+		}
+	}
+}
+
 // unmatchedItems are the webhook routes' callbacks that no entry was for.
 func (x *Extension) unmatchedItems() []string {
 	x.mu.Lock()
@@ -819,7 +873,7 @@ func (x *Extension) planProjection(ctx context.Context) (inproc.TaskPlan, error)
 	}
 	for _, s := range x.list() {
 		x.mu.Lock()
-		code := x.replies[s.settings.Namespace]
+		code := s.replies
 		x.mu.Unlock()
 		if code != "" {
 			return inproc.TaskPlan{}, nil
@@ -853,23 +907,30 @@ func (x *Extension) project(ctx context.Context) error {
 			break
 		}
 		res, err := s.projector.Converge(ctx, 100)
-		code := strings.Join(res.Codes, ",")
-		if err != nil && code == "" {
-			code = ErrorCode(err)
+		code, cause := strings.Join(res.Codes, ","), inproc.HostAnswer(err)
+		if err != nil && code == "" && ctx.Err() == nil {
+			if code = ErrorCode(err); code == unknownFailure && cause == "" {
+				cause = inproc.InLog
+			}
+			if x.h.Log != nil {
+				x.h.Log.Warn("slack projection failed", "name", s.name, "code", code, "error", err.Error())
+			}
 		}
 		x.mu.Lock()
 		if ctx.Err() == nil {
-			x.replies[s.settings.Namespace] = code
+			s.replies, s.cause = code, cause
 		}
 		x.projected = x.projected || res.Posted+res.Recovered+res.Failed+res.Progress > 0
 		x.next = k + 1
 		x.mu.Unlock()
 	}
+	// An apply during the pass may have let go of an entry it covered.
+	sources = x.list()
 	var codes []string
 	x.mu.Lock()
 	for _, s := range sources {
-		if c := x.replies[s.settings.Namespace]; c != "" {
-			codes = append(codes, c)
+		if s.replies != "" {
+			codes = append(codes, s.replies)
 		}
 	}
 	x.mu.Unlock()
@@ -898,14 +959,6 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 	for ns, c := range x.failed {
 		failed[ns] = c
 	}
-	replies := map[string]string{}
-	for ns, c := range x.replies {
-		replies[ns] = c
-	}
-	delivers := map[string]string{}
-	for ns, s := range x.sources {
-		delivers[ns] = s.deliver
-	}
 	x.mu.Unlock()
 	sources := x.list()
 	if len(sources) == 0 && len(failed) == 0 {
@@ -923,13 +976,20 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 			raise(inproc.CheckWarn, "rate_limited")
 			notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))
 		}
-		if code := delivers[set.Namespace]; code != "" {
-			raise(inproc.CheckFail, code)
+		x.mu.Lock()
+		deliver, replies, cause := s.deliver, s.replies, s.cause
+		x.mu.Unlock()
+		if deliver != "" {
+			raise(inproc.CheckFail, deliver)
 			notes = append(notes, "deliveries refused by the host (is the source registered? see extension_ingress)")
 		}
-		if code := replies[set.Namespace]; code != "" {
+		if replies != "" {
 			raise(inproc.CheckWarn, "replies_failing")
-			notes = append(notes, "replies "+code)
+			note := "replies " + replies
+			if cause != "" {
+				note += " (" + cause + ")"
+			}
+			notes = append(notes, note)
 		}
 		notes = append(notes, fmt.Sprintf("%d channels, start %s, receiver %s", len(set.Channels), set.Start, set.Receiver))
 		if set.DirectMessages {
