@@ -18,10 +18,11 @@ import (
 const keepBuildsEnv = "OC_TEST_KEEP_BUILDS"
 
 // keepBuildsMain builds everything the tests share, all at once rather
-// than each when the first test wants it, holds the builds until standard
-// input closes (the pool has finished, or died), and then removes them as
-// any run does. A test that gets to a build first builds it itself and the
-// keeper waits for it, as two test processes do.
+// than each when the first test wants it, says so, holds the builds until
+// standard input closes (the pool has finished, or died), and then removes
+// them as any run does. The pool starts its tests once it has the line, so
+// what a build costs is no test's time. A build that fails is reported and
+// ends the keeper without the line: every test that wanted it would fail.
 func keepBuildsMain() int {
 	_ = os.Unsetenv(keepBuildsEnv)
 	builds := []struct {
@@ -53,12 +54,15 @@ func keepBuildsMain() int {
 	code := 0
 	for _, err := range failed {
 		if err != nil {
-			fmt.Println(err)
+			fmt.Fprintln(os.Stderr, err)
 			code = 1
 		}
 	}
-	fmt.Printf("built what the tests share in %s\n", time.Since(began).Round(time.Millisecond))
-	_, _ = bufio.NewReader(os.Stdin).ReadByte()
+	if code == 0 {
+		// The line the pool waits for before it starts a test.
+		fmt.Printf("built what the tests share in %s\n", time.Since(began).Round(time.Second))
+		_, _ = bufio.NewReader(os.Stdin).ReadByte()
+	}
 	removeKeptDirs()
 	return code
 }

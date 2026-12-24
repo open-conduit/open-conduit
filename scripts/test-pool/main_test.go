@@ -407,8 +407,11 @@ func TestKeeperOutlivesTheTests(t *testing.T) {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
 	ran := ranBy(log)
-	if len(ran["keeper"]) != 1 || !strings.HasSuffix(log[len(log)-1], " keeper released") {
-		t.Fatalf("the keeper wasn't kept until the last test had run: %v", log)
+	if len(ran["keeper"]) != 1 || !strings.HasSuffix(log[0], " keeper") || !strings.HasSuffix(log[len(log)-1], " keeper released") {
+		t.Fatalf("the keeper wasn't there from before the first test until after the last: %v", log)
+	}
+	if !strings.Contains(out, "kept one thing") {
+		t.Errorf("the run does not say what the keeper said:\n%s", out)
 	}
 	delete(ran, "keeper")
 	delete(ran, "keeper released")
@@ -416,10 +419,27 @@ func TestKeeperOutlivesTheTests(t *testing.T) {
 		t.Errorf("ran %v", names(ran))
 	}
 
-	t.Setenv("POOL_SAMPLE_KEEPER_FAILS", "1")
+	t.Setenv("POOL_SAMPLE_KEEPER_FAILS", "late")
 	code, out, _ = pool(t, options{keeper: "POOL_SAMPLE_KEEPER"})
 	if code != 1 || !strings.Contains(out, "the keeper could not keep it") {
 		t.Fatalf("a keeper that failed: exit %d\n%s", code, out)
+	}
+}
+
+// A keeper that can't make what it keeps stops the run before any test:
+// each would only fail for want of it.
+func TestAKeeperThatIsNeverReadyStopsTheRun(t *testing.T) {
+	t.Setenv("POOL_SAMPLE_KEEPER_FAILS", "early")
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("POOL_SAMPLE_LOG", log)
+	var out bytes.Buffer
+	code, err := run(context.Background(), options{pkg: "./testdata/sample", procs: 2, slice: "1/1", durations: filepath.Join(t.TempDir(), "none.txt"), keeper: "POOL_SAMPLE_KEEPER", goBin: "go", timeout: time.Minute}, &out)
+	if code != 2 || err == nil || !strings.Contains(err.Error(), "the keeper could not make it") {
+		t.Fatalf("exit %d, %v\n%s", code, err, out.String())
+	}
+	raw, _ := os.ReadFile(log)
+	if lines := strings.Fields(string(raw)); len(lines) != 2 || lines[1] != "keeper" {
+		t.Fatalf("something ran beside the keeper: %q", raw)
 	}
 }
 

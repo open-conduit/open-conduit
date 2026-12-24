@@ -66,7 +66,7 @@ func main() {
 	flag.StringVar(&o.record, "record", "", "write the processor seconds this run measured to this file; needs the whole package (-slice 1/1)")
 	flag.StringVar(&o.alone, "alone", "", "a regular expression for tests that time what they do: they run after the pool, with nothing beside them, in the run that takes slice 1")
 	flag.StringVar(&o.skip, "skip", "", "a regular expression for tests this run leaves out, because another check runs them")
-	flag.StringVar(&o.keeper, "keeper", "", "an environment variable that makes the test binary keep what its tests share: it is run once with the variable set for as long as the tests run, and ends when its standard input closes")
+	flag.StringVar(&o.keeper, "keeper", "", "an environment variable that makes the test binary keep what its tests share: it is run with the variable set before any test, prints a line when what it keeps is ready, and ends when its standard input closes")
 	flag.BoolVar(&o.race, "race", false, "build with the race detector")
 	flag.StringVar(&o.tags, "tags", "", "build tags")
 	flag.DurationVar(&o.timeout, "timeout", 20*time.Minute, "each process's -test.timeout")
@@ -191,9 +191,12 @@ func run(ctx context.Context, o options, w io.Writer) (int, error) {
 
 	var kept *keeper
 	if o.keeper != "" {
-		if kept, err = r.keep(o.keeper); err != nil {
-			return 2, err
+		readying := time.Now()
+		var said string
+		if kept, said, err = r.keep(ctx, o.keeper); err != nil {
+			return 2, fmt.Errorf("keeping what the tests share (%s=1): %w", o.keeper, err)
 		}
+		fmt.Fprintf(w, "--- %s: %s (%s=1, ready after %s)\n", what, said, o.keeper, time.Since(readying).Round(time.Second))
 	}
 	rep := &report{w: w, known: known, measured: durations{}, walls: durations{}}
 	started := time.Now()

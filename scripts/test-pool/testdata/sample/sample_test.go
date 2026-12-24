@@ -12,11 +12,19 @@ import (
 
 func TestMain(m *testing.M) {
 	if os.Getenv("POOL_SAMPLE_KEEPER") != "" {
-		// The keeper: say so, and stay until standard input closes.
+		// The keeper: say when it is ready, and stay until standard
+		// input closes. POOL_SAMPLE_KEEPER_FAILS makes it fail, "early"
+		// before it is ready and otherwise at the end.
 		note("keeper")
+		fails := os.Getenv("POOL_SAMPLE_KEEPER_FAILS")
+		if fails == "early" {
+			fmt.Fprintln(os.Stderr, "the keeper could not make it")
+			os.Exit(1)
+		}
+		fmt.Println("kept one thing")
 		_, _ = bufio.NewReader(os.Stdin).ReadByte()
 		note("keeper released")
-		if os.Getenv("POOL_SAMPLE_KEEPER_FAILS") != "" {
+		if fails != "" {
 			fmt.Println("the keeper could not keep it")
 			os.Exit(1)
 		}

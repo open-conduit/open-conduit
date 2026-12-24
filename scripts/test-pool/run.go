@@ -176,34 +176,73 @@ func (r *runner) pool(ctx context.Context, batches []batch, procs int, done func
 // keeper is the test binary run once for the whole pool with an
 // environment variable set, for a package whose tests share something
 // worth making once and keeping until the last of them has run (binaries
-// the tests build, say). The binary's TestMain sees the variable, prepares
-// what it keeps, and ends when its standard input closes.
+// the tests build, say). The binary's TestMain sees the variable, makes
+// what it keeps, says it is ready with a line on its standard output, and
+// ends when its standard input closes. One that can't make it says why on
+// its standard error and ends without the line.
 type keeper struct {
 	cmd   *exec.Cmd
 	stdin io.Closer
-	out   bytes.Buffer
+	// said is closed once its standard output has been read to the end.
+	said chan struct{}
+	// rest is its standard output after the first line, and errs its
+	// standard error.
+	rest, errs bytes.Buffer
 }
 
-func (r *runner) keep(variable string) (*keeper, error) {
-	k := &keeper{cmd: exec.Command(r.bin)}
+// keep starts the keeper and waits until it is ready, so no test starts
+// before what it shares is there, and what making it cost is no test's.
+// It returns the keeper's line.
+func (r *runner) keep(ctx context.Context, variable string) (*keeper, string, error) {
+	k := &keeper{cmd: exec.Command(r.bin), said: make(chan struct{})}
 	k.cmd.Dir, k.cmd.Env = r.dir, append(append([]string(nil), r.env...), variable+"=1")
-	k.cmd.Stdout, k.cmd.Stderr = &k.out, &k.out
+	k.cmd.Stderr = &k.errs
 	stdin, err := k.cmd.StdinPipe()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	k.stdin = stdin
-	if err = k.cmd.Start(); err != nil {
-		return nil, err
+	stdout, err := k.cmd.StdoutPipe()
+	if err != nil {
+		return nil, "", err
 	}
-	return k, nil
+	if err = k.cmd.Start(); err != nil {
+		return nil, "", err
+	}
+	first := make(chan string, 1)
+	go func() {
+		defer close(k.said)
+		lines := bufio.NewReader(stdout)
+		line, err := lines.ReadString('\n')
+		first <- line
+		if err == nil {
+			_, _ = io.Copy(&k.rest, lines)
+		}
+	}()
+	select {
+	case line := <-first:
+		if !strings.HasSuffix(line, "\n") {
+			err := k.release()
+			if err == nil {
+				err = errors.New("it ended before it said it was ready")
+			}
+			return nil, "", err
+		}
+		return k, strings.TrimSpace(line), nil
+	case <-ctx.Done():
+		_ = k.cmd.Process.Kill()
+		_ = k.release()
+		return nil, "", ctx.Err()
+	}
 }
 
 // release ends the keeper and reports how it went.
 func (k *keeper) release() error {
 	_ = k.stdin.Close()
+	// Its output ends when it does, and Wait must not close it first.
+	<-k.said
 	if err := k.cmd.Wait(); err != nil {
-		return fmt.Errorf("%w\n%s", err, bytes.TrimSpace(k.out.Bytes()))
+		return fmt.Errorf("%w\n%s", err, bytes.TrimSpace(append(k.errs.Bytes(), k.rest.Bytes()...)))
 	}
 	return nil
 }
