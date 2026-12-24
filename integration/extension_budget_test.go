@@ -33,8 +33,9 @@ import (
 // budgetRaceFactor under -race, which is how `make check` runs it. A
 // regression is slow every time and noise isn't, so a measurement over
 // budget is taken again, up to budgetRounds times, before it fails.
-// scripts/test-integration.sh runs these tests on their own, after the
-// shards, so a busy shard's neighbours don't take the measurement.
+// scripts/test-integration.sh runs these tests on their own, after the pool
+// of test processes has finished, so a busy neighbour doesn't take the
+// measurement.
 const (
 	budgetCalls      = 300
 	budgetWarmup     = 20

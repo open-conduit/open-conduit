@@ -46,10 +46,9 @@ jobs:
   # make check, spread over parallel jobs so the check takes as long as its
   # slowest part rather than the sum: the static checks and build (with the
   # config contract and docs-check), the unit tests, the integration package
-  # in four runners of three shards each (scripts/test-integration.sh shares
-  # its tests out by expected duration), and the TypeScript checks with
-  # certify. check below is the one required check and fails if any of them
-  # did. Every Go job restores its own build cache from main (see
+  # over three runners that take a slice of it each, and the TypeScript
+  # checks with certify. check below is the one required check and fails if
+  # any of them did. Every Go job restores a build cache from main (see
   # .github/actions/go), so a pull request only compiles what it changed.
   static:
     needs: changes
@@ -173,22 +172,19 @@ jobs:
         with:
           cache: ${{ matrix.cache }}
       - run: make test-postgres-${{ matrix.part }}
+  # The integration package, a third of it to a runner. Each runs its slice
+  # from a pool of four test processes (scripts/test-integration.sh), and
+  # the slices are evened by what each test costs
+  # (integration/testdata/durations.txt). A fourth runner would take about
+  # twenty seconds off each: change the matrix and the two 3s.
   integration:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    name: integration (${{ matrix.group }}/4)
+    name: integration (${{ matrix.slice }}/3)
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - group: 1
-            shards: 1 2 3
-          - group: 2
-            shards: 4 5 6
-          - group: 3
-            shards: 7 8 9
-          - group: 4
-            shards: 10 11 12
+        slice: [1, 2, 3]
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -196,10 +192,11 @@ jobs:
         id: go
         with:
           cache: integration
-      - run: make test-integration INTEGRATION_SHARDS=12 INTEGRATION_RUN='${{ matrix.shards }}'
-      # The groups build the same things, so one saves for all four.
+      - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/3
+      # Slice 1's run builds everything the others do (measured: each of
+      # them added 2 MB to what it left), so it saves for all three.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled() && matrix.group == 1
+        if: github.event_name == 'push' && !cancelled() && matrix.slice == 1
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

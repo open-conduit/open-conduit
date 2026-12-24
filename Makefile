@@ -7,14 +7,14 @@ LDFLAGS = -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 # Per-package test timeout. The integration package (real daemon drills) takes
 # about 8 minutes on hosted runners under -race when run in one process.
 TEST_TIMEOUT ?= 20m
-# test runs the integration package in this many shards, one process each
-# (scripts/test-integration.sh). Its tests mostly wait on daemons, so the
-# shards overlap well even on a 4-vCPU hosted runner. INTEGRATION_RUN picks
-# which shards this run takes (all of them when empty), so CI can spread
-# them over runners: make test-integration INTEGRATION_SHARDS=12
-# INTEGRATION_RUN='1 2 3'.
-INTEGRATION_SHARDS ?= 4
-INTEGRATION_RUN ?=
+# test runs the integration package from a pool of test processes
+# (scripts/test-integration.sh, scripts/test-pool): INTEGRATION_PROCS at a
+# time, one for each processor when empty, each taking the next tests from
+# one queue as it comes free. INTEGRATION_SLICE is the share of the package
+# this run takes, i/n, so CI can spread it over runners:
+# make test-integration INTEGRATION_SLICE=2/3.
+INTEGRATION_PROCS ?=
+INTEGRATION_SLICE ?= 1/1
 # What -race leaves alone. modernc.org/sqlite is SQLite's own C translated to
 # Go, beside a C library and an allocator (modernc.org/libc and memory), so
 # the race detector would follow every memory access inside SQLite: checks a
@@ -37,7 +37,7 @@ $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
 $(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -99,7 +99,15 @@ test-rerun:
 	scripts/check-temp-dir.sh $(GO) test -tags rerun -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v -e '/integration$$' -e '/internal/storage/sqlite$$' -e '/conformance$$')
 
 test-integration:
-	GO='$(GO)' TEST_TIMEOUT='$(TEST_TIMEOUT)' scripts/check-temp-dir.sh scripts/test-integration.sh $(INTEGRATION_SHARDS) $(INTEGRATION_RUN)
+	GO='$(GO)' TEST_TIMEOUT='$(TEST_TIMEOUT)' scripts/check-temp-dir.sh scripts/test-integration.sh -slice $(INTEGRATION_SLICE) $(if $(INTEGRATION_PROCS),-procs $(INTEGRATION_PROCS)) $(INTEGRATION_RECORD)
+
+# integration-durations runs the whole integration package and rewrites
+# integration/testdata/durations.txt, the processor time each test costs,
+# which is what evens the slices. Nothing fails when the file is stale: a
+# test it doesn't list counts as a second, and a run says when the file has
+# drifted far enough to rewrite.
+integration-durations: INTEGRATION_RECORD = -record integration/testdata/durations.txt
+integration-durations: test-integration
 
 boundaries:
 	$(GO) run ./scripts/check-boundaries
