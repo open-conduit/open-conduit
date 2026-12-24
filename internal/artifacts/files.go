@@ -448,6 +448,14 @@ func (w *writer) Close() error {
 	}
 	return w.abort()
 }
+
+// Commit publishes the content. The order is what makes an acknowledged
+// commit durable and an unacknowledged one invisible: the content is synced,
+// then its metadata and the staging directory, then one rename moves the
+// directory into objects, and the reference is returned only once the
+// directories the rename changed are synced. A process that dies on the way
+// can leave an object no record refers to, so retention can't assume every
+// object has a reference.
 func (w *writer) Commit(ctx context.Context) (ref storage.ArtifactRef, err error) {
 	s := w.store
 	s.gate.RLock()
