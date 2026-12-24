@@ -92,6 +92,7 @@ The SDK serves the public Go contracts unchanged, so code written for the in-pro
 | `Validate` | connection, extension, route (`config`), executor or resource types, and route bindings (`routes[].binding`, kind `binding`). Return an `*extension.ConfigError` to say which field is wrong and why ([config diagnostics](../extension-protocol/#config-diagnostics)) | `validate` |
 | `Ingress` | `extensions[].ingress` | `ingress.push`, `ingress.reconcile` |
 | `Webhooks` | `webhooks` | `webhook.handle` |
+| `Addresses`, `RevealAddress` (only for an address marked `Secret`) | `addresses` | `address.list`, `address.reveal` |
 | `Routes`, `Triggers` | `routes` (`samples` for a handler that is an `extension.RouteSampler`), `work_kinds` | `route.match`, `route.samples`, `work_kind.trigger` |
 | `Recurrences` | `recurrences` | `recurrence.next` |
 | `Operations`, `Filter` | `operations` (`entry_gated` to offer them only with an entry), `dependency_filter` | `operation.*`, `emit.commit`, `dependency.filter` |
@@ -197,7 +198,7 @@ void ext.main();
 | `wait(name, { …, handler })` | `operations[]`, kind `wait`: the handler returns the wait, any dependencies and the caller's output |
 | `emit(name, { …, commit, handler })` | `operations[]`, kind `emit`: the handler returns the one Event to emit and, with `commit: true`, a commit that runs in the accepting transaction |
 | `entryType(type, { config, validate, configure })` | `extensions[]`: a Scope entry type. A config that `config` refuses, or that `validate` throws on, is invalid before the daemon applies it ([config diagnostics](../extension-protocol/#config-diagnostics)) |
-| `ingressType(type, { config, validate, families, sources, push, reconcile, webhook, webhookMaxBytes })` | `extensions[]` with `ingress`, its `families[]`, and `webhooks` when it has a `webhook`, served at `/<source name>`. A source's name and namespace are under the extension's name |
+| `ingressType(type, { config, validate, families, sources, push, reconcile, webhook, webhookMaxBytes, addresses, reveal })` | `extensions[]` with `ingress`, its `families[]`, and `webhooks` when it has a `webhook`, served at `/<source name>`; `addresses` when it says [where to send](../extension-protocol/#flow-control). A source's name and namespace are under the extension's name |
 | `route(handler, { config, match, samples })` | `routes[]`. The config is checked before the daemon applies it, and decoded before `match` sees it |
 | `workKind(kind, { standing, timed, runOnce, trigger })` | `work_kinds[]` |
 | `family(...families)`, `schema(name, ...versions)` | `families[]`, `schemas[]`. A schema is named `<extension>.<thing>`, with the versions it reads, ascending. An Event's `data` must be absent or carry `<name>.v<N>` for the highest version, or the host refuses it with `unreadable_schema` |

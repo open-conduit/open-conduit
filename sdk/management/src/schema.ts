@@ -2,6 +2,43 @@
 // `npm run generate`. Do not edit: the daemon's route table is its source.
 
 export interface paths {
+  "/v1/addresses": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /** GET /v1/addresses */
+    get: operations["listAddresses"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/v1/addresses/{id}/reveal": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/addresses/{id}/reveal */
+    post: operations["revealAddress"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/artifacts": {
     parameters: {
       query?: never;
@@ -1368,6 +1405,26 @@ export interface components {
           grants: components["schemas"]["GrantInput"][];
         }
     );
+    Address: {
+      extension: string;
+      name?: string;
+      path?: string;
+      scope_id: string;
+      secret: boolean;
+      senders?: components["schemas"]["AddressSender"][];
+      source: string;
+      url?: string;
+    };
+    AddressSender: {
+      id: string;
+      /** Format: date-time */
+      since?: string;
+    };
+    Addresses: {
+      items: components["schemas"]["Address"][];
+      next_cursor: string;
+      unavailable: string[];
+    };
     Annotation: {
       name: string;
       source: string;
@@ -2132,6 +2189,9 @@ export interface components {
       exhausted: boolean;
       failure_count: number;
     };
+    RevealAddressRequest: {
+      name?: string;
+    };
     RevokeRequest: {
       reason?: string;
       token_id: string;
@@ -2497,6 +2557,77 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+  listAddresses: {
+    parameters: {
+      query?: {
+        /** @description Items per page: 1 to 200 (50 by default). */
+        limit?: components["parameters"]["Limit"];
+        /** @description The previous page's `next_cursor`, with the same filters. */
+        cursor?: components["parameters"]["Cursor"];
+        scope_id?: string;
+      };
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Addresses"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  revealAddress: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["RevealAddressRequest"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["Address"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
   listArtifacts: {
     parameters: {
       query?: {

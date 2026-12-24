@@ -1600,6 +1600,54 @@ export const WebhookHandleResult = t.object(
 );
 export type WebhookHandleResult = Infer<typeof WebhookHandleResult>;
 
+/** Who is connected to a delivery address: the service's own ID for it, never secret, and since when. */
+export const AddressSender = t.object(
+  {
+    id: t.string(),
+    since: t.optional(t.string()),
+  },
+  open,
+);
+export type AddressSender = Infer<typeof AddressSender>;
+
+/** Where an outside service sends what a source takes; a secret one goes without its path. */
+export const DeliveryAddress = t.object(
+  {
+    source: t.string(),
+    name: t.optional(t.string()),
+    path: t.optional(t.string()),
+    secret: t.optional(t.boolean()),
+    senders: t.optional(t.array(AddressSender)),
+  },
+  open,
+);
+export type DeliveryAddress = Infer<typeof DeliveryAddress>;
+
+export const AddressListResult = t.object(
+  {
+    addresses: t.optional(t.array(DeliveryAddress)),
+  },
+  open,
+);
+export type AddressListResult = Infer<typeof AddressListResult>;
+
+export const AddressRevealParams = t.object(
+  {
+    source: t.string(),
+    name: t.optional(t.string()),
+  },
+  open,
+);
+export type AddressRevealParams = Infer<typeof AddressRevealParams>;
+
+export const AddressRevealResult = t.object(
+  {
+    path: t.string(),
+  },
+  open,
+);
+export type AddressRevealResult = Infer<typeof AddressRevealResult>;
+
 // Routing.
 
 export const Route = t.object(
@@ -3677,6 +3725,8 @@ export const Provides = t.object(
     tasks: t.optional(t.array(TaskDecl)),
     webhooks: t.optional(t.boolean()),
     webhook_max_bytes: t.optional(t.integer()),
+    // Says where outside services send what its entries take (address.list); it needs webhooks.
+    addresses: t.optional(t.boolean()),
     checks: t.optional(t.array(CheckDecl)),
     verifiers: t.optional(t.array(VerifierDecl)),
     secret_schemes: t.optional(t.array(SecretSchemeDecl)),

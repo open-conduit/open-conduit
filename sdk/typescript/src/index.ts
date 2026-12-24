@@ -51,6 +51,7 @@ export type {
   SecretWrite,
   SiteOutcome,
   SiteRun,
+  SourceAddress,
   SourceSpec,
   TaskFn,
   VerifiedCredential,

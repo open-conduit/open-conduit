@@ -267,6 +267,86 @@ type WebhookHandleResult struct {
 	Body   []byte              `json:"body,omitempty"`
 }
 
+// AddressListResult is where outside services send what the extension's
+// entries take (address.list; extension.AddressProvider).
+type AddressListResult struct {
+	Addresses []DeliveryAddress `json:"addresses,omitempty"`
+}
+
+// DeliveryAddress is extension.DeliveryAddress. Senders is absent when the
+// extension can't tell who is connected, and empty when nobody is.
+type DeliveryAddress struct {
+	Source  string           `json:"source"`
+	Name    string           `json:"name,omitempty"`
+	Path    string           `json:"path,omitempty"`
+	Secret  bool             `json:"secret,omitempty"`
+	Senders *[]AddressSender `json:"senders,omitempty"`
+}
+
+// AddressSender is extension.AddressSender.
+type AddressSender struct {
+	ID    string     `json:"id"`
+	Since *time.Time `json:"since,omitempty"`
+}
+
+// FromAddresses carries as. A secret address goes without its path whatever
+// the extension put there: only address.reveal answers with it.
+func FromAddresses(as []extension.DeliveryAddress) []DeliveryAddress {
+	var out []DeliveryAddress
+	for _, a := range as {
+		w := DeliveryAddress{Source: a.Source, Name: a.Name, Path: a.Path, Secret: a.Secret}
+		if a.Secret {
+			w.Path = ""
+		}
+		if a.Senders != nil {
+			senders := make([]AddressSender, 0, len(a.Senders))
+			for _, s := range a.Senders {
+				x := AddressSender{ID: s.ID}
+				if !s.Since.IsZero() {
+					since := s.Since.UTC()
+					x.Since = &since
+				}
+				senders = append(senders, x)
+			}
+			w.Senders = &senders
+		}
+		out = append(out, w)
+	}
+	return out
+}
+
+// Extension is a in the public contract. A secret address loses any path a
+// package not built on an SDK sent with it, so no listing carries one.
+func (a DeliveryAddress) Extension() extension.DeliveryAddress {
+	out := extension.DeliveryAddress{Source: a.Source, Name: a.Name, Path: a.Path, Secret: a.Secret}
+	if a.Secret {
+		out.Path = ""
+	}
+	if a.Senders != nil {
+		out.Senders = make([]extension.AddressSender, 0, len(*a.Senders))
+		for _, s := range *a.Senders {
+			x := extension.AddressSender{ID: s.ID}
+			if s.Since != nil {
+				x.Since = *s.Since
+			}
+			out.Senders = append(out.Senders, x)
+		}
+	}
+	return out
+}
+
+// AddressRevealParams ask for the path of an address address.list marked
+// secret, for an admin who asked to see it.
+type AddressRevealParams struct {
+	Source string `json:"source"`
+	Name   string `json:"name,omitempty"`
+}
+
+// AddressRevealResult is that path, which is a secret.
+type AddressRevealResult struct {
+	Path string `json:"path"`
+}
+
 // Resource providers.
 
 type ResourceOwner struct {

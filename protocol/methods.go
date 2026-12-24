@@ -82,6 +82,8 @@ var Methods = []Method{
 	{Name: "ingress.push", Direction: HostToExtension, Provides: "extensions.ingress", Contract: []string{"extension.Ingress.Push", "extension.Ingress.Spec"}},
 	{Name: "ingress.reconcile", Direction: HostToExtension, Provides: "extensions.ingress", Contract: []string{"extension.Ingress.Reconcile"}},
 	{Name: "webhook.handle", Direction: HostToExtension, Provides: "webhooks", Contract: []string{"host:<extension>.WebhookHandler (verify, then push)"}},
+	{Name: "address.list", Direction: HostToExtension, Provides: "addresses", Contract: []string{"extension.AddressProvider.DeliveryAddresses", "extension.DeliveryAddress", "extension.AddressSender"}},
+	{Name: "address.reveal", Direction: HostToExtension, Provides: "addresses", Contract: []string{"extension.AddressRevealer.RevealAddress"}},
 	{Name: "ingress.deliver", Direction: ExtensionToHost, Provides: "extensions.ingress", Contract: []string{"host:push func (runtime Ingress.Push, acknowledged after durable acceptance)"}},
 
 	// Routing and work kinds.

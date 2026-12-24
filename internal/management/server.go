@@ -105,6 +105,10 @@ type Options struct {
 	// prefixed by. GET /events?with=description asks them within the
 	// provider timeout and the view deadline, as Annotators. Optional.
 	Describers func() map[string]extension.EventDescriber
+	// Addresses are the extensions that say where outside services send
+	// what their entries take, by name, which their sources are prefixed
+	// by. GET /addresses asks them as Annotators. Optional.
+	Addresses func() map[string]AddressProvider
 	// Actions returns the extension action providers of a scope by
 	// provider name (an extension entry or package). Optional.
 	Actions func(ctx context.Context, scope domain.ID) map[string]extension.ActionProvider
@@ -645,6 +649,8 @@ var routes = []route{
 	{"GET", []string{"work", "*", "config-candidate"}, targetDaemon, false, false, respond((*Server).configCandidate)},
 	{"GET", []string{"pages"}, targetDaemon, false, false, respond((*Server).listPages)},
 	{"GET", []string{"extensions"}, targetAny, false, false, respond((*Server).listExtensions)},
+	{"GET", []string{"addresses"}, targetList, false, false, respond((*Server).listAddresses)},
+	{"POST", []string{"addresses", "*", "reveal"}, targetDaemon, true, false, accept((*Server).revealAddress)},
 	{"GET", []string{"scopes", "*", "panels"}, targetScope, false, false, respond((*Server).listScopePanels)},
 	{"GET", []string{"scopes", "*", "route", "samples"}, targetScope, false, false, respond((*Server).routeSamples)},
 	{"GET", []string{"events"}, targetList, false, false, respond((*Server).listEvents)},
@@ -724,6 +730,7 @@ var listFilters = map[string][]string{
 	"artifacts":   {"work_id", "execution_id", "kind"},
 	"runs":        {"scope_id", "work_id", "state", "executor_binding", "executor", "work_kind", "outcome", "sort"},
 	"audit":       {"after"},
+	"addresses":   {"scope_id"},
 }
 
 // APIRoute is one management API route as the HTTP API reference lists it:
@@ -757,9 +764,9 @@ func APIRoutes() []APIRoute {
 		switch {
 		case rt.idem:
 			e.IdempotencyKey = "required"
-		case rt.pattern[0] == "secrets":
-			// Storing or removing a secret is idempotent by itself, and
-			// nothing about the request is kept for replay.
+		case rt.pattern[0] == "secrets", rt.pattern[0] == "addresses":
+			// Storing, removing or revealing a secret is idempotent by
+			// itself, and nothing about the request is kept for replay.
 		case rt.mutation:
 			e.IdempotencyKey = "optional"
 		}
@@ -795,7 +802,7 @@ func routePath(rt *route) string {
 // the audit ledger,
 // listing or issuing operators' credentials, listing or trusting issuers or changing a group
 // table, installing a release of the daemon's binary, asking for a backup
-// bundle, and every secrets
+// bundle, being shown a delivery address that may be secret, and every secrets
 // route, listing included, need admin; every other control needs operate. Revoking another
 // operator's credential needs admin too, which revoke checks itself.
 //
@@ -820,7 +827,7 @@ func requiredRole(rt *route, parts []string, query url.Values) string {
 	switch path {
 	case "scopes/*/route/trace", "config/validate":
 		return RoleView
-	case "config/apply", "auth/issuers/*", "releases/install", "backups":
+	case "config/apply", "auth/issuers/*", "releases/install", "backups", "addresses/*/reveal":
 		return RoleAdmin
 	case "config/includes/*/apply":
 		return RoleConfigure

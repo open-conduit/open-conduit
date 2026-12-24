@@ -229,6 +229,7 @@ type Host struct {
 	secrets     map[secretKey]map[string]string
 	unresolved  map[secretKey][]extension.UnresolvedSecret
 	sources     map[string]protocol.SourceDecl
+	webhooks    []string
 	writers     map[string]*writer
 	artifacts   []Artifact
 	// files are the files the caller holds (File), and reading those the
@@ -459,6 +460,7 @@ func (h *Host) Configure(ctx context.Context, p protocol.ConfigureParams) (proto
 	for _, s := range out.Sources {
 		h.sources[s.Name] = s
 	}
+	h.webhooks = out.WebhookPaths
 	h.kvVersion = out.KVVersion
 	return out, nil
 }
@@ -782,6 +784,69 @@ func (h *Host) TaskWakes() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.taskWakes)
+}
+
+// Addresses are where outside services send what the configured entries take
+// (address.list). It fails for one the host would drop: a source the last
+// configure didn't register, a path it doesn't serve, or one listed twice.
+func (h *Host) Addresses(ctx context.Context) ([]extension.DeliveryAddress, error) {
+	var out protocol.AddressListResult
+	if err := h.conn.Call(ctx, "address.list", struct{}{}, &out); err != nil {
+		return nil, err
+	}
+	var as []extension.DeliveryAddress
+	for _, w := range out.Addresses {
+		if w.Secret && w.Path != "" {
+			return nil, fmt.Errorf("sdktest: the secret address of %s is listed with its path", w.Source)
+		}
+		a := w.Extension()
+		if err := a.Validate(); err != nil {
+			return nil, err
+		}
+		if slices.ContainsFunc(as, func(o extension.DeliveryAddress) bool { return o.Source == a.Source && o.Name == a.Name }) {
+			return nil, fmt.Errorf("sdktest: the address %q of %s is listed twice", a.Name, a.Source)
+		}
+		if err := h.checkAddress(a.Source, a.Path, a.Secret); err != nil {
+			return nil, err
+		}
+		as = append(as, a)
+	}
+	return as, nil
+}
+
+// RevealAddress is the path of an address listed as secret, as an admin is
+// shown it (address.reveal).
+func (h *Host) RevealAddress(ctx context.Context, source, name string) (string, error) {
+	var out protocol.AddressRevealResult
+	if err := h.conn.Call(ctx, "address.reveal", protocol.AddressRevealParams{Source: source, Name: name}, &out); err != nil {
+		return "", err
+	}
+	if err := h.checkAddress(source, out.Path, false); err != nil {
+		return "", err
+	}
+	return out.Path, nil
+}
+
+// checkAddress holds an address to what the last configure result declared.
+func (h *Host) checkAddress(source, path string, secret bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, ok := h.sources[source]; !ok {
+		return fmt.Errorf("sdktest: an address names %s, which the last configure didn't register", source)
+	}
+	if secret {
+		return nil
+	}
+	at, err := extension.AddressPath(path)
+	if err != nil {
+		return err
+	}
+	for _, p := range h.webhooks {
+		if at == p || strings.HasPrefix(at, p+"/") {
+			return nil
+		}
+	}
+	return fmt.Errorf("sdktest: the address of %s is not under a webhook path the extension serves", source)
 }
 
 // Check runs a doctor check (shallow, with an empty configuration view).

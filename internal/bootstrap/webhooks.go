@@ -133,6 +133,13 @@ type webhookState struct {
 	forwardUnreported int
 }
 
+// address is the listener's current public address, "" while it has none.
+func (h *webhookState) address() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.public
+}
+
 // staticTunnel is settings.webhooks' tunnel for a public URL the operator
 // already routes to the listener (public_url): the host publishes it, and no
 // package runs.

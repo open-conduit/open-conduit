@@ -274,6 +274,10 @@ type Provides struct {
 	// needs webhooks and is at most MaxWebhookBodyBytes, the host's own
 	// bound, so a package can't ask for an unbounded read.
 	WebhookMaxBytes int64 `json:"webhook_max_bytes,omitempty"`
+	// Addresses marks an extension that says where outside services send
+	// what its entries take, and who is connected (address.list,
+	// address.reveal; extension.AddressProvider). It needs webhooks.
+	Addresses bool `json:"addresses,omitempty"`
 	// Exporters marks a telemetry exporter (telemetry.export).
 	Exporters bool `json:"exporters,omitempty"`
 	// Checks are doctor checks; Deep checks run only with secrets.
@@ -1179,6 +1183,9 @@ func (m Manifest) Validate() error {
 	case p.WebhookMaxBytes > 0 && !p.Webhooks:
 		fail("webhook_max_bytes requires webhooks")
 	}
+	if p.Addresses && !p.Webhooks {
+		fail("addresses requires webhooks")
+	}
 	for _, r := range p.Routes {
 		ident("route handler", r.Handler)
 		fieldDecls("route handler", r.Handler, r.Fields, false)
@@ -1478,6 +1485,7 @@ func (m Manifest) Enabled() []string {
 	set("extensions.ingress", ingress)
 	set("extensions.sandbox", slices.ContainsFunc(p.Extensions, func(x ExtensionDecl) bool { return x.Sandbox != "" }))
 	set("webhooks", p.Webhooks)
+	set("addresses", p.Addresses)
 	set("families", len(p.Families) > 0)
 	set("routes", len(p.Routes) > 0)
 	for _, r := range p.Routes {

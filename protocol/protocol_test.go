@@ -40,6 +40,8 @@ var useCases = map[string][]string{
 	"ingress.push":                {"github", "slack", "linear", "jira", "bitbucket", "schedule"},
 	"ingress.reconcile":           {"github", "slack", "linear", "jira", "bitbucket", "schedule"},
 	"webhook.handle":              {"github", "slack", "linear", "jira", "bitbucket", "schedule"},
+	"address.list":                {"github", "slack", "linear", "jira", "bitbucket", "schedule"},
+	"address.reveal":              {"schedule"},
 	"ingress.deliver":             {"slack"},
 	"route.match":                 {"github", "slack", "linear", "jira", "bitbucket", "schedule", "introspection"},
 	"route.samples":               {"slack"},
@@ -382,7 +384,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.Operations = append(m.Provides.Operations, protocol.OperationDecl{Name: "chat.wait", Kind: protocol.OperationWait}, protocol.OperationDecl{Name: "chat.note", Kind: protocol.OperationEmit, Commit: true})
 	m.Provides.DependencyFilter, m.Provides.RunEnvironment, m.Provides.ConfigCandidate, m.Provides.OperationGate, m.Provides.StartGate = true, true, true, true, true
 	m.Provides.Pages = []protocol.PageDecl{{ID: "chat", Title: "Chat", Entry: "chat", WorkKind: "chat.conversation", Start: "start", Compose: []string{"message"}, Route: "chat"}}
-	m.Provides.Routes[0].Samples = true
+	m.Provides.Routes[0].Samples, m.Provides.Addresses = true, true
 	m.Provides.Targets, m.Provides.SegmentEnd = []string{"chat"}, true
 	m.Provides.Sandboxes = []protocol.SandboxDecl{{Type: "chat-jail"}}
 	m.Provides.Extensions[0].Sandbox = protocol.EntrySandboxOptional
@@ -470,6 +472,7 @@ func TestManifestRejections(t *testing.T) {
 		"webhook limit over bound":      {`"webhooks": true,`, `"webhooks": true, "webhook_max_bytes": ` + strconv.Itoa(protocol.MaxWebhookBodyBytes+1) + `,`},
 		"webhook limit negative":        {`"webhooks": true,`, `"webhooks": true, "webhook_max_bytes": -1,`},
 		"webhook limit, no webhooks":    {`"webhooks": true,`, `"webhook_max_bytes": 1024,`},
+		"addresses, no webhooks":        {`"webhooks": true,`, `"addresses": true,`},
 		"kinds without routes":          {`"routes": [{"handler": "chat", "config": true}],`, ``},
 		"duplicate permission":          {`"name": "chat"`, `"name": "chat", "permissions": ["probes", "probes"]`},
 		"setting type":                  {`"ingress": true}`, `"ingress": true, "settings": [{"field": "team", "type": "object"}]}`},

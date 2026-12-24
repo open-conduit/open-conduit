@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { test } from "node:test";
 import { Code, OperationError, ProtocolError } from "./errors.ts";
-import { extension, type Extension } from "./extension.ts";
+import { extension, type Extension, type SourceAddress } from "./extension.ts";
 import { text } from "./host.ts";
 import { t } from "./schema.ts";
 import { TestClock, testHost, testStart } from "./testing.ts";
@@ -211,6 +211,110 @@ test("a signed webhook is delivered through push and accepted once; a retry adds
   );
   assert.equal((await host.webhook("/desk/s9", req)).status, 404);
   assert.equal(host.events().length, 1);
+});
+
+/** A mailbox whose URL ends in a token, beside one whose sender signs. */
+function mailbox(
+  addresses: (source: string) => SourceAddress[],
+  path = (source: string) => `/${source}/tok`,
+): Extension {
+  return extension("mail", { version: "0.1.0" }).ingressType("mail", {
+    config: t.object({}),
+    families: [{ type: "mail.received", re_derivable: true }],
+    sources: (entries) =>
+      entries.map((e) => ({
+        name: `mail/${e.scopeId}`,
+        namespace: "mail",
+        scopeId: e.scopeId,
+        intervalSeconds: 60,
+        webhook: e.scopeId !== "polled",
+      })),
+    webhook: () => ({ status: 202 }),
+    addresses: (source) => addresses(source.name),
+    reveal: async (source, name, { host }) => {
+      if (name !== "in") throw new ProtocolError(Code.NotFound, "no such box");
+      const { hook } = await host.secrets(source.scopeId, ["hook"]);
+      if (!hook) throw new OperationError("secret_unavailable", "no secret");
+      return path(source.name);
+    },
+  });
+}
+
+const mailEntries = ["s1", "polled"].map((scope_id) => ({
+  scope_id,
+  type: "mail",
+  config: {},
+}));
+
+test("a source says where to send, and a secret address is shown only when asked for", async (t) => {
+  const ext = mailbox(() => [
+    { name: "in", secret: true, senders: [] },
+    { name: "signed", senders: [{ id: "list-1", since: testStart }] },
+    { name: "team", path: "/mail/s1/team?x=1" },
+  ]);
+  assert.equal(ext.manifest.provides.addresses, true);
+  const host = await testHost(ext, { secrets: { s1: { hook: "hush" } } });
+  t.after(() => host.close());
+  await host.configure(mailEntries);
+  // The source that takes no webhook has no address.
+  assert.deepEqual(await host.addresses(), [
+    { source: "mail/s1", name: "in", secret: true, senders: [] },
+    {
+      source: "mail/s1",
+      name: "signed",
+      path: "/mail/s1",
+      senders: [{ id: "list-1", since: testStart }],
+    },
+    { source: "mail/s1", name: "team", path: "/mail/s1/team?x=1" },
+  ]);
+  assert.equal(await host.revealAddress("mail/s1", "in"), "/mail/s1/tok");
+  for (const [source, name] of [
+    ["mail/s1", "other"],
+    ["mail/polled", "in"],
+    ["mail/gone", "in"],
+  ] as const)
+    await assert.rejects(host.revealAddress(source, name), ProtocolError);
+});
+
+test("an address the host would drop fails the test host, and a secret one never carries its path", async (t) => {
+  const listing = async (a: SourceAddress[]) => {
+    const host = await testHost(mailbox(() => a));
+    t.after(() => host.close());
+    await host.configure(mailEntries);
+    return host.addresses();
+  };
+  assert.deepEqual(await listing([{ secret: true, path: "/mail/s1/tok" }]), [
+    { source: "mail/s1", secret: true },
+  ]);
+  await assert.rejects(listing([{ path: "/mail/other" }]));
+  await assert.rejects(listing([{}, {}]));
+
+  const host = await testHost(
+    mailbox(
+      () => [{ name: "in", secret: true }],
+      () => "/elsewhere/tok",
+    ),
+    { secrets: { s1: { hook: "hush" } } },
+  );
+  t.after(() => host.close());
+  await host.configure(mailEntries);
+  await assert.rejects(
+    host.revealAddress("mail/s1", "in"),
+    (e: unknown) => e instanceof Error && !e.message.includes("tok"),
+  );
+});
+
+test("addresses needs a webhook", () => {
+  assert.throws(
+    () =>
+      extension("mail", { version: "0.1.0" }).ingressType("mail", {
+        config: t.object({}),
+        families: [{ type: "mail.received", re_derivable: true }],
+        sources: () => [],
+        addresses: () => [],
+      }),
+    /addresses needs webhook/,
+  );
 });
 
 test("reconcileAll reads a source to its last page", async (t) => {
