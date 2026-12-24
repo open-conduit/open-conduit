@@ -347,7 +347,11 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 			},
 			Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				// Dial the addresses checked, never the name again.
-				return g.dial(ctx, network, addrs)
+				c, err := g.dial(ctx, network, addrs)
+				if err != nil {
+					return nil, err
+				}
+				return &askFirst{Conn: c, asked: make(chan struct{})}, nil
 			}, Proxy: nil, ResponseHeaderTimeout: 5 * time.Minute},
 			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 				http.Error(w, "open-conduit gateway: "+err.Error(), http.StatusBadGateway)
@@ -357,6 +361,34 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "open-conduit gateway: send CONNECT or an absolute http:// URL", http.StatusBadRequest)
 	}
+}
+
+// askFirst is a connection to a server whose reads wait for the first
+// write. A server may answer before it has read the request (one shedding
+// load sends its 503 as soon as it accepts), and http.Transport drops a
+// connection that has an answer on it before the request is under way, so
+// the client would get the gateway's 502 in place of the server's answer.
+type askFirst struct {
+	net.Conn
+	once  sync.Once
+	asked chan struct{}
+}
+
+func (c *askFirst) ask() { c.once.Do(func() { close(c.asked) }) }
+
+func (c *askFirst) Read(b []byte) (int, error) {
+	<-c.asked
+	return c.Conn.Read(b)
+}
+
+func (c *askFirst) Write(b []byte) (int, error) {
+	c.ask()
+	return c.Conn.Write(b)
+}
+
+func (c *askFirst) Close() error {
+	c.ask()
+	return c.Conn.Close()
 }
 
 func (g *Gateway) tunnel(w http.ResponseWriter, r *http.Request, addrs []string) {
