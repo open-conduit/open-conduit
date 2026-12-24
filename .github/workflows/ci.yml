@@ -413,7 +413,11 @@ jobs:
   # The snapshot is the release's build at another version, so the build
   # cache this job saves on main is the one a release starts from
   # (release.yml), and the cross-build job. It saves before the image is
-  # built, which adds nothing to it.
+  # built, which adds nothing to it. This job saves, not the cross-build,
+  # though that one has the time to: from the cache the cross-build leaves,
+  # the snapshot was measured to build 83 MB more and take 52 s where it
+  # takes 40, on every run; from this job's, the cross-build builds 55 MB
+  # more, and is still the shorter of the two.
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
