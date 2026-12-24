@@ -215,11 +215,24 @@ func TestSlackButtonPressesOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	stop, _ := json.Marshal(map[string]string{"w": "work-1"})
-	seen := len(p.fake.Ephemerals())
+	// What Bob has been told, and not how many messages there are by now.
+	// The retried press above tells Alice its outcome a second time, after
+	// Act has counted it, so that message can still be on its way: counted
+	// here it would be taken for Bob's, or land with his so that the count
+	// is never one more than it was.
+	toldBob := func() []string {
+		var texts []string
+		for _, e := range p.fake.Ephemerals() {
+			if e.User == slBob {
+				texts = append(texts, e.Text)
+			}
+		}
+		return texts
+	}
 	p.press("app/interactivity", slSecret, p.fake.Press(slChannel, root, prompt, slBob, "oc_stop", string(stop)), now)
-	p.settle("bob's stop", func() bool { return len(p.fake.Ephemerals()) == seen+1 })
-	if eph := p.fake.Ephemerals(); eph[seen].User != slBob || !strings.Contains(eph[seen].Text, "not one of the people who may stop") {
-		t.Fatalf("bob's stop: %+v", eph[seen])
+	p.settle("bob's stop", func() bool { return len(toldBob()) > 0 })
+	if told := toldBob(); len(told) != 1 || !strings.Contains(told[0], "not one of the people who may stop") {
+		t.Fatalf("bob's stop: %q", told)
 	}
 	p.press("app/interactivity", slSecret, p.fake.Press(slChannel, root, prompt, slAlice, "oc_stop", string(stop)), now)
 	p.settle("alice's stop", func() bool { p.mu.Lock(); defer p.mu.Unlock(); return len(p.cancels) == 1 })
