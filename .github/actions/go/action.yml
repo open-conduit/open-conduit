@@ -6,8 +6,9 @@ description: >-
   jobs build different things (-race, tags, the release's flags), so there
   are several caches, each saved by one job and restored by every job that
   builds the same things: unit also serves the PostgreSQL store's and
-  daemon's tests, integration the PostgreSQL drills, and release (saved by
-  the release-snapshot job) the cross-build and the release itself.
+  daemon's tests, integration the PostgreSQL and replication drills, and
+  release (saved by the release-snapshot job) the cross-build and the
+  release itself.
   setup-go's one shared key went to whichever job saved first, often one
   that built almost nothing. Jobs save with actions/cache/save and the key
   and paths this action outputs, on pushes to main only, so pull requests

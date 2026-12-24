@@ -128,7 +128,10 @@ jobs:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
   # The supported WAL replication setup, against a real daemon and the pinned
-  # Litestream.
+  # Litestream. It keeps no build cache: the drill is one of the integration
+  # tests, so it restores that job's, which has the test binary and the
+  # daemon. What that leaves is Litestream, built in about half a minute:
+  # kept, it was most of a 570 MB cache on every push.
   replication:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -136,16 +139,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
-        id: go
         with:
-          cache: replication
+          cache: integration
       - run: make drill-replication
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
-        with:
-          path: ${{ steps.go.outputs.paths }}
-          key: ${{ steps.go.outputs.key }}
-  # The PostgreSQL store against the shared storage suite, on a throwaway server.
   # The PostgreSQL tests are three runners, each with a server of its own:
   # one job ran them in turn and took eight minutes. None keeps a build
   # cache. The store's tests and bootstrap's build what the unit tests
