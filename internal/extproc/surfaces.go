@@ -920,7 +920,11 @@ func (p *remoteContainer) Reattach(ctx context.Context, ref extension.ContainerR
 }
 
 func (p *remoteContainer) Remove(ctx context.Context, ref extension.ContainerRef) error {
-	return p.r.p.Call(ctx, "container_provider.remove", protocol.ContainerProviderRefParams{Type: p.typ, Ref: protocol.FromContainerRef(ref)}, nil)
+	err := p.r.p.Call(ctx, "container_provider.remove", protocol.ContainerProviderRefParams{Type: p.typ, Ref: protocol.FromContainerRef(ref)}, nil)
+	if err == nil && p.r.p.o.ContainerRemoved != nil {
+		p.r.p.o.ContainerRemoved(p.typ, ref)
+	}
+	return err
 }
 
 func (t *remoteTunnel) Run(ctx context.Context, run extension.TunnelRun, publish func(string)) error {
