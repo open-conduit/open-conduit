@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -465,3 +466,54 @@ func TestDefaultRoutes(t *testing.T) {
 		t.Error("a missing table gave routes")
 	}
 }
+
+// TestProxyEarlyAnswer: a server that answers as soon as it is connected
+// to, before it has read the request (one shedding load with a 503, say),
+// has its answer passed on, never replaced by the gateway's own 502.
+func TestProxyEarlyAnswer(t *testing.T) {
+	// In memory, so that many requests don't use up the local ports.
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		c, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			_, _ = io.WriteString(server, "HTTP/1.0 503 Service Unavailable\r\nContent-Length: 4\r\n\r\nbusy")
+			_, _ = http.ReadRequest(bufio.NewReader(server))
+		}()
+		// Hand the connection over with the answer already on it, which is
+		// when the transport is most likely to read it too soon.
+		b := bufio.NewReader(c)
+		_, err := b.Peek(1)
+		return peeked{c, b}, err
+	}
+	resolve := func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("203.0.113.7")}, nil }
+	g := start(t, Options{Allow: []string{"busy.test"}, Dial: dial, Resolve: resolve})
+	u, err := url.Parse("http://" + g.ProxyAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(u)}, Timeout: 10 * time.Second}
+	wrong := map[string]int{}
+	const n = 3000 // each loses the race only now and then
+	for range n {
+		res, err := client.Get("http://busy.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != http.StatusServiceUnavailable || string(body) != "busy" {
+			wrong[fmt.Sprintf("%d %s", res.StatusCode, body)]++
+		}
+	}
+	if len(wrong) > 0 {
+		t.Errorf("of %d requests, want the server's 503 for all, got %v", n, wrong)
+	}
+}
+
+// peeked is a connection some of whose bytes are already buffered.
+type peeked struct {
+	net.Conn
+	b *bufio.Reader
+}
+
+func (p peeked) Read(b []byte) (int, error) { return p.b.Read(b) }
