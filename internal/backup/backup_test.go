@@ -437,10 +437,12 @@ func liveHolds(ctx context.Context, db storage.Database) ([]storage.Entry, error
 }
 
 // heldReads is an artifact store that records, at each read, whether a
-// retention hold was committed then.
+// retention hold was committed then. A backup reads several artifacts at
+// once, so the record is locked.
 type heldReads struct {
 	storage.ArtifactStore
 	db    storage.Database
+	mu    sync.Mutex
 	reads []int
 }
 
@@ -449,8 +451,17 @@ func (h *heldReads) Open(ctx context.Context, ref storage.ArtifactRef) (io.ReadC
 	if err != nil {
 		return nil, err
 	}
+	h.mu.Lock()
 	h.reads = append(h.reads, len(rows))
+	h.mu.Unlock()
 	return h.ArtifactStore.Open(ctx, ref)
+}
+
+// held is how many holds were committed at each read so far.
+func (h *heldReads) held() []int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.reads)
 }
 
 // A backup commits its retention hold before the snapshot, keeps it while
@@ -519,8 +530,8 @@ func TestBackupHoldsRetentionWhileItCopies(t *testing.T) {
 	if err = Create(ctx, filepath.Join(root, "held"), nil, sqlite.Name, db, files, "test-build", retention); err != nil {
 		t.Fatal(err)
 	}
-	if heldAtSnapshot != 1 || len(files.reads) != 2 || files.reads[0] != 1 || files.reads[1] != 1 {
-		t.Fatalf("hold at the snapshot %d, at each read %v; want 1 throughout", heldAtSnapshot, files.reads)
+	if reads := files.held(); heldAtSnapshot != 1 || !slices.Equal(reads, []int{1, 1}) {
+		t.Fatalf("hold at the snapshot %d, at each read %v; want 1 throughout", heldAtSnapshot, reads)
 	}
 	if rows, err := liveHolds(ctx, db); err != nil || len(rows) != 0 {
 		t.Fatalf("hold left after the backup: %v %v", rows, err)
