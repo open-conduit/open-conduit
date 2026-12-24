@@ -1,9 +1,11 @@
 ---
 title: Incidents and errors
-description: Turn a PagerDuty incident or a Sentry issue into triage Work that gathers context, files the fix and reports back, and completes when the incident resolves.
+description: Turn a PagerDuty incident or a Sentry issue into triage Work that gathers context, files the fix and reports back, and file CloudWatch alarms as issues.
 ---
 
-When something breaks in production, an agent can do the first pass of triage: read the alert and the stack trace, find the commit Sentry suspects, file an issue for the fix, and tell the responders what it found on the incident. Two installed packages bring the alerts in:
+When something breaks in production, an agent can do the first pass of triage: read the alert and the stack trace, find the commit Sentry suspects, file an issue for the fix, and tell the responders what it found on the incident.
+
+For AWS alarms, go to [CloudWatch alarms](#cloudwatch-alarms): one command sets up an agent that files each one as an issue. The rest of this page is about PagerDuty and Sentry. Two installed packages bring their alerts in:
 
 - **`pagerduty`** opens Work for each triggered incident. The incident's later status changes reach that Work, which completes once the incident resolves.
 - **`sentry`** opens Work for each new or regressed Sentry issue, or when one of your issue alert rules fires. Alerts on an issue that already has Work go to that Work, so a burst of alerts is triaged once.
@@ -156,5 +158,69 @@ The writes only reach the incident or issue the Work was opened for. Another Wor
 - **The entry's projects are a limit.** With `projects` set, alerts from other projects are dropped, and `sentry.issue.view` refuses an issue outside them, even though the token can read the whole organization.
 - **Sentry lists recent issues.** Reconcile reads what Sentry's issue list returns, which by default leaves out issues not seen for a while. An open issue that drops off is reported as absent, and a route doesn't open Work for that.
 - **Metric alerts and other resources are ignored.** Only issue webhooks and issue alert rules come in.
+
+## CloudWatch alarms
+
+The `sns` package takes CloudWatch alarms from the SNS topic your team already sends them to. When an alarm fires, an agent files an issue in the project you choose, where whatever works issues picks it up. If an issue about the alarm is already open, the agent comments on it instead. When the alarm clears, it says so on the issue.
+
+The package comes with the release and needs no AWS credentials. You need a scope with a GitHub repository to file in, and an HTTPS address AWS can reach, such as a tunnel's: see [webhooks](../../guides/configuration/#webhooks).
+
+1. **Add the source**, naming the scope to file issues in, here `web`:
+
+   ```sh
+   open-conduit init sns --file-in web
+   ```
+
+   It adds a scope called `alarms` and stores a random secret for its URL. If the daemon has run before, activate the change with `open-conduit config apply`.
+
+2. **Copy the URL.** With the daemon running, `open-conduit doctor --check-secrets` prints it under `sns-urls`. Keep it private: anyone who has it can send alarms from a topic of their own.
+
+3. **Subscribe your topic to it.** In the SNS console, choose **Subscriptions**, then **Create subscription**. Give the topic's ARN, the protocol **HTTPS** and the URL as the endpoint, and leave raw message delivery off. Or use the AWS CLI:
+
+   ```sh
+   aws sns subscribe \
+     --topic-arn arn:aws:sns:eu-west-1:123456789012:alarms \
+     --protocol https \
+     --notification-endpoint https://hooks.example.com/sns/alarms/cloudwatch/TOKEN \
+     --attributes '{"DeliveryPolicy": "{\"healthyRetryPolicy\": {\"numRetries\": 50, \"minDelayTarget\": 60, \"maxDelayTarget\": 60}}"}'
+   ```
+
+   The delivery policy has SNS try again each minute for 50 minutes when it can't reach you. For a subscription you made in the console, set it with `aws sns set-subscription-attributes` and `--attribute-name DeliveryPolicy`.
+
+The subscription is confirmed by itself. `open-conduit doctor` then names the topic under `sns`, and the package's log says so too. To try it, set one of the topic's alarms off:
+
+```sh
+aws cloudwatch set-alarm-state --alarm-name NAME --state-value ALARM --state-reason "Testing"
+```
+
+### What to expect from alarms
+
+- **The alarm's description leads the issue**, so it is the place to write what to do about the alarm.
+- **An alarm has one Work at a time.** If it fires again after that Work has finished, it starts new Work.
+- **The agent only hears an alarm clear if the alarm sends it.** Add the topic to the alarm's `OK` actions as well. The agent waits a week for it, or not at all when the alarm has no `OK` action. It never closes the issue.
+- **An alarm sent while the daemon can't be reached can be lost.** Without the delivery policy above, SNS gives up after about a minute, and it never tries for more than an hour. Nothing catches up afterwards, because reading alarms from AWS would need credentials.
+- **Issues are filed on GitHub only.** An agent can't yet open a Linear or Jira issue from an alarm.
+- **Other notifications are kept but start nothing.** Topics also carry budgets, EventBridge events and plain text. To have an agent take them, add a route with `"handler": "sns"` and `"config": {"triggers": ["message"]}`, and a binding with your own instructions.
+- **To replace the URL**, change the stored secret (`alarms-sns`), then subscribe the topic to the new URL.
+
+The agent needs only the toolbelt, so it also runs on any [OpenAI-compatible endpoint](../../guides/chat-completions/), with no coding agent or container. Replace the `file` binding's `executor`, `requires` and `config`, and add your key as described there:
+
+```json
+{
+  "name": "file",
+  "executor": "chat-completions",
+  "requires": {"toolbelt": "sdk", "inject": true, "resume": true},
+  "operations": ["read_context", "wait", "declare_outcome",
+                 "github.issue.list", "github.issue.view", "github.issue.create", "github.issue.comment"],
+  "secret_names": ["openrouter"],
+  "config": {
+    "base_url": "https://openrouter.ai/api/v1",
+    "model": "openai/gpt-4o-mini",
+    "api_key_secret": "openrouter",
+    "playbook": "file-alarm",
+    "args": "web"
+  }
+}
+```
 
 [Extension packaging](../../architecture/extension-packaging/) describes how these packages are built, as a model for others such as Datadog.

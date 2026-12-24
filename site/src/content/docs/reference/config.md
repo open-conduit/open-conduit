@@ -766,6 +766,24 @@ Extension entry `config`:
 | `failure_replies` |  | {"enabled": true, "text": "…", "reasons": {"secret_unavailable": "…", "auth": "…", "no_credit": "…"}}: one reply in the thread for a person's message whose run failed and isn't tried again within a minute, by the failure's reason, else text |
 | `child_requests` | `false` | true shows the requests of a conversation's child Work (an approval, a question) in its thread, with buttons when a Slack person may answer |
 
+### Amazon SNS (`sns`)
+
+CloudWatch alarms from an SNS topic as Work, one for each alarm, with a playbook that files them as issues. Registers: extension, route.
+Set up with `open-conduit init sns`.
+
+Extension entry `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scope` |  | Required. the scope the entry is in |
+| `webhook_secret` |  | Required. names a selected scope secret, any long random value, that the token in the entry's URL is derived from; rotating it revokes the URL |
+
+Route `config`:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `triggers` | `["alarm"]` | what opens Work: alarm (a CloudWatch alarm going into ALARM) and message (any other notification, such as a budget's) |
+
 ### srt sandbox (`srt`)
 
 Runs a sandboxed binding's launches under Anthropic's sandbox runtime (srt), with the operator's filesystem and network policy. Registers: sandbox.

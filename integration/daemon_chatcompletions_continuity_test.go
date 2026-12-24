@@ -25,7 +25,8 @@ import (
 
 // chatEndpoint is a fake Chat Completions endpoint answering from a script,
 // one reply a request. The reply "hold" is never sent: the request stays in
-// flight until its sender goes.
+// flight until its sender goes. Doctor asking for its models isn't part of
+// the script.
 type chatEndpoint struct {
 	*httptest.Server
 	mu      sync.Mutex
@@ -36,6 +37,10 @@ type chatEndpoint struct {
 func newChatEndpoint(t *testing.T, replies ...string) *chatEndpoint {
 	e := &chatEndpoint{replies: replies}
 	e.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/models") {
+			_, _ = io.WriteString(w, `{"data":[]}`)
+			return
+		}
 		var body struct {
 			Messages []map[string]any `json:"messages"`
 		}

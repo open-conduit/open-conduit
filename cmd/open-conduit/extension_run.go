@@ -32,6 +32,7 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/sentry"
 	shellext "github.com/open-conduit/open-conduit/extensions/shell/pkg"
 	slackext "github.com/open-conduit/open-conduit/extensions/slack/pkg"
+	"github.com/open-conduit/open-conduit/extensions/sns"
 	srtext "github.com/open-conduit/open-conduit/extensions/srt/pkg"
 	sshext "github.com/open-conduit/open-conduit/extensions/ssh/pkg"
 	"github.com/open-conduit/open-conduit/extensions/tunnel"
@@ -82,6 +83,7 @@ var runnable = map[string]struct {
 	"sentry":           {sentry.Main, sentry.Manifest, nil, false},
 	"shell":            {shellext.Main, shellext.Manifest, nil, true},
 	"slack":            {slackext.Main, slackext.Manifest, slackext.Playbooks, true},
+	"sns":              {sns.Main, sns.Manifest, sns.Playbooks, true},
 	"srt":              {srtext.Main, srtext.Manifest, nil, true},
 	"ssh":              {sshext.Main, sshext.Manifest, nil, true},
 	"webhook":          {webhook.Main, webhook.Manifest, nil, true},

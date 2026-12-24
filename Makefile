@@ -408,7 +408,7 @@ protocol-prototype:
 # extension-run NAME`, #428), so it builds no executable of its own. The
 # examples, written as a third party would, ship their own binaries.
 PACKAGES_DIR ?= dist/packages
-RUNNABLE_PACKAGES = aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook
+RUNNABLE_PACKAGES = aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook sns
 # BUNDLED_PACKAGES are the runnable packages the release archive carries
 # (Bundled in cmd/open-conduit/extension_run.go); release-snapshot checks each.
 BUNDLED_PACKAGES = $(filter-out sentry pagerduty,$(RUNNABLE_PACKAGES))
@@ -569,7 +569,7 @@ certify: certify-packages
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
 
 certify-packages: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check
-	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook notes runner setup weather memvault jwks farm shelf steps signoff yard tally clerk window; do \
+	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook sns notes runner setup weather memvault jwks farm shelf steps signoff yard tally clerk window; do \
 		bin/open-conduit extension certify $(PACKAGES_DIR)/$$name --report $(PACKAGES_DIR)/$$name.certification.json; \
 	done
 
