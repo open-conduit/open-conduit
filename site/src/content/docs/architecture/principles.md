@@ -11,7 +11,7 @@ Neither is GitHub, Slack, a human, a shell command, or even an execution.
 They are participants in the lifecycle of Work.
 
 These principles are how we decide what belongs where.
-[The core in one page](../core/) describes the primitives that put them into practice, and the design decisions B01 to B11 record the rules that follow from them.
+[The core in one page](../core/) describes the primitives that put them into practice, and the design decisions B01 to B12 record the rules that follow from them.
 
 ## The philosophy in five sentences
 
