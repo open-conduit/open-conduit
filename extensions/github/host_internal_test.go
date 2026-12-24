@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // A registered entry's client follows its connection's applied config
@@ -92,6 +94,62 @@ func TestProjectionFailureNamesItsCause(t *testing.T) {
 		_ = x.project(context.Background())
 		if got := x.own.entries["a"].projection; got != c.want {
 			t.Errorf("%v: projection %q, want %q", c.err, got, c.want)
+		}
+	}
+}
+
+// emptyStore holds nothing.
+type emptyStore struct{ storage.Store }
+
+type emptyTx struct{ storage.Tx }
+
+func (emptyStore) Transact(_ context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
+	return fn(emptyTx{})
+}
+func (emptyTx) Get(string, string) ([]byte, error)           { return nil, storage.ErrNotFound }
+func (emptyTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
+
+// Each configure leaves registered the entries it names, and no other: one
+// removed, moved to another scope or pointed at another namespace is let go,
+// and one named as before is the same registration (#1284).
+func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
+	x := New()
+	if err := x.Start(context.Background(), inproc.Host{Store: emptyStore{}}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &protocol.ConnectionEntry{ID: "gh", Type: Type, Config: json.RawMessage(`{"api_url":"https://api.github.com"}`), Secrets: []string{"token"}}
+	at := func(scope, name, namespace string) protocol.ConfigEntry {
+		return protocol.ConfigEntry{ScopeID: scope, Type: Type, Name: name, Connection: conn,
+			Config: json.RawMessage(`{"namespace":"` + namespace + `","scope":"` + scope + `","repo":"octo/widgets"}`)}
+	}
+	unconnected := at("eng", "broken", "github/broken")
+	unconnected.Connection = nil
+	var kept *entry
+	for _, step := range []struct {
+		name    string
+		entries []protocol.ConfigEntry
+		want    string
+		failed  int
+	}{
+		{"two entries and one that can't register", []protocol.ConfigEntry{at("eng", "a", "github/a"), at("workspace", "b", "github/b"), unconnected}, "github/eng/a=github/a github/workspace/b=github/b", 1},
+		{"one removed, and the refused one with it", []protocol.ConfigEntry{at("eng", "a", "github/a")}, "github/eng/a=github/a", 0},
+		{"added back", []protocol.ConfigEntry{at("eng", "a", "github/a"), at("workspace", "b", "github/b")}, "github/eng/a=github/a github/workspace/b=github/b", 0},
+		{"moved to another scope", []protocol.ConfigEntry{at("eng", "a", "github/a"), at("web", "b", "github/b")}, "github/eng/a=github/a github/web/b=github/b", 0},
+		{"another namespace", []protocol.ConfigEntry{at("eng", "a", "github/a"), at("web", "b", "github/c")}, "github/eng/a=github/a github/web/b=github/c", 0},
+	} {
+		x.Configure(context.Background(), protocol.ConfigureParams{Entries: step.entries})
+		var got []string
+		for _, s := range x.Sources() {
+			got = append(got, s.Name+"="+s.Source.Namespace)
+		}
+		if strings.Join(got, " ") != step.want || len(x.own.failed) != step.failed {
+			t.Fatalf("%s: registered %v (failed %v), want %s", step.name, got, x.own.failed, step.want)
+		}
+		if kept == nil {
+			kept = x.own.entries["github/a"]
+		}
+		if x.own.entries["github/a"] != kept {
+			t.Fatalf("%s: an entry named as before was registered again", step.name)
 		}
 	}
 }
