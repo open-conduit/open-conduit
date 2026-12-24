@@ -249,6 +249,69 @@ func TestBridgeServesTheInprocContract(t *testing.T) {
 	}
 }
 
+// renewed is acme with a new adapter for its sources at each configure.
+type renewed struct {
+	*acme
+	configures int
+	served     []int // the configure whose adapter took each push
+}
+
+type renewedIngress struct {
+	ingress
+	x  *renewed
+	of int
+}
+
+func (i renewedIngress) Push(context.Context, extension.Source, extension.Delivery) (extension.PushResult, error) {
+	i.x.served = append(i.x.served, i.of)
+	return extension.PushResult{}, nil
+}
+
+func (x *renewed) Sources() []inproc.Source {
+	x.configures++
+	out := x.acme.Sources()
+	for i := range out {
+		out[i].Ingress = renewedIngress{x: x, of: x.configures}
+	}
+	return out
+}
+
+// A source declared again as before keeps its registration, and one the
+// extension stopped declaring is let go: its name then serves the adapter
+// declared under it next, not the one it had (#1284).
+func TestBridgeLetsGoOfASourceNoLongerDeclared(t *testing.T) {
+	x := &renewed{acme: &acme{}}
+	b, err := inprocsdk.New(x, base())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, h := context.Background(), sdktest.New(t, b.Extension())
+	entry := []protocol.ConfigEntry{{ScopeID: "eng", Type: "acme", Name: "plain", Config: json.RawMessage(`{}`)}}
+	push := func() error {
+		return h.Call(ctx, "ingress.push", protocol.IngressPushParams{Name: "acme/eng/plain", Source: protocol.FromSource(extension.Source{Namespace: "acme/plain", ScopeID: "eng"}),
+			Delivery: protocol.FromDelivery(extension.Delivery{ID: "d", ReceivedAt: time.Unix(1, 0)})}, nil)
+	}
+	for i, step := range []struct {
+		entries []protocol.ConfigEntry
+		served  int // the configure whose adapter takes a push, 0 for none
+	}{{entry, 1}, {entry, 1}, {nil, 0}, {entry, 4}} {
+		if _, err := h.Configure(ctx, protocol.ConfigureParams{Entries: step.entries}); err != nil {
+			t.Fatal(err)
+		}
+		x.served = nil
+		err := push()
+		if step.served == 0 {
+			if err == nil {
+				t.Fatalf("configure %d: a source no longer declared took a push", i+1)
+			}
+			continue
+		}
+		if err != nil || !slices.Equal(x.served, []int{step.served}) {
+			t.Fatalf("configure %d: served by %v (%v), want %d", i+1, x.served, err, step.served)
+		}
+	}
+}
+
 // A failed Start fails its configure and is tried again by the next one:
 // the extension is never configured, registered or served unstarted.
 func TestFailedStartIsRetried(t *testing.T) {
