@@ -319,9 +319,11 @@ type AttemptState struct {
 	StartCharge *StartCharge `json:",omitempty"`
 	// NoCapacity is the provider's refusal of this launch for capacity,
 	// until its claim is returned (holdForCapacity). CapacityRefusals is
-	// how many launches in a row were refused, for the backoff.
+	// how many launches in a row were refused, for the backoff, and
+	// CapacityRetryAt when the last of them was to be tried again.
 	NoCapacity       *extension.NoCapacityError `json:",omitempty"`
 	CapacityRefusals int                        `json:",omitempty"`
+	CapacityRetryAt  *time.Time                 `json:",omitempty"`
 	// TurnTimeout is the open segment's time limit, pinned when it began:
 	// the binding's timeout_seconds, else the runtime default. Deadline is
 	// the segment's start plus it; recovery keeps both.
@@ -2003,7 +2005,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			current.LaunchState = "running"
 			// A launch that got a container ends the Work's run of refusals.
 			if pin := current.ContainerPin(); pin != nil {
-				current.CapacityRefusals = 0
+				current.CapacityRefusals, current.CapacityRetryAt = 0, nil
 			}
 		}
 		return putAttemptState(tx, current)

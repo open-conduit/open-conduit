@@ -281,6 +281,14 @@ Its input goes back on the queue, its budget charge is returned and the Work is 
 
 The launch is tried again at the time the provider names, kept between 5 seconds and an hour, or else after a delay that doubles from 30 seconds to 5 minutes.
 Releasing the hold tries at once.
+
+A provider can say that its containers in use are why it has no room.
+Each time the daemon then removes one of that provider's containers, it tries the Work that has waited longest for one, without waiting for that time.
+
+- Work that can't start, or whose launch fails without a container, leaves the room to the next.
+- A try refused before its time neither lengthens the delay nor moves the time later.
+- The time still stands, for room that comes free where the daemon can't see it.
+
 The Work's history records `core.capacity.held` and `core.capacity.released`.
 
 The provider decides where a launch runs and when to scale.

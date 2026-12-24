@@ -77,7 +77,7 @@ const (
 	CodeContainerUnknown   = "container_unconfirmed"        // the container's state could not be confirmed (extension.ErrContainerUnconfirmed)
 	CodeSiteUnavailable    = "site_unavailable"             // a command couldn't be run at a placement (extension.ErrSiteUnavailable)
 	CodeSiteGone           = "site_gone"                    // the placement's machine is gone for good (extension.ErrSiteGone)
-	CodeNoCapacity         = "no_capacity"                  // a container provider has no room now; data.reset_at optional (extension.NoCapacityError)
+	CodeNoCapacity         = "no_capacity"                  // a container provider has no room now; data.reset_at and data.in_use optional (extension.NoCapacityError)
 	CodeRetryAfter         = "retry_after"                  // retryable executor limit; data.reset_at optional (extension.RetryHint)
 	CodeReentrant          = "reentrant_call"               // a callback was made while serving an in-transaction method
 	CodeOverloaded         = "overloaded"                   // too many requests in flight; retry later

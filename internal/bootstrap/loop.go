@@ -138,7 +138,7 @@ func (d *daemon) pollPass(ctx context.Context, c *components) {
 		d.report("poll", "", errorCode(err))
 	}
 	for _, a := range poll.Recovered {
-		d.attend(c, a, "")
+		d.attend(c, a, "", "")
 	}
 	for _, diag := range poll.Diagnostics {
 		d.report("poll", diag.ID, diag.Code)
@@ -525,6 +525,9 @@ func (d *daemon) admit(ctx context.Context, c *components) {
 }
 
 func (d *daemon) startReady(ctx context.Context) {
+	// First, so Work woken for a freed container is claimed in its place in
+	// the order, ahead of what has waited for less long.
+	d.wakeForFreed(ctx)
 	order := &runtime.StartOrder{}
 	var live map[domain.ID]bool
 	timed := map[string]bool{}
@@ -584,6 +587,7 @@ func (d *daemon) startReady(ctx context.Context) {
 			plan = p
 		}
 	}
+	waking := d.containers.waking
 	start := func(id domain.ID) {
 		// Load the generation immediately before each claim, so an attempt
 		// claimed after a reload returned pins the new generation.
@@ -592,10 +596,18 @@ func (d *daemon) startReady(ctx context.Context) {
 		order.Settle(id, err)
 		if err != nil {
 			d.report("start", id, errorCode(err), heldBy(err))
+			// With every slot taken no other Work could use a freed container
+			// either, so Work woken for one keeps its wake until it has a slot.
+			var full *runtime.CapacityError
+			if !errors.As(err, &full) || full.Scope != "" {
+				d.passWake(id)
+			}
 			return
 		}
 		d.clear("start", id)
-		d.attend(c, a, id)
+		provider := waking[id]
+		delete(waking, id)
+		d.attend(c, a, id, provider)
 	}
 	// New Work in a finish_first scope waits until the rest has been tried:
 	// by then the started Work still counted is what a limit held back.
@@ -621,6 +633,12 @@ func (d *daemon) startReady(ctx context.Context) {
 			continue
 		}
 		start(id)
+	}
+	// Work that stopped being ready since it was woken.
+	for id := range waking {
+		if !slices.Contains(order.Ready, id) {
+			d.passWake(id)
+		}
 	}
 	d.mu.Lock()
 	d.behind = behind
@@ -648,7 +666,8 @@ func (d *daemon) clearFinished(live map[domain.ID]bool) {
 // launch that takes many lease durations keeps it, launches the attempt
 // (a start's Run or Resume, a recovery's adoption or relaunch) and then
 // observes it. work is the Work a start claimed for ("" for a recovery),
-// which a failed launch is reported against.
+// which a failed launch is reported against. woken is the container provider
+// a freed container of which the Work was woken for, "" for none.
 //
 // A lost lease ends the hold's context, which stops a launch at once.
 // Losing authority to an end (cancel, deadline, a failed observation)
@@ -657,7 +676,7 @@ func (d *daemon) clearFinished(live map[domain.ID]bool) {
 // adopt or, when its launch had started nothing, to relaunch, as is one a
 // newer epoch already holds; daemon shutdown likewise only stops, leaving
 // the detached process for the next daemon to adopt.
-func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID) {
+func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken string) {
 	key := attemptKey{a.Lease.ExecutionID, a.Lease.Epoch}
 	d.mu.Lock()
 	if _, ok := d.inflight[key]; ok {
@@ -666,10 +685,12 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID) {
 	}
 	d.inflight[key] = a.Lease
 	d.mu.Unlock()
+	since := d.containers.freed.removals()
 	d.wg.Add(1)
 	go func() {
 		defer d.wg.Done()
 		defer func() {
+			d.settleWake(c, a.Lease.ExecutionID, woken, since)
 			d.mu.Lock()
 			delete(d.inflight, key)
 			// Attendance that ended with the shutdown leaves the attempt

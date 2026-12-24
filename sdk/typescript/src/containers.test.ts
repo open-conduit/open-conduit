@@ -19,7 +19,7 @@ import { dirname, join } from "node:path";
 import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import { connect as tlsConnect } from "node:tls";
-import { Code, ConfigError, ProtocolError } from "./errors.ts";
+import { Code, ConfigError, NoCapacityError, ProtocolError } from "./errors.ts";
 import {
   ContainerLabel,
   type ContainerSpec,
@@ -569,16 +569,16 @@ test("a refusal crosses with its code and words, and anything else as internal",
     p.siteRun("m9", { argv: ["/bin/true"] }),
     (err: ProtocolError) => err.code === Code.SiteUnavailable,
   );
+  let refusal: ProtocolError = new NoCapacityError("every machine is busy", {
+    resetAt: "2030-01-01T00:00:00Z",
+    inUse: true,
+  });
   const failing = extension("f", { version: "0.1.0" }).containerProvider("f", {
     plan: () => {
       throw new Error("the daemon's secret error text");
     },
     create: () => {
-      throw new ProtocolError(
-        Code.NoCapacity,
-        "every machine is busy",
-        "2030-01-01T00:00:00Z",
-      );
+      throw refusal;
     },
     signal: () => {},
     stop: () => {},
@@ -596,10 +596,19 @@ test("a refusal crosses with its code and words, and anything else as internal",
   );
   await assert.rejects(
     fp.create({ image, data: {} }, {}),
-    (err: ProtocolError) =>
+    (err: NoCapacityError) =>
+      err instanceof NoCapacityError &&
       err.code === Code.NoCapacity &&
       err.detail === "every machine is busy" &&
-      err.resetAt === "2030-01-01T00:00:00Z",
+      err.resetAt === "2030-01-01T00:00:00Z" &&
+      err.inUse,
+  );
+  // One that doesn't say containers in use are why never reads as if it did.
+  refusal = new ProtocolError(Code.NoCapacity, "the quota is used up");
+  await assert.rejects(
+    fp.create({ image, data: {} }, {}),
+    (err: NoCapacityError) =>
+      err instanceof NoCapacityError && err.resetAt === undefined && !err.inUse,
   );
   // A capability the type doesn't declare isn't served.
   await assert.rejects(

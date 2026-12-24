@@ -1061,7 +1061,7 @@ func (d *daemon) extensionOptions(f extproc.Found, paths extproc.Paths) extproc.
 	}
 	return extproc.Options{
 		StateDir: paths.State, LogDir: filepath.Dir(paths.Log), ExecutorDirs: executors, ResourceDirs: resources, ConfigDir: configDir,
-		ContainerDirs: containers, ContainerHost: containerHost, ContainerFormerHosts: formerHosts, Env: env,
+		ContainerDirs: containers, ContainerHost: containerHost, ContainerFormerHosts: formerHosts, ContainerRemoved: d.containerRemoved, Env: env,
 		Host:      protocol.HostInfo{Name: "open-conduit", Version: d.o.Version},
 		PassEnv:   func() []string { return d.packagePassEnv(name) },
 		Configure: func() protocol.ConfigureParams { return d.extensionConfigure(f.Manifest) },

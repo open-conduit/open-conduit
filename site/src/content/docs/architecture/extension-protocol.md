@@ -162,7 +162,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `container_unconfirmed` | The container's state couldn't be confirmed, with the reason. |
 | `site_unavailable` | A command couldn't be run at a placement, with the reason. |
 | `site_gone` | The placement's machine is gone for good, with the reason. It also counts as `site_unavailable`. |
-| `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. |
+| `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. `data.in_use` says the host's containers there are why, so the host asks again [as soon as it removes one](../execution-scheduling/#container-capacity). Leave it out for a reason a removal doesn't fix, such as a quota used up. |
 | `retry_after` | A retryable executor limit, with optional `data.reset_at`. It is the only code that crosses as a retry hint. Every other code is a plain refusal, so an executor's `not_adoptable` never delays its retry. |
 
 The protocol also has its own codes: `unsupported_protocol_version`, `method_not_found`, `unreadable_schema`, `kv_downgrade`, `reentrant_call`, `overloaded`, `cancelled`, `shutting_down` and `internal`.

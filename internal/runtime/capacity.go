@@ -26,6 +26,14 @@ import (
 // again. An operator's release tries again at once, and the Timer then finds
 // the hold gone and does nothing.
 //
+// When the provider said its containers in use were why, the hold names it
+// (Hold.Provider), and the host ends the hold of the Work that has waited
+// longest as soon as it removes one (WakeCapacity, #1294). The Timer stays
+// for room that comes free where the host can't see it. A try made before the
+// Timer was due, by a wake or an operator, isn't one the backoff asked for:
+// refused, it leaves the count of refusals alone and never moves the Timer
+// later, or a run of wasted wakes would hold the Work for longer than none.
+//
 // A refused fresh attempt ends as cancelled, since an Execution can't go
 // back to pending; a refused resume goes back to parked, the same attempt.
 // The refusal is recorded in the attempt state, whose launch stays launching
@@ -227,12 +235,19 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
 			return err
 		}
-		refusals, err := priorRefusalsInTx(tx, x, state)
+		refusals, due, err := priorRefusalsInTx(tx, x, state)
 		if err != nil {
 			return err
 		}
-		refusals++
-		state.StartCharge, state.NoCapacity, state.CapacityRefusals = nil, nil, refusals
+		early := due != nil && now.Before(*due)
+		if !early {
+			refusals++
+		}
+		retryAt := now.Add(capacityDelay(now, refusal.RetryAt, refusals)).UTC()
+		if early && due.Before(retryAt) {
+			retryAt = *due
+		}
+		state.StartCharge, state.NoCapacity, state.CapacityRefusals, state.CapacityRetryAt = nil, nil, refusals, &retryAt
 		state.Excluded, state.Deadline = true, time.Time{}
 		if resumed {
 			// Back to parked, with its wake ready again: the segment never ran.
@@ -282,7 +297,6 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		} else if held {
 			return nil
 		}
-		retryAt := now.Add(capacityDelay(now, refusal.RetryAt, refusals)).UTC()
 		detail := strings.ToValidUTF8(refusal.Reason, "")
 		if len(detail) > maxCapacityReason {
 			detail = strings.ToValidUTF8(detail[:maxCapacityReason], "")
@@ -296,7 +310,11 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		if err != nil {
 			return err
 		}
-		if err = putJSON(tx, holdNamespace, identity(string(w.ID)), Hold{EventID: event, Reason: reason, At: now.UTC(), Kind: HoldKindCapacity}); err != nil {
+		hold := Hold{EventID: event, Reason: reason, At: now.UTC(), Kind: HoldKindCapacity}
+		if refusal.InUse {
+			hold.Provider = refusal.Provider
+		}
+		if err = putJSON(tx, holdNamespace, identity(string(w.ID)), hold); err != nil {
 			return err
 		}
 		if err = armCapacityTimerInTx(tx, w, x.ID, event, refusals, refusal.Executor, retryAt); err != nil {
@@ -311,16 +329,17 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 	})
 }
 
-// priorRefusalsInTx is the Work's run of refusals before this one: the
-// attempt's own for a resume, the attempt before's when that one was refused
-// too. A launch that gets a container ends the run.
-func priorRefusalsInTx(tx storage.Tx, x domain.Execution, state AttemptState) (int, error) {
+// priorRefusalsInTx is the Work's run of refusals before this one, and when
+// the last of them was to be tried again: the attempt's own for a resume, the
+// attempt before's when that one was refused too. A launch that gets a
+// container ends the run.
+func priorRefusalsInTx(tx storage.Tx, x domain.Execution, state AttemptState) (int, *time.Time, error) {
 	if state.WaitID != "" {
-		return state.CapacityRefusals, nil
+		return state.CapacityRefusals, state.CapacityRetryAt, nil
 	}
 	xs, err := tx.ListExecutions(x.WorkID)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	for _, other := range xs {
 		if other.Attempt+1 != x.Attempt {
@@ -328,16 +347,16 @@ func priorRefusalsInTx(tx storage.Tx, x domain.Execution, state AttemptState) (i
 		}
 		prior, err := attemptState(tx, other.ID)
 		if errors.Is(err, storage.ErrNotFound) {
-			return 0, nil
+			return 0, nil, nil
 		}
 		if err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 		if prior.LaunchState == capacityLaunchState {
-			return prior.CapacityRefusals, nil
+			return prior.CapacityRefusals, prior.CapacityRetryAt, nil
 		}
 	}
-	return 0, nil
+	return 0, nil, nil
 }
 
 // capacityTimerID is the Timer that ends work's capacity hold.
@@ -352,22 +371,135 @@ func capacityDueEventID(event domain.ID) domain.ID {
 // armCapacityTimerInTx arms the Timer that ends the hold event recorded,
 // replacing one left by a hold an operator released early.
 func armCapacityTimerInTx(tx storage.Tx, w domain.Work, execution, event domain.ID, refusals int, executor bool, at time.Time) error {
-	id := capacityTimerID(w.ID)
-	if old, err := tx.Timer(id); err == nil {
-		if err = tx.DeleteTimer(old.ID, old.Revision); err != nil {
-			return err
-		}
-		if err = tx.Delete(timerNamespace, timerKey(old.ID)); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, storage.ErrNotFound) {
+	if _, err := disarmCapacityTimerInTx(tx, w.ID); err != nil {
 		return err
 	}
+	id := capacityTimerID(w.ID)
 	data, err := json.Marshal(capacityDue{HeldEventID: event, Execution: execution, Refusals: refusals, Executor: executor})
 	if err != nil {
 		return err
 	}
 	return tx.PutTimer(domain.Timer{ID: id, FireAt: at, Event: domain.Event{ID: capacityDueEventID(event), Type: typeCapacityDue, Source: "core.capacity", DeliveryID: "due/" + identity(string(event)), OccurredAt: at, ReceivedAt: at, CausationID: event, WorkID: w.ID, Data: domain.Payload{Schema: "core.capacity.due.v1", Data: data}}}, 0)
+}
+
+// disarmCapacityTimerInTx takes away the Timer of work's capacity hold and
+// returns what it would have ended; nothing when none is armed.
+func disarmCapacityTimerInTx(tx storage.Tx, work domain.ID) (due capacityDue, err error) {
+	old, err := tx.Timer(capacityTimerID(work))
+	if errors.Is(err, storage.ErrNotFound) {
+		return due, nil
+	}
+	if err != nil {
+		return due, err
+	}
+	if err = json.Unmarshal(old.Event.Data.Data, &due); err != nil {
+		return due, storage.ErrInvalid
+	}
+	if err = tx.DeleteTimer(old.ID, old.Revision); err != nil {
+		return due, err
+	}
+	return due, tx.Delete(timerNamespace, timerKey(old.ID))
+}
+
+// endCapacityHoldInTx ends w's capacity hold, and says why in its history.
+func endCapacityHoldInTx(tx storage.Tx, now time.Time, w domain.Work, due capacityDue, reason string) error {
+	if err := tx.Delete(holdNamespace, identity(string(w.ID))); err != nil {
+		return err
+	}
+	if _, err := capacityEventInTx(tx, now, w, domain.EventCapacityReleased, CapacityNotice{Reason: reason, Execution: due.Execution, Refusals: due.Refusals}); err != nil {
+		return err
+	}
+	return tx.PutWork(w, w.Revision)
+}
+
+// WakeCapacity ends the capacity holds of up to n Works, for as many
+// containers the host has removed from provider, and returns them. They are
+// the first, in the order starts are claimed in (StartOrderInTx), of the
+// Work held because the provider's containers were in use (Hold.Provider).
+// While the daemon drains it wakes none, since nothing would start.
+func (s *Scheduler) WakeCapacity(ctx context.Context, provider string, n int) ([]domain.ID, error) {
+	var waiting []domain.ID
+	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		waiting = nil
+		if _, draining, err := DrainInTx(tx); err != nil || draining {
+			return err
+		}
+		rows, err := tx.List(holdNamespace, "")
+		if err != nil {
+			return err
+		}
+		held := map[string]bool{}
+		for _, row := range rows {
+			var h Hold
+			if err = json.Unmarshal(row.Value, &h); err != nil {
+				return err
+			}
+			if h.waitsFor(provider) {
+				held[row.Key] = true
+			}
+		}
+		// Usually nothing waits, so the rest is read only when something does.
+		if len(held) == 0 {
+			return nil
+		}
+		works, err := tx.LiveWorks()
+		if err != nil {
+			return err
+		}
+		order, err := s.StartOrderInTx(tx, works)
+		if err != nil {
+			return err
+		}
+		for _, id := range order.Held {
+			if held[identity(string(id))] {
+				waiting = append(waiting, id)
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var woken []domain.ID
+	for _, id := range waiting {
+		if len(woken) == n {
+			break
+		}
+		ended := false
+		if err := s.transact(ctx, nil, func(tx storage.Tx) error {
+			ended = false
+			h, held, err := HoldInTx(tx, id)
+			if err != nil || !held || !h.waitsFor(provider) {
+				return err
+			}
+			w, err := tx.Work(id)
+			if err != nil || w.State.Terminal() {
+				return err
+			}
+			due, err := disarmCapacityTimerInTx(tx, id)
+			if err != nil {
+				return err
+			}
+			ended = true
+			return endCapacityHoldInTx(tx, s.now(), w, due, "A container was freed. Trying for container capacity again.")
+		}); err != nil {
+			return woken, err
+		}
+		if ended {
+			woken = append(woken, id)
+		}
+	}
+	return woken, nil
+}
+
+// CapacityProvider is the container provider whose containers in use Work is
+// held for, "" when it is held for anything else or not at all.
+func (s *Scheduler) CapacityProvider(ctx context.Context, work domain.ID) (provider string, err error) {
+	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		h, _, err := HoldInTx(tx, work)
+		provider = h.Provider
+		return err
+	})
+	return provider, err
 }
 
 // ProcessCapacityDue consumes a capacity hold's fired Timer Event. It ends
@@ -400,13 +532,7 @@ func (s *Scheduler) ProcessCapacityDue(ctx context.Context, eventID domain.ID) e
 		if w.State.Terminal() || !held || h.Kind != HoldKindCapacity || h.EventID != due.HeldEventID {
 			return tx.MarkRouted(eventID, w.ID, "stale_capacity")
 		}
-		if err = tx.Delete(holdNamespace, identity(string(w.ID))); err != nil {
-			return err
-		}
-		if _, err = capacityEventInTx(tx, s.now(), w, domain.EventCapacityReleased, CapacityNotice{Reason: "Trying for " + capacityNoun(due.Executor) + " capacity again.", Execution: due.Execution, Refusals: due.Refusals}); err != nil {
-			return err
-		}
-		if err = tx.PutWork(w, w.Revision); err != nil {
+		if err = endCapacityHoldInTx(tx, s.now(), w, due, "Trying for "+capacityNoun(due.Executor)+" capacity again."); err != nil {
 			return err
 		}
 		return tx.MarkRouted(eventID, w.ID, "capacity")

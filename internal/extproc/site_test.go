@@ -164,3 +164,41 @@ func TestSiteRunIsBoundByTheHost(t *testing.T) {
 		t.Fatalf("the host was asked %v", asked)
 	}
 }
+
+// The host is told of each container a package removed, and not of one it
+// couldn't remove.
+func TestRemovedContainersAreTold(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
+		Provides: protocol.Provides{Containers: []protocol.ContainerDecl{{Type: "acme"}}}}
+	s, err := NewService(m, Deps{Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ew := io.Pipe()
+	er, hw := io.Pipe()
+	host := jsonrpc.NewConn(hr, hw, s.Handle, jsonrpc.Options{})
+	ext := jsonrpc.NewConn(er, ew, func(_ context.Context, _ string, raw json.RawMessage) (any, error) {
+		var p protocol.ContainerProviderRefParams
+		if err := json.Unmarshal(raw, &p); err != nil || p.Ref.ID == "stuck" {
+			return nil, errors.Join(err, errors.New("still there"))
+		}
+		return struct{}{}, nil
+	}, jsonrpc.Options{})
+	t.Cleanup(func() { _ = host.Close(); _ = ext.Close() })
+	var told []string
+	p, ok := (&Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host, o: Options{ContainerRemoved: func(typ string, ref extension.ContainerRef) {
+		told = append(told, typ+" "+ref.ID+" "+ref.Labels["run"])
+	}}}}).Container("acme")
+	if !ok {
+		t.Fatal("no such provider")
+	}
+	if err := p.Remove(context.Background(), extension.ContainerRef{ID: "stuck"}); err == nil {
+		t.Fatal("a removal that failed said it worked")
+	}
+	if err := p.Remove(context.Background(), extension.ContainerRef{ID: "c1", Labels: map[string]string{"run": "x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(told) != 1 || told[0] != "acme c1 x" {
+		t.Fatalf("told %q", told)
+	}
+}

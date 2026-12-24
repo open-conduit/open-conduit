@@ -15,7 +15,8 @@ import (
 // TestStartOrder: ready Work starts by its oldest unread input, after what
 // StartFirst names by scope (descendants included), binding or both. Idle
 // Work and Work that isn't ready are kept out, as is held Work and Work with
-// an open terminal, though the oldest input of all is theirs.
+// an open terminal, though the oldest input of all is theirs. Those are in the
+// same order among themselves.
 func TestStartOrder(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
@@ -67,12 +68,13 @@ func TestStartOrder(t *testing.T) {
 			{"f-held", "bot", "reviewer", domain.WorkReady, []uint64{1}},
 			{"g-terminal", "app", "coder", domain.WorkReady, []uint64{1}},
 			{"h-held-idle", "app", "coder", domain.WorkReady, nil},
+			{"i-held-first", "app", "reviewer", domain.WorkReady, []uint64{0}},
 		} {
 			if err := put(tx, w.id, w.scope, w.binding, w.state, w.inputs...); err != nil {
 				return err
 			}
 		}
-		for _, id := range []string{"f-held", "h-held-idle"} {
+		for _, id := range []string{"f-held", "h-held-idle", "i-held-first"} {
 			if err := putJSON(tx, holdNamespace, identity(id), Hold{Reason: "held", Kind: HoldKindCapacity}); err != nil {
 				return err
 			}
@@ -84,12 +86,13 @@ func TestStartOrder(t *testing.T) {
 	for name, c := range map[string]struct {
 		first []StartFirst
 		want  []domain.ID
+		held  []domain.ID
 	}{
-		"oldest first":       {nil, []domain.ID{"z-old", "c-bot", "b-review", "a-new"}},
-		"a scope's tree":     {[]StartFirst{{Scope: "bot"}}, []domain.ID{"c-bot", "z-old", "b-review", "a-new"}},
-		"a binding":          {[]StartFirst{{Binding: "reviewer"}}, []domain.ID{"c-bot", "b-review", "z-old", "a-new"}},
-		"both must match":    {[]StartFirst{{Scope: "app", Binding: "reviewer"}}, []domain.ID{"b-review", "z-old", "c-bot", "a-new"}},
-		"entries are ranked": {[]StartFirst{{Scope: "app", Binding: "reviewer"}, {Scope: "bot"}}, []domain.ID{"b-review", "c-bot", "z-old", "a-new"}},
+		"oldest first":       {nil, []domain.ID{"z-old", "c-bot", "b-review", "a-new"}, []domain.ID{"i-held-first", "f-held", "g-terminal"}},
+		"a scope's tree":     {[]StartFirst{{Scope: "bot"}}, []domain.ID{"c-bot", "z-old", "b-review", "a-new"}, []domain.ID{"f-held", "i-held-first", "g-terminal"}},
+		"a binding":          {[]StartFirst{{Binding: "reviewer"}}, []domain.ID{"c-bot", "b-review", "z-old", "a-new"}, []domain.ID{"i-held-first", "f-held", "g-terminal"}},
+		"both must match":    {[]StartFirst{{Scope: "app", Binding: "reviewer"}}, []domain.ID{"b-review", "z-old", "c-bot", "a-new"}, []domain.ID{"i-held-first", "f-held", "g-terminal"}},
+		"entries are ranked": {[]StartFirst{{Scope: "app", Binding: "reviewer"}, {Scope: "bot"}}, []domain.ID{"b-review", "c-bot", "z-old", "a-new"}, []domain.ID{"i-held-first", "f-held", "g-terminal"}},
 	} {
 		s := &Scheduler{store: db, now: func() time.Time { return now }, options: SchedulerOptions{StartFirst: c.first}}
 		var order *StartOrder
@@ -103,8 +106,8 @@ func TestStartOrder(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle", "h-held-idle"}) || !slices.Equal(order.Held, []domain.ID{"f-held", "g-terminal"}) {
-			t.Errorf("%s: ready %v, want %v; idle %v; held %v", name, order.Ready, c.want, order.Idle, order.Held)
+		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle", "h-held-idle"}) || !slices.Equal(order.Held, c.held) {
+			t.Errorf("%s: ready %v, want %v; idle %v; held %v, want %v", name, order.Ready, c.want, order.Idle, order.Held, c.held)
 		}
 	}
 }

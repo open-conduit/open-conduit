@@ -379,6 +379,44 @@ func TestCheckContainerCapacity(t *testing.T) {
 	}
 }
 
+// filledPool holds two containers and refuses a third. spent refuses for
+// good once it has, as a quota used up does.
+type filledPool struct {
+	*memContainers
+	inUse, spent, refused bool
+}
+
+func (m *filledPool) Create(ctx context.Context, p extension.ContainerPlan, labels map[string]string) (extension.ContainerCreated, error) {
+	if len(m.containers) >= 2 || m.spent && m.refused {
+		m.refused = true
+		return extension.ContainerCreated{}, &extension.NoCapacityError{Reason: "no room", InUse: m.inUse}
+	}
+	return m.memContainers.Create(ctx, p, labels)
+}
+
+func TestCheckContainerInUse(t *testing.T) {
+	check := func(m filledPool, max int) error {
+		m.memContainers = &memContainers{containers: map[string]extension.ContainerState{}}
+		err := CheckContainerInUse(InUseFixture{Provider: &m, Max: max})
+		if len(m.containers) != 0 {
+			t.Errorf("the check left %d containers", len(m.containers))
+		}
+		return err
+	}
+	if err := check(filledPool{inUse: true}, 2); err != nil {
+		t.Fatalf("a pool that keeps the contract fails: %v", err)
+	}
+	if err := check(filledPool{}, 2); err == nil {
+		t.Error("the suite passed a pool that doesn't say its containers fill it")
+	}
+	if err := check(filledPool{inUse: true, spent: true}, 2); err == nil {
+		t.Error("the suite passed a pool that blames containers in use for a quota")
+	}
+	if err := check(filledPool{inUse: true}, 1); err == nil {
+		t.Error("the suite passed a pool that wasn't full when it should be")
+	}
+}
+
 func TestCheckContainerPlacer(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
 	fixture := func(p placer, m *memPlacer) PlacerFixture {

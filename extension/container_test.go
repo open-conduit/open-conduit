@@ -130,7 +130,7 @@ func (h *containerHost) bind(p extension.ContainerProvider, cfg domain.Payload, 
 
 // bindAs binds as a daemon owning hosts' labels.
 func (h *containerHost) bindAs(hosts extension.ContainerHosts, p extension.ContainerProvider, cfg domain.Payload, pinned *extension.ContainerPin) *extension.BoundContainer {
-	return extension.BindContainer(extension.ContainerBinding{Provider: p, Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+	return extension.BindContainer(extension.ContainerBinding{Provider: p, Name: "pool", Owner: extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
 		Config: cfg, Host: hosts.Host, FormerHosts: hosts.Former, Segment: 1, Protected: []string{h.state}, Shared: []string{filepath.Dir(h.toolbelt)}, RunRoot: h.runRoot,
 		Toolbelt: h.toolbelt, Records: h.records, Home: h.home, Pinned: pinned, Now: func() time.Time { return h.now },
 		Pin: func(p extension.ContainerPin) error { h.pins = append(h.pins, p); return nil }})
@@ -147,7 +147,7 @@ type fullCreate struct {
 }
 
 func (f fullCreate) Create(context.Context, extension.ContainerPlan, map[string]string) (extension.ContainerCreated, error) {
-	return extension.ContainerCreated{}, fmt.Errorf("pool: %w", &extension.NoCapacityError{Reason: f.reason})
+	return extension.ContainerCreated{}, fmt.Errorf("pool: %w", &extension.NoCapacityError{Reason: f.reason, InUse: true, Provider: "another"})
 }
 
 // TestContainerLaunchKeepsANoCapacityRefusal: Create's refusal reaches the
@@ -159,7 +159,7 @@ func TestContainerLaunchKeepsANoCapacityRefusal(t *testing.T) {
 	if !errors.Is(err, extension.ErrNoCapacity) || extension.ContainerReason(err) != "no_capacity" {
 		t.Fatalf("launch: %v", err)
 	}
-	if r := b.Refusal(); r == nil || r.Reason != "all nodes full" {
+	if r := b.Refusal(); r == nil || r.Reason != "all nodes full" || !r.InUse || r.Provider != "pool" {
 		t.Fatalf("refusal %+v", r)
 	}
 	if len(h.pins) != 0 {

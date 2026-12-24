@@ -256,7 +256,7 @@ The `Host` client (`ctx.host`) makes every call the Go SDK's does, under the sam
 - **A sandbox or container provider.**
   `plan` checks every need against the policy and never widens it.
   Refuse with `Code.SandboxDenied` for a need outside the policy, and `Code.SandboxUnavailable` for what can't be enforced.
-  A container provider also has `Code.NoCapacity`, and `Code.SiteUnavailable` from `siteRun`.
+  A container provider also has `NoCapacityError`, with `inUse` when removing one of the host's containers may make room, and `Code.SiteUnavailable` from `siteRun`.
   Anything else crosses as `internal`, which the host treats as unavailable, so nothing runs.
   A sandbox provider's `adopt` refuses anything it can't prove, a plan it never made included.
   A container provider's `create` records the container unstarted, with the host's labels.

@@ -38,6 +38,11 @@ type containerState struct {
 	reconciling atomic.Bool
 	// due asks for a pass now, not at the interval (releaseSoon).
 	due atomic.Bool
+	// freed is the room removed containers have left for Work held for it.
+	freed freedContainers
+	// waking is the Work woken for that room and not claimed since, with its
+	// provider. Only the loop uses it.
+	waking map[domain.ID]string
 	// hosts are this installation's container labels (containerHosts).
 	hosts atomic.Pointer[extension.ContainerHosts]
 	// instance is this host's identity (instanceOwner), which no other
@@ -502,6 +507,7 @@ func (d *daemon) reconcileContainersPass(ctx context.Context) {
 	sort.Strings(names)
 	var errs []error
 	hosts := d.containerHosts()
+	d.containers.freed.recount()
 	for _, name := range names {
 		removed, err := extension.ReconcileLeavingContainers(ctx, providers[name], hosts, func(ids []domain.ID) (map[domain.ID]extension.ContainerKeep, error) {
 			var keep map[domain.ID]extension.ContainerKeep

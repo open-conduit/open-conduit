@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
 )
@@ -72,6 +73,9 @@ type Options struct {
 	// ContainerFormerHosts are the host's former container labels
 	// (protocol.InitializeParams.ContainerFormerHosts).
 	ContainerFormerHosts []string
+	// ContainerRemoved, when set, is told of each container the host has had
+	// a declared container type remove, whichever path removed it.
+	ContainerRemoved func(typ string, ref extension.ContainerRef)
 	// Env are variables the host itself sets in the process's environment,
 	// on top of the sanitized baseline and the grant: host switches a
 	// surface's packages read (never a secret).

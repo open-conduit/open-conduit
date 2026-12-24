@@ -30,8 +30,8 @@ const finishFirstPassNamespace = "core.finish_first.pass"
 // Work with Behind above zero until it has tried the rest.
 type StartOrder struct {
 	// Ready is the Work with unread input, in the order to claim it. Held is
-	// such Work that is held, so no claim would start it, and Idle the ready
-	// Work with no unread input.
+	// such Work that is held, so no claim would start it, in the same order,
+	// and Idle the ready Work with no unread input.
 	Ready, Held, Idle []domain.ID
 	finishing         map[domain.ID]finishing
 	// unread counts, per finish-first scope, the started Work with unread

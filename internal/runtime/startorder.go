@@ -19,13 +19,13 @@ type StartFirst struct {
 
 // StartOrderInTx splits the ready Work of works into the Work with unread
 // input, in the order a pass of starts should claim it, the held Work, which
-// no claim would start, and the idle Work with no unread input, and says
-// which new Work waits for started Work (Behind). The order is by the first
-// StartFirst entry the Work matches, Work that matches none last, and then by
-// when its oldest unread input was accepted. New input therefore joins behind
-// what already waits, so while slots come free everything with no entry
-// before it starts. It reads the queue and the holds once, and scopes only
-// when an entry names one.
+// no claim would start, in that same order, and the idle Work with no unread
+// input, and says which new Work waits for started Work (Behind). The order
+// is by the first StartFirst entry the Work matches, Work that matches none
+// last, and then by when its oldest unread input was accepted. New input
+// therefore joins behind what already waits, so while slots come free
+// everything with no entry before it starts. It reads the queue and the holds
+// once, and scopes only when an entry names one.
 func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOrder, error) {
 	queued, err := QueuedWorkInTx(tx)
 	if err != nil {
@@ -41,7 +41,7 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 		rank  int
 		since uint64
 	}
-	var order []waiting
+	var order, waits []waiting
 	chains := map[domain.ID][]domain.ID{}
 	chainOf := func(scope domain.ID) ([]domain.ID, error) {
 		chain, ok := chains[scope]
@@ -67,10 +67,6 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 			out.Idle = append(out.Idle, w.ID)
 			continue
 		}
-		if held[identity(string(w.ID))] {
-			out.Held = append(out.Held, w.ID)
-			continue
-		}
 		rank := len(s.options.StartFirst)
 		for i, first := range s.options.StartFirst {
 			if first.Binding != "" && first.Binding != oldest.Binding {
@@ -87,6 +83,10 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 			}
 			rank = i
 			break
+		}
+		if held[identity(string(w.ID))] {
+			waits = append(waits, waiting{w.ID, rank, oldest.Sequence})
+			continue
 		}
 		order = append(order, waiting{w.ID, rank, oldest.Sequence})
 		if finish == nil {
@@ -111,12 +111,16 @@ func (s *Scheduler) StartOrderInTx(tx storage.Tx, works []domain.Work) (*StartOr
 			out.unread[f.root][""]++
 		}
 	}
-	slices.SortFunc(order, func(a, b waiting) int {
-		return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
-	})
-	for _, w := range order {
-		out.Ready = append(out.Ready, w.id)
+	sorted := func(works []waiting) (ids []domain.ID) {
+		slices.SortFunc(works, func(a, b waiting) int {
+			return cmp.Or(cmp.Compare(a.rank, b.rank), cmp.Compare(a.since, b.since), cmp.Compare(a.id, b.id))
+		})
+		for _, w := range works {
+			ids = append(ids, w.id)
+		}
+		return ids
 	}
+	out.Ready, out.Held = sorted(order), sorted(waits)
 	return out, nil
 }
 

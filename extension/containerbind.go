@@ -136,6 +136,7 @@ func (c *BoundContainer) noCapacity(err error, locked bool) error {
 	if errors.As(err, &typed) {
 		*refusal = *typed
 	}
+	refusal.Provider = c.b.Name
 	if denied := c.withheld("refusal", refusal.Reason); denied != nil {
 		return denied
 	}

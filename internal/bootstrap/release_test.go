@@ -93,7 +93,7 @@ func TestARunsEndAsksForThePassesThatReleaseWhatItHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.attend(c, a, "work/ends")
+	d.attend(c, a, "work/ends", "")
 	d.wg.Wait()
 	select {
 	case <-d.nudge:

@@ -75,9 +75,20 @@ var (
 // Reason is a line for the Work's history, so it carries no credential.
 // RetryAt, when set, is when to ask again; nil leaves that to the host's
 // backoff. It is a hint: the host bounds it.
+//
+// InUse says the containers the host already has from the provider are why
+// there is no room, so removing one may make some. The host then tries the
+// Work that has waited longest as soon as it removes one, and RetryAt is
+// only for room that comes free where the host can't see it. A provider
+// leaves it false for a reason a removal doesn't fix (a quota used up, a
+// platform short of machines): the Work waits for its time.
 type NoCapacityError struct {
 	Reason  string
 	RetryAt *time.Time
+	InUse   bool `json:",omitempty"`
+	// Provider is the type of the container provider that refused. The host
+	// sets it (BoundContainer); a provider's own is ignored.
+	Provider string `json:",omitempty"`
 	// Executor marks a refusal by the executor's extension rather than a
 	// container provider, so the Work's history names the right capacity.
 	Executor bool `json:",omitempty"`

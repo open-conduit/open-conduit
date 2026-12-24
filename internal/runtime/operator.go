@@ -41,6 +41,15 @@ type Hold struct {
 	Kind string `json:"kind,omitempty"`
 	// Holder is the registration whose start gate placed a gate hold.
 	Holder string `json:"holder,omitempty"`
+	// Provider is, for a capacity hold, the type of the container provider
+	// whose containers in use left no room, so that the host removing one may
+	// end the hold early (WakeCapacity). "" when it gave no such reason.
+	Provider string `json:"provider,omitempty"`
+}
+
+// waitsFor reports whether h waits for a container of provider to be freed.
+func (h Hold) waitsFor(provider string) bool {
+	return h.Kind == HoldKindCapacity && h.Provider != "" && h.Provider == provider
 }
 
 // HoldInTx returns a Work's operator hold, if any.
