@@ -17,6 +17,11 @@ import (
 
 const acceptanceNamespace = "core.acceptance"
 
+// errAcceptedElsewhere is a delivery the host accepted into another Scope
+// before. An Event's Scope never changes, so it conflicts; the source that
+// moved since then takes it as the duplicate it is (acceptSourceEventInTx).
+var errAcceptedElsewhere = fmt.Errorf("%w: the event was accepted into another scope", storage.ErrConflict)
+
 func identity(parts ...string) string {
 	h := sha256.New()
 	for _, p := range parts {
@@ -49,7 +54,8 @@ func AcceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.Ac
 	return acceptInTx(tx, scopeID, event)
 }
 
-// acceptInTx is AcceptInTx for an Event whose Revises the host has set.
+// acceptInTx is AcceptInTx for an Event whose Revises the host has set. With
+// errAcceptedElsewhere it also returns the Event as it was accepted.
 func acceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.AcceptedEvent, bool, error) {
 	fail := func(err error) (domain.AcceptedEvent, bool, error) { return domain.AcceptedEvent{}, false, err }
 	resolved, err := resolveScope(tx, event, scopeID)
@@ -72,6 +78,15 @@ func acceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.Ac
 	accepted, added, err := tx.AcceptEvent(event)
 	if err != nil {
 		return fail(err)
+	}
+	if !added {
+		scope, err := acceptedScope(tx, accepted)
+		if err != nil {
+			return fail(err)
+		}
+		if scope != "" && scope != resolved {
+			return accepted, false, errAcceptedElsewhere
+		}
 	}
 	// Delivery duplicates preserve their original target as well as envelope.
 	original, err := resolveScope(tx, accepted.Event, resolved)
@@ -104,6 +119,10 @@ func acceptInTx(tx storage.Tx, scopeID domain.ID, event domain.Event) (domain.Ac
 	}
 	return accepted, added, nil
 }
+
+// resolveScope is the Scope an Event belongs to: that of the Work it names,
+// by ID, Execution or correlation key, which must all agree and match
+// requested when that is given. With no Work it is requested.
 func resolveScope(tx storage.Tx, event domain.Event, requested domain.ID) (domain.ID, error) {
 	var owner domain.ID
 	check := func(w domain.Work) error {

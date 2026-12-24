@@ -72,6 +72,19 @@ type IngressOptions struct {
 	// store held for another namespace: a configuration entry pointed at
 	// another account (Register). It is called after the change commits.
 	Reassigned func(IngressReassignment)
+	// LeftOut, when set, hears of each observation a delivery reported that
+	// was left out because its Work is in another Scope (Deliver). It is
+	// called after the rest of the delivery commits.
+	LeftOut func(IngressLeftOut)
+}
+
+// IngressLeftOut is an observation of a delivery that wasn't accepted,
+// because the Work it is for is in another Scope than its source.
+type IngressLeftOut struct {
+	Name                  string
+	Source                extension.Source
+	EventType, DeliveryID string
+	WorkID, WorkScopeID   domain.ID
 }
 
 // IngressMove is a namespace that passed, with its stored source,
@@ -173,6 +186,9 @@ type ingressState struct {
 	// read (Snapshot.Unread), and FirstUnread is the first of them.
 	Unread      int                   `json:",omitempty"`
 	FirstUnread *extension.UnreadItem `json:",omitempty"`
+	// LeftOut is what the last scan read to its end left out
+	// (IngressStatus.LeftOut).
+	LeftOut []IngressScopeItems `json:",omitempty"`
 	// Restarts counts the generations that ended without completing since
 	// the last complete one.
 	Restarts uint32 `json:",omitempty"`
@@ -269,6 +285,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			}
 			if state.Source != source {
 				state.LeaseToken, state.LeaseUntil = "", time.Time{}
+				state.LeftOut = nil // which items are out of reach depends on the Scope
 			}
 			state.Name, state.Source = name, source
 			changed = true
@@ -411,6 +428,11 @@ func (i *Ingress) Push(ctx context.Context, name string, delivery extension.Deli
 // page's, not the acceptance that follows: once the provider has answered,
 // the delivery is accepted under the caller's context, so a slow store
 // write of a large page is never cut off by the provider's budget.
+//
+// An observation whose Work is in another Scope is left out and the rest
+// accepted, as in a scan, which reads it again and reports it on the source's
+// status. An Event no scan can read again is refused with the whole delivery
+// instead, so its sender knows it went nowhere.
 func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
 	r, err := i.registration(name)
 	if err != nil {
@@ -440,8 +462,9 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	}
 	var accepted []domain.AcceptedEvent
 	var added []bool
+	var left []IngressLeftOut
 	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
-		accepted, added = []domain.AcceptedEvent{}, []bool{}
+		accepted, added, left = []domain.AcceptedEvent{}, []bool{}, nil
 		// Checked again here: a generation may have dropped the scope while
 		// the provider was answering.
 		if err := requireScopeActive(tx, r.source.ScopeID); err != nil {
@@ -451,9 +474,13 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 			if err := validateObservation(tx, r, observation); err != nil {
 				return err
 			}
-			event, new, err := acceptObservationInTx(tx, r, observation)
+			event, new, elsewhere, err := acceptObservationInTx(tx, r, observation)
 			if err != nil {
 				return err
+			}
+			if elsewhere != nil {
+				left = append(left, IngressLeftOut{Name: r.name, Source: r.source, EventType: observation.Event.Type, DeliveryID: observation.Event.DeliveryID, WorkID: elsewhere.ID, WorkScopeID: elsewhere.ScopeID})
+				continue
 			}
 			accepted, added = append(accepted, event), append(added, new)
 		}
@@ -461,9 +488,12 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 			if err := validateEvent(r, event, false); err != nil {
 				return err
 			}
-			a, new, err := AcceptInTx(tx, r.source.ScopeID, event)
+			a, new, elsewhere, err := acceptSourceEventInTx(tx, r, event, nil)
 			if err != nil {
 				return err
+			}
+			if elsewhere != nil {
+				return fmt.Errorf("%w: the event's work is in another scope", storage.ErrConflict)
 			}
 			accepted, added = append(accepted, a), append(added, new)
 		}
@@ -476,6 +506,11 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if i.options.LeftOut != nil {
+		for _, l := range left {
+			i.options.LeftOut(l)
+		}
 	}
 	return accepted, added, nil
 }
@@ -500,6 +535,10 @@ type IngressStatus struct {
 	// PacedSince is when the provider began deferring the current
 	// generation's pages (a rate limit); zero when it isn't.
 	PacedSince time.Time
+	// LeftOut counts, by Scope, the changed items the last scan left out
+	// because their Work is in another Scope than the source, as after the
+	// source's entry moved.
+	LeftOut []IngressScopeItems
 	// Inactive is a source whose scope the active generation has disabled or
 	// removed. It isn't scanned, so it is neither due nor behind.
 	Inactive bool
@@ -521,7 +560,7 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 			if err := getJSON(tx, sourceNamespace(r.source), "state", &state); err != nil {
 				return err
 			}
-			status := IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince}
+			status := IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince, LeftOut: state.LeftOut}
 			if state.Exceeded != nil && status.LastError == "" {
 				status.LastError, status.Failure, status.Failures = errScanOverLimit, state.Exceeded, 1
 			}

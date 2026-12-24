@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -186,7 +187,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	if err != nil {
 		return append(checks, Check{Name: "reconcile_lag", Status: CheckFail, Code: "storage_unavailable", Detail: "ingress state could not be read"})
 	}
-	var lagging, failing, limited, current []string
+	var lagging, failing, stranded, limited, current []string
 	for _, s := range statuses {
 		if s.Inactive {
 			continue
@@ -195,7 +196,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		case s.LastError == "" && s.LastComplete.IsZero():
 			current = append(current, fmt.Sprintf("%s: first reconcile pending (every %s)%s", s.Name, s.Interval, paced(s, now)))
 		case s.LastError == "":
-			current = append(current, fmt.Sprintf("%s: reconciled %s ago (every %s)%s", s.Name, now.Sub(s.LastComplete).Truncate(time.Second), s.Interval, paced(s, now)))
+			current = append(current, fmt.Sprintf("%s: reconciled %s ago (every %s)%s%s", s.Name, now.Sub(s.LastComplete).Truncate(time.Second), s.Interval, paced(s, now), leftOut(s)))
 		}
 		switch fails, lags := SourceLag(s, now, o.LagFactor); {
 		case fails:
@@ -208,6 +209,8 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 			lagging = append(lagging, fmt.Sprintf("%s: no complete scan yet (every %s)%s", s.Name, s.Interval, paced(s, now)))
 		case lags:
 			lagging = append(lagging, fmt.Sprintf("%s: last complete %s ago (every %s)%s", s.Name, now.Sub(s.LastComplete).Truncate(time.Second), s.Interval, paced(s, now)))
+		case slices.ContainsFunc(s.LeftOut, func(c IngressScopeItems) bool { return c.Unfinished > 0 }):
+			stranded = append(stranded, s.Name+leftOut(s))
 		}
 		for _, f := range s.Families {
 			if !f.ReDerivable {
@@ -220,6 +223,8 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "scan_failing", Detail: fmt.Sprintf("%d source(s) failing reconcile", len(failing)), Items: limit(append(failing, lagging...))})
 	case len(lagging) > 0:
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "lagging", Detail: fmt.Sprintf("%d source(s) behind their reconcile interval", len(lagging)), Items: limit(lagging)})
+	case len(stranded) > 0:
+		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "work_in_other_scope", Detail: fmt.Sprintf("%d source(s) read changes for unfinished Work in another scope, which doesn't get them; finish or cancel that Work, or move the source's entry to its scope", len(stranded)), Items: limit(stranded)})
 	default:
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckOK, Code: "current", Detail: fmt.Sprintf("%d source(s) within their reconcile interval", len(statuses)), Items: limit(current)})
 	}
@@ -237,6 +242,15 @@ func paced(s IngressStatus, now time.Time) string {
 		return ""
 	}
 	return ", paced by the provider until " + s.NextDue.UTC().Format(time.RFC3339)
+}
+
+// leftOut is a source's note of the items its last scan left out.
+func leftOut(s IngressStatus) string {
+	var b strings.Builder
+	for _, c := range s.LeftOut {
+		fmt.Fprintf(&b, ", %d changed item(s) left to Work in scope %s (%d unfinished)", c.Items, c.ScopeID, c.Unfinished)
+	}
+	return b.String()
 }
 
 // PinnedExecutorCheck reports attempts that still need their pinned executor
