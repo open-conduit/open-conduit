@@ -730,6 +730,51 @@ type rawFile struct {
 	Patch     string `json:"patch"`
 }
 
+// rawCommit is a commit, with the files it changed when it is read by
+// itself.
+type rawCommit struct {
+	SHA     string `json:"sha"`
+	HTMLURL string `json:"html_url"`
+	Commit  struct {
+		Message string `json:"message"`
+		Author  struct {
+			Name string `json:"name"`
+		} `json:"author"`
+		Committer struct {
+			Date time.Time `json:"date"`
+		} `json:"committer"`
+	} `json:"commit"`
+	// Author is the GitHub user of the commit's author, if it has one.
+	Author  *rawUser `json:"author"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
+	Files []rawFile `json:"files"`
+}
+
+func (c rawCommit) author() string {
+	if c.Author != nil && c.Author.Login != "" {
+		return c.Author.Login
+	}
+	return c.Commit.Author.Name
+}
+
+func (c rawCommit) size() int { return len(c.Commit.Message) + pullDiff{files: c.Files}.size() }
+
+// rawTree is a directory at a commit. Truncated is true when it holds more
+// than GitHub lists at once (100,000 entries or 7 MB).
+type rawTree struct {
+	Tree      []rawTreeEntry `json:"tree"`
+	Truncated bool           `json:"truncated"`
+}
+
+type rawTreeEntry struct {
+	Path string `json:"path"`
+	Mode string `json:"mode"`
+	Type string `json:"type"`
+	SHA  string `json:"sha"`
+}
+
 type rawCheckRun struct {
 	ID          int64      `json:"id"`
 	Name        string     `json:"name"`

@@ -6,6 +6,8 @@
 package githubtest
 
 import (
+	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto"
 	"crypto/hmac"
@@ -106,6 +108,7 @@ func filesJSON(files []File) []map[string]any {
 type comparison struct {
 	mergeBase string
 	files     []File
+	behind    int
 }
 
 // BaseSHA is the commit a base branch is at, as a PR's read gives it.
@@ -130,7 +133,223 @@ func (s *Server) SetCompare(from, to, mergeBase string, files ...File) {
 	if s.compares == nil {
 		s.compares = map[string]comparison{}
 	}
-	s.compares[from+"..."+to] = comparison{mergeBase, files}
+	behind := 0
+	if mergeBase != from {
+		behind = 1
+	}
+	s.compares[from+"..."+to] = comparison{mergeBase, files, behind}
+}
+
+// Commit is one commit AddCommit makes. A path with a nil content in Files
+// is gone from Parent's. Changes are what it changed, as its read lists
+// them. ExportIgnore are the paths its archive leaves out.
+type Commit struct {
+	SHA, Parent, Message, Author string
+	// Parents are the commit's other parents, for a merge.
+	Parents      []string
+	At           time.Time
+	Files        map[string]*string
+	Links        map[string]string
+	Submodules   []string
+	Changes      []File
+	ExportIgnore []string
+}
+
+// AddCommit puts a commit in the repository, holding its parent's files
+// with its own over them, and moves branch to it ("" moves none).
+func (s *Server) AddCommit(branch string, c Commit) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.history == nil {
+		s.history, s.heads = map[string]Commit{}, map[string]string{}
+	}
+	files := map[string]*string{}
+	if p, ok := s.history[c.Parent]; ok {
+		maps.Copy(files, p.Files)
+		c.Submodules = append(slices.Clone(p.Submodules), c.Submodules...)
+		c.ExportIgnore = append(slices.Clone(p.ExportIgnore), c.ExportIgnore...)
+		links := maps.Clone(p.Links)
+		if links == nil {
+			links = map[string]string{}
+		}
+		maps.Copy(links, c.Links)
+		c.Links = links
+	}
+	for path, content := range c.Files {
+		if content == nil {
+			delete(files, path)
+			continue
+		}
+		files[path] = content
+	}
+	c.Files = files
+	if s.repoFiles == nil {
+		s.repoFiles = map[string]string{}
+	}
+	for path, content := range files {
+		s.repoFiles[c.SHA+":"+path] = *content
+	}
+	s.history[c.SHA] = c
+	s.commits[c.SHA] = c.At
+	if branch != "" {
+		s.heads[branch] = c.SHA
+	}
+}
+
+// SetTreeLimit makes a tree listing of more than n entries truncated, as
+// GitHub's is past 100,000 (0: never).
+func (s *Server) SetTreeLimit(n int) { s.mu.Lock(); s.treeLimit = n; s.mu.Unlock() }
+
+// ForgetCommit takes a commit out of the repository again.
+func (s *Server) ForgetCommit(sha string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.history, sha)
+	delete(s.commits, sha)
+}
+
+func (c Commit) json() map[string]any {
+	parents := []map[string]any{}
+	for _, p := range append([]string{c.Parent}, c.Parents...) {
+		if p != "" {
+			parents = append(parents, map[string]any{"sha": p})
+		}
+	}
+	return map[string]any{"sha": c.SHA, "html_url": "https://github.com/commit/" + c.SHA, "parents": parents,
+		"author": map[string]any{"login": c.Author}, "commit": map[string]any{"message": c.Message,
+			"author": map[string]any{"name": c.Author}, "committer": map[string]any{"date": ts(c.At)}}}
+}
+
+// touches reports whether the commit changed path or a file under it.
+func (c Commit) touches(path string) bool {
+	return path == "" || slices.ContainsFunc(c.Changes, func(f File) bool { return f.Path == path || strings.HasPrefix(f.Path, path+"/") })
+}
+
+// treeOf is what is under dir at a commit, by path from dir. The SHA of a
+// tree is "<commit>-<path in hex>".
+func (c Commit) treeOf(dir string, recursive bool) []map[string]any {
+	kinds := map[string][2]string{}
+	add := func(path, mode, kind string) {
+		rest, ok := path, true
+		if dir != "" {
+			rest, ok = strings.CutPrefix(path, dir+"/")
+		}
+		if !ok {
+			return
+		}
+		segs := strings.Split(rest, "/")
+		for i := 1; i < len(segs); i++ {
+			kinds[strings.Join(segs[:i], "/")] = [2]string{"040000", "tree"}
+		}
+		kinds[rest] = [2]string{mode, kind}
+	}
+	for path := range c.Files {
+		add(path, "100644", "blob")
+	}
+	for path := range c.Links {
+		add(path, "120000", "blob")
+	}
+	for _, path := range c.Submodules {
+		add(path, "160000", "commit")
+	}
+	out := []map[string]any{}
+	for _, path := range slices.Sorted(maps.Keys(kinds)) {
+		if !recursive && strings.Contains(path, "/") {
+			continue
+		}
+		full := path
+		if dir != "" {
+			full = dir + "/" + path
+		}
+		out = append(out, map[string]any{"path": path, "mode": kinds[path][0], "type": kinds[path][1], "sha": c.SHA + "-" + hex.EncodeToString([]byte(full))})
+	}
+	return out
+}
+
+// archive is the commit's files as GitHub's tarball has them.
+func (c Commit) archive() []byte {
+	var out bytes.Buffer
+	zip := gzip.NewWriter(&out)
+	files := tar.NewWriter(zip)
+	root := "octo-widgets-" + c.SHA[:7] + "/"
+	_ = files.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": c.SHA}})
+	_ = files.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: root, Mode: 0o775})
+	for _, path := range slices.Sorted(maps.Keys(c.Files)) {
+		if slices.Contains(c.ExportIgnore, path) {
+			continue
+		}
+		_ = files.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: root + path, Mode: 0o664, Size: int64(len(*c.Files[path]))})
+		_, _ = io.WriteString(files, *c.Files[path])
+	}
+	for path, target := range c.Links {
+		_ = files.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: root + path, Linkname: target})
+	}
+	_ = files.Close()
+	_ = zip.Close()
+	return out.Bytes()
+}
+
+// readRepository answers the reads of commits, branches and trees that
+// AddCommit made; ok is false for any other request.
+func (s *Server) readRepository(rest string, q url.Values, r *http.Request) (status int, out any, ok bool) {
+	notFound := map[string]any{"message": "Not Found"}
+	if branch, found := strings.CutPrefix(rest, "/git/ref/heads/"); found {
+		sha, known := s.heads[branch]
+		if !known {
+			return http.StatusNotFound, notFound, true
+		}
+		return http.StatusOK, map[string]any{"ref": "refs/heads/" + branch, "object": map[string]any{"type": "commit", "sha": sha}}, true
+	}
+	if sha, found := strings.CutPrefix(rest, "/git/commits/"); found {
+		if _, known := s.history[sha]; !known {
+			return http.StatusNotFound, notFound, true
+		}
+		return http.StatusOK, map[string]any{"sha": sha}, true
+	}
+	if id, found := strings.CutPrefix(rest, "/git/trees/"); found {
+		sha, dir, _ := strings.Cut(id, "-")
+		path, _ := hex.DecodeString(dir)
+		c, known := s.history[sha]
+		if !known {
+			return http.StatusUnprocessableEntity, map[string]any{"message": "Invalid object requested. SHA must identify a commit or a tree."}, true
+		}
+		list := c.treeOf(string(path), q.Get("recursive") != "")
+		cut := s.treeLimit > 0 && len(list) > s.treeLimit
+		if cut {
+			list = list[:s.treeLimit]
+		}
+		return http.StatusOK, map[string]any{"sha": id, "tree": list, "truncated": cut}, true
+	}
+	if rest == "/commits" {
+		c, known := s.history[q.Get("sha")]
+		if !known {
+			return http.StatusNotFound, notFound, true
+		}
+		var list []map[string]any
+		for ; known; c, known = s.history[c.Parent] {
+			if c.touches(q.Get("path")) {
+				list = append(list, c.json())
+			}
+		}
+		return http.StatusOK, paged(r, list), true
+	}
+	if x := reCommit.FindStringSubmatch(rest); x != nil {
+		c, known := s.history[x[1]]
+		if sha, branch := s.heads[x[1]]; !known && branch {
+			c, known = s.history[sha], true
+		}
+		for sha := range s.history {
+			if !known && len(x[1]) >= 7 && strings.HasPrefix(sha, x[1]) {
+				c, known = s.history[sha], true
+			}
+		}
+		if known {
+			m := c.json()
+			m["files"] = paged(r, filesJSON(c.Changes))
+			return http.StatusOK, m, true
+		}
+	}
+	return 0, nil, false
 }
 
 // SetFileAt puts a file in the repository at one commit only.
@@ -282,6 +501,11 @@ type Server struct {
 	// organisation's, readable once SetActionsSecrets is called.
 	reviewRules map[string]ReviewRules
 	repoFiles   map[string]string
+	// history is AddCommit's commits and heads the branches at them;
+	// treeLimit is where a tree listing is cut short.
+	history   map[string]Commit
+	heads     map[string]string
+	treeLimit int
 	// compares are the comparisons SetCompare set, by "<from>...<to>".
 	compares map[string]comparison
 	secrets  *[2]int
@@ -1696,6 +1920,7 @@ var (
 	// reFile is a file ServeFile serves: /files/<name>,
 	// /user-attachments/files/<name> or /<owner>/<repo>/files/<name>.
 	reGitRefs = regexp.MustCompile(`^/([^/]+/[^/]+)\.git/info/refs$`)
+	reTarball = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/tarball/([^/]+)$`)
 	reJobLogs = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/actions/jobs/(\d+)/logs$`)
 	reRunJobs = regexp.MustCompile(`^/actions/runs/(\d+)(?:/attempts/(\d+))?/jobs$`)
 	reJob     = regexp.MustCompile(`^/actions/jobs/(\d+)$`)
@@ -1853,6 +2078,17 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		http.NotFound(w, r)
+		return
+	}
+	if m := reTarball.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodGet {
+		s.fileReads = append(s.fileReads, Write{Method: r.Method, Path: r.URL.Path, Token: token})
+		c, known := s.history[m[2]]
+		if !known || !s.readAllowed(token, m[1]) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-gzip")
+		_, _ = w.Write(c.archive())
 		return
 	}
 	if m := reJobLogs.FindStringSubmatch(r.URL.Path); m != nil && r.Method == http.MethodGet {
@@ -2084,6 +2320,11 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 		s.header = http.Header{"Location": {s.URL + "/repositories/99" + rest}}
 		return http.StatusMovedPermanently, map[string]any{"message": "Moved Permanently"}
 	}
+	if get {
+		if status, out, ok := s.readRepository(rest, q, r); ok {
+			return status, out
+		}
+	}
 	switch {
 	case get && rest == "":
 		out := map[string]any{"full_name": s.Repo, "default_branch": "main", "private": !s.public}
@@ -2211,7 +2452,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			if atoi(q.Get("page")) > 1 {
 				files = nil
 			}
-			return http.StatusOK, map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": c.mergeBase}, "files": filesJSON(files)}
+			return http.StatusOK, map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": c.mergeBase}, "files": filesJSON(files), "ahead_by": 1, "behind_by": c.behind}
 		}
 		branch, sha, ok := strings.Cut(strings.TrimPrefix(rest, "/compare/"), "...")
 		for _, p := range s.pulls {
@@ -2859,6 +3100,24 @@ func (s *Server) graphql(token string, body json.RawMessage) (int, any) {
 			key = "convertPullRequestToDraft"
 		}
 		return http.StatusOK, map[string]any{"data": map[string]any{key: map[string]any{"pullRequest": map[string]any{"id": str("pr"), "isDraft": p.Draft}}}}
+	case strings.Contains(req.Query, `refPrefix: "refs/heads/"`):
+		if !strings.EqualFold(str("owner")+"/"+str("name"), s.Repo) {
+			return fail("NOT_FOUND", "Could not resolve to a Repository")
+		}
+		nodes := []map[string]any{}
+		for _, name := range slices.Sorted(maps.Keys(s.heads)) {
+			if strings.Contains(strings.ToLower(name), strings.ToLower(str("match"))) {
+				c := s.history[s.heads[name]]
+				title, _, _ := strings.Cut(c.Message, "\n")
+				nodes = append(nodes, map[string]any{"name": name, "target": map[string]any{"oid": c.SHA, "messageHeadline": title, "committedDate": ts(c.At)}})
+			}
+		}
+		total := len(nodes)
+		from, _ := strconv.Atoi(str("after"))
+		from = min(from, total)
+		to := min(from+100, total)
+		return http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"defaultBranchRef": map[string]any{"name": "main"},
+			"refs": map[string]any{"totalCount": total, "nodes": nodes[from:to], "pageInfo": map[string]any{"hasNextPage": to < total, "endCursor": strconv.Itoa(to)}}}}}
 	case strings.Contains(req.Query, "reviewThreads"):
 		if !strings.EqualFold(str("owner")+"/"+str("name"), s.Repo) {
 			return fail("NOT_FOUND", "Could not resolve to a Repository")

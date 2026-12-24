@@ -123,8 +123,20 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prViewInput]()},
 		{Name: OpPRDiff, Summary: "Read what a PR changes, or what changed since a commit: each file's patch, its lines numbered as github.pr.review takes them, a page at a time.",
 			Input: extension.InputSchema[prDiffInput]()},
-		{Name: OpFileView, Summary: "Read a text file at a commit, whole or by line range, such as the code around a PR's change.",
+		{Name: OpFileView, Summary: "Read a text file of the repository, whole or by line range, at this Work's version or a commit you name, such as the code around a PR's change.",
 			Input: extension.InputSchema[fileViewInput]()},
+		{Name: OpFileList, Summary: "List what a directory of the repository holds, or every file beneath it, at this Work's version or a commit you name.",
+			Input: extension.InputSchema[fileListInput]()},
+		{Name: OpFileSearch, Summary: "Find text or a regular expression in the repository's files, at this Work's version or a commit you name: each matching line with its file and number.",
+			Input: extension.InputSchema[fileSearchInput]()},
+		{Name: OpCommitList, Summary: "List a branch's latest commits, newest first, or those that changed a path.",
+			Input: extension.InputSchema[commitListInput]()},
+		{Name: OpCommitView, Summary: "Read a commit's message and what it changed: each file's patch, a page at a time.",
+			Input: extension.InputSchema[commitViewInput]()},
+		{Name: OpCommitCompare, Summary: "Read what changed between two branches or commits, with or without a PR: each file's patch, a page at a time.",
+			Input: extension.InputSchema[commitCompareInput]()},
+		{Name: OpBranchList, Summary: "List the repository's branches, each with the commit it is at now.",
+			Input: extension.InputSchema[branchListInput]()},
 		{Name: OpPRCreate, Summary: "Open a PR from this issue's branch, linked to the issue so its merge closes it unless told otherwise; without an issue, from the branch you name.",
 			Input: extension.InputSchema[prCreateInput]()},
 		{Name: OpPRComment, Summary: "Comment on a PR's conversation.",
@@ -226,8 +238,10 @@ type ToolsOptions struct {
 type Tools struct {
 	o   ToolsOptions
 	git gitGrants
-	// diffs are the PR diffs being read page by page.
-	diffs diffCache
+	// diffs are the PR diffs being read page by page, and reads what is
+	// kept of the repositories read without a checkout.
+	diffs lru[diffKey, pullDiff]
+	reads repositoryReads
 }
 
 // NewTools validates options.
@@ -238,7 +252,7 @@ func NewTools(o ToolsOptions) (*Tools, error) {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
-	return &Tools{o: o}, nil
+	return &Tools{o: o, diffs: lru[diffKey, pullDiff]{max: maxDiffCache}, reads: newRepositoryReads()}, nil
 }
 
 // Registration is the toolbelt registration: every operation, the families
@@ -303,6 +317,12 @@ func (t *Tools) Registration() extension.Registration {
 			{Name: OpPRView, Handler: pr(t.prView)},
 			{Name: OpPRDiff, Handler: pr(t.prDiff)},
 			{Name: OpFileView, Handler: pr(t.fileView)},
+			{Name: OpFileList, Handler: pr(t.fileList)},
+			{Name: OpFileSearch, Handler: pr(t.fileSearch)},
+			{Name: OpCommitList, Handler: pr(t.commitList)},
+			{Name: OpCommitView, Handler: pr(t.commitView)},
+			{Name: OpCommitCompare, Handler: pr(t.commitCompare)},
+			{Name: OpBranchList, Handler: pr(t.branchList)},
 			{Name: OpPRCreate, Handler: code(t.prCreate)},
 			// Edit acts only on a PR this Work opened: whose body carries
 			// its marker, which only create puts there, from its issue's
@@ -677,10 +697,7 @@ func (b *bound) branch() string {
 }
 
 func (t *Tools) base(ctx context.Context, b *bound) (string, error) {
-	if b.code.Settings.BaseBranch != "" {
-		return b.code.Settings.BaseBranch, nil
-	}
-	return b.code.Client.DefaultBranch(ctx, b.code.Settings.Repo)
+	return baseOf(ctx, b.code)
 }
 
 // ---- context and issues ------------------------------------------------------

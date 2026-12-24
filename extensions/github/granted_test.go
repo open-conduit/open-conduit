@@ -28,6 +28,22 @@ type grantLab struct {
 	tools *gh.Tools
 	work  domain.Work
 	ops   map[string]extension.Operation
+	opts  gh.ToolsOptions
+}
+
+// as is the lab with another Work calling, its caches empty.
+func (l *grantLab) as(t *testing.T, work domain.Work) *grantLab {
+	t.Helper()
+	l.opts.Store = workStore{work}
+	tools, err := gh.NewTools(l.opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &grantLab{fake: l.fake, tools: tools, work: work, ops: map[string]extension.Operation{}, opts: l.opts}
+	for _, o := range tools.Registration().Operations {
+		out.ops[o.Name] = o
+	}
+	return out
 }
 
 func newGrantLab(t *testing.T, entries ...string) *grantLab {
@@ -78,15 +94,7 @@ func newGrantLabWith(t *testing.T, dryRun bool, entries ...string) *grantLab {
 		sources = append(sources, gh.Source{Settings: s, Connection: "github", Client: client})
 	}
 	work := domain.Work{ID: "work/thread", Kind: "slack.conversation", ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: "slack/T1", ExternalID: "C1/1.0"}}}
-	tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{work}, Sources: func() []gh.Source { return sources }, DryRun: dryRun, Now: fake.Now, Writers: writers})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ops := map[string]extension.Operation{}
-	for _, o := range tools.Registration().Operations {
-		ops[o.Name] = o
-	}
-	return &grantLab{fake: fake, tools: tools, work: work, ops: ops}
+	return (&grantLab{fake: fake, opts: gh.ToolsOptions{Sources: func() []gh.Source { return sources }, DryRun: dryRun, Now: fake.Now, Writers: writers}}).as(t, work)
 }
 
 // binding is the calling execution's binding: the connection it names and
@@ -103,11 +111,16 @@ func (b binding) authority(work domain.ID, exec domain.ID) extension.Authority {
 
 func (l *grantLab) call(t *testing.T, b binding, op, in string) (map[string]any, error) {
 	t.Helper()
+	return l.callAs(t, b.authority(l.work.ID, "x/1"), op, in)
+}
+
+func (l *grantLab) callAs(t *testing.T, a extension.Authority, op, in string) (map[string]any, error) {
+	t.Helper()
 	o, ok := l.ops[op]
 	if !ok {
 		t.Fatalf("no operation %s", op)
 	}
-	out, err := o.Handler(context.Background(), b.authority(l.work.ID, "x/1"), domain.Payload{Data: json.RawMessage(in)})
+	out, err := o.Handler(context.Background(), a, domain.Payload{Data: json.RawMessage(in)})
 	if err != nil {
 		return nil, err
 	}
