@@ -12,7 +12,13 @@
 # for that architecture: scripts/publish-image.sh for a release (both
 # architectures), `make image` for this machine's Docker from
 # `make release-snapshot`'s output.
-FROM node:24-bookworm-slim
+#
+# NODE_IMAGE is the base, Docker's official Node image on Debian. It is a
+# tag, so each build takes the base as it is that day. publish-image.sh
+# passes the same tag at whichever registry answers for it (Docker Hub, or a
+# copy of its official images), so an outage of one doesn't fail the build.
+ARG NODE_IMAGE=node:24-bookworm-slim
+FROM ${NODE_IMAGE}
 ARG TARGETARCH
 # Claude Code, pinned so an image is reproducible. A release moves it by
 # changing this line; a deployment that wants another version builds FROM

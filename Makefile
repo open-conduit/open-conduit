@@ -574,12 +574,15 @@ certify-packages: require-node build packages ts-packages ts-scaffold-check ts-c
 	done
 
 # What cuts a release (scripts/release.sh), installed in node_modules, and its
-# test against a throwaway repository.
+# test against a throwaway repository. With it, the image build's test
+# against a stand-in docker whose registries can be down
+# (scripts/publish-image.sh).
 release-deps: require-node
 	npm install --no-save --no-package-lock --no-audit --no-fund semantic-release@25 @semantic-release/exec@7 conventional-changelog-conventionalcommits@9
 
 release-test: require-node
 	scripts/check-temp-dir.sh scripts/test-release.sh
+	scripts/check-temp-dir.sh scripts/test-image-build.sh
 
 # 09-03 release packaging without publishing: GoReleaser --snapshot builds
 # every platform's archive, the checksums and the Homebrew cask into

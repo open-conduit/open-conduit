@@ -440,7 +440,8 @@ jobs:
           key: ${{ steps.go.outputs.key }}
       - run: make image IMAGE_PLATFORMS=${{ needs.changes.outputs.image == 'true' && 'both' || 'own' }}
   # scripts/release.sh against a throwaway repository: what it releases once
-  # main has moved on, and when it fails.
+  # main has moved on, and when it fails. And the image build against a
+  # stand-in docker: that it goes through an outage of Docker Hub.
   release-test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
