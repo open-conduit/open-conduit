@@ -174,7 +174,7 @@ jobs:
   # from a pool of four test processes (scripts/test-integration.sh), and
   # the slices are evened by what each test costs
   # (integration/testdata/durations.txt). A fourth runner would take about
-  # twenty seconds off each: change the matrix and the two 3s.
+  # thirty seconds off each: change the matrix and the two 3s.
   integration:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -192,7 +192,10 @@ jobs:
           cache: integration
       - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/3
       # Slice 1's run builds everything the others do (measured: each of
-      # them added 2 MB to what it left), so it saves for all three.
+      # them added 2 MB to what it left), so it saves for all three. It
+      # does because TestTutorialFirstExtension, which builds the daemon
+      # without the race detector, is one of its tests: if a new durations
+      # file moves that test, the slice that has it should save.
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && matrix.slice == 1
         with:
