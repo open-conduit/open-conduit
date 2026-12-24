@@ -33,6 +33,39 @@ func TestAgentScript(t *testing.T) {
 	}
 }
 
+// Each fake agent's script shortens the race runtime's exit for the test
+// binary it runs again, keeping the options the run already has: the
+// executor that starts it passes no GORACE on. Without the race detector
+// the script sets nothing.
+func TestFakeAgentScriptsShortenTheRaceExit(t *testing.T) {
+	t.Setenv("GORACE", "halt_on_error=1")
+	shell, err := ScriptedShell(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude, err := FakeClaude(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	codex, err := FakeCodex(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"shell": shell.Path, "claude": claude.Path, "codex": codex.Path} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := string(raw)
+		if shortened := strings.Contains(script, "\nGORACE='halt_on_error=1 atexit_sleep_ms=50' "); shortened != raceEnabled {
+			t.Errorf("%s, race detector %v:\n%s", name, raceEnabled, script)
+		}
+		if !raceEnabled && strings.Contains(script, "GORACE") {
+			t.Errorf("%s sets GORACE without the race detector:\n%s", name, script)
+		}
+	}
+}
+
 // TestCLIArgs maps each call to the `os` command that makes it: core
 // operations through their own commands, any other through `os call`.
 func TestCLIArgs(t *testing.T) {

@@ -82,7 +82,7 @@ func writeScript(dir, name, env string, turns []Turn) (string, string, error) {
 	if err = os.WriteFile(filepath.Join(dir, "turns.json"), b, 0o600); err != nil {
 		return "", "", err
 	}
-	script := fmt.Sprintf("#!/bin/sh\n%s=%s exec %s \"$@\"\n", env, shellQuote(dir), shellQuote(self))
+	script := fmt.Sprintf("#!/bin/sh\n%s%s=%s exec %s \"$@\"\n", raceExitEnv(), env, shellQuote(dir), shellQuote(self))
 	path := filepath.Join(dir, name)
 	if err = os.WriteFile(path, []byte(script), 0o755); err != nil {
 		return "", "", err

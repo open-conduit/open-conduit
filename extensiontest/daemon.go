@@ -153,7 +153,12 @@ func buildBinaries(dir string) error {
 			return fmt.Errorf("extensiontest: build %s: %v\n%s", name, err, out)
 		}
 	}
-	out, err := exec.Command(filepath.Join(dir, "open-conduit"), "extension-run", "--bundle", filepath.Join(dir, "extensions")).CombinedOutput()
+	bundle := exec.Command(filepath.Join(dir, "open-conduit"), "extension-run", "--bundle", filepath.Join(dir, "extensions"))
+	if raceEnabled {
+		// It runs itself twice for each package it bundles.
+		bundle.Env = append(os.Environ(), "GORACE="+shortRaceExit(os.Getenv("GORACE")))
+	}
+	out, err := bundle.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("extensiontest: bundle packages: %v\n%s", err, out)
 	}
@@ -432,6 +437,18 @@ func shortRaceExit(gorace string) string {
 		return gorace
 	}
 	return strings.TrimSpace(gorace + " atexit_sleep_ms=" + strconv.Itoa(raceExitMillis))
+}
+
+// raceExitEnv is what a fake agent's script sets before it runs this test
+// binary again: nothing, or under the race detector GORACE with the exit
+// shortened as the daemon's is. An executor gives its command a short list
+// of variables that GORACE is not on, so each turn of a fake agent would
+// otherwise wait out the race runtime's second when it ends.
+func raceExitEnv() string {
+	if !raceEnabled {
+		return ""
+	}
+	return "GORACE=" + shellQuote(shortRaceExit(os.Getenv("GORACE"))) + " "
 }
 
 // lastEnv is the value environ gives name, the last entry winning as it
