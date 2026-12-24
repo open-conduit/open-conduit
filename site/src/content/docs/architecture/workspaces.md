@@ -111,7 +111,7 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   If that fails, or git can't say whether there are such commits, the removal fails and is retried as `cleanup_failed`.
   The sweep removes an orphaned clone (no lease) only when it has nothing unpushed.
 - **Host-side git never runs the clone's config.**
-  A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too) and every transport but a local path.
+  A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too), every transport but a local path, and fetching objects the clone lacks.
   The git directory is pinned to the clone's own `.git`, so a file the agent wrote can't point git at another repository's config.
   Its `status` ignores submodules.
   A filter driver that can't be turned off makes the command fail, which leaves the clone unreadable, and so kept.
@@ -216,6 +216,20 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
   The remote's default branch isn't kept as a local branch.
   `.git/hooks` and `.git/info` are made, so the sandbox can protect them.
   A clone that fails is removed at the site and its lease dropped.
+- **A large repository.**
+  A clone has the whole history, which takes minutes for a repository of a few gigabytes.
+  `clone_filter` leaves part of it out, and git in the run fetches that when a command needs it.
+  - `blob:none` leaves out old file contents and suits most agents.
+    It keeps every commit and directory listing, so `git log -- <path>` is as quick as in a whole clone.
+    Commands that read old contents fetch them first: `git blame` on a file with a long history can take minutes.
+  - `blob:limit=<size>` leaves out only files over a size, for a repository with big binaries.
+  - `tree:0` leaves out old directory listings too, and starts soonest.
+    Use it only for runs that never look at the history of a path, such as a build: `git log -- <path>` then fetches the listings of almost every commit, which can take many minutes.
+    [GitHub advises against it for daily work](https://github.blog/open-source/git/get-up-to-speed-with-partial-clone-and-shallow-clone/).
+
+  By default nothing is left out, because a later fetch needs the run's own git to reach the repository, where the clone needed only the site's.
+  A remote that signs in from the site user's home isn't reachable from a run whose home is the Work's, a [gate](../../workflows/human-decisions/) on git's sign-in is asked again, and an operator's attach has no toolbelt to sign in through.
+  A filter applies to clones made after it is set. A server that can't filter sends everything.
 - **Reading it.**
   Every other command in the clone distrusts its config, as [host-side git does in a clone](#clone-workspaces).
   A clone with a `.git` that is a link, a `commondir` file or alternates is not the provider's, and a new one is made.
@@ -411,6 +425,7 @@ Kept workspaces show as `info spare_kept` when nothing else needs attention, and
 | --- | --- |
 | `checkout` | The main checkout (work-tree root). A relative path resolves against the config file's directory. A config names a `checkout` or a `repository`. |
 | `repository` | A repository URL (https, ssh, git, file, or `user@host:path`, with no credentials in an http(s) URL) cloned [where the run executes](#the-git-provider-at-a-site), in place of a checkout. Its binding needs a container whose provider places launches. |
+| `clone_filter` | What a `repository`'s clone leaves out until a git command needs it: `blob:none`, `blob:limit=<size>` or `tree:0`. Default: nothing ([a large repository](#the-git-provider-at-a-site)). |
 | `mode` | Default mode when the executor requests none: `shared` (default), `work`, `fresh` or `clone`. An executor's own request overrides it, and `config check` warns when it does ([modes](#modes-from-the-real-github-needs)). |
 | `remote` | Remote name (default `origin`). |
 | `base_branch` | Base branch. When empty, it is taken from the checkout's record of the remote's `HEAD`, then from the remote, then `main`. |

@@ -38,8 +38,10 @@ const siteTimeout = 10 * time.Minute
 // siteDistrust is the prelude of a script that runs git in a clone the
 // agent may have written ($dir): the git directory pinned to its own .git,
 // and the config that makes git run a program turned off, filter drivers
-// included, as distrust does on the host. g runs git there.
-const siteDistrust = `export GIT_DIR="$dir/.git" GIT_COMMON_DIR="$dir/.git" GIT_WORK_TREE="$dir" GIT_OPTIONAL_LOCKS=0 GIT_PROTOCOL_FROM_USER=0
+// included, as distrust does on the host. Objects a partial clone left out
+// are never fetched: the clone's config says how, and Reconcile, which has
+// no toolbelt, couldn't sign in. g runs git there.
+const siteDistrust = `export GIT_DIR="$dir/.git" GIT_COMMON_DIR="$dir/.git" GIT_WORK_TREE="$dir" GIT_OPTIONAL_LOCKS=0 GIT_PROTOCOL_FROM_USER=0 GIT_NO_LAZY_FETCH=1
 over="-c core.fsmonitor=false -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never -c protocol.file.allow=always"
 names=$(git config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null)
 case $? in 0|1) ;; *) echo "git couldn't read the clone's config" >&2; exit 3;; esac
@@ -57,15 +59,18 @@ g() { git -C "$dir" $over "$@"; }
 
 // Scripts run as `sh -c <script> open-conduit <args>`.
 const (
-	// siteScriptCreate <dir> <url> <remote> <branch> <base>: a clone of
-	// url at dir on branch, which follows remote's branch of that name
-	// when it has one and otherwise starts at base (the remote's HEAD,
-	// else main, when empty). It prints the base it used.
+	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>: a
+	// clone of url at dir on branch, which follows remote's branch of that
+	// name when it has one and otherwise starts at base (the remote's HEAD,
+	// else main, when empty). With filter, the clone leaves out what it
+	// names (Config.CloneFilter), and the checkout fetches what it needs of
+	// that in one go; a server that can't filter sends everything. It
+	// prints the base it used.
 	siteScriptCreate = `set -eu
-dir=$1 url=$2 remote=$3 branch=$4 base=$5
+dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6
 rm -rf -- "$dir"
 mkdir -p -- "${dir%/*}"
-git clone -q --no-checkout --origin "$remote" -- "$url" "$dir"
+git clone -q --no-checkout ${filter:+"--filter=$filter"} --origin "$remote" -- "$url" "$dir"
 cd -- "$dir"
 initial=$(git symbolic-ref -q --short HEAD || true)
 if [ -z "$base" ]; then
@@ -90,7 +95,8 @@ printf '%s\n' "$base"
 	// 2 when nothing is there, 5 when something else is), and its head,
 	// branch, uncommitted paths and commits no remote-tracking branch has.
 	// Any other exit code means git couldn't say, never that there is
-	// nothing.
+	// nothing. Renames aren't looked for: finding one compares contents,
+	// which a partial clone may not have.
 	siteScriptInfo = `dir=$1
 [ -d "$dir" ] || exit 2
 cd -- "$dir" 2>/dev/null || exit 4
@@ -102,7 +108,7 @@ cd -- "$dir" 2>/dev/null || exit 4
 head=$(g rev-parse -q --verify --short HEAD)
 case $? in 0) ;; 1) head= ;; *) exit 4;; esac
 branch=$(g symbolic-ref -q --short HEAD || true)
-changes=$(g status --porcelain --ignore-submodules=all -- .) || exit 4
+changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
 if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
 if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
 printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" "$unpushed"
@@ -446,14 +452,18 @@ func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.
 	if err := p.roomAtSite(ctx, cfg, site, l); err != nil {
 		return err
 	}
-	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch)
+	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter)
 	if err != nil {
 		return fmt.Errorf("couldn't clone the repository at %s: %w", site.ID(), err)
 	}
 	if base := strings.TrimSpace(out); validRef(base) {
 		l.Base = base
 	}
-	logf(log, "cloned %s on %s at %s in %s", cfg.Repository, l.Branch, site.ID(), l.Path)
+	what := cfg.Repository
+	if cfg.CloneFilter != "" {
+		what += " (partially, with " + cfg.CloneFilter + ")"
+	}
+	logf(log, "cloned %s on %s at %s in %s", what, l.Branch, site.ID(), l.Path)
 	return nil
 }
 

@@ -158,6 +158,12 @@ func TestRepositoryConfig(t *testing.T) {
 		{`{"repository":"https://github.com/o/r","mode":"work"}`, false},
 		{`{"repository":"https://github.com/o/r","copy":[".env"]}`, false},
 		{`{"repository":"https://github.com/o/r","dotenv":true}`, false},
+		{`{"repository":"https://github.com/o/r","clone_filter":"blob:none"}`, true},
+		{`{"repository":"https://github.com/o/r","clone_filter":"blob:limit=1m"}`, true},
+		{`{"repository":"https://github.com/o/r","clone_filter":"tree:0"}`, true},
+		{`{"repository":"https://github.com/o/r","clone_filter":"tree:2"}`, false},
+		{`{"repository":"https://github.com/o/r","clone_filter":"blob:none --upload-pack=x"}`, false},
+		{`{"checkout":"/srv/r","mode":"clone","clone_filter":"blob:none"}`, false},
 		{`{}`, false},
 	} {
 		if err := ValidateConfig(json.RawMessage(tc.config)); (err == nil) != tc.ok {
@@ -246,6 +252,90 @@ func TestCloneAtSite(t *testing.T) {
 	got, err := extension.BindResources(f.provider, owner("W1", "x3"), c).Lookup(context.Background(), r.Ref)
 	if err != nil || got.Site != "ssh/one" || got.Dir != r.Dir {
 		t.Fatalf("lookup: %+v %v", got, err)
+	}
+}
+
+// missing is how many of the objects the clone at dir reaches it doesn't
+// have.
+func missing(t *testing.T, dir string) int {
+	t.Helper()
+	return strings.Count("\n"+runGit(t, dir, "rev-list", "--objects", "--all", "--missing=print"), "\n?")
+}
+
+// With clone_filter, a clone leaves out what the checkout doesn't need, and
+// git in it fetches that when a command does. The provider's own look at it
+// needs none of it, so it works with the repository out of reach, and never
+// runs what the clone's config says serves it.
+func TestPartialCloneAtSite(t *testing.T) {
+	for _, filter := range []string{"blob:none", "blob:limit=1", "tree:0"} {
+		t.Run(filter, func(t *testing.T) {
+			f := newSiteFixture(t)
+			lines := strings.Repeat("a line of the file\n", 50)
+			write(t, f.root, "a.txt", lines+"v2\n")
+			runGit(t, f.root, "commit", "-qam", "two")
+			write(t, f.root, "a.txt", lines+"v3\n")
+			runGit(t, f.root, "commit", "-qam", "three")
+			runGit(t, f.root, "push", "-q", "origin", "main")
+			runGit(t, f.origin, "config", "uploadpack.allowFilter", "true")
+			c := repoCfg(f.origin, map[string]any{"clone_filter": filter})
+			var log strings.Builder
+			r, err := f.acquireAt("ssh/one", owner("W1", "x1"), c, extension.ResourceRequest{Log: &log, Sandboxed: true})
+			if err != nil {
+				t.Fatalf("%v\n%s", err, log.String())
+			}
+			if read(t, filepath.Join(r.Dir, "a.txt")) != lines+"v3\n" || missing(t, r.Dir) == 0 || !strings.Contains(log.String(), filter) {
+				t.Fatalf("a partial clone with its files, and %d objects left out:\n%s", missing(t, r.Dir), log.String())
+			}
+			if runGit(t, r.Dir, "rev-list", "--count", "HEAD") != "3" {
+				t.Fatal("the clone lacks the commit history")
+			}
+
+			// A rename staged against a commit whose contents aren't here.
+			runGit(t, r.Dir, "reset", "-q", "--soft", "HEAD~1")
+			runGit(t, r.Dir, "mv", "a.txt", "renamed.txt")
+			away, ran := f.origin+"-away", filepath.Join(f.dir, "ran")
+			writeProgram(t, filepath.Join(f.dir, "upload-pack"), "#!/bin/sh\ntouch "+ran+"\nexec git-upload-pack \"$@\"\n")
+			runGit(t, r.Dir, "config", "remote.origin.uploadpack", filepath.Join(f.dir, "upload-pack"))
+			if err := os.Rename(f.origin, away); err != nil {
+				t.Fatal(err)
+			}
+			got, err := f.provider.info(context.Background(), f.sites["ssh/one"], r.Dir)
+			if err != nil || !got.valid || exists(ran) {
+				t.Fatalf("info %+v, %v; ran the clone's upload-pack %v", got, err, exists(ran))
+			}
+			// Directory listings are left out too with tree:0, so there it
+			// can't say, and the clone is kept as one it can't read.
+			if want := (siteInfo{head: got.head, branch: "agent/work-W1", dirty: 2, valid: true}); filter != "tree:0" && got != want {
+				t.Fatalf("info %+v, want %+v", got, want)
+			}
+			if got.kept() == "" {
+				t.Fatal("a clone with a staged rename would be removed")
+			}
+			if err := os.Rename(away, f.origin); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, r.Dir, "config", "--unset", "remote.origin.uploadpack")
+
+			// The run's git fetches what a command needs, and the clone's
+			// config, which a sandbox keeps read-only, stays as it was.
+			runGit(t, r.Dir, "reset", "-q", "--hard", "origin/main")
+			before := read(t, filepath.Join(r.Dir, ".git", "config"))
+			if out := runGit(t, r.Dir, "log", "-p", "--format=%s"); !strings.Contains(out, "+v2") {
+				t.Fatalf("log -p: %s", out)
+			}
+			if missing(t, r.Dir) != 0 || read(t, filepath.Join(r.Dir, ".git", "config")) != before {
+				t.Fatalf("%d objects still left out; config\n%s", missing(t, r.Dir), read(t, filepath.Join(r.Dir, ".git", "config")))
+			}
+		})
+	}
+}
+
+// A repository whose server can't filter is cloned whole.
+func TestPartialCloneFromAServerThatCannotFilter(t *testing.T) {
+	f := newSiteFixture(t)
+	r, err := f.acquireAt("ssh/one", owner("W1", "x1"), repoCfg(f.origin, map[string]any{"clone_filter": "blob:none"}), extension.ResourceRequest{})
+	if err != nil || missing(t, r.Dir) != 0 {
+		t.Fatalf("%v; %d objects left out", err, missing(t, r.Dir))
 	}
 }
 

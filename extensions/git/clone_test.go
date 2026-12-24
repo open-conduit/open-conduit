@@ -403,6 +403,42 @@ func TestCloneConfigNeverRunsOnTheHost(t *testing.T) {
 	}
 }
 
+// Nor does it fetch an object the clone lacks from the remote its config
+// says still has it, which would run what the config says serves it.
+func TestCloneNeverFetchesMissingObjectsOnTheHost(t *testing.T) {
+	f := newFixture(t)
+	r, err := f.acquire(owner("hostile", "x1"), cfg(map[string]any{"mode": "clone"}), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Repeat("a line of the file\n", 50)
+	write(t, r.Dir, "notes.md", lines)
+	runGit(t, r.Dir, "add", ".")
+	runGit(t, r.Dir, "commit", "-qm", "notes")
+	// A rename with an edit, which status finds by reading the old contents.
+	blob := runGit(t, r.Dir, "rev-parse", "HEAD:notes.md")
+	runGit(t, r.Dir, "mv", "notes.md", "moved.md")
+	write(t, r.Dir, "moved.md", lines+"edited\n")
+	runGit(t, r.Dir, "add", ".")
+	if err := os.Remove(filepath.Join(r.Dir, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	ran, serve := filepath.Join(f.dir, "ran"), filepath.Join(f.dir, "upload-pack")
+	writeProgram(t, serve, "#!/bin/sh\ntouch "+ran+"\nexit 1\n")
+	for _, kv := range [][2]string{{"remote.lost.url", "file://" + f.root}, {"remote.lost.promisor", "true"}, {"remote.lost.uploadpack", serve}} {
+		runGit(t, r.Dir, "config", kv[0], kv[1])
+	}
+	_, _ = f.provider.git(context.Background(), r.Dir, "status", "--porcelain")
+	if exists(ran) {
+		t.Fatal("the provider's status ran what the clone's config says serves its remote")
+	}
+	// The config is live: a plain git status runs it.
+	_ = exec.Command("git", "-C", r.Dir, "status", "--porcelain").Run()
+	if !exists(ran) {
+		t.Fatal("fixture: the hostile config ran nothing under plain git")
+	}
+}
+
 func TestValidateSandbox(t *testing.T) {
 	for _, tc := range []struct {
 		config, mode string

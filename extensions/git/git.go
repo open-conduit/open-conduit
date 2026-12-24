@@ -79,7 +79,7 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
-		pre, env = append(pre, over...), append(append(env, cloneDirs(dir)...), "GIT_OPTIONAL_LOCKS=0", "GIT_PROTOCOL_FROM_USER=0")
+		pre, env = append(pre, over...), append(append(env, cloneDirs(dir)...), "GIT_OPTIONAL_LOCKS=0", "GIT_PROTOCOL_FROM_USER=0", "GIT_NO_LAZY_FETCH=1")
 		if args[0] == "status" {
 			// A submodule has a config of its own, which distrust doesn't read.
 			args = append([]string{"status", "--ignore-submodules=all"}, args[1:]...)
@@ -183,7 +183,8 @@ func authHint(msg string, env []string) string {
 // post-index-change hook), automatic gc and maintenance, and every transport
 // but a local path, so an insteadOf can't route a fetch to core.sshCommand,
 // core.gitProxy or a remote helper. Filters are added per driver by
-// distrust.
+// distrust, and p.git sets GIT_NO_LAZY_FETCH, since an object the clone lacks
+// would be fetched with the upload-pack program its config names.
 var distrusted = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
 	"-c", "protocol.allow=never", "-c", "protocol.file.allow=always"}
 
