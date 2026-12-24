@@ -34,6 +34,20 @@ var (
 // built open-conduit serves them (hostPackage).
 func packageBinaries(t *testing.T) map[string]string {
 	t.Helper()
+	if err := buildPackageBinaries(); err != nil {
+		t.Fatal(err)
+	}
+	notesPath, runnerPath := extensionBinaries(t)
+	out := map[string]string{"notes-extension": notesPath, "runner-extension": runnerPath}
+	for k, v := range pkgBins {
+		out[k] = v
+	}
+	return out
+}
+
+// buildPackageBinaries builds the negative controls' command and the
+// toolbelt beside it on first use.
+func buildPackageBinaries() error {
 	pkgOnce.Do(func() {
 		builds := []struct{ out, pkg string }{
 			{"weakened-extension", "./protocol/examples/weakened/cmd/weakened-extension"},
@@ -63,15 +77,7 @@ func packageBinaries(t *testing.T) map[string]string {
 		}
 		pkgBins = out
 	})
-	if pkgErr != nil {
-		t.Fatal(pkgErr)
-	}
-	notesPath, runnerPath := extensionBinaries(t)
-	out := map[string]string{"notes-extension": notesPath, "runner-extension": runnerPath}
-	for k, v := range pkgBins {
-		out[k] = v
-	}
-	return out
+	return pkgErr
 }
 
 // assemble lays out a package directory under root from a packaged binary's

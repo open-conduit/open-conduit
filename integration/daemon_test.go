@@ -40,6 +40,15 @@ var (
 
 func daemonBinary(t *testing.T) string {
 	t.Helper()
+	bin, err := builtDaemon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// builtDaemon is the drill daemon, built on first use.
+func builtDaemon() (string, error) {
 	daemonOnce.Do(func() {
 		dir, err := sharedBuild("daemon-bin", []string{"faultinject", "race=" + strconv.FormatBool(raceEnabled)}, buildDaemonDir)
 		if err != nil {
@@ -48,10 +57,7 @@ func daemonBinary(t *testing.T) string {
 		}
 		daemonBin = filepath.Join(dir, "open-conduit")
 	})
-	if daemonErr != nil {
-		t.Fatal(daemonErr)
-	}
-	return daemonBin
+	return daemonBin, daemonErr
 }
 
 // buildDaemonDir builds the daemon and its toolbelt into dir, with the

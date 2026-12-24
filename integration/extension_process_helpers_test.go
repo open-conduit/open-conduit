@@ -40,6 +40,14 @@ var (
 
 func extensionBinaries(t *testing.T) (string, string) {
 	t.Helper()
+	if err := buildExtensionBinaries(); err != nil {
+		t.Fatal(err)
+	}
+	return notesBin, runnerBin
+}
+
+// buildExtensionBinaries builds the example extensions on first use.
+func buildExtensionBinaries() error {
 	extOnce.Do(func() {
 		dir, err := sharedBuild("extension-bin", []string{"race=" + strconv.FormatBool(raceEnabled)}, func(dir string) error {
 			// One go build for both, so they build and link in parallel.
@@ -60,10 +68,7 @@ func extensionBinaries(t *testing.T) (string, string) {
 		}
 		notesBin, runnerBin = filepath.Join(dir, "notes-extension"), filepath.Join(dir, "runner-extension")
 	})
-	if extBuildErr != nil {
-		t.Fatal(extBuildErr)
-	}
-	return notesBin, runnerBin
+	return extBuildErr
 }
 
 // extEnv is one host: SQLite coordination, an install root and a state
