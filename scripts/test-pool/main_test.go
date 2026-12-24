@@ -143,8 +143,19 @@ func TestDurationsFile(t *testing.T) {
 	if got.of("TestNew") != unknownSeconds {
 		t.Fatalf("a test the file doesn't list costs %v", got.of("TestNew"))
 	}
-	if d, err := readDurations(filepath.Join(t.TempDir(), "absent.txt")); err != nil || len(d) != 0 {
+	// No file is not the same as a file that lists nothing: a run only
+	// holds what it measured against a file that is there.
+	if d, err := readDurations(filepath.Join(t.TempDir(), "absent.txt")); err != nil || len(d) != 0 || d.filed() || d.of("TestNew") != unknownSeconds {
 		t.Fatalf("no file: %v, %v", d, err)
+	}
+	if err := os.WriteFile(path, []byte(durationsHeader), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := readDurations(path); err != nil || len(d) != 0 || !d.filed() {
+		t.Fatalf("a file that lists no test: %v, filed %v, %v", d, d.filed(), err)
+	}
+	if !got.filed() {
+		t.Fatal("a file that was read is not one")
 	}
 	for _, bad := range []string{"TestA\n", "TestA fast\n", "TestA -1\n", "TestA 1 2\n"} {
 		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
@@ -255,6 +266,51 @@ func TestDriftNeedsSecondsAndAFactor(t *testing.T) {
 		if drift(c.got, c.want) != c.drifted {
 			t.Errorf("drift(%v, %v) = %v", c.got, c.want, !c.drifted)
 		}
+	}
+}
+
+// A run says what the durations file expected it to cost, and that the
+// file is off, only for a package that has one. With none every test only
+// counted as a second, so there is nothing to compare with or to rewrite.
+func TestSummaryJudgesADurationsFileOnlyWhenThereIsOne(t *testing.T) {
+	for name, c := range map[string]struct {
+		known  durations
+		judged bool
+	}{
+		"no file":                   {nil, false},
+		"a file that lists no test": {durations{}, true},
+		"a stale file":              {durations{"TestSlow": 1.5, "TestQuick": 0.1}, true},
+	} {
+		var out bytes.Buffer
+		p := &report{w: &out, known: c.known, measured: durations{"TestSlow": 9, "TestQuick": 0.1}, walls: durations{"TestSlow": 4, "TestQuick": 0.1}, batches: 2}
+		p.summary("./pkg", total([]string{"TestQuick", "TestSlow"}, c.known), 5*time.Second, 2)
+		got := out.String()
+		if !strings.Contains(got, "--- ./pkg: ok in 5s: 2 tests in 2 processes' turns, 2 at a time, used 9s of processor time") || !strings.Contains(got, "slowest: TestSlow 4.0s, TestQuick 0.1s") {
+			t.Errorf("%s: the run's own figures are missing:\n%s", name, got)
+		}
+		if off := strings.Contains(got, "the durations file is off for 1 tests' processor time"); off != c.judged {
+			t.Errorf("%s: says the file is off: %v\n%s", name, off, got)
+		}
+		if expected := strings.Contains(got, "expected"); expected != c.judged {
+			t.Errorf("%s: says what was expected: %v\n%s", name, expected, got)
+		}
+	}
+}
+
+// The same through the command: a file with a test's cost wrong is said to
+// be off, and a package without a file is told nothing about one.
+func TestARunSaysTheDurationsFileIsOffOnlyWhenThereIsOne(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "durations.txt")
+	if err := writeDurations(path, durationsHeader, durations{"TestOne": 30}); err != nil {
+		t.Fatal(err)
+	}
+	code, out, _ := pool(t, options{durations: path})
+	if code != 0 || !strings.Contains(out, "the durations file is off for 1 tests' processor time") || !strings.Contains(out, "(expected 30.0s)") || !strings.Contains(out, "s expected)\n") {
+		t.Fatalf("with a stale file: exit %d\n%s", code, out)
+	}
+	code, out, _ = pool(t, options{})
+	if code != 0 || strings.Contains(out, "durations file") || strings.Contains(out, "expected") {
+		t.Fatalf("with no file: exit %d\n%s", code, out)
 	}
 }
 

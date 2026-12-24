@@ -400,9 +400,11 @@ func (p *report) add(r *ran) {
 	}
 }
 
-// summary is the run's last lines: how long it took and what it cost
-// beside what the durations file expected, the slowest tests, and the
-// tests whose costs the file has wrong enough to matter.
+// summary is the run's last lines: how long it took and what it cost, the
+// slowest tests and, for a package with a durations file, what the file
+// expected the run to cost and the tests whose costs it has wrong enough to
+// matter. A package without one has nothing to hold the run against: every
+// test only counted as a second, and there is no file to rewrite.
 func (p *report) summary(what string, expect float64, wall time.Duration, procs int) {
 	verdict := "ok"
 	if p.failures > 0 {
@@ -412,12 +414,19 @@ func (p *report) summary(what string, expect float64, wall time.Duration, procs 
 	for _, s := range p.measured {
 		measured += s
 	}
-	fmt.Fprintf(p.w, "--- %s: %s in %s: %d tests in %d processes' turns, %d at a time, used %.0fs of processor time (%.0fs expected)\n", what, verdict, wall.Round(time.Second), len(p.measured), p.batches, procs, measured, expect)
+	expected := ""
+	if p.known.filed() {
+		expected = fmt.Sprintf(" (%.0fs expected)", expect)
+	}
+	fmt.Fprintf(p.w, "--- %s: %s in %s: %d tests in %d processes' turns, %d at a time, used %.0fs of processor time%s\n", what, verdict, wall.Round(time.Second), len(p.measured), p.batches, procs, measured, expected)
 	var slowest []string
 	for _, name := range byCost(p.walls)[:min(5, len(p.walls))] {
 		slowest = append(slowest, fmt.Sprintf("%s %.1fs", name, p.walls[name]))
 	}
 	fmt.Fprintf(p.w, "    slowest: %s\n", strings.Join(slowest, ", "))
+	if !p.known.filed() {
+		return
+	}
 	var drifted []string
 	for _, name := range byCost(p.measured) {
 		if got, want := p.measured[name], p.known.of(name); drift(got, want) {

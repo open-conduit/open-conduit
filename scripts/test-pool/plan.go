@@ -27,19 +27,24 @@ func (d durations) of(test string) float64 {
 	return unknownSeconds
 }
 
+// filed reports whether the durations came from a file. readDurations gives
+// nil for a package that has none: every test then counts as a second, and
+// a run has no file to hold what it measured against.
+func (d durations) filed() bool { return d != nil }
+
 // readDurations reads a durations file: a test's name and its processor
-// seconds on each line, with blank lines and # comments skipped. A file that isn't
-// there is an empty one, so a package needs none to run.
+// seconds on each line, with blank lines and # comments skipped. A package
+// needs no file to run: one that isn't there reads as nil (see filed).
 func readDurations(path string) (durations, error) {
-	d := durations{}
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return d, nil
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	d := durations{}
 	lines := bufio.NewScanner(f)
 	for n := 1; lines.Scan(); n++ {
 		line := strings.TrimSpace(lines.Text())
