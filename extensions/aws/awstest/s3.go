@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -65,6 +66,15 @@ func (s *Server) Age(d time.Duration) {
 		u.at = u.at.Add(-d)
 		s.started[id] = u
 	}
+}
+
+// S3Listings returns the prefix of every object listing served so far, in
+// order. A store lists from goroutines of its own (an artifact store's
+// sweep), so the fake keeps the record under its lock.
+func (s *Server) S3Listings() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.listed)
 }
 
 // OpenUploads counts multipart uploads neither completed nor aborted.
@@ -284,9 +294,7 @@ func (s *Server) s3Uploads(w http.ResponseWriter, bucket, prefix, keyMarker, idM
 }
 
 func (s *Server) s3List(w http.ResponseWriter, bucket, prefix, delimiter, startAfter, token string, maxKeys int) {
-	if s.S3Listed != nil {
-		s.S3Listed(prefix)
-	}
+	s.listed = append(s.listed, prefix)
 	root := strings.TrimSuffix(bucket, "/") + "/"
 	sizes := map[string]int{}
 	times := map[string]time.Time{}

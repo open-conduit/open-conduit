@@ -62,6 +62,7 @@ type Server struct {
 	uploads  map[string]map[int][]byte // multipart uploads' parts by upload ID and number
 	started  map[string]upload         // each upload's bucket/key and start
 	next     int                       // the last upload ID's number
+	listed   []string                  // the prefix of each object listing, in order
 	// FailS3 refuses a PUT of a bucket/key it returns true for.
 	FailS3 func(key string) bool
 	// RequireConditionalWrites denies a PUT or multipart completion
@@ -70,8 +71,6 @@ type Server struct {
 	RequireConditionalWrites bool
 	// S3PageSize bounds a listing's page; zero is 1000.
 	S3PageSize int
-	// S3Listed, when set, is told the prefix of every object listing.
-	S3Listed func(prefix string)
 	// InvalidRequest answers a Secrets Manager call it returns true for
 	// (by the call's name and the secret's ID) with an
 	// InvalidRequestException, as Secrets Manager does a request it finds
