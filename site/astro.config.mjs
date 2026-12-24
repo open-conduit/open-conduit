@@ -6,11 +6,28 @@ import starlight from '@astrojs/starlight';
 export default defineConfig({
 	site: 'https://open-conduit.github.io',
 	base: '/open-conduit',
+	// custom.css takes the web view's fonts and tokens from here, outside the
+	// site, which the dev server refuses to serve unless told.
+	vite: { server: { fs: { allow: ['.', '../internal/web/static'] } } },
 	integrations: [
 		starlight({
 			title: 'Open Conduit',
 			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
+			// Code sits on a sheet like the web view's: no window buttons over
+			// a command, and no stripe along the top of a file's tab.
+			expressiveCode: {
+				defaultProps: { overridesByLang: { 'sh,bash,shell,zsh,console': { frame: 'code' } } },
+				styleOverrides: { borderColor: 'var(--rule)', borderRadius: 'var(--radius)' },
+				customizeTheme(theme) {
+					Object.assign(theme.styleOverrides.frames, {
+						editorBackground: 'var(--sheet)',
+						editorActiveTabBackground: 'var(--sheet)',
+						editorActiveTabIndicatorTopColor: 'transparent',
+						editorTabBarBackground: 'var(--sunk)',
+					});
+				},
+			},
 			description:
 				'Open Conduit turns whatever happens (an issue, a message, an alert, a schedule) into durable Work, and sees it through with agents, scripts and people.',
 			social: [

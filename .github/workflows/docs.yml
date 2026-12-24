@@ -2,7 +2,13 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: [site/**, go.mod, .github/workflows/docs.yml]
+    paths:
+      - site/**
+      - internal/web/static/tokens.css
+      - internal/web/static/fonts.css
+      - internal/web/static/fonts/**
+      - go.mod
+      - .github/workflows/docs.yml
   pull_request:
   workflow_dispatch:
 permissions:
@@ -11,7 +17,8 @@ concurrency:
   group: pages-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # Whether a PR touches the site: site/, or the go.mod pin of the setup
+  # Whether a PR touches the site: site/, or the web view's tokens and
+  # fonts, which its stylesheet imports, or the go.mod pin of the setup
   # package, whose guide it publishes as setup-guide.md (read from the
   # module cache), or this workflow. Pushes and manual runs build anyway.
   changes:
@@ -37,6 +44,7 @@ jobs:
           while IFS= read -r f; do
             case "$f" in
               site/*|go.mod|.github/workflows/docs.yml) site=true ;;
+              internal/web/static/tokens.css|internal/web/static/fonts.css|internal/web/static/fonts/*) site=true ;;
             esac
           done < <(git diff --name-only "$BASE...$HEAD")
           echo "site=$site" | tee -a "$GITHUB_OUTPUT"

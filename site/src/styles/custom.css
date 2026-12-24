@@ -1,3 +1,257 @@
+/* The web view's own fonts and tokens, not a copy of them: a colour changed
+   there changes here too (docs.yml rebuilds the site when they do). */
+@import '../../../internal/web/static/fonts.css';
+@import '../../../internal/web/static/tokens.css';
+
+/* Starlight's variables in the web view's terms. The tokens change with the
+   theme, so one mapping does for light and dark. Starlight names its greys
+   for dark mode: "white" is the strongest text and "black" a raised surface. */
+:root,
+:root[data-theme='light'],
+::backdrop {
+	--sl-font: var(--font-sans);
+	--sl-font-mono: var(--font-mono);
+
+	--sl-color-white: var(--ink);
+	--sl-color-gray-1: var(--ink);
+	--sl-color-gray-2: var(--ink-2);
+	--sl-color-gray-3: var(--ink-3);
+	--sl-color-gray-4: var(--ink-3);
+	--sl-color-gray-5: var(--rule-2);
+	--sl-color-gray-6: var(--sunk);
+	--sl-color-gray-7: var(--hover);
+	--sl-color-black: var(--sheet);
+
+	--sl-color-text: var(--ink);
+	--sl-color-text-accent: var(--ink);
+	--sl-color-text-invert: var(--paper);
+	--sl-color-bg: var(--paper);
+	--sl-color-bg-nav: var(--paper);
+	--sl-color-bg-sidebar: var(--paper);
+	--sl-color-bg-inline-code: var(--select);
+	--sl-color-bg-accent: var(--ink);
+	--sl-color-hairline-light: var(--rule);
+	--sl-color-hairline: var(--rule);
+	--sl-color-hairline-shade: var(--rule);
+	--sl-color-backdrop-overlay: rgba(12, 13, 16, 0.5);
+
+	--sl-color-accent-low: var(--select);
+	--sl-color-accent: var(--focus);
+	--sl-color-accent-high: var(--ink);
+
+	/* Orange is the signal: only what a reader must not miss. */
+	--sl-color-orange-low: var(--signal-wash);
+	--sl-color-orange: var(--signal);
+	--sl-color-orange-high: var(--signal-ink);
+	--sl-color-red-low: var(--fail-wash);
+	--sl-color-red: var(--fail);
+	--sl-color-red-high: var(--fail);
+	--sl-color-green-low: var(--ok-wash);
+	--sl-color-green: var(--ok);
+	--sl-color-green-high: var(--ok);
+	--sl-color-blue-low: var(--run-wash);
+	--sl-color-blue: var(--run);
+	--sl-color-blue-high: var(--run);
+	--sl-color-purple-low: var(--held-wash);
+	--sl-color-purple: var(--held);
+	--sl-color-purple-high: var(--held);
+
+	--sl-shadow-sm: none;
+	--sl-shadow-md: none;
+	--sl-shadow-lg: var(--shadow-pop);
+
+	--sl-nav-height: var(--bar-h);
+
+	--sl-line-height: 1.65;
+	--sl-text-h1: 2rem;
+	--sl-text-h2: 1.5rem;
+	--sl-text-h3: 1.25rem;
+	--sl-text-h4: 1.0625rem;
+	--sl-text-h5: 1rem;
+	--sl-text-h6: 1rem;
+}
+@media (min-width: 50rem) {
+	:root,
+	:root[data-theme='light'] {
+		--sl-text-h1: 2.375rem;
+		--sl-text-h2: 1.75rem;
+		--sl-text-h3: 1.375rem;
+		--sl-text-h4: 1.125rem;
+	}
+}
+
+body {
+	-webkit-font-smoothing: antialiased;
+	font-feature-settings: 'ss02';
+}
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+.site-title,
+.sidebar-content .large,
+.card .title,
+.starlight-aside__title {
+	font-family: var(--font-cond);
+	letter-spacing: -0.01em;
+}
+/* The heaviest weight the fonts have. */
+strong,
+b,
+dt {
+	font-weight: 600;
+}
+:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+
+/* Links are ink with an underline, as in the web view. */
+.sl-markdown-content a:not(:where(.not-content *, .sl-link-button, .sl-anchor-link)) {
+	text-underline-offset: 3px;
+	text-decoration-color: var(--ink-3);
+}
+.sl-markdown-content a:hover:not(:where(.not-content *, .sl-link-button, .sl-anchor-link)) {
+	text-decoration-color: currentColor;
+	text-decoration-thickness: 2px;
+}
+
+.site-title {
+	gap: 0.625rem;
+	font-size: 1.125rem;
+}
+.site-title img {
+	height: 1.75rem;
+}
+.sl-menu-button {
+	border-radius: var(--radius);
+	background-color: var(--select);
+	color: var(--ink);
+}
+
+/* The sidebar's levels are told by their indent, without lines. The current
+   page is marked as the web view's navigation marks it. */
+.sidebar-content ul ul li {
+	border-inline-start: 0;
+	padding-inline-start: 0;
+}
+.sidebar-content a {
+	border-radius: var(--radius);
+}
+.sidebar-content a:hover {
+	background-color: var(--hover);
+}
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	color: var(--ink);
+	background-color: var(--select);
+	font-weight: 500;
+}
+.sidebar-pane {
+	background-color: var(--paper);
+}
+starlight-toc a[aria-current='true'] {
+	font-weight: 500;
+}
+
+/* Sheets: rounded, with one even border. */
+.card {
+	border-color: var(--rule);
+	border-radius: var(--box);
+	padding: 1.25rem;
+	gap: 0.5rem;
+}
+.card .title {
+	gap: 0.625rem;
+}
+.card .icon {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--ink-2);
+}
+.card .body {
+	font-size: 0.9375rem;
+	line-height: 1.55;
+}
+.pagination-links a {
+	background-color: var(--sheet);
+	border-color: var(--rule);
+	border-radius: var(--box);
+}
+.pagination-links .link-title {
+	font-family: var(--font-cond);
+	font-size: var(--sl-text-xl);
+}
+
+/* The hero's buttons are the web view's, not pills. */
+.sl-link-button {
+	border-radius: var(--radius);
+	font-size: var(--sl-text-sm);
+	font-weight: 500;
+	padding: 0.6875rem 1.125rem;
+}
+.sl-link-button.primary:hover {
+	background: var(--ink-2);
+	border-color: var(--ink-2);
+}
+.sl-link-button.minimal {
+	padding-inline: 0;
+}
+.sl-link-button.minimal:hover {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+/* An aside is a washed panel, with no stripe down its side. Only caution and
+   danger take a colour. */
+.starlight-aside {
+	border: 0;
+	border-radius: var(--radius);
+	padding: 0.875rem 1rem;
+}
+.starlight-aside--note,
+.starlight-aside--tip {
+	--sl-color-asides-text-accent: var(--ink);
+	background-color: var(--sunk);
+}
+.starlight-aside__content a {
+	color: inherit;
+}
+.sl-markdown-content :is(blockquote, details):not(:where(.not-content *)) {
+	border: 1px solid var(--rule-2);
+	border-radius: var(--radius);
+	padding: 0.75rem 1rem;
+}
+
+.sl-markdown-content code:not(:where(.not-content *)) {
+	border-radius: 3px;
+}
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	border-bottom-color: var(--rule);
+}
+.sl-markdown-content th:not(:where(.not-content *)) {
+	border-bottom-color: var(--rule-2);
+}
+
+/* Starlight blurs the page behind the search. */
+site-search dialog::backdrop {
+	-webkit-backdrop-filter: none;
+	backdrop-filter: none;
+}
+@media (min-width: 50rem) {
+	site-search button[data-open-modal] {
+		height: 2.25rem;
+		border-radius: var(--radius);
+	}
+	site-search dialog {
+		border-radius: var(--box);
+	}
+}
+
 /* The landing page's three pillars sit in one row on wide screens. */
 .pillars {
 	display: grid;
@@ -20,8 +274,8 @@
 	display: block;
 	width: 100%;
 	height: auto;
-	border: 1px solid var(--sl-color-gray-5);
-	border-radius: 0.5rem;
+	border: 1px solid var(--rule-2);
+	border-radius: var(--box);
 }
 .run-shot figcaption {
 	margin-top: 0.5rem;
