@@ -290,6 +290,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 		p.Targets = sortedKeys(t.Targets())
 	}
 	_, p.Webhooks = b.x.(inproc.Webhooker)
+	_, p.Addresses = b.x.(extension.AddressProvider)
 	_, p.Render = b.x.(inproc.Renderer)
 	_, p.DescribeEvents = b.x.(extension.EventDescriber)
 	_, p.Annotate = b.x.(inproc.Annotator)
@@ -346,6 +347,16 @@ func (b *Bridge) wire() {
 			}
 			h := w.Webhook(rest)
 			return h, h != nil
+		}
+	}
+	if a, ok := b.x.(extension.AddressProvider); ok {
+		e.Addresses = func(ctx context.Context, _ *sdk.Host) ([]extension.DeliveryAddress, error) {
+			return a.DeliveryAddresses(ctx)
+		}
+	}
+	if a, ok := b.x.(extension.AddressRevealer); ok {
+		e.RevealAddress = func(ctx context.Context, _ *sdk.Host, source, name string) (string, error) {
+			return a.RevealAddress(ctx, source, name)
 		}
 	}
 	if x, ok := b.x.(inproc.Executing); ok {

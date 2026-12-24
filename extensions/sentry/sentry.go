@@ -199,6 +199,7 @@ func Build(o Options) *sdk.Extension {
 		sdk.Summary("Sentry issues and issue alerts as Work, with operations to read, comment on and resolve the issue."))
 	ext.Manifest.Provides.Connections = []protocol.TypeDecl{{Type: Name}}
 	ext.Manifest.Provides.Webhooks = true
+	ext.Manifest.Provides.Addresses = true
 	ext.Manifest.Provides.Render = true
 	ext.Manifest.Provides.Schemas = []protocol.SchemaDecl{{Name: "sentry.issue", Versions: []int{1}}, {Name: "sentry.alert", Versions: []int{1}}}
 	ext.IngressType(Name, func(name string) (extension.Ingress, bool) {
@@ -262,6 +263,16 @@ func Build(o Options) *sdk.Extension {
 			return err
 		}
 		return WebhookHandler(secret, push, o.Now), true
+	}
+	// The URL is no secret: each delivery's signature is what is checked.
+	ext.Addresses = func(context.Context, *sdk.Host) ([]extension.DeliveryAddress, error) {
+		var out []extension.DeliveryAddress
+		for _, e := range st.list() {
+			if e.settings.WebhookSecret != "" {
+				out = append(out, extension.DeliveryAddress{Source: e.name, Path: "/" + e.name})
+			}
+		}
+		return out, nil
 	}
 	ext.Render = Render
 	return ext

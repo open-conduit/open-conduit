@@ -100,6 +100,8 @@ type managementHarness struct {
 	// verifiers are the credential verifier types trusted issuers name,
 	// as the running packages' declared verifiers are.
 	verifiers map[string]management.Verifier
+	// addresses are the packages that report delivery addresses.
+	addresses map[string]management.AddressProvider
 	// packages are the installed packages' names, which act for their own
 	// kind of people (Host.Act), so no client credential may.
 	packages map[string]bool
@@ -318,6 +320,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 			return v, ok
 		},
 		Actions:       func(context.Context, domain.ID) map[string]extension.ActionProvider { return h.actions },
+		Addresses:     func() map[string]management.AddressProvider { return h.addresses },
 		ExtensionKind: func(kind string) bool { return h.packages[kind] },
 		Attach: func(ctx context.Context, executor string, w domain.Work) (management.AttachSpec, error) {
 			if h.attach == nil {

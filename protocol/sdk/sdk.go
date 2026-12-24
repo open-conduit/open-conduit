@@ -128,6 +128,14 @@ type Extension struct {
 	// registered. The handler verifies the request and pushes through
 	// Host.Deliver before writing a 2xx status.
 	Webhooks func(path string) (http.Handler, bool)
+	// Addresses say where outside services send what the entries of the
+	// last configure take, and who is connected (manifest addresses;
+	// extension.AddressProvider). An address marked Secret goes without its
+	// path, which RevealAddress (extension.AddressRevealer) answers when an
+	// admin asks for that one: it resolves that entry's secrets and no
+	// other, and needs setting only when an address is secret.
+	Addresses     func(ctx context.Context, h *Host) ([]extension.DeliveryAddress, error)
+	RevealAddress func(ctx context.Context, h *Host, source, name string) (string, error)
 	// Providers are resource providers by declared type.
 	Providers map[string]extension.ResourceProvider
 	// Sandboxes are process sandbox providers by declared type (manifest
@@ -325,7 +333,7 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 			_ = s.ext.Exporter.Shutdown(ctx)
 		}
 		return struct{}{}, nil
-	case "validate", "probe.serve", "webhook.handle", "provider.acquire", "provider.lookup", "provider.reconcile", "provider.sweep", "provider.unsaved", "sandbox_provider.plan", "sandbox_provider.adopt", "container_provider.plan", "container_provider.create", "container_provider.signal", "container_provider.stop", "container_provider.inspect", "container_provider.list", "container_provider.remove", "container_provider.forward", "container_provider.place", "container_provider.site_run", "container_provider.collect", "container_provider.deliver_forward", "container_provider.reattach", "tunnel.run", "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "backup_destination.stored", "backup_destination.delete", "credential.verify", "secret.serve", "secret.store", "secret.delete", "telemetry.export", "telemetry.metrics", "telemetry.traces", "run.environment", "work.annotate", "work.actions", "work.requests", "work.act", "view.render", "config.candidate", "setup.run":
+	case "validate", "probe.serve", "webhook.handle", "address.list", "address.reveal", "provider.acquire", "provider.lookup", "provider.reconcile", "provider.sweep", "provider.unsaved", "sandbox_provider.plan", "sandbox_provider.adopt", "container_provider.plan", "container_provider.create", "container_provider.signal", "container_provider.stop", "container_provider.inspect", "container_provider.list", "container_provider.remove", "container_provider.forward", "container_provider.place", "container_provider.site_run", "container_provider.collect", "container_provider.deliver_forward", "container_provider.reattach", "tunnel.run", "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "backup_destination.stored", "backup_destination.delete", "credential.verify", "secret.serve", "secret.store", "secret.delete", "telemetry.export", "telemetry.metrics", "telemetry.traces", "run.environment", "work.annotate", "work.actions", "work.requests", "work.act", "view.render", "config.candidate", "setup.run":
 		return s.surface(ctx, method, raw)
 	case "ingress.push", "ingress.reconcile":
 		return s.ingress(ctx, method, raw)

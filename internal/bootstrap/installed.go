@@ -680,6 +680,77 @@ func (x *installed) DescribeEvents(ctx context.Context, work domain.Work, events
 	return x.r.DescribeEvents(ctx, work, events)
 }
 
+// AddressScopes are the scopes of the package's registered sources, whose
+// addresses it says.
+func (x *installed) AddressScopes() []domain.ID {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	var out []domain.ID
+	for _, s := range x.sources {
+		if id := domain.ID(s.Source.ScopeID); !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// Addresses are where outside services send what the package's entries
+// take, each in the scope of the source it names and under the webhook
+// listener's public address.
+func (x *installed) Addresses(ctx context.Context) ([]management.Address, error) {
+	as, err := x.r.DeliveryAddresses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []management.Address
+	for _, a := range as {
+		if located, ok := x.locate(a); ok {
+			out = append(out, located)
+		}
+	}
+	return out, nil
+}
+
+// RevealAddress is one of those addresses whole. Only one the package lists
+// is asked for, and only one it lists as secret needs asking for.
+func (x *installed) RevealAddress(ctx context.Context, source, name string) (management.Address, error) {
+	as, err := x.r.DeliveryAddresses(ctx)
+	if err != nil {
+		return management.Address{}, err
+	}
+	for _, a := range as {
+		if a.Source != source || a.Name != name {
+			continue
+		}
+		if a.Secret {
+			if a.Path, err = x.r.RevealAddress(ctx, source, name); err != nil {
+				return management.Address{}, err
+			}
+		}
+		if located, ok := x.locate(a); ok {
+			return located, nil
+		}
+	}
+	return management.Address{}, storage.ErrNotFound
+}
+
+// locate is a with its source's scope and, once it has a path and the
+// webhook listener a public address, its URL. ok is false for a source the
+// package's current configuration doesn't register.
+func (x *installed) locate(a extension.DeliveryAddress) (management.Address, bool) {
+	out := management.Address{DeliveryAddress: a}
+	x.mu.Lock()
+	i := slices.IndexFunc(x.sources, func(s protocol.SourceDecl) bool { return s.Name == a.Source })
+	if i >= 0 {
+		out.ScopeID = domain.ID(x.sources[i].Source.ScopeID)
+	}
+	x.mu.Unlock()
+	if public := x.d.hooks.address(); i >= 0 && public != "" && a.Path != "" {
+		out.URL = public + a.Path
+	}
+	return out, i >= 0
+}
+
 // Tasks are the manifest's tasks, paced by their intervals.
 func (x *installed) Tasks() []task {
 	var out []task

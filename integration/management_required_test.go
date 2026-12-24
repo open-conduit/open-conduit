@@ -289,6 +289,9 @@ func TestManagementRequiredFields(t *testing.T) {
 			return requiredCase{op: "DELETE /v1/secrets/{id}", path: "/v1/secrets/fixture-one", want: 200, sample: map[string]any{}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/addresses/{id}/reveal", path: "/v1/addresses/" + url.PathEscape(revealedSource) + "/reveal", want: 200, sample: map[string]any{}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "POST /v1/releases/install", want: 200, sample: map[string]any{"version": "1.0.0"}}
 		},
 		func() requiredCase {
@@ -419,12 +422,14 @@ func workPath(id, rest string) string { return "/v1/work/" + url.PathEscape(id) 
 
 // requiredHarness is a management harness whose daemon has every
 // optional part a body-taking route reaches: an action provider that
-// takes any input, a credential verifier type, an attach, an attach
-// container's removal, an executor that keeps something between attempts, a drain and a stop on request.
+// takes any input, a credential verifier type, a secret delivery address,
+// an attach, an attach container's removal, an executor that keeps something
+// between attempts, a drain and a stop on request.
 func requiredHarness(t *testing.T) (*managementHarness, *rawAPI) {
 	h := newManagementHarnessWith(t, requiredConfig, nil)
 	h.actions = map[string]extension.ActionProvider{"fixture": anyInputProvider{}}
 	h.verifiers = map[string]management.Verifier{"fixture": {}}
+	h.addresses = map[string]management.AddressProvider{"fixture": oneAddress{}}
 	h.attach = func(context.Context, string, domain.Work) (management.AttachSpec, error) {
 		return management.AttachSpec{Argv: []string{"sh"}}, nil
 	}
@@ -454,6 +459,22 @@ func (anyInputProvider) Actions(context.Context, extension.ActionTarget) ([]exte
 
 func (anyInputProvider) Invoke(_ context.Context, c extension.ActionCall) (extension.ActionPlan, error) {
 	return extension.ActionPlan{Event: domain.Event{Type: "fixture.noted"}, Message: "noted " + c.Input}, nil
+}
+
+// oneAddress reports one entry's only address, a secret.
+type oneAddress struct{}
+
+const revealedSource = "fixture/ops/alarms"
+
+func (oneAddress) AddressScopes() []domain.ID { return []domain.ID{"ops"} }
+func (oneAddress) Addresses(context.Context) ([]management.Address, error) {
+	return []management.Address{{ScopeID: "ops", DeliveryAddress: extension.DeliveryAddress{Source: revealedSource, Secret: true}}}, nil
+}
+func (oneAddress) RevealAddress(_ context.Context, source, name string) (management.Address, error) {
+	if source != revealedSource || name != "" {
+		return management.Address{}, storage.ErrNotFound
+	}
+	return management.Address{ScopeID: "ops", DeliveryAddress: extension.DeliveryAddress{Source: source, Path: "/fixture/token", Secret: true}}, nil
 }
 
 // clearedContinuity keeps nothing, so clearing it always succeeds.

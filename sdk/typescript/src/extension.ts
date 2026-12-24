@@ -173,6 +173,8 @@ import {
   ViewRenderParams,
   type WaitRequest,
   WebhookHandleParams,
+  AddressRevealParams,
+  type DeliveryAddress,
   type WebhookHandleResult,
   WorkActParams,
   WorkActionsParams,
@@ -379,6 +381,25 @@ export interface WebhookContext extends Context {
   ) => Promise<{ accepted: AcceptedEvent[]; added: boolean[] }>;
 }
 
+/** One place an outside service sends what a source takes (extension.DeliveryAddress). */
+export interface SourceAddress {
+  /** Tells a source's several addresses apart (one for each of its hooks, say). */
+  name?: string;
+  /** Where on the webhook listener the service sends, at or beneath the source's webhook path (default: that path, /<source name>). */
+  path?: string;
+  /**
+   * Whoever knows the address can send to it (it carries a token). Leave
+   * path out: reveal answers with it when an admin asks for this one.
+   */
+  secret?: boolean;
+  /**
+   * Who is connected, where the extension can tell: leave it out when it
+   * can't, and give an empty list when nobody is yet. An id must not be
+   * secret.
+   */
+  senders?: { id: string; since?: string }[];
+}
+
 export interface IngressTypeSpec<S extends Type<unknown>, D> {
   /** The entry's config schema, as for entryType. */
   config: S;
@@ -417,6 +438,26 @@ export interface IngressTypeSpec<S extends Type<unknown>, D> {
   ) => WebhookResponse | Promise<WebhookResponse>;
   /** The largest webhook body the host reads, in bytes (default 1 MiB). */
   webhookMaxBytes?: number;
+  /**
+   * Says where an outside service should send for a source that takes a
+   * webhook, so any client can show a person what to paste into it. It is
+   * asked whenever a client lists them, so it is quick and resolves no
+   * secret.
+   */
+  addresses?: (
+    source: SourceSpec<D>,
+    ctx: Context,
+  ) => SourceAddress[] | Promise<SourceAddress[]>;
+  /**
+   * The path of one of those addresses marked secret, for an admin who
+   * asked to see it. Resolve only this source's secrets. An OperationError
+   * reaches the admin, so it must not carry the path.
+   */
+  reveal?: (
+    source: SourceSpec<D>,
+    name: string,
+    ctx: Context,
+  ) => string | Promise<string>;
 }
 
 /** A route's call: the Event, its scope, the Work it already reaches, the route, and the route's config decoded. */
@@ -868,6 +909,15 @@ interface IngressHandlers {
     r: WebhookRequest,
     ctx: WebhookContext,
   ) => WebhookResponse | Promise<WebhookResponse>;
+  addresses?: (
+    s: SourceSpec<unknown>,
+    ctx: Context,
+  ) => SourceAddress[] | Promise<SourceAddress[]>;
+  reveal?: (
+    s: SourceSpec<unknown>,
+    name: string,
+    ctx: Context,
+  ) => string | Promise<string>;
 }
 
 interface EntryType {
@@ -1102,13 +1152,15 @@ export class Extension {
    * the sources the entries register; the host then reconciles each every
    * intervalSeconds through reconcile, pushes deliveries to it through
    * push, and sends requests on its webhook path (/<source name>) to
-   * webhook.
+   * webhook. addresses says where a person should point the service.
    */
   ingressType<S extends Type<unknown>, D>(
     type: string,
     spec: IngressTypeSpec<S, D>,
   ): this {
     const name = this.manifest.name;
+    if (spec.addresses !== undefined && spec.webhook === undefined)
+      throw new Error(`sdk: ${type}: addresses needs webhook`);
     const families = spec.families.map((f) => ({
       type: f.type,
       re_derivable: f.re_derivable,
@@ -1169,6 +1221,7 @@ export class Extension {
           provides.webhook_max_bytes ?? 0,
           Math.floor(spec.webhookMaxBytes),
         );
+      if (spec.addresses !== undefined) provides.addresses = true;
     }
     return this;
   }
@@ -2473,6 +2526,32 @@ export class Server {
       }
       case "webhook.handle":
         return this.#webhook(params(WebhookHandleParams, raw), signal);
+      case "address.list": {
+        const addresses: DeliveryAddress[] = [];
+        for (const [source, s] of this.#sources) {
+          if (!s.spec.webhook || s.type.addresses === undefined) continue;
+          const ctx = { host: this.host, signal };
+          for (const a of await s.type.addresses(s.spec, ctx))
+            addresses.push({
+              source,
+              ...(a.name ? { name: a.name } : {}),
+              // A secret address goes without its path whatever was given.
+              ...(a.secret
+                ? { secret: true }
+                : { path: a.path ?? `/${source}` }),
+              ...(a.senders === undefined ? {} : { senders: a.senders }),
+            });
+        }
+        return { addresses };
+      }
+      case "address.reveal": {
+        const p = params(AddressRevealParams, raw);
+        const s = this.#source(p.source);
+        if (!s.spec.webhook || s.type.reveal === undefined)
+          throw notFound(method);
+        const ctx = { host: this.host, signal };
+        return { path: await s.type.reveal(s.spec, p.name ?? "", ctx) };
+      }
       case "route.match": {
         const p = params(RouteMatchParams, raw);
         const route = served.routes.get(p.handler);

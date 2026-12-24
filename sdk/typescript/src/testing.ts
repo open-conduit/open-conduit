@@ -141,6 +141,9 @@ import {
   StateParams,
   WaitPlan,
   WebhookHandleResult,
+  AddressListResult,
+  AddressRevealResult,
+  type DeliveryAddress,
   type Work,
   type ActionTarget,
   type Annotation,
@@ -963,6 +966,58 @@ export class TestHost {
       headers: out.header ?? {},
       body: bytes(out.body),
     };
+  }
+
+  /**
+   * Where outside services send what the configured sources take
+   * (address.list). It throws for one the host would drop: a source the
+   * last configure didn't register, or a path it doesn't serve.
+   */
+  async addresses(): Promise<DeliveryAddress[]> {
+    const out = result(
+      AddressListResult,
+      "address.list",
+      await this.#conn.call("address.list", {}),
+    );
+    const seen = new Set<string>();
+    for (const a of out.addresses ?? []) {
+      const key = `${a.source}\0${a.name ?? ""}`;
+      if (!this.#sources.has(a.source))
+        throw invalid(`address of ${a.source}: no such source`);
+      if (seen.has(key))
+        throw invalid(
+          `address of ${a.source}: ${a.name ?? ""} is listed twice`,
+        );
+      seen.add(key);
+      if (a.secret && a.path !== undefined)
+        throw invalid(
+          `address of ${a.source}: a secret one is listed without its path`,
+        );
+      if (!a.secret) this.#checkServed(a.source, a.path ?? "");
+    }
+    return out.addresses ?? [];
+  }
+
+  /** The path of an address listed as secret, as an admin is shown it (address.reveal). */
+  async revealAddress(source: string, name = ""): Promise<string> {
+    const out = result(
+      AddressRevealResult,
+      "address.reveal",
+      await this.#conn.call("address.reveal", {
+        source,
+        ...(name ? { name } : {}),
+      }),
+    );
+    this.#checkServed(source, out.path);
+    return out.path;
+  }
+
+  #checkServed(source: string, path: string): void {
+    const at = path.split("?")[0]!;
+    if (!this.#paths.some((p) => at === p || at.startsWith(`${p}/`)))
+      throw invalid(
+        `address of ${source}: its path is not one the extension serves`,
+      );
   }
 
   /** Asks a Work kind's trigger which of inputs triggers the next execution. */

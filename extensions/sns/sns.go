@@ -30,6 +30,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // Name is the package's name, its extension and route type.
@@ -50,7 +51,7 @@ const (
 const PlaybooksDir = "playbooks"
 
 // TopicsNS keeps the topics whose subscription was confirmed, by
-// <entry namespace>/<topic ARN>, for doctor to show.
+// <entry namespace>/<topic ARN>, for doctor and the entry's address to show.
 const TopicsNS = "sns.topics"
 
 // Settings is an sns entry's config.
@@ -176,6 +177,7 @@ func Build(o Options) *sdk.Extension {
 		sdk.Summary("CloudWatch alarms from an SNS topic as Work, one for each alarm, with a playbook that files them as issues."))
 	ext.Manifest.Title = "Amazon SNS"
 	ext.Manifest.Provides.Webhooks = true
+	ext.Manifest.Provides.Addresses = true
 	ext.Manifest.Provides.Playbooks = PlaybooksDir
 	ext.Manifest.Provides.Schemas = []protocol.SchemaDecl{{Name: "sns.alarm", Versions: []int{1}}, {Name: "sns.message", Versions: []int{1}}}
 	ext.IngressType(Name, func(name string) (extension.Ingress, bool) {
@@ -215,6 +217,8 @@ func Build(o Options) *sdk.Extension {
 	}
 	ext.Configure = st.configure
 	ext.Webhooks = st.webhook
+	ext.Addresses = st.addresses
+	ext.RevealAddress = st.reveal
 	return ext
 }
 
@@ -284,6 +288,39 @@ func (st *state) configure(_ context.Context, h *sdk.Host, p protocol.ConfigureP
 	return out, nil
 }
 
+// addresses are the entries' URLs, each a secret since its token is all it
+// takes to send to it, with the topics whose subscription was confirmed.
+func (st *state) addresses(ctx context.Context, _ *sdk.Host) ([]extension.DeliveryAddress, error) {
+	entries, _ := st.list()
+	var out []extension.DeliveryAddress
+	for _, e := range entries {
+		topics, err := st.confirmed(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		// The latest first, so those are the ones named if there are more
+		// than an address takes.
+		slices.SortStableFunc(topics, func(a, b extension.AddressSender) int { return b.Since.Compare(a.Since) })
+		out = append(out, extension.DeliveryAddress{Source: e.namespace, Secret: true, Senders: topics[:min(len(topics), extension.MaxAddressSenders)]})
+	}
+	return out, nil
+}
+
+// reveal is an entry's path with its token.
+func (st *state) reveal(ctx context.Context, _ *sdk.Host, source, name string) (string, error) {
+	st.mu.Lock()
+	e := st.entries[source]
+	st.mu.Unlock()
+	if e == nil || name != "" {
+		return "", storage.ErrNotFound
+	}
+	secret, err := st.secret(ctx, e)
+	if err != nil {
+		return "", &extension.OperationError{Code: "secret_unavailable", Message: "the entry's webhook_secret is unavailable, so its URL can't be worked out"}
+	}
+	return "/" + e.namespace + "/" + Token(secret, e.namespace), nil
+}
+
 // maxTopics bounds the topics doctor names for an entry.
 const maxTopics = 10
 
@@ -325,24 +362,38 @@ func (st *state) check(ctx context.Context, urls bool) (string, error) {
 	return strings.Join(items, "; "), failed
 }
 
+// confirmed are the topics whose subscription to e was confirmed, by ARN;
+// empty, and never nil, when there are none.
+func (st *state) confirmed(ctx context.Context, e *entry) ([]extension.AddressSender, error) {
+	kvs, err := st.host.Load().List(ctx, TopicsNS, e.namespace+"/")
+	if err != nil {
+		return nil, err
+	}
+	out := make([]extension.AddressSender, 0, len(kvs))
+	for _, kv := range kvs {
+		var t topic
+		_ = json.Unmarshal(kv.Value, &t)
+		out = append(out, extension.AddressSender{ID: strings.TrimPrefix(kv.Key, e.namespace+"/"), Since: t.ConfirmedAt})
+	}
+	return out, nil
+}
+
 // topics words the topics whose subscription to e was confirmed.
 func (st *state) topics(ctx context.Context, e *entry) (string, error) {
-	kvs, err := st.host.Load().List(ctx, TopicsNS, e.namespace+"/")
+	topics, err := st.confirmed(ctx, e)
 	if err != nil {
 		return "", err
 	}
-	if len(kvs) == 0 {
+	if len(topics) == 0 {
 		return "no topic has been confirmed yet", nil
 	}
 	var out []string
-	for i, kv := range kvs {
+	for i, t := range topics {
 		if i == maxTopics {
-			out = append(out, fmt.Sprintf("and %d more", len(kvs)-i))
+			out = append(out, fmt.Sprintf("and %d more", len(topics)-i))
 			break
 		}
-		var t topic
-		_ = json.Unmarshal(kv.Value, &t)
-		out = append(out, strings.TrimPrefix(kv.Key, e.namespace+"/")+" confirmed at "+t.ConfirmedAt.Format(time.RFC3339))
+		out = append(out, t.ID+" confirmed at "+t.Since.Format(time.RFC3339))
 	}
 	return strings.Join(out, ", "), nil
 }

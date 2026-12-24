@@ -65,6 +65,16 @@ func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
 		if err := x.Tasks()[0].Run(context.Background()); err != nil {
 			t.Fatal(err)
 		}
+		// Each entry's address is its hook's, once that is made.
+		as, err := x.DeliveryAddresses(context.Background())
+		if err != nil || len(as) != len(got) {
+			t.Fatalf("%s: addresses %+v %v", step.name, as, err)
+		}
+		for _, a := range as {
+			if a.Validate() != nil || a.Path != "/"+a.Source || x.Webhook(strings.TrimPrefix(a.Path, "/bitbucket/")) == nil || len(a.Senders) != 1 {
+				t.Fatalf("%s: address %+v", step.name, a)
+			}
+		}
 		if hooks := strings.ReplaceAll(strings.Join(fake.HookURLs(), " "), public, ""); hooks != step.hooks {
 			t.Fatalf("%s: webhooks %q, want %q", step.name, hooks, step.hooks)
 		}

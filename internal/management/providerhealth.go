@@ -204,14 +204,14 @@ func digest(parts ...string) string {
 }
 
 // providerCheck is doctor's providers check: every provider call for
-// actions, panels or annotations that is timing out now, by provider and call.
+// actions, panels, annotations or addresses that is timing out now, by provider and call.
 func (s *Server) providerCheck() runtime.Check {
 	calls := s.failing.snapshot()
 	if len(calls) == 0 {
 		return runtime.Check{Name: "providers", Status: runtime.CheckOK, Code: "ok", Detail: "every action provider and annotator answered its last call in time"}
 	}
 	check := runtime.Check{Name: "providers", Status: runtime.CheckWarn, Code: "provider_timing_out",
-		Detail: "these extensions' calls time out, so views skip them and show none of their actions, panels or annotations until they answer again"}
+		Detail: "these extensions' calls time out, so views skip them and show none of their actions, panels, annotations or delivery addresses until they answer again"}
 	for _, c := range calls {
 		item := fmt.Sprintf("%s %s: timing out since %s, %d timeout(s), last on scope %s", c.provider, c.call, c.since.UTC().Format(time.RFC3339), c.timeouts, c.scope)
 		if c.work != "" {

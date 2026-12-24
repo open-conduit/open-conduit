@@ -88,6 +88,28 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return protocol.WebhookHandleResult{Status: http.StatusNotFound}, nil
 		}
 		return serveWebhook(ctx, h, p), nil
+	case "address.list":
+		if s.ext.Addresses == nil {
+			return nil, notFound(method)
+		}
+		as, err := s.ext.Addresses(ctx, s.host)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.AddressListResult{Addresses: protocol.FromAddresses(as)}, nil
+	case "address.reveal":
+		var p protocol.AddressRevealParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		if s.ext.RevealAddress == nil {
+			return nil, notFound(method)
+		}
+		path, err := s.ext.RevealAddress(ctx, s.host, p.Source, p.Name)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.AddressRevealResult{Path: path}, nil
 	case "provider.acquire":
 		var p protocol.ProviderAcquireParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

@@ -285,3 +285,20 @@ func TestEntryIntervalDefaultsToTheHostsPace(t *testing.T) {
 		t.Fatalf("source intervals %v, want %v", got, want)
 	}
 }
+
+// An entry that takes webhooks says where, which is no secret; one that only
+// reconciles has nowhere to send to.
+func TestAddresses(t *testing.T) {
+	ctx := context.Background()
+	h := sdktest.New(t, pagerduty.Build(pagerduty.Options{}))
+	conn := &protocol.ConnectionEntry{ID: "pagerduty", Type: pagerduty.Name, Config: json.RawMessage(`{}`), Secrets: []string{pagerduty.SecretToken}}
+	if _, err := h.Configure(ctx, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{
+		{ScopeID: scope, Type: pagerduty.Name, Name: "polled", Config: json.RawMessage(`{"scope":"` + scope + `","namespace":"pagerduty/polled"}`), Connection: conn},
+		{ScopeID: scope, Type: pagerduty.Name, Name: "oncall", Config: json.RawMessage(`{"scope":"` + scope + `","webhook_secret":"hook"}`), Secrets: []string{"hook"}, Connection: conn}}}); err != nil {
+		t.Fatal(err)
+	}
+	as, err := h.Addresses(ctx)
+	if name := pagerduty.Name + "/" + scope + "/oncall"; err != nil || len(as) != 1 || as[0].Source != name || as[0].Path != "/"+name || as[0].Secret {
+		t.Fatalf("addresses: %+v %v", as, err)
+	}
+}

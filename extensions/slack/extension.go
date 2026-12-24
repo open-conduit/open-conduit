@@ -110,6 +110,8 @@ var (
 	_ inproc.Checker       = (*Extension)(nil)
 	_ inproc.Renderer      = (*Extension)(nil)
 	_ inproc.Playbooker    = (*Extension)(nil)
+
+	_ extension.AddressProvider = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }
@@ -571,6 +573,29 @@ func (x *Extension) eventsWebhook(path string) http.Handler {
 		}
 	}
 	return nil
+}
+
+// DeliveryAddresses are the app's two Request URLs for each receiver http
+// entry: the connection's when it names a signing_secret, since an app has
+// one of each and that one serves all its entries, and otherwise the entry's
+// own. The secret checks each callback's signature, so no URL is one.
+func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddress, error) {
+	var out []extension.DeliveryAddress
+	for _, s := range x.list() {
+		x.mu.Lock()
+		shared := s.shared
+		x.mu.Unlock()
+		if s.settings.Receiver != ReceiverHTTP || !shared && s.settings.SigningSecret == "" {
+			continue
+		}
+		path := "/" + s.name
+		if shared {
+			path = "/" + Type + "/" + s.connection
+		}
+		out = append(out, extension.DeliveryAddress{Source: s.name, Name: "events", Path: path},
+			extension.DeliveryAddress{Source: s.name, Name: InteractivityPath, Path: path + "/" + InteractivityPath})
+	}
+	return out, nil
 }
 
 // WebhookPaths are the connections' Request URLs: each connection of a

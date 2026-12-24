@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -478,6 +479,75 @@ func (r *Remote) DescribeEvents(ctx context.Context, work domain.Work, events []
 		}
 	}
 	return out, nil
+}
+
+// DeliveryAddresses asks the package where outside services send what its
+// entries take (address.list). One that can't be shown, names a source the
+// latest configure didn't register or a path it didn't declare is dropped:
+// the operator is never told to paste an address the package doesn't serve.
+func (r *Remote) DeliveryAddresses(ctx context.Context) ([]extension.DeliveryAddress, error) {
+	if !r.m.Provides.Addresses {
+		return nil, nil
+	}
+	var res protocol.AddressListResult
+	if err := r.p.Call(ctx, "address.list", struct{}{}, &res); err != nil {
+		return nil, err
+	}
+	return ownAddresses(res, r.p.Configured()), nil
+}
+
+// ownAddresses are the addresses of res that can be shown and that the
+// configure result bears out, each once.
+func ownAddresses(res protocol.AddressListResult, configured protocol.ConfigureResult) []extension.DeliveryAddress {
+	var out []extension.DeliveryAddress
+	for _, w := range res.Addresses {
+		a := w.Extension()
+		if a.Validate() != nil || !registers(configured, a.Source) || !a.Secret && !serves(configured, a.Path) {
+			continue
+		}
+		if slices.ContainsFunc(out, func(o extension.DeliveryAddress) bool { return o.Source == a.Source && o.Name == a.Name }) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// revealTimeout bounds address.reveal, which may resolve a secret through a
+// command or a service, as a deep check does.
+const revealTimeout = 20 * time.Second
+
+// RevealAddress asks the package for the path of an address it lists as
+// secret (address.reveal), refusing one the package doesn't serve. No error
+// carries the path.
+func (r *Remote) RevealAddress(ctx context.Context, source, name string) (string, error) {
+	if !r.m.Provides.Addresses {
+		return "", extension.ErrUnsupported
+	}
+	ctx, cancel := context.WithTimeout(ctx, revealTimeout)
+	defer cancel()
+	var res protocol.AddressRevealResult
+	if err := r.p.Call(ctx, "address.reveal", protocol.AddressRevealParams{Source: source, Name: name}, &res); err != nil {
+		return "", err
+	}
+	if configured := r.p.Configured(); !registers(configured, source) || !serves(configured, res.Path) {
+		return "", &extension.OperationError{Code: "address_invalid", Message: "the extension answered with an address it doesn't serve"}
+	}
+	return res.Path, nil
+}
+
+// registers reports whether a configure result registered the source.
+func registers(res protocol.ConfigureResult, source string) bool {
+	return slices.ContainsFunc(res.Sources, func(s protocol.SourceDecl) bool { return s.Name == source })
+}
+
+// serves reports whether an address's path is one a configure result
+// declared, or beneath one, as the webhook listener would match it.
+func serves(res protocol.ConfigureResult, path string) bool {
+	path, err := extension.AddressPath(path)
+	return err == nil && slices.ContainsFunc(res.WebhookPaths, func(mount string) bool {
+		return path == mount || strings.HasPrefix(path, strings.TrimSuffix(mount, "/")+"/")
+	})
 }
 
 // Target resolves a wait target of a kind the package declares (manifest

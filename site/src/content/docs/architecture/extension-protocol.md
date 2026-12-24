@@ -39,6 +39,7 @@ The last column names fields of the manifest's `provides`.
 | Cancellation | `$/cancel` | `$/cancel` | always |
 | Ingress | `ingress.push`, `ingress.reconcile` | `ingress.deliver` | `extensions[].ingress` |
 | Webhooks | `webhook.handle` | | `webhooks` |
+| Delivery addresses | `address.list`, `address.reveal` | | `addresses` |
 | Routing | `route.match` | | `routes` |
 | Route samples | `route.samples` | | `routes[].samples` |
 | Work kinds | `work_kind.trigger` | `work.cancel` | `work_kinds` |
@@ -275,6 +276,13 @@ In-transaction methods run under [their own deadline](#transactions-and-in-trans
   `webhook.handle` carries the listener's receipt for the request: `received_at`, when it was received, and `forward_id`.
   Behind a [forwarder](../operator-setup/#behind-a-forwarder) the operator configured, `received_at` is when the forwarder first received the delivery and `forward_id` its delivery ID, both attested by a MAC the host verified before the call; the forwarder's own headers are removed.
   A handler judges a sender's signed timestamp against the receipt, not its own clock, and may make a delivery's identity from `forward_id` when the sender gives none, so a forwarder's retry is one delivery.
+- **Delivery addresses.**
+  An extension with `addresses` says where an outside service should send for each of its sources, so any client of the management API can show a person what to paste into that service.
+  `address.list` names a registered source, its path under one of the package's `webhook_paths`, and the `senders` connected to it: absent when the package can't tell, empty when nobody is yet.
+  The package gives the path only, and the host puts the listener's public address in front.
+  A path that is enough to send to, because it ends in a token, is marked `secret` and left out of the list.
+  The host asks `address.reveal` for that one path when an admin does (`POST /v1/addresses/{source}/reveal`), and the package resolves only that entry's secret to answer.
+  The host drops an address that names another source or a path the package doesn't serve, and shows a secret one only once its audit record is written.
 - **Webhook bodies.**
   The host reads a webhook request's body before `webhook.handle`, up to the limit the manifest declares (`webhook_max_bytes`) or 1 MiB when it declares none.
   A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length).

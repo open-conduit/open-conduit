@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -142,6 +143,61 @@ func TestDaemonSNSAlarmsFiledAsIssues(t *testing.T) {
 		return res.StatusCode
 	}
 
+	// Where to subscribe a topic, without knowing it is SNS that sends
+	// there: a viewer is told there is an address and that it is a secret,
+	// and an admin who asks is shown it, on the record.
+	viewer, err := d.Client().AddOperator(ctx, "vera", "view")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vera, err := client.New(d.Socket(), viewer.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := func() client.Address {
+		t.Helper()
+		page, err := vera.Addresses(ctx, url.Values{"scope_id": {"alarms"}})
+		if err != nil || len(page.Items) != 1 || len(page.Unavailable) != 0 {
+			t.Fatalf("addresses: %+v %v", page, err)
+		}
+		a := page.Items[0]
+		if a.Extension != "sns" || a.Source != ns || a.ScopeID != "alarms" || !a.Secret || a.URL != "" || a.Path != "" || a.Senders == nil {
+			t.Fatalf("the listed address: %+v", a)
+		}
+		return a
+	}
+	if a := address(); len(a.Senders) != 0 {
+		t.Fatalf("a topic is connected before any is: %+v", a.Senders)
+	}
+	var refusal *client.Error
+	if a, err := vera.RevealAddress(ctx, ns, ""); !errors.As(err, &refusal) || refusal.Code != "forbidden_role" {
+		t.Fatalf("a viewer was shown the address: %+v %v", a, err)
+	}
+	shown, err := d.Client().RevealAddress(ctx, ns, "")
+	if err != nil || shown.URL != "https://hooks.example.test"+path || shown.Path != path || !shown.Secret {
+		t.Fatalf("the address shown to an admin: %+v %v", shown, err)
+	}
+	if a, err := d.Client().RevealAddress(ctx, ns, "other"); !errors.As(err, &refusal) || refusal.Code != "not_found" {
+		t.Fatalf("an address there isn't: %+v %v", a, err)
+	}
+	ledger, err := d.Client().Audit(ctx, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reveals []string
+	for _, r := range ledger.Records {
+		if strings.HasSuffix(r.Action, "/reveal") {
+			reveals = append(reveals, r.Actor+" "+r.Action+" "+r.Target+" "+r.Outcome)
+		}
+	}
+	reveal := " POST /v1/addresses/{id}/reveal addresses/" + ns + " "
+	if got, want := strings.Join(reveals, "\n"), "operator:vera"+reveal+"forbidden_role\noperator:local"+reveal+"ok\noperator:local"+reveal+"not_found"; got != want {
+		t.Fatalf("the audit ledger has\n%s\nwant\n%s", got, want)
+	}
+	if raw, _ := json.Marshal(ledger.Records); bytes.Contains(raw, []byte(sns.Token("sns-secret", ns))) {
+		t.Fatal("the audit ledger holds the address")
+	}
+
 	subscribe := snstest.Confirmation("SubscriptionConfirmation", "s-1").Body()
 	if code := post("/"+ns+"/"+strings.Repeat("0", 32), subscribe); code != http.StatusNotFound {
 		t.Fatalf("a wrong token: %d", code)
@@ -154,6 +210,10 @@ func TestDaemonSNSAlarmsFiledAsIssues(t *testing.T) {
 	}
 	if r, err := d.Client().Doctor(ctx, false); err != nil || !strings.Contains(check(r, "sns").Detail, snstest.Topic+" confirmed at ") {
 		t.Fatalf("doctor doesn't name the topic: %+v %v", check(r, "sns"), err)
+	}
+
+	if a := address(); len(a.Senders) != 1 || a.Senders[0].ID != snstest.Topic || a.Senders[0].Since.IsZero() {
+		t.Fatalf("the topic connected: %+v", a.Senders)
 	}
 
 	at := time.Date(2026, 12, 24, 19, 0, 0, 0, time.UTC)

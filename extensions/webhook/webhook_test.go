@@ -747,3 +747,59 @@ func TestDeliveryKeepsTheSendersTraceParent(t *testing.T) {
 		}
 	}
 }
+
+// Each hook's address is a secret of its own, named for the hook, and asked
+// for it is the URL that serves that hook, at its current version.
+func TestAddresses(t *testing.T) {
+	ctx := context.Background()
+	h := sdktest.New(t, webhook.Build(webhook.Options{}), sdktest.WithSecrets(scope, map[string]string{webhook.FixtureSecret: webhook.FixtureValue}))
+	configure := func(hooks string) {
+		t.Helper()
+		cfg := json.RawMessage(`{"scope":"` + scope + `","webhook_secret":"` + webhook.FixtureSecret + `","hooks":` + hooks + `}`)
+		if _, err := h.Configure(ctx, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: scope, Type: webhook.Name, Name: webhook.FixtureEntry, Config: cfg, Secrets: []string{webhook.FixtureSecret}}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configure(`[{"name":"tickets"},{"name":"deploys"}]`)
+	as, err := h.Addresses(ctx)
+	if err != nil || len(as) != 2 {
+		t.Fatalf("addresses: %+v %v", as, err)
+	}
+	for i, hook := range []string{"tickets", "deploys"} {
+		if a := as[i]; a.Source != webhook.FixtureSource || a.Name != hook || !a.Secret || a.Senders != nil {
+			t.Errorf("%s: %+v", hook, a)
+		}
+		path, err := h.RevealAddress(ctx, webhook.FixtureSource, hook)
+		if err != nil || path != url(hook) {
+			t.Errorf("%s revealed %q %v", hook, path, err)
+		}
+		if got := post(t, h, path, nil, `{}`); got != http.StatusAccepted && got != http.StatusOK {
+			t.Errorf("posting to the address of %s: %d", hook, got)
+		}
+	}
+	for _, name := range []string{"", "nope"} {
+		if path, err := h.RevealAddress(ctx, webhook.FixtureSource, name); protocol.ErrorCode(err) != protocol.CodeNotFound {
+			t.Errorf("revealed hook %q: %q %v", name, path, err)
+		}
+	}
+	configure(`[{"name":"tickets","version":1}]`)
+	if path, err := h.RevealAddress(ctx, webhook.FixtureSource, "tickets"); err != nil || path == url("tickets") {
+		t.Errorf("a new version kept the old address: %q %v", path, err)
+	}
+}
+
+// An address whose secret doesn't resolve says so, and nothing more.
+func TestAddressWithoutItsSecret(t *testing.T) {
+	h := sdktest.New(t, webhook.Build(webhook.Options{}))
+	cfg := json.RawMessage(`{"scope":"` + scope + `","webhook_secret":"` + webhook.FixtureSecret + `","hooks":[{"name":"tickets"}]}`)
+	if _, err := h.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: scope, Type: webhook.Name, Name: webhook.FixtureEntry, Config: cfg, Secrets: []string{webhook.FixtureSecret}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if as, err := h.Addresses(context.Background()); err != nil || len(as) != 1 {
+		t.Fatalf("listing needs no secret: %+v %v", as, err)
+	}
+	var refused *extension.OperationError
+	if path, err := h.RevealAddress(context.Background(), webhook.FixtureSource, "tickets"); path != "" || !errors.As(err, &refused) || refused.Code != "secret_unavailable" {
+		t.Fatalf("revealed %q %v", path, err)
+	}
+}

@@ -96,6 +96,9 @@ var (
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Checker    = (*Extension)(nil)
 	_ inproc.Targeter   = (*Extension)(nil)
+
+	_ extension.AddressProvider = (*Extension)(nil)
+	_ extension.AddressRevealer = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }
@@ -257,6 +260,55 @@ func (x *Extension) Webhook(path string) http.Handler {
 		r2.URL.Path, r2.URL.RawPath = "/"+parts[2], ""
 		inner.ServeHTTP(w, r2)
 	})
+}
+
+// DeliveryAddresses are the enabled entries' webhook jobs' URLs, each named
+// for its job and a secret, since it ends in the job's token.
+func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddress, error) {
+	x.mu.Lock()
+	sources := make([]*source, 0, len(x.sources))
+	for _, s := range x.sources {
+		sources = append(sources, s)
+	}
+	x.mu.Unlock()
+	sort.Slice(sources, func(i, j int) bool { return sources[i].name < sources[j].name })
+	var out []extension.DeliveryAddress
+	for _, src := range sources {
+		settings, ok := x.settings(src.namespace)()
+		if !ok {
+			continue
+		}
+		for _, j := range settings.Jobs {
+			if j.Webhook() {
+				out = append(out, extension.DeliveryAddress{Source: src.name, Name: j.Name, Secret: true})
+			}
+		}
+	}
+	return out, nil
+}
+
+// RevealAddress is a webhook job's path with its token.
+func (x *Extension) RevealAddress(ctx context.Context, name, job string) (string, error) {
+	var src *source
+	x.mu.Lock()
+	for _, s := range x.sources {
+		if s.name == name {
+			src = s
+		}
+	}
+	x.mu.Unlock()
+	if src == nil {
+		return "", storage.ErrNotFound
+	}
+	settings, ok := x.settings(src.namespace)()
+	if !ok || !slices.ContainsFunc(settings.Jobs, func(j Job) bool { return j.Name == job && j.Webhook() }) {
+		return "", storage.ErrNotFound
+	}
+	secret, err := x.secret(src)(ctx)
+	if err != nil {
+		return "", &extension.OperationError{Code: "secret_unavailable", Message: "the entry's webhook_secret is unavailable, so the job's URL can't be worked out"}
+	}
+	return "/" + src.name + "/" + job + "/" + Token(secret, src.namespace, job), nil
 }
 
 // secret resolves an entry's webhook_secret in its scope.

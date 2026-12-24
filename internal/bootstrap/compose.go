@@ -572,6 +572,18 @@ func (d *daemon) describers() map[string]extension.EventDescriber {
 	return out
 }
 
+// addresses are the packages that say where outside services send what
+// their entries take, by package name, which their sources are prefixed by.
+func (d *daemon) addresses() map[string]management.AddressProvider {
+	out := map[string]management.AddressProvider{}
+	for _, x := range d.extensionPackages() {
+		if x.m.Provides.Addresses {
+			out[x.Name()] = x
+		}
+	}
+	return out
+}
+
 func (d *daemon) packageRender(e domain.Event) (string, bool) {
 	for _, x := range d.extensionPackages() {
 		ctx, cancel := context.WithTimeout(d.lifetime(), 5*time.Second)

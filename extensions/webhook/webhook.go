@@ -29,6 +29,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // Name is the package's name, its extension and route type.
@@ -321,6 +322,7 @@ func Build(o Options) *sdk.Extension {
 	ext := sdk.New(Name, sdk.Version(Version), sdk.Command(protocol.HostRunCommand(Name)...),
 		sdk.Summary("Signed webhooks where each delivery is Work of its own, deduplicated by a delivery key and threaded by a correlation key."))
 	ext.Manifest.Provides.Webhooks = true
+	ext.Manifest.Provides.Addresses = true
 	ext.Manifest.Provides.Render = true
 	ext.Manifest.Provides.Schemas = []protocol.SchemaDecl{{Name: "webhook.delivery", Versions: []int{1}}}
 	ext.IngressType(Name, func(name string) (extension.Ingress, bool) {
@@ -374,6 +376,8 @@ func Build(o Options) *sdk.Extension {
 		}
 		return nil, false
 	}
+	ext.Addresses = st.addresses
+	ext.RevealAddress = st.reveal
 	ext.Render = RenderEvent
 	return ext
 }
@@ -420,6 +424,38 @@ func (st *state) configure(_ context.Context, h *sdk.Host, p protocol.ConfigureP
 	st.entries, st.public = next, strings.TrimRight(p.PublicURL, "/")
 	st.mu.Unlock()
 	return out, nil
+}
+
+// addresses are the hooks' URLs, each named for its hook and a secret,
+// since it ends in the hook's token.
+func (st *state) addresses(context.Context, *sdk.Host) ([]extension.DeliveryAddress, error) {
+	entries, _ := st.list()
+	var out []extension.DeliveryAddress
+	for _, e := range entries {
+		for _, h := range e.settings.Hooks {
+			out = append(out, extension.DeliveryAddress{Source: e.namespace, Name: h.Name, Secret: true})
+		}
+	}
+	return out, nil
+}
+
+// reveal is a hook's path with its token.
+func (st *state) reveal(ctx context.Context, _ *sdk.Host, source, name string) (string, error) {
+	st.mu.Lock()
+	e := st.entries[source]
+	st.mu.Unlock()
+	if e == nil {
+		return "", storage.ErrNotFound
+	}
+	h, ok := e.settings.Hook(name)
+	if !ok {
+		return "", storage.ErrNotFound
+	}
+	secret, err := st.secret(e)(ctx, e.settings.WebhookSecret)
+	if err != nil {
+		return "", &extension.OperationError{Code: "secret_unavailable", Message: "the entry's webhook_secret is unavailable, so the hook's URL can't be worked out"}
+	}
+	return "/" + e.namespace + "/" + h.Name + "/" + Token(secret, e.namespace, h.Name, h.Version), nil
 }
 
 // check lists each hook's path (doctor's webhook check); with urls

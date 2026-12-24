@@ -1346,6 +1346,54 @@ func (c *Client) Panels(ctx context.Context, t ActionTarget) ([]Panel, error) {
 	return out.Panels, err
 }
 
+// Address is where an outside service sends what one configured entry takes:
+// what a person pastes into that service. Source is the entry
+// ("<extension>/<scope>/<entry>") and Name tells the addresses of an entry
+// with several apart. URL is empty while the daemon knows no public address
+// for its webhook listener; Path is what the listener serves. A Secret
+// address is listed without either (RevealAddress). Senders are who is
+// connected: nil when the extension can't tell, and empty when nobody is.
+type Address struct {
+	Extension string          `json:"extension"`
+	Source    string          `json:"source"`
+	ScopeID   string          `json:"scope_id"`
+	Name      string          `json:"name,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	Path      string          `json:"path,omitempty"`
+	Secret    bool            `json:"secret"`
+	Senders   []AddressSender `json:"senders,omitempty"`
+}
+
+// AddressSender is one sender connected to an address, by the service's own
+// ID for it, and since when (zero when the extension doesn't know).
+type AddressSender struct {
+	ID    string    `json:"id"`
+	Since time.Time `json:"since,omitzero"`
+}
+
+// Addresses is a page of addresses. Unavailable names the extensions that
+// report addresses and couldn't be asked just now.
+type Addresses struct {
+	Page[Address]
+	Unavailable []string `json:"unavailable"`
+}
+
+// Addresses lists the configured entries' addresses, in one scope with
+// scope_id. A daemon older than them answers 404 not_found.
+func (c *Client) Addresses(ctx context.Context, q url.Values) (out Addresses, err error) {
+	err = c.Do(ctx, "GET", "addresses", q, nil, "", &out)
+	return
+}
+
+// RevealAddress is one address whole, a secret one too. It needs admin, and
+// the daemon records in its audit ledger that it was shown.
+func (c *Client) RevealAddress(ctx context.Context, source, name string) (out Address, err error) {
+	err = c.Do(ctx, "POST", "addresses/"+esc(source)+"/reveal", nil, struct {
+		Name string `json:"name,omitempty"`
+	}{name}, "", &out)
+	return
+}
+
 // AttachSpec is the local command that attaches to a Work's session.
 type AttachSpec struct {
 	WorkID   string   `json:"work_id"`
