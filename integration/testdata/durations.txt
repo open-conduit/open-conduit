@@ -3,8 +3,8 @@
 # process's tests by how long each ran (scripts/test-pool -record).
 # test-pool evens its slices and orders its queue by these; a test that
 # isn't listed counts as one second. Nothing has to keep this current: a
-# stale file only makes the slices uneven, and a run says when it has
-# drifted.
+# stale file only makes the slices uneven, and a run of the whole package
+# says when it has drifted.
 TestAPIRoutesDeclareTargets 0.00
 TestActReplayReturnsTheFirstAnswer 0.09
 TestActiveResourceLeases 0.00

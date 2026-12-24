@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -272,41 +273,93 @@ func TestDriftNeedsSecondsAndAFactor(t *testing.T) {
 // A run says what the durations file expected it to cost, and that the
 // file is off, only for a package that has one. With none every test only
 // counted as a second, so there is nothing to compare with or to rewrite.
+//
+// The file is held against what a run measures, a process's whole time, by
+// a run like the one that recorded it, of the whole package. A slice says
+// what the file expected and judges nothing: what its tests share falls to
+// other tests than in a whole run. The tests that run alone are in no file,
+// and a process that failed measured nothing worth keeping.
 func TestSummaryJudgesADurationsFileOnlyWhenThereIsOne(t *testing.T) {
+	passed := func(names ...string) []*tested {
+		var out []*tested
+		for _, name := range names {
+			out = append(out, &tested{name: name, status: "PASS", wall: time.Second})
+		}
+		return out
+	}
+	turns := func() []*ran {
+		return []*ran{
+			// On its own and three times its figure.
+			{batch: batch{tests: []string{"TestSlow"}, expect: 3}, tests: passed("TestSlow"), cpu: 9 * time.Second},
+			// Three together that cost what one of them was expected to.
+			{batch: batch{tests: []string{"TestA", "TestB", "TestC"}, expect: 3}, tests: passed("TestA", "TestB", "TestC"), cpu: 21 * time.Second},
+			// As expected, to the second.
+			{batch: batch{tests: []string{"TestQuick", "TestD"}, expect: 2}, tests: passed("TestQuick", "TestD"), cpu: 2 * time.Second},
+			// Off by a lot, and in no file.
+			{batch: batch{tests: []string{"TestTimesItself"}, alone: true}, tests: passed("TestTimesItself"), cpu: 40 * time.Second},
+		}
+	}
+	const off = "the durations file is off for 2 of the 4 processes' time, which makes slices uneven; rewrite it with -record: TestA and 2 run with it 21.0s (expected 3.0s), TestSlow 9.0s (expected 3.0s)\n"
 	for name, c := range map[string]struct {
-		known  durations
-		judged bool
+		known    durations
+		whole    bool
+		expected bool
+		off      string
 	}{
-		"no file":                   {nil, false},
-		"a file that lists no test": {durations{}, true},
-		"a stale file":              {durations{"TestSlow": 1.5, "TestQuick": 0.1}, true},
+		"no file":                    {nil, true, false, ""},
+		"a file that lists no test":  {durations{}, true, true, off},
+		"a stale file":               {durations{"TestSlow": 3}, true, true, off},
+		"a stale file, one slice":    {durations{"TestSlow": 3}, false, true, ""},
+		"no file, one slice of none": {nil, false, false, ""},
 	} {
 		var out bytes.Buffer
-		p := &report{w: &out, known: c.known, measured: durations{"TestSlow": 9, "TestQuick": 0.1}, walls: durations{"TestSlow": 4, "TestQuick": 0.1}, batches: 2}
-		p.summary("./pkg", total([]string{"TestQuick", "TestSlow"}, c.known), 5*time.Second, 2)
+		p := &report{w: &out, known: c.known, whole: c.whole, measured: durations{}, walls: durations{}}
+		for _, r := range turns() {
+			p.add(r)
+		}
+		p.summary("./pkg", 8, 5*time.Second, 2)
 		got := out.String()
-		if !strings.Contains(got, "--- ./pkg: ok in 5s: 2 tests in 2 processes' turns, 2 at a time, used 9s of processor time") || !strings.Contains(got, "slowest: TestSlow 4.0s, TestQuick 0.1s") {
+		if !strings.Contains(got, "--- ./pkg: ok in 5s: 7 tests in 4 processes' turns, 2 at a time, used 72s of processor time") || !strings.Contains(got, "    slowest: ") {
 			t.Errorf("%s: the run's own figures are missing:\n%s", name, got)
 		}
-		if off := strings.Contains(got, "the durations file is off for 1 tests' processor time"); off != c.judged {
-			t.Errorf("%s: says the file is off: %v\n%s", name, off, got)
-		}
-		if expected := strings.Contains(got, "expected"); expected != c.judged {
+		if expected := strings.Contains(got, "used 72s of processor time (8s expected)\n"); expected != c.expected {
 			t.Errorf("%s: says what was expected: %v\n%s", name, expected, got)
 		}
+		if said := strings.Contains(got, "the durations file"); said != (c.off != "") || !strings.Contains(got, c.off) {
+			t.Errorf("%s: of the file being off, want %q:\n%s", name, c.off, got)
+		}
+	}
+
+	// A process that failed or died part way is not held against the file.
+	var out bytes.Buffer
+	p := &report{w: &out, known: durations{}, whole: true, measured: durations{}, walls: durations{}}
+	died := &ran{batch: batch{tests: []string{"TestA", "TestB"}, expect: 2}, tests: passed("TestA"), cpu: 30 * time.Second, err: errors.New("exit status 2")}
+	failed := &ran{batch: batch{tests: []string{"TestC"}, expect: 1}, tests: []*tested{{name: "TestC", status: "FAIL"}}, cpu: 30 * time.Second, err: errors.New("exit status 1")}
+	p.add(died)
+	p.add(failed)
+	p.summary("./pkg", 3, time.Second, 2)
+	if got := out.String(); strings.Contains(got, "the durations file") || !strings.Contains(got, ": FAILED in ") {
+		t.Errorf("after two processes that failed:\n%s", got)
 	}
 }
 
 // The same through the command: a file with a test's cost wrong is said to
-// be off, and a package without a file is told nothing about one.
+// be off by a run of the whole package, a slice only says what the file
+// expected, and a package without a file is told nothing about one.
 func TestARunSaysTheDurationsFileIsOffOnlyWhenThereIsOne(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "durations.txt")
 	if err := writeDurations(path, durationsHeader, durations{"TestOne": 30}); err != nil {
 		t.Fatal(err)
 	}
-	code, out, _ := pool(t, options{durations: path})
-	if code != 0 || !strings.Contains(out, "the durations file is off for 1 tests' processor time") || !strings.Contains(out, "(expected 30.0s)") || !strings.Contains(out, "s expected)\n") {
+	code, out, _ := pool(t, options{durations: path, alone: "^TestAlone"})
+	if code != 0 || !strings.Contains(out, "the durations file is off for 1 of the ") || !strings.Contains(out, "rewrite it with -record: TestOne 0.") || !strings.Contains(out, "s (expected 30.0s)\n") || !strings.Contains(out, "s expected)\n") {
 		t.Fatalf("with a stale file: exit %d\n%s", code, out)
+	}
+	for i := 1; i <= 2; i++ {
+		code, out, _ = pool(t, options{durations: path, slice: fmt.Sprintf("%d/2", i)})
+		if code != 0 || strings.Contains(out, "durations file") || !strings.Contains(out, "s expected)\n") {
+			t.Fatalf("slice %d with a stale file: exit %d\n%s", i, code, out)
+		}
 	}
 	code, out, _ = pool(t, options{})
 	if code != 0 || strings.Contains(out, "durations file") || strings.Contains(out, "expected") {

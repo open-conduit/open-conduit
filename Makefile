@@ -104,8 +104,8 @@ test-integration:
 # integration-durations runs the whole integration package and rewrites
 # integration/testdata/durations.txt, the processor time each test costs,
 # which is what evens the slices. Nothing fails when the file is stale: a
-# test it doesn't list counts as a second, and a run says when the file has
-# drifted far enough to rewrite.
+# test it doesn't list counts as a second, and a run of the whole package
+# says when the file has drifted far enough to rewrite.
 integration-durations: INTEGRATION_RECORD = -record integration/testdata/durations.txt
 integration-durations: test-integration
 

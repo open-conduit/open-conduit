@@ -119,6 +119,9 @@ func share(tests []string, d durations, n int) [][]string {
 type batch struct {
 	tests  []string
 	expect float64
+	// alone marks the tests that run after the pool with nothing beside
+	// them (-alone). No durations file lists them.
+	alone bool
 }
 
 // batches packs tests into the batches the pool's processes take one at a

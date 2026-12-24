@@ -30,6 +30,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -219,14 +220,14 @@ func run(ctx context.Context, o options, w io.Writer) (int, error) {
 		}
 		fmt.Fprintf(w, "--- %s: %s (%s=1, ready after %s)\n", what, said, o.keeper, time.Since(readying).Round(time.Second))
 	}
-	rep := &report{w: w, known: known, measured: durations{}, walls: durations{}}
+	rep := &report{w: w, known: known, whole: slices == 1, measured: durations{}, walls: durations{}}
 	started := time.Now()
 	r.pool(ctx, queue, o.procs, rep.add)
 	pooledFor := time.Since(started)
 	if len(apart) > 0 && ctx.Err() == nil {
 		// One process, after every other has gone, and all of its output:
 		// these tests print what they measured.
-		res := r.run(ctx, batch{tests: apart})
+		res := r.run(ctx, batch{tests: apart, alone: true})
 		rep.add(res)
 		fmt.Fprintf(w, "--- %s: %d tests on their own\n", what, len(apart))
 		for _, t := range res.tests {
@@ -265,8 +266,8 @@ const durationsHeader = `# Processor seconds each top-level test cost in one run
 # process's tests by how long each ran (scripts/test-pool -record).
 # test-pool evens its slices and orders its queue by these; a test that
 # isn't listed counts as one second. Nothing has to keep this current: a
-# stale file only makes the slices uneven, and a run says when it has
-# drifted.
+# stale file only makes the slices uneven, and a run of the whole package
+# says when it has drifted.
 `
 
 // packageDir is the package's directory, where go test runs its tests.
@@ -339,11 +340,46 @@ func environment(environ []string, race bool) []string {
 type report struct {
 	w     io.Writer
 	known durations
+	// whole is set for a run of the whole package, which is the kind that
+	// records a durations file.
+	whole bool
 	// measured is what each test cost, and walls how long it took.
 	measured durations
 	walls    durations
+	// off are the processes whose time the durations file had wrong.
+	off      []turn
 	failures int
 	batches  int
+}
+
+// turn is one process's turn as the durations file is held against it.
+type turn struct {
+	tests       []string
+	got, expect float64
+}
+
+// String names the turn by its first test.
+func (t turn) String() string {
+	name := t.tests[0]
+	if n := len(t.tests) - 1; n > 0 {
+		name = fmt.Sprintf("%s and %d run with it", name, n)
+	}
+	return fmt.Sprintf("%s %.1fs (expected %.1fs)", name, t.got, t.expect)
+}
+
+// judge holds the durations file against one process's turn. What is
+// compared is what was measured, a whole process's time, and not a test's
+// share of it, which is only an estimate. And only a run of the whole
+// package is compared, since that is what recorded the file: what tests
+// share and the first to want it builds falls to a different test in each
+// slice, so a slice would call a current file stale on every run.
+func (p *report) judge(r *ran) {
+	if !p.whole || !p.known.filed() || r.alone || r.failed() || len(r.tests) != len(r.batch.tests) {
+		return
+	}
+	if got := r.cpu.Seconds(); drift(got, r.expect) {
+		p.off = append(p.off, turn{tests: r.batch.tests, got: got, expect: r.expect})
+	}
 }
 
 // add takes one finished batch: its tests' measured durations, and the
@@ -356,6 +392,7 @@ func (p *report) add(r *ran) {
 	for _, t := range r.tests {
 		p.walls[t.name] = t.wall.Seconds()
 	}
+	p.judge(r)
 	if !r.failed() {
 		return
 	}
@@ -402,9 +439,10 @@ func (p *report) add(r *ran) {
 
 // summary is the run's last lines: how long it took and what it cost, the
 // slowest tests and, for a package with a durations file, what the file
-// expected the run to cost and the tests whose costs it has wrong enough to
-// matter. A package without one has nothing to hold the run against: every
-// test only counted as a second, and there is no file to rewrite.
+// expected the run to cost and the processes whose time it had wrong enough
+// to matter (see judge). A package without one has nothing to hold the run
+// against: every test only counted as a second, and there is no file to
+// rewrite.
 func (p *report) summary(what string, expect float64, wall time.Duration, procs int) {
 	verdict := "ok"
 	if p.failures > 0 {
@@ -424,18 +462,22 @@ func (p *report) summary(what string, expect float64, wall time.Duration, procs 
 		slowest = append(slowest, fmt.Sprintf("%s %.1fs", name, p.walls[name]))
 	}
 	fmt.Fprintf(p.w, "    slowest: %s\n", strings.Join(slowest, ", "))
-	if !p.known.filed() {
+	if len(p.off) == 0 {
 		return
 	}
-	var drifted []string
-	for _, name := range byCost(p.measured) {
-		if got, want := p.measured[name], p.known.of(name); drift(got, want) {
-			drifted = append(drifted, fmt.Sprintf("%s %.1fs (expected %.1fs)", name, got, want))
+	// The furthest off first, whichever process finished first.
+	sort.Slice(p.off, func(i, j int) bool {
+		a, b := p.off[i], p.off[j]
+		if da, db := math.Abs(a.got-a.expect), math.Abs(b.got-b.expect); da != db {
+			return da > db
 		}
+		return a.tests[0] < b.tests[0]
+	})
+	var drifted []string
+	for _, t := range p.off[:min(8, len(p.off))] {
+		drifted = append(drifted, t.String())
 	}
-	if len(drifted) > 0 {
-		fmt.Fprintf(p.w, "    the durations file is off for %d tests' processor time, which makes slices uneven; rewrite it from a whole run with -record: %s\n", len(drifted), strings.Join(drifted[:min(8, len(drifted))], ", "))
-	}
+	fmt.Fprintf(p.w, "    the durations file is off for %d of the %d processes' time, which makes slices uneven; rewrite it with -record: %s\n", len(p.off), p.batches, strings.Join(drifted, ", "))
 }
 
 // byCost is d's tests, the costliest first.
@@ -453,12 +495,8 @@ func byCost(d durations) []string {
 	return names
 }
 
-// drift reports whether a test cost so much more or less than expected
+// drift reports whether a process cost so much more or less than expected
 // that the plan made from the expectation is off by seconds.
 func drift(got, want float64) bool {
-	diff := got - want
-	if diff < 0 {
-		diff = -diff
-	}
-	return diff >= 5 && (got > 2*want || want > 2*got)
+	return math.Abs(got-want) >= 5 && (got > 2*want || want > 2*got)
 }
