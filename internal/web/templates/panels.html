@@ -10,13 +10,16 @@ takes []panelView, "panel" and "bench-panel" one panelView, "action-control" one
 </section>
 {{end}}
 
-{{/* A panel beside the conversation on its extension's own page: headed as
-the bench's other parts are, with no card, and no "From", which the page
-already says. */}}
+{{/* A panel beside the conversation on an extension's page: headed as the
+bench's other parts are, with no card. It says who it is from unless that is
+the page's own extension, so no extension's words pass as another's. */}}
 {{define "bench-panel"}}
 <section class="bench-panel" aria-label="{{.Title}}">
   <h2 class="section-rule">{{.Title}}</h2>
   {{- template "panel-sections" .}}
+  {{- if not .Own}}
+  <p class="xpanel-from">From {{providerName .Provider}}</p>
+  {{- end}}
 </section>
 {{end}}
 

@@ -162,6 +162,7 @@ func session(f *fake) {
 			{From: "note", Label: "Probe", Text: "The agent ran gh auth status"},
 			{From: "agent", Label: "Assistant asks", Text: "Which repository?", Choices: []string{"open-conduit", "dotfiles"}},
 		}}}},
+		{Provider: "desk/notes", ID: "about", Title: "About notes", Sections: []client.PanelSection{{Text: "Kept for a year."}}},
 		{Provider: "desk/other", ID: "foreign", Title: "Someone else's", Sections: []client.PanelSection{{Text: "not on this page"}}},
 	}
 	f.actions[sessionID] = []client.Action{{Provider: "desk/jot", ID: "message", Label: "Send the agent a message", Prompt: "your message"}, {Provider: "desk/jot", ID: "answer", Label: "Answer the agent's question", Prompt: "a choice", Choices: []string{"open-conduit", "dotfiles"}}}
@@ -184,10 +185,14 @@ func TestPageDrawsTheSessionFromItsPanels(t *testing.T) {
 	if strings.Contains(body, `value="start"`) || strings.Contains(body, "not on this page") {
 		t.Fatalf("start or another provider's panel beside an open session:\n%s", body)
 	}
-	// Beside the conversation a panel is no card, and the page already says
-	// whose it is.
-	if strings.Contains(body, `class="xpanel"`) || strings.Contains(body, "From jot") {
-		t.Fatalf("a panel beside the conversation drawn as a card:\n%s", body)
+	// Beside the conversation a panel is no card. The page already says whose
+	// its own extension's panels are; one from the scope's entry, under
+	// another name, still says so itself.
+	if strings.Contains(body, `class="xpanel"`) || !strings.Contains(body, "Kept for a year.") {
+		t.Fatalf("a panel beside the conversation missing or drawn as a card:\n%s", body)
+	}
+	if !strings.Contains(body, "From jot") || strings.Contains(body, "From notes") {
+		t.Fatalf("want only the other provider's panel to say who it is from:\n%s", body)
 	}
 	// Nothing would be lost, so End session just ends it.
 	if !strings.Contains(body, `action="/pages/end"`) {

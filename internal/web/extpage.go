@@ -388,7 +388,7 @@ func (s *Server) pageSession(ctx context.Context, p *page, v workView, d *extPag
 			ss.Lead, ss.Msgs = x.Sections[i].Text, x.Sections[i].Messages
 			continue
 		}
-		ss.Panels = append(ss.Panels, panelView{Panel: x, Page: p, WorkID: v.ID})
+		ss.Panels = append(ss.Panels, panelView{Panel: x, Page: p, WorkID: v.ID, Own: providerName(x.Provider) == d.P.Extension})
 	}
 	for _, id := range d.P.Compose {
 		// The message box sends text as the input, which an action asking
