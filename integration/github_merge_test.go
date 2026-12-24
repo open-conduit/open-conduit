@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -261,6 +262,57 @@ func TestGitHubWorkflowRunIsAllowedAndOnce(t *testing.T) {
 	list := e.must(job, gh.OpPRList, "", map[string]any{"open": true})["prs"].([]any)
 	if len(list) != 2 || list[1].(map[string]any)["draft"] != true || list[1].(map[string]any)["author"] != "bob" {
 		t.Fatalf("open PRs: %v", list)
+	}
+}
+
+// In a dry run, merging a PR, updating its branch and starting a workflow
+// still refuse what they would refuse, then say what they would do and write
+// nothing. A dry run leaves no record of a dispatch, so the same request
+// starts the workflow once the dry run is off.
+func TestGitHubLandingDryRun(t *testing.T) {
+	e := newToolsEnv(t)
+	dry := func(on bool) {
+		e.mu.Lock()
+		e.settings.Projection.DryRun, e.settings.Workflows = on, []string{"release.yml"}
+		e.mu.Unlock()
+	}
+	dry(true)
+	e.fake.AddWorkflow("release.yml")
+	pr := e.fake.OpenPull("feat: a thing", "", "feature", "f1", ghAlice)
+	yes := true
+	e.fake.SetMergeable(pr, &yes)
+	e.fake.SetBehind(pr, 2)
+	a := e.start(e.request("landing-dry").ID)
+	before := len(e.fake.Writes())
+
+	for _, op := range []string{gh.OpPRMerge, gh.OpPRUpdateBranch} {
+		_, err := e.call(a, op, "", map[string]any{"number": pr, "head": "stale"})
+		refused(t, err, "head_moved")
+	}
+	_, err := e.call(a, gh.OpWorkflowRun, "", map[string]any{"workflow": "deploy.yml"})
+	refused(t, err, "workflow_not_allowed")
+
+	release := map[string]any{"workflow": "release.yml"}
+	for _, c := range []struct {
+		op, request, note string
+		in                map[string]any
+	}{
+		{gh.OpPRMerge, "", "would merge PR #" + itoa(pr) + " at f1 by squash", map[string]any{"number": pr, "head": "f1"}},
+		{gh.OpPRUpdateBranch, "", "would merge main into the branch of PR #" + itoa(pr), map[string]any{"number": pr, "head": "f1"}},
+		{gh.OpWorkflowRun, "release-dry", "would start release.yml on main", release},
+	} {
+		out := e.must(a, c.op, c.request, c.in)
+		if note, _ := out["note"].(string); out["state"] != "dry_run" || !strings.Contains(note, c.note) {
+			t.Errorf("%s: %v, want dry_run and %q", c.op, out, c.note)
+		}
+	}
+	if w := e.fake.Writes(); len(w) != before || len(e.fake.Dispatches()) != 0 || e.fake.Pull(pr).MergedAt != nil || e.fake.Pull(pr).HeadSHA != "f1" {
+		t.Fatalf("a dry run wrote: %+v", w[before:])
+	}
+
+	dry(false)
+	if out := e.must(a, gh.OpWorkflowRun, "release-real", release); out["state"] != "started" || len(e.fake.Dispatches()) != 1 {
+		t.Fatalf("run after the dry run: %v %v", out, e.fake.Dispatches())
 	}
 }
 

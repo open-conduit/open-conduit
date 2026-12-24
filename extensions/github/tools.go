@@ -184,7 +184,10 @@ type ToolsOptions struct {
 	WakeSweep func()
 	// Sources returns the registered sources (the host's live registry).
 	Sources func() []Source
-	Now     func() time.Time
+	// DryRun is the daemon's dry run, for the repositories only a binding
+	// grants. A registered source carries it in its own settings.
+	DryRun bool
+	Now    func() time.Time
 	// Jobs resolves a `job:<name>` condition (05-02): the named job's
 	// correlation key in the scope and the Event types announcing one of its
 	// runs ending. Nil, or an unknown job, refuses the condition.

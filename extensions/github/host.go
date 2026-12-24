@@ -194,7 +194,7 @@ func (x *Extension) startTools(h inproc.Host) error {
 			return err
 		})
 	}
-	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts,
+	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts,
 		WakeSweep: func() { x.wakeTask("git_credentials") }})
 	if err != nil {
 		return err
