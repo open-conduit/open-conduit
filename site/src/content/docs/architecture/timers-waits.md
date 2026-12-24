@@ -1,114 +1,166 @@
 ---
 title: "Durable timers and event-based waits"
-description: "How Open Conduit fires durable timers, registers event-based waits and wakes suspended Work exactly once."
+description: "What Open Conduit guarantees about timers, waits and dependencies, and how to stop a daemon that has nothing to do."
 ---
 
-Timers, waits and subscriptions implement [B04](../runtime-semantics/)'s timer, wait and continuation rules in the production runtime. [Timers](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/timers.go), [scheduler polling](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/timers_scheduler.go) and [waits/subscriptions](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits.go) use public storage contracts. A host supplies a trusted clock and drives bounded operations; these packages do not start a daemon or a sleeping background loop. In the daemon, the host loop in [`internal/bootstrap`](https://github.com/open-conduit/open-conduit/tree/main/internal/bootstrap) calls `Scheduler.Poll` and `ReconcileSubscriptionsWhile` on every pass, the second for up to a second: its durable cursor starts the next pass after the last subscription scanned, and one left behind accepted history keeps the daemon from being quiescent, so that pass comes.
+Open Conduit keeps time for Work, so nothing has to stay running in order to wait.
+This page describes the guarantees of timers, waits and dependencies, which implement [B04](../runtime-semantics/), and how to stop a daemon that has nothing to do.
 
 ## Timers
 
-`NewTimers(store, now, options)` supports trusted `Arm`/`ArmRecurring`, lease-fenced `ArmDerived`/`ArmDerivedRecurring`, revisioned cancellation, `Fire` and bounded `Due`. Only explicitly configured independent schedules or operator actions create roots. Executor-created timers derive their parent from current attempt authority, including resumed continuation ancestry. Fixed-duration recurrence preserves its arming parent and uses a distinct stable delivery identity for each occurrence.
+- **A timer fires once.**
+  Accepting its Event and removing or rearming the timer are one transaction, so a crash neither loses a firing nor repeats it.
+  A cancelled or replaced timer can't fire from an old request.
+- **An execution's timer stays in its causal chain.**
+  Only a configured schedule or an operator starts a new one.
+- **One bad timer doesn't starve the others.**
+  Due timers take turns.
 
-`FireTimerInTx` joins scoped acceptance, causal charging, firing history and timer deletion/replacement in one transaction. Repeating a committed firing returns its original result; a conflicting replacement cannot rewrite it. Revision tombstones protect a cancelled/recreated timer from stale firing requests. Causal refusal commits a redacted diagnostic and publishes no Event. A one-shot timer the per-minute budget refused stays armed for the next minute (`TimerFire.Deferred`), and a retry it is for shows that time; an execution deadline never waits, since it has to fence the attempt. Any other refusal, or any refusal of a recurrence, disables the timer. A persisted round-robin cursor prevents one overdue recurrence or invalid timer from monopolizing `Due(limit)` at a fixed clock. `Fire` sends a Wait's timeout through the Wait's wake, which arbitrates accepted history before the timeout. It finds that Wait among the Waits of the Work the timeout's `core.wait.timeout` Event names, and reads no Wait for any other timer, so what a firing reads doesn't grow with the Waits ever made ([#1037](https://github.com/open-conduit/open-conduit/issues/1037)).
-
-Calendar, cron and catch-up policy belong to the schedule extension; core supplies calendar recurrence as a hook. `TimerOptions.Recurrences` registers pure `RecurrenceFunc` policies by kind, and `Timers.ArmRecurrence` stores a configured root timer with an opaque spec. Inside the firing transaction core asks the policy for the occurrence (or none: a skip) and the replacement. It validates both: the occurrence keeps the timer's source and parent, and the replacement keeps the ID, fires after now and has a distinct identity. Acceptance, the firing ledger (`Skipped` for a skip) and the rearm commit atomically. A substituted or skipped firing replaces or deletes the timer without accepting its template. A replay returns the original result, and an unregistered kind is refused with an `invalid_timer` diagnostic that does not starve other timers. The schedule extension's policy implements a six-hour catch-up and clock-change rules ([scheduled jobs](../schedule-extension/)).
+Calendars, time zones and catch-up belong to the [schedule extension](../schedule-extension/), through a recurrence hook any extension can use.
+A recurrence decides what a firing publishes and when the next one is, inside the same transaction.
 
 ## Polling and execution deadlines
 
-`Scheduler.Poll(ctx, timers, limit)` drives bounded passes over due timers, the scheduler's own accepted Events (retries, an operator's among them, capacity releases and deadlines), active Waits and expired execution leases. Each pass advances a durable fair cursor, written once the pass over a kind of item stops rather than after every item: a crash before then only starts that round again where it last began, and each item is checked again in its own transaction, so none is handled twice. Choosing a pass's items reads a `View`, off the writer lock, as does choosing the due timers ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)). Recoveries return handles for the host to observe; polling does not block in `RunHandle.Wait` or launch a replacement for an expired lease. The scheduler's own Events survive a crash between being accepted and being applied, because routing leaves them for `Poll` (`SchedulerEvent`). Releases before [#1165](https://github.com/open-conduit/open-conduit/issues/1165) let the router take one first, which left its Work waiting for ever. At startup `Scheduler.RepairLostEvents` finds that Work from the state the Event should have changed (a failure still blocked, a capacity hold still in place, a turn running past its deadline) and arms the Event again under a new identity, due now. An Event an operator skipped stays skipped. Independent item failures produce safe diagnostics while storage/context failures remain explicit.
+The daemon makes short passes over due timers, waits and expired leases, and each pass starts where the last one stopped, so everything gets a turn.
 
-Each active segment (a turn) has its own deadline, a durable `core.execution.timeout` template. Deadline processing validates the current active segment, recovers expired authority on the same attempt when necessary, then settles the deadline under its current fence: an attempt pinned with interrupt and resume has its turn ended through the interrupt path and carries on in its next attempt, using no retry; any other attempt fails under retry policy ([deadlines](../execution-scheduling/#deadlines)). Stale segment deadlines cannot adopt a parked attempt or affect a resumed segment. A failing timeout's control checkpoint retains Work/Execution in the immutable envelope while using an empty routed Work association, so earlier runnable input cannot delay authority fencing; a turn the deadline ends routes the Event to its Work as that Work's next input. If causal acceptance refuses the deadline Event, core still fences the execution, records the refusal and holds automatic retry with `BlockedReason=causal_rejection`; no new root or runnable branch is invented. Physical resource exclusion still requires the trusted stop evidence described in [execution scheduling](../execution-scheduling/).
+Each turn of an attempt has its own deadline.
+If the attempt can be interrupted and resumed, the deadline ends the turn and the Work carries on in its next attempt, using no retry.
+Any other attempt fails under its retry policy ([deadlines](../execution-scheduling/#deadlines)).
+A deadline always takes away the attempt's authority, even when the causal limits refuse its Event.
 
 ## Waits
 
-`Scheduler.Wait(ctx, lease, wait, resume)` atomically registers an owned-key/type predicate, stores its exclusive observation watermark, releases authority and makes Work waiting. It scans accepted history in the same transaction, including already routed Events. A watermark cannot exceed accepted history or move behind the attempt's acknowledged watermark. Timeout identity is retained separately from the live Timer, so an already accepted timeout remains recognizable after timer deletion. An Event the Work's own executions published (it carries the Work's ID and an execution ID: the host's turn-ended Event, an Event the attempt emitted) never matches the Work's own Wait, whatever its type; the same Event wakes any other Work waiting on its key. `Wake` selects the lowest accepted sequence among matching input and that timeout. At the deadline an already accepted normal match wins if the timeout has not yet been accepted. A scan that finds no winner records the last sequence it judged with the Wait, and the next scan starts after it (the timeout Event is still looked up by identity wherever it sits), so a Wait that stays active through many polls reads only what arrived since the last one rather than all history after its watermark. Whether an Event wakes a Wait never changes once judged: its key, type and origin are fixed and consumed input stays consumed.
+A Wait names Events on keys its Work owns, optionally by type, with an optional timeout.
 
-Wake commits one historical winner, ordered context and queue association, timeout cancellation, subscription deactivation and ready state together. Earlier ordinary unrouted input after the watermark, including input an earlier scan passed, becomes durable waiting context before the winner's checkpoint; it cannot cause a missed wake. Input that doesn't wake the Work reaches it as context only when a route would pass it to the Work: the router asks the scope's routes as it would for Work that isn't waiting, and input none of them matches is recorded as `unmatched`, unless it matches the wait (a wake the causal limits blocked), so a route's skip holds while its Work waits. A route that errs keeps the input as context. Already checkpointed input retains its original route history. Nonmatching input never bypasses a wait. Replaying a match, loser, timeout or wake scan cannot create another continuation. Cancellation preserves the winning history if wake happened first, or prevents all runnable wake activity if cancellation happened first.
+- **No wake is missed.**
+  Registering a Wait also checks the Events accepted since the turn last looked, in the same transaction.
+- **One Event wakes it.**
+  The earliest accepted match wins.
+  A match accepted before the timeout wins over it, even past the deadline.
+- **Work never wakes itself.**
+  Events its own executions published don't match its Waits.
+- **Other input isn't lost.**
+  Input that doesn't wake the Work reaches its next turn as context, if a route passes it to the Work.
+- **Cancelling is final.**
+  Work cancelled before the wake never wakes.
 
-These are trusted host coordination APIs. Final wait registration asserts that the executor has cooperatively suspended or finished the prior active segment. It releases scheduling capacity. A toolbelt wait request alone cannot prove that a process stopped or suspended: the toolbelt records the request as a declaration, and the scheduler registers the wait only when the host observes the executor finishing or suspending the segment through `Complete` ([toolbelt](../toolbelt-management/)). `WaitWithResult` joins the structured waiting outcome, usage and artifact references to registration; references remain in public execution history for backup/retention. A later host acknowledgement may enrich a still-parked record without reviving authority, but cannot rewrite a terminal waiting outcome or add new terminal artifact references. Old-epoch acknowledgements fail after Resume. A park ends the turn and clears its deadline, and the resume after a wake gets the binding's full timeout afresh, so a multi-day wait consumes no active runtime and an attempt may have any number of turns, each limited on its own. Parking needs a real wake, so it is no way to escape the limit: the cost of many turns is capped by [budgets](../../guides/budgets/), and `causal_max_depth` stops an attempt that keeps waking itself.
+A wait asked for through the toolbelt is only a request.
+It takes effect when the host sees the executor finish or suspend its turn, because the request can't prove that a process stopped.
+Waiting then uses no process, capacity or running time, and the turn after a wake gets the binding's full timeout.
 
 ## Resume and continuation
 
-Resume-capable execution retains its immutable original `Execution.TriggerID`, resumes the same attempt at a higher epoch, and receives the accepted winner as `RunRequest.Trigger`. Other execution uses attempt N+1 with that winner. `RunRequest.Inputs` supplies the ordered accumulated batch, while durable attempt input IDs reproduce it on recovery. Consumption history retains each attempt association even when historical observed input later becomes a wake winner. Request trigger and causal continuation authority remain distinct.
+An executor that can resume carries on the same attempt; any other starts the next attempt.
+Either way it receives the Event that woke it and the input that arrived meanwhile.
 
-A Work's own key is its lineage key, `core.work`/`<its ID>`. The host gives it to Work that owns no key when it first declares a Wait, so any Work can wait, whoever made it: a Wait is a subscription on the Work's keys, and an alias (an answer, a dependency met) is delivered on the first of them. A Work that has asked for child Work owns its lineage key too, so a Wait on its keys, typed or not, also sees its children's `core.work.child.ended` and `core.work.child.reported` Events: one Wait can name a child's end and the Work's own input and wake on whichever comes first ([child Work](../routing-lifecycle/#child-work)). Each child's end is its own Event, so a Work that asked several waits again after each. A Wait that names only `core.work.child.ended` and `core.work.child.reported` must be one a child's news can still satisfy: the host refuses it (`no_child_in_progress`, before it is declared, so the execution keeps its authority) when the Work has no child that hasn't ended and no child's end or report of a type it names has arrived after the Wait's watermark, or when its keys leave out the lineage key. That is the agent that waits before the `create_work` it waits for: refused, it can still ask for the child and then wait, instead of parking for good. A Wait that names another type too (a person's message) is accepted, since that can still arrive.
+One Wait can name child Work's news and the Work's own input, and wakes on whichever comes first ([child Work](../routing-lifecycle/#child-work)).
+A Wait only for child Work that can never report is refused, so an agent that waits before it asks isn't parked for good.
 
-A stable derived `core.wait.woken` bridge carries resumed authority. It records the actual winner and Wait in its payload, so the audit link from the wake to the attempt survives whatever the parent is. A wake is charged to the Event that woke it: the winner supplies the bridge's parent. A winner from an independent external root (a check finishing, a person's comment) therefore starts a shallow chain, and an attempt can park and wake any number of times on outside input without its depth growing; the per-minute budget of each root still bounds bursts. A winner that the attempt's own output caused descends from its trigger, so a loop with no outside input (execution → Event → wake → execution) still deepens and stops at `causal_max_depth`. The wait's own timeout, which the attempt scheduled, wakes from the attempt's trigger and adds no depth, and neither does its bridge. Emit, child creation, retry/handoff and executor-created timers use the bridge as their trusted causal trigger. The bridge has an internal nonrunnable checkpoint with Work/Execution preserved in the envelope; it never becomes another queued executor input.
+**A wake is charged to what caused it.**
+Outside input starts a new causal chain, so Work can wait on it any number of times.
+A loop with no outside input keeps deepening and stops at `causal_max_depth`.
 
-**A clock adds no causal depth.** A wait's timeout, the wake it brings and an automatic retry take their parent's depth (`clockStep`). The depth limit is there to stop activity that feeds itself, and a clock doesn't: it fires once, at the time it was set for. So Work can wait, time out and wait again for as long as it lives. A clock never makes a chain shorter either: what the woken attempt emits is as deep as it would have been. It still spends its chain's per-minute budget, which bounds Work that waits a moment at a time in a tight loop.
+**A clock adds no causal depth.**
+A timeout, the wake it brings and an automatic retry are as deep as their parent, because the depth limit stops activity that feeds itself and a clock doesn't.
+They still use the chain's budget for the minute, which bounds a tight loop of short waits.
 
-The causal limits never leave Work parked with nothing able to wake it:
+**The causal limits never leave Work parked with nothing able to wake it.**
+What the minute's budget refused is tried again when the minute turns.
+Any other refusal holds the Work and shows the reason, and releasing the hold tries again.
+`open-conduit doctor` lists open Work that nothing can carry on ([doctor](../observability-history/#doctor)).
 
-- **The per-minute budget** lifts when the minute turns, so what it refused is tried again then: a timeout or retry (its timer is put off), a wake (the winner stays unjudged), a dependency's Event (the subscription's checkpoint stays before it) or a handoff's continuation (a timer is armed for it).
-- **Any other refusal** (the depth limit, a parent that can't be read) holds the Work with the reason. Releasing the hold tries again with the release as the parent. A held retry or continuation is recorded with a root `core.continuation.blocked` Event.
-
-A wait blocked this way (its bridge, a dependency's Event or its timeout was refused) records a diagnostic, disables the wait's subscriptions and timeout and blocks the Wait, and it holds the Work (`blockWaitInTx`). The operator hold carries the reason (`Its wait is blocked: the causal limits refused its wake: its chain would reach depth 33, over the limit of 32 (depth_limit); release the hold to wake it on what has arrived`) and a root `core.wait.blocked` Event that names the wait, the winner and the reason. So `work get` and the web view show the Work as held, with that reason, instead of waiting on a wait that can never fire. Releasing the hold (`ReleaseWork`) unblocks the wait: it rearms the subscriptions and an unfired timeout, installs any dependency still pending, and arbitrates the wait again with the release, the operator's outside input, as the parent of the next wake (`unblockWaitsInTx`). Cancellation remains available. There is no separate cap on how many rounds one attempt may wait. A wait whose timeout an earlier release deleted when the limits refused it has it armed again on the next pass. Doctor's `waits` check lists open Work that nothing can carry on ([doctor](../observability-history/#doctor)).
+The [budgets](../../guides/budgets/) guide covers limiting what many turns cost.
 
 ## Subscriptions
 
-`Subscribe` and `ReconcileSubscriptions` provide durable dependency aliases without transferring correlation ownership. Subscription namespace plus ID identifies a registration; source key/types, dependent-owned key/Wait and the accepted-history checkpoint persist together. Registration backscans existing observations, once it has committed. Alias delivery identity includes subscription namespace/ID and original Event ID; its minimal payload contains lineage rather than the provider body. Alias acceptance, checkpoint advancement and any wake effects are atomic. A refused alias is diagnosed and never passed by, since its source (a merge) may happen only once: it is tried again the next minute, or the wait is blocked and the Work held. Woken/cancelled subscriptions emit no new activity.
+A dependency lets Work wait for something on another Work's key, such as a pull request merging, without taking the key over.
 
-An ended subscription stays on record, so its ID's replay still answers, and ended ones soon outnumber active ones by hundreds to one. So the active ones are also indexed by key (`core.waits.subscriptions.active`), which every subscription write keeps current, and a pass, a Wait's end, the quiescence account, a route trace and the retirement guard read only those. A pass chooses what to scan in a `View`, off the writer lock; it had read every subscription ever made under it, which on a loaded host held every other write for minutes ([#1130](https://github.com/open-conduit/open-conduit/issues/1130)). A subscription's scan holds the writer only to write what it found. It goes in steps of up to 100 of the source key's own Events, read by key from an index (`Tx.CorrelationEvents`) in a `View`, and asks the dependency filter outside any transaction; a short transaction then moves the checkpoint, if no other scan has, and accepts the alias. A step that found nothing new writes nothing. The scan had decoded every Event after its checkpoint, from the start of the log for a new dependency, and called the filter, all in one write transaction, which held every other write for over half a minute on a 1.7 GB database ([#1191](https://github.com/open-conduit/open-conduit/issues/1191)); `TestDependencyScanLeavesTheWriterFree` bounds the rows each transaction reads. A Wait's own wake scan reads by its keys the same way. Each scheduler completes the index once, on its first pass, from the whole record: a daemon from before the index may have run on the state since it was built. Until it is first built, readers read the whole record.
-
-Cross-scope aliases require an explicit `AuthorizeAlias` callback from trusted composition. It executes outside storage; source/target ancestor snapshots are revalidated before publication. Authorization is checked again on reconciliation, and a durable cursor prevents an idle subscription from starving others. The daemon's callback answers from the current configuration's B05 read ceiling; a callback cannot grant correlation ownership or write authority in the source scope. Provider registration/read/reconcile gap closure and domain translation remain adapter responsibilities.
-
-Translated waits ([engineering tools, waits and playbooks](../engineering-tools/)) carry their dependency subscriptions in the toolbelt declaration and persist them as pending in the wait-registration transaction. `ReconcileSubscriptions` installs them through `Subscribe` (best effort right after `Complete`), so a crash before installation only delays it. A conflict with a config apply changing one of the scopes is a race, so the next pass tries again. A dependency that can never be installed (not authorized, its source unknown, or a request that doesn't match it) is recorded on the Wait and as a `core.wait.dependency_refused` Event in the Work's history, and doctor lists it; when nothing else can wake the Wait, the Work is held with the reason, and a release tries again. `SubscriptionRequest` adds `After` (the source scan start; zero scans all history), an opaque `Filter` evaluated by `SchedulerOptions.AliasFilter`, and a `Label`. The alias payload carries `subscription`, `event`, `source_type` and `label`.
+- **What already happened counts.**
+  A new dependency checks accepted history from the point it names.
+- **A one-time occurrence isn't passed by.**
+  While an extension that judges it can't be reached, or the causal limits refuse it, the dependency stops there and asks again.
+  Only an extension that keeps failing on that one Event makes the dependency pass it by, and that is recorded.
+- **Another Scope needs permission.**
+  The configuration must allow the Work's Scope to read the other, and that is checked again as the dependency is followed.
+- **A dependency that can never be met is reported.**
+  It appears in the Work's history and in doctor, and the Work is held if nothing else can wake it.
 
 ## When the daemon next needs to be awake
 
-`GET /v1/quiescence` (`open-conduit quiescence`, which exits 0 only when quiescent) answers whether anything is in flight and, if not, when the daemon next has something to do. It is built from storage (`runtime.QuiescenceInTx`), so it doesn't depend on what the process remembers; only a pass running at that moment (a backup, a shipment, a retention pass, a workspace sweep) comes from the process.
+`open-conduit quiescence` (`GET /v1/quiescence`) says whether anything is in flight and, if not, when the daemon next has something to do.
+The answer comes from storage, so it doesn't depend on what the process remembers.
 
-The daemon is **not quiescent** while it has a live attempt, a finished attempt whose stop is unconfirmed, an unrouted Event, a completion waiting to be settled, ready unheld Work with unread input, an unsettled control on a running attempt, staged budget usage, an active Wait or subscription behind accepted history, a pending subscription, a pass in progress, or an obligation whose latest time has come. Each is a reason with a count. A parked attempt holds no process and is not a reason. Neither is Work held by a budget: a budget hold ends only when an operator releases it, so a period rollover needs no wake, and a capacity hold is already a core Timer.
+The daemon is **not quiescent** while anything needs it now: a live attempt, a process not yet known to have stopped, input not yet routed or read, a wait or dependency behind the log, or a duty that is due.
+The answer gives each reason with a count.
+Parked Work, and Work a budget holds, are not reasons.
 
-Otherwise it is **quiescent until T**, the earliest `latest` among its obligations: the earliest core Timer, each ingress source's `NextDue`, each durable host duty, and each sleeping package task. If the process is stopped and started again by T, or earlier for a delivery, durable state carries on: a Timer fires once and a schedule slot follows its [six-hour catch-up](../schedule-extension/). Whatever wakes a stopped daemon has to hold deliveries until `/readyz` answers, because `github.delivery` Events and webhook POSTs can't be derived again.
+Otherwise it is **quiescent until T**, the earliest time that a timer, a source, a host duty or a sleeping package task needs it.
+If the process is stopped and started again by T, or earlier for a delivery, durable state carries on.
 
-A running daemon reads the same answer to decide when its loop next needs storage: while it is quiescent and nothing commits, its passes read nothing until T ([host loop](../daemon-core-gate/#host-loop)).
+Some things don't count towards T:
 
-Every periodic duty of the host is listed in `hostDuties` (`internal/bootstrap/duties.go`), and each place that paces one carries a `//duty:<name>` comment; a test parses the package and fails on a ticker or elapsed-time pace that names no listed duty. A duty is one of two kinds:
+- **A package task on a bare interval.**
+  The answer lists it with its pace, and it runs after the next start.
+- **Slack Socket Mode.**
+  A connection receives nothing while the daemon is stopped, whatever its task says.
+- **Retention.**
+  It may run up to six hours late, so its pace doesn't wake a stopped daemon.
 
-- **Durable** (retention, the workspace sweep, the scheduled backup, and a failed upload's retry to a backup destination): its next due time is in the `core.host.duties` namespace, so a restart keeps it. An awake daemon runs it when due. Retention carries six hours of slack, so its ten-minute pace doesn't wake a stopped daemon: it counts towards T only at due plus slack.
-- **Process-bound** (the host loop, lease renewal, resource and container reconcile, tunnel probe, metric export, usage heartbeat and others): it owes nothing while the daemon is stopped, and the answer lists why.
-
-A package task that [hands its waiting back](../extension-protocol/#when-a-task-next-runs) has a durable due time in the `core.host.tasks` namespace. An awake daemon runs it then, within `protocol.MaxTaskSleep`. That bound keeps a running daemon live, so it isn't owed by a stopped one: the obligation's `latest` is the time the task asked for, however far off, and a task that asked only for what wakes it (Events, Work changes) or said it is idle is no obligation, since nothing it waits for changes while the daemon is stopped. The GitHub package's webhook task is idle unless a managed hook has a retry or delivery read due, and its git-credential task while no token is out; Slack's socket task is idle once every socket is started ([#1093](https://github.com/open-conduit/open-conduit/issues/1093)). It is still listed under `package_tasks` with its `next_due`. A task on a bare interval isn't part of T: the answer lists it with its pace, and it runs on the first pass after a start, so work it has pending when the daemon stops waits for the next start. A Slack Socket Mode connection receives nothing while the daemon is stopped, whatever its task says.
-
-The answer also carries the latest start's cost, from the process starting to the management socket listening and to its first completed pass, and the record of the latest stop while quiescent (`last_stop`, below).
+Whatever wakes a stopped daemon must hold deliveries until `/readyz` answers, because a webhook delivery can't always be derived again.
 
 ### Stopping only while quiescent
 
-A read can be out of date by the time the process stops: a package task's reconcile, a timer or a delivery can give the daemon something to do in between, and a waker that scheduled its wake from the read leaves that Event waiting until T. So a waker asks the daemon itself to stop: `POST /v1/quiescence/stop` (`open-conduit quiescence stop`, which exits 0 only when the daemon is stopping). The daemon:
+A read can be out of date by the time the process stops.
+So ask the daemon itself to stop: `open-conduit quiescence stop` (`POST /v1/quiescence/stop`) exits 0 only when the daemon is stopping.
 
-1. Stops taking new work from inside the process: a webhook delivery gets `503` with `Retry-After`, as a superseded holder's does, and no package task run or ingress read starts.
-2. Closes the fence on its store. Every write the daemon makes, its packages' included, goes through one store; the stop waits for the transactions in flight and takes it exclusively (`internal/bootstrap/quiescestop.go`).
-3. Reads quiescence with nothing else able to commit. Work another process is doing for the daemon is in flight too, since what it finds commits after the answer: a task run (`package_task_running`), a sleeping task already woken (`package_task_woken`), an ingress read (`ingress_reading`) or a delivery being served (`delivery_in_progress`). `GET /v1/quiescence` lists the same reasons.
-4. Not quiescent, it opens the fence and starts taking work again, and the answer (`stopped: false`) carries the reasons.
-5. Quiescent, it records the stop in the same transaction as its audit record, under the instance lease: when it stopped, which instance, T (`until`), the obligation behind it (`next`), every obligation and the package tasks on a bare interval, which owe nothing while stopped. The fence stays closed, so a write that comes later is refused (`ErrInstanceFenced`) and stays where it came from (the provider, the forwarder, the Timer) for the next start. The answer (`stopped: true`) carries the record, the host loop ends, and the daemon lets go of the instance lease, the database, the state directory's lock and its listeners. Then it does what `serve --after-stop` says (below): by default the process exits 0.
-
-So a stop never records a stale T: an Event accepted before the fence closes is in the answer and the daemon stays up, and one after it is refused. A read followed by a separate stop has no such guarantee, which is the test's negative control.
+The daemon turns new work away, lets what is being written finish, and decides with nothing else able to commit.
+If it isn't quiescent it carries on and gives the reasons.
+If it is, it records the stop and T, and refuses every later write, so a late delivery stays with its sender for the next start.
+A stop therefore never records a T that is already out of date.
+Reading first and then stopping separately has no such guarantee.
 
 #### Staying stopped
 
-A stopped daemon must not start work again until it is told to. Exiting 0 achieves that only under a service manager that restarts on failure alone, as the launchd and systemd units Open Conduit installs do. Some managers keep a set number of copies running and replace any copy that exits, whatever its status: an ECS service, a Kubernetes Deployment, a Nomad service job, a machine with restart policy `always`. Under those, the replacement starts at once, records its start and takes Events from its package polls. The waker then has to race it down again.
+By default a stopped daemon exits 0.
+That is right under a service manager that restarts only on failure, as the launchd and systemd units Open Conduit installs do.
 
-For those managers, `serve --after-stop park` keeps the process up after the stop and holds nothing in it. The instance lease, the database connection, the state directory's lock, the management socket, the web view and every listener but the probe listener are let go, just as they are before an exit. A successor, a standby taking over or a scale-to-zero wake is never blocked by a parked daemon. With nothing to replace, the manager starts nothing. The parked process takes no work: it runs no loop, has no socket to submit to and no webhook listener.
+Other managers replace any copy that exits: an ECS service, a Kubernetes Deployment, a Nomad service job or a machine with restart policy `always`.
+For those, use `serve --after-stop park`.
+The process then stays up but holds nothing, neither the store, the lease nor any listener but the probe listener, so it never blocks a successor.
 
-The stop lives in the store, not in the parked process. A manager ends processes for its own reasons too (a node drain, an eviction, a spot reclaim, a rebalance, a new deployment). So a start under `--after-stop park` reads the stop before anything writes. If the latest stop has had neither a start nor a release since, the start writes nothing, no start marker included, and parks too. On state other hosts share (PostgreSQL), it reads the stop in place first, as a standby reads the state, before it opens the store or takes the instance lease. A start that is to park therefore never writes the lease row or bumps its epoch, and it doesn't wait as a standby for a holder whose lease has lapsed but not yet expired ([#1049](https://github.com/open-conduit/open-conduit/issues/1049)). It reads the stop again once it has opened the store, which is the only read on SQLite, and the one that catches a holder that stopped while this start waited as a standby. A start that finds the stop there lets go of the store, the lease and the lock through the ordinary shutdown before it parks. Only an operator's release ends the stop: `open-conduit quiescence release`, through the state directory or with the same `--database-location` flags as `last-stop`. It records the release beside the stop it names. A running daemon holds the store, so it refuses the release, and there is nothing to release then anyway. The release writes only to a store at the format this binary writes, so it never raises a store's format behind a pre-upgrade bundle. A parked process never reads the store, so the release takes effect at the next start. A waker at T therefore releases the stop and then has the manager replace or scale up a copy (a restart, a new deployment or a desired count of one). A start that runs records itself, and the stop is over.
+A parked daemon stays stopped even if the manager replaces it, because the stop is in the store: a start that finds it parks too, and writes nothing.
+Only an operator's release ends the stop.
+To wake the daemon at T:
 
-On the probe listener (`--probe-addr`), a parked daemon is alive (`/livez` `200`) and not ready (`/readyz` `503 parked`), and `GET /stopped` serves its record as an `open-conduit.last-stop.v1` document (below). Point the manager's own health check at `/livez`, since a manager that replaces an unhealthy copy would replace a parked one that fails `/readyz`. A parked process ends on `SIGTERM` or `SIGINT` and exits 0. The default stays `exit`, which neither parks nor reads the store at a start, because a parked process under launchd or systemd would only be a process to clean up.
+1. Run `open-conduit quiescence release`, and go on when it exits 0.
+2. Have the manager restart, redeploy or scale up a copy.
+   A process that is already parked never reads the store, so the release takes effect at the next start.
 
-The integration drill `TestStopStaysStoppedUnderARestartAlwaysManager` runs the stop under a stand-in for such a manager, with the web view on. Parked, the daemon accepts no Event, has no start on record and no longer serves its web view. The stand-in then replaces the parked copy on its own account, and the replacement parks too. Once the drill releases the stop, the next copy starts. The negative control, `exit` under the same stand-in, is replaced and starts at once.
+On the probe listener (`--probe-addr`), a parked daemon is alive (`/livez` answers `200`) and not ready (`/readyz` answers `503 parked`), and `/stopped` serves the record of its stop.
+Point the manager's health check at `/livez`, or it will replace the parked copy.
 
 #### Reading the last stop
 
-The record is in the store, so a waker can read it with the daemon stopped or parked. `open-conduit quiescence last-stop` reads it offline. Each start records itself in the store before anything else writes, so a start that dies before its first pass still makes the old record out of date. When a start has come since, the command says `started_after` and exits 1, after which only a new stop's record says when the daemon is next due. A started daemon's `GET /v1/quiescence` carries the record as `last_stop`.
+The record is in the store, so a waker can read it with the daemon stopped or parked.
+`open-conduit quiescence last-stop` reads it offline.
+Each start records itself in the store before anything else writes, so a start that dies before its first pass still makes the old record out of date.
+When a start has come since, the command says `started_after` and exits 1, after which only a new stop's record says when the daemon is next due.
+A started daemon's `GET /v1/quiescence` carries the record as `last_stop`.
 
 There are two ways to name the store:
 
 - With no flags, the command reads through the state directory: the store its `storage.json` names, under the daemon lock.
-- With `--database-location LOC`, it reads the store alone, with no state directory and no lock. This suits a waker that is a small function or a scheduler job. `--database-backend` names the backend (`sqlite` by default, or `postgres`). `--database-password-command PATH` (with `--database-password-arg`) or `--database-password-file PATH` names where a server's password comes from, as in `storage.json`. A shared backend such as PostgreSQL reads alongside a live holder. SQLite reads only with no daemon holding the file.
+- With `--database-location LOC`, it reads the store alone, with no state directory and no lock.
+  This suits a waker that is a small function or a scheduler job.
+  `--database-backend` names the backend (`sqlite` by default, or `postgres`).
+  `--database-password-command PATH` (with `--database-password-arg`) or `--database-password-file PATH` names where a server's password comes from, as in `storage.json`.
+  A shared backend such as PostgreSQL reads alongside a live holder.
+  SQLite reads only with no daemon holding the file.
 
-Either way the command prints one JSON document, versioned as `open-conduit.last-stop.v1`. A change that would break a reader of it takes a new version:
+Either way the command prints one JSON document, versioned as `open-conduit.last-stop.v1`.
+A change that would break a reader of it takes a new version:
 
-| Field | |
+| Field | Meaning |
 | --- | --- |
 | `schema` | `open-conduit.last-stop.v1` |
 | `state_dir` | the state directory it was read through; absent when read from the store alone |
@@ -117,18 +169,9 @@ Either way the command prints one JSON document, versioned as `open-conduit.last
 | `released_at` | when an operator released the stop (`quiescence release`), if one has; absent otherwise |
 | `no_state` | `true` when the location holds no state at all yet (no daemon has opened it), so `stop` is `null`; absent otherwise |
 
-Both commands print the document whenever they could read the store, and print nothing to stdout when they fail (the store unreachable, the password refused), with the reason on stderr and exit 1. `last-stop` exits 0 only when there is a stop and no start since, and 1 with the document otherwise. `release` prints the same document, with `released_at` set when it released the stop, and exits 0 whenever the next start will run: once the stop is released, and when there is nothing to release (no state, no stop, or a start since). So a waker runs `release` before each start and goes ahead on exit 0, and retries or alerts on anything else. A `no_state` it didn't expect usually means the location names the wrong store. The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.
-
-## Evidence
-
-The [wait runtime tests](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits_test.go) adapt all nineteen shared runtime scenarios to production components over persistent/reopened SQLite, with deterministic clocks and synchronization. [Timer runtime tests](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/timers_test.go) exercise recurrence, causal refusal, revision replay, restart and atomic fire/rearm process boundaries. [The recurrence contract test](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/recurrence_test.go) covers the core side of calendar recurrence. These are local correctness/durability proofs and make no production throughput claim.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-05 connected the production runtime to B04's timer, wait and continuation rules. Calendar, cron and catch-up policy were left to the schedule extension in stage 05. The executor handshake that turns a toolbelt request into exclusion evidence was assigned to 02-06/02-07. Real shell suspension, multi-day service observation, production throughput and the daemon restart gate were left downstream; the [daemon core gate](../daemon-core-gate/) covers the restart drills.
-- Ticket 03-04 added translated waits: dependency subscriptions carried in the toolbelt declaration, `After`, `Filter`, `Label` and the extended alias payload.
-- Ticket 05-01 added calendar recurrence (`TimerOptions.Recurrences`, `Timers.ArmRecurrence`) and the recurrence contract test.
+Both commands print the document whenever they could read the store, and print nothing to stdout when they fail (the store unreachable, the password refused), with the reason on stderr and exit 1.
+`last-stop` exits 0 only when there is a stop and no start since, and 1 with the document otherwise.
+`release` prints the same document, with `released_at` set when it released the stop, and exits 0 whenever the next start will run: once the stop is released, and when there is nothing to release (no state, no stop, or a start since).
+So a waker runs `release` before each start and goes ahead on exit 0, and retries or alerts on anything else.
+A `no_state` it didn't expect usually means the location names the wrong store.
+The store's own layout (`core.host.stop`) is not part of the contract: read the document, not the store.

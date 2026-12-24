@@ -394,7 +394,10 @@ func (i *Ingress) AdmitsTrace(scope domain.ID, e domain.Event) (known bool, err 
 	return false, nil
 }
 
-// Push accepts one delivery to the named source and returns its Events.
+// Push accepts one delivery to the named source and returns its Events. It
+// claims their identities but touches neither the source's complete snapshot
+// nor a scan's staged pages: versions are equality tokens, so a late push
+// can't be told from a new one and must not rewind what a scan established.
 func (i *Ingress) Push(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, error) {
 	accepted, _, err := i.Deliver(ctx, name, delivery)
 	return accepted, err

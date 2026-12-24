@@ -1,105 +1,102 @@
 ---
 title: "Durable routing and Work lifecycle"
-description: "How Open Conduit routes accepted Events to Work, manages the Work lifecycle and bounds derived Events."
+description: "What Open Conduit guarantees when it routes Events to Work, and how it bounds child Work and derived Events."
 ---
 
-The router turns accepted Events into Work: it matches each Event against the Scope's routes, creates or attaches Work, queues input and records control intents for running attempts. Alongside it, the Work lifecycle operations and causal limits implement the routing, lifecycle and causal parts of [B04](../runtime-semantics/). The [runtime](https://github.com/open-conduit/open-conduit/tree/main/internal/runtime) uses public storage and extension contracts only. In the daemon, the host loop in [`internal/bootstrap`](https://github.com/open-conduit/open-conduit/tree/main/internal/bootstrap) routes every pending Event in acceptance order and hands ready Work to the [scheduler](../execution-scheduling/); the router itself makes no execution or control calls. [Runtime tests](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/routing_test.go) compose it with real SQLite.
+The router turns accepted Events into Work: it matches each Event against its Scope's routes, creates or finds Work, and queues input for it.
+This page and [B04](../runtime-semantics/) describe what that guarantees.
+Routing never launches or controls an executor itself; the [scheduler](../execution-scheduling/) does that from what routing recorded.
 
 ## Routing
 
-`NewRouter(store, now, RouterOptions)` takes a trusted clock, a configuration generation, deterministic route handlers and registered executor implementations/fallbacks. `RouterOptions.Bindings` is keyed by executor registration, while routes refer to effective Scope binding names. The router checks implementations with `extension.ValidateBinding`; capability flags alone cannot establish control support. Queue-only fixtures may omit an executor, but cannot claim optional capabilities. Router option maps are copied at construction. Stored Scope routes resolve root to leaf, preserving override slots, and inherited routes use the target Scope's effective named bindings. Configuration loading, authorization ceilings and reload publication belong to the [configuration loader](../config-management/), which supplies each generation's router.
+- **The first match wins.**
+  Routes are tried from the root Scope down, and a child Scope can override a named route.
+- **Input is taken in the order it was accepted.**
+  Each Work's input is ordered, and different Work is routed independently, so a slow handler holds up only its own.
+- **A decision commits with its effects.**
+  What a handler saw is checked again when its decision is written, and a change in between makes the router decide again.
+  Routing an Event twice has no further effect.
+- **Work keeps its Scope and its keys.**
+  A route can add correlation keys to Work, but a key never moves from one Work to another.
+  Earlier input waiting on a new key joins the Work in order.
+- **Every decision is on record.**
+  An Event no route takes keeps each route's reason for declining it, which `open-conduit events get` shows.
 
-`Route(ctx, eventID)` reads durable accepted input and evaluates handlers outside storage transactions. What it reads before the commit (a retry's backoff, the snapshot, earlier input to the same Work) it reads through `View`s, off the writer lock, since the commit checks it all again ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)). Each handler receives a detached snapshot and decides from it alone; only the [display](../extension-protocol/#work-display-and-wait-descriptions) it gives the Work may also draw on what its extension already holds. The first match wins, including an effective drop; a handler error stops processing (see [route failures](#route-failures)). The commit revalidates Scope and Work snapshots, correlation ownership and input order. A changed snapshot requires reevaluation. Conflicting identities leave the Event unrouted for diagnosis. A blocked handler holds no global coordination lock, so independent Work can progress.
+A route can attach an Event's keys without giving the Work any input, or deliver input on the binding the Work already runs on.
 
-The scheduler's own Events (retries, capacity releases and turn deadlines) are not input to route. `Route` leaves one unrouted for `Scheduler.Poll` ([runtime semantics](../runtime-semantics/#lease-recovery-retry-and-cancellation)). Until `Poll` settles it, storage's acceptance order still holds back later input to the same Work.
+**Input can name its Work.**
+An operator's Event that names Work, or news from child Work, reaches that Work even when no route takes it.
+A message a person writes on a Work's page also wakes it, whatever it is waiting for.
+
+**Finished Work stays finished.**
+Late input is recorded and changes nothing, unless a route asks for a successor: new Work that takes over the finished Work's keys from then on.
+
+**A trace is a dry run.**
+Tracing a hypothetical Event asks the same handlers and uses the same decisions as routing, and writes nothing.
+A handler must therefore have no side effects.
 
 ### Route failures
 
-One Event whose route fails must not hold its Work for ever: unrouted input blocks the Work's later input, and keeps Work whose attempt has completed it ready. A failure is a `*RouteError` with a code:
+One Event whose route fails must not hold its Work for ever.
 
-| Code | Cause | Retried |
-| --- | --- | --- |
-| `handler_missing` | the route's handler isn't registered (its extension was removed) | no |
-| `binding_invalid` | the route's binding is gone or can't take its policy | no |
-| `policy_invalid` | the route's active policy is unknown, or unsupported with no fallback | no |
-| `handler_invalid` | the handler said the input is malformed (`extension.ErrInvalid`), or its decision names a Work ID, kind, key or context that can't be stored (`storage.CheckNewWork`) | no |
-| `handler_failed` | the handler returned another error (an installed extension restarting) | yes |
-| `handler_timeout` | no decision within `RouterOptions.RouteTimeout` (default 5s; the daemon's `serve --call-timeout`) | yes |
-| `handler_panic` | the handler panicked; the error carries the panic and its stack | no |
+A failure that trying again can't mend gives up at once: the route's handler or binding is gone, its policy isn't supported, or the handler panicked or called the input malformed.
+Any other failure, such as an extension restarting or a handler that took too long, is retried with a growing wait.
+Routing gives up on one of those only after at least five failures over at least fifteen minutes, so a short outage loses no input.
+A new configuration is tried at once.
 
-Input for a running attempt that can't take it (the attempt runs under another binding, or its pinned capabilities lack the inject or interrupt the route asks for, with no fallback) isn't a route failure: the runtime knows what it waits for, so it stays pending, uncounted, until the attempt ends and it queues.
+An Event routing gives up on is recorded as `failed` in its Work's history, and the Work takes its later input.
+`open-conduit doctor` warns about Events that stay unrouted.
+To act on one:
 
-Each handler runs on its own goroutine under the deadline, so one that ignores its context or never returns can't hold routing, and a panic is recovered there. The failure is counted on the Event it was deciding, in the `core.routing.failures` KV namespace (`RouteFailureInTx`). A retryable failure is tried again after a backoff that starts at two seconds, doubles and is capped at five minutes; within it `Route` returns the failure with `Backoff` set and doesn't call the handler. A new configuration generation is tried at once. Routing gives up on a retryable failure only once it has failed `RouterOptions.MaxRouteFailures` times (default 5) *and* `RouterOptions.RouteFailureWindow` (default 15 minutes) has passed since its first failure, so an installed extension restarting or an upstream down for a few minutes doesn't lose good input; on the first failure that can't be retried it gives up at once. The Event is then routed with the `failed` disposition (`DeadLettered`). Its `RouteRecord` keeps the route, the code as `Reason`, the error and the number of attempts. It is routed on the Work it targets, when there is one, so it stays in that Work's history and in the `route.decided` record (`route.error`, `route.attempts`), and the Work takes its later input. When the failing Event is earlier input a later Event's batch brought in, giving up on it lets the later Event route in the same call. The daemon logs each Event it gives up on at warn.
+- `open-conduit events skip ID` settles an unrouted Event without asking its routes again.
+- `open-conduit events reroute ID` tries an unrouted Event now, or accepts a copy of one that failed or was skipped.
 
-Operators act on an Event through `Control.SkipEvent` and `Control.RerouteEvent` (`POST /events/{id}/skip`, `POST /events/{id}/reroute`, `open-conduit events skip|reroute ID`, and the controls on an Event in the web view's Work page and the TUI's run detail). Each commits a `core.manual.skip_event` or `core.manual.reroute_event` control Event naming the Event. Skip routes an unrouted Event as `skipped` without asking its routes again. Reroute forgets an unrouted Event's failures, so the next pass tries it at once; a `failed` or `skipped` Event is accepted again as a copy, the same envelope under the ID `reroute/…`, which then routes like new input. Doctor's `routing` check warns about Events still unrouted after ten minutes, with their failure counts.
-
-Work scope and owned correlations stay fixed. Attachment adds keys atomically with route effects and processing checkpoints. Earlier accepted, still-unrouted input for newly attached keys joins the same Work in acceptance order; previously checkpointed unmatched/drop/terminal input stays historical. The router finds that input, and the earlier input that holds an Event back, by asking storage for the Work's own unrouted input before the Event (`storage.Tx.UnroutedInput`: Events naming the Work or one of its attempts, or carrying one of its keys, with the keys being attached included), read again whenever an attachment adds keys. It never reads the unrouted backlog, so each route costs its Work's input and a backlog of N Events drains in time linear in N. Already owned keys cannot transfer between Work records. Explicit Work, Execution and correlation targets must agree.
-
-A match's `RouteDecision.Deliver` says what happens to the Event once its keys are attached. The default (`extension.DeliverRoute`) queues it on the route's binding. `extension.DeliverNone` only attaches: the Event is routed to the Work with the `attach` disposition (`extension.DispositionAttach`, reason `attached`) and nothing is queued, so it starts no turn. For waiting Work the router routes it as for Work that isn't waiting, before the Wait is consulted, and brings in no earlier input (earlier input on the new keys conflicts and routes on its own first), so the Work stays waiting; with no owner it creates no Work and is `unmatched` with reason `nothing_to_attach`. `extension.DeliverCurrent` queues the input, with the route's policy, on the binding the Work runs on next (`workBindingInTx`, the rule `addressedBindingInTx` applies to an operator's Event), and the `RouteRecord` names that binding; a successor with no binding yet takes its predecessor's (`predecessorBindingInTx`, following the predecessor links back to the nearest generation that ran), and other Work with no binding yet, or a binding the Scope no longer has, takes it on the route's. The trace reports `attach`, and for `current` says which binding the input goes to and that it isn't the route's. The protocol carries it as `deliver` (absent, `none` or `current`), and an unknown value fails the route as `handler_invalid`.
-
-The route transaction persists a `RouteRecord` with Event/Work, selected route/binding, generation, effective policy and reason alongside `MarkRouted`. When no route selects the Event (policy `unmatched`, reason `no_match`), the record keeps `Refusals`: each route that declined it, in route order, with the reason its handler gave through `extension.Skip`, cut to one line of at most 500 bytes. A refusal by policy, such as an author admission doesn't admit, is reported nowhere else, so this is where an operator finds why nothing happened. `route.decided` carries them as `route.refusals`, `GET /events/{id}/route` as `refusals`, and `open-conduit events get` and `events chain` print them with each Event's `route`. An operator Event that names its Work (`core.manual` source, a non-`core.*` type, `work_id` set), or a child's `core.work.child.ended` or `core.work.child.reported` (see [child Work](#child-work)), that no route selects is still that Work's input when the Work is nonterminal: it is queued on the binding the Work runs on next (`addressedBindingInTx`): its queued input's, else its retry state's (both of which `Control.Rebind` rewrites), else the newer of its last rebind (recorded with the attempt number it followed) and its latest attempt's, with no route and reason `addressed` (`runtime.ReasonAddressed`). The operator named the Work, so the input needs no route to find it, and Work created by `Control.CreateWork` has no route to take follow-up input otherwise. A binding that is no longer in the Scope leaves the Event `unmatched`. Any other source's Event naming a Work is routed by the routes alone. An `operator.message` Event (`extension.TypeOperatorMessage`, with its `text`: what a person writes on a Work's page) also wakes the Work from any Wait, whether or not a route takes it, as `RouteDecision.Wake` does. The same decision applies to a waiting Work's other input (kept as context, the wait still decides) and to a route trace, which says the operator addressed it. Queue input retains acceptance order. Active inject/interrupt policies persist stable intents targeting the specific attempt and lease epoch, while retaining input for later presentation until consumption is proved. The router makes no execution or control calls. Unsupported controls require an explicit queue/drop fallback; a route selecting a different binding from the active attempt also requires an explicit fallback. Ready or waiting Work queues ordinary matching input instead of applying running-attempt controls. The scheduler must pin attempt configuration and validate dispatch against that generation, including changes to an executor behind the same binding name.
-
-`Trace(ctx, scope, event, filter)` is a dry run of routing for a hypothetical Event, and it writes nothing. `TraceCandidate` does the same against candidate scopes, a configuration not yet applied, in place of the stored ones (a setup session's `setup.trace`); its generation reads `candidate`. The management endpoint first refuses an Event acceptance would refuse (`CheckTraceEvent`, `Ingress.AdmitsTrace`), so a trace never explains an Event that could not happen. It reads the state routing reads: the scope's effective routes and bindings, the owning Work, its active wait and the active dependency subscriptions. It then calls the same code routing does:
-- the handlers, outside the transaction;
-- `waitWinnerInTx`, the winner selection `WakeWaitInTx` uses;
-- `policyInTx`, the policy decision `apply` records.
-
-Each route gets a verdict: `match`, `skip`, `not_reached` after the first match, or `bypassed` when no route is consulted. A handler explains match and skip through `RouteDecision.Reason`, a short phrase that never changes the decision; `extension.Skip(reason)` builds a non-match. Because traces call handlers, `Match` must stay free of side effects.
-
-- **Waiting Work.** When the Event wins its own Work's wait, routes are not consulted, so every route is `bypassed`, and the effect is `wake`. Otherwise the routes give their verdicts as usual, and they decide whether the Event reaches the waiting Work: when none matches and the Event doesn't match the wait, the effect is `unmatched`, as it would be were the Work not waiting. When the first match asks to wake the Work whatever it waits for (`RouteDecision.Wake`), the effect is `wake` too. The effect is `queue` when it is kept as context: a route passes it to the Work without `Wake` and it does not match the wait, the wait is blocked by the causal limits (the Work is then held with the reason), or the causal limits would refuse the `core.wait.woken` bridge that wakes its parked attempt (`wakeRefusalInTx`, the check `WakeWaitInTx` makes, without writing). The bridge derives from the winner, so the traced Event, a new root, never has its own wake refused; a refusal applies when an earlier accepted Event from the attempt's own loop would win. When an earlier accepted Event or the due timeout wins first, `also` reports that wake and the Event is routed to the ready Work as usual.
-- **Dependency subscriptions.** An Event that matches an active dependency subscription from its own scope is reported in `effect` or `also` as a `wake` of the waiting Work, naming that Work's scope and wait. When the subscription's dependency filter can't answer about the Event now (an extension that times out or is restarting), `also` reports it as `held` instead, with the filter's error: the Work stays parked and the subscription asks again on a later pass. A `held` entry never becomes the `effect`. The handlers' own verdicts on the Event are kept.
-- **Terminal Work.** The routes are asked, with the finished Work as the input's Work. When the first match asks for a successor (`RouteDecision.Successor`), the effect is `start` of the successor. Otherwise every route is `bypassed` and the effect is `drop`.
-- **Attach only.** A match with `DeliverNone` has the effect `attach`, for waiting Work too (it keeps waiting), or `unmatched` when there is no Work to attach to.
-- **Otherwise.** The effect is `start` for new Work, or the policy routing would record for existing Work, including its fallbacks.
-
-A handler may also implement `extension.RouteSampler` to offer named sample Events built from the scope's configuration; `Samples(ctx, scope)` collects them in route order. A sampler is given the router's clock, so a sample whose data carries a time (a Slack message written just now) stays inside the handler's window under a test clock or skew.
-
-`PendingInputsInTx` and `ConsumeInputsInTx` let a scheduler join selection, claim and consumed-input history in one guarded transaction. `PendingInputs`, `Decision` and `Intents` inspect durable coordination records. Consumption removes pending entries but preserves their attempt association; replaying a route cannot enqueue them again. These are trusted internal APIs, not an execution-facing claim or acknowledgement protocol.
+Input that a running attempt can't take isn't a failure: it waits until the attempt ends.
 
 ## Work lifecycle
 
-`Complete` requires current attempt authority. Accepted, unrouted input belonging to that Work, and remaining queued or unconfirmed injected input, leave Work ready; otherwise it becomes completed. `Cancel` atomically cancels active attempts and Waits, removes owned timers and queue eligibility, and terminalizes Work. Physical process cleanup follows that commit in the scheduler. Cancellation needs no derived-event token. Terminal records remain immutable, and late input is checkpointed as terminal unless a route opens a successor for it.
-
-`CreateChild` selects parent Work, Scope and trigger from the leased attempt. `CreateSuccessor` is a trusted policy operation requiring terminal predecessor ownership and distinct external keys. Each publishes a new Work and a causally linked `core.work.created` Event atomically. The creation payload records the child or predecessor link; a successor has no child `ParentID`, and old keys stay with the predecessor. A child's creation payload also carries its `Kind` and `Context`, so the turn it starts reads what it was asked like any trigger. So does the creation of Work an operator starts (`CreateWork`, `POST /v1/work`), with or without a parent, which the Event history shows as it does any payload. The extension supplies a consistent generation-qualified identity for subsequent external deliveries.
+An attempt completes its Work only while it holds current authority, and only when no input is left unread; otherwise the Work stays ready.
+Cancelling Work ends its attempts, waits, timers and queued input together, and its processes are stopped afterwards.
+A finished Work's record never changes.
 
 ### Child Work
 
-An execution asks for child Work with `create_work` (or an extension with `CreateChild`), and the host composes the hand-off from the existing primitives:
+An execution can ask for child Work with `create_work` and later wait for its answer.
 
-- **Authority.** The scope's `authorization.work_kinds` is the ceiling and a binding's `work_kinds` the grant: the kinds of child Work its runs may ask for. The token pins them (`extension.Authority.WorkKinds`, with the description of each), the toolbelt refuses `create_work` of any other kind before it touches storage, and the current config is asked again on every call (`AuthorityCheck.WorkKind`). No kinds grants no children. Config validation also refuses a granted kind that no enabled route of the scope binds (`work_kind_unrouted`; a handler names the kinds a route binds through `config.Registry.HandlerWorkKinds`, which an installed package's handler answers with `validate`'s `work_kinds`), so an agent is never granted a kind whose Work would never run. Child Work stays in the parent's scope.
-- **Binding.** The bundled `work` route handler takes a child's own creation (`core.work.created` from `core.work` for Work with a parent) whose kind its config lists, `{"kinds": [{"kind": "agent.task.engineer", "description": "…"}]}`, and queues it on the route's binding. The route's description of a kind is what the asking agent's guidance shows. Any other handler, bundled or installed, may take child Work the same way, and says which kinds a route binds when it validates the route's config.
-- **Lineage key.** When a Work first asks for child Work it gains the correlation key `core.work`/`<its ID>` (`domain.LineageKey`), in the same transaction. A Wait on its keys therefore sees its children's ends, and a type-only wait needs no key of its own. Turn-ended Events aren't published on it.
-- **Result.** When child Work ends (completed, failed or cancelled, in the transaction that ends it), the host accepts a `core.work.child.ended` Event (`core.work.child.ended.v1`: `work`, `kind`, `state`, `outcome`, `summary`, `result`) on the parent's lineage key, addressed to the parent. Its causation is the child's last trigger (its latest attempt's, else its creation), so a chain of Work asking Work is one causal chain. The child's end is a fact and is recorded whatever the causal limits say, charging no budget: it is produced once, and refusing it would leave the parent waiting for an answer that never comes. The limits apply to what it causes. A loop (A asks B asks A) is refused where Work asks for Work, at the derived creation, and a parked parent woken by an end too deep for its wake bridge is held with `core.wait.blocked`, which an operator can release. `result` is the child's declared turn result (`core.turn.v1` `result`).
-- **Report.** A turn of child Work that declares a result and leaves the Work open (handed back, parked on a Wait, or completed with input still queued) reports it: in the transition that stores the turn's outcome the host accepts a `core.work.child.reported` Event (`core.work.child.reported.v1`: `work`, `kind`, `state`, never terminal, `status`, `summary`, `result`) on the parent's lineage key, addressed to the parent like a child's end. The core reads no meaning into the status; a turn with a result that keeps the child open is a report. It is how child Work that keeps going (a pull request it still answers for) gives its asker an answer now, while the news of its pull request keeps coming to it. Its delivery identity is the execution's lease epoch, so each turn reports at most once; a failed attempt, a turn without a result and the turn that ends the child (its end carries the result) report nothing, nor does a child whose parent has ended. Its causation is the turn's trigger, and like an end it charges no budget.
-- **No empty success.** An attempt of asked-for child Work that would complete it without a result is failed instead (`runtime.MissingResultSummary`), so the retry policy runs it again or the Work fails, and the parent hears a failure rather than an empty answer. Work an operator made a child of another, whose parent never asked, neither needs a result nor tells the parent.
-- **Cancel.** An execution that no longer needs an answer cancels its child with `cancel_work` (`extension.CancelRequest`: the child's ID and an optional reason). The host allows it only for Work whose parent is the caller's own Work, in its scope, and refuses anything else as unauthorized without saying whether it exists; a child that has already ended is refused with `work_ended`. In one transaction it records a `core.work.child.cancel` Event on the child (`core.work.child.cancel.v1`: `parent`, the cancelling `execution`, `reason`) from the host's `core.work` source, which no execution can emit from, so the caller can neither pre-empt nor replace it. It is caused by the cancelling execution's trigger and never routed. The host then cancels the child as an operator's cancel does. So the parent hears `core.work.child.ended` with state `cancelled`, and the child's history says who cancelled it and why. The child's own children are not cancelled with it, as with an operator's cancel.
-- **Delivery.** No route needs to take the child's end: like an operator's Event that names its Work, it is the parent's input when no route selects it (`addressed`). A waiting parent's Wait decides; one that matches it wakes the parent with it, so one Wait can name the child's end and the parent's own input (a person writing in the thread) and wake on whichever comes first. A parent that isn't waiting gets it queued as input, and one that has ended keeps it as history only.
-
-A route can open a successor too, during routing: a first match with `RouteDecision.Successor` on input for finished Work (B04 rule 9, [runtime semantics](../runtime-semantics/)). The router stores the new Work, its keys (the decision's `AttachKeys`, at least one, none of the predecessor's), a successor link from the predecessor (`core.routing.successor`) and its reverse (`core.routing.predecessor`), and the `core.work.created` Event naming the predecessor, in the transaction that routes the Event to it. `routeOwner` follows the successor links for an Event that names Work only by key, so every reader of ownership (routing, waits, the completion guard, traces) sees the last successor. `asSuccessorInput` presents such an Event to the successor's Waits as carrying the successor's generation key, because a Wait subscribes only on keys its Work owns. A handler that errors on input for finished Work leaves it `terminal`, as before routes were asked. Either way, input that opens no successor keeps why on its `RouteRecord`, with reason `terminal_work`: `Refusals` holds each route asked, with its handler's reason for declining (the Slack route says which follow-up condition failed) or, for one that matched, that it opened no successor; and `Error` holds the failure that stopped a route being asked.
+- **Authority.**
+  The Scope's `authorization.work_kinds` is the ceiling, and a binding's `work_kinds` is the grant.
+  A run may ask only for the kinds granted, and the current configuration is checked on every call.
+  Child Work stays in its parent's Scope.
+  Configuration that grants a kind no route runs is refused.
+- **Route.**
+  A `work` route takes child Work of the kinds it lists, and its description of a kind is what the asking agent reads.
+- **End.**
+  When a child ends, the parent that asked for it always hears, with the child's state and result.
+  This is recorded whatever the causal limits say, because refusing it would leave the parent waiting for an answer that never comes.
+- **Report.**
+  A turn that returns a result but leaves the child open is reported to the parent too, at most once for each turn.
+- **No empty success.**
+  A child that would complete without a result fails its attempt instead, so the parent never gets an empty answer.
+- **Cancel.**
+  A run may cancel only its own Work's children, with `cancel_work`.
+  The child's history records who cancelled it and why.
+  The child's own children are not cancelled with it.
+- **Delivery.**
+  A parent that is waiting is woken if its Wait matches the news.
+  One that isn't waiting gets it as input.
 
 ## Causal limits
 
-`NewCausal(store, now, limits)` coordinates derived acceptance. `Derive` and the transaction-level helpers require a parent chosen by trusted core code. `Emit` selects it from the fenced attempt's immutable trigger and rejects a supplied conflicting parent, reserved core families and cross-Work identity. Authentication, event declarations and operation authorization belong to the [toolbelt and management boundary](../toolbelt-management/). Existing `Ingress.Accept`/`AcceptInTx` remain trusted acceptance primitives whose callers must enforce this distinction; registered ingress adapters can supply only external roots.
+An Event that Open Conduit derives from another records what caused it, so activity that feeds itself can be stopped.
+Two limits apply to each chain: its depth (32 by default) and the number of derived Events each minute (128 by default).
 
-Defaults are depth 32 and 128 new derived Events per root per fixed UTC minute. Root depth is zero; deduplication spends no token. Root limits are pinned durably on first derived acceptance, and siblings/children retain those limits across runtime recreation and configuration changes. Event ancestry, bucket increments and associated effects commit together. Missing parents, depth excess and rate excess produce durable redacted diagnostics without accepting another Event or consuming a token. The next minute restores only rate capacity. A timer firing with a causation parent goes through the same derived boundary rather than raw storage acceptance ([timers](../timers-waits/)).
+- An execution can't choose its own parent, so it can't escape its chain.
+- A chain keeps the limits it started with, whatever the configuration later says.
+- A refusal leaves a diagnostic, accepts no Event and uses no budget.
+  The minute's budget comes back by itself; the depth limit doesn't.
+
+[Timers and waits](../timers-waits/#resume-and-continuation) says what a refusal does to waiting Work.
 
 ## Limits
 
-The router inspects accepted history and coordination KV for routing and duplicate resolution. It establishes correctness, not a high-volume throughput or retention guarantee. Retention must preserve causal metadata and deduplication evidence. Lifecycle telemetry and operator history are described in [observability and history](../observability-history/); executor delivery and consumption of queued and injected input are described in [execution scheduling](../execution-scheduling/) and the [B04 inject acknowledgement](../runtime-semantics/).
-
-## Evidence
-
-The SQLite routing driver ([`internal/runtime/runtimetest`](https://github.com/open-conduit/open-conduit/tree/main/internal/runtime/runtimetest)) runs eleven applicable shared runtime cases over persistent connections and independently reopened handles. Its `Start` method only installs an execution fixture through public storage operations; it does not implement a scheduler or claim production dispatch coverage. [`integration/route_failures_test.go`](https://github.com/open-conduit/open-conduit/blob/main/integration/route_failures_test.go) covers route failures: an always-failing route given up on after its limit (with the Event still holding its Work before it), a removed handler given up on at once, a handler that never returns abandoned at the deadline, a panicking handler recovered with its stack, a failing earlier input in a later Event's batch, and the skip and reroute controls with doctor's check through the CLI. Direct regressions cover attachment backlog and nonresurrection, blocked handlers and cross-key ordering, detached snapshots, ancestor revisions, execution-only targets, effective binding overrides, intent identity/fallback, cancellation, conflicting input isolation and successor target Scope. Separate causal and linked-Work tests cover restart-pinned limits, concurrent sibling quotas, replay, forged ancestry, stale leases and atomic child/successor publication.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-03 implemented routing, the Work lifecycle and causal limits. At that stage a host still needed the scheduler, timer driver and authenticated management service, which later tickets delivered; the daemon now composes them in `internal/bootstrap`.
-- Configuration loading, authorization ceilings, reload publication, authentication and event declarations were assigned to 02-06. Timer due-event and rejection handling through the derived boundary was assigned to 02-05.
-- OpenTelemetry export and operator history presentation were assigned to 02-08, and real executor delivery/consumption semantics to 02-04 and 04-02.
-- The 02-03 evidence covered routing and causal cases only; full wait, retry and recovery cases were assigned to their implementation tickets.
-- Issue #705 made routing read one Work's unrouted input rather than the whole unrouted backlog: each route read and decoded the backlog at least twice, so draining N Events cost about N² record reads, and `Complete`, unread input, the Wait match and `Poll`'s retry and timeout phase did the same.
-- Issue #342 bounded route failures: before it, a failing route left its Event unrouted and retried on every pass for ever, holding its Work, a hung `route.match` held the host loop and a panicking handler crashed the daemon.
+These rules establish correctness, not a throughput figure; see [performance](../performance/).
