@@ -3,7 +3,6 @@ package github
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"strings"
 )
 
@@ -54,11 +53,7 @@ type RequiredChecks struct {
 // fail a scan; rate limits and other failures are errors, so no absence of a
 // requirement is inferred from them.
 func (c *Client) RequiredChecks(ctx context.Context, repo, branch string) (RequiredChecks, error) {
-	segs := strings.Split(branch, "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
-	}
-	name := strings.Join(segs, "/")
+	name := escapePath(branch)
 	type check struct {
 		Context string `json:"context"`
 	}

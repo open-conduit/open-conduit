@@ -36,7 +36,7 @@ Most operations serve any Work in the scope, so a Slack thread, a job or a triag
 
 | Operations | Which Work | Which repository |
 | --- | --- | --- |
-| `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.update-branch`, `github.file.view`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
+| `github.pr.view`, `.diff`, `.search`, `.comment`, `.reply`, `.resolve`, `.review`, `.merge`, `.update-branch`, `github.file.view`, `.list`, `.search`, `github.commit.list`, `.view`, `.compare`, `github.branch.list`, `github.checks`, `github.checks.log`, `github.workflow.run`, and `github.pr.list` with `open` (every open PR) | any | `repo`, else the Work's own, else the scope's only one, else the binding's |
 | `github.context`, `github.wait` | any | as above |
 | `github.issue.list`, `.view`, `.comment`, `.create`, `.release` | any, but an acknowledgement can't call `.release` | the Work's own tracker, else the scope's first, or another scope's with `project` |
 | `github.pr.create`, `.edit`, `.list` | an issue's Work, or [Work without an issue](#code-work-without-an-issue) | the issue's own, or `repo` |
@@ -75,6 +75,18 @@ Which events start Work and which repositories an agent may use are separate dec
 The allowed set is both together.
 A prompt can only name one of them.
 A repository only a binding grants brings no events, so waiting on its PRs or issues is refused (`not_registered`).
+
+### Reading a repository
+
+An agent can read a repository without a checkout: its files, commits and branches, what changed between two commits, and where some text appears.
+
+- **`github.file.view`, `.list` and `.search` read one commit,** and every answer names it.
+  A call can name the commit.
+  One that doesn't reads the version the Work's checkout is based on, or the head of the base branch when the Work has no version of that repository.
+- **Commits and branches are read as they are now,** whatever version the Work is at.
+- **`github.file.search` downloads the commit's files to search them.**
+  That takes a few seconds, or longer for a large repository, and one over 256 MiB compressed is refused (`repository_too_large`).
+  It covers any commit, not only the default branch, and names the files it couldn't search.
 
 ### Issues
 

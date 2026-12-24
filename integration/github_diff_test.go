@@ -303,11 +303,48 @@ func TestGitHubFileViewReadsACommit(t *testing.T) {
 		{"invalid_input", map[string]any{"path": "../../../other/repo/contents/a", "commit": diffHead1}},
 		{"invalid_input", map[string]any{"path": "src/a.go", "commit": "main"}},
 		{"invalid_input", map[string]any{"path": "src/a.go", "commit": diffHead1, "start": 3, "end": 2}},
-		{"missing_field", map[string]any{"path": "src/a.go"}},
+		{"missing_field", map[string]any{"commit": diffHead1}},
 		{"unregistered_repo", map[string]any{"path": "src/a.go", "commit": diffHead1, "repo": "octo/elsewhere"}},
 	} {
 		_, err := e.call(a, gh.OpFileView, "", c.in)
 		refused(t, err, c.code)
+	}
+	e.finish(a, nil)
+}
+
+// A binding granted only @github.author, and no resource, finds a function
+// and reads it at the commit it was found at. Negative control: a binding
+// listing the toolset's operations as of the version before can't search.
+func TestGitHubAgentReadsARepositoryWithoutACheckout(t *testing.T) {
+	const at = "4444444444444444444444444444444444444444"
+	source := "package order\n\nfunc Total(o Order) int { return o.Net + o.Tax }\n"
+	repository := func(e *toolsEnv) {
+		e.fake.AddCommit("main", githubtest.Commit{SHA: at, Message: "feat: total an order", Author: ghAlice.Login, At: e.clock.Now(), Files: map[string]*string{"src/total.go": &source}})
+	}
+	e := newToolsEnvWith(t, reviewerConfig([]string{"@github.author"}))
+	repository(e)
+	a := e.start(e.request("explain Total").ID)
+	found := e.must(a, gh.OpFileSearch, "", map[string]any{"text": "func Total("})
+	file := found["files"].([]any)[0].(map[string]any)
+	if found["commit"] != at || file["path"] != "src/total.go" {
+		t.Fatalf("found: %v", found)
+	}
+	if out := e.must(a, gh.OpFileView, "", map[string]any{"path": file["path"], "commit": found["commit"]}); out["commit"] != at || !strings.Contains(fmt.Sprint(out["text"]), "o.Net + o.Tax") {
+		t.Fatalf("read: %v", out)
+	}
+	e.finish(a, nil)
+
+	var author extension.Toolset
+	for _, ts := range gh.Toolsets() {
+		if ts.Name == gh.ToolsetAuthor {
+			author = ts
+		}
+	}
+	e = newToolsEnvWith(t, reviewerConfig(author.At(7)))
+	repository(e)
+	a = e.start(e.request("explain Total").ID)
+	if _, err := e.call(a, gh.OpFileSearch, "", map[string]any{"text": "func Total("}); !errors.Is(err, extension.ErrUnauthorized) {
+		t.Fatalf("an ungranted github.file.search: %v", err)
 	}
 	e.finish(a, nil)
 }

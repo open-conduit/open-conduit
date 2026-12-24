@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf8"
 )
 
@@ -86,12 +85,7 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 	if in.Since != "" && !commitSHA.MatchString(in.Since) {
 		return nil, refuse("invalid_input", "since must be a commit's SHA, such as the head of an earlier %s", OpPRDiff)
 	}
-	var paths []string
-	for _, p := range in.Paths {
-		if p = strings.Trim(strings.TrimSpace(p), "/"); p != "" {
-			paths = append(paths, p)
-		}
-	}
+	paths := cleanPaths(in.Paths)
 	src, err := t.pullSource(b, in.Repo)
 	if err != nil {
 		return nil, err
@@ -114,7 +108,7 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 	if unlisted > 0 {
 		notes = append(notes, fmt.Sprintf("GitHub lists only %d of this PR's %d changed files; the other %d can't be shown here", len(files), total, unlisted))
 	}
-	prUnlisted := unlisted > 0
+	prUnlisted, from := unlisted > 0, base
 	if in.Since != "" {
 		cmp, err := c.Compare(ctx, repo, in.Since, p.Head.SHA)
 		if IsStatus(err, http.StatusNotFound) {
@@ -123,7 +117,7 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 		if err != nil {
 			return nil, err
 		}
-		files, numbered = cmp.Files, sinceLegend
+		files, numbered, from = cmp.Files, sinceLegend, cmp.MergeBase.SHA
 		total, unlisted = len(files), 0
 		out["since"] = in.Since
 		if len(cmp.Files) >= maxCompareFiles {
@@ -137,26 +131,8 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 	}
 	if len(paths) > 0 {
-		var kept []rawFile
-		found := make([]bool, len(paths))
-		for _, f := range files {
-			keep := false
-			for i, want := range paths {
-				if under(f.Filename, want) || f.Previous != "" && under(f.Previous, want) {
-					found[i], keep = true, true
-				}
-			}
-			if keep {
-				kept = append(kept, f)
-			}
-		}
-		files = kept
 		var missing []string
-		for i, ok := range found {
-			if !ok {
-				missing = append(missing, paths[i])
-			}
-		}
+		files, missing = keepPaths(files, paths)
 		if len(missing) > 0 {
 			out["unmatched_paths"] = missing
 			if unlisted != 0 {
@@ -172,80 +148,42 @@ func (t *Tools) prDiff(ctx context.Context, b *bound, data json.RawMessage) (any
 	key := digest(strings.Join(append([]string{repo, strconv.Itoa(p.Number), p.Head.SHA, base, strings.ToLower(in.Since)}, paths...), "\n"))[:12]
 	first, line := 0, 0
 	if in.Next != "" {
-		var from string
+		var of string
 		var ok bool
-		if from, first, line, ok = parseDiffNext(in.Next); !ok {
+		if of, first, line, ok = parseDiffNext(in.Next); !ok {
 			return nil, refuse("invalid_input", "next must be the next value %s returned", OpPRDiff)
 		}
-		if from != key {
+		if of != key {
 			return nil, refuse("diff_moved", "that next is from another diff: the PR changed since (its head is now %s), or paths or since differ; read the diff again without next", short(p.Head.SHA))
 		}
 	}
-	room, shown := maxDiffText, []diffFile{}
-	next := ""
-	for i := first; i < len(files); i++ {
+	shown, item, at, more := diffPage(len(files), first, line, func(i int) (diffFile, []string) {
 		f := files[i]
-		d := diffFile{Path: f.Filename, PreviousPath: f.Previous, Status: f.Status, Additions: f.Additions, Deletions: f.Deletions}
-		cost := diffFileCost + len(d.Path) + len(d.PreviousPath)
-		var lines []string
 		pr := inPR[f.Filename]
-		switch {
-		case in.Since != "" && pr == nil && len(paths) == 0:
-			// Mostly what a merge of the base branch brought in, or a file
-			// whose change was taken back.
-			d.NoPatch = "the PR's own diff doesn't change this file (it came from the base branch, or its change was undone); name it in paths to read it"
-			if prUnlisted {
-				d.NoPatch = "this file isn't among those GitHub lists for the PR; name it in paths to read it"
-			}
-		case f.Patch == "":
-			d.NoPatch = noPatch(f)
-		default:
-			var side map[int]bool
-			if in.Since != "" {
-				side = map[int]bool{}
-				if pr != nil {
-					side = rightLines(pr.Patch)
+		var side map[int]bool
+		if in.Since != "" {
+			if pr == nil && len(paths) == 0 {
+				// Mostly what a merge of the base branch brought in, or a
+				// file whose change was taken back.
+				d := changedFile(f)
+				d.NoPatch = "the PR's own diff doesn't change this file (it came from the base branch, or its change was undone); name it in paths to read it"
+				if prUnlisted {
+					d.NoPatch = "this file isn't among those GitHub lists for the PR; name it in paths to read it"
 				}
+				return d, nil
 			}
-			var added, deleted int
-			lines, added, deleted = numberPatch(f.Patch, side)
-			if added < f.Additions || deleted < f.Deletions {
-				d.Note = fmt.Sprintf("GitHub cut this patch short: it shows %d of %d additions and %d of %d deletions; read the rest with %s", added, f.Additions, deleted, f.Deletions, OpFileView)
+			side = map[int]bool{}
+			if pr != nil {
+				side = rightLines(pr.Patch)
 			}
 		}
-		start := 0
-		if i == first {
-			start = min(line, len(lines))
-		}
-		end, size := start, 0
-		for end < len(lines) && cost+size+len(lines[end])+1 <= room {
-			size += len(lines[end]) + 1
-			end++
-		}
-		// A file that doesn't fit starts the next page, unless it has this
-		// one to itself: then the page holds what fits of it.
-		if len(shown) > 0 && (cost > room || end < len(lines)) {
-			next = diffNext(key, i, 0)
-			break
-		}
-		d.Patch = strings.Join(lines[start:end], "\n")
-		if start > 0 || end < len(lines) {
-			d.PatchLines = fmt.Sprintf("%d-%d of %d", start+1, end, len(lines))
-		}
-		shown = append(shown, d)
-		room -= cost + size
-		if end < len(lines) {
-			next = diffNext(key, i, end)
-			break
-		}
-	}
+		return patched(f, side, from, p.Head.SHA)
+	})
 	out["total_files"], out["files"] = total, shown
-	out["complete"] = next == "" && unlisted == 0
-	if next != "" {
-		out["next"] = next
-		at, _, _ := strings.Cut(strings.TrimPrefix(next, key+":"), ":")
-		i, _ := strconv.Atoi(at)
-		notes = append(notes, fmt.Sprintf("not everything is shown: %d more files are left, wholly or in part; call %s again with next to read on", len(files)-i, OpPRDiff))
+	out["complete"] = !more && unlisted == 0
+	if more {
+		out["next"] = diffNext(key, item, at)
+		notes = append(notes, fmt.Sprintf("not everything is shown: %d more files are left, wholly or in part; call %s again with next to read on", len(files)-item, OpPRDiff))
 	}
 	if slices.ContainsFunc(shown, func(d diffFile) bool { return d.Patch != "" }) {
 		out["lines"] = numbered
@@ -327,48 +265,99 @@ func (d pullDiff) size() int {
 // maxDiffCache bounds the diffs kept between pages, in bytes.
 const maxDiffCache = 64 << 20
 
-// diffCache keeps the diffs last read, so reading one page by page lists it
-// once. It only saves requests: a diff it has dropped is read again. The
-// caller checks that the Work may read the repository before asking it.
-type diffCache struct {
-	mu    sync.Mutex
-	size  int
-	order []diffKey // least recently used first
-	diffs map[diffKey]pullDiff
+// changedFile is a changed file without its patch.
+func changedFile(f rawFile) diffFile {
+	return diffFile{Path: f.Filename, PreviousPath: f.Previous, Status: f.Status, Additions: f.Additions, Deletions: f.Deletions}
 }
 
-func (c *diffCache) get(k diffKey) (pullDiff, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	d, ok := c.diffs[k]
-	if ok {
-		c.drop(k)
-		c.order = append(c.order, k)
+// patched is a changed file and its patch's lines, numbered as numberPatch
+// says, or why it has none. The file changed from the commit base to the
+// commit head, which is where to read what GitHub left out of the patch.
+func patched(f rawFile, right map[int]bool, base, head string) (diffFile, []string) {
+	d := changedFile(f)
+	at := head
+	if f.Status == "removed" {
+		at = base
 	}
-	return d, ok
+	if f.Patch == "" {
+		d.NoPatch = noPatch(f, at)
+		return d, nil
+	}
+	lines, added, deleted := numberPatch(f.Patch, right)
+	if added < f.Additions || deleted < f.Deletions {
+		d.Note = fmt.Sprintf("GitHub cut this patch short: it shows %d of %d additions and %d of %d deletions; read the rest with %s at commit %s", added, f.Additions, deleted, f.Deletions, OpFileView, at)
+	}
+	return d, lines
 }
 
-func (c *diffCache) put(k diffKey, d pullDiff) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	size := d.size()
-	if _, ok := c.diffs[k]; ok || size > maxDiffCache {
-		return
+// diffPage is a page of n changed files, from a line of the first of them.
+// file gives the i-th and its patch's lines. When the page doesn't end the
+// diff, more is true and the next page starts at line at of file item.
+func diffPage(n, first, line int, file func(i int) (diffFile, []string)) (shown []diffFile, item, at int, more bool) {
+	room := maxDiffText
+	shown = []diffFile{}
+	for i := first; i < n; i++ {
+		d, lines := file(i)
+		cost := diffFileCost + len(d.Path) + len(d.PreviousPath)
+		start := 0
+		if i == first {
+			start = min(line, len(lines))
+		}
+		end, size := start, 0
+		for end < len(lines) && cost+size+len(lines[end])+1 <= room {
+			size += len(lines[end]) + 1
+			end++
+		}
+		// A file that doesn't fit starts the next page, unless it has this
+		// one to itself: then the page holds what fits of it.
+		if len(shown) > 0 && (cost > room || end < len(lines)) {
+			return shown, i, 0, true
+		}
+		d.Patch = strings.Join(lines[start:end], "\n")
+		if start > 0 || end < len(lines) {
+			d.PatchLines = fmt.Sprintf("%d-%d of %d", start+1, end, len(lines))
+		}
+		shown = append(shown, d)
+		room -= cost + size
+		if end < len(lines) {
+			return shown, i, end, true
+		}
 	}
-	for len(c.order) > 0 && c.size+size > maxDiffCache {
-		old := c.order[0]
-		c.size -= c.diffs[old].size()
-		delete(c.diffs, old)
-		c.drop(old)
-	}
-	if c.diffs == nil {
-		c.diffs = map[diffKey]pullDiff{}
-	}
-	c.diffs[k], c.size, c.order = d, c.size+size, append(c.order, k)
+	return shown, 0, 0, false
 }
 
-func (c *diffCache) drop(k diffKey) {
-	c.order = slices.DeleteFunc(c.order, func(o diffKey) bool { return o == k })
+// cleanPaths are the paths a call names, without the slashes around them.
+func cleanPaths(in []string) []string {
+	var out []string
+	for _, p := range in {
+		if p = strings.Trim(strings.TrimSpace(p), "/"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// keepPaths are the files that are one of paths, or in one of them, now or
+// before a rename, and the paths that match none.
+func keepPaths(files []rawFile, paths []string) (kept []rawFile, missing []string) {
+	found := make([]bool, len(paths))
+	for _, f := range files {
+		keep := false
+		for i, want := range paths {
+			if under(f.Filename, want) || f.Previous != "" && under(f.Previous, want) {
+				found[i], keep = true, true
+			}
+		}
+		if keep {
+			kept = append(kept, f)
+		}
+	}
+	for i, ok := range found {
+		if !ok {
+			missing = append(missing, paths[i])
+		}
+	}
+	return kept, missing
 }
 
 // under reports whether path is want or a file in the directory want.
@@ -377,11 +366,11 @@ func under(path, want string) bool {
 }
 
 // noPatch says why GitHub gave no patch for a changed file, as far as its
-// counts tell.
-func noPatch(f rawFile) string {
+// counts tell, and at which commit to read it.
+func noPatch(f rawFile, at string) string {
 	switch {
 	case f.Additions+f.Deletions > 0:
-		return "too large for GitHub to show; read the file with " + OpFileView
+		return "too large for GitHub to show; read the file with " + OpFileView + " at commit " + at
 	case f.Status == "renamed":
 		return "renamed; GitHub reports no changed lines"
 	}
@@ -489,19 +478,28 @@ func numberPatch(patch string, right map[int]bool) (lines []string, added, delet
 
 // cutLine is a line, cut to maxDiffLine with what was left out said.
 func cutLine(s string) string {
-	if len(s) <= maxDiffLine {
+	kept, left := cutText(s, maxDiffLine)
+	if left == 0 {
 		return s
 	}
-	n := maxDiffLine
+	return fmt.Sprintf("%s… [line cut: %d more bytes]", kept, left)
+}
+
+// cutText is the first n bytes of s, less any part of a character, and how
+// many bytes that leaves out.
+func cutText(s string, n int) (string, int) {
+	if len(s) <= n {
+		return s, 0
+	}
 	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
-	return fmt.Sprintf("%s… [line cut: %d more bytes]", s[:n], len(s)-n)
+	return s[:n], len(s) - n
 }
 
 type fileViewInput struct {
 	Path   string `json:"path" doc:"the file's path in the repository"`
-	Commit string `json:"commit" doc:"the SHA of the commit to read it at: a PR's head for the new file, or its merge_base for the old, as github.pr.diff gives them"`
+	Commit string `json:"commit,omitempty" doc:"the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or the head of the base branch when it has none"`
 	Start  int    `json:"start,omitempty" doc:"the first line to read; 1 if omitted"`
 	End    int    `json:"end,omitempty" doc:"the last line to read; as much as fits if omitted"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one"`
@@ -514,18 +512,11 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
-	in.Commit = strings.TrimSpace(in.Commit)
-	if in.Path == "" || in.Commit == "" {
-		return nil, refuse("missing_field", "path and commit are required")
+	if in.Path == "" {
+		return nil, refuse("missing_field", "path is required")
 	}
-	if !commitSHA.MatchString(in.Commit) {
-		return nil, refuse("invalid_input", "commit must be a commit's SHA, such as the head or merge_base %s gives", OpPRDiff)
-	}
-	// A dot segment could resolve to another repository's API path.
-	for _, s := range strings.Split(in.Path, "/") {
-		if s == "" || s == "." || s == ".." {
-			return nil, refuse("invalid_input", "path must be a file's path from the repository's root, such as src/main.go")
-		}
+	if !repositoryPath(in.Path) {
+		return nil, refuse("invalid_input", "path must be a file's path from the repository's root, such as src/main.go")
 	}
 	if in.Start < 0 || in.End < 0 || in.End > 0 && in.End < in.Start {
 		return nil, refuse("invalid_input", "start and end are line numbers from 1, with end not before start")
@@ -534,17 +525,21 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
-	repo := src.Settings.Repo
-	content, err := src.Client.FileAt(ctx, repo, in.Path, in.Commit)
+	at, err := t.versionOf(ctx, b, src, in.Commit)
+	if err != nil {
+		return nil, err
+	}
+	repo, commit := src.Settings.Repo, at.sha
+	content, err := src.Client.FileAt(ctx, repo, in.Path, commit)
 	if IsStatus(err, http.StatusNotFound) {
-		return nil, refuse("not_found", "%s has no %s at %s (or this connection cannot see it)", repo, in.Path, short(in.Commit))
+		return nil, refuse("not_found", "%s has no %s at %s (or this connection cannot see it)", repo, in.Path, at)
 	}
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"repo": repo, "path": in.Path, "commit": in.Commit, "size": len(content)}
+	out := at.in(map[string]any{"repo": repo, "path": in.Path, "size": len(content)})
 	if !utf8.Valid(content) || strings.IndexByte(string(content), 0) >= 0 {
-		return nil, refuse("binary_file", "%s is a binary file of %d bytes at %s, so it has no lines to show", in.Path, len(content), short(in.Commit))
+		return nil, refuse("binary_file", "%s is a binary file of %d bytes at %s, so it has no lines to show", in.Path, len(content), at)
 	}
 	if len(content) == 0 {
 		out["total_lines"], out["complete"], out["text"], out["note"] = 0, true, "", "the file is empty"
@@ -553,7 +548,7 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 	lines := strings.Split(strings.TrimSuffix(string(content), "\n"), "\n")
 	start, last := max(in.Start, 1), len(lines)
 	if start > last {
-		return nil, refuse("past_end", "%s has %d lines at %s", in.Path, last, short(in.Commit))
+		return nil, refuse("past_end", "%s has %d lines at %s", in.Path, last, at)
 	}
 	if in.End > 0 {
 		last = min(in.End, last)
@@ -571,7 +566,7 @@ func (t *Tools) fileView(ctx context.Context, b *bound, data json.RawMessage) (a
 	out["start"], out["end"], out["total_lines"], out["text"] = start, end, len(lines), text.String()
 	out["complete"] = end == last
 	if end < last {
-		out["note"] = fmt.Sprintf("lines %d to %d are not shown: call %s again with start %d to read on", end+1, last, OpFileView, end+1)
+		out["note"] = fmt.Sprintf("lines %d to %d are not shown: call %s again with start %d and this commit to read on", end+1, last, OpFileView, end+1)
 	}
 	return out, nil
 }

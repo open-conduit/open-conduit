@@ -709,7 +709,11 @@ type Comparison struct {
 	MergeBase struct {
 		SHA string `json:"sha"`
 	} `json:"merge_base_commit"`
-	Files []rawFile `json:"files"`
+	// AheadBy is how many commits the second has that the first doesn't,
+	// and BehindBy the reverse.
+	AheadBy  int       `json:"ahead_by"`
+	BehindBy int       `json:"behind_by"`
+	Files    []rawFile `json:"files"`
 }
 
 // Compare compares two commits by SHA.
@@ -727,18 +731,161 @@ func (c *Client) MergeBase(ctx context.Context, repo, base, head string) (string
 	return out.MergeBase.SHA, err
 }
 
+// escapePath escapes each segment of a path or a branch's name for an API
+// path.
+func escapePath(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		segs[i] = url.PathEscape(s)
+	}
+	return strings.Join(segs, "/")
+}
+
+// maxCommitFiles is how many of the files a commit changed GitHub lists.
+const maxCommitFiles = 3000
+
+// Commit reads a commit by its SHA, whole or short, with a page of the
+// files it changed against its first parent.
+func (c *Client) Commit(ctx context.Context, repo, sha string, n, files int) (rawCommit, error) {
+	var out rawCommit
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/commits/%s?per_page=%d&page=%d", url.PathEscape(sha), files, n), nil, &out)
+	return out, err
+}
+
+// HasCommit is nil when the repository has a commit, by its whole SHA, and
+// a 404 when it doesn't.
+func (c *Client) HasCommit(ctx context.Context, repo, sha string) error {
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/git/commits/%s", url.PathEscape(sha)), nil, nil)
+	return err
+}
+
+// BranchHead is the commit a branch is at.
+func (c *Client) BranchHead(ctx context.Context, repo, branch string) (string, error) {
+	var out struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	_, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/git/ref/heads/%s", escapePath(branch)), nil, &out)
+	return out.Object.SHA, err
+}
+
+// Tree reads a directory by its tree's SHA, or a commit's root by the
+// commit's: what is in it, or with recursive everything beneath it.
+func (c *Client) Tree(ctx context.Context, repo, sha string, recursive bool) (rawTree, error) {
+	path := repoPath(repo, "/git/trees/%s", url.PathEscape(sha))
+	if recursive {
+		path += "?recursive=1"
+	}
+	var out rawTree
+	_, err := c.call(ctx, false, repo, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+// Archive reads the repository's files at a commit, as a gzipped tar
+// without its history. The caller calls done. An App's token is minted for
+// this repository alone, read-only, and revoked afterwards; GitHub redirects
+// to a link of its own, which the token is not sent to.
+func (c *Client) Archive(ctx context.Context, repo, sha string) (body io.Reader, done func(), err error) {
+	u, err := url.Parse(c.api + repoPath(repo, "/tarball/%s", url.PathEscape(sha)))
+	if err != nil {
+		return nil, nil, err
+	}
+	res, done, err := c.openFetch(ctx, []string{repo}, FetchLink{URL: u, Repo: repo, Signed: true}, readPermissions)
+	if err != nil {
+		return nil, nil, err
+	}
+	return res.Body, done, nil
+}
+
+// Branches is a page of a repository's branches, by name.
+type Branches struct {
+	Default  string
+	Total    int
+	Branches []Branch
+	// Next is where the next page starts, empty on the last.
+	Next string
+}
+
+// Branch is a branch and the commit it is at.
+type Branch struct {
+	Name, SHA, Title string
+	At               time.Time
+}
+
+const branchesQuery = `query($owner: String!, $name: String!, $match: String, $after: String) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    refs(refPrefix: "refs/heads/", first: 100, query: $match, after: $after) {
+      totalCount
+      nodes { name target { oid ... on Commit { messageHeadline committedDate } } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`
+
+// Branches lists the branches whose name contains match, a hundred from
+// after. It goes through GraphQL because REST can neither filter them nor
+// say when each last changed.
+func (c *Client) Branches(ctx context.Context, repo, match, after string) (Branches, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+	vars := map[string]any{"owner": owner, "name": name}
+	if match != "" {
+		vars["match"] = match
+	}
+	if after != "" {
+		vars["after"] = after
+	}
+	var out struct {
+		Repository *struct {
+			DefaultBranchRef *struct {
+				Name string `json:"name"`
+			} `json:"defaultBranchRef"`
+			Refs struct {
+				TotalCount int `json:"totalCount"`
+				Nodes      []struct {
+					Name   string `json:"name"`
+					Target struct {
+						OID   string    `json:"oid"`
+						Title string    `json:"messageHeadline"`
+						At    time.Time `json:"committedDate"`
+					} `json:"target"`
+				} `json:"nodes"`
+				PageInfo struct {
+					HasNextPage bool   `json:"hasNextPage"`
+					EndCursor   string `json:"endCursor"`
+				} `json:"pageInfo"`
+			} `json:"refs"`
+		} `json:"repository"`
+	}
+	if err := c.graphql(ctx, false, repo, branchesQuery, vars, &out); err != nil {
+		return Branches{}, err
+	}
+	if out.Repository == nil {
+		return Branches{}, &StatusError{Status: http.StatusNotFound}
+	}
+	refs := out.Repository.Refs
+	found := Branches{Total: refs.TotalCount}
+	if d := out.Repository.DefaultBranchRef; d != nil {
+		found.Default = d.Name
+	}
+	for _, n := range refs.Nodes {
+		found.Branches = append(found.Branches, Branch{Name: n.Name, SHA: n.Target.OID, Title: n.Target.Title, At: n.Target.At})
+	}
+	if refs.PageInfo.HasNextPage {
+		found.Next = refs.PageInfo.EndCursor
+	}
+	return found, nil
+}
+
 // maxFileView bounds a file FileAt reads.
 const maxFileView = 10 << 20
 
 // FileAt reads a file at a commit. The contents API leaves out the content
 // of one over 1 MB, which is then read as a blob.
 func (c *Client) FileAt(ctx context.Context, repo, file, commit string) ([]byte, error) {
-	segs := strings.Split(file, "/")
-	for i, s := range segs {
-		segs[i] = url.PathEscape(s)
-	}
 	var raw json.RawMessage
-	if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/contents/%s?ref=%s", strings.Join(segs, "/"), url.QueryEscape(commit)), nil, &raw); err != nil {
+	if _, err := c.call(ctx, false, repo, http.MethodGet, repoPath(repo, "/contents/%s?ref=%s", escapePath(file), url.QueryEscape(commit)), nil, &raw); err != nil {
 		return nil, err
 	}
 	if len(raw) > 0 && raw[0] == '[' {
