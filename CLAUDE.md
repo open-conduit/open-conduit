@@ -23,14 +23,15 @@ The litmus test: if a new capability needs the core to understand a particular d
 - **Let the platform wait.** Waiting, timers, retries and recovery belong to the runtime. Don't keep a process alive or poll to wait for something; express it as a Wait or Timer.
 - **Leave a trail.** New behaviour should show up in run history and telemetry, linked from the triggering Event through Work and Execution to its outcome, so it can be inspected and corrected.
 - **Prove contracts with the shared suites.** A new implementation runs the `conformance` suites; a new suite case comes with a negative control that it catches.
-- **Docs move with the code.** The architecture pages in `site/src/content/docs/architecture/` describe current behaviour; update the relevant one in the same commit as the change.
+- **Most changes need no docs edit.** Edit a doc only when a user or operator must do something differently, or your change makes a sentence false. Put reasons in a comment beside the code, and what changed in the PR. Don't document routes, config, pages or tests that the code already shows.
+- **An accepted decision record is history.** Don't edit it for a later change. Write a new one, and link to it from the old.
 
 # Process
 
 [CONTRIBUTING.md](CONTRIBUTING.md) is the full guide. In short:
 
 1. Branch from `main`. `main` only takes changes through pull requests.
-2. Make one change per commit. If it alters behaviour an architecture document describes, update that document in the same commit.
+2. Make one change per commit. Most need no docs edit (see above).
 3. `make check` is what CI runs (`fmt-check`, `vet`, `test -race`, `boundaries`, `config-check`, `docs-check`, `build`, `smoke`). Run `make fmt` to fix formatting. A docs-only change needs only `make docs-check`.
 4. Push and open a pull request. CI runs `make check` (as parallel jobs behind the required `check`), `make certify`, `make cross-build` and commitlint.
 

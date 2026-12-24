@@ -75,7 +75,11 @@ staticcheck is a `tool` in a module of its own, `tools/go.mod`, which `make lint
 
 Use [Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, for example `feat(slack): …` or `fix(runtime): …`. The history uses `feat`, `fix`, `docs`, `test` and `build`; `refactor` and `chore` are fine too. The scope is usually the package or area, such as `runtime`, `github`, `workspaces` or `readme`. The commitlint workflow checks every pull request's title and commits, because the release workflow reads them to pick the next version.
 
-Keep each commit to one change, and run `make check` before you push. If a change alters behavior that an architecture document describes, update that document in the same change. If it changes a README example or command, `make docs-check` tells you when the docs and the code disagree. The site's command line, configuration and toolbelt operations references are generated from the CLI's help, the config schema with the adapter catalogue the packages' manifests describe, and the operation registry: change those sources, then run `make docs-gen`.
+Keep each commit to one change, and run `make check` before you push. If a change touches a README example or command, `make docs-check` tells you when the docs and the code disagree. The site's command line, configuration and toolbelt operations references are generated from the CLI's help, the config schema with the adapter catalogue the packages' manifests describe, and the operation registry: change those sources, then run `make docs-gen`.
+
+Most changes need no docs edit. Edit a doc only when a user or operator must do something differently, or your change makes a sentence false. Put reasons in a comment beside the code, and what changed in the PR. Don't document routes, config, pages or tests that the code already shows.
+
+An accepted decision record is history. Don't edit it for a later change. Write a new one, and link to it from the old.
 
 ## Releases
 

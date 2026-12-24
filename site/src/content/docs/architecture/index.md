@@ -68,4 +68,8 @@ Each page separates three kinds of material:
 
 ## Keeping these pages current
 
-If a change alters behaviour a page describes, update the page in the same change: the opening and body must stay true of the code. Record when and why something changed in the page's History section rather than in the body. The pages live in `site/src/content/docs/architecture/`, and `make docs-check` checks their example configs and commands like the rest of the site.
+Most changes need no docs edit. Edit a doc only when a user or operator must do something differently, or your change makes a sentence false. Put reasons in a comment beside the code, and what changed in the PR. Don't document routes, config, pages or tests that the code already shows.
+
+An accepted decision record is history. Don't edit it for a later change. Write a new one, and link to it from the old.
+
+The pages live in `site/src/content/docs/architecture/`, and `make docs-check` checks their example configs and commands like the rest of the site.
