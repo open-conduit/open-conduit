@@ -345,7 +345,10 @@ func (g *Gateway) serveProxy(w http.ResponseWriter, r *http.Request) {
 				pr.Out.URL.Host = host
 				pr.Out.Host = r.URL.Host
 			},
-			Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			// This transport serves one request, so a connection kept alive
+			// would never be used again, only left open. An upgraded one
+			// (a websocket) still lasts until either side closes it.
+			Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 				// Dial the addresses checked, never the name again.
 				c, err := g.dial(ctx, network, addrs)
 				if err != nil {

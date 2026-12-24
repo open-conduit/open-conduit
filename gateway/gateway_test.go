@@ -10,10 +10,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -175,6 +177,101 @@ func TestProxyAllowlist(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("an origin-form request: %d, want 400", resp.StatusCode)
 	}
+}
+
+// closing is a connection that says when it is closed.
+type closing struct {
+	net.Conn
+	once   sync.Once
+	closed chan struct{}
+}
+
+func (c *closing) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// TestProxyClosesServerConnections: the gateway closes its connection to a
+// server that would keep it alive once the response is done, and an upgraded
+// connection carries both ways until the client closes it.
+func TestProxyClosesServerConnections(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Upgrade") != "websocket" {
+			fmt.Fprint(w, "plain")
+			return
+		}
+		c, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+		_, _ = io.Copy(c, buf) // echo
+	}))
+	defer srv.Close()
+	conns := make(chan *closing, 10)
+	g := start(t, Options{Allow: []string{"api.example.test"}, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		c, err := d.DialContext(ctx, network, srv.Listener.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		cc := &closing{Conn: c, closed: make(chan struct{})}
+		conns <- cc
+		return cc, nil
+	}})
+	wantClosed := func(what string) {
+		t.Helper()
+		select {
+		case <-(<-conns).closed:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s: the connection to the server was left open", what)
+		}
+	}
+
+	proxy := &url.URL{Scheme: "http", Host: g.ProxyAddr()}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}, Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	const n = 5
+	for range n {
+		resp, err := client.Get("http://api.example.test/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || string(body) != "plain" {
+			t.Fatalf("a plain request: %d %q", resp.StatusCode, body)
+		}
+	}
+	for i := range n {
+		wantClosed(fmt.Sprintf("request %d", i+1))
+	}
+
+	c, err := net.DialTimeout("tcp", g.ProxyAddr(), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	fmt.Fprint(c, "GET http://api.example.test/ws HTTP/1.1\r\nHost: api.example.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != "websocket" {
+		t.Fatalf("an upgrade: %d %v, want 101", resp.StatusCode, resp.Header)
+	}
+	for _, msg := range []string{"one\n", "two\n"} {
+		_, _ = io.WriteString(c, msg)
+		if got, err := br.ReadString('\n'); got != msg {
+			t.Fatalf("over the upgraded connection: %q %v, want %q back", got, err, msg)
+		}
+	}
+	c.Close()
+	wantClosed("an upgrade")
 }
 
 // toolbelt is a stand-in for the execution's toolbelt socket.
