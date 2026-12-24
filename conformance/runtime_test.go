@@ -20,6 +20,53 @@ type brokenWake struct{ conformance.RuntimeDriver }
 
 func (b brokenWake) Wake(domain.ID) error { return nil }
 
+// judgesUnrouted is a runtime whose sweep takes an Event as input before its
+// route is asked.
+type judgesUnrouted struct {
+	conformance.RuntimeDriver
+	store storage.Store
+	now   func() time.Time
+}
+
+func (d judgesUnrouted) Wake(id domain.ID) error {
+	if err := d.store.Transact(context.Background(), storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
+		w, err := tx.Wait(id)
+		if err != nil {
+			return err
+		}
+		events, err := tx.Events(w.AfterSequence, 0)
+		if err != nil {
+			return err
+		}
+		for _, a := range events {
+			if !a.Routed {
+				if err := tx.MarkRouted(a.Event.ID, w.WorkID, "wake"); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	return d.RuntimeDriver.Wake(id)
+}
+
+// scansPast is a runtime whose sweep never looks again at what it saw, though
+// it was not yet routed.
+type scansPast struct {
+	conformance.RuntimeDriver
+	swept bool
+}
+
+func (d *scansPast) Wake(id domain.ID) error {
+	if d.swept {
+		return nil
+	}
+	d.swept = true
+	return d.RuntimeDriver.Wake(id)
+}
+
 // neverSettles is a runtime that leaves Work completed ahead of unrouted
 // input ready, though none of that input was for it.
 type neverSettles struct{ conformance.RuntimeDriver }
@@ -183,6 +230,10 @@ func TestWeakenedRuntimeContractsAreRejected(t *testing.T) {
 		{"input_renews_spent_retries", "ordinary input renewed spent retries", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return alwaysRenews{h} })},
 		{"input_wakes_any_wait", "waking input did not wake the wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, false} })},
 		{"input_wakes_any_wait", "ordinary input woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return setsWake{h, true} })},
+		{"unrouted_event_holds_wait", "judged an event before it was routed", nil, func(f conformance.RuntimeFixture, d conformance.RuntimeDriver) conformance.RuntimeDriver {
+			return judgesUnrouted{d, f.Store, f.Clock.Now}
+		}, nil},
+		{"unrouted_event_holds_wait", "woke by \"\", want \"early\"", func(d conformance.RuntimeDriver) conformance.RuntimeDriver { return &scansPast{RuntimeDriver: d} }, nil, nil},
 		{"attached_event_wakes_no_wait", "an attached event woke a wait", nil, nil, withHandlers(func(h extension.RouteHandler) extension.RouteHandler { return deliverAlways{h} })},
 	} {
 		t.Run(test.name, func(t *testing.T) {

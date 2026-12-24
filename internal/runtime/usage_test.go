@@ -80,6 +80,7 @@ func TestUsageRecordsFollowEachLandedResult(t *testing.T) {
 		}
 		follow(0)
 		requireAccept(t, f, "usage-wake-"+string(rune('1'+i)), &key)
+		requireRoute(t, d, domain.ID("usage-wake-"+string(rune('1'+i))))
 		if err = d.Wake(id); err != nil {
 			t.Fatal(err)
 		}

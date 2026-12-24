@@ -58,6 +58,7 @@ func TestProductionEveryTurnKeepsItsArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireAccept(t, f, "turn-artifacts-wake", &key)
+	requireRoute(t, d, "turn-artifacts-wake")
 	if err = d.Wake("turn-artifacts-wait"); err != nil {
 		t.Fatal(err)
 	}

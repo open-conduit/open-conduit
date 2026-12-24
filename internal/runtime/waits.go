@@ -24,6 +24,10 @@ const wakeReadyNamespace = "core.waits.ready"
 const waitTimeoutType = "core.wait.timeout"
 const subscriptionNamespace = "core.waits.subscriptions"
 
+// subscriptionSource is the source of the alias Events dependency
+// subscriptions publish to their Wait.
+const subscriptionSource = "core.subscription"
+
 // ErrDependencyFilterUnavailable is what every DependencyFilterError is
 // (errors.Is): an extension's dependency filter could not answer about an
 // Event (it timed out, its process was restarting, or it failed on it).
@@ -586,7 +590,18 @@ func timeoutMatches(meta waitMetadata, a domain.AcceptedEvent) bool {
 // WakeWaitInTx arbitrates accepted history first, including a timeout whose
 // timer has already been deleted. A due clock may accept the timeout but never
 // wakes directly. The caller commits the entire transition or none of it.
+//
+// Only routing can say whether an Event is input or was merely attached
+// (DeliverNone), so a wake holds while its winner or any earlier input of the
+// Work is still for the router to decide (awaitsRouteInTx). The scan stays
+// where it was, so a later one finds the winner once they are routed.
 func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.ID) (domain.ID, error) {
+	return wakeWaitInTx(tx, now, limits, id, "")
+}
+
+// wakeWaitInTx is WakeWaitInTx for a caller routing the Event deciding ("" for
+// none), whose routes have been asked and made it input the Wait may take.
+func wakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id, deciding domain.ID) (domain.ID, error) {
 	wait, err := tx.Wait(id)
 	if err != nil {
 		return "", err
@@ -654,6 +669,26 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 	if winner.Event.ID == "" {
 		return "", nil
 	}
+	if winner.Event.ID != deciding {
+		held, er := awaitsRouteInTx(tx, meta, winner)
+		if er != nil || held {
+			return "", er
+		}
+	}
+	// Earlier ordinary input is durable context, not a reason to miss the wake.
+	// Only unrouted input can join, and the scan cursor may have passed it, so
+	// read it from the boundary rather than from the candidates. The Event being
+	// routed is held for too when it is earlier: its own routing records it.
+	earlier, err := unroutedInputTo(tx, work, wait.AfterSequence, winner.Sequence)
+	if err != nil {
+		return "", err
+	}
+	for _, a := range earlier {
+		held, er := awaitsRouteInTx(tx, meta, a)
+		if er != nil || held {
+			return "", er
+		}
+	}
 	state, err := attemptState(tx, wait.ExecutionID)
 	if err != nil {
 		return "", err
@@ -687,14 +722,8 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 		}
 		state.CausalTriggerID = accepted.Event.ID
 	}
-	// Earlier ordinary input is durable context, not a reason to miss the wake.
-	// Join its route checkpoints in acceptance order before the winner checkpoint.
-	// Only unrouted input can join, and the scan cursor may have passed it, so
-	// read it from the boundary rather than from the candidates.
-	earlier, err := unroutedInputTo(tx, work, wait.AfterSequence, winner.Sequence)
-	if err != nil {
-		return "", err
-	}
+	// Join earlier input's route checkpoints in acceptance order before the
+	// winner checkpoint.
 	for _, a := range earlier {
 		scope, er := scopeForEvent(tx, a)
 		if er != nil {
@@ -749,6 +778,23 @@ func WakeWaitInTx(tx storage.Tx, now time.Time, limits CausalLimits, id domain.I
 		return "", err
 	}
 	return winner.Event.ID, nil
+}
+
+// awaitsRouteInTx reports whether the router has yet to decide a, so whether
+// it is input at all isn't known. Not so for what no route decides: the wait's
+// own timeout, the alias of a dependency it subscribed to, and the scheduler's
+// Events. Nor for an Event a route has failed on, whose retry may be a while
+// off: a Wait never holds input up for a route that errs.
+func awaitsRouteInTx(tx storage.Tx, meta waitMetadata, a domain.AcceptedEvent) (bool, error) {
+	if a.Routed || timeoutMatches(meta, a) || a.Event.Source == subscriptionSource || SchedulerEvent(a.Event) {
+		return false, nil
+	}
+	var f RouteFailure
+	err := getJSON(tx, routeFailureNamespace, routeFailureKey(a.Event.ID), &f)
+	if errors.Is(err, storage.ErrNotFound) {
+		return true, nil
+	}
+	return false, err
 }
 
 // blockWaitInTx stops a wait the causal limits refused for good: the wake
@@ -1719,7 +1765,7 @@ func (s *Scheduler) applySourceStepInTx(tx storage.Tx, key string, sub *subscrip
 	if meta.Released != "" {
 		parent = meta.Released
 	}
-	event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: "core.subscription", DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: parent, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
+	event := domain.Event{ID: domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID))), Source: subscriptionSource, DeliveryID: identity(sub.Request.Namespace, sub.Request.ID, string(source.Event.ID)), Type: sub.Request.AliasType, WorkID: sub.WorkID, CorrelationKey: &sub.Request.TargetKey, CausationID: parent, OccurredAt: source.Event.OccurredAt, ReceivedAt: s.now(), Data: domain.Payload{Schema: "core.subscription.alias.v1", Data: data}}
 	_, _, err = AcceptDerivedInTx(tx, s.now(), s.options.CausalLimits, work.ScopeID, parent, event)
 	if errors.Is(err, ErrCausalRejected) {
 		// The source may happen only once (a merge), so a refusal never
@@ -1847,7 +1893,7 @@ func routeWaitingInTx(tx storage.Tx, now time.Time, limits CausalLimits, id doma
 			return false, err
 		}
 	}
-	if _, err = WakeWaitInTx(tx, now, limits, active.ID); err != nil {
+	if _, err = wakeWaitInTx(tx, now, limits, active.ID, id); err != nil {
 		return false, err
 	}
 	a, err = tx.Event(id)

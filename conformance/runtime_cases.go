@@ -90,6 +90,7 @@ func RuntimeCases() []RuntimeCase {
 		{"input_renews_spent_retries", runtimeRenew},
 		{"input_wakes_any_wait", runtimeWake},
 		{"attached_event_wakes_no_wait", runtimeAttachedWait},
+		{"unrouted_event_holds_wait", runtimeUnroutedWait},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
 		{"concurrent_chain_budget", runtimeChainRace},
 		{"unmatched_and_contradictory_target", runtimeUnmatched},
@@ -573,6 +574,9 @@ func runtimeWaitOrders(factory RuntimeFactory) error {
 					return err
 				}
 			}
+			if err := f.Driver.Route("wake"); err != nil {
+				return err
+			}
 			if err := f.Driver.Wake("wait"); err != nil {
 				return err
 			}
@@ -622,6 +626,9 @@ func runtimeTimeout(factory RuntimeFactory) error {
 		f.Clock.Advance(time.Minute)
 		if eventFirst {
 			if err := f.Driver.Accept(runtimeEvent(f, "wake", &runtimeKey)); err != nil {
+				return err
+			}
+			if err := f.Driver.Route("wake"); err != nil {
 				return err
 			}
 		} else {
@@ -683,6 +690,9 @@ func runtimeWaitCancel(factory RuntimeFactory) error {
 				return err
 			}
 		}
+		if err := f.Driver.Route("wake"); err != nil {
+			return err
+		}
 		if err := f.Driver.Wake("wait"); err != nil {
 			return err
 		}
@@ -738,6 +748,9 @@ func runtimeAlias(factory RuntimeFactory) error {
 		return err
 	}
 	if err := f.Driver.Derive(alias); err != nil {
+		return err
+	}
+	if err := f.Driver.Route(alias.ID); err != nil {
 		return err
 	}
 	if err := f.Driver.Wake("wait"); err != nil {
@@ -1228,6 +1241,94 @@ func runtimeAttachedWait(factory RuntimeFactory) error {
 			return err
 		}
 		if err := check(domain.WaitWoken, "input", "input of the attached event's type did not wake the wait"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// runtimeUnroutedWait: a sweep that reaches an Event before the router leaves
+// it alone, since only its route says whether it is input. Once routed, it
+// wakes the Wait if it is input and never if it was only attached. A due
+// timeout still wakes the Wait, and never makes an earlier attached Event
+// input on the way.
+func runtimeUnroutedWait(factory RuntimeFactory) error {
+	for _, c := range []struct {
+		typ               string
+		attached, timeout bool
+		want              domain.ID
+	}{
+		{"fixture.changed", false, false, "early"},
+		{"fixture.changed", true, false, ""},
+		{"fixture.changed", true, true, "timeout-event"},
+		{"fixture.other", true, true, "timeout-event"},
+	} {
+		routes := runtimeRoutes("queue")
+		base := routes[0].Handler
+		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			d, err := base.Match(context.Background(), in)
+			if in.Event.Event.ID == "early" && c.attached {
+				d.Deliver = extension.DeliverNone
+			}
+			return d, err
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+		if err != nil {
+			return err
+		}
+		if err := runtimeWait(f, ref, false, 1, c.timeout); err != nil {
+			return err
+		}
+		early := runtimeEvent(f, "early", &runtimeKey)
+		early.Type = c.typ
+		if err := f.Driver.Accept(early); err != nil {
+			return err
+		}
+		if c.timeout {
+			f.Clock.Advance(time.Minute)
+		}
+		if err := f.Driver.Wake("wait"); err != nil {
+			return err
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			w, err := tx.Wait("wait")
+			if err != nil {
+				return err
+			}
+			a, err := tx.Event("early")
+			if err != nil {
+				return err
+			}
+			if w.State != domain.WaitActive || a.Routed {
+				return fmt.Errorf("a sweep judged an event before it was routed: wait %s, event %q", w.State, a.Disposition)
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+		if err := f.Driver.Route("early"); err != nil {
+			return err
+		}
+		if err := f.Driver.Wake("wait"); err != nil {
+			return err
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			w, err := tx.Wait("wait")
+			if err != nil {
+				return err
+			}
+			if w.WakeEventID != c.want {
+				return fmt.Errorf("a wait swept before its event was routed woke by %q, want %q", w.WakeEventID, c.want)
+			}
+			a, err := tx.Event("early")
+			if err != nil {
+				return err
+			}
+			if c.attached && a.Disposition != extension.DispositionAttach {
+				return fmt.Errorf("an attached event was taken as input: %q", a.Disposition)
+			}
+			return nil
+		}); err != nil {
 			return err
 		}
 	}

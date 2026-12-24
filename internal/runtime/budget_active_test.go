@@ -87,6 +87,7 @@ func TestProductionActiveTimeSkipsParksAndCountsRecoveryOnce(t *testing.T) {
 	}
 	f.Clock.Advance(time.Hour)
 	requireAccept(t, f, "active-park-wake", &key)
+	requireRoute(t, d, "active-park-wake")
 	if err = d.Wake("active-park-wait"); err != nil {
 		t.Fatal(err)
 	}
