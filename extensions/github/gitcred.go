@@ -207,6 +207,9 @@ func (t *Tools) RunEnvironment(ctx context.Context, r extension.RunEnvironmentRe
 	if err != nil {
 		return nil, fmt.Errorf("github git bot identity: %w", err)
 	}
+	// The empty helper clears the ones git would otherwise ask (the
+	// operator's keychain or gh), so git signs in only through the
+	// transport. Signing is off because the operator's key isn't the bot's.
 	out := map[string]string{
 		"GIT_CONFIG_COUNT": "3",
 		"GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": "",

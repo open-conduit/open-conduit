@@ -258,6 +258,8 @@ func (a *appToken) token(ctx context.Context, repo string) (string, error) {
 // permissions reads the App installation's permissions on repo afresh
 // (GET /repos/<repo>/installation as the App), so a permission the owner
 // has just granted counts at once: pull_requests → write, contents → read.
+// GET /repos/<repo> can't answer this: GitHub gives an installation token
+// a user-role permissions object there that is all false.
 func (a *appToken) permissions(ctx context.Context, repo string) (map[string]string, error) {
 	jwt, err := a.jwt(ctx)
 	if err != nil {

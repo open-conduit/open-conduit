@@ -197,7 +197,8 @@ func (l Labels) refusal(p IssuePayload) string {
 // membership is private as a CONTRIBUTOR. This connection's own App bot
 // (byConnection: the normalizer matched the author against the identity its
 // writes go out as) is admitted, so the follow-up issues its agents file
-// start; no other bot is, whatever its body.
+// start; no other bot is, whatever its body, since a dependency bot's release
+// notes or a workflow's output carry outside text.
 func (s Settings) authorRefusal(what, author, association, permission string, byConnection bool) string {
 	if slices.Contains(s.Authors, AnyAuthor) || byConnection {
 		return ""

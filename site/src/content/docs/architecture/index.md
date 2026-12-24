@@ -1,17 +1,14 @@
 ---
 title: "Architecture"
-description: "How Open Conduit is built: its guarantees, the decisions behind them and the evidence for each."
+description: "How Open Conduit is built: its guarantees, its limits and the decisions behind them."
 ---
 
 These pages are for people working on Open Conduit itself, or anyone who wants to know exactly what it guarantees. To install and run it, start at [What Open Conduit does](../start/overview/).
 
 ## How to read these pages
 
-Each page separates three kinds of material:
-
-- **Current behaviour and guarantees.** The opening and the body of every page describe the code as it is now: what the part does, what it promises and its current limits. A limit stated here is a real limit today.
+- **Guarantees.** Every page describes the code as it is now: what you can rely on, how to operate it and its current limits. How the code does it is in the code and its comments, and how it came to be is in Git.
 - **Design decisions.** Eleven pages record a decision, numbered B01 to B11, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise.
-- **History.** Where a page has a **History** section at the end, it records how that part was built: which delivery ticket (numbered like `02-04`) added what, what each stage left out at the time, and the evidence runs made then. Those notes describe the code at the time, not current limitations.
 
 [Performance](performance/) gathers the evidence on throughput, latency, contention and resource use, and names what has not been measured yet.
 

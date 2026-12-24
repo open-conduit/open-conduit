@@ -3,317 +3,313 @@ title: "GitHub ingress, routing policy and projections"
 description: "How the GitHub extension observes issues, pull requests, comments and checks, claims issues and pull requests as Work and projects status back to GitHub."
 ---
 
-The first-party GitHub extension observes a repository's issues, pull requests, comments, reviews and checks, claims admitted issues (and, when asked, each open PR) as Work, and projects each Work's status back to GitHub as labels, marked comments and reactions. It lives in [`extensions/github`](https://github.com/open-conduit/open-conduit/tree/main/extensions/github) and is built against the public contracts: [B03 ingress](../extensions/), [B04 routing](../runtime-semantics/) and [B02 storage/KV](../domain-storage/). It imports only public packages, and the runtime does not import it. It is written on the public [`extension/inproc`](https://github.com/open-conduit/open-conduit/blob/main/extension/inproc/inproc.go) contract and runs as a package bundled with the release, served by `protocol/sdk/inprocsdk` (`extensions/github/pkg`, `open-conduit extension-run github`): its config types, entries and their ingress, webhook routes, projection, `manage_webhook` re-pointing, tools, actions, annotations, rendering and doctor checks all reach the host through it ([`host.go`](https://github.com/open-conduit/open-conduit/blob/main/extensions/github/host.go)). The tools ask the host's authorization (`Host.Authorize`) for cross-scope reads and filing, and its wait targets (`Host.WaitTarget`) for `job:` conditions, and are told when a container segment ends (`inproc.SegmentEnder`) to revoke its git tokens.
+The GitHub extension observes a repository's issues, pull requests, comments, reviews and checks, claims the issues and PRs you admit as Work, and shows each issue's Work on GitHub as labels, comments and reactions.
+It is a package bundled with the release, built only on the public contracts.
 
-The agent-facing tools, waits and scheduled holds built on this extension are described in [engineering tools, waits and playbooks](../engineering-tools/); the webhook listener, tunnels, doctor checks and operator controls in [operator setup](../operator-setup/).
+[Engineering tools, waits and playbooks](../engineering-tools/) covers what agents call, and [operator setup](../operator-setup/) the webhook listener, tunnels and doctor.
 
 ## Configuration
 
-A `github` connection holds non-secret config: `api_url` (default `https://api.github.com`, or an Enterprise `/api/v3`), `auth` (`token` by default, or `app` with `app_id`), an optional `bot_app_id` and an optional `app_api_url` ([a brokered App](#a-brokered-app)). Credentials come only from the connection's `secret_refs`:
+The [configuration reference](../../reference/config/#github-github) lists most of the connection's and entry's fields.
+This section covers what it leaves out.
 
-- `token` for token auth. The gh CLI login is `cmd:gh auth token`, so no separate `gh` mode exists.
-- `app_private_key` for app auth.
-- `bot_private_key` for the bot App.
-- `webhook_secret` for the [connection's webhook](#one-webhook-for-a-connection): the secret of a GitHub App's or an organisation's webhook.
+**Credentials** come only from the connection's `secret_refs`.
+They are read when needed and again after GitHub refuses one, so a rotated secret needs no restart.
+A failure never shows the reference or its value.
+A private key is the App's PEM; hex-encoded, or with its line breaks written as `\n`, works too, because that is how macOS Keychain and environment variables often hold it.
+Writes go out as the bot App when the connection has one, and reads as the sign-in identity.
+A binding whose `connection` is another `github` connection writes as that one, so a reviewer can have its own App.
 
-A private key is the App's PEM. `parseKey` also accepts it hex-encoded, which is how macOS Keychain's `security find-generic-password -w` returns a multi-line value (so a `keyring:` reference reads it that way there), and with its line breaks written as `\n`, as an environment variable often holds it. Setting up a bot App is a [guide](../../guides/github-bot/). A binding whose `connection` is a second `github` connection writes as it, so a reviewing agent writes as its own App ([a reviewer's own writer](../engineering-tools/#tool-operations)).
+**Changing config.**
+A change to how the connection signs in (`auth`, the App IDs, `app_api_url`, `git` or its `secret_refs`) applies in place.
+A changed or removed entry, an entry moved to another connection, or a new `api_url` reports `restart_required` until the daemon restarts.
 
-Secrets are resolved lazily before a call, cached for the credential's lifetime and resolved again after a 401. A rotated reference therefore takes effect without a restart. Credential failures return `ErrCredential` and never include the reference or its value.
-
-An applied change to the connection a registered entry uses (`auth`, `app_id`, `bot_app_id`, `app_api_url`, `git` or its `secret_refs`) also takes effect without a restart: the extension's configure calls `Client.Reconfigure`, which swaps the client's reader, writer and git setting and drops its cached tokens, so the next write goes out as the new identity. A change of `api_url` can't be applied in place and reports `restart_required` for the entry.
-
-### A brokered App
-
-An App's private key is the App: whoever holds it can mint a token for every installation of the App. When the App is shared wider than one daemon (one organisation App and a daemon per team), or the key lives in an HSM or a KMS that doesn't release it to application hosts, the daemon shouldn't hold it. `app_api_url` names a broker the operator runs, which does.
-
-Only four calls authenticate as the App itself, with its JWT, and so need the key: the installation on a repository (`GET /repos/<owner>/<repo>/installation`, which also reports the installation's permissions), minting an installation token (`POST /app/installations/<id>/access_tokens`, with or without `repositories` and `permissions`) and the App itself (`GET /app`, for its slug). With `app_api_url` set, the client sends those four to the broker, in GitHub's shape, at the same paths under `app_api_url`, and sends everything else to `api_url` as before. The connection's `app_private_key` (and `bot_private_key`) is then a key of the daemon's own that the broker has registered, and `app_id` (and `bot_app_id`) is the JWT's `iss` the broker knows the daemon by, which need not be numeric. The JWT is otherwise the one GitHub takes (RS256, `iat` a minute back, `exp` nine minutes on); GitHub would refuse it, so the daemon's key on its own reaches nothing. A brokered App's writer and reader are named `App <id> via broker <app_api_url>`, so a changed broker shows as drift. `app_api_url` needs an App (`auth` `app` or a `bot_app_id`), and is an http(s) URL without credentials, a query or a fragment. A bot App on the same connection is brokered by the same broker.
-
-A brokered App asks for every installation token by repository: the token its calls on a repository go out with names that one repository (`{"repositories": ["<name>"]}`) and is cached per repository, not per installation, and git and fetch tokens name theirs as before. An installation shared by several daemons (one organisation App, a daemon per team) covers every team's repositories, so a token for the whole of it would reach them all. The broker verifies the daemon's JWT against the key it registered, refuses an installation lookup for a repository outside the daemon's set, and must refuse a token request that names no `repositories`, or names any outside that set, and an installation the daemon may not use; it makes each call it allows to GitHub with the App's own key. How it trusts a daemon is otherwise the operator's to decide. A refusal is answered as GitHub answers an App a repository it isn't installed on (404, or 403), which the connection test reports as `repo_unreachable` and a toolbelt call as GitHub saying no. Everything else the client builds on those four calls is unchanged: installation tokens cached until five minutes before they expire, so they are replaced before GitHub refuses them; git and fetch tokens scoped to one repository and to what the execution's operations need, and revoked at GitHub (`DELETE /installation/token`, signed in as the token) when the segment ends; doctor's account of the installation's permissions; and the App's bot, so the connection's own comments are `by_connection`. `githubtest.Broker` is a fake broker the tests run against. `init github --broker URL --broker-id ID --broker-key REF` writes such a connection, with `git` `bot`.
-
-A third `auth` mode, with a protocol of its own between daemon and broker (`{repositories, permissions}` in, a token, its expiry and permissions and the bot out), was the alternative. It would make every place that now works from the App's installation (scoping, permission capping, caching, doctor, the bot's identity) work again through a new token-source interface and a second code path, and it would need a protocol written and versioned. Emulating four GitHub endpoints is the smaller contract and leaves one code path for a local key and a brokered one; its cost is that the broker must answer those endpoints as GitHub does.
-
-A `github` extension entry (an ingress entry: `config.scope` must be the containing scope) has these fields:
+**Entry fields the reference doesn't list:**
 
 | Field | Meaning |
 | --- | --- |
-| `namespace` | Stable source identity (for example `github/github.com/owner/repo`). Also the correlation-key source. |
-| `repo` | The repository (`owner/name`). |
-| `tracker` | Optional shared tracker `{repo, namespace}` whose issues this repository's PRs reference as `owner/repo#N`. |
-| `track_issues` | Default true. False observes only PRs, comments, reviews and checks. |
-| `labels` | `claimed`, `scheduled`, `help`, `review`, `done`, `skip[]`, `require[]`. |
-| `closed_horizon_hours` | Default 1. How long after it closes an issue or PR stays observed by reconcile. |
-| `reconcile_seconds` | Default `settings.reconcile_seconds`, 1 to 31536000. This entry's reconcile interval. A longer one saves API budget and lengthens how long a lost webhook delivery stays lost, so set it only where push is healthy. Reconcile can't recover, at any interval, what GitHub no longer lists, what closed before its lookback, or the one-shot families doctor's `non_rederivable` check names. It takes effect when `serve` restarts. |
-| `branch_pattern` | Default `^agent/issue-(\d+)$`. `""` disables branch correlation. |
-| `preview_pattern` | Default `deploy-preview`. |
-| `projection` | `disabled`, `verify_seconds` (default 900) and `dry_run`. |
-| `webhook_secret` | Names a selected scope secret that verifies the entry's own webhook route. |
-| `base_branch` | The branch PRs target (default: the repository's). |
-| `no_checks_minutes` | Default 10; `-1` disables. How long a PR head with no checks waits before `github.checks.none`, and how long a head without a check the base branch requires is held before `github.checks.missing`. With `-1` such a head stays pending. |
-| `workflows` | Default none. The workflow files in `.github/workflows` (such as `release.yml`) that [`github.workflow.run`](../engineering-tools/#tool-operations) may start in the repository; any other is refused. |
-| `track_pull_requests` | Default false. Also observes everything about each PR (its state, comments, reviews, checks and conflicts) under the PR's own key, for a route that [claims pull requests](#pull-request-work). |
-| `acknowledge_issues` | Default false. Also observes the opening of each new issue under its own key, for a route that [acknowledges issues](#acknowledgement-work) from authors `admit` doesn't admit. Needs `track_issues`. |
-| `admit` | Who may start Work. `authors[]`: the GitHub author associations admitted (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN`, `NONE`, case-insensitive), or `"*"` for anyone; default `OWNER`, `MEMBER`, `COLLABORATOR`; an empty list is refused. `forks`: default false; true lets a `pull_requests` route claim PRs from forks. |
+| `admit` | Who may start Work. `authors[]` lists GitHub author associations (`OWNER`, `MEMBER`, `COLLABORATOR`, `CONTRIBUTOR` and so on), or `"*"` for anyone. The default is `OWNER`, `MEMBER` and `COLLABORATOR`, and an empty list is refused. `forks` (default false) lets a `pull_requests` route claim PRs from forks. |
+| `track_pull_requests` | Default false. Also observes every PR under a key of its own, for [pull request Work](#pull-request-work). |
+| `acknowledge_issues` | Default false. Also observes each new issue's opening under a key of its own, for [acknowledgement Work](#acknowledgement-work). Needs `track_issues`. |
 
-The entry also needs a `connection`. A route uses handler `github`, with optional config `{"claim": "issues"}` (the default), `{"claim": "pull_requests"}`, which claims [pull request Work](#pull-request-work), or `{"claim": "acknowledgements"}`, which claims [acknowledgement Work](#acknowledgement-work); `"drafts": true` lets a `pull_requests` route claim draft PRs as well, and `"authors": ["dependabot[bot]", "renovate[bot]"]` limits it to PRs those logins opened (compared without case), so a PR by anyone else falls through to the next route. A login the route names is admitted by name in place of `admit.authors` (a bot's association is `NONE`); `admit.forks` still holds.
+A few listed fields need more than a line:
 
-## Client and transport
+- **`tracker`** `{repo, namespace}` names a shared tracker whose issues this repository's PRs reference as `owner/repo#N`.
+- **`reconcile_seconds`** saves API budget when longer, but a lost webhook delivery then stays lost longer, so raise it only where push is healthy.
+- **`no_checks_minutes`** is how long a PR head without checks waits before `github.checks.none`, and one missing a check the base branch requires before `github.checks.missing`.
+  With `-1` such a head stays pending.
 
-The client enforces these rules:
+**A route** uses the handler `github` and takes this `config`:
 
-- Every API GET is conditional. A cached ETag makes an unchanged poll a 304 that does not count against the rate limit. The cache is in memory, so it starts cold after a restart.
-- The cache and the rate-limit pauses are kept per budget: an App's installation, across all its tokens and every client of the extension, or a plain token on its own. Credentials are identified by a digest only.
-- GitHub's ETag covers the request's `Accept`, `Authorization` and `Cookie` headers as well as the body, so a rotated token gets a different tag for an unchanged response. When a stored tag matches that digest, the client works out the tag for the current token from the cached body and still gets a 304. GitHub doesn't document this. If the digest stops matching, the client sends the stored tag and pays for a full 200, as it would with no cache.
-- A primary limit (`X-RateLimit-Remaining: 0` with its reset) or a secondary limit (`Retry-After`, or a "rate limit" message, which waits a minute) pauses that budget. Its calls then fail locally with `RateLimitError` until the limit lifts, including those of a token minted since and a signed fetch from the API host. A token's own revocation still goes out. A 403 with neither signal stays an ordinary error.
-- Lists follow `Link: rel="next"`. An unfinished listing is an error, never a short success.
-- App auth signs an RS256 JWT, looks up the installation and caches installation tokens until five minutes before they expire. A 401 invalidates the cached token and retries once. With `app_api_url`, the calls made with the JWT go to the broker instead ([a brokered App](#a-brokered-app)).
-- Writes (labels, comments, reactions) use the bot App when one is configured. Reads use the sign-in identity.
-- `GitToken` mints a token for git that is never cached: an installation token limited to one repository with `contents: write`, plus each further permission it is asked for (what the execution's granted operations need, [`github.git.credential`](../engineering-tools/#tool-operations)) and each the connection's `git_permissions` add, that the App's installation holds on the repository, from the bot App or else the sign-in App. It returns the token only once GitHub's git service accepts it for push: it asks for the receive-pack advertisement (`GET <web>/<repo>.git/info/refs?service=git-receive-pack`, the first request of `git push`, with the token as git sends it), and takes 401, 403 or 404 as the token still propagating, asking again after 0.25, 0.5, 1, 2, 4 and 8 seconds (`gitAcceptDelays`). A new installation token can be refused for push for a few seconds after GitHub mints it (`Permission to <repo>.git denied`), and git would take that as the push's answer. One still refused after the last is revoked and is `ErrGitTokenUnaccepted`; any other answer, or none, hands the token out as minted. Its caller revokes it with `RevokeToken` (`DELETE /installation/token`). On a token connection it is `ErrStaticToken` ([`github.git.credential`](../engineering-tools/#tool-operations)).
-- `GitIdentity` is that same App's bot user as git's author and committer (`GET /app` with the App's JWT for its slug, then `GET /users/<slug>[bot]` for the user id), looked up once; `ErrStaticToken` on a token connection.
+| Field | Meaning |
+| --- | --- |
+| `claim` | `issues` (the default), `pull_requests` or `acknowledgements`. |
+| `drafts` | With `pull_requests`, `true` claims draft PRs too. |
+| `authors` | With `pull_requests`, claims only PRs these logins opened, such as `dependabot[bot]`. A PR by anyone else falls through to the next route. Naming a login admits it in place of `admit.authors`; `admit.forks` still holds. |
+
+### A brokered App
+
+Whoever holds an App's private key can mint a token for every installation of the App.
+When several daemons share one App, or its key can't leave an HSM or KMS, a daemon shouldn't hold it.
+`app_api_url` names a broker you run that does.
+
+The daemon sends the calls that authenticate as the App to the broker, in GitHub's shape and at the same paths, and everything else to GitHub:
+
+- `GET /repos/<owner>/<repo>/installation`
+- `POST /app/installations/<id>/access_tokens`, always naming `repositories`, and sometimes `permissions`
+- `GET /app`
+
+`app_private_key` and `bot_private_key` are then the daemon's own keys, which the broker has registered, and `app_id` and `bot_app_id` the IDs it knows the daemon by, which needn't be numeric.
+They go in the `iss` of an RS256 JWT.
+GitHub would refuse that JWT, so the daemon's key on its own reaches nothing.
+
+The broker must:
+
+- verify the JWT against the key it registered;
+- refuse a repository or installation the daemon may not use;
+- refuse a token request that names no `repositories`, or any outside the daemon's set, because the App's installation may cover other teams' repositories;
+- make each call it allows with the App's own key, and answer as GitHub does.
+
+It refuses as GitHub does for a repository the App isn't installed on (404 or 403), which the connection test reports as `repo_unreachable`.
+`init github --broker URL --broker-id ID --broker-key REF` writes such a connection.
+
+**Decision: the broker emulates GitHub.**
+A token protocol of our own would have needed its own versioning, and a second path for scoping, caching, doctor and the bot's identity.
+The cost is that the broker must answer these endpoints as GitHub does.
+
+## Rate limits
+
+- **An unchanged poll is free.**
+  Reads are conditional, and GitHub doesn't count an unchanged answer against the limit.
+  The cache is in memory, so a restart starts cold.
+- **A limit pauses only its own budget.**
+  A budget is an App's installation, across all its tokens, or a plain token.
+  Calls on it fail locally until the limit lifts, except a token's own revocation.
+- **An unfinished listing is an error**, never a short success.
 
 ## Git as the bot
 
-A connection's `git` is who git works as in the runs of its repositories' Work: `owner` (the default) leaves the operator's own credentials and identity, and `bot` works as the App. `bot` needs an App (`auth` `app` or a `bot_app_id`); the connection validator refuses it on a token connection without one.
+A connection's `git` says who git works as in runs on its repositories: `owner` (the default) is you, with your own credentials and identity, and `bot` is the App, which `bot` therefore needs.
+A binding's own `github` connection decides, else the repository entry's.
 
-The extension does this through the generic run environment hook (`extension.RunEnvironment`, protocol `run.environment`; see [extension protocol](../extension-protocol/)), with nothing in an executor or the core that knows about GitHub. `Tools.RunEnvironment` binds the run's Work as a toolbelt call would (its issue's repository, else the scope's only one, else the repository its binding's `git` resource names on its `github` connection when the scope registers none: [which repositories a Work may use](../engineering-tools/#which-repositories-a-work-may-use)). The connection that decides is the binding's own `github` connection (`RunEnvironmentRequest.Connection`, built by `Writers` as for a binding's writes) when it names one, else the repository's entry connection; a binding naming none, the entry's, or one of another type uses the entry's. When that connection has `git` `bot`, it returns this layer:
+With `git` `bot`:
 
-- `credential.helper` set empty, through `GIT_CONFIG_*`. The empty entry clears the helpers git would otherwise ask (the operator's keychain or `gh`), so git signs in only through the toolbelt's [git transport](../toolbelt-management/#git-transport). The host signs git's requests in itself, through the operations serving git credentials that the binding is granted: for GitHub, [`github.git.credential`](../engineering-tools/#tool-operations). The token never enters the run.
-- `commit.gpgsign` and `tag.gpgsign` off, because the operator's key isn't the bot's.
-- The git transport for the connection's web host: the `url.open-conduit::https://<host>/.insteadOf`, `alias.remote-open-conduit` and `protocol.open-conduit.allow` entries that make `https` remotes there go through `os git-remote`.
-- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL` set to `GitIdentity`.
+- **The token never enters the run.**
+  Git's `https` remotes go through the toolbelt's [git transport](../toolbelt-management/#git-transport), where the host signs requests in.
+  Your credential helpers are cleared, so git can't use your own login instead.
+- **A token is narrow and short-lived.**
+  It covers one repository, with `contents: write`, what the run's granted operations need and any `git_permissions` you add, and is revoked when the segment ends.
+  It is handed out once GitHub's git service accepts it for push, because a new token can be refused for a few seconds.
+- **Commits are the App's.**
+  Its bot user is author and committer, and signing is off, because your signing key isn't the bot's.
 
-Every other run of a Work the extension can bind (`git` `owner`, including one whose binding's own connection leaves `git` unset while the entry's sets `bot`) gets only a credential helper for the connection's web host, `credential.https://<host>.helper` set to `TokenHelper`: it answers git's `get` with the run's `GH_TOKEN`, else `GITHUB_TOKEN` (a binding's personal access token), and says nothing when it has neither, so git goes on to its next helper. Git asks the operator's own helpers first, so on the host it is a fallback; in a container, which has none, it is how a static token reaches the repository. The Claude Code executor used to set this helper itself; it now names no code host. A run the extension can't bind gets nothing. [`github.git.credential`](../engineering-tools/#tool-operations) mints from the same connection, taken from the call's `Authority.Connection`, so the token and the identity come from the same App. A failed identity lookup, or a binding connection `Writers` can't build (another `api_url`), fails the run before it starts (`run environment unavailable`). Doctor's `github-git-bot` check warns when a git workspace binding in such a scope isn't granted `github.git.credential`, so every push is refused, or pushes over SSH, which skips the transport. `init github` grants it to every binding it writes with a git workspace, through the `@github.workspace` [toolset](../toolbelt-management/#toolsets).
+Otherwise the run gets a helper that offers git its `GH_TOKEN`, else `GITHUB_TOKEN`.
+Git asks your own helpers first, so on the host it is a fallback, and in a container it is how a personal access token reaches the repository.
+
+A run whose git identity can't be looked up fails before it starts (`run environment unavailable`).
+Doctor's `github-git-bot` warns when a git workspace binding isn't granted `github.git.credential`, or pushes over SSH, which skips the transport.
+`init github` grants it.
 
 ## Ingress and canonical identity
 
-`Spec` declares one recoverable family per observed state. Only `github.delivery`, the raw webhook delivery (the trigger input for webhook jobs), is non-re-derivable, and it declares its loss limitation.
+Push and reconcile normalize the same way, so a change seen by both is [one Event](../event-ingress/).
 
-| Families | Item | Correlation |
-| --- | --- | --- |
-| `github.issue.open`, `github.issue.closed` | `issue/N` | `issue/N`, or `issue/N/generation/reopen-<event id>` after a reopening |
-| `github.pull_request.open`, `.closed`, `.merged` | `pr/N` | The tracker issue the PR belongs to, else `pr/N` |
-| `github.comment.human`, `.bot`, `.agent` (conversation, inline and review; `kind` in the payload) | `issue/N/comment/ID`, `pr/N/comment/ID`, `pr/N/review_comment/ID`, `pr/N/review/ID` | Their issue or PR's key |
-| `github.checks.pending`, `.passed`, `.failed`, `.none`, `.missing` | `pr/N/checks` | The PR's key |
-| `github.pull_request.conflicts` | `pr/N/conflicts` | The tracker issue the PR belongs to, else `pr/N` (a PR with no issue is observed only with `track_pull_requests`) |
-| Issue opening copies (`acknowledge_issues`): `github.issue.open` | `issue_ack/N` | `issue/N/ack` |
-| PR copies (`track_pull_requests`): every PR family above | `pull_request/N`, `pull_request/N/comment/ID`, `pull_request/N/review/ID`, `pull_request/N/review_comment/ID`, `pull_request/N/checks`, `pull_request/N/conflicts` | `pull_request/N` |
+| Events | Keyed to |
+| --- | --- |
+| `github.issue.open`, `.closed` | The issue, `issue/N`, or its generation after a reopening |
+| `github.pull_request.open`, `.closed`, `.merged`, `.conflicts` | The tracker issue the PR belongs to, else `pr/N` |
+| `github.comment.human`, `.bot`, `.agent` (conversation, inline and review) | Their issue's or PR's key |
+| `github.checks.pending`, `.passed`, `.failed`, `.none`, `.missing` | The PR's key |
+| `github.delivery` | The raw webhook delivery, for webhook jobs. It can't be read again, so one missed is lost. |
 
-Push and reconcile share one normalizer. The observation version hashes the whole normalized envelope (type, key, occurrence time, payload). Equal external state from either transport therefore has the same version and delivery ID (`item@version`), and B02 deduplication keeps the first accepted envelope. Any difference is a new version, so the runtime's canonical-identity check can never wedge a source. Types name observed state, not webhook actions, because reconcile sees state. Author class is in the type, so a Wait can filter out agent and bot notes without a payload predicate.
+- **An event type names a state, not a webhook action**, because reconcile sees only states.
+- **Projection never feeds back.**
+  An issue's Event leaves out comment counts, update times and status labels.
+- **A PR belongs to one issue.**
+  It is found from the branch (`branch_pattern`) first, then from a closing or reference keyword in the PR's body.
+  A shared tracker accepts only `owner/repo#N`.
+  A reference to a missing or transferred issue leaves the PR under its own key.
+- **A reopened issue is a new generation**, with Work of its own that is linked to the old.
+  If the earlier generation's Work is still active, it hears the close and winds down.
+  A PR stays with the generation current when it was created.
+- **A push doesn't make old feedback new.**
+  An inline comment is observed on the commit it was made on, and a review carries no commit, because GitHub moves both when the PR's head moves.
+- **A review is news once.**
+  An edited review is marked as such and not delivered again, and a dismissed one isn't observed.
+  Nor is a review without a body, since GitHub wraps every inline comment in one.
+- **One conflicting head is one Event**, however often its base moves.
+  A PR that is only behind its base isn't reported.
 
-Issue and PR payloads carry the author's `author_association` and `by_connection`, which admission reads, and `author_permission` when the association alone wouldn't admit a person (not a bot) to an open issue or PR but `COLLABORATOR` would; a PR's also carries `author_type` and `fork`, true when its head is in another repository or its head repository is gone (GitHub reports a deleted fork's head repository as null). Adding them changed every issue and PR observation's identity once, on upgrade: existing Work skips a repeated `github.issue.open`, and a PR's own Work hears its PR once as changed.
+`track_pull_requests` and `acknowledge_issues` observe a second copy of a PR, or of an issue's opening, under a separate key, so that Work can own the copy without taking the original's key from other Work.
+An opening is not copied when it is more than 72 hours old, so turning acknowledgements on doesn't thank the authors of old issues, or when its author's permission couldn't be read, so a private member isn't taken for an outsider.
 
-A comment's payload names its author but not what they are to the repository. The version hashes the payload, so adding it would hand every existing comment to its agent again on upgrade, and again whenever an author's association changed. The ingress keeps it apart instead, in the KV namespace `github.commenters` (`Commenters`): one record per entry and login for each person `admit.authors` admits, with their `author_association` and, when that alone wouldn't admit them, their repository permission. It is written before the comment can be accepted, so a restart between acceptance and routing loses nothing, and the route reads it from memory. A permission is read only for a comment not accepted yet, so later scans of it read nothing, and each read is spent from the scan page's budget. Each new comment brings its author's record up to date, and someone no longer admitted has theirs deleted, so the records number the people admitted and not everyone who comments. A permission read that fails admits no one until their next comment. With `"*"` nothing is recorded.
+### Push
 
-The issue payload deliberately omits `updated_at`, comment counts and the projected status labels. Comments and status projection therefore never create issue observations, and projection cannot feed back into itself. The claim label is included, because admission reads it. Lifecycle recurrences stay distinct because `closed_at` and the reopen generation change with each close and reopening. This is a deliberate application of B03's recurrence rule. Comments, reviews, PR heads and check runs carry their own occurrence identity (`updated_at`, head SHA, run IDs).
+The signature is verified before the body is parsed.
+Without a webhook the daemon runs on reconcile alone, which costs latency, and raw deliveries.
 
-An inline comment is observed where it was made: its `commit_id` and `line` are GitHub's `original_commit_id` and `original_line`. GitHub moves `commit_id` and `line` to follow the PR's head, so a push would otherwise be a new version of an unchanged comment and hand it to the Work as news again. A reply in its thread is its own item and leaves the comment's version alone. Adding this changed the identity of every inline comment observed after a push once, on upgrade: Work still open then hears each such comment one last time. An edit that bumps `updated_at` is still a new version; routes skip it as not news.
+| Answer | When |
+| --- | --- |
+| 202 | Every entry the delivery is for has durably accepted it. The body is `{"entries": n, "duplicate": bool}`. |
+| 400 | It isn't a well-formed GitHub delivery. |
+| 401 | The signature is wrong. |
+| 413 | The delivery is over 10 MiB. |
+| 421 | No entry is for the delivery's repository. |
+| 422 | The delivery is invalid and always would be. |
+| 503 | An entry didn't accept it, or the secret is unavailable. |
 
-A review is news once. A dismissed review isn't observed, whether its webhook or a scan finds it: dismissing changes only its `state`, and its feedback no longer stands. GitHub's REST API gives a review no edit time, so its payload can't say that its text was changed. The ingress keeps what each review said first in the KV namespace `github.reviews` (a digest of the payload and its delivery), written before the review can be accepted. A version that differs from one already accepted is marked `edited`, and routes and waits skip it as they do an edited comment. A first version that was never accepted, because its scan page failed for example, doesn't count: the review as it now stands is delivered.
+**A managed webhook.**
+With `manage_webhook`, the entry's repository hook is written when the daemon starts, then compared every five minutes and rewritten if it was disabled or its URL, events, settings or secret differ.
+A rotated secret therefore reaches GitHub within about five minutes, or on a restart.
 
-A review payload carries no `commit_id`. GitHub moves a review's `commit_id` to the PR's new head when a force-push drops the commit it was submitted on, and a review has no `original_commit_id`, so a force-push would otherwise be a new version of an unchanged review and hand it to the Work as news again. Dropping it changed the identity of every review once, on upgrade: Work still open then hears each of its PR's reviews one last time.
+### One webhook for a connection
 
-**Transferred issues.** GitHub answers 301 for an issue moved to another repository. The client reads that as the 410 of a deleted issue, so it is gone from this repository everywhere: a PR that names it (`Refs #N`, `agent/issue-N`) is correlated by its own key, and projection stops. A renamed repository answers 301 for all its issues, which are not gone, so the client asks for the repository too and keeps the 301 when that has moved.
+A GitHub App or an organisation has one webhook for all its repositories.
+Point it at `POST /github/<connection>`, which is served when the connection's `secret_refs` name a `webhook_secret`.
+The entries then need no secret of their own.
 
-**Reopen generations (B04).** An issue's generation is the latest `reopened` event at or before the observation time: the issue's current state, a comment's creation time, or the creation time of the PR that references it. This depends only on immutable history, so push and reconcile agree. An open issue whose `state_reason` is not `reopened` needs no history read. Old keys stay with the terminal owner. The first observation of a new generation creates successor Work, and its payload names the previous generation as `predecessor` (opaque lineage). A reopened issue always starts a new generation. If the previous generation's Work is still active, it receives the close as input and winds down. PR keys are not generation-qualified: a PR correlates with the issue generation current when it was created.
+- **Each delivery goes to every entry of the connection for its repository.**
+  If one entry fails, the rest are still tried and the answer is 503.
+  GitHub doesn't redeliver on its own; redeliver by hand or through the API, and entries that had accepted it ignore the repeat.
+- **The config stays the only list of repositories.**
+  A delivery for another repository, or an App event without one such as `installation`, is answered 421.
+  The `github` check counts them, and the extension's log has each as `github delivery for no configured entry`.
+  The App's own ping is acknowledged.
+- **`manage_webhook` does nothing here.**
+  The `github` check warns `manage_webhook_ignored`.
 
-**PR attachment.** A PR, and every comment, review and check on it, is keyed to its tracker issue. The issue is found from the branch pattern first, then from a closing or reference keyword in the PR body. A shared tracker accepts only `owner/repo#N` naming it. Deriving the key deterministically means no route has to attach keys, and PR state changes reach the issue's Work directly. A reference to a missing issue falls back to `pr/N`.
+### Reconcile
 
-**PR copies.** With `track_pull_requests`, every observation of a PR (its state, comments, inline comments, reviews, checks and conflicts: every item under `pr/N`) is emitted twice: once under the key above, and once more, with the same type and payload, under the PR's own key `pull_request/N`, with the item's `pr/` replaced by `pull_request/`. The copy is built from the original, so push and reconcile agree on it in the same way. An issue's Work owns the issue key and the PR's Work owns the PR's key, so each hears the PR's news without either taking a key from the other. Every PR family is copied alike, so the extension never decides which of a PR's events matter to whoever consumes them; nothing of an issue's is copied. Copies sort after every original, and a PR's copy before its comments' copies.
+A scan reads open issues and PRs, those closed within the horizon, and recent comments, so its cost follows recent activity and not the repository's history.
 
-**Issue opening copies.** With `acknowledge_issues`, the first open generation of each issue is emitted a second time, as `github.issue.open` under the key `issue/N/ack` (item `issue_ack/N`). The copy carries only what the opening fixed (the repository, number, title, URL, creation time and the author with their association, permission and `by_connection`), so a label, body or assignee edit is the same version and nothing new; push and reconcile agree on it as on the original. A reopening isn't copied, so a reopened issue isn't acknowledged again. Two things are never copied: an issue opened more than 72 hours (`AckWindow`) before it was observed, so turning acknowledgements on, or a reconcile after a long outage, doesn't thank the authors of old issues; and an opening whose author's permission read failed, so a private org member isn't taken for an outsider. The next observation, once the read succeeds, copies it.
-
-**Push.** `VerifyDelivery` checks `X-Hub-Signature-256` (HMAC-SHA256, constant time; an empty secret never verifies) before parsing. It wraps GitHub's event name and delivery GUID, which travel in headers, into the Delivery body (`application/vnd.open-conduit.github-delivery+json`). `RoutedHandler` (and `WebhookHandler`, its one-entry form) maps outcomes to HTTP statuses: 202 only after every entry the delivery is for durably accepted it, with a receipt `{"entries": n, "duplicate": bool}` (`duplicate` when every entry had already accepted it, a redelivery); 401 for a bad signature, before any entry sees the delivery; 421 Misdirected Request when no entry is for it; 503 when an entry didn't accept it; and 422 when the only refusals were that it is invalid, and always would be. An entry's own route (`POST /github/<scope>/<entry>`) answers 421 for a delivery about another repository rather than acknowledging and dropping it. The ping a repository hook sends carries its repository and is acknowledged like any delivery for it. The package declares the largest delivery the host carries (`webhook_max_bytes`, 10 MiB, the host's bound; GitHub sends up to 25 MiB), and the host answers a larger one 413 before it reaches the extension ([webhook bodies](../extension-protocol/#flow-control)). The listener and tunnel that expose it are described in [operator setup](../operator-setup/#webhooks-tunnels-and-reconcile-only-operation). Without them the daemon runs reconcile-only, which loses only latency.
-
-**A managed webhook.** With `manage_webhook`, the entry's repository hook is written once when the daemon starts, then compared every five minutes, and written again when its URL, events or settings differ, when it is disabled, or when the entry's secret is no longer the one written. GitHub never shows a hook's secret, so the comparison is with a digest of the last one written, held in memory only; that is why a start always writes. A rotated secret therefore reaches GitHub within five minutes, or on a restart.
-
-**One webhook for a connection.** A sender with one URL for everything (a GitHub App's webhook, an organisation's hook) points it at `POST /github/<connection>`, mounted when the connection's `secret_refs` name a `webhook_secret`. It is verified once with that secret, so the entries don't need the sender's secret, then delivered to every entry of the connection whose `repo` is the delivery's `repository.full_name`, each its own source, one after another. Every entry is tried even when one fails; any failure answers 503, and GitHub's redelivery (by hand or the API: GitHub doesn't redeliver on its own) completes the rest, the entries that had accepted it deduplicating on their source and the delivery GUID. A delivery about a repository no entry is for, and an App-level event without one (`installation`, `installation_repositories`), is answered 421: the config stays the only list of repositories. The App's own ping, which has no repository, is acknowledged 202 so the App's settings show the URL works. The entries share one read memo for the delivery, so a pull request's linked issue, say, is read once rather than once for each. An entry with `manage_webhook` on such a connection has no repository hook managed, since the App's webhook already delivers its repository, and the `github` check warns `manage_webhook_ignored`. Each delivery a route (an entry's or a connection's) answers 421 is in the extension's log (`github delivery for no configured entry`, with the route, event and repository) and counted in the `github` check: `POST /github/<connection>: N deliveries for no configured entry (answered 421), the last <event> for <repository> at <time>`.
-
-Push makes read-only service calls for generation history, PR details and aggregate checks, and no coordination writes. When check runs are refused (a fine-grained token cannot hold Checks), the aggregate uses the head's Actions workflow runs, else statuses only (see [engineering tools](../engineering-tools/#checks-timing)). A review without a body, or one that was dismissed, is never observed. GitHub wraps every inline comment and reply in one, the agent's own included, so observing it as a human comment would wake waiting agents in a loop. Check events re-read the aggregate state of each open PR whose head is the delivery's commit, exactly as reconcile evaluates it. A status event finds its PRs through `commits/{sha}/pulls`.
-
-**Reconcile.** GitHub has no snapshot token. A generation lists the open issues, then the closed issues, then the same for PRs, and then the repository's conversation and inline comments updated within the horizon, so its cost follows the open items and recent activity rather than the repository's history:
-
-- **Open items** are listed oldest first. One opened during the scan lands after the cursor, one closed during it is picked up by the closed listing, and a deletion can only skip one.
-- **Closed items** are listed most recently updated first and observed only if they closed within the horizon. The listing stops at the first item last updated before the horizon (an item closes no later than its last update); GitHub filters the issue listing by `since` as well. The horizon runs from `closed_at`, so a comment on a long-closed item doesn't bring it back.
-- **A close during the scan.** A closed item the open listing already observed in this generation is left to the next one, so no item has two versions in one generation (the runtime refuses that).
-- **The horizon** is `closed_horizon_hours` before the generation starts, or, when the last completed generation began earlier than that, that generation's start, at most 168 hours back (or two of the entry's `reconcile_seconds`, when that is longer). So steady 15-minute scans look back an hour, and a stretch of failed scans loses no close made meanwhile. The generation ID (`gen-<start>-<horizon>`) carries the horizon, so every page reads the same window; a generation or cursor from an earlier version restarts.
-
-Reviews and checks are read for each listed PR. Each open PR that belongs to an issue (every open PR, with `track_pull_requests`) is also read on its own, because only that read carries `mergeable` and GitHub sends no webhook when a PR picks up conflicts (the base branch moving under it). When GitHub says it cannot merge, the PR is `github.pull_request.conflicts`. The payload names the head commit and the base branch but not the base's commit, and the occurrence is the head's commit time, so one conflicting head is one observation however often the base moves after it; a new head that still conflicts is a new one. A `pull_request` delivery that already carries `mergeable: false` observes the same. A PR that is only behind its base is not observed.
-
-Each `Reconcile` call is one bounded page. The cursor is `phase:page:offset` (phases `open_issues`, `closed_issues`, `open_pulls`, `closed_pulls`, `comments`, `review_comments`), and a call stops after 25 detail reads or 10 seconds. `Complete` certifies that every listing was read to its end in this generation. A rate limit, a refusal (401, or 403 such as for a shared tracker the App can't read), a renamed repository, a failed connection or a failed listing returns an error, so no absence is inferred. Any other failed read is one item's: the issue, PR or comment, or the PR's reviews, checks or conflicts (`pr/N/review`, `pr/N/checks`, `pr/N/conflicts`), is named in the page's `Unread` with GitHub's answer and the scan carries on, so the rest is published and the source says what it is missing ([event ingress](../event-ingress/)). A PR whose issue can't be read is left unread rather than observed under its own key, which would part it from its issue's Work. The checkpoint waits for a generation that reads everything, so the horizon reaches back over the gap. A push that meets such a failure still answers 503, so a redelivery can try again, and reconcile recovers what it carried. A rate limit fails the page as `rate_limited` and an HTTP failure as `http_<status>`, each with GitHub's own message, so the host records the cause with the scan failure ([event ingress](../event-ingress/)); any other failure stays unauthored and its text goes to the extension's log.
-
-Items that age out of the horizon become generic `core.ingress.absent`, which the route ignores. A false absence caused by a mid-scan deletion is therefore harmless, and the next generation re-observes the item under its original delivery identity.
-
-The runtime publishes a generation's changes in lexical item order. Items nest under their issue or PR, so a newly observed issue (which may create Work) precedes the comments that become its input.
-
-Two safety nets restart a generation by returning an exhausted partial page: a generation older than six hours, or a page that keeps being re-requested after a successful answer (the runtime rejected it).
+- **The horizon reaches back over failed scans.**
+  It is `closed_horizon_hours`, or back to the start of the last complete scan when that is earlier, up to 168 hours (or two `reconcile_seconds`, when longer).
+- **One unreadable item doesn't stop the scan.**
+  The rest is published and the source reports what it is missing.
+  A PR whose issue can't be read is left out, because observing it under its own key would part it from its issue's Work.
+- **Anything wider fails the page**, so nothing is wrongly reported absent.
+  Doctor shows `rate_limited` or `http_<status>` with GitHub's message.
+- **Some things are out of reach**: what GitHub no longer lists, what closed before the horizon, and raw deliveries.
 
 ## Route policy
 
-Handler `github` reads only the detached Event, Scope and Work. It finds its extension entry in the scope metadata by namespace.
+**An issue is claimed** when all of these hold:
 
-- **Unowned issue observations** create `github.issue` Work only when the issue is admitted:
-  - The issue is open.
-  - It has no skip label.
-  - It has a required label, if any are configured.
-  - It does not carry the claimed label, unless it is a reopened generation. A claimed issue with no Work belongs to another owner, which keeps a single owner across Open Conduit instances while the label is on. An issue whose Work is held for admission doesn't carry it, so only its Work's key protects it, and that key is local to one instance.
-  - Its author is admitted: the payload's `author_association` is one of `admit.authors`, its `author_permission` is `admin`, `maintain` or `write` and `admit.authors` names `COLLABORATOR`, or the payload's `by_connection` is true. GitHub reports a member whose org membership is private (its default) as `CONTRIBUTOR` to an App, so the normalizer reads such an author's repository permission (`GET /repos/{repo}/collaborators/{login}/permission`, which metadata read allows), for an open issue or PR, once per login per push or scan, each read spent from the scan page's budget; a read that fails leaves `author_permission` out, failing closed. That is how an agent's `github.issue.create` follow-ups are admitted: the normalizer sets it when a `Bot` author's login is the bot this connection's writes go out as (`Client.WriterBot`: the bot App, else the sign-in App, looked up once and cached per scan). Any other bot is refused, whatever its body says, because Dependabot release notes or a workflow posting as `github-actions[bot]` carry outside text; a token connection has no bot of its own, and its token's user normally passes `admit.authors`. An identity that can't be resolved leaves `by_connection` false, failing closed until a later observation resolves it. A missing association is refused. The labels are checked first, so a trace names a skip label before the author.
-  - Scheduled issues are claimed by the [`github-hold` route](../engineering-tools/#scheduled-holds), never by `github`.
-- **Existing Work** receives these as input: new human comments, reviews with a body, other Works' agent comments, closes, merges, completed checks (passed, failed, none and missing required checks) and merge conflicts.
-- **Spent retries.** A comment or review by a person `admit.authors` admits, by the same rule as an issue's author, gives Work whose automatic retries are spent a fresh retry budget (`RouteDecision.Renew`, [retries](../execution-scheduling/#outcomes-handoff-and-retry)), so it starts an attempt. This holds for an issue's Work, a PR's own and Work without an issue that opened the PR. Anyone else's comment is still input, but waits for a manual retry, as do agents' comments, checks and merges.
-- **Edited comments.** A comment edited before Open Conduit first saw it (no push, and the author fixed a typo before the next reconcile) is a new comment. Each comment is delivered once, in the first version accepted: any other version (the Event's `Revises`) is not, even when a late webhook brings the original after its edit. A comment on a PR that is later linked to an issue is new to that issue's Work.
-- **Kept in the history, never delivered:** this Work's own comments and reviews, and the opening of a PR whose body carries its mark and whose head is the issue's branch in the repository itself (`deliver: none`), so a person can see what the Work said and made. A mark can be copied, so the page shows a comment as the Work's only when the outbox holds that comment as one the Work posted; any other is shown as its author's.
-- **Never delivered:** edits of comments already seen, unmarked bot comments, this Work's own notes, open-state updates, pending checks and absence. That holds while the Work waits: what doesn't wake a waiting Work reaches it as context at its next turn only when it is input this list would deliver.
+- It is open, has no skip label, and has a required label if you configured any.
+- It doesn't carry the claimed label, unless it was reopened.
+  A claimed issue with no Work here belongs to another Open Conduit.
+- Its author is admitted.
 
-Labels influence only this claim decision. Work lifecycle never reads them.
+**An author is admitted** when any of these holds:
 
-A route with `claim` `issues` never takes input for a PR's Work, so the two can share a scope in either order. Any `github` route takes the news of a PR that Work without an issue opened ([below](#prs-that-work-without-an-issue-opened)).
+- Their association is one `admit.authors` names.
+- They can write to the repository and `admit.authors` names `COLLABORATOR`.
+  GitHub reports a member whose org membership is private as `CONTRIBUTOR`, so the extension reads their permission.
+- They are the bot this connection writes as, which is how issues an agent files are worked.
+
+Any other bot needs `admit.authors`, or a route's `authors`, to let it in, whatever its text says, because release notes and workflow output carry outside text.
+An identity or permission that can't be read never admits its author.
+Scheduled issues are claimed by the [`github-hold` route](../engineering-tools/#scheduled-holds) instead.
+
+**Work that owns an issue hears** new human comments, reviews with a body, other Works' agent comments, closes, merges, finished checks and merge conflicts.
+It doesn't hear edits of comments already seen, unmarked bot comments, its own notes, pending checks or updates to something still open.
+A comment edited before Open Conduit first saw it is a new comment.
+
+**Its own comments, and its PR's opening, stay in its history** without being input.
+A marker can be copied, so a comment is shown as the Work's only when the Work's own record says it posted it.
+
+**A comment can restart Work whose retries are spent**, if its author is a person `admit.authors` admits ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
+Anyone else's comment is still input, but waits for a manual retry.
+
+**Labels decide only this claim.**
+Work's lifecycle never reads them.
 
 ### Pull request Work
 
-A route with `{"claim": "pull_requests"}` claims each open PR as its own `github.pull_request` Work, owning the PR's key `pull_request/N`. What that Work does is up to the route's binding and its playbook; a review bot is one use ([recipe](../../guides/github-bot/#a-review-bot-for-every-pr)). The route reads only PR copies, so it needs an entry with `track_pull_requests`; otherwise its trace reason says so.
+A route with `{"claim": "pull_requests"}` gives each open PR `github.pull_request` Work of its own, which owns `pull_request/N`.
+What it does is up to the binding and its playbook; a [review bot](../../guides/github-bot/#a-review-bot-for-every-pr) is one use.
+It needs an entry with `track_pull_requests`, and the route trace says so when it is missing.
 
-- **Unowned PR copies** create Work for a `github.pull_request.open` copy of an open PR that isn't a draft (with `drafts`, a draft too), isn't from a fork (unless `admit.forks`) and, when the route lists `authors`, was opened by one of them, who is admitted by being named ([dependency upgrades](../../workflows/dependency-upgrades/) uses this for Dependabot and Renovate); otherwise its author is admitted by the same rule as an issue's. A draft is claimed when it is marked ready, because that is a new observation of the open PR. A PR that belongs to an issue another Work owns is claimed all the same: the keys differ.
-- **A PR's Work** receives what an issue's Work hears of its PRs (the merge or close, completed checks, merge conflicts, new human comments and reviews with a body, and comments from other Works' agents), and new versions of the open PR (a push, or a change of title, body or draft state) as well. Its own comments, reviews and replies carry its Work in the marker and are never delivered, nor are edits of comments already seen, unmarked bot comments and pending checks.
-- **Lifecycle.** Each pass is an Execution. Between passes the agent parks with `github.wait`, and needs no condition: what wakes an issue's agent (comments, check results, conflicts, the merge or close) and a push to its PR wake it, and another agent's comment wakes it through the same peer dependency an issue's agent has ([waits](../engineering-tools/#waits)). Its `ignore` drops news its role doesn't act on: a reviewer ignores `conflicts`, which are the author's to resolve, and re-reviews on the push that follows. Nothing is posted for the wait. The agent ends the Work when the PR merges or closes.
+- **Claimed:** an open PR that isn't a draft (unless `drafts`), isn't from a fork (unless `admit.forks`), and whose author the route's `authors` names or, when it has none, `admit` admits.
+  A draft is claimed once it is ready for review.
+  A PR whose issue has Work is claimed all the same.
+- **Heard:** what an issue's Work hears of its PRs, and also pushes and changes of title, body or draft state.
+- **Waiting:** between passes the agent calls `github.wait`, with no condition needed.
+  Its `ignore` drops news its role doesn't act on.
+- **Not claimed again:** a PR reopened after its Work completed, because the completed Work keeps the key.
 
-The agent reads which PR its Work is for from `github.context` (`pr`, `pr_url`, `repo`), and the PR operations default to its repository; it never sees the key. The projector leaves a PR's Work alone: it has no issue to label.
+The PR operations default to the Work's PR, and nothing labels it.
 
 ### PRs that Work without an issue opened
 
-Work that owns no issue (a Slack thread, a job, child Work) can open a PR with `github.pr.create` ([code work without an issue](../engineering-tools/#code-work-without-an-issue)). The tools then accept `github.pull_request.owned` for that Work, and every `github` route, whatever it claims, handles it and the PR's news before its claim rules:
+Work that owns no issue, such as a Slack thread's or a job's, can open a PR with `github.pr.create` ([code work without an issue](../engineering-tools/#code-work-without-an-issue)).
+The PR becomes that Work's, and its merge, close, conflicts, finished checks and new comments reach the agent that opened it, on the binding it already runs on.
 
-- **The attachment.** A `github.pull_request.owned` Event is matched only for the Work it names (`work_id`), only from the namespace its payload names and only when that entry is in the scope; an issue's, a PR's own and an acknowledgement's Work are skipped. The match attaches the PR's key `pr/N` with `deliver: none`, so the Event is in the Work's history without being input: the turn that opened the PR may still be running. The family is sealed, so no executor can emit it.
-- **The news.** Work of a kind that isn't this extension's and that owns a `pr/N` key hears that PR's merge, close, conflicts, completed checks, new human comments and reviews with a body, and other agents' comments, as an issue's Work hears its PRs. Pushes and other open-state updates, edits of comments already seen and its own notes are not delivered. Matches use `deliver: current`, so the input is queued on the binding the Work runs on, not the route's: the agent that opened the PR answers, whichever route took the Event. The Work's display is left as it is.
-- **What the scope needs.** A `github` entry for the repository (`track_issues: false` when the repository's issues aren't used) and at least one `github` route, so its Events are routed; the route's binding is not used for this news. A PR keyed to a tracker issue (from an `agent/issue-N` branch or a body that links the issue) belongs to that issue's Work instead, which is why `github.pr.create` refuses both for Work without an issue.
+- The scope needs a `github` entry for the repository and at least one `github` route, whatever it claims.
+  Set `track_issues: false` when the repository's issues aren't used.
+- No executor can claim a PR this way itself, because only the tools can publish the Event that assigns it.
+- A PR that belongs to a tracker issue goes to that issue's Work, so `github.pr.create` refuses an issue's branch or link here.
 
 ### Acknowledgement Work
 
-A route with `{"claim": "acknowledgements"}` claims the opening copy of a new issue whose author `admit.authors` doesn't admit as `github.issue.ack` Work, owning `issue/N/ack` and never the issue's key `issue/N`. It is the inverse of an issues route's author rule; a recipe that thanks the author with a shell binding is in [acknowledge outside issues](../../workflows/acknowledge-issues/). The route reads only opening copies, so it needs an entry with `acknowledge_issues`; otherwise its trace reason says so.
+A route with `{"claim": "acknowledgements"}` claims the opening of a new issue whose author `admit.authors` does **not** admit, as `github.issue.ack` Work.
+Use it to thank outside authors ([recipe](../../workflows/acknowledge-issues/)).
+It needs an entry with `acknowledge_issues`.
 
-- **Skipped, with a reason in the route trace:** an author `admit.authors` admits (by association, or by write permission with `COLLABORATOR`), so `"*"` acknowledges no one; any bot, this connection's own included; and any event that isn't an opening copy. Labels don't matter.
-- **One per issue.** Once the Work exists it takes no input: a re-observation of the copy (redelivery, reconcile), and everything else about the issue, is skipped as already acknowledged. The completed Work keeps `issue/N/ack`, so it is never claimed again.
-- **The issue stays free.** Issues and hold routes skip the copy, and the Work doesn't own `issue/N`, so the issue can be claimed by hand or by a widened `admit` afterwards. The projector reads only issue keys, so it leaves the issue's labels, reactions and notices alone for this Work.
-- **Tools.** `github.issue.view` and `github.issue.comment` default to the issue, and `github.context` returns `issue`, `issue_url` and `acknowledgement: true`. Operations that do an issue's work (PRs, uploads, holds) are refused with `acknowledgement`. A comment carries the Work's marker, so run history links the issue's Event, the Work, its Execution and the comment.
+- **Never for bots**, and labels don't matter.
+  The route trace gives the reason for each issue skipped.
+- **Once per issue.**
+  The Work takes no further input, and a reopened issue isn't acknowledged again.
+- **The issue stays free.**
+  The Work doesn't own the issue or touch its labels, so the issue can still be claimed later.
+- **It can read and comment on the issue.**
+  Operations that do an issue's work are refused with `acknowledgement`.
 
 ### Which scope routes an entry's events
 
-The runtime routes an Event in the scope of the entry that observed it, using that scope's routes and the routes it inherits from its ancestors. The handler also requires the entry to belong to that scope. So a route in another scope, including a child scope from an [included folder](../config-management/#included-folders), never sees a repository whose entry lives in the operator's main scope; inheritance runs only from parent to child. To claim such a repository's PRs from its own scope, give that scope its own `github` entry for the repository: its own `namespace`, `track_issues: false` and `track_pull_requests: true`, beside its `pull_requests` route. It polls the repository a second time, which costs little because every GET is conditional, and it needs its own webhook or runs reconcile-only. The simpler choice, when the binding may live in the repository's scope, is a second route and binding there.
+An entry's Events are routed only in the entry's own scope, by that scope's routes and those it inherits from its parents.
+A route in any other scope, including one from an [included folder](../config-management/#included-folders), never sees them.
+
+To claim the same repository's PRs from another scope, give that scope its own entry for the repository, with its own `namespace`, `track_issues: false` and `track_pull_requests: true`.
+It polls the repository again, which is cheap, and needs its own webhook or runs on reconcile alone.
+Where the binding may live in the repository's scope, a second route there is simpler.
 
 ## Projections and marked comments
 
-`Projector.Converge` (run by the daemon at most every five seconds) reads durable state: Work, attempts and outcomes in the extension's scope whose keys are in its namespace. When several generations share an issue, the live one wins.
+**Labels** follow the Work's state, and only the managed ones are touched.
+They are set again when the state changes, and every `verify_seconds` while the Work is live, which repairs drift.
 
-A pass reads the scope's live Work and the finished Work changed since its change cursor (`storage.LiveOrChanged`), not every Work ever made (#707). Finished Work is settled once its labels are applied and its outcome comments posted, and the cursor, kept in the projector's namespace, then moves past it (`storage.NextChangeCursor`). It stays `storage.ChangeLag` (a minute) behind the latest change the pass read, so a change committed just after the read is read on the next pass, and never passes finished Work a pass left unsettled: a failed or deferred label or comment, or a pass cut short by its limit. A pass that stops part way, or runs dry, leaves the cursor where it was. When a finished Work turns up whose issue another Work last projected, and that Work wasn't read, the projector reads it and keeps its labels if it still wins. `TestGitHubProjectionPassReadsTheLiveAndChanged` bounds what a settled pass reads, against a store that answers every query from the whole list.
+- The **claimed** label is on while the Work owns the issue.
+  It comes off when the Work completes, because nobody is listening any more.
+  Failed Work keeps it, as does Work cancelled after it was admitted.
+- An issue held by `settings.admission_limit` has Work but no claimed label until a place frees ([admission](../execution-scheduling/#admission)).
+  Another Open Conduit on the same repository has only the label to go on, so it can claim an issue held here.
+- **Status** labels come from what the agent declared at the end of its turn, else `done` for completed Work and `help` for failed Work.
+  None is shown while an attempt runs, and Work waiting on something carries `scheduled` instead.
 
-**Labels** are level-triggered:
+**Comments are posted once.**
+Each is recorded before it is sent and carries a hidden marker.
+If GitHub's answer is lost, the extension looks for the marker before it posts again.
 
-- `claimed` is present while Work owns the issue, except while the Work is held for admission: no agent has the issue until it is admitted, so the label goes on then, and Work cancelled while held never gets it. It comes off once the Work completes, whether or not the issue is closed: nothing hears the issue any more, so the label would promise an agent who isn't there. The completed Work still owns the issue's generation, so admission never claims it again; a reopening starts a new generation, which is claimed again. Failed Work keeps it, and so does Work cancelled after admission.
-- No status label is set while an attempt runs.
-- After an attempt, the status comes from an outcome declaring `core.turn.v1` `{status}`. Otherwise completed Work projects `done`, failed Work projects `help` and cancelled Work projects none.
+- **A refused comment** was not posted.
+  An agent is told GitHub's reason and can correct it.
+  With nobody to correct it, the pass reports the code, such as `comment:http_422`.
+  A refusal of the content (400, 413 or 422) is final, and a refusal of access is tried again after a minute, doubling up to a day.
+- **A rate limit or a refused credential** leaves the comment to a later pass.
+- **The same request with different text** is refused as `intent_conflict`.
 
-The projector re-reads the issue and changes only managed labels. It reapplies them when desired state changes, and at `verify_seconds` for nonterminal Work, which repairs drift.
+**An issue still open when its Work completes gets one notice**: the agent has finished, a comment won't reach one, and closing and reopening the issue brings one back.
 
-When Work completes and its issue is still open (its PR didn't close it), the projector posts one notice on the issue, as the durable intent `finished/<work id>`: the agent has finished, a comment there won't reach one, and closing and reopening the issue brings one back. A human comment on that issue is otherwise routed `terminal` and dropped, like any input for terminal Work.
+**Reactions** acknowledge what was heard: `+1` for each human comment delivered to Work.
 
-**Comments** are not re-derivable. An outcome's `core.turn.v1` `{comment}` becomes an intent with the stable ID `outcome/<execution id>` and a durable KV record. The record moves through these states:
-
-1. `pending`
-2. `attempted`, recorded before the POST
-3. `posted`
-
-The body carries `<!-- open-conduit:agent work=<id> intent=<digest> -->`. If a post's result is ambiguous (a lost response, or a crash after GitHub created the comment), the record stays `attempted`. After a 30-second search delay, the projector finds the marker in the issue's comments and completes the record instead of posting again.
-
-A post GitHub turned down (a 4xx, such as a 422 for a comment that is too long) was not made. A tool call's intent is forgotten and the agent is told GitHub's reason, so a corrected call, or the same one, can try again. An outcome's comment and the finished notice have no caller to correct them, so their record is kept as `refused` instead, and the pass reports the code (`comment:http_422`). When GitHub refused what was written (400, 413 or 422), that is final. Any other refusal, such as a 403 or 404, is of the connection, which someone can put right, so the record keeps the comment and a pass tries it again after a minute, then after twice as long each time, up to a day. The projection task sleeps until then when nothing else is due. A rate limit (any 429) or a credential GitHub won't take (401) returns the record to `pending`: nothing was posted, and a later pass posts it. Issues opened with `github.issue.create` follow the same rules, and one that fails in a pass doesn't hold up the ones after it. A changed body under a reused ID is refused (`intent_conflict`).
-
-**Reactions:** a `+1` acknowledges each human comment the router delivered to Work. Reactions are idempotent at GitHub. The cursor never passes an unrouted comment. It retries rate-limit and credential failures, and skips permanent refusals.
-
-**Answers in comments:** a human comment or review routed to Work whose first line is `/<action>` or `/<action> <input>` (`/answer approve`) asks for that action on the Work. The projector hands it to `Host.Act` as the comment's author, `github:<login>`, keyed by the comment, and the action's provider decides whether that login may act: a `human` gate's responders, say. A taken action is acknowledged with `+1` and a refused one with `confused`; a `/word` nothing on the Work offers (`no_action`) is an ordinary comment. An edited comment asks for nothing, even one first seen edited: someone other than its author may have edited it, and the author would be the caller. It is delivered as an ordinary comment. A failure that isn't a refusal leaves the comment for the next pass, which reuses its key.
+**A comment can answer a question.**
+When its first line is `/<action>` or `/<action> <input>`, such as `/answer approve`, the action is asked for as the comment's author, and its provider decides whether they may.
+`+1` means it was taken and `confused` that it was refused.
+An edited comment asks for nothing, because someone other than its author may have edited it.
 
 ## Setup probes
 
-For [setup sessions](../setup-sessions/) the extension offers two probes (`extension.SetupProbes`). `github.accounts` runs `gh auth status --json hosts` and returns each account's host, login, active flag, token source and state, never the token. `github.repos` runs `gh repo list OWNER` for an owner that must be a GitHub login, and returns repository names. Both take an optional `connection`, an applied connection the session's scope is authorized for, and then read through it with no `gh` on the machine: a token's login and the owner's repositories it can reach, or an App's bot login and the repositories its installation on that owner covers, with a metadata-only installation token revoked afterwards. An App behind a broker can't list repositories, because its broker mints tokens only for a repository named up front. A connection the host didn't grant is refused rather than falling back to `gh`, and GitHub's own error text never reaches the agent.
-
-## Verification
-
-Run these commands:
-
-```sh
-go test -race ./extensions/...
-go test -race -run 'TestGitHub|TestDaemonGitHub' ./integration
-make check
-GOTOOLCHAIN=go1.24.2 make check
-make cross-build
-```
-
-The [shared ingress conformance](https://github.com/open-conduit/open-conduit/blob/main/conformance/extensions.go) passes against the real adapter, using the [githubtest](https://github.com/open-conduit/open-conduit/tree/main/extensions/github/githubtest) REST fake (test support only).
-
-The unit fixtures cover:
-
-- Push/reconcile identity for every family, including merges, closes, reopen generations, PR attachment and shared-tracker references.
-- Horizon ageing from the close, listings that stop at the horizon and read no closed history, a horizon that reaches back over failed scans, a close during a scan observed once, earlier generations restarting, stable pagination with conditional revalidation, and rate-limited pages that fail and then resume.
-- Restart of rejected or stale generations.
-- Webhook signatures and HTTP mapping, primary and secondary rate limits, ordinary 403s, token re-resolution after a 401, App token caching and refresh, bot-App writes, reactions, markers, and config validation.
-- Git tokens minted for one repository with `contents: write`, the write permissions the granted operations need and the connection's `git_permissions`, capped at the installation's (the fake refuses a token asking for more, as GitHub does), reused, refused for other URLs, revoked, and refused on a token connection. The fake holds an installation token to what it was minted for, in its API and in its git smart-HTTP handler (`GitHandler`).
-- Admission and input-selection rules, including `pull_requests` routes: claiming PR copies (drafts held until ready), leaving issues and their Work alone, and never delivering the Work's own comments.
-- PR copies of every PR family, identical from push and reconcile, none of an issue's, and none without `track_pull_requests`; conflicts on a PR with no issue only when tracking.
-- Issue opening copies, identical from push and reconcile, unchanged by an edit, and none for a reopening, an old issue, an unread permission or without `acknowledge_issues`; `acknowledgements` routes claiming only outsiders' copies, once, and leaving the issue's key free.
-
-The [SQLite integration cases](https://github.com/open-conduit/open-conduit/blob/main/integration/github_test.go) run the real runtime ingress and router, and cover:
-
-- Reconcile-only recovery of missed webhooks (claim and skip rules, with the comment queued behind the issue).
-- Webhook/reconcile overlap and redelivery deduplication. A close made while push was down is recovered, and a forged delivery is rejected.
-- The connection's webhook over the real ingress (`integration/github_connection_webhook_test.go`): one delivery for a repository two entries watch is an Event in each and its redelivery is answered duplicate with none; a bad signature is 401 with no Event; an unknown repository and an `installation` event are 421 with no Event and show in the `github` check; an App ping is 202; with one of the two entries refusing, the answer is 503 and the redelivery completes the second without duplicating the first; and the two entries' read-backs are made once. An entry's own route answers 421 for another repository (`webhook_route_test.go`).
-- A rate-limited scan infers no absence, then recovers.
-- Projection convergence, steady state and drift repair. Projection writes generate no input, and the status comes off while running.
-- A lost comment response is recovered through its marker.
-- A real SIGKILL after GitHub created the comment but before local completion. A restarted projector finds the marker and posts nothing twice.
-- A reopened issue creates successor-generation Work while the terminal owner keeps its key.
-- Acknowledgements of routed comments only.
-- Restart in the middle of a generation.
-
-[`TestGitHubPullRequestWorkRunsAlongsideTheBuilder`](https://github.com/open-conduit/open-conduit/blob/main/integration/github_pull_work_test.go) runs a builder and a reviewer through the toolbelt and scheduler. The builder's issue Work opens a PR, and the PR's own Work is claimed for it on the reviewer's binding without touching the builder's key or input. The reviewer reads the issue its PR closes by number (and is refused `number_required` without one). Its review reaches the builder but doesn't wake the parked reviewer, a push wakes it, and the merge reaches both, which then complete. `TestGitHubReconcileClaimsMissedPullRequests` claims a PR opened while nothing was listening, and a draft only once it is ready.
-
-[`TestGitHubAcknowledgesOutsideAuthorsWithoutClaiming`](https://github.com/open-conduit/open-conduit/blob/main/integration/github_ack_work_test.go) delivers an outsider's issue: one acknowledgement Work comments once (a retried call included) and completes, the issue gets no label, redelivery and reconcile start nothing more, and a claim by hand then claims the issue. A trusted author's issue is claimed, not acknowledged, and the trace says why.
-
-[`TestDaemonGitHubReconcileToProjection`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_github_test.go) drives the composed `serve` daemon. The registered ingress reconciles the fake, the `github` route claims the issue and a shell attempt declares a status and comment. Labels and the marked comment converge, and doctor's `github` check is `ok`. A restart posts nothing again.
-
-## Limitations
-
-- **Admission.** `settings.admission_limit`, where a config sets it (it has no default), caps how many issues a scope has open Work for; an issue beyond it still gets its Work, held with an `admission` hold until a place frees ([admission](../execution-scheduling/#admission)). The projection leaves the `claimed` label off while the Work is held, because no agent has the issue yet, and puts it on once the Work is admitted. It reads the hold from the Work's `core.admission.*` Events (`storage.HeldForAdmission`). The Work still owns the issue's key, so one Open Conduit never claims a held issue twice. A second Open Conduit watching the same repository has only the label to go on, so it can claim an issue held by the first. Work cancelled while held never gets the label. A scope's `limits.concurrency` caps how many of its issues have a turn running at once.
-- **Registration lifetime.** Ingress registrations are startup-only (B05). A changed or removed entry, an entry moved to another connection, or its connection moved to another `api_url` reports `restart_required` until the daemon restarts. Other connection changes apply in place (see Configuration).
-- **Pull request Work.** A PR reopened after its Work completed isn't claimed again: the completed Work keeps the PR's key. While a PR's Work waits, input its route passes on but that doesn't wake it is kept as wait context, as an issue's agent's is, so the next pass sees it; what the route skips, such as pending checks, is not.
-- **Raw deliveries.** `github.delivery` events are non-re-derivable by declaration (`DeliveryLoss`): a raw delivery missed while push is unavailable is lost, though the state it carried is recovered by reconcile. Webhook jobs rely on it; the trade-off is set out under recoverability of trigger families in [scheduled jobs](../schedule-extension/).
-
-## Related parts
-
-- **Webhook exposure.** [Operator setup](../operator-setup/) covers the separate listener mounting a route per entry and per connection, tunnels (ngrok, cloudflared or an installed package's) and a static `public_url`, `manage_webhook` (`Client.EnsureWebhook`), `serve --dry-run`, the manual claim (`github.claim.requested`), `Client.Verify` for doctor's `github-auth`, and `Annotate` for operator views.
-- **Holds, waits and tools.** [Engineering tools, waits and playbooks](../engineering-tools/) covers:
-  - the agent-facing operations, posting through `Projector.Deliver` durable intents (re-driven by `Converge`) and `CreateIssue`;
-  - translated waits with dependency filters;
-  - `issue:N:<state>` and `pr:N:<state>` waits on the host's `core.execution.turn` Event;
-  - the `github-hold` route and executor, with the `scheduled` label managed while held or waiting;
-  - `github.checks.none` and `github.checks.missing`.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- **03-01** delivered the extension: configuration, client and transport, ingress and canonical identity, route policy, projections and marked comments, with the fixture and integration evidence listed under Verification. No real GitHub API was called; all evidence used fixtures, and real issues, real rate limits and real webhooks were left to the 03-06/03-07 gate.
-- **03-03** added `WorkComments` for the Claude Code executor's handoff feedback. It was removed with the handoff experiment (#73).
-- **03-04** added `base_branch`, `no_checks_minutes` and `github.checks.none`, the agent-facing tools, translated waits, `github.agent.turn` and the `github-hold` route.
-- **03-05** delivered the webhook listener, tunnels, managed hooks, dry run, the manual claim, `Client.Verify` and `Annotate`. Until then the daemon ran reconcile-only.
-- **03-06** added the Actions workflow-run fallback for check runs after a fine-grained token failed every reconcile on the real sandbox once a PR existed.
-- On the real sandbox, the review GitHub wraps around inline comments, observed as a human comment, woke waiting agents in a loop. That is why a review without a body is never observed.
-- At 03-01, which delivery families a webhook job may rely on was left to 05-01. The [scheduled jobs](../schedule-extension/) page records the outcome: jobs rely on `github.delivery` and keep its declared loss.
-- **08-01** extended `no_checks_minutes` to the required-checks hold and added `github.checks.missing`.
-- At delivery the projection volume was described as enough for the first deployment, and `settings.admission_limit` was an open item.
-- Issue #357 moved the extension's entries, ingress, webhooks, projection, `manage_webhook`, tools, actions and annotations off `internal/bootstrap/github.go` onto `extension/inproc`. Each entry's webhook route and hook moved from doctor `webhooks` to doctor `github`, and its reconcile state to `reconcile_lag`. A change to a connection's secret references, rather than its config or secret names, now takes effect at the client's next credential refresh instead of at once.
-- Issue #428 moved it out of process. It runs as a package bundled with the release (`extensions/github/pkg`, `open-conduit extension-run github`), with its `github-hold` executor in the jobs pool, its setup probes offered through `probe.serve` and its `work-issue` playbook written by the host. Offline doctor runs its offline checks through the package. Its checks are `github`, `github-capability`, `github-git-bot` and `github-auth`.
-- Issue #357 also packaged the extension as `packages/github`, served unchanged by `protocol/sdk/inprocsdk` and certified against `githubtest`. The `github-hold` executor now adopts an attempt it started (`Recover` returns its handle, deciding or decided, for the last 256), and an attempt with no toolbelt endpoint fails saying so rather than refusing to launch; it runs the shared executor suite.
-- Issue #759 found that `/answer` comments had not been taken since the extension moved out of process (#468): the package's manifest lacked the `action.submit` permission, so the host refused every `Host.Act` and the projector left the comment for the next pass. The manifest now declares it, and `TestManifestEnablesActingForPeople` keeps it declared.
-- Issue #614 found the `github-hold` executor's `Recover` returned its handle without re-acknowledging its recovery state, so the scheduler failed every adoption (`invalid_state`) and a held issue whose lease lapsed on a slow host stalled. Its deciding attempt also kept the old epoch's credential, which recovery fences. `Recover` now re-acknowledges, hands the attempt the new credential and decides again a decision refused under the old one. The shared executor case now requires the re-acknowledgement (it only permitted it), so another executor can't repeat the gap.
-- Issue #554 had `GitToken` wait until GitHub's git service accepts a token it has just minted. Before, the first push of a segment could be refused with `403 Permission to <repo>.git denied` and the same token accepted on a retry seconds later.
-- Issue #524 had `github.git.credential` mint its token with the write permissions the execution's granted operations need (Issues for issue comments and new issues, Pull requests for the PR operations) as well as `contents: write`, capped at the installation's, and doctor's `github-auth` warn `git_permission_missing` when the installation lacks one. Before, the token had `contents: write` alone, so a closing keyword in a commit pushed straight to the default branch never closed its issue, and an agent that then closed it through the API was refused.
-- Issue #1053 made what a git token carries beyond that the operator's to widen: a `github` connection's `git_permissions` (with `git` `bot`) adds GitHub permissions, any name and level, to every token it mints, capped at the installation's like the rest; a binding gets its own through its own connection. Doctor's `github-auth` warns `git_permission_missing` for one the App lacks, and, with Workflows write, `workflows_unguarded` for each protection for workflow changes the repository lacks, without requiring any. Before, nothing could add `workflows: write`, so an agent couldn't push a change to `.github/workflows`.
-- Issue #1101 separated which repositories an agent may use from which events start Work in its scope. Before, an agent could reach a repository (git's credential, the run's git identity, the PR and issue operations) only when its scope had a `github` entry for it, which also subscribed the scope to the repository's events, so a Slack-triggered agent could clone a private repository or open a PR only by taking every issue and PR event of it too. Now a binding that names a `github` connection and a `git` resource on that connection's host may use the resource's repository with no entry. The host hands the binding's resource to its operations and run environment (`Authority.Resource`, `RunEnvironmentRequest.Resource`), sends a scope's binding connections even where the extension has no entry (`ConfigureParams.BindingConnections`), and resolves their secrets for an extension that serves operations there. The `github_access` doctor check lists each binding's repositories and where each comes from.
+A [setup session](../setup-sessions/) can ask which accounts and repositories GitHub offers, through `gh` or through a connection its scope is authorized for.
+The answer never includes a token or GitHub's own error text.
+A connection the host didn't grant is refused, because falling back to `gh` would answer as another account.
+An App behind a broker can't list repositories, so name them.

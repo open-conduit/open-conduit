@@ -122,6 +122,8 @@ func (t *Tools) record(ctx context.Context, a extension.Authority, raw domain.Pa
 	if err != nil {
 		return extension.EmitPlan{}, err
 	}
+	// The text is no part of the identity: an edit back to earlier text
+	// (A, B, A) would then vanish as a repeat.
 	once := digest(in.Source, in.Item, in.Revision)
 	return extension.EmitPlan{
 		Event: domain.Event{Type: TypeRecorded, DeliveryID: "item/" + once[:32], CorrelationKey: &key, Data: domain.Payload{Schema: SchemaItem, Data: data}},

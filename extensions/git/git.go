@@ -81,6 +81,7 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 		}
 		pre, env = append(pre, over...), append(append(env, cloneDirs(dir)...), "GIT_OPTIONAL_LOCKS=0", "GIT_PROTOCOL_FROM_USER=0")
 		if args[0] == "status" {
+			// A submodule has a config of its own, which distrust doesn't read.
 			args = append([]string{"status", "--ignore-submodules=all"}, args[1:]...)
 		}
 	}

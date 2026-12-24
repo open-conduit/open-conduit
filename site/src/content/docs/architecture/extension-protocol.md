@@ -3,11 +3,16 @@ title: "Extension subprocess protocol"
 description: "How third-party extensions run as separate processes that speak JSON-RPC 2.0 over stdio: transport, manifest, lifecycle, runtime, trust model and schema evolution."
 ---
 
-This page records decision B08: every extension runs as a separate process and speaks JSON-RPC 2.0 to the daemon over its stdin and stdout. **The protocol is provisional**: it may still change, and the decisions it rests on are listed for review at the end of this page.
+This page records decision B08: every extension runs as a separate process and speaks JSON-RPC 2.0 to the daemon over its stdin and stdout.
+**The protocol is provisional**: it may still change, and the decisions it rests on are [listed for review](#provisional-decisions-for-user-review) at the end of this page.
 
-The executable definition is package [`protocol`](https://github.com/open-conduit/open-conduit/blob/main/protocol/protocol.go): the version, the [manifest](https://github.com/open-conduit/open-conduit/blob/main/protocol/manifest.go) and its validation, the [method catalogue](https://github.com/open-conduit/open-conduit/blob/main/protocol/methods.go) and the [wire types](https://github.com/open-conduit/open-conduit/blob/main/protocol/wire.go). Each wire method names the public contract it carries and the shipped first-party users that need it. The host side, [`internal/extproc`](https://github.com/open-conduit/open-conduit/tree/main/internal/extproc), loads, supervises and scopes extension processes and adapts them onto the public contracts, which bootstrap composes for every package alike ([below](#runtime-trust-model-and-schema-evolution)). Packaging, installation, the Go SDK and certification are covered in [Extension packaging, SDK and certification](../extension-packaging/), which is provisional too. The [transport prototype](https://github.com/open-conduit/open-conduit/tree/main/prototypes/transport) supplies the evidence for the transport choice (`make protocol-prototype`).
+The executable definition is package [`protocol`](https://github.com/open-conduit/open-conduit/blob/main/protocol/protocol.go): the [manifest](https://github.com/open-conduit/open-conduit/blob/main/protocol/manifest.go) and its validation, the [method catalogue](https://github.com/open-conduit/open-conduit/blob/main/protocol/methods.go) and the wire types ([`wire.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/wire.go), [`messages.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/messages.go)).
+This page gives the rules an implementer in any language needs beyond those shapes.
+Packaging, installation, the SDKs and certification are in [Extension packaging, SDK and certification](../extension-packaging/).
 
-The protocol was extracted from the shipped first-party code: the GitHub, Slack, Linear, Jira, Bitbucket, schedule, introspection and PostHog extensions, the Git resource provider, and the shell and claude-code executors. It was not designed in the abstract. It adds **no core primitive**. Every method is an adapter over an existing public contract (`extension`, `storage` KV and reads, `observability`), or over a host composition hook the daemon drives. Every extension, first-party or not, now runs as a package over it. The protocol has no consumers outside this project, so it is cheap to revise.
+The protocol adds **no core primitive**.
+Every method is an adapter over an existing public contract, or over a hook the daemon drives.
+Every extension, first-party or not, runs as a package over it.
 
 ## Decision summary
 
@@ -18,250 +23,373 @@ The protocol was extracted from the shipped first-party code: the GitHub, Slack,
 | Manifest | `open-conduit-extension.json` beside the binary: name, own version, command, and `provides` (mechanical declarations only). Validated offline. The handshake must return the same manifest. |
 | Capabilities | Executor labels are exactly the core's mechanical labels (`interrupt`, `inject`, `resume`, `workspace`, `toolbelt: none\|cli\|mcp\|sdk`, `sandbox`, `container`, and `no_process` for an executor that runs no process the agent controls, which a scope that [requires isolation](../sandboxes/#requiring-isolation) accepts unconfined), plus optional controls (`stop`, `forget`, `sweep`, `attach`, `container_attach`, `live`, `taken_in`, `interactive_launch`) that are methods, not suitability claims. Unknown fields are rejected, so a semantic label cannot be expressed. |
 | Storage | Mandatory namespaced KV under the extension's name, always available and never negotiated (a `storage` field is rejected). A store larger than coordination state is an `external_stores` entry naming a connection type, so it is explicit in config. |
-| Transactions | The host never holds a coordination transaction across an open-ended call. Four pure callbacks run inside a transaction today (`recurrence.next`, `work_kind.trigger`, `dependency.filter`, `emit.commit`). They are bounded (250 ms) and may make no callback. KV writes from an extension are one atomic `kv.commit` with preconditions. |
+| Transactions | The host never holds a coordination transaction across an open-ended call. Four pure callbacks run inside a transaction (`recurrence.next`, `work_kind.trigger`, `dependency.filter`, `emit.commit`). They are bounded (250 ms) and may make no callback. KV writes from an extension are one atomic `kv.commit` with preconditions. |
 | Process model | Extension processes are disposable. Durable state lives in host KV, executor recovery metadata or the extension's own state directory, so a crash or host restart means restart plus recover. The host never reattaches to an old process. |
 
-## Inventory of shipped interactions
+## Methods
 
-The table groups what the first-party code actually does across the host boundary today, as found in `internal/bootstrap` and the extension packages. Users: GH GitHub, SL Slack, TR tracker kit (Linear and Jira), BB Bitbucket, SC schedule, IS introspection, PH PostHog, GIT Git provider, SRT srt sandbox provider, DK Docker container provider, SSH ssh container provider, NG and CF the ngrok and cloudflared tunnel providers, OI the OpenID Connect credential verifier, AWS the aws package, SH shell, CC claude-code, CX Codex, CH chat-completions, HU human, MCP the MCP bridge.
+H→E methods are requests the host sends and the extension serves.
+E→H methods are requests the extension sends and the host serves.
+A manifest enables the methods of the surfaces it declares, and the host neither calls nor serves any other.
+The last column names fields of the manifest's `provides`.
 
-| Interaction | In-process surface today | Users | Wire method(s) |
+| Surface | H→E | E→H | Enabled by |
 | --- | --- | --- | --- |
-| Config validation | `config.Registry` validators (connection, extension, route `HandlerConfig`, `ResourceConfig`, executor `ValidateConfig`), and the workspace checks of a binding with a resource (`ResourceModeDefault`, `ResourceSandbox`, executor `config.ResourceModer`); what a valid entry or route sets up (`inproc.ConfigType.Describe`); the kinds of child Work a route binds (`inproc.ConfigType.WorkKinds`, `config.Registry.HandlerWorkKinds`); the bindings an entry's config names (`inproc.ConfigType.Bindings`, `config.ExtensionType.Bindings`); the operations an entry's config declares (`extension.EntryOperationDecl`, `config.ExtensionType.Operations`) | all | `validate` (for an entry of a type that declares operations its `operations`, [entry operations](#entry-operations); its `describe` lines, kept by the host for the config view; for a route its `work_kinds`, each `{kind, description}`, which config validation reads before letting a binding ask for a kind and an asking agent's guidance shows; `sdk.Extension.WorkKinds`; and for an entry its `bindings`, the binding names its config refers to, which config validation refuses in each scope the entry applies to when the scope has no enabled binding of that name, `missing_binding`; `sdk.Extension.Bindings`) |
-| Config apply and source registration | `inproc.Configurer.Configure` on apply: parse, build client, then the sources it registers (`inproc.Ingester`) and its webhook paths (`inproc.Webhooker`: each source's name it serves, and the paths `inproc.WebhookPather` declares besides, such as a connection's one URL) | GH SL TR BB SC IS PH | `configure` (returns sources and webhook paths) |
-| Ingress push | `Ingress.Push` behind host-mounted `WebhookHandler`s (verify, then push; 2xx only after durable acceptance) | GH SL TR BB SC | `webhook.handle`, `ingress.push` |
-| Ingress reconcile | `Ingress.Reconcile`, driven by `ReconcileDue` with page timeout and item/byte limits | GH SL TR BB SC | `ingress.reconcile` |
-| Extension-owned receiver | Slack Socket Mode calls the host push func and acks the envelope only after it returns | SL | `ingress.deliver` (E→H) |
-| Routing | `RouteHandler.Match` on a detached snapshot, outside any transaction and free of side effects, with an optional Work display. `RouteSampler.Samples` offers named sample Events for a route trace | GH SL TR BB SC IS | `route.match`, `route.samples` |
-| Work kind policy | `WorkKindPolicy{Standing, Trigger}`. `Trigger` is pure and runs in the start transaction. A timed kind (`inproc.WorkKind.Timed`) runs on a clock, so a dry run starts none of its Work | SC (IS standing only) | manifest `work_kinds`, `work_kind.trigger` |
-| Calendar recurrence | `RecurrenceFunc` in the timer fire-and-rearm transaction. `Armer.ArmRecurrence/Cancel` from `Ensure` | SC IS | `recurrence.next`, `timer.arm`, `timer.cancel` |
-| Toolbelt operations | `Registration{Name, EventTypes, SealedEventTypes, Operations, EntryOperations, EntryHandler, DependencyFilter, Gate, StartGate}` (a manifest family with `"sealed": true` is sealed). `Operation.Handler` (all), `.Wait` (GH), `.Emit` with in-transaction `Commit` (IS), `Gate` and `StartGate` (HU) | GH SL TR BB IS HU | `operation.call`, `operation.wait`, `operation.emit`, `emit.commit`, `dependency.filter`, `operation.gate`, `work.admit`, `work.settle_hold` |
-| Wait progress | `runtime.SetWaitProgressInTx` (GitHub's `ToolsOptions.WaitProgress`), `inproc.Host.WaitProgress` | GH | `wait.progress` (E→H) |
-| Prompt rendering | `inproc.Renderer` on the extension that owns an Event's family; an executor renders its prompt's Events through it (`inproc.Host.Render`) | GH SL IS, CC | `event.render`, `event.render_owned` (E→H, with manifest `executors`) |
-| Event descriptions | `extension.EventDescriber` on the extension that owns an Event's family: whose doing it was, what they wrote and where, for a person reading a Work's history. Asked when a view is read, never stored, and an installed package only about Work in its own scopes. What a Work said itself is proven by the extension's record of what it posted, never by a mark in the text | GH SL HU TR | `event.describe` (with manifest `describe_events`) |
-| Wait targets | `inproc.Targeter` resolves `<kind>:<name>` wait targets (schedule's `job:`), which a wait operation asks for through `inproc.Host.WaitTarget` | SC, GH | `target.resolve` (with manifest `targets`), `wait.target` (E→H, with a wait operation) |
-| Cross-scope authority | `inproc.Host.Authorize`: may one of the extension's scopes read (`authorization.read_scopes`) or file in (`authorization.file_scopes`) another | GH | `scope.authorize` (E→H) |
-| Container segment end | `inproc.SegmentEnder`, told before a container segment settles so it revokes what it issued (git tokens) | GH | `segment.ended` (with manifest `segment_end`) |
-| Executor lifecycle | `Executor.Run/Recover`, `RunHandle.Wait`, `Resume`, `Interrupt`, `Inject`, `Forget`, `PersistRecovery` | SH CC (GH hold) | `executor.*`, `execution.persist_recovery` (E→H) |
-| Physical-stop evidence | `extension.StopExecutor` (`Stop(execution, epoch)`), so the host can `ConfirmStopped` | SH CC | `executor.stop` |
-| State sweep | `extension.StateSweeper` (`SweepState` with the host's `ExecutionKnownFunc`, `StateSweepReport`, `StateKept`): release the private state of executions the coordination state doesn't know | SH CC CX | `executor.sweep` (control `sweep`), `executor.known` (E→H) |
-| Interactive launch | `extension.InteractiveLauncher` (`InteractiveLaunch`, `InteractiveLaunchRequest`, `InteractiveLaunchSpec`; `LaunchNames` as manifest `executors[].launch_names`) | CC CX | `executor.interactive_launch` (control `interactive_launch`) |
-| Operator attach | `extension.AttachExecutor` (`Attach`, `ErrNothingToAttach`, wire `nothing_to_attach`), and `extension.ContainerAttachExecutor` for Work that ran in a container | CC | `executor.attach`, `executor.container_attach` (controls `attach`, `container_attach`) |
-| Live output | `extension.LiveExecutor` (`Live`, `ErrNotLive`, wire `not_live`): a running attempt's output so far | CC | `executor.live` (control `live`) |
-| Injected input taken in | `extension.IntakeExecutor` (`TakenIn`): which injected Events a running attempt has taken in, asked as it declares a wait or an outcome | SH CC CX CH | `executor.taken_in` (control `taken_in`) |
-| Work continuity | `extension.ContinuityExecutor` (`Continuity`, `ClearContinuity`, `ErrNoContinuity`, wire `no_continuity`): what an executor keeps for a Work between attempts, for an operator to see and clear | CH | `executor.continuity`, `executor.clear_continuity` (control `continuity`) |
-| Workspaces | `ResourceBroker.Acquire/Lookup` (executor side). `ResourceProvider.Acquire/Lookup/Reconcile`, `ResourceUnsavedReporter.Unsaved` and `ResourceSweeper.Sweep` with the host's `ResourceStatusFunc`, and an acquisition's `Site` and the host's `SiteResolver` (`ResourceSiteUser`) | CC, GIT | `resource.*` (E→H), `provider.*`, `provider.owner_status` (E→H), `site.run` (E→H) |
-| Sandboxes and containers | `SandboxBroker.Plan/Adopt` and `ContainerBroker.Launch/Adopt` (executor side): a run's launch in its binding's sandbox or container, through the provider the host bound to the attempt | SH CC | `sandbox.*`, `container.*` (E→H, executor capabilities `sandbox`, `container`) |
-| Entry sandboxes | `extension.EntrySandbox`: a launch of the package's own process for one of its entries, in the sandbox that entry names | MCP | `sandbox.entry_plan` (E→H, manifest `extensions[].sandbox`) |
-| Sandbox providers | `SandboxProvider.Plan/Adopt` (provider side), which the host binds to an attempt with `extension.BindSandbox` | SRT | `sandbox_provider.plan`, `sandbox_provider.adopt` (with manifest `sandboxes`), `validate` kind `sandbox` |
-| Container providers | `ContainerProvider.Plan/Create/Signal/Stop/Inspect/List/Remove` and the optional `ContainerForwarder.Forward`, `ContainerPlacer.Place/SiteRun`, `ContainerCollector.Collect`, `ContainerReattacher.Reattach` and `ContainerForwardDeliverer.DeliverForward` (provider side), which the host binds to an attempt with `extension.BindContainer` and stops, reconciles, collects and removes through `StopContainer`, `ReconcileContainers`, `CollectContainer` and `RemoveContainers` | DK SSH | `container_provider.*` (with manifest `containers`; `container_provider.forward` with `containers[].forward`; `container_provider.place` and `container_provider.site_run` with `containers[].place`; `container_provider.collect` with `containers[].collect`; `container_provider.reattach` with `containers[].reattach`; `container_provider.deliver_forward` with `containers[].deliver_forward`), `validate` kind `container` |
-| Webhook tunnels | `TunnelProvider.Run`: keep the webhook listener exposed and publish each public URL, supervised by the host | NG CF | `tunnel.run` (with manifest `tunnels`), `tunnel.url` (E→H), `validate` kind `tunnel` |
-| Backup destinations | `BackupDestination.Put`, `List`, `Files`, `Read`: store bundles off the host and give them back, with the bytes opaque and the host authenticating what it fetches; optionally `BackupPruner.Stored`, `Delete`: name everything a target holds and delete a file, so the host can prune it | AWS | `backup_destination.write`, `.abort`, `.list`, `.files`, `.read` (with manifest `backup_destinations`); `.stored`, `.delete` (with `backup_destinations[].prune`) |
-| Credential verifiers | `CredentialVerifier.Verify`: check a bearer credential a trusted issuer issued and say who it names, which the host's `authenticate` asks about a credential it didn't issue | OI | `credential.verify` (with manifest `verifiers`), `validate` kind `verifier` |
-| Secret providers | `SecretProvider.Serve`: resolve a secret reference of a scheme the package declares, against its secrets manager, which the host's resolver asks when a slot's authorised consumer needs the value; `SecretWriter.Store` and `Delete`: store a value the operator gave the daemon's secret store into that manager and answer its reference | AWS | `secret.serve`, `secret.store`, `secret.delete` (with manifest `secret_schemes`, `writable` for the last two) |
-| Namespaced KV | `Store.Transact` with `Get/Put/Delete/List` in the extension's namespaces (`introspection.notes`, `github.projection.*`, `claude-code`, `codex`, `schedule.runs`, `introspection.*`, `<type>.tools.*` …) | GH SL TR BB SC IS CC CX | `kv.get`, `kv.list`, `kv.commit` |
-| Read-only state | `Work`, `ListWorks`, `LiveWorks`, `QueryWorks`, `WorkByCorrelation`, `ListExecutions`, `Execution`, `ListWaits`, `Event`, `EventByDelivery`, `Events` (cursor), `WorkEvents`, `ScopeEvents`, `LatestSequence`, `ListScopes`/`Scope`, `ListTimers` | GH SL TR BB SC IS CC CX HU AWS | `state.*` (`state.works` is a query over Work, read through the store's indexes; `state.execution` is one attempt and `state.delivery` one Event by its delivery identity; `state.waits` is a Work's Waits, for human's asks; `state.sequence` is the log's latest sequence, the cursor human records with an ask; `state.work_events` is one Work's Events, carried for `sdk.Store`'s `WorkEvents` before a bundled extension calls it) |
-| Unread input | `inproc.Host.Pending` (the SDKs' `Host.Pending` and `host.pending`): the input for a Work that no attempt of it has read yet, for a Work in the extension's scopes or of its own kinds: what is queued for it, oldest first, then accepted Events the router hasn't routed yet that would go to it (`unrouted`, as `Router.Complete` counts them, `runtime.UnreadInputsInTx`). Ready Work with none pending has read everything; ready Work with some is about to start on it, which the Work's state alone can't tell apart | GH | `state.pending` (E→H: `event_id`, `sequence`, `type`, `binding`, `unrouted`; GitHub's merge rule reads it) |
-| Retry status | `inproc.Host.Retry` (the SDKs' `Host.Retry` and `host.retry`): what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds (`runtime.RetryStateInTx`), and nothing when its latest attempt didn't fail. Ready Work that failed and waits for its retry, or for a person, can't be told from Work about to start by its state | SL | `state.retry` (E→H: `execution_id`, `failures`, `blocked`, `exhausted`, `eligible_at`, or `null`; Slack's [replies for failed runs](../slack-extension/#replies-for-failed-runs) read it) |
-| Derived and root events with records | `runtime.Causal.Derive` (GitHub turns), `AcceptDerivedInTx` (schedule translation, job runs), `AcceptInTx` + `PutOriginInTx` (host-watch reports) | GH SC IS | `event.accept` (E→H, KV records join the transaction) and `kv.commit` Emissions (a transaction's root and derived Events, accepted with its writes) |
-| Control | `Control.CancelWork` for retired introspection Work | IS | `work.cancel` (E→H) |
-| Artifacts | `Artifacts.Create`, write, `Commit` (transcripts, logs, output files, files an operation hands back); `Artifacts.Open` of a file the call being served names | SH CC GH SL | `artifact.create`, `.write`, `.commit`, `.abort`, `artifact.read` (E→H) |
-| Secrets | `inproc.Host.Secrets` and `resolver.ResolveNames` (lazy, current generation) | GH SL TR BB SC PH | `secret.resolve` (E→H) |
-| Unresolved binding secrets | `inproc.Host.UnresolvedBindingSecrets`, `extension.UnresolvedSecret` | setup | `secret.unresolved` (E→H) |
-| Background passes | `Projector.Converge` (GH SL TR), `Ensure` (SC IS), `Executor.Maintain` (CC CX), `manageHooks`/`EnsureWebhook` (GH TR BB), `hostWatch` (IS), the `runs` task (SC) | GH SL TR BB SC IS CC CX | manifest `tasks`, `task.run` |
-| Telemetry export | `observability.Exporter.Export/Shutdown` on the pipeline goroutine | PH IS | `telemetry.export`, `shutdown` |
-| Metrics export | `observability.MetricExporter.ExportMetrics`, each collection of the host's meter | OTLP | `telemetry.metrics` (permission `telemetry.metrics`) |
-| Trace export | `observability.SpanExporter.ExportSpans`, each batch of the host's finished spans | OTLP | `telemetry.traces` (permission `telemetry.traces`) |
-| Telemetry events | `inproc.Host.Capture` writes a named event to the host's telemetry events log; `inproc.Sink` receives every one, from every scope | IS PH | `telemetry.capture` (E→H, permission `telemetry.capture`), `telemetry.sink` (permission `telemetry.sink`) |
-| Setup probes | `inproc.Host.Probes`: the read-only probes the host, extensions and executors offer setup sessions (`claude-code.status`); `extension.SetupProbes`: the probes an extension offers | setup; GH CC | `probe.list`, `probe.run` (E→H, permission `probes`); `probe.serve` (H→E, manifest `probes`) |
-| Config host | `inproc.Host.Config` (`ConfigHost`): the configuration now, behind a handle with a redacted copy; pointer edits that build a candidate the host holds; validation and route traces against a candidate. Never applies | setup | `config.base`, `config.edit`, `config.validate`, `config.trace` (E→H, permission `config.read`) |
-| Operator's view of an entry | `inproc.ConfigType.Settings` (fields safe to show, typed) and `Describe` (what an entry sets up) | GH SC | manifest `extensions[].settings`, `extensions[].describe` |
-| Doctor | `runtime.Check` functions (`Checks`, `DeepChecks` with secrets), each on the extension's configuration view | all but SH | `check.run` ([doctor checks](#doctor-checks)) |
-| Run environment | `extension.RunEnvironment`: an environment layer for each run of Work in a scope that uses the extension, told the connection the run's binding names (`connection`, as an operation's authority carries it), the binding (`binding`) and the workspace resource it declares (`resource`: its provider and config, as the authority carries it), merged into `ExecutionContext.Env` before the executor starts (`extension.ApplyEnv`: later layers win, git's `GIT_CONFIG_*` entries are appended). An error fails the run before launch. Executors apply it after the resource's layer and give the process the toolbelt client, so a layer can name `os` (the GitHub extension's git as the bot uses `!os git-remote`, through `extension.GitTransportLayer`). A layer can also carry files (`extension.RunLayerProvider`, the result's `files`): at most 16 plain file names of up to 64 KiB each (`extension.CheckRunFiles`), which the host writes owner-only into `files_dir`, the extension's own directory of the run's files, before the executor starts, replacing what the last segment's layer wrote, so a variable in the layer can name one (the `aws` extension's `AWS_CONFIG_FILE`). That directory is `<run>/token/files/<extension>/`, in the host-kept token directory every executor already lets the run read at the same path, on the host, in a process sandbox and in a container; it goes with the run's directory. A run without a toolbelt has no token directory, so `files_dir` is empty and files are dropped. | GH | `run.environment` |
-| Annotations | management `Annotate` | GH | `work.annotate` |
-| Actions | `extension.ActionProvider` (list, authorise, plan one Event the host accepts under `core.action`; an action with `Secret`, declared with manifest `secret_actions`, asks a person for a secret: the web view stores the value with `PUT /v1/secrets/{name}` as that person and invokes the action with the name, and the host refuses any other input, so no value reaches the provider or an Event. An action with `Opening` also takes an opening message, the operator's own words for what it starts to work from, given beside the input (`ActionCall.Opening`, at most 8192 characters, whatever they take in bytes); the host refuses one to an action that takes none, `opening_not_taken`. A package that lists such an action without the declaration has its whole listing refused with `undeclared_secret_action`, which also refuses its invocations); `inproc.Host.Act` invokes one for a person the extension identified on its own surface, as a caller of its own kind, and `inproc.Host.Actions` lists what is offered. A provider that is also an `extension.RequestProvider` reports the requests its awaited actions answer, open and settled, with who may answer each and how it ended, and `inproc.Host.Requests` lists them. A package's provider goes by its name, or with manifest `entry_named` by the name of its first entry on the scope, which its annotations' source takes too | GH SL HU | `work.actions`, `work.requests`, `work.act`, `action.submit`, `action.list` and `request.list` (E→H, permission `action.submit`) |
-| Panels | `extension.PanelProvider` (a constrained document on a scope or Work page, its buttons naming the provider's actions; a section of `messages` is a conversation) | HU setup | `view.render` |
-| Pages | `inproc.Paged` (`extension.Page`): a page of the extension's own in the web view, which core draws from its panels and actions ([pages](#pages)) | setup | manifest `pages` |
-| Config candidates | `extension.ConfigCandidate`: what a Work proposes, its changes with the actions that decide each and the candidate's handle, for core's review and the operator's apply | setup | `config.candidate` (permission `config.read`) |
-| Setup | `extension.Setup` with `SetupHost` prompts, browser, secret store, `LookPath`, `Run` | GH SL TR | `setup.run` plus `setup.*` callbacks |
-| Playbooks | embedded playbooks written into the agent executor's plugin directory | GH SL TR IS | manifest `playbooks` (first-party convention) |
-
-`TestCatalogueCoversThePublicContract` checks mechanically that every method of every public interface an extension implements or consumes is carried by a wire method. `TestInprocSurfacesAreCarried` checks the in-process contract the same way: it reads every interface of `extension/inproc`, every field of `inproc.Host` and every field of `inproc.ConfigType` from the source, and fails unless each maps to a wire method, a manifest field, or something a process has of its own (its clock, its stderr). A surface nothing carries yet would be listed with the open issue that will carry it; none is listed now. Entry-gated operations and route binding checks (`EntryGated`, `ConfigType.Binding`) became the manifest's `entry_gated` and `routes[].binding` for the setup extension to become a package (#243), and the last gaps (wait targets, cross-scope authority, rendering through the owner and container segment ends) became wire methods in #357. `TestCatalogueMapsEveryMethodToAShippedUse` checks that every wire method names at least one shipped user. Core-record writes (`AcceptEvent`, `PutWork`, leases, timers, waits) never cross the boundary. They are reached only through `event.accept`, `timer.arm`, `work.cancel` and `wait.progress`, which apply the same causal limits and fencing as in-process callers.
+| Lifecycle | `initialize`, `configure`, `validate`, `shutdown` | | always |
+| Cancellation | `$/cancel` | `$/cancel` | always |
+| Ingress | `ingress.push`, `ingress.reconcile` | `ingress.deliver` | `extensions[].ingress` |
+| Webhooks | `webhook.handle` | | `webhooks` |
+| Routing | `route.match` | | `routes` |
+| Route samples | `route.samples` | | `routes[].samples` |
+| Work kinds | `work_kind.trigger` | `work.cancel` | `work_kinds` |
+| Recurrences | `recurrence.next` | `timer.arm`, `timer.cancel` | `recurrences` |
+| Operations | `operation.call` | | `operations` |
+| Wait operations | `operation.wait` | `wait.progress`, `wait.target` | an operation of kind `wait` |
+| Emit operations | `operation.emit`, `emit.commit` | | an operation of kind `emit`, and its `commit` |
+| Gates | `operation.gate`, `work.admit` | `work.settle_hold` | `operation_gate`, `start_gate`, with their [permissions](#permissions) |
+| Dependency filter | `dependency.filter` | | `dependency_filter` |
+| Event rendering | `event.render` | `event.render_owned` | `render`; an executor for `event.render_owned` |
+| Event descriptions | `event.describe` | | `describe_events` |
+| Wait targets | `target.resolve` | | `targets` |
+| Cross-scope authority | | `scope.authorize` | always |
+| Container segments | `segment.ended` | | `segment_end` |
+| Executors | `executor.run`, `executor.wait`, `executor.recover`, `executor.resume`, `executor.interrupt`, `executor.inject` | `execution.persist_recovery` | `executors`, and the capability for `resume`, `interrupt` and `inject` |
+| [Executor controls](#public-executor-controls) | `executor.stop`, `executor.forget`, `executor.sweep`, `executor.attach`, `executor.container_attach`, `executor.interactive_launch`, `executor.taken_in`, `executor.live`, `executor.continuity`, `executor.clear_continuity` | `executor.known` (with `sweep`) | the control of that name |
+| Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
+| Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
+| Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `site.run` | `resources`, with `sweep`, `unsaved` and `sites` for those methods |
+| Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
+| Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
+| Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
+| Tunnels | `tunnel.run` | `tunnel.url` | `tunnels` |
+| Backup destinations | `backup_destination.write`, `.abort`, `.list`, `.files`, `.read`; `.stored`, `.delete` | | `backup_destinations`; `prune` for the last two |
+| Credential verifiers | `credential.verify` | | `verifiers` |
+| Secret providers | `secret.serve`; `secret.store`, `secret.delete` | | `secret_schemes`; `writable` for the last two |
+| KV | | `kv.get`, `kv.list`, `kv.commit` | always |
+| State reads | | `state.work`, `.works`, `.executions`, `.execution`, `.event`, `.delivery`, `.events`, `.work_events`, `.scopes`, `.timers`, `.waits`, `.pending`, `.retry`, `.sequence` | always |
+| Derived Events | | `event.accept` | `families` |
+| Artifacts | | `artifact.create`, `.write`, `.commit`, `.abort`, `.read` | always |
+| Secrets | | `secret.resolve`, `secret.unresolved` | always |
+| Tasks | `task.run` | `task.wake` | `tasks` |
+| Telemetry export | `telemetry.export` | | `exporters` |
+| Telemetry streams | `telemetry.metrics`, `telemetry.traces`, `telemetry.sink` | `telemetry.capture` | the permission of each name |
+| Actions and requests | `work.actions`, `work.requests`, `work.act` | | `actions` |
+| Acting for people | | `action.submit`, `action.list`, `request.list` | permission `action.submit` |
+| Panels and annotations | `view.render`, `work.annotate` | | `panels`, `annotate` |
+| Setup probes | `probe.serve` | `probe.list`, `probe.run` | `probes`; permission `probes` for the last two |
+| Config host | `config.candidate` | `config.base`, `config.edit`, `config.validate`, `config.trace` | permission `config.read`, and `config_candidate` for the first |
+| Doctor checks | `check.run` | | `checks` |
+| Run environment | `run.environment` | | `run_environment` |
+| Setup | `setup.run` | `setup.print`, `.prompt`, `.choose`, `.open_url`, `.store_secret`, `.look_path`, `.run_command` | `setup` |
 
 ### What does not cross the boundary
 
-Some couplings between first-party packages have no protocol equivalent, because a subprocess extension may depend on another only through events, correlation keys and public state reads:
-
-- The schedule translator reads `github.delivery.v1` payloads from the event log by their public schema, without importing the GitHub extension.
-
-Bitbucket used to read the tracker's reopen generations through an in-process registry the tracker kit kept; it now reads them from the tracker's Work in its scope, through public state reads (#428).
-
-Every extension, first-party or not, now runs as a package, so none holds the whole `storage.Store` or the daemon's clock: each gets only its KV namespaces, scoped reads, its own clock, and `dry_run` in `configure`. The host's telemetry events, setup probes and config host, once in-process only, cross the boundary behind [permissions](#permissions).
+- **Core-record writes.**
+  Accepting Events, writing Work, and leases, timers and waits never cross the boundary.
+  They are reached only through `event.accept`, `timer.arm`, `work.cancel` and `wait.progress`, which apply the same causal limits and fencing as the host's own callers.
+- **Other extensions.**
+  An extension may depend on another only through Events, correlation keys and public state reads.
+  It may read another's Event payloads from the log by their public schema.
+- **The store and the host's clock.**
+  An extension gets only its KV namespaces, scoped reads, its own clock, and `dry_run` in `configure`.
 
 ## Transport comparison
 
-The prototype runs one workload over both candidates: the same extension-side methods (`scenario.Extension`) and host callbacks (`scenario.Host`). Each transport is a separate binary.
+A [prototype](https://github.com/open-conduit/open-conduit/tree/main/prototypes/transport) ran one workload over JSON-RPC on stdio and over go-plugin with gRPC.
+`make protocol-prototype` runs it again.
 
-- **JSON-RPC.** 345 lines, standard library only.
-- **go-plugin.** 229 lines on go-plugin v1.7.0 with gRPC v1.61.0. protoc is not in the toolchain, so its services are hand-written `grpc.ServiceDesc`s that carry the same JSON envelope in protobuf `BytesValue`s. A real implementation would add generated protobuf types and a protoc step.
+**Decision: JSON-RPC 2.0 over stdio.**
 
-The prototype lives in its own Go module (`prototypes/transport`), so go-plugin and gRPC never enter `go.mod`.
+- It meets every semantic the shipped workloads need with no new dependency. go-plugin needs 14 modules, plus protoc and codegen for typed messages.
+- It was faster on this workload.
+- It is symmetric, which is essential: KV, state reads, artifacts, recovery metadata, resources, push and setup are all extension-to-host calls made while serving a host call.
+- It is language-neutral without codegen.
+  Any language with JSON and pipes will do.
+- A session is human-readable lines, and can be replayed from a log.
 
-Both transports pass the same semantic checks, `TestTransportCompatibility`:
+go-plugin's real advantages are native cancellation and streaming, and built-in reattach.
+Cancellation and acknowledged chunks are simple to do here, and this process model doesn't need reattach.
 
-- handshake and manifest;
-- deterministic version-mismatch refusal;
-- 2,000 sequential echoes, and 32×50 concurrent echoes matched to their responses;
-- structured errors carried verbatim, and a distinct unknown-method code;
-- 1,000 nested extension-to-host callbacks while serving one host request;
-- a 16 MiB chunked artifact upload acknowledged per chunk;
-- an extension-initiated push answered by the host;
-- prompt cancellation that reaches the extension's handler;
-- stray stdout from extension code that leaves the stream intact;
-- a crash mid-call reported as a transport error (not a hang, not an authored error), with later calls failing the same way and a restarted process serving again.
-
-Measured on darwin/arm64 with Go 1.27.3, without `-race`. Representative run:
-
-| Transport | Cold start | Warm restart | Version mismatch | Echo p50 | Echo p99 | Host callback | Artifact 16 MiB / 64 KiB chunks | Cancel seen by extension | Crash detected | Binary | Module deps |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| JSON-RPC over stdio | 105 ms | 10 ms | 6 ms | 32 µs | 61 µs | 29 µs | 143 MiB/s | 173 µs | 1.0 ms | 3.8 MiB | 0 |
-| go-plugin over gRPC | 231 ms | 20 ms | 12 ms | 51 µs | 179 µs | 55 µs | 92 MiB/s | 155 µs | 1.5 ms | 17.8 MiB | 14 |
-
-Cold start includes the OS's first launch of a new binary and varies between runs (100–350 ms for both). Under `-race`, both slow by about 3× and keep the same ordering.
-
-| Property | JSON-RPC over stdio | go-plugin over gRPC |
-| --- | --- | --- |
-| Dependencies and toolchain | None. The repository already speaks JSON-RPC 2.0 over stdio, hand-written, in `os mcp` (`internal/cli/mcp.go`) | go-plugin, gRPC, protobuf, yamux and hclog (14 modules), plus protoc and codegen for typed messages |
-| Language neutrality | Any language with JSON and pipes. A shell or Python extension is plausible | Needs gRPC and go-plugin's stdout handshake line, mTLS and broker conventions. In practice Go |
-| Extension-to-host calls | Native: either side sends requests on one stream. Nested callbacks work, provided the reader is never blocked (see flow control) | Needs the GRPCBroker to open a second multiplexed connection to a host-served service |
-| Versioning | Explicit `initialize` negotiation over a version list | Handshake cookie plus one `ProtocolVersion` per client config. Several versions need `VersionedPlugins` or a retry per version |
-| Cancellation | `$/cancel {id}` notification, the LSP convention; implemented in the prototype | Native gRPC context propagation |
-| Streaming | Request/response per chunk. Simple and acknowledged | Native gRPC streams (not used, so the comparison stays fair) |
-| Stdout hazard | Stray stdout corrupts the stream. The SDK moves `os.Stdout` to stderr before serving (proved). Non-Go child processes must be told the same | Stdout is only for the handshake line; after that go-plugin captures it |
-| Reattach after host restart | Not offered | `ReattachConfig` is offered, but it is unnecessary here: processes are disposable and executions are adopted through `executor.recover` |
-| Debuggability | Human-readable lines; a session can be replayed from a log | Binary frames |
-
-**Decision: JSON-RPC 2.0 over stdio.** It meets every semantic the shipped workloads need with no new dependency. It is faster on this workload, and it is symmetric, which the inventory shows is essential: KV, state reads, artifacts, persist-recovery, resources, push and setup are all extension-to-host calls made while serving a host call. It is language-neutral without codegen, and it matches the repository's existing MCP implementation.
-
-go-plugin's real advantages are native cancellation and streaming, and built-in reattach. The first two cost about 20 lines in the prototype. The third is not needed by this process model.
-
-What would reverse the decision: a need for very high-throughput streaming (the per-chunk acknowledgement already gives 143 MiB/s), or a third-party ecosystem that standardises on go-plugin. Neither exists, and the protocol has no consumers outside this project.
+What would reverse the decision: a need for very high-throughput streaming, or a third-party ecosystem that standardises on go-plugin.
 
 ## Wire format
 
-- **Framing.** UTF-8 JSON, one object per line (`\n`), at most `MaxMessageBytes` (16 MiB; above the runtime's default 8 MiB reconcile page). A longer line or invalid JSON is a protocol error that closes the connection. stderr is the extension's diagnostic log. The host captures it to a bounded per-extension log under the state directory ([Loading](#loading)).
-- **Messages.** JSON-RPC 2.0 requests (`id`, `method`, `params`), responses (`result` or `error`) and notifications (no `id`). Ids are unique per sender while in flight. Responses may arrive in any order.
-- **Payloads.** Wire types are snake_case JSON defined in package `protocol` ([`wire.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/wire.go), [`messages.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/messages.go)). They mirror the management API's wire shapes (`client`) where those exist. `domain.Payload.Data` is raw JSON. Byte fields (delivery bodies, artifact chunks) are base64.
-- **Errors.** Transport errors use the JSON-RPC reserved codes: `-32700` parse, `-32601` method not found, `-32602` invalid params, `-32603` internal, `-32800` cancelled. Anything authored uses `-32000` with `data.code`, a stable `[a-z][a-z0-9_]*` code. The protocol's codes (`protocol.Code*`) map one-to-one onto the public sentinel errors (table below). An operation handler's `OperationError` code and message cross verbatim. Unauthored errors cross as `internal` with no detail; the detail stays in the side's own log, as the management API already does.
+- **Framing.**
+  UTF-8 JSON, one object per line (`\n`), at most 16 MiB (`MaxMessageBytes`).
+  A longer line or invalid JSON is a protocol error that closes the connection.
+- **stdout is the protocol.**
+  Stray output on it corrupts the stream, so an extension, and any child process that inherits its stdout, must write diagnostics to stderr.
+  The host captures stderr to a bounded log for each extension ([Loading](#loading)).
+- **Messages.**
+  JSON-RPC 2.0 requests (`id`, `method`, `params`), responses (`result` or `error`) and notifications (no `id`).
+  Ids are unique per sender while in flight.
+  Responses may arrive in any order.
+- **Payloads.**
+  Wire types are snake_case JSON.
+  They mirror the management API's wire shapes where those exist.
+  An Event payload's data is raw JSON.
+  Byte fields (delivery bodies, artifact chunks) are base64.
+- **Errors.**
+  Transport errors use the JSON-RPC reserved codes: `-32700` parse, `-32601` method not found, `-32602` invalid params, `-32603` internal, `-32800` cancelled.
+  Anything authored uses `-32000` with `data.code`, a stable `[a-z][a-z0-9_]*` code.
+  The protocol's codes map one-to-one onto the public Go sentinel errors ([`errors.go`](https://github.com/open-conduit/open-conduit/blob/main/protocol/errors.go)).
+  An operation handler's own code and message cross verbatim.
+  Unauthored errors cross as `internal` with no detail; the detail stays in the side's own log.
 
-| Code | Go error |
+| Code | Meaning |
 | --- | --- |
-| `invalid` | `extension.ErrInvalid`. A refusal of a config object may carry `data.diagnostics` (`extension.ConfigError`, see [config diagnostics](#config-diagnostics)) |
-| `unsupported` | `extension.ErrUnsupported` |
-| `unauthorized` | `extension.ErrUnauthorized` |
-| `undeclared` | `extension.ErrUndeclared` |
-| `not_found` | `storage.ErrNotFound` |
-| `conflict` | `storage.ErrConflict` / lease fence |
-| `lease_lost` | `storage.ErrLeaseLost`: the lease a `kv.commit` names is not held |
-| `causal_limit` | runtime causal rejection |
-| `not_adoptable` | `extension.ErrNotAdoptable` |
-| `not_accepting` | `extension.ErrNotAccepting` |
-| `nothing_to_attach` | `extension.ErrNothingToAttach` |
-| `not_live` | `extension.ErrNotLive` |
-| `resource_setup_failed` | `extension.ErrResourceSetup` (the resource still returned) |
-| `resource_not_found` | `extension.ErrResourceNotFound` |
-| `resource_exhausted` | `extension.ErrResourceExhausted` (the provider's message, which says what to free, crosses with it) |
-| `sandbox_denied` | `extension.ErrSandboxDenied` (the refusal, naming the need outside the policy, crosses with it) |
-| `sandbox_unavailable` | `extension.ErrSandboxUnavailable` (with the provider's reason) |
-| `container_running` | `extension.ErrContainerRunning` (with the reason) |
-| `container_unconfirmed` | `extension.ErrContainerUnconfirmed` (with the reason) |
-| `site_unavailable` | `extension.ErrSiteUnavailable` (with the reason): a command couldn't be run at a placement |
-| `site_gone` | `extension.ErrSiteGone` (with the reason), which is also `ErrSiteUnavailable`: the placement's machine is gone for good |
-| `no_capacity` | `extension.ErrNoCapacity` (the reason, and `data.reset_at` for when to ask again, `extension.NoCapacityError`): a container provider has no room now, so the host holds the Work and spends no retry |
-| `retry_after` | `extension.RetryHint` (`data.reset_at` optional). It is the only code that crosses as a retry hint (`protocol.RetryAfter`); every other code is a plain refusal, so an executor's `not_adoptable` never delays its retry. |
+| `invalid` | Malformed or refused params, result or config. A refusal of a config object may carry `data.diagnostics` ([config diagnostics](#config-diagnostics)). |
+| `unsupported` | The capability isn't offered. |
+| `unauthorized` | The authority, namespace or scope is refused. |
+| `undeclared` | The family, operation, kind or permission isn't in the manifest. |
+| `not_found` | No such item, or one the extension may not see. |
+| `conflict` | A revision, KV precondition or lease fence failed. |
+| `lease_lost` | The lease a `kv.commit` names is not held. |
+| `causal_limit` | The causal chain is over its depth or rate bound. |
+| `not_adoptable` | `executor.recover` found nothing to adopt. |
+| `not_accepting` | `executor.inject` definitely didn't deliver the input. |
+| `nothing_to_attach` | `executor.attach` has nothing yet. |
+| `not_live` | `executor.live`: the attempt isn't running. |
+| `no_continuity` | `executor.continuity`: nothing is kept for the Work. |
+| `resource_setup_failed` | The resource exists and its setup failed. The resource is still returned. |
+| `resource_not_found` | The owner has no such lease. |
+| `resource_exhausted` | Too little capacity to create a resource. The provider's message, which says what to free, crosses with it. |
+| `sandbox_denied` | A launch needs something outside the policy. The message names the need. |
+| `sandbox_unavailable` | The sandbox or container can't run the launch, with the provider's reason. |
+| `container_running` | A container of the execution is still running, with the reason. |
+| `container_unconfirmed` | The container's state couldn't be confirmed, with the reason. |
+| `site_unavailable` | A command couldn't be run at a placement, with the reason. |
+| `site_gone` | The placement's machine is gone for good, with the reason. It also counts as `site_unavailable`. |
+| `no_capacity` | A container provider has no room now, with the reason and `data.reset_at` for when to ask again. The host holds the Work and spends no retry. |
+| `retry_after` | A retryable executor limit, with optional `data.reset_at`. It is the only code that crosses as a retry hint. Every other code is a plain refusal, so an executor's `not_adoptable` never delays its retry. |
 
-The protocol also has its own codes: `unsupported_protocol_version`, `reentrant_call`, `overloaded`, `cancelled`, `shutting_down` and `internal`.
+The protocol also has its own codes: `unsupported_protocol_version`, `method_not_found`, `unreadable_schema`, `kv_downgrade`, `reentrant_call`, `overloaded`, `cancelled`, `shutting_down` and `internal`.
 
 ### Config diagnostics
 
-An extension that refuses a config object it owns in `validate` (an entry's, a connection's, a route's, a binding's executor config or a resource's) may say why. It refuses with `invalid` and `data.diagnostics`, a list of `{path, code, message}`. `path` is the JSON pointer of the field within the object (`/jobs/1/cron`, empty for the object), `code` a stable `[a-z][a-z0-9_]{0,63}` code (`invalid_cron`, `unknown_field`) and `message` what is wrong and what is allowed. The host reports each one in `config validate`, `config check` and the management API's `details` at the field's full path in the document (`scopes/0/extensions/0/config/jobs/1/cron`), with the extension's code and message. It does the same for an in-process owner's `*extension.ConfigError`. A message is shown to the operator, so it is fixed text that never quotes a configured value. The host passes at most `extension.MaxConfigDiagnostics` (32) diagnostics and drops any with a malformed path or code, or a message that is empty, over 500 bytes or not printable. A refusal without valid diagnostics is reported, as before, only as `invalid_config` at the object, because its message could quote a value.
+An extension that refuses a config object it owns in `validate` (an entry's, a connection's, a route's, a binding's executor config or a resource's) may say why.
+It refuses with `invalid` and `data.diagnostics`, a list of `{path, code, message}`:
 
-In Go, return an `*extension.ConfigError` (`extension.Invalid`, `Add`, `Merge`, `ConfigPointer`), and decode with `extension.DecodeConfig`, which refuses unknown fields (`unknown_field`, listing the allowed ones), values of the wrong JSON type (`invalid_type`) and malformed JSON (`malformed_config`) at their paths. The Go SDK passes a `ConfigError` through. The TypeScript SDK reports an entry config its schema refuses as diagnostics (`invalid_type`, `invalid_value`, `missing_field`, `unknown_field`), and a `ConfigError` thrown from an entry type's `validate` hook crosses with its own.
+- `path` is the JSON pointer of the field within the object (`/jobs/1/cron`, empty for the object);
+- `code` is a stable `[a-z][a-z0-9_]{0,63}` code (`invalid_cron`, `unknown_field`);
+- `message` says what is wrong and what is allowed.
+  It is shown to the operator, so it is fixed text that never quotes a configured value.
+
+The host reports each one in `config validate`, `config check` and the management API's `details` at the field's full path in the document (`scopes/0/extensions/0/config/jobs/1/cron`), with the extension's code and message.
+It passes at most 32 diagnostics and drops any with a malformed path or code, or a message that is empty, over 500 bytes or not printable.
+A refusal without valid diagnostics is reported only as `invalid_config` at the object, because its message could quote a value.
+
+The SDKs build these for you, with codes such as `unknown_field`, `invalid_type`, `malformed_config`, `invalid_value` and `missing_field`.
 
 ## Lifecycle
 
-1. **Discovery.** The host reads `open-conduit-extension.json` from each extension directory. The install location is described under [Loading](#loading); installing, updating and removing packages is in [packaging](../extension-packaging/#install-update-rollback-and-removal). `ParseManifest` validates it strictly and offline. `config check` without a daemon starts a package only when the config has an object of one of its types, for `validate` alone (see [Doctor checks](#doctor-checks)). Conflicts with first-party or other registrations (names, types, operations, families) are refused atomically, as `Registrar` does in-process.
-2. **Start.** The host runs `command` (its own executable for `open-conduit extension-run <name>`, [served by open-conduit itself](../extension-packaging/#served-by-open-conduit-itself)) with a sanitised environment (the B05 baseline and the variables the operator grants the package, no secrets), the protocol on stdin/stdout, and the extension's private state directory. The process is a child of the daemon, in its own process group.
-3. **`initialize`.** The host sends `{protocol_versions, host: {name, version}, state_dir, executor_dirs}`. `executor_dirs` maps each executor the package declares to the host's `<state>/executors/<name>`, the directory that executor keeps its runs in whether it runs in process or out: the binding's sandbox and container guards accept launches only from runs under it, and a package that takes over from an in-process executor finds that executor's runs there. The extension returns `{protocol_version, manifest}`. The host refuses a manifest that differs from the file, or no common version. No other method is valid before `initialize` succeeds.
-4. **`configure`.** The host sends the current generation's entries, connections (secret names only, never references), `public_url` and `dry_run`. `disabled` lists the extension's entries in scopes that are configured but disabled: it starts nothing for them but keeps what it holds for them (the schedule extension keeps their timers armed). Each entry carries the connection it names (`connection`) and the connections the bindings in its scope name (`binding_connections`), each when it is of one of the extension's declared connection types and the scope authorization grants it. The params' own `binding_connections` list, for every enabled scope, entry or not, the connections of those types its bindings name (`scope_id`, `connections`), so an operation can act as a binding's connection in a scope that takes no events from the extension. The extension returns the ingress sources and webhook paths it registers (under its own namespaces). The sources are the generation's: the host registers the new ones and unregisters any an earlier result declared that this one doesn't, so an entry the generation renamed or moved to another scope, keeping its namespace, takes it over with its checkpoint at this boundary ([event ingress](../event-ingress/)); a source the runtime refuses fails doctor's `extensions` check with its code and the fix. A webhook path covers the paths beneath it, so a schedule entry's `/schedule/<scope>/<entry>` serves `.../<job>/<token>`. It is sent again on every config apply and tunnel URL change, without a restart.
-5. **Running.** The host calls the surfaces the manifest enables (`Manifest.Enabled`): routing, operations, executor and provider methods, and `task.run` at each declared interval or when the task [next asks to run](#when-a-task-next-runs). The extension calls the host's KV, state, artifact, secret, timer, event and resource methods, and `ingress.deliver` from its own receivers.
-6. **Shutdown.** The host sends `shutdown`. The extension answers `shutting_down` to new requests, finishes or cancels in-flight work, and exits. Then the host closes stdin, sends SIGTERM after a grace period, and SIGKILL. An extension must also exit when stdin reaches EOF, so a host crash never leaves an orphaned extension serving nobody.
+1. **Discovery.**
+   The host reads `open-conduit-extension.json` from each extension directory ([Loading](#loading)) and validates it strictly and offline.
+   `config check` without a daemon starts a package only when the config has an object of one of its types, for `validate` alone ([Doctor checks](#doctor-checks)).
+   Conflicts with other registrations (names, types, operations, families) are refused atomically.
+2. **Start.**
+   The host runs `command` (its own executable for `open-conduit extension-run <name>`, [served by open-conduit itself](../extension-packaging/#served-by-open-conduit-itself)) with a sanitised environment (the B05 baseline and the variables the operator grants the package, no secrets), the protocol on stdin/stdout, and the extension's private state directory.
+   The process is a child of the daemon, in its own process group.
+3. **`initialize`.**
+   The host sends `{protocol_versions, host: {name, version}, state_dir, executor_dirs}`, and what [resource](#resource-providers) and [container](#container-providers) providers need besides.
+   `executor_dirs` maps each executor the package declares to the host's `<state>/executors/<name>`, the directory that executor keeps its runs in: the binding's sandbox and container guards accept launches only from runs under it.
+   The extension returns `{protocol_version, manifest}`.
+   The host refuses a manifest that differs from the file, or no common version.
+   No other method is valid before `initialize` succeeds.
+4. **`configure`.**
+   The host sends the current generation's entries, connections (secret names only, never references), `public_url` and `dry_run`.
+   It is sent again on every config apply and tunnel URL change, without a restart.
+   - `disabled` lists the extension's entries in scopes that are configured but disabled.
+     The extension starts nothing for them but keeps what it holds for them, such as armed timers.
+   - Each entry carries the connection it names (`connection`) and the connections the bindings in its scope name (`binding_connections`), each when it is of one of the extension's declared connection types and the scope authorization grants it.
+   - The params' own `binding_connections` list, for every enabled scope, entry or not, the connections of those types its bindings name (`scope_id`, `connections`), so an operation can act as a binding's connection in a scope that takes no events from the extension.
+   - The extension returns the ingress sources and webhook paths it registers, under its own namespaces.
+     The sources are the generation's: the host registers the new ones and unregisters any an earlier result declared that this one doesn't.
+     An entry the generation renamed or moved to another scope, keeping its namespace, takes the source over with its checkpoint at this boundary ([event ingress](../event-ingress/)).
+   - A source the runtime refuses fails doctor's `extensions` check with its code and the fix.
+   - A webhook path covers the paths beneath it, so `/schedule/<scope>/<entry>` serves `.../<job>/<token>`.
+5. **Running.**
+   The host calls the surfaces the manifest enables: routing, operations, executor and provider methods, and `task.run` at each declared interval or when the task [next asks to run](#when-a-task-next-runs).
+   The extension calls the host's KV, state, artifact, secret, timer, event and resource methods, and `ingress.deliver` from its own receivers.
+6. **Shutdown.**
+   The host sends `shutdown`.
+   The extension answers `shutting_down` to new requests, finishes or cancels in-flight work, and exits.
+   Then the host closes stdin, sends SIGTERM after a grace period, and SIGKILL, to the process group.
+   An extension must also exit when stdin reaches EOF, so a host crash never leaves an orphaned extension serving nobody.
 
-An executor extension's *executions* are separate. Its detached processes survive the extension and the daemon, exactly as the shell and claude-code executors' processes do today. They are adopted through `executor.recover` with their recovery metadata, never by reattaching to the old extension process.
+An executor extension's *executions* are separate.
+Its detached processes survive the extension and the daemon.
+They are adopted through `executor.recover` with their recovery metadata, never by reattaching to the old extension process.
 
 ## Cancellation
 
-Either side cancels an in-flight request with the `$/cancel {id}` notification. The canceller returns `context.Canceled` at once and discards a late response. The receiver cancels the handler's context and answers `-32800`, if it answers at all. A `$/cancel` counts however closely it follows its request: one that arrives before the handler has started stops it from starting. A call whose context has already ended is never sent. Cancellation means "stop serving this request". It never means "undo":
+Either side cancels an in-flight request with the `$/cancel {id}` notification.
+The canceller returns at once and discards a late response.
+The receiver cancels the handler and answers `-32800`, if it answers at all.
+A `$/cancel` counts however closely it follows its request: one that arrives before the handler has started stops it from starting.
+A call whose context has already ended is never sent.
 
-- cancelling `executor.wait` cancels observation only. The execution keeps running, as `RunHandle.Wait` documents.
-- `executor.interrupt` and `executor.stop` are the controls that act on a process.
-- a cancelled `operation.call` may already have made its external write. A retry carries the same `request_id` (`CallRequestID`), and the handler uses it to avoid making the write twice ([below](#operation-handlers-and-request-ids)); adapters keep their reconcile markers.
+Cancellation means "stop serving this request".
+It never means "undo":
 
-The host cancels everything in flight when it stops. An ingress page's provider call (a push or a reconcile page) runs under the runtime's page timeout, and its acceptance under the caller's context; in-transaction methods run under their own deadline (below).
+- cancelling `executor.wait` cancels observation only.
+  The execution keeps running;
+- `executor.interrupt` and `executor.stop` are the controls that act on a process;
+- a cancelled `operation.call` may already have made its external write.
+  A retry carries the same `request_id`, and the handler uses it to avoid making the write twice ([below](#operation-handlers-and-request-ids)).
+
+The host cancels everything in flight when it stops.
+An ingress page's provider call (a push or a reconcile page) runs under the runtime's page timeout, and its acceptance under the caller's context.
+In-transaction methods run under [their own deadline](#transactions-and-in-transaction-calls).
 
 ## Flow control
 
-- **Per-call acknowledgement** is the backpressure for streams. An artifact is written in chunks of at most 256 KiB (`MaxChunkBytes`), each acknowledged before the next. `artifact.commit` returns the reference with its `sha256` digest, and an extension returns that reference unchanged in its result. When a result's reference has no digest (an extension built on an SDK that predates it), the host reads that content to its end, which the store verifies, and records the reference with its digest; a reference that names no stored content fails the result. The prototype moves 143 MiB/s with 64 KiB chunks. Reconcile is paged by the runtime's existing item and byte limits. Telemetry batches are requests with a deadline: a slow exporter fills the host pipeline's bounded buffer, and the host drops with accounting exactly as it does for in-process exporters, never blocking scheduling.
-- **Bounded concurrency without blocking the reader.** Each side serves at most `MaxInflight` (64) requests at once. Over the bound it answers `overloaded` instead of pausing its reader. The reader also delivers the responses that in-flight handlers' nested callbacks wait for, so pausing it deadlocks. The prototype found this, and the bound is implemented that way. An `overloaded` refusal means the request was not served, so the caller retries it with backoff.
-- **Lanes.** The bound is on work an extension is doing, not on what is running. `executor.wait` stays open for a whole attempt and takes no slot, so the transport doesn't cap running attempts; the host bounds them through its concurrency. `executor.stop`, `executor.forget`, `executor.interrupt` and `executor.recover` have `MaxControlInflight` (16) reserved on top of the bound, because they are how the host proves an attempt has ended. Both SDKs apply this on the extension's side only, so an extension can't use a lane on the host. If a launch is still refused after the host's retries, nothing ran: the Work is held for executor capacity without spending a retry.
-- **A peer that stops reading.** Its pipe fills, and a write to it can't be taken back once begun. A Go caller still returns when its context ends, and so does every call queued behind it: a request not yet written is withdrawn and never served, and one partly written goes on in the background, followed by its `$/cancel`, once the peer reads again. The connection stays open, since a peer that is only slow would otherwise lose everything else in flight. `protocol/pipe` does this for the transport, and for the stdin of the processes the MCP bridge and the Claude Code executor start. A reader that has to refuse requests a peer sends without reading the answers stops reading it after 256 of them.
-- **Message bound.** `MaxMessageBytes` caps one message. Anything larger, such as a big transcript, is an artifact, which is the existing rule against large coordination payloads.
-- **Webhook receipts.** `webhook.handle` carries the listener's receipt for the request: `received_at`, when it was received, and `forward_id`. Behind a [forwarder](../operator-setup/#behind-a-forwarder) the operator configured, `received_at` is when the forwarder first received the delivery and `forward_id` its delivery ID, both attested by a MAC the host verified before the call; the forwarder's own headers are removed. The Go SDK puts the receipt on the rebuilt request's context (`extension.WebhookReceipt`), where a handler reads it with `extension.WebhookReceivedAt` and `extension.WebhookForwardID`. A handler judges a sender's signed timestamp against the receipt, not its own clock, and may make a delivery's identity from `forward_id` when the sender gives none, so a forwarder's retry is one delivery.
-- **Webhook bodies.** The host reads a webhook request's body before `webhook.handle`, up to the limit the manifest declares (`webhook_max_bytes`) or 1 MiB (`DefaultWebhookBodyBytes`) when it declares none. A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length), so the sender's retries fail the same way and the cause is on record. No package may declare more than `MaxWebhookBodyBytes` (10 MiB), the host's own bound: the body crosses `webhook.handle`, and usually `ingress.deliver` after it, as base64 in one message, so the bound is what fits `MaxMessageBytes` once encoded, less 2 MiB for the headers and envelope. The bundled GitHub package declares that bound; GitHub itself sends up to 25 MiB, and a delivery over 10 MiB is refused until the message bound rises.
-- **Operation inputs.** A toolbelt operation call's input reaches its extension in one message, so the host reads at most `MaxOperationInputBytes` (14 MiB, `MaxMessageBytes` less 2 MiB for the envelope) of a `POST /v1/toolbelt/call` body to an extension operation, where every other management mutation, and a built-in operation (whose input becomes an Event or a Work's context), takes 1 MiB. A file doesn't travel in it: it moves [by reference](#toolbelt-files), so its size is bounded by the host and by the service the operation sends it to, not by a message. An input may still carry a file inline as `content_base64`, up to `MaxOperationFileBytes` (10 MiB), what fits that bound once encoded with room for the rest of the input; that is how an operation whose input schema declares `content_base64` and no `file` (one written before files moved by reference) is given a file, and the host refuses a larger one for it, naming the bound.
+- **Each chunk is acknowledged.**
+  That is the backpressure for streams.
+  An artifact is written in chunks of at most 256 KiB (`MaxChunkBytes`), each acknowledged before the next.
+  `artifact.commit` returns the reference with its `sha256` digest, and an extension returns that reference unchanged in its result.
+  When a result's reference has no digest, the host reads that content to its end, which the store verifies, and records the reference with its digest.
+  A reference that names no stored content fails the result.
+- **Reconcile is paged** by the runtime's item and byte limits.
+- **A slow exporter never blocks scheduling.**
+  Telemetry batches are requests with a deadline.
+  A slow exporter fills the host pipeline's bounded buffer, and the host drops with accounting.
+- **Concurrency is bounded without blocking the reader.**
+  Each side serves at most 64 requests at once (`MaxInflight`).
+  Over the bound it answers `overloaded` instead of pausing its reader, because the reader also delivers the responses that in-flight handlers' nested callbacks wait for, so pausing it deadlocks.
+  An `overloaded` refusal means the request was not served, so the caller retries it with backoff.
+- **Some calls are outside that bound.**
+  The bound is on work an extension is doing, and doesn't cap running attempts, which the host bounds through its concurrency.
+  `executor.wait` stays open for a whole attempt and takes no slot.
+  `executor.stop`, `executor.forget`, `executor.interrupt` and `executor.recover` have 16 slots (`MaxControlInflight`) reserved on top of the bound, because they are how the host proves an attempt has ended.
+  This applies on the extension's side only, so an extension can't use a lane on the host.
+  If a launch is still refused after the host's retries, nothing ran: the Work is held for executor capacity without spending a retry.
+- **A peer that stops reading** fills its pipe, and a write to it can't be taken back once begun.
+  A caller still returns when its context ends, and so does every call queued behind it: a request not yet written is withdrawn and never served, and one partly written goes on in the background, followed by its `$/cancel`, once the peer reads again.
+  The connection stays open, since a peer that is only slow would otherwise lose everything else in flight.
+  A reader that has to refuse requests a peer sends without reading the answers stops reading it after 256 of them.
+- **One message is at most 16 MiB.**
+  Anything larger, such as a big transcript, is an artifact.
+- **Webhook receipts.**
+  `webhook.handle` carries the listener's receipt for the request: `received_at`, when it was received, and `forward_id`.
+  Behind a [forwarder](../operator-setup/#behind-a-forwarder) the operator configured, `received_at` is when the forwarder first received the delivery and `forward_id` its delivery ID, both attested by a MAC the host verified before the call; the forwarder's own headers are removed.
+  A handler judges a sender's signed timestamp against the receipt, not its own clock, and may make a delivery's identity from `forward_id` when the sender gives none, so a forwarder's retry is one delivery.
+- **Webhook bodies.**
+  The host reads a webhook request's body before `webhook.handle`, up to the limit the manifest declares (`webhook_max_bytes`) or 1 MiB when it declares none.
+  A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length).
+  No package may declare more than 10 MiB (`MaxWebhookBodyBytes`), which is what fits one message once encoded as base64, less 2 MiB for the headers and envelope.
+  The bundled GitHub package declares that bound; GitHub itself sends up to 25 MiB, and a delivery over 10 MiB is refused until the message bound rises.
+- **Operation inputs.**
+  A toolbelt operation call's input reaches its extension in one message, so the host reads at most 14 MiB (`MaxOperationInputBytes`) of a `POST /v1/toolbelt/call` body to an extension operation.
+  Every other management mutation, and a built-in operation (whose input becomes an Event or a Work's context), takes 1 MiB.
+  A file moves [by reference](#toolbelt-files), so its size is bounded by the host and by the service the operation sends it to.
+  An input may still carry a file inline as `content_base64`, up to 10 MiB (`MaxOperationFileBytes`).
+  That is how an operation whose input schema declares `content_base64` and no `file` is given a file, and the host refuses a larger one for it, naming the bound.
 
 ### Toolbelt files
 
-A file moves between an agent and an operation by reference, never inline (#1047). The host holds it as an artifact; the call names it.
+A file moves between an agent and an operation by reference, never inline.
+The host holds it as an artifact, and the call names it.
 
-- **Sending.** The `os` client sends a `file_path`'s content to `POST /v1/toolbelt/files` on the execution's own socket, streamed into the artifact store under the execution's token rather than read whole, and the host answers a file: `{id, size, media_type, sha256, name}` (`extension.File`). The client puts it in the call's input as `file`, in place of `file_path`. The host bounds one file (`runtime.DefaultMaxFileBytes`, 1 GiB) and refuses a larger one with `file_too_large`. Sending the same content under the same name again answers the same file, so a call retried with its `request_id`, whose client sends its file again, names the same input as the first.
-- **The call.** The toolbelt accepts a call whose input names a `file` only when the calling execution holds it, and refuses any other as unauthorized before the operation runs: one it never sent, another execution's, or one with a forged ID. It hands the operation the file as the host stored it (its size, type and digest, under the name the call gave it) and tells the host serving the call which files the call names (`extension.CallFiles`).
-- **`artifact.read`.** `{artifact, offset, length}` reads up to `length` bytes (at most `MaxChunkBytes`) of a file the call the extension is serving names, only while it serves that call, answering `{chunk, eof}`. Anything else is refused as unauthorized: content no call names, a file once its call has ended, and every read through a new call's name the extension invents. A ref that doesn't match the named file is refused as invalid. The store checks the content against its digest at its end, so the last chunk is answered only once that check passes. The Go SDK's `sdk.Artifacts.Open` (and so `inproc.Host.Artifacts.Open` for a bundled extension) and the TypeScript `host.readArtifact` and `host.readFile` read through it.
-- **Handing a file back.** An operation that hands the caller a file (`save_to`) writes it with `artifact.create`, `.write` and `.commit` and answers an `open-conduit.toolbelt.file.v1` output (`extension.FileSchema`) naming it as `file`. The host accepts only content the extension committed within the hour, each once, and records the file as one the execution holds; the `os` client reads it from `GET /v1/toolbelt/files/{id}` and writes it to `save_to`. An output that carries the content inline as `base64`, from an extension written before files moved by reference, is still saved.
-- **Lifetime.** The record that an execution holds a file is a reference to its content that collection respects, so the content stays however long the execution runs, waits or parks (`TestProductionToolbeltFileOutlivesArtifactGrace`). The record goes once the execution has finished (`SweepToolbelt`); then the content, which no attempt references, is collected after `ArtifactGrace` like any unattached artifact (`CollectArtifacts`). A send that fails deletes its content at once, unless the store can't say whether the record was committed: the content then stays for the record that may name it, or for collection. Sending and reading a file are recorded as `toolbelt.called` (or `toolbelt.rejected`) with `toolbelt.operation` `put_file` and `open_file`.
+- **Sending.**
+  The `os` client sends a `file_path`'s content to `POST /v1/toolbelt/files` on the execution's own socket, streamed into the artifact store under the execution's token, and the host answers a file: `{id, size, media_type, sha256, name}`.
+  The client puts it in the call's input as `file`, in place of `file_path`.
+  The host bounds one file at 1 GiB and refuses a larger one with `file_too_large`.
+  Sending the same content under the same name again answers the same file, so a call retried with its `request_id` names the same input as the first.
+- **The call.**
+  The toolbelt accepts a call whose input names a `file` only when the calling execution holds it, and refuses any other as unauthorized before the operation runs: one it never sent, another execution's, or one with a forged ID.
+  It hands the operation the file as the host stored it (its size, type and digest, under the name the call gave it) and tells the host serving the call which files the call names.
+- **`artifact.read`.**
+  `{artifact, offset, length}` reads up to `length` bytes (at most `MaxChunkBytes`) of a file the call the extension is serving names, only while it serves that call, answering `{chunk, eof}`.
+  Anything else is refused as unauthorized: content no call names, a file once its call has ended, and every read through a call's name the extension invents.
+  A ref that doesn't match the named file is refused as invalid.
+  The store checks the content against its digest at its end, so the last chunk is answered only once that check passes.
+- **Handing a file back.**
+  An operation that hands the caller a file (`save_to`) writes it with `artifact.create`, `.write` and `.commit` and answers an `open-conduit.toolbelt.file.v1` output naming it as `file`.
+  The host accepts only content the extension committed within the hour, each once, and records the file as one the execution holds.
+  The `os` client reads it from `GET /v1/toolbelt/files/{id}` and writes it to `save_to`.
+  An output that carries the content inline as `base64` is still saved.
+- **Lifetime.**
+  The record that an execution holds a file keeps its content from collection, however long the execution runs, waits or parks.
+  The record goes once the execution has finished, and then the content is collected after the artifact grace period like any unattached artifact.
+  A send that fails deletes its content at once, unless the store can't say whether the record was committed: the content then stays for the record that may name it, or for collection.
+  Sending and reading a file are recorded as `toolbelt.called` (or `toolbelt.rejected`) with `toolbelt.operation` `put_file` and `open_file`.
 
 ## Transactions and in-transaction calls
 
-The host never makes an open-ended call while it holds a coordination (SQLite) transaction. A hung extension would otherwise stall every writer. The inventory found four pure callbacks that core runs inside a transaction today:
+The host never makes an open-ended call while it holds a coordination transaction.
+A hung extension would otherwise stall every writer.
+Core runs four pure callbacks inside a transaction:
 
-- `RecurrenceFunc`, in the fire-and-rearm transaction;
-- `WorkKindPolicy.Trigger`, in the start transaction;
-- `DependencyFilter`, which keeps the in-transaction rules though the subscription scan asks it before its transaction opens, since a route trace asks it inside one;
-- `EmitPlan.Commit`, in the emission transaction. It needs the accepted Event's ID, sequence, root and depth, which exist only inside the transaction.
+- `recurrence.next`, in the transaction that fires and rearms the timer;
+- `work_kind.trigger`, in the start transaction;
+- `dependency.filter`, which keeps the in-transaction rules though the subscription scan asks it before its transaction opens, since a route trace asks it inside one;
+- `emit.commit`, in the emission transaction.
+  It needs the accepted Event's ID, sequence, root and depth, which exist only inside the transaction, and its records must join the emission atomically.
 
-Over the protocol these are **bounded in-transaction methods** (`Method.InTransaction`):
+They are **bounded in-transaction methods**:
 
-- they must be pure and deterministic;
-- the host enforces a hard deadline (`InTransactionDeadlineMillis`, 250 ms, against a measured p99 round trip of 61 µs);
-- it may make no callback. The wire does not say which request a callback belongs to, so the host holds any callback from that extension until the in-transaction call ends. If the call was answered, it wasn't waiting on the callback, which is then served, so another handler of the same process that overlaps it is only delayed. If the call runs out its deadline with a callback held, both are refused with `reentrant_call`;
-- a timeout or transport failure aborts that transaction with a retryable error, and the work stays pending.
-
-All four run as bounded calls (`Process.CallInTx`). `emit.commit` in particular needs one, because its records must join the emission atomically. Like any callback inside a host transaction, each may be asked again when that transaction aborts transiently and runs again (`storage.Retry`), so it must answer from its input alone; the Go SDK keeps a plan's commit callable until it ages out, rather than forgetting it after its first call, and the host reuses its answer when the rerun's emission is the same. Two of the four have fallbacks that cannot fail a transaction ([Loading](#loading)).
+- They must be pure and deterministic.
+  Each may be asked again when its transaction aborts transiently and runs again, so it must answer from its input alone.
+  Keep an emission's commit answerable after its first call for the same reason.
+- The host enforces a hard deadline of 250 ms (`InTransactionDeadlineMillis`) and doesn't wait for a restart.
+- They may make no callback.
+  The wire does not say which request a callback belongs to, so the host holds any callback from that extension until the in-transaction call ends.
+  If the call was answered, it wasn't waiting on the callback, which is then served, so another handler of the same process that overlaps it is only delayed.
+  If the call runs out its deadline with a callback held, both are refused with `reentrant_call`.
+- A timeout or transport failure aborts that transaction with a retryable error, and the work stays pending.
+  Two of the four have [fallbacks](#when-an-in-transaction-call-gets-no-answer) that cannot fail a transaction.
 
 Extension KV writes are never interactive transactions:
 
-- `kv.get` returns a value and a version (a digest of the value, or absent). It and `kv.list` read in a `View`, as the `state.*` reads do, so a package's reads never wait for the host's writer or hold it;
-- `kv.list` with `paged` answers a page of about `MaxKVPageBytes` (8 MiB) of entries, always at least one, and `next` when there are more, which the caller sends back as `after`. Both SDKs' `list` reads every page, so a namespace may hold more than one message does. Each page is its own read, so a key written between two pages may or may not be listed; the versions a commit checks are what make a transaction safe. A caller that doesn't ask for pages gets every entry in one answer, refused as `invalid` when they pass the message bound, and a host that predates them ignores `paged` and answers the same way;
-- `kv.commit` applies preconditions (`version` or `absent`) and puts/deletes as one atomic unit. A failed precondition is `conflict`, and the extension re-reads and retries (the Go SDK's `Store` reports a commit refused over a key its transaction read as `storage.ErrTransient`, which `storage.Retry` reruns);
-- A `kv.commit` batch may carry the attempt's `lease` (`execution_id`, `owner`, `epoch`), which the host checks in the batch's own transaction (`storage.Guard.Lease`). One no longer held applies nothing and is `lease_lost`. A batch of only a lease asks whether it is held. A host that predates the field ignores it on a batch with writes, but refuses that one as an empty batch, so both SDKs ask before they commit under a lease (the Go SDK's `Store` before it runs a guarded transaction) and answer `unsupported` there rather than write unfenced. `conformance.RunExtensionKV` checks this, with a KV that drops the lease as its negative control;
-- `event.accept` takes the same checks and records, so an Event and its index records commit together. KV writes join the same atomic unit as an event emission.
-- A `kv.commit` batch may also carry `emissions`: the Events of the extension's own families a transaction returns for the host to accept in its own transaction, a root Event of the scope or one derived from `parent`. They are the wire form of `inproc.Host.AcceptInTx` and `AcceptDerivedInTx`: no transaction handle crosses the wire, the transaction returns what it accepts. The host applies the checks, then accepts each Emission, then the writes, all in one transaction, and answers each Emission's accepted Event and whether it was new. A failed check or a refused Emission (undeclared family, foreign source, bad schema, a parent outside the scope) applies nothing. An Emission over its chain's causal bounds is refused alone (`refused: causal_limit`, recorded for the operator) and the rest commits, as an in-process transaction may after `inproc.ErrCausalLimit`. The host names an emitted Event `protocol.EmittedEventID(source, delivery_id)`, so the transaction's own records can name it before it commits, and emitting it again is the same Event. `conformance.RunExtensionEmissions` checks this, against the host's service in process and over the wire, with a non-atomic and an unchecked emitter as its negative controls.
+- **Reads.**
+  `kv.get` returns a value and a version (a digest of the value, or absent).
+  It, `kv.list` and the `state.*` reads never wait for the host's writer or hold it.
+- **Paged lists.**
+  `kv.list` with `paged` answers a page of about 8 MiB of entries (`MaxKVPageBytes`), always at least one, and `next` when there are more, which the caller sends back as `after`.
+  Each page is its own read, so a key written between two pages may or may not be listed; the versions a commit checks are what make a transaction safe.
+  A caller that doesn't ask for pages gets every entry in one answer, refused as `invalid` when they pass the message bound.
+  A host that predates pages ignores `paged` and answers the same way.
+- **Commits.**
+  `kv.commit` applies preconditions (`version` or `absent`) and puts and deletes as one atomic unit.
+  A failed precondition is `conflict`, and the extension reads again and retries.
+- **Leases.**
+  A `kv.commit` batch may carry the attempt's `lease` (`execution_id`, `owner`, `epoch`), which the host checks in the batch's own transaction.
+  One no longer held applies nothing and is `lease_lost`.
+  A batch of only a lease asks whether it is held.
+  A host that predates the field ignores it on a batch with writes, but refuses a batch of only a lease as empty.
+  So ask before committing under a lease, and treat that refusal as `unsupported` rather than write unfenced.
+  Both SDKs do.
+- **Records of an Event.**
+  `event.accept` takes the same checks and records, so an Event and its index records commit together.
+- **Emissions.**
+  A `kv.commit` batch may also carry `emissions`: Events of the extension's own families, each a root Event of the scope or one derived from `parent`.
+  The host applies the checks, then accepts each Emission, then the writes, all in one transaction, and answers each Emission's accepted Event and whether it was new.
+  A failed check or a refused Emission (undeclared family, foreign source, bad schema, a parent outside the scope) applies nothing.
+  An Emission over its chain's causal bounds is refused alone (`refused: causal_limit`, recorded for the operator) and the rest commits.
+  The emitted Event's ID is derived from its source and delivery ID (`protocol.EmittedEventID`), so the batch's own records can name it before it commits, and emitting it again is the same Event.
 
-This is an adapter over `storage.Tx` (`Get`, compare, `Put`/`Delete` in one `Transact`), not a new storage capability.
+### When an in-transaction call gets no answer
+
+- **`dependency.filter`** that gets no answer (a timeout, a transport failure, an overloaded or restarting process) is an error, never "no match".
+  The subscription stops before that Event and asks about it again on the next pass; a dependency such as a merge happens once, so passing the Event by would leave the wait parked for good.
+  - Once a namespace's filter can't be reached in a pass, its other filtered subscriptions wait for the next pass, so an extension that isn't answering costs one deadline per pass rather than one per held subscription.
+    The next pass starts with the subscriptions it held back.
+  - Each held subscription records the Event, since when and how many passes asked.
+    The daemon logs a `dependency_filter_unavailable` diagnostic with the Wait as its subject and the namespace, dependency and Event as its cause.
+  - While the filter can't be reached, the subscription holds for as long as that lasts.
+  - Only a failure the live extension itself returns about the Event (an `internal` error from its handler) counts towards a bound.
+    After 20 such passes over an hour, the subscription passes the Event by as a non-match, records that and logs `dependency_filter_passed_by`, so an Event the filter always fails on can't hold the wait for good.
+    Such a failure doesn't hold back the namespace's other subscriptions.
+  - The extension's own refusal (`unreadable_schema`, `invalid`, `undeclared`, `method_not_found`), like a payload the manifest can't read, is a definite "no match".
+- **`work_kind.trigger`** falls back to the runtime's documented first input.
+- **`recurrence.next` and `emit.commit`** return errors and abort the transaction, which is retried.
 
 ## When a task next runs
 
-A task's `task.run` result can hand its waiting back to the host. An empty result, which is all an older package sends, keeps the declared `interval_seconds`.
+A task's `task.run` result can hand its waiting back to the host.
+An empty result keeps the declared `interval_seconds`.
 
 | Field | Meaning |
 | --- | --- |
@@ -270,27 +398,52 @@ A task's `task.run` result can hand its waiting back to the host. An empty resul
 | `wake.work` | Run when Work the package may read, or one of its attempts, changes. |
 | `idle` | Nothing to do at any time: only `task.wake` or the host's own wakes below run it. Refused alongside `next_run_at`. |
 
-- **The host keeps the wait.** It is stored in `core.host.tasks` with the position the run started from, so a restart keeps the time, and anything accepted during the run or while the daemon was stopped still wakes the task.
-- **A task can't starve itself.** The host runs it within `protocol.MaxTaskSleep` (one hour) whatever it asked for, and no sooner than a second after its last run unless something wakes it. A failed run, or a result the host can't honour, returns the task to its interval. The bound only keeps a running daemon live: [quiescence](../timers-waits/#when-the-daemon-next-needs-to-be-awake) owes a stopped daemon the time the task asked for, and nothing for a task that asked only for a wake or said it is idle. A task with nothing timed to do answers `idle` rather than a time an hour out, or a stopped daemon is woken hourly for it.
-- **`task.wake`** runs one of the package's own tasks on the next pass, for work it made that no Event or Work change shows (a queued delivery, a credential to revoke). A package holding state in memory calls it from `configure`, since a daemon restart keeps the wait but not the process.
+- **The host keeps the wait.**
+  It is stored with the position the run started from, so a restart keeps the time, and anything accepted during the run or while the daemon was stopped still wakes the task.
+- **A task can't starve itself.**
+  The host runs it within one hour (`protocol.MaxTaskSleep`) whatever it asked for, and no sooner than a second after its last run unless something wakes it.
+  A failed run, or a result the host can't honour, returns the task to its interval.
+  The bound only keeps a running daemon live: [quiescence](../timers-waits/#when-the-daemon-next-needs-to-be-awake) owes a stopped daemon the time the task asked for, and nothing for a task that asked only for a wake or said it is idle.
+  A task with nothing timed to do answers `idle` rather than a time an hour out, or a stopped daemon is woken hourly for it.
+- **`task.wake`** runs one of the package's own tasks on the next pass, for work it made that no Event or Work change shows (a queued delivery, a credential to revoke).
+  A package holding state in memory calls it from `configure`, since a daemon restart keeps the wait but not the process.
 - **The host also wakes sleeping tasks** when the configuration or tunnel URL changes, and when the package's process restarts within a running daemon.
-- **Authority.** A wake only watches what the package may already read: its configured scopes and its own Work kinds.
-
-The Go SDK declares one with `Extension.PlannedTask`, an in-process extension with `inproc.Task.Plan`, and the TypeScript SDK by returning the result from a task.
-
-GitHub, Slack and schedule use this. Their projections sleep only with no live Work of theirs and nothing unfinished; with live Work they keep their interval, because what they mirror can move without a change the host sees. Other bundled tasks keep their intervals.
+- **Authority.**
+  A wake only watches what the package may already read: its configured scopes and its own Work kinds.
 
 ## Doctor checks
 
-`check.run` takes `{check, deep, config}`. `config` is the read-only view of the current configuration (`protocol.CheckConfig`) that a first-party extension's `inproc.Check.Run` receives too: `dir` (the config file's directory, for relative paths), and each enabled scope that uses the extension (an entry of its types, a route on its handlers, a binding granted its operations, naming its connections, or on its executors or resource providers) with that scope's routes, bindings (executor, its toolbelt capability, granted operations, connection, resource provider and config, and, for a binding of one of the extension's own executors, the binding's executor config, the secret names it selects, and in `grants` the config and secret names of a run that took each grant selecting a secret) and the extension's own entries; then the connections of its own types those name, config only. It never carries secret values or reference text. A check can therefore judge how the configuration uses the extension, as `github-capability`, `github-git-bot` and the claude-code executor's `claude-code` (each binding's binary, and the logins whose usage it may read) do.
+`check.run` takes `{check, deep, config}`.
+`config` is a read-only view of the current configuration, so a check can judge how the configuration uses the extension.
+It never carries secret values or reference text.
+It holds:
 
-The result is `{ok, detail}` or, with `status` (`ok`, `info`, `warn`, `fail`), a full check: `status`, `code`, `detail` and `items`. Without `status`, `ok` gives `ok`, and its absence `warn` with `extension_check_failed`; an unknown status is `warn` with `extension_check_invalid`. Doctor lists each declared check under its own name: the check's name when it is the package's name or starts with `<package>_` or `<package>-`, else `<package>_<check>`. The `extensions` check keeps the packages' own health (started, version, protocol, restarts).
+- `dir`, the config file's directory, for relative paths;
+- each enabled scope that uses the extension (an entry of its types, a route on its handlers, a binding granted its operations, naming its connections, or on its executors or resource providers), with that scope's routes, bindings and the extension's own entries.
+  Each binding has its executor, that executor's toolbelt capability, granted operations, connection, resource provider and config;
+- for a binding of one of the extension's own executors, also the binding's executor config, the secret names it selects, and in `grants` the config and secret names of a run that took each grant selecting a secret;
+- the connections of its own types those name, config only.
 
-Offline validation. `config check`, offline doctor and the removal check have no daemon, so a package whose types the config uses is started for `validate` alone: no coordination store (KV, state and event methods refuse), a temporary state directory removed afterwards, an empty `configure` that reports the KV layout as current so nothing migrates, and a 15 s start timeout. It is stopped once the document is checked. A package that cannot start refuses its objects, and the diagnostics add `extension_unavailable` naming it. A declared schema in the manifest was the other option, but the first-party validators check more than a schema can (secret names, cross-field rules, patterns that must compile), so the host asks the package.
+The result is `{ok, detail}` or, with `status` (`ok`, `info`, `warn`, `fail`), a full check: `status`, `code`, `detail` and `items`.
+Without `status`, `ok` gives `ok`, and its absence `warn` with `extension_check_failed`.
+An unknown status is `warn` with `extension_check_invalid`.
+Doctor lists each declared check under its own name: the check's name when it is the package's name or starts with `<package>_` or `<package>-`, else `<package>_<check>`.
+The `extensions` check keeps the packages' own health (started, version, protocol, restarts).
+
+**Offline validation.**
+`config check`, offline doctor and the removal check have no daemon, so a package whose types the config uses is started for `validate` alone: no coordination store (KV, state and event methods refuse), a temporary state directory removed afterwards, an empty `configure` that reports the KV layout as current so nothing migrates, and a 15 s start timeout.
+It is stopped once the document is checked.
+A package that cannot start refuses its objects, and the diagnostics add `extension_unavailable` naming it.
+Offline doctor also runs a check declared `offline`, through that same process, and only for a package an enabled scope uses.
+The host asks the package rather than read a schema from the manifest, because validators check more than a schema can (secret names, cross-field rules, patterns that must compile).
 
 ## Crash and reconnect
 
-A broken pipe or process exit fails every pending request with a transport error (detected in about 1 ms in the prototype). It is never a hang or an authored error. The host restarts the process with backoff, then runs `initialize` and `configure` again. What a crash means depends on the call:
+A broken pipe or process exit fails every pending request with a transport error.
+It is never a hang or an authored error.
+The host restarts the process with backoff, then runs `initialize` and `configure` again.
+It never retries a call the crash ended.
+What a crash means depends on the call:
 
 | In flight | Outcome |
 | --- | --- |
@@ -301,10 +454,10 @@ A broken pipe or process exit fails every pending request with a transport error
 | `route.samples` | That handler's samples are left out of the list, which the operator can ask for again. |
 | `operation.call` / `.wait` / `.emit` | The toolbelt caller gets a retryable internal error. The retry carries the same `request_id`, which the handler must be idempotent on ([below](#operation-handlers-and-request-ids)). A declared wait or emission either committed or did not. |
 | In-transaction method | The transaction aborts and is retried after restart. |
-| `executor.*` | The extension's crash is not the execution's failure. After restart the host calls `executor.recover` with the persisted recovery metadata, as after a daemon restart. `not_adoptable` leads to `executor.stop`, `ConfirmStopped` and retry policy. Old per-execution tokens stay fenced by lease epoch. |
-| `provider.*` | Acquisition is idempotent per owner and mode, and `provider.reconcile` repairs the rest (the existing contract). |
+| `executor.*` | The extension's crash is not the execution's failure. After restart the host calls `executor.recover` with the persisted recovery metadata, as after a daemon restart. `not_adoptable` leads to `executor.stop`, confirmation that the attempt stopped, and retry policy. Old per-execution tokens stay fenced by lease epoch. |
+| `provider.*` | Acquisition is idempotent per owner and mode, and `provider.reconcile` repairs the rest. |
 | `sandbox_provider.*` | Fails closed: the launch or adoption is refused as `sandbox_unavailable` and nothing runs. A plan is pure, so the executor's next attempt plans again. |
-| `container_provider.*` | Fails closed: a plan, create, forward or place is refused as `sandbox_unavailable` and nothing runs, and a site command that can't be run is `site_unavailable`; an inspect or list that fails is an error, never `Gone` or an empty list, so the host confirms nothing stopped and removes nothing, and retries on its next pass. |
+| `container_provider.*` | Fails closed: a plan, create, forward or place is refused as `sandbox_unavailable` and nothing runs, and a site command that can't be run is `site_unavailable`; an inspect or list that fails is an error, never "gone" or an empty list, so the host confirms nothing stopped and removes nothing, and retries on its next pass. |
 | `tunnel.run` | The run ends: the host clears the public URL, records the stop and starts the run again after a growing wait, once the package is back. A `tunnel.url` quoting a run the host no longer holds is refused (`conflict`). |
 | `backup_destination.*` | The upload fails and nothing of it becomes visible. The host reports the destination and ships the newest bundle again after its retry delay; a fetch fails and publishes nothing. |
 | `credential.verify` | Fails closed: the request is `401 unauthenticated`. A credential the host verified earlier stays accepted until its expiry, so a restart of the package costs only new sign-ins. |
@@ -312,31 +465,145 @@ A broken pipe or process exit fails every pending request with a transport error
 | `secret.serve` | Fails closed: the consumer gets no value and its resolution fails `provider_failed` (`provider_unavailable` while the package is down), so the attempt does not start, the package's `secret.resolve` fails, or doctor reports the reference unresolved. Nothing falls back to another store. |
 | `task.run`, `check.run`, `telemetry.export`, `telemetry.metrics`, `telemetry.traces` | Reported, and retried next pass. A dropped telemetry batch is accounted, a lost metrics collection is covered by the next, since its sums and histograms are cumulative, and a lost batch of spans is gone. |
 
+If the *host* crashes, extensions see EOF and exit, and the new daemon starts them again.
+Durable progress is all in host storage, recovery metadata or the extension's own state directory, so there is nothing to reattach to.
+
 ### Operation handlers and request IDs
 
-The contract for every operation handler, in-process (`extension.Operation.Handler`) or over the protocol (`operation.call`): **a handler must be idempotent on the call's `request_id`.**
+**A handler of `operation.call` must be idempotent on the call's `request_id`.**
 
-The host runs a handler outside any transaction, then commits its result under the request ID, and a retry with that ID replays the committed result without calling the handler. A crash in between, after the handler's effect and before that commit, leaves no result, so the caller's retry runs the handler again. The same happens when the call is cancelled in that window or the extension restarts mid-call. A handler whose effect isn't naturally idempotent (posting a comment, opening an issue) derives an intent identity from `CallRequestID` and checks for it before acting: the GitHub extension writes its intent ID into what it creates and looks for it first. A call without a request ID has no replay at all, so a handler can't tell a retry from a new call. `TestProductionToolbeltReplayWindow` drills the window: the call ends after the effect and before the commit, the retry runs the handler again, and a handler keyed by the request ID makes its effect once.
+The host runs a handler outside any transaction, then commits its result under the request ID, and a retry with that ID replays the committed result without calling the handler.
+A crash in between, after the handler's effect and before that commit, leaves no result, so the caller's retry runs the handler again.
+The same happens when the call is cancelled in that window or the extension restarts mid-call.
 
-If the *host* crashes, extensions see EOF and exit. The new daemon starts them again. Durable progress is all in host storage, recovery metadata or the extension's own state directory, so there is nothing to reattach to.
+A handler whose effect isn't naturally idempotent (posting a comment, opening an issue) derives an intent identity from the request ID and checks for it before acting.
+The GitHub extension writes its intent ID into what it creates and looks for it first.
+A call without a request ID has no replay at all, so a handler can't tell a retry from a new call.
 
 ## Authority and scoping
 
-The trust model is defined [below](#trust-model). Process separation is not sandboxing: an extension runs with the operator's user privileges. The protocol fixes the scoping, which the host applies to every extension-to-host call from the identity it bound at start. The extension never supplies that identity.
+Process separation is [not sandboxing](#trust-model): an extension runs with the operator's user privileges.
+What the host enforces is the protocol surface.
+It applies scoping to every extension-to-host call from the identity it bound when it started the process.
+The extension never supplies that identity.
 
-- **KV.** Only the extension's own namespaces: its name, or `name.` + suffix (`protocol.Namespace`, the existing `extension.Record` rule).
-- **Families, operations, kinds, recurrences, types, handlers, executors, providers, tasks.** Only names under its own name (`Manifest.Validate`).
-- **Source namespaces.** Its own name, or `name/` + suffix (`protocol.SourceNamespace`, the `EmitPlan` rule).
-- **State reads.** Provisionally limited to scopes whose config uses the extension, and Work of the extension's own declared kinds wherever it is (which `work.cancel` may also cancel), so it can retire Work left where its entry was removed. This covers every shipped read: projectors filter Works by their own correlation sources, and the schedule translator reads its configured scopes. `state.sequence` answers `{sequence}`, the latest accepted Event's sequence in the whole log, in one call: a cursor for `state.events`, which says how far the log reaches but nothing of what is in it. `state.events` filters by scope before it applies its limit (at most 1000), so a page comes back short only at the end of the log, however many other scopes' events sit between the extension's own, and `sdk.Store` pages on that (#251). The host reads it from the store's `ScopeEvents` index for the extension's scopes plus the Events with no scope recorded yet, and resolves only those few one by one, so a page costs the extension's own Events, not the retained log (#541); `sdk.Store`'s `ScopeEvents` reads through it. `state.work_events` (`id` the Work, with `after` and `limit` as for `state.events`) is one Work's Events, those naming it and those routed to it, which the host reads from the store's `WorkEvents` index and filters by scope the same way; a Work outside the extension's scopes, or none, reads as an empty page, never not found. `sdk.Store`'s `WorkEvents` and the TypeScript `host.workEvents` call it, so reading a Work's Events costs that Work's Events, not the retained log (#536). `state.works` is a query, served from the store's indexed `QueryWorks` (`storage.WorkQuery`): `states`, `scope_id`, `kind`, `parent_id`, `sources`, `executor` and `updated_since` select Work, and `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected, as hosts before pages answered) page it. The host reads the extension's scopes as one query and each of its own kinds as another, and answers the first `limit` of their union, so a page costs the Work it selects, never every Work ever made. `correlation` (`{source, external_id}`) reads the one Work owning that key from the store's correlation index. `sdk.Store`'s `ListWorks`, `LiveWorks`, `QueryWorks`, `CountWorks`, `WorkFacets` and `WorkByCorrelation` and the TypeScript `host.queryWorks` page through it, and keep only what their query matches, so a host that predates a field (and lists more) still answers correctly. `state.execution` (`id` the attempt) and `state.delivery` (`source`, `delivery_id`) read one attempt and one Event through the store's own lookups, with an attempt of Work outside the extension's reach, or an Event of another scope, not found; `sdk.Store`'s `Execution` and `EventByDelivery` call them. Every state read runs in a `View` (`storage.View`), so no read holds the writer: routing, claims and toolbelt calls never queue behind an extension's reads (#707). Each event that `state.event` and `state.events` return carries `scope_id`, the scope it was accepted into, so an extension configured in several scopes knows which one an event belongs to. Once a daemon has an event archive, these reads and `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap ([event archive](../domain-storage/#event-archive)). They are slower over archived ranges.
-- **`secret.resolve`.** Only a running probe's granted connection (`probe_grant`, see [permissions](#permissions)), the connections bound to the extension's configured entries, in a scope with one of its entries the connections that scope's bindings name, and the connections named by the container config of a binding that uses one of its container providers, when they are of one of its declared connection types (B05 isolation). With `binding` set (and no `connection`), the secret names that binding selects, when its executor is one of the extension's own: what each of its runs is given, for the executor's doctor check of the binding's credential ([doctor](../observability-history/#doctor)).
-- **`operation.call`.** Receives the validated `Authority`, never the bearer token, exactly as in-process handlers do. The authority's `connection` is the connection the calling Execution's binding names (empty when it names none), so an operation can act as it: its config arrives in `configure` and its secrets through `secret.resolve`. Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt (the GitHub extension takes a `git` resource's repository as one its runs may use). Executors receive the per-execution endpoint and token in `RunRequest`, as in-process executors do.
-- **Entry operations.** Named `<name>.<entry>.<operation>`, in the extension's own namespace, served only in the scopes where the entry that declares them is in effect, and called with that entry as the caller's scope configures it ([entry operations](#entry-operations)).
-- **`event.accept` and `work.cancel`.** Apply the same declared-family, causal-limit and own-kind checks as their in-process callers.
-- **`artifact.read`.** Only a file a toolbelt call the extension is serving names, while it serves it ([toolbelt files](#toolbelt-files)); the authority comes from the toolbelt's check of the call, never from anything the extension sends. An operation's file result is accepted only for content the extension committed itself.
+- **Methods.**
+  Only methods the manifest enables, which leaves out those whose [permission](#permissions) it does not declare.
+  A host-to-extension method sent to the host is `method_not_found`.
+- **Names.**
+  Families, operations, kinds, recurrences, types, handlers, executors, providers and tasks are only names under the extension's own name.
+- **KV.**
+  Only the extension's own namespaces: its name, or `name.` + suffix.
+  A `kv.commit` batch touching any foreign namespace applies nothing.
+  The extension's KV layout version lives in the reserved `core.extensions` namespace, which no extension can address.
+- **Source namespaces.**
+  Its own name, or `name/` + suffix.
+- **State reads.**
+  Only scopes whose configuration uses the extension, and Work of its own declared kinds in any scope, so it can retire Work left where its entry was removed.
+  A record outside them is `not_found`, so a read is never an existence oracle.
+  Scope reads drop secret references.
+  [State reads](#state-reads) has the shape of each.
+- **`event.accept` and `kv.commit` Emissions.**
+  - The scope must be configured.
+    The family must be declared.
+    The source must be the extension's (`name`, `name/*`).
+    The payload must be its current schema version.
+  - The host assigns causation, execution and the Event ID.
+  - A derived Event's parent must be an accepted Event of the same scope.
+  - Causal depth and per-minute limits are the runtime's, and records commit atomically with a newly added Event.
+  - `event.accept` only derives.
+    A root Event comes only from ingress or a `kv.commit` Emission with no parent, of one of the extension's own families in a configured scope.
+    A root starts a new causal chain, so an extension that answers its own routed Events with roots can loop where a derived Event would hit the chain's bounds.
+    The host does not detect that.
+- **`timer.*` and `work.cancel`.**
+  Only declared recurrences and the extension's own families in configured scopes.
+  `work.cancel` reaches Work of its own declared kinds, wherever it is.
+  Cancellation keys are prefixed with the extension name.
+- **`webhook.handle`.**
+  The package verifies the request, then delivers it, and answers 2xx only after durable acceptance.
+- **`ingress.deliver`.**
+  Only sources the last `configure` registered.
+  The answer comes after durable acceptance.
+  It gives the accepted Events and, in `added`, whether this delivery added each one (false for one already accepted with the same source and delivery ID), as `event.accept` does.
+- **`operation.call`.**
+  The extension receives the validated authority, never the bearer token.
+  Only an executor receives the execution's toolbelt endpoint and token, in `executor.run`.
+  - Its `connection` is the connection the calling Execution's binding names (empty when it names none), so an operation can act as it: its config arrives in `configure` and its secrets through `secret.resolve`.
+  - Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt.
+- **Entry operations.**
+  Named `<name>.<entry>.<operation>`, in the extension's own namespace, served only in the scopes where the entry that declares them is in effect, and called with that entry as the caller's scope configures it ([entry operations](#entry-operations)).
+- **`artifact.read`.**
+  Only a file a toolbelt call the extension is serving names, while it serves it ([toolbelt files](#toolbelt-files)).
+  The authority comes from the toolbelt's check of the call, never from anything the extension sends.
+  An operation's file result is accepted only for content the extension committed itself.
+- **`secret.resolve` with a `connection`.**
+  Only in configured scopes, and only a connection the scope authorization grants, of one of the extension's declared connection types, that is one of:
+  - named by one of the extension's entries in the scope;
+  - named by one of the scope's bindings as its own `connection`, for an extension with an entry in the scope or one that serves toolbelt operations;
+  - named by a binding's container config (`container.config.connection`), when the binding's container provider is one the extension declares.
+    A package that provides only containers resolves only what its containers name;
+  - granted to a running probe (`probe_grant`, see [permissions](#permissions)).
+
+  Any other connection is refused.
+  Without a connection, only the names bound to the extension's entries resolve.
+- **`secret.resolve` with a `binding`** (and no `connection`).
+  Only the names a binding in an enabled scope selects, and only when the binding's executor is one the extension declares: what each of its runs is given, for the executor's doctor check of the binding's credential ([doctor](../observability-history/#doctor)).
+  Another executor's binding, an unselected name or a disabled scope is refused.
+  A check's view carries a binding's selected names and executor `config` only to the extension whose executor it names.
+- **`secret.unresolved`.**
+  `{scope_id, binding, grants}` answers `{secrets: [{name, code}]}`: the secrets the binding selects for its runs, with the named grants it offers applied, that don't resolve now, resolved as an attempt's start would.
+  A name with no reference is `unknown_secret`, and a reference whose value is gone carries its resolution's safe code.
+  Only names and codes cross, never a value or reference text.
+  It is allowed only for a binding in an enabled, configured scope that a route of that scope binds to one of the extension's own route handlers.
+  Another binding, a grant the binding doesn't offer or a disabled scope is refused.
+  An extension that starts Work on its route's binding uses it to say which secret to store before it offers a start that couldn't run.
+- **`execution.persist_recovery`, `resource.*`, `sandbox.*` and `container.*`.**
+  Only through a run the host opened for this process ([executors across restarts](#executors-across-extension-restarts)).
+  - `sandbox.entry_plan` is the exception: it plans with the sandbox of the package's own entry in a scope that uses it.
+  - `sandbox.*` and `container.*` work only for a run whose binding has a sandbox or container.
+    The binding's provider plans every launch the package asks for and the host's guard checks it, so a package can't widen its confinement.
+  - Launching through the plan is the executor's job.
+    The host can't see a process the package starts on its own, so the sandbox or container confines the commands of an executor you trust to use it.
+- **`wait.progress`.**
+  Only the owner of the Work's active Wait ([wait progress](#work-display-and-wait-descriptions)).
+- **`target.resolve` and `wait.target`.**
+  Only in the extension's own scopes.
+  A resolved target's Event types must be the resolving package's own families.
+- **`scope.authorize`.**
+  Whether one of the extension's own scopes may read (`authorization.read_scopes`) or file in (`authorization.file_scopes`) another, answered `{allowed, reason}`.
+- **`telemetry.capture`, `probe.*` and `config.*`.**
+  Only with the [permission](#permissions) that gates them.
+
+### State reads
+
+- **`state.sequence`** answers `{sequence}`, the latest accepted Event's sequence in the whole log: a cursor for `state.events`.
+  It says nothing of what is in the log.
+- **`state.events`** filters by scope before it applies its limit (at most 1000), so a page comes back short only at the end of the log.
+  Each event that it and `state.event` return carries `scope_id`, the scope it was accepted into.
+- **`state.work_events`** (`id` the Work, with `after` and `limit` as for `state.events`) is one Work's Events, those naming it and those routed to it, filtered by scope the same way.
+  A Work outside the extension's scopes, or none, reads as an empty page, never not found.
+- **`state.works`** is a query.
+  `states`, `scope_id`, `kind`, `parent_id`, `sources`, `executor` and `updated_since` select Work.
+  `order` (`created`, `-created`, `updated`, `-updated`), `cursor` (`{at, id}`, the last Work's position in that order) and `limit` (at most 1000; none asks for every Work selected) page it.
+  `correlation` (`{source, external_id}`) reads the one Work owning that key.
+  A host that predates a field ignores it and lists more, so keep only what your query matches.
+- **`state.execution`** (`id` the attempt) and **`state.delivery`** (`source`, `delivery_id`) read one attempt and one Event.
+  An attempt of Work outside the extension's reach, or an Event of another scope, is not found.
+- **`state.waits`** is a Work's Waits, in the extension's scopes.
+- **`state.pending`** is the input for a Work, in the extension's scopes or of its own kinds, that no attempt of it has read yet: what is queued for it, oldest first, then accepted Events not routed yet that would go to it (`unrouted`).
+  Each has `event_id`, `sequence`, `type`, `binding` and `unrouted`.
+  Ready Work with none pending has read everything; ready Work with some is about to start on it, which the Work's state alone can't tell apart.
+- **`state.retry`** is what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds: `execution_id`, `failures`, `blocked`, `exhausted` and `eligible_at`, or `null` when its latest attempt didn't fail.
+- **Archived Events.**
+  Once a daemon has an [event archive](../domain-storage/#event-archive), `state.event`, `state.events`, `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap.
+  They are slower over archived ranges.
 
 ## Permissions
 
-Some host services reach beyond an extension's own surfaces: they show it other scopes' activity or let it run things on the machine. A manifest asks for each in `permissions`, the operator sees them at install and in `open-conduit extension list` and `inspect`, and the host neither serves nor calls a method a permission gates unless the manifest declares it (`Method.Permission`, `Manifest.Enabled`); an undeclared call is `undeclared`. An unknown permission is refused as needing a newer Open Conduit, as an unknown field is.
+Some host services reach beyond an extension's own surfaces: they show it other scopes' activity or let it run things on the machine.
+A manifest asks for each in `permissions`, and the operator sees them at install and in `open-conduit extension list` and `inspect`.
+The host neither serves nor calls a method a permission gates unless the manifest declares it; an undeclared call is `undeclared`.
+An unknown permission is refused as needing a newer Open Conduit, as an unknown field is.
 
 | Permission | Methods | What it allows |
 | --- | --- | --- |
@@ -344,62 +611,139 @@ Some host services reach beyond an extension's own surfaces: they show it other 
 | `telemetry.metrics` | `telemetry.metrics` (H→E) | Receives each collection of the host's meter, on an interval, while the package runs. The numbers cover every scope and carry no identifiers ([exporting metrics](../observability-history/)). |
 | `telemetry.traces` | `telemetry.traces` (H→E) | Receives each batch of the host's finished spans, one for each lifecycle record, while the package runs. They cover every scope and carry its identifiers ([exporting traces](../observability-history/)). |
 | `telemetry.capture` | `telemetry.capture` (E→H) | Records a named telemetry event for one of its configured scopes, or for the machine (`scope_id` empty). The name is at most 128 bytes, the properties at most 64 KiB and never carry `scope`. Every sink receives it. |
-| `probes` | `probe.list`, `probe.run` (E→H) | Lists and runs the read-only setup probes the host, its extensions and its executors offer, by full name. The host checks the arguments against the probe's declaration, refusing a missing required one or an undeclared one as `invalid` with every argument the probe takes, and bounds the run to 30 seconds. A probe argument declared `connection: true` names a connection: the caller passes `scope_id`, a scope it is configured in, and the host runs the probe only if that enabled scope's `authorization.connections` grants the connection and it is of a type the probe's owner declares. `probe.serve` then carries the connection, without reference text, and a `grant` that lets the owner's `secret.resolve` (`probe_grant`) read that connection's secrets until the run ends. A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is (`extension.ProbeCode`): `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout` or `failed`. `probe.serve` answers the same `code`, from an `extension.ProbeError` (Go) or `ProbeFailure`'s `code` (TypeScript); a package that sends none means `failed`. |
+| `probes` | `probe.list`, `probe.run` (E→H) | Lists and runs the read-only [setup probes](#setup-probes) the host, its extensions and its executors offer. |
 | `config.read` | `config.base`, `config.edit`, `config.validate`, `config.trace` (E→H), and `config.candidate` (H→E, with manifest `config_candidate`) | Reads the whole configuration and builds candidates of it, which it validates and traces routes against, and offers them for the operator's review. It never applies one, and never receives reference text: see [the config host](#the-config-host). |
-| `work.start_gate` | `work.admit` (H→E, with manifest `start_gate`), `work.settle_hold` (E→H) | Is asked before the first attempt of any Work in a scope the package is configured for starts, with the Work, its binding and its first input, and may hold it (`{hold?: {reason}}`). An error refuses the start for now. `work.settle_hold` `{work_id, admit, reason, key}` settles only a hold the package placed, idempotent per key (a key reused for another Work is `conflict`), and answers `not_found` for a Work the package's gate doesn't hold, never held or already settled under another key: admit lets the next start through once, and otherwise the Work is cancelled ([start gates](../execution-scheduling/#start-gates)). The Go SDK's `Extension.StartGate` and `Host.SettleHold` declare and use them. |
-| `operation.gate` | `operation.gate` (H→E, with manifest `operation_gate`) | Is asked about every call of another extension's toolbelt operation in a scope the package is configured for, with the call's input and authority, and may park or refuse it ([toolbelt gates](../toolbelt-management/#gates)). Calls in other scopes never reach it. |
-| `action.submit` | `action.submit`, `action.list` (E→H) | Invokes an action for a person the package identified on its own surface, in one of its configured scopes (`{scope_id, work_id?, provider?, action, input?, caller, key}`, answered with `{event, added, message?}`), and lists what every provider offers on a target there (`{scope_id, work_id?}`, answered with `{actions: [{provider, id, label, prompt?, choices?, detail?, awaited?}]}`, where `detail` is what a person is deciding and `awaited` that the Work waits for a person to take the action, as the provider's `work.actions` gives them). An action that asks for a secret (`secret` on `work.actions`, `extension.Action.Secret`) is left out of this list, because a surface acting for people has nowhere private to take the value. `request.list` (`{scope_id, work_id}`) lists the requests every provider reports on that Work, answered with `{requests: [{provider, id, label, detail?, action?, responders?, state, by?, settled_at?, wording?}]}`: `state` is `open`, `answered`, `refused`, `expired` or `withdrawn`, `responders` who may answer it now (each `kind` or `kind:id`, the caller forms `action.submit` gives), `by` who settled it and `settled_at` when, and `wording` the request in a person's words, in parts a surface lays out itself (`extension.Wording`: `{wants?, question?, fields?: [{name, value}], input?, note?, choices?: [{choice, label?, tone?, confirm?}]}`, where `wants` is what an approval's asker wants to do, `input` the whole input when a value is nested, and `tone` `affirm` or `danger`), as the provider's `work.requests` gives them. A package that doesn't answer `work.requests` reports none. The caller is always `<package name>:<caller>`, and the action's provider decides whether that caller may act ([acting for people](../operator-setup/#operator-controls)). |
+| `work.start_gate` | `work.admit` (H→E, with manifest `start_gate`), `work.settle_hold` (E→H) | Is asked before the first attempt of any Work in a scope the package is configured for starts, and may hold it ([gates](#gates)). |
+| `operation.gate` | `operation.gate` (H→E, with manifest `operation_gate`) | Is asked about every call of another extension's toolbelt operation in a scope the package is configured for, with the call's input and authority, and may park or refuse it ([gates](#gates)). Calls in other scopes never reach it. |
+| `action.submit` | `action.submit`, `action.list`, `request.list` (E→H) | Invokes an action for a person the package identified on its own surface, and lists the actions and requests every provider offers there ([acting for people](#acting-for-people)). |
 
-Packages are not sandboxed (see the [trust model](#trust-model)), so a permission is the operator's consent and a guard against accidental leaks, not a security boundary. It is enforced as though it were one, because it becomes one if packages are ever sandboxed.
+Packages are not sandboxed (see the [trust model](#trust-model)), so a permission is the operator's consent and a guard against accidental leaks, not a security boundary.
+It is enforced as though it were one, because it becomes one if packages are ever sandboxed.
+
+### Setup probes
+
+Probes are named in full, as `<name>.<probe>` for an extension's own (manifest `probes`).
+
+- The host checks the arguments of `probe.run` against the probe's declaration, refusing a missing required one or an undeclared one as `invalid` with every argument the probe takes, and bounds the run to 30 seconds.
+- An argument declared `connection: true` names a connection.
+  The caller passes `scope_id`, a scope it is configured in, and the host runs the probe only if that enabled scope's `authorization.connections` grants the connection and it is of a type the probe's owner declares.
+  `probe.serve` then carries the connection, without reference text, and a `grant` that lets the owner's `secret.resolve` (`probe_grant`) read that connection's secrets until the run ends.
+- A probe that fails answers its reason in `error`, cut to 300 bytes, and in `code` what kind of failure it is: `invalid_input`, `needs_input` (it needed an answer it can't ask for), `timeout` or `failed`.
+  `probe.serve` answers the same `code`, and none means `failed`.
+
+### Gates
+
+- **`work.admit`** carries the Work, its binding and its first input, and may answer `{hold?: {reason}}`.
+  An error refuses the start for now.
+- **`work.settle_hold`** `{work_id, admit, reason, key}` settles only a hold the package placed, idempotent per key (a key reused for another Work is `conflict`).
+  It answers `not_found` for a Work the package's gate doesn't hold, never held or already settled under another key.
+  `admit` lets the next start through once, and otherwise the Work is cancelled ([start gates](../execution-scheduling/#start-gates)).
+- **`operation.gate`** carries `{operation, owner, authority, input, capability?, wants?}`, where `capability` names the capability a client made the call for and `wants` is the operation's own sentence for a person.
+  It answers `{wait?}`: no wait lets the call through, and an error refuses it.
+  A gate that times out, crashes or fails with anything but an operation error refuses with `gate_failed`, so the host fails closed ([toolbelt gates](../toolbelt-management/#gates)).
+
+### Acting for people
+
+- **`action.submit`** `{scope_id, work_id?, provider?, action, input?, caller, key}`, in one of the package's configured scopes, answers `{event, added, message?}`.
+  The caller is always `<package name>:<caller>`, and the action's provider decides whether that caller may act ([operator controls](../operator-setup/#operator-controls)).
+- **`action.list`** `{scope_id, work_id?}` answers `{actions: [{provider, id, label, prompt?, choices?, detail?, awaited?}]}`.
+  `detail` is what a person is deciding, and `awaited` says the Work waits for a person to take the action.
+  An action that asks for a secret is left out, because a surface acting for people has nowhere private to take the value.
+- **`request.list`** `{scope_id, work_id}` lists the requests every provider reports on that Work: `{requests: [{provider, id, label, detail?, action?, responders?, state, by?, settled_at?, wording?}]}`.
+  - `state` is `open`, `answered`, `refused`, `expired` or `withdrawn`.
+  - `responders` is who may answer it now, each `kind` or `kind:id`, the caller forms `action.submit` gives.
+  - `by` is who settled it and `settled_at` when.
+  - `wording` is the request in a person's words, in parts a surface lays out itself: `{wants?, question?, fields?: [{name, value}], input?, note?, choices?: [{choice, label?, tone?, confirm?}]}`.
+    `wants` is what an approval's asker wants to do, `input` the whole input when a value is nested, and `tone` `affirm` or `danger`.
+    A request without wording reads as its label and detail.
+  - A package that doesn't answer `work.requests` reports none.
 
 ### The config host
 
-The config host lets an extension propose configuration for the operator to apply, as the setup extension does. Bundled and installed extensions use one contract (`inproc.ConfigHost`, and the `config.*` methods that carry it):
+The config host lets an extension propose configuration for the operator to apply, as the setup extension does.
 
-- **The host keeps the text.** `config.base` answers the committed generation and hash, the scopes from included folders, and a handle on the config file's text. The text it answers is a copy with every `secret_refs` value replaced by `[redacted]` (an unset `false` stays). The real text stays with the host, behind the handle.
-- **Edits go against a handle.** `config.edit {handle, op, pointer, value?}` makes one edit (`add`, `replace`, `remove`, as in RFC 6902; array elements by `id` or `name`) to the text behind the handle. `add` adds or replaces an object member, and into an array it inserts before the element at a numeric index, appending at the array's length or `-`; it never overwrites an element, so it refuses one named by `id` or `name` (that is `replace`). The host holds the result as a new candidate and answers its handle, its redacted text, and the value the edit replaced (none for an insert), also redacted. A value may set a new reference; it is redacted in everything the host answers back. The pointer is at most 512 bytes and the value at most 64 KiB.
-- **Validate and trace a handle.** `config.validate {handle}` runs the validation of `POST /config/validate` and answers the candidate hash or the diagnostics. `config.trace {handle, scope, sample?}` runs a route trace against the candidate and writes nothing; without a sample it lists the scope's samples, and a trace that can't run answers its fixed reason in `error`.
-- **Handles are the host's.** They are random, the same text keeps its handle while it is held, and the host holds the 256 most recently used. A handle it no longer holds (after a restart, or long unused) is `not_found`: read the base again.
-- **Never apply.** Nothing on the wire applies a configuration. An extension whose Work proposes one says so in `extension.Candidate` (`config.candidate {work}`, manifest `config_candidate`): every change with its title, state, reason, edits (each a pointer with its redacted before and after), problems and the IDs of its own actions that approve and reject it, and, once the approved changes make a candidate, its handle and hash. `GET /work/{id}/config-candidate`, an operator-class read, serves the changes and the text behind the handle, core draws the review, and only the operator applies it with `POST /config/apply`. A change is what the operator decides as one thing: one edit (`op`, `pointer`, `before`, `after`), or several made together (`edits`), approved or rejected whole. A package with changes of several edits declares `candidate_edits`, so a host too old to draw them refuses the package instead of offering Approve on edits it hides, and the host refuses such a candidate from a package without it. An operator's approval stays the extension's action, a `core.action` Event that the host records.
+- **The host keeps the text.**
+  `config.base` answers the committed generation and hash, the scopes from included folders, and a handle on the config file's text.
+  The text it answers is a copy with every `secret_refs` value replaced by `[redacted]` (an unset `false` stays).
+  The real text stays with the host, behind the handle.
+- **Edits go against a handle.**
+  `config.edit {handle, op, pointer, value?}` makes one edit (`add`, `replace`, `remove`, as in RFC 6902; array elements by `id` or `name`) to the text behind the handle.
+  `add` adds or replaces an object member, and into an array it inserts before the element at a numeric index, appending at the array's length or `-`; it never overwrites an element, so it refuses one named by `id` or `name` (that is `replace`).
+  The host holds the result as a new candidate and answers its handle, its redacted text, and the value the edit replaced (none for an insert), also redacted.
+  A value may set a new reference; it is redacted in everything the host answers back.
+  The pointer is at most 512 bytes and the value at most 64 KiB.
+- **Validate and trace a handle.**
+  `config.validate {handle}` runs the validation of `POST /config/validate` and answers the candidate hash or the diagnostics.
+  `config.trace {handle, scope, sample?}` runs a route trace against the candidate and writes nothing; without a sample it lists the scope's samples, and a trace that can't run answers its fixed reason in `error`.
+- **Handles are the host's.**
+  They are random, the same text keeps its handle while it is held, and the host holds the 256 most recently used.
+  A handle it no longer holds (after a restart, or long unused) is `not_found`: read the base again.
+- **Never apply.**
+  Nothing on the wire applies a configuration.
+  An extension whose Work proposes one answers `config.candidate {work}`: every change with its title, state, reason, edits (each a pointer with its redacted before and after), problems and the IDs of its own actions that approve and reject it, and, once the approved changes make a candidate, its handle and hash.
+  `GET /work/{id}/config-candidate`, an operator-class read, serves the changes and the text behind the handle, core draws the review, and only the operator applies it with `POST /config/apply`.
+- **A change is what the operator decides as one thing**: one edit (`op`, `pointer`, `before`, `after`), or several made together (`edits`), approved or rejected whole.
+  A package with changes of several edits declares `candidate_edits`, so a host too old to draw them refuses the package instead of offering Approve on edits it hides, and the host refuses such a candidate from a package without it.
+  An operator's approval stays the extension's action, a `core.action` Event that the host records.
 
 ### Pages
 
-An extension may contribute a page to the web view (issue #242): manifest `pages` (`extension.Page`, `inproc.Paged` for a library on `extension/inproc`), at most four, each `{id, title, summary?, entry, work_kind, start, compose?, route?}`. The ID is the page's path (`/pages/<id>`) and follows the identifier rule; `entry`, `work_kind` and `route` name the package's own extension type, Work kind and route handler, and the page needs `actions`. Core draws the page with no extension code and no markup from the package:
+An extension may contribute pages to the web view: manifest `pages`, at most four, each `{id, title, summary?, entry, work_kind, start, compose?, route?}`.
+The ID is the page's path (`/pages/<id>`) and follows the identifier rule.
+`entry`, `work_kind` and `route` name the package's own extension type, Work kind and route handler, and the page needs `actions`.
+Core draws the page with no extension code and no markup from the package:
 
-- With no session open, the `start` action on a scope with the entry, and the grants the binding of the scope's first `route` offers as checkboxes, each one turned on added to the start input as `+name`. When the action takes an opening message (`Action.Opening`), the message box is the start screen, and the choice (its first preselected) and the grants are folded away beneath it. Above it, the panels the entry (or the declaring package) shows on those scopes, so a package can say why it offers no `start` now, such as a secret to store first.
-- With a session open (Work of `work_kind` in such a scope), the Work's panels: the first section with `messages` is the conversation (`{from: operator|participant|note, label?, text, at?, choices?, chosen?}`, a participant's text read as Markdown; `agent`, the old name for `participant`, is still accepted), and the rest stand beside it. One message box sends the first of `compose` the entry offers on the Work, its choices as buttons. When what was last sent didn't wake the session (its Wait doesn't match it, or the Work is held), the page says so by the box, with End session, which cancels the session's Work and asks first only when that would lose a running turn or changes that can no longer be applied. Once the session has ended, Start a new session replaces the box. A message that was refused, or not yet sent when the session ended or another control was used, is kept in the tab for the box or the new session's opening message. An action marked `awaited` that neither a panel beside the conversation nor the message box draws gets its own control at the end of the conversation, so a request for a secret is answerable on the page without the package placing it in a panel.
-- The session's change set, from `config.candidate`, when the package proposes configuration: the review and Apply are core's. The changes still to decide or apply end the conversation, just above the message box, with what each adds and removes, Approve, Reject and Apply. The list of every change and its state stands beside it.
-- When the session's last turn failed and no turn runs, why, in the conversation: the outcome's summary with the `detail` and `remedy` its data carries ([executor outcomes](../extensions/)). While the runtime retries on its own the page says so; once retries stop it offers Run again, the same retry as the Work page's.
+- **With no session open:** the `start` action on a scope with the entry, and as checkboxes the grants the binding of the scope's first `route` offers, each one turned on added to the start input as `+name`.
+  When the action takes an opening message, the message box is the start screen, and the choice (its first preselected) and the grants are folded away beneath it.
+  Above it stand the panels the entry (or the declaring package) shows on those scopes, so a package can say why it offers no `start` now, such as a secret to store first.
+- **With a session open** (Work of `work_kind` in such a scope): the Work's panels.
+  The first section with `messages` is the conversation (`{from: operator|participant|note, label?, text, at?, choices?, chosen?}`, a participant's text read as Markdown; `agent`, the old name for `participant`, is still accepted), and the rest stand beside it.
+  - One message box sends the first of `compose` the entry offers on the Work, its choices as buttons.
+  - When what was last sent didn't wake the session (its Wait doesn't match it, or the Work is held), the page says so by the box, with End session, which cancels the session's Work and asks first only when that would lose a running turn or changes that can no longer be applied.
+  - Once the session has ended, Start a new session replaces the box.
+    A message that was refused, or not yet sent when the session ended or another control was used, is kept in the tab for the box or the new session's opening message.
+  - An action marked `awaited` that neither a panel beside the conversation nor the message box draws gets its own control at the end of the conversation, so a request for a secret is answerable on the page without the package placing it in a panel.
+- **The session's change set**, from `config.candidate`, when the package proposes configuration: the review and Apply are core's.
+  The changes still to decide or apply end the conversation, just above the message box, with what each adds and removes, Approve, Reject and Apply.
+  The list of every change and its state stands beside it.
+- **When the session's last turn failed** and no turn runs: why, in the conversation, as the outcome's summary with the `detail` and `remedy` its data carries ([executor outcomes](../extensions/)).
+  While the runtime retries on its own the page says so; once retries stop it offers Run again, the same retry as the Work page's.
 
-`GET /pages` lists every extension's pages. `proposes_config` marks those whose package proposes configuration (manifest `config_candidate` with permission `config.read`): the web view sends people to the first of them to change configuration, and to no page when there is none. The bundled setup extension declares its page this way, so the setup assistant in the browser is an ordinary extension page.
+`GET /pages` lists every extension's pages.
+`proposes_config` marks those whose package proposes configuration (manifest `config_candidate` with permission `config.read`): the web view sends people to the first of them to change configuration, and to no page when there is none.
 
 ## Manifest
 
-`protocol.Manifest` is the specification. Its example manifests are in `protocol/testdata`:
-
-- [`ingress-support.json`](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/ingress-support.json): a workspace-free ingress workload shaped like Slack. It declares no executor and no resource, and enables no execution method.
-- [`executor-workspace.json`](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/executor-workspace.json): an execution workload. A resumable, injectable executor with stop, forget and attach controls, plus the workspace provider it runs in.
-- [`scheduled-reporting.json`](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/scheduled-reporting.json): timers, standing Work with trigger selection, and a committed emission.
+[`protocol.Manifest`](https://github.com/open-conduit/open-conduit/blob/main/protocol/manifest.go) is the specification.
+Three examples show its range: an [ingress workload](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/ingress-support.json) with no executor, an [executor with its workspace provider](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/executor-workspace.json), and [scheduled reporting](https://github.com/open-conduit/open-conduit/blob/main/protocol/testdata/scheduled-reporting.json) with timers, standing Work and a committed emission.
+Nothing in core distinguishes an "ingress extension" from an "executor extension".
+The host registers the surfaces a manifest declares through the same runtime interfaces for every package, bundled or installed.
 
 Validation rules:
 
 - the protocol list includes a supported version;
 - the name is an identifier and not reserved (`core`, `execution`, `manual`, `os`, `open-conduit`);
-- the optional `title`, the display name operators read where the extension's Work and sources are listed (`inproc.Titled` for a library on `extension/inproc`), is one line of at most 64 characters. The daemon lists every extension's title at `GET /v1/extensions`, and the web view labels sources with it. Without a title, the extension shows as its name;
+- the optional `title`, the display name operators read where the extension's Work and sources are listed, is one line of at most 64 characters.
+  `GET /v1/extensions` lists it, and the web view labels sources with it.
+  Without a title, the extension shows as its name;
 - identifier-shaped names are `name` or `name-…`, and dotted names are `name.…`, with no duplicates;
 - a non-re-derivable family states its loss, and a re-derivable one cannot;
 - an ingress type declares families, and webhooks need an ingress type;
-- `ingress_scope` is absent or `in_effect`, and only on an ingress type. Absent, an entry's config names the scope it takes ingress into (`scope`), which config check holds to the containing scope, so an inherited entry is overridden or disabled rather than ingesting one upstream twice (`ingress_target_mismatch`). `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for, such as the MCP bridge's event subscriptions; its config names no scope;
-- `webhook_max_bytes` needs `webhooks` and is at most `MaxWebhookBodyBytes`, so a package can't ask for an unbounded read ([flow control](#flow-control));
+- `ingress_scope` is absent or `in_effect`, and only on an ingress type.
+  Absent, an entry's config names the scope it takes ingress into (`scope`), which config check holds to the containing scope, so an inherited entry is overridden or disabled rather than ingesting one upstream twice (`ingress_target_mismatch`).
+  `in_effect` makes the entry's sources its own in each scope it is in effect in, as configure lists it there, for a type whose sources carry only what that scope asked for; its config names no scope;
+- `webhook_max_bytes` needs `webhooks` and is at most 10 MiB, so a package can't ask for an unbounded read ([flow control](#flow-control));
 - work kinds need a route handler;
-- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability (`extension.Operation.Serves`), named like an operation, and only a handler has a `secret_output`: at most 16 distinct field names (`extension.Operation.SecretOutput`, [secret outputs](../extensions/#secret-outputs));
-- an operation's `summary` (`extension.Operation.Summary`) is one line of at most 200 bytes, so is its `wants` (`extension.Operation.Wants`: what a call does in a person's words, a phrase after "wants to" with `{field}` for a top-level input value, which a gate is given to word an approval; the Go SDK's `sdk.Wants`), its `guidance` (its agent guidance, `extension.Operation.Guidance`) is at most 4096 bytes, and its `input` (the JSON Schema of its input's data) is an object;
+- operation kinds are `handler`, `wait` or `emit`, only emit may `commit`, only a handler `serves` a capability, named like an operation, and only a handler has a `secret_output`: at most 16 distinct field names ([secret outputs](../extensions/#secret-outputs));
+- an operation's `summary` is one line of at most 200 bytes.
+  So is its `wants`: what a call does in a person's words, a phrase after "wants to" with `{field}` for a top-level input value, which a gate is given to word an approval.
+  Its `guidance` is at most 4096 bytes, and its `input` (the JSON Schema of its input's data) is an object;
 - `targets` are wait target kinds (lower-case letters, digits, `-` or `_`), each declared once;
 - `dependency_filter` needs a wait operation;
 - `entry_gated` needs operations and an extension type;
 - `secret_actions` needs `actions`;
 - `candidate_edits` needs `config_candidate`;
-- a toolset is named `<name>.…`, declared once, and grants at least one operation, each one the manifest declares or a builtin, once (`TestManifestToolsets`);
+- a toolset is named `<name>.…`, declared once, and grants at least one operation, each one the manifest declares or a builtin, once;
 - toolbelt labels are `none`, `cli`, `mcp` or `sdk`;
 - resource modes are distinct `shared`, `work` or `fresh`;
 - task intervals are at least one second;
@@ -409,13 +753,20 @@ Validation rules:
 - a type's `fields` each name a distinct field (a connection's `secret` keys apart from its config fields), with help of one line of at most 400 bytes, no default when `required`, distinct non-empty `options` that include the default, `secret` only on a connection type, and no default that differs from the same field's `settings` default;
 - permissions are known and distinct;
 - payload schema bases are dotted names under the extension's name without a version suffix, with positive, strictly increasing readable versions; `kv_version` is not negative;
-- unknown fields are rejected. Additive manifest fields ship without a protocol version bump, so an unknown field is refused as `ErrNewerManifest` (the package needs a newer Open Conduit), not as an invalid manifest.
+- unknown fields are rejected.
+  Additive manifest fields ship without a protocol version bump, so an unknown field is refused as needing a newer Open Conduit, not as an invalid manifest.
 
-`TestManifestRejections` covers each rule, including a `storage` capability and a semantic executor label.
+### Describing config to the operator
 
-The same format and the same catalogue cover both workload shapes. Nothing in core distinguishes an "ingress extension" from an "executor extension". A manifest enables the methods of the surfaces it declares, and the host registers those surfaces through the same runtime interfaces for every package, bundled or installed (`TestExampleManifests`, `TestEveryMethodIsReachable`).
+An extension type may declare what the operator's view of an entry shows (`GET /v1/config`).
 
-An extension type may declare what the operator's view of an entry shows (`GET /v1/config`), the way an `extension/inproc` config type's `Settings` and `Describe` do. `settings` lists the top-level config fields that are safe to show, with their value types and optional defaults: the host reads each from the entry's config and leaves out a value of another type; every other field is shown by name alone. `describe` lists what an entry sets up, one line per element of the array field `list`, named by its `name` field and detailed by its `detail` field. The host reads both from the config itself, so they need no process and work offline. Neither may name a field that can carry a credential.
+- `settings` lists the top-level config fields that are safe to show, with their value types and optional defaults.
+  The host reads each from the entry's config and leaves out a value of another type; every other field is shown by name alone.
+- `describe` lists what an entry sets up, one line per element of the array field `list`, named by its `name` field and detailed by its `detail` field.
+
+The host reads both from the config itself, so they need no process and work offline.
+Neither may name a field that can carry a credential.
+`validate` may also answer `describe` lines for a valid entry or route, which the host keeps for the config view.
 
 ```json
 "extensions": [{"type": "chat", "ingress": true,
@@ -423,7 +774,11 @@ An extension type may declare what the operator's view of an entry shows (`GET /
   "describe": {"list": "jobs", "name": "name", "detail": "schedule"}}]
 ```
 
-Every config type a package declares (a connection, an extension type, a route handler, an executor or a resource provider) may also describe its config's fields for the operator, as `fields` (`inproc.ConfigType.Fields`, `inproc.Executor.Fields`): each field's `name`, `help`, the `default` it takes when absent (as text), whether it is `required` and, for a fixed set of values, its `options`. On a connection type, a field marked `secret` is a key of the connection's `secret_refs` rather than of its config. The fields are descriptive only, since the type's `validate` still checks a config. A field the type's `settings` also declare takes its default from there when it gives none, so a package states each default once. `open-conduit adapters`, the config editor and the generated configuration reference build their catalogue from them, for every package installed or bundled alike: the core describes no package's types (#494).
+Every config type a package declares (a connection, an extension type, a route handler, an executor, or a resource, tunnel, backup destination or verifier provider) may also describe its config's fields for the operator, as `fields`: each field's `name`, `help`, the `default` it takes when absent (as text), whether it is `required` and, for a fixed set of values, its `options`.
+On a connection type, a field marked `secret` is a key of the connection's `secret_refs` rather than of its config.
+The fields are descriptive only, since the type's `validate` still checks a config.
+A field the type's `settings` also declare takes its default from there when it gives none.
+`open-conduit adapters`, the config editor and the generated configuration reference build their catalogue from them, for every package installed or bundled alike.
 
 ```json
 "connections": [{"type": "chat", "fields": [
@@ -432,224 +787,541 @@ Every config type a package declares (a connection, an extension type, a route h
   {"name": "token", "help": "an API token", "required": true, "secret": true}]}]
 ```
 
+### What `validate` answers
+
+`validate` checks a config object of one of the package's types: `kind` says which check, `type` names the declared type and `config` is the object.
+For `binding`, `type` is the route handler and `binding` carries the binding; for the `executor` kinds, `type` is the executor and `config` the binding's executor config.
+Some kinds ask for more, and only of a declaration that says it answers:
+
+| Kind | Declared by | Asks | Answer | If it refuses or fails |
+| --- | --- | --- | --- | --- |
+| `extension` | `extensions[]` | whether an entry's config is valid | optionally `describe`, `operations` ([entry operations](#entry-operations)) and `bindings`, the binding names its config refers to | The entry is refused. A name in `bindings` with no enabled binding is refused as `missing_binding`, in each scope the entry applies to. |
+| `route` | `routes[]` | whether a route's config is valid | optionally `describe` and `work_kinds`, the kinds of child Work the route binds, each `{kind, description}` | The route is refused. Config validation reads `work_kinds` before letting a binding ask for a kind, and an asking agent's guidance shows them. |
+| `binding` | `routes[].binding` | whether a handler accepts the binding its route binds: its `executor`, the `capabilities` that executor declares, `operations`, executor `config` and `grants` | | `binding_refused` at the route's `binding`, with the reason, capped at 300 bytes. A failed call refuses too. An executor the host hasn't registered sends no capabilities, which reads as declaring nothing. |
+| `resource_mode` | `resources[].mode_default` | the mode a resource `config` itself writes | `{mode}`, empty for none | |
+| `resource_sandbox` | `resources[].sandbox` | whether a resource suits a binding with a sandbox or container, given the `mode` its executor requests (empty for the config's default) | | `sandbox_workspace`, with the reason, capped at 300 bytes. A failed call refuses too. |
+| `resource_site` | `resources[].sites` | whether a resource `config` can only be made at a site | `{site}` | A failed call answers that it can. |
+| `executor` | `executors[]` | whether a binding's executor `config` is valid | optionally `{warnings}`, fixed sentences about a valid config that should change | The binding is refused. A failed call gives no warnings. |
+| `executor_mode` | `executors[].resource_mode` | the resource mode an executor `config` makes it request | `{mode}`, empty for the resource config's default | A failed call names no mode. |
+| `executor_playbook` | `executors[].playbook` | the playbook an executor `config` starts turns on | `{playbook}`, empty for none | |
+| `executor_probe` | `executors[].version_probe` | the command that shows the executor's program is installed and which version it is, with the variables it runs with in a container | `{probe: {argv, env}}`, or no `probe` | A failed call gives no probe. |
+| `executor_needs` | `executors[].launch_needs` | what every confined launch of an executor `config` needs | `{needs}`, or none | A failed call gives none, so nothing is refused that the launch itself wouldn't check. |
+| `executor_folder` | `executors[].folder_config` | the binding's executor `config` adapted to an included folder | `{config}` | `invalid_config`: a binding is never stored unadapted. |
+| `connection`, `resource`, `sandbox`, `container`, `tunnel`, `backup_destination`, `verifier` | the type | whether that type's config is valid | | The object is refused. |
+
+A `binding` refusal's message names the rule and never echoes a config value.
+A handler gets the executor's `capabilities` so it can accept an executor for what it runs, such as `no_process`, rather than by name.
+The `resource_sandbox` check is asked only for a binding that declares a sandbox or container.
+
+- **Warnings.**
+  `config check` shows each one, prefixed with the scope and binding, without failing.
+  A binding a scope inherits unchanged warns once.
+  At most eight are shown, each on one line and capped at 300 characters.
+  They need no manifest declaration.
+- **Modes.**
+  The executor's mode feeds the sandbox check and the mode warning: `config check` warns when the resource names a mode the executor's request overrides ([workspaces](../workspaces/#modes-from-the-real-github-needs)).
+- **Playbooks.**
+  Config check compares what the playbook declares it uses with what the binding is granted.
+- **Launch needs.**
+  `needs` is what is known without launching: `hosts`, and `write`, `read` or `read_only` paths beneath `{workspace}` or `{run}`, or absolute.
+  The Work's home, which is `HOME` in a container, is always granted, so leave it out.
+  A `~` path is ignored, since `~` in a grant is the daemon's own home on the host.
+  Config check refuses a binding whose container grant could never satisfy them (`container_grant`, [containers](../sandboxes/#containers)).
+- **Version probes.**
+  For a binding in a container whose provider declares `containers[].probe` (docker does; ssh doesn't yet), the host puts the probe in that provider's check view, and that check runs it in a container from the binding's image, with no network, mounts or secrets.
+  So doctor tests the program where the binding runs it, not on the host.
+  Every extension's view then marks the binding `probed`, so the executor's own check can leave it to the provider.
+  A binding no provider probes is unmarked, and the executor's check can only say it didn't test it.
+- **Folders.**
+  `executor_folder` adapts a binding from an [included folder](../config-management/#included-folders).
+  Composition asks once for each such binding, before validation, with the included `folder` and `resource` (whether the binding has a resource).
+  The adapted config is what the host validates and the stored generation keeps.
+  Without the declaration the config is composed unchanged.
+
 ### Entry operations
 
-Some packages offer operations that exist because the operator's config says so, not because the manifest does: an MCP bridge whose server's tools become operations, or an entry that runs a script with JSON on stdin. An extension type declares this with `"operations": true` (`ExtensionDecl.Operations`; the Go SDK's `Extension.EntryOperations`), and its entries' config is then authoritative for which operations exist:
+Some packages offer operations that exist because the operator's config says so: an MCP bridge whose server's tools become operations, or an entry that runs a script with JSON on stdin.
+An extension type declares this with `"operations": true`, and its entries' config is then authoritative for which operations exist:
 
-- **Declaring.** `validate` for an entry of the type answers `operations`, each an `extension.EntryOperationDecl`: its `name` within the entry, `summary`, `guidance`, `input` schema, optionally the `toolset` within the entry it joins, and its `kind`: absent for an operation that answers the call, or `wait` for a translated wait, which parks the caller as a fixed wait operation does. The package reads them from the config alone, without starting or reaching anything, so `config check` resolves grants offline, as for any other validated object. The host keeps the answer with the entry's describe lines.
-- **Naming.** Each is the operation `<name>.<entry>.<operation>` (`extension.EntryOperationName`), and a toolset `@<name>.<entry>.<toolset>`. The entry and the operation are each a name segment (`extension.EntryOperationSegment`: a lower-case letter, then letters, digits, `-` or `_`, no dot), so a name splits one way only. The whole name must still be an operation name (`extension.OperationName`, at most 128 bytes), so `config check` refuses a longer one as `invalid_operation` rather than leaving the toolbelt to refuse the generation, and the toolbelt's namespace and conflict checks apply to them as to any operation ([operation names](../toolbelt-management/#registered-operations)).
-- **Failing closed.** Only what an entry declares can be granted: anything else under the entry's name is `unknown_reference`, as is every operation of an entry that is removed or that its owner refuses. A binding may name an entry operation only in a scope where the entry is in effect (declared there or inherited), `operation_not_in_effect` otherwise; a toolset brings only those in effect. Two entries may share a name across scopes only if they declare its operations the same way (`operation_conflict`).
-- **Registering.** Each generation registers, for every package, the operations its enabled scopes' entries declare (`config.Snapshot.EntryOperations`), each with the scopes it is in effect in (`Registration.EntryOperations`). A call from any other scope is `undeclared`, granted or not, and an operation no entry declares is never registered, so a removed entry takes its operations with it.
-- **Calling.** The host serves a call through `operation.call` with `entry` (`OperationParams.Entry`): the entry's `type`, `name`, its `config` in the caller's scope and the `operation`'s name within it. The SDK checks the config declares that operation under the name called, and refuses anything else as `undeclared` before the package's `Serve` runs. `Serve` then checks what the entry fronts still offers the operation as declared, and refuses a call to one that has drifted (a tool the MCP server no longer lists, or whose schema changed) until the operator re-applies the config.
-- **Waiting.** One of kind `wait` is planned through `operation.wait` with the same `entry`, and the host declares its plan (`extension.WaitPlan`) under the same fence and checks as a fixed wait operation's, so it can depend on Events the package accepts on its own keys. The SDK serves it through the entry type's `Wait` (`sdk.EntryType.Wait`), and refuses a wait called through `operation.call`, or a call through `operation.wait`, as `undeclared`. On the host it is the registration's `EntryWaitHandler`, which `Toolbelt.Register` requires once an entry declares one.
+- **Declaring.**
+  `validate` for an entry of the type answers `operations`, each with its `name` within the entry, `summary`, `guidance`, `input` schema, optionally the `toolset` within the entry it joins, and its `kind`: absent for an operation that answers the call, or `wait` for a translated wait, which parks the caller as a fixed wait operation does.
+  The package reads them from the config alone, without starting or reaching anything, so `config check` resolves grants offline.
+- **Naming.**
+  Each is the operation `<name>.<entry>.<operation>`, and a toolset `@<name>.<entry>.<toolset>`.
+  The entry and the operation are each a name segment (a lower-case letter, then letters, digits, `-` or `_`, no dot), so a name splits one way only.
+  The whole name must still be an operation name, at most 128 bytes, so `config check` refuses a longer one as `invalid_operation`.
+  The toolbelt's namespace and conflict checks apply to them as to any operation ([operation names](../toolbelt-management/#registered-operations)).
+- **Failing closed.**
+  Only what an entry declares can be granted: anything else under the entry's name is `unknown_reference`, as is every operation of an entry that is removed or that its owner refuses.
+  A binding may name an entry operation only in a scope where the entry is in effect (declared there or inherited), `operation_not_in_effect` otherwise; a toolset brings only those in effect.
+  Two entries may share a name across scopes only if they declare its operations the same way (`operation_conflict`).
+- **Registering.**
+  Each generation registers the operations its enabled scopes' entries declare, each with the scopes it is in effect in.
+  A call from any other scope is `undeclared`, granted or not, and an operation no entry declares is never registered, so a removed entry takes its operations with it.
+- **Calling.**
+  The host serves a call through `operation.call` with `entry`: the entry's `type`, `name`, its `config` in the caller's scope and the `operation`'s name within it.
+  The extension's side checks the config declares that operation under the name called, and refuses anything else as `undeclared` before it serves it (the SDKs do).
+  It then checks what the entry fronts still offers the operation as declared, and refuses a call to one that has drifted (a tool the MCP server no longer lists, or whose schema changed) until the operator re-applies the config.
+- **Waiting.**
+  One of kind `wait` is planned through `operation.wait` with the same `entry`, and the host declares its plan under the same fence and checks as a fixed wait operation's, so it can depend on Events the package accepts on its own keys.
+  A wait called through `operation.call`, or a call through `operation.wait`, is refused as `undeclared`.
+  A type that declares entry operations enables `operation.wait`, since the manifest can't show which kinds an entry declares.
 
-The shared `entry_operations` toolbelt case checks the toolbelt side on every implementation, with a negative control that registers an operation no entry declares.
+### Operations and toolsets
 
-These manifest fields carry what [`extension/inproc`](../extensions/#subprocess-extensions) gives an extension written as a Go library, and `inprocsdk` declares each from the surface it names:
+- **`entry_gated`**: the package's operations join a generation's toolbelt only when an enabled scope has one of its entries.
+  Removing the last entry removes them, and a binding that still grants them keeps running, with its calls undeclared.
+- **`toolsets`**: named sets of the package's operations for its agents' roles, each operation with the version it joined in (`{"name": "notes.author", "operations": [{"name": "notes.read"}, {"name": "notes.write", "since": 2}]}`).
+  Config grants one as `@notes.author` ([toolsets](../toolbelt-management/#toolsets)).
 
-- **`entry_gated`** (`inproc.EntryGated`): the package's operations join a generation's toolbelt only when an enabled scope has one of its entries. Removing the last entry removes them, and a binding that still grants them keeps running, with its calls undeclared.
-- **`routes[].binding`** (`inproc.ConfigType.Binding`): the handler checks the binding each of its routes binds. Config validation calls `validate` with kind `binding`, the handler as `type` and the binding as `binding`: its `executor`, the `capabilities` that executor declares (as in the [manifest](#manifest), so a handler can accept an executor for what it runs, such as `no_process`, rather than by name; an executor the host hasn't registered sends none, which reads as declaring nothing), `operations`, executor `config` and `grants`. Unlike every other kind, a refusal's message is shown: it is the reason in the `binding_refused` diagnostic at the route's `binding`, capped at 300 bytes, so it names the rule and never echoes a config value. A call that fails refuses the binding too.
-- **`resources`** (`extension.ResourceProvider`): resource provider types, served through `provider.acquire`, `provider.lookup` and `provider.reconcile`. `initialize` names each declared type's state directory (`resource_dirs`, the host's `<state>/resources/<type>`, the same in process or out, so leases and workspaces outlive a move) and the config file's directory (`config_dir`), against which a relative path in a config object resolves. `provider.acquire` carries `host_env`, the host's values of the variables the binding's resource names in its own `pass_env` (`ResourceAcquisition.HostEnv`): the only daemon variables a provider adds to its own sanitized environment. It is the provider's grant, apart from the binding's `pass_env`, which reaches the run. `resources[].sweep` marks a provider the host also asks, every `SweepInterval` (6 hours), to remove the spare resources no release covers, through `provider.sweep` (`extension.ResourceSweeper`), which quotes its ID in `provider.owner_status` as a reconcile does. `resources[].settings` declares the resource config fields safe to show the operator (`config.Registry.ResourceSettings`), as an extension type's `settings` do.
-- **`extensions[].sandbox`** (`config.ExtensionType.Sandbox` and `extension.EntrySandbox`): an entry of the type names a process sandbox for the processes the package runs for it, `required` or `optional`; config check refuses a sandbox on any other type. The package launches them through `sandbox.entry_plan`, which the host plans with the entry's own provider and policy in a directory it makes ([entry processes](../sandboxes/#entry-processes)).
-- **`sandboxes`** (`config.Registry.Sandboxes` and `extension.SandboxProvider`): process sandbox provider types. A binding's `sandbox` config is checked with `validate` kind `sandbox` (the provider as `type`). The host binds the provider to each attempt as it does an in-process one (`extension.BindSandbox`): it merges the resource's needs and its own protected set into a launch's needs before `sandbox_provider.plan`, computes the plan's digest itself from what comes back and pins it, and asks `sandbox_provider.adopt` with the pinned plan when it recovers a segment. A refusal crosses as `sandbox_denied` or `sandbox_unavailable`, and anything else (the package down, an internal error) as `sandbox_unavailable`, so nothing runs. The provider's checks see each binding of theirs with its `sandbox` (`CheckBinding.sandbox`). The Go SDK serves `sdk.Extension.Sandboxes`.
-- **`containers`** (`config.Registry.Containers` and `extension.ContainerProvider`): container provider types. A binding's whole `container` config is checked with `validate` kind `container` (the provider as `type`). `initialize` names each declared type's state directory (`container_dirs`, the host's `<state>/containers/<type>`) and the host's container label (`container_host`, `extension.ContainerLabelHost`: the installation's ID), with any former labels it still recognises (`container_former_hosts`, the state directory's path hash older releases used; a provider lists what carries one as the host's too, and labels nothing new with one), and `configure` carries `containers`, every enabled binding whose container provider the package declares with its config, for a listing of every container of the host and a reference's context or remote. The host binds the provider to each attempt as it does an in-process one (`extension.BindContainer`): it merges the resource's needs and its protected set into a launch's needs before `container_provider.plan`, computes the plan's digest itself and pins it and the container from `container_provider.create`, with the `size` the provider reports it provisioned (`cpus` and `memory_bytes`, both given, or neither; `extension.ContainerCreated.Size`), and signals, stops, inspects, lists and removes through the rest; its own `StopContainer`, `ReconcileContainers` and `RemoveContainers` decide when. A plan or create refusal crosses as `sandbox_denied`, `sandbox_unavailable` or `no_capacity`, anything else as `sandbox_unavailable`; `container_running` and `container_unconfirmed` cross as themselves. The host keeps only the listed containers that carry the owner's execution label. `containers[].forward` marks a provider whose containers may reach the toolbelt through a TCP address rather than its socket (`extension.ContainerForwarder`): before each launch and recovery the host asks `container_provider.forward` with the binding's container config, and serves the execution's toolbelt on the address it names (none when empty), which must be a literal loopback or private IP, or the launch is refused as `sandbox_unavailable`. The forward is always mutual TLS: the host writes the CA's certificate and the execution's client certificate beside `toolbelt.port`, and the provider's containers must verify the host and present that certificate (`extension.DialForward`, [the toolbelt forward](../sandboxes/#the-toolbelt-forward); `conformance.CheckContainerForwarder`). `containers[].deliver_forward`, which needs `forward`, marks a provider whose runs share no filesystem with the host (`extension.ContainerForwardDeliverer`): the host calls `container_provider.deliver_forward` with the container's `ref` and the forward's `material` (`host`, `port`, `ca`, `client` and `token`, `extension.ForwardMaterial`) once the launch's container is created and again each time a recovery adopts or reattaches a running one, since a restart or takeover serves the forward under a new CA, port and address. The provider writes the material where the run's client reads it before it answers `{}`, and never into `argv`, `env` or its `record`; an error fails the launch as `sandbox_unavailable` or leaves the segment unadopted (`conformance.CheckContainerForwardDelivery`). For a type not declared with `deliver_forward` the host calls nothing. `containers[].place` marks a provider that chooses the machine a launch runs on (`extension.ContainerPlacer`). Before anything is acquired for an execution, the host asks `container_provider.place` with the binding's container config and the Work's last placement (`prefer`), and plans at the placement it gives (`container_provider.plan`'s `placement`). It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition. A place refusal crosses as `sandbox_unavailable`, or `no_capacity` when the pool is full, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`. `containers[].collect` marks a provider whose containers write somewhere other than the host (`extension.ContainerCollector`), so a run whose wrapper died, with the daemon that ran it, would otherwise leave its work there. The host calls `container_provider.collect` with an exited container's `ref` before `Adopt` returns its exit and before it removes it (a launch removing what an earlier one left, `RemoveContainers`, reconcile, an attach's detach). Reconcile stops a running container of an execution that is over before it collects it. The provider brings back only what the run was granted to write, with what a normal end leaves out left out, and a container collected already (by its wrapper or by an earlier call) changes nothing; one with nothing to collect answers `{}`. Any error keeps the container: `Adopt` refuses it (`ErrNotAdoptable`, so the attempt fails rather than ending with the run's exit), the removal fails and keeps the workspace, and the next launch, removal or reconcile pass collects it again. Before a launch, the host also collects the stopped containers of the Work's other executions (its `dev.open-conduit.work` label, from a host-wide `container_provider.list`), and refuses the launch while one fails, so a retry never runs in the workspace beside work still to come back. Doctor's `resources` check warns `container_uncollected` until one does. For a type not declared with `collect` the host calls nothing. `containers[].reattach` marks a provider whose containers outlive the wrapper that started them (`extension.ContainerReattacher`, [reattach](../sandboxes/#reattach)). `container_provider.create` may then answer a `record`, the provider's own record of the container, which the host pins with the segment in the shared store (at most 64 KiB, refused as `sandbox_unavailable` when larger and as `sandbox_denied` when it carries a credential the host resolved). For a recovered segment whose wrapper is gone, the host calls `container_provider.reattach` with the container's `ref` and the `pin`: its digest, image, daemon and ID, the `paths` it was launched with, its `token_file` and its `record`. It passes this host's `paths` (`run`, the executor's run directory for the segment here, `toolbelt`, `records` and `home`) and its `token_file`, holding the adopting epoch's token. The answer is a `ContainerCreated`, whose `argv` and `env` the executor's new wrapper runs. The new wrapper relays on its stdout and stderr what the run writes from the reattach on. A provider whose wrapper first writes everything the run has written since its start, because it keeps the run's output where the run is, answers `replays: true` (`extension.ContainerCreated.Replays`). The host passes it on in `container.reattach`'s plan (`replays`, `extension.SandboxPlan.Replays`), and an executor then starts its copy of the run's output afresh. Without it, an executor adds what the new wrapper writes to the copy it has, so a provider that relays only what comes after the reattach loses nothing it kept. Any error makes the segment not adoptable, and it is stopped and retried. For a type not declared with `reattach` the host calls nothing. A binding's container config may name a `connection` of a type the package declares (`extension.ContainerConfig.Connection`; validation refuses one of another type, `connection_type`, or one the scope doesn't grant). The provider reads it from the config it gets at every call and resolves its secrets with `secret.resolve` (`{scope_id, connection, names}`, the owner's scope), at use; it never puts them in `container_provider.create`'s `argv` or `env`, which reach the executor's wrapper, nor in the plan, the labels or the reference. The host resolves the connection's current values for each launch and refuses as `sandbox_denied`, and removes, a placement, plan or created container that carries one ([credentials from a connection](../sandboxes/#credentials-from-a-connection)). A package declaring containers gets the host's container switches (`OPEN_CONDUIT_GATEWAY_IMAGE`, `OPEN_CONDUIT_GATEWAY_PULL`, `OPEN_CONDUIT_CONTAINER_FORWARD`) set in its environment by the host. The provider's checks see each binding of theirs with its `container` (`CheckBinding.container`) and, when the provider declares `containers[].probe` and the binding's executor gives one, its version probe (`CheckBinding.probe`, below), which the check then runs in the binding's image. The Go SDK serves `sdk.Extension.Containers`, and the TypeScript SDK `containerProvider(type, spec)`, whose example `protocol/examples/farm` passes `conformance.CheckContainerProvider`, `CheckContainerPlacer` and `CheckContainerForwarder` under a real host.
-- **`tunnels`** (`config.Registry.Tunnels` and `extension.TunnelProvider`): tunnel provider types, which `settings.webhooks.tunnel.provider` names. A type is the package's own name, or begins with it (`ngrok`, `cloudflared`). A bundled package's types and an installed one's are selected the same way. The tunnel's `config` is the package's own: the host never reads it. Config validation checks it with `validate` kind `tunnel` (the type as `type`), and `tunnels[].fields` describe it for `adapters` and the config editor. When `serve` starts its webhook listener with a tunnel of the type, the host calls `tunnel.run` with the listener's address (`addr`), the operator's tunnel config as written (schema `core.config.tunnel.v2`, `{}` when there is none; from `settings.webhooks` or `serve --tunnel-config`) and a fresh `run` ID, and holds the call open for the daemon's life. The package forwards to that address only, and calls `tunnel.url` with the `run` ID and each public URL as it changes (`""` while the tunnel is down). The host takes only a URL the operator's own `public_url` could be (http or https, with a host and no credentials, `extension.CheckPublicURL`) and refuses anything else as `invalid`, so a provider can't point webhooks at a malformed or credential-bearing URL. `tunnel.url` is a request, not a notification, so the host takes the URLs in the order they were sent. The host cancels the call (`$/cancel`) to stop the tunnel, and the package answers once it has. If the call ends any other way, the host clears the URL, logs the stop and starts the run again after a growing wait (5 seconds, doubling to 5 minutes, reset by a URL). A refusal coded `invalid` is `extension.ErrTunnelConfig`, a config the provider can't run, which the host doesn't start again. The host keeps the listener and decides what it serves, and the URL only changes where managed hooks point, as `public_url` does. A check of a package that declares the tunnel's type sees it in its view (`CheckConfig.tunnel`: `type` and `config`), from `settings.webhooks` or `serve`'s flags over it, and offline doctor starts that package to run it.
-- **`backup_destinations`** (`config.Registry.BackupDestinations` and `extension.BackupDestination`): backup destination types, which `settings.backup.destinations[].type` names. A type is the package's own name, or begins with it and a hyphen, and each checks its config through `validate` kind `backup_destination`. The Go SDK serves `sdk.Extension.BackupDestinations`, and the TypeScript SDK `backupDestination(type, { config, fields, validate, put, list, files, read })`. A type declared with `prune` also serves `backup_destination.stored` (every name a target holds files under, complete or not, with when the newest was stored) and `backup_destination.delete` (one file; one already gone is no error), as `extension.BackupPruner`; the Go SDK serves them for a destination that implements it, and the TypeScript SDK for one given both `stored` and `delete`. The destination only lists and deletes: which bundles and parts go is the host's call, since only it reads which parts a bundle names. `conformance.RunBackup` holds a destination to the contract, and a pruner to `conformance.BackupPruneCases` as well; `aws-s3` and the TypeScript example `protocol/examples/shelf` both pass it, pruning included. See [backup destinations](../backup-bundles/#backup-destinations).
-- **`verifiers`** (`extension.CredentialVerifier`): credential verifier types, which a trusted issuer names ([authentication](../toolbelt-management/#local-management-api)). Trusted issuers are not config: an admin sets each one through `PUT /v1/auth/issuers/{id}` with its `type`, its `config` (the package's own, checked with `validate` kind `verifier`, the type as `type`; `verifiers[].fields` describe it for `adapters`) and its group table. When a request's bearer is neither an operator credential nor an execution token, the host offers it to each trusted issuer in ID order with `credential.verify`: the verifier `type`, the issuer's `issuer` ID, its `config` (schema `core.auth.issuer.v1`) and the `token` as the request carried it. The package answers `{subject, groups, expires_at}` or refuses (`unauthorized`, or any code). The host decides the rest: the actor is `operator:<issuer>:<subject>`, never anything the package or the request says; the role is the highest one the issuer's group table gives the groups; an answer without a usable subject (1 to 256 printable characters, no spaces) or a future `expires_at` is a refusal; and every refusal or failure is `401`. It caches an accepted credential by its digest until `expires_at`, tied to the issuer record, so a verifier is asked once per credential and a changed or removed issuer is asked again or refused. A package must not call the network per request: it caches the keys its issuer publishes. The Go SDK serves `sdk.Extension.Verifiers`, and the TypeScript SDK `verifier(type, { config, fields, validate, verify })`. `conformance.RunVerifier` holds a verifier to the contract against a fake issuer that signs and forges credentials (`conformance.CredentialIssuer`): it accepts what its issuer signed, naming that subject and those groups until no later than the credential's expiry and five minutes' leeway, and refuses an expired credential, a forged one and what is no credential at all. `extensions/oidc` and the TypeScript example `protocol/examples/jwks` both pass it.
-- **`secret_schemes`** (`config.Registry.SecretSchemes` and `extension.SecretProvider`): secret reference schemes the package resolves ([secrets](../config-management/#secrets-and-process-environment)). A scheme is the package's own name, or begins with it and `-`, and is never `stored`, `keyring`, `file`, `env` or `cmd`; `summary` says in a line what a reference names. A secret slot may then hold `<scheme>:<reference>`, which validation accepts only while a package declares the scheme, and the host asks with `secret.serve` (`{scheme, reference}`, the reference being the text after `<scheme>:`) only when the slot's authorised consumer needs the value. The package answers `{value}`, or `{code}` for a reference it can't serve: lower-case letters, digits and underscores, at most 64 characters, never the value, the reference or its manager's error text (`extension.SecretRefusal`). An answer with both, an invalid code, an error or a timeout fails closed. The host keeps the rest: it holds an answer per consumer and reference for at most a minute (a refusal ten seconds), shares one call among concurrent resolutions and drops everything at a config apply, so a consumer that resolves on every inbound request asks the package once a minute at most; it registers the value for redaction, records each resolution (`secret.resolved`, `secret.refused`) and never asks a package for a credential of its own through a scheme it serves (`provider_cycle`). The package's own identity comes from its environment (`settings.extensions.<name>.pass_env`). A declaration with `writable` says the package stores values of the scheme too (`extension.SecretWriter`), so the daemon's secret store can write to it ([secrets](../config-management/#secrets-and-process-environment)): the host asks `secret.store` (`{scheme, name, value, config, owner}`, `name` being the operator's name in the store, `config` the operator's opaque `settings.secret_store.config` and `owner` the secret store's stable identity, one per installation) and the package saves the value where it chooses for the name, creating or replacing it, and answers `{reference}`, the text after `<scheme>:` that `secret.serve` reads it back with, or `{code}`. `secret.delete` (`{scheme, reference, owner}`) removes what a stored reference names, answering `{}` (also when it is already gone) or `{code}`. Both touch only what the same `owner` stored: a value that exists but that another installation stored, or that was made outside Open Conduit, is refused as `exists_unowned` (`extension.SecretUnowned`) and left as it was. The host decides who may write (the `admin` role) and which schemes the daemon policy allows, bounds each call by the same 10 seconds, never logs, records or replays the value, and drops what it holds for the reference once a write ends. The Go SDK serves `sdk.Extension.Secrets`, a provider that is also an `extension.SecretWriter` serving the write side, and `sdktest.Host.SecretProvider` reaches one over the wire for the `conformance` secret writer suite. The TypeScript SDK serves `secretScheme(scheme, { serve, store, delete })`, and its test host's `secretProvider(scheme)` reaches one over the wire the same way.
-- **`resources[].mode_default`** and **`resources[].sandbox`** (`config.Registry.ResourceModeDefault` and `ResourceSandbox`, which the git package answers from its library): the provider answers config check's workspace checks for a binding with its resource. Config validation calls `validate` with kind `resource_mode` (`type` and the resource `config`), answered `{mode}`: the mode the config itself writes, empty for none. Kind `resource_sandbox` adds the `mode` the binding's executor requests (empty for the config's default) and is asked for a binding that declares a sandbox or container; its refusal's message is shown, capped at 300 bytes, as the reason in the `sandbox_workspace` diagnostic, and a call that fails refuses too. The Go SDK answers both from a provider that implements `extension.ResourceModeDefaulter` (`ModeDefault`) and `extension.ResourceSandboxChecker` (`SandboxWorkspace`).
-- **`resources[].sites`** (`extension.ResourceSiteUser`, which the git package implements): the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)). Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID. The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer. Later, a reconcile reaching a resource it made, `site.run` names the `site` with no `call`. The host runs it only at a site it gave that resource type in an acquisition, when a binding of an enabled scope still pairs the type with the site's container provider and that provider places launches, with no toolbelt (`extension.SiteResolver`). A `type` the package doesn't declare with `sites` is refused as `unauthorized`, a `call` no acquisition holds as `conflict`, a site the host can't run at as `site_unavailable`, and one gone for good as `site_gone`. `provider.owner_status` answers `site_leaving` while the owner's container at a site is about to be removed, and the `provider.reconcile` result carries `lost` and `gone` ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)); with either, a pass that failed for some leases answers them with `failed: true` rather than an error, since a loss is said only once (`failed` in the TypeScript SDK's `ReconcileReport`; the Go SDK sets it when `Reconcile` returns both a report and an error). The host records a loss only from the provider it gave that run at that site. A command that ran and failed is its exit code, not an error. Config check asks `validate` with kind `resource_site` (`type` and the resource `config`), answered `{site}`: whether the config can only be made at a site. It refuses (`site_required`) a binding with such a resource whose container provider doesn't declare `containers[].place`, and a call that fails answers that it can. The Go SDK gives a provider that implements `ResourceSiteUser` its resolver when it starts, a `Site` on each acquisition that has one, and answers `resource_site` from `NeedsSite`.
-- **`executors[].resource_mode`** (`config.ResourceModer`, which Claude Code implements in its library): validate with kind `executor_mode`, the executor as `type` and the binding's executor `config`, answered `{mode}`: the mode that config makes it request, empty for the resource config's default. It feeds the sandbox check above and the mode warning (`config check` warns when the resource names a mode the executor's request overrides, [workspaces](../workspaces/#modes-from-the-real-github-needs)). A failed call names no mode. The Go SDK answers from an executor that implements `extension.ResourceModer`, and the TypeScript SDK from an executor given `resourceMode`.
-- **`toolsets`** (`inproc.Toolsetter`): named sets of the package's operations for its agents' roles, each operation with the version it joined in (`{"name": "notes.author", "operations": [{"name": "notes.read"}, {"name": "notes.write", "since": 2}]}`). Config grants one as `@notes.author` ([toolsets](../toolbelt-management/#toolsets)). The Go SDK declares one with `Extension.Toolset`.
-- **`executors[].playbook`** (`extension.PlaybookNamer`, which Claude Code and Codex implement): validate with kind `executor_playbook`, the executor as `type` and the binding's executor `config`, answered `{playbook}`: the playbook that config starts turns on, empty for none. Config check compares what the playbook declares it uses with what the binding is granted.
-- **`executors[].version_probe`** (`extension.VersionProber`, which Claude Code implements): validate with kind `executor_probe`, the executor as `type` and the binding's executor `config`, answered `{probe: {argv, env}}`: the command that shows the executor's program is installed and which version it is (`claude --version`), with the variables it runs with in a container, or no `probe` for none. For a binding in a container whose provider declares `containers[].probe` (docker does; ssh doesn't yet), the host puts it in that provider's check view (`CheckBinding.probe`), and that check runs it in a container from the binding's image, so doctor tests the program where the binding runs it, not on the host. Every extension's view then marks the binding `probed` (`CheckBinding.probed`), so the executor's own check can leave it to the provider; a binding no provider probes is unmarked, and the executor's check can only say it didn't test it (Claude Code's names it as not checked and never looks for its program on the host, which the binding doesn't run). It runs with no network, mounts or secrets. A failed call gives no probe. The Go SDK answers from an executor that implements `VersionProber`, and `inprocsdk` declares it from the same interface.
-- **`executors[].launch_needs`** (`extension.LaunchNeeder`, which Claude Code and Codex implement): validate with kind `executor_needs`, the executor as `type` and the binding's executor `config`, answered `{needs}`: what every confined launch of that config needs, known without launching (`hosts`, and `write`, `read` or `read_only` paths beneath `{workspace}` or `{run}`, or absolute), or no `needs` for none. The Work's home, which is `HOME` in a container, is always granted, so it is left out; a `~` path is ignored, since `~` in a grant is the daemon's own home on the host. Config check refuses a binding whose container grant could never satisfy them (`container_grant`, [containers](../sandboxes/#containers)). A failed call gives none, so nothing is refused that the launch itself wouldn't check. The Go SDK answers from an executor that implements `LaunchNeeder`, `inprocsdk` declares it from the same interface, and the TypeScript SDK answers from an executor given `launchNeeds`.
-- **`executors[].session_paths`** (`extension.SessionKeeper`, which Claude Code and Codex implement): the files and directories under a Work's container home that hold the executor's session, slash-separated and relative to the home. The host saves them to the artifact store as each container segment ends and puts them back in a home that lacks them, so a session resumes on another host ([the Work's home](../sandboxes/#the-works-home)). Name what resuming needs and nothing else: never a credential or a cache. It needs the `container` capability, and a path that is absolute, unclean or leads out of the home is refused with the manifest. The Go SDK declares it from an executor that implements `extension.SessionKeeper`, and the TypeScript SDK from one given `sessionPaths`.
-- **A resource's `created`, `remade` and `remade_note`** (`extension.Resource`): a provider answers `provider.acquire` with `created` when that acquisition made the resource, rather than handing back one the owner had. The host remembers which resource each Work last had, and gives the executor `remade` when the provider made that one again, so an agent can be told that what it left there is gone ([a workspace that was lost](../workspaces/#a-workspace-that-was-lost)). What is gone is the provider's to say, in `remade_note`, which it gives with every answer and the executor passes on when `remade` is set. A provider that never says `created` gets no such notice, and what a provider says in `remade` is ignored.
-- **`executors[].folder_config`** (`extension.FolderConfigurer`, which Claude Code implements): the executor adapts a binding from an [included folder](../config-management/#included-folders) to that folder. Composition calls `validate` with kind `executor_folder` once for each such binding, before validation, with the executor as `type`, the binding's executor `config`, the included `folder` and `resource` (whether the binding has a resource), answered `{config}`: the adapted config, which is what the host validates and the stored generation keeps. A refusal, or a call that fails, rejects the binding config (`invalid_config`), so a binding is never stored unadapted. Without the declaration the config is composed unchanged. The Go SDK answers from an executor that implements `FolderConfigurer`, and `inprocsdk` declares it from the same interface.
-- **A run's `host_env`** (`extension.ExecutionContext.HostEnv`) is the daemon's values of the variables the binding's own `pass_env` names, those set. The operator names them in the configuration and the host checks them there, refusing `OS_*`, `OPEN_CONDUIT_*` and any variable an `env:` secret reference names (`pass_env_reserved`, `pass_env_secret`). A package never chooses which of the daemon's variables it sees, and its own sanitized environment never needs widening.
-- **`executors[].pool`** (`inproc.Executor.Pool`): the capacity pool the executor's runs count against. Empty is agent turns (`settings.concurrency`); `jobs` is jobs (`settings.job_concurrency`). Any other value is refused, by `Manifest.Validate` at discovery and again when the host registers the executor, so no executor runs unbounded.
-- **Executor config warnings** (`extension.ConfigWarner`, which Claude Code implements in its library): the answer to `validate` with kind `executor` may carry `{warnings}`, fixed sentences about a valid binding config that should change, such as a deprecated or ignored setting. `config check` shows each one, prefixed with the scope and binding, without failing. A binding a scope inherits unchanged warns once. At most eight warnings are shown, each on one line and capped at 300 characters. A failed call or an older package gives none. No manifest declaration is needed. The Go SDK answers from an executor that implements `ConfigWarner`, and the runner example warns about its ignored `retries`.
-- **`setup.first_run`** (`extension.SetupInfo.FirstRun`): this setup, run with no flags on a host that prompts for nothing, stores nothing and runs nothing, builds the configuration a daemon runs on when it has no config file and no stored generation ([setup sessions](../setup-sessions/#a-fresh-install)).
+### Resource providers
 
-No extension or executor is registered in process: each runs only as a package ([packaging](../extension-packaging/)), and bootstrap composes every one from its manifest and its process. A package's config entries are validated through `validate`.
+`resources` declares resource provider types, served through `provider.acquire`, `provider.lookup` and `provider.reconcile`.
+
+- **Directories.**
+  `initialize` names each declared type's state directory (`resource_dirs`, the host's `<state>/resources/<type>`) and the config file's directory (`config_dir`), against which a relative path in a config object resolves.
+- **`host_env`.**
+  `provider.acquire` carries the host's values of the variables the binding's resource names in its own `pass_env`: the only daemon variables a provider adds to its own sanitized environment.
+  It is the provider's grant, apart from the binding's `pass_env`, which reaches the run.
+- **`sweep`** marks a provider the host also asks, every 6 hours, to remove the spare resources no release covers, through `provider.sweep`, which quotes its ID in `provider.owner_status` as a reconcile does.
+- **`settings`** declares the resource config fields safe to show the operator, as an extension type's `settings` do.
+- **`created`, `remade` and `remade_note`.**
+  A provider answers `provider.acquire` with `created` when that acquisition made the resource, rather than handing back one the owner had.
+  The host remembers which resource each Work last had, and gives the executor `remade` when the provider made that one again, so an agent can be told that what it left there is gone ([a workspace that was lost](../workspaces/#a-workspace-that-was-lost)).
+  What is gone is the provider's to say, in `remade_note`, which it gives with every answer and the executor passes on when `remade` is set.
+  A provider that never says `created` gets no such notice, and what a provider says in `remade` is ignored.
+- **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
+  Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
+  - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.
+  - Later, a reconcile reaching a resource it made, `site.run` names the `site` with no `call`.
+    The host runs it only at a site it gave that resource type in an acquisition, when a binding of an enabled scope still pairs the type with the site's container provider and that provider places launches, with no toolbelt.
+  - A `type` the package doesn't declare with `sites` is refused as `unauthorized`, a `call` no acquisition holds as `conflict`, a site the host can't run at as `site_unavailable`, and one gone for good as `site_gone`.
+    A command that ran and failed is its exit code, not an error.
+  - `provider.owner_status` answers `site_leaving` while the owner's container at a site is about to be removed, and the `provider.reconcile` result carries `lost` and `gone` ([a site that goes for good](../workspaces/#a-site-that-goes-for-good)).
+    With either, a pass that failed for some leases answers them with `failed: true` rather than an error, since a loss is said only once.
+    The host records a loss only from the provider it gave that run at that site.
+  - Config check refuses (`site_required`) a binding whose resource can only be made at a site and whose container provider doesn't declare `containers[].place`.
+
+### Sandbox providers
+
+- **`sandboxes`**: process sandbox provider types.
+  For each attempt the host merges the resource's needs and its own protected set into a launch's needs before `sandbox_provider.plan`, computes the plan's digest itself from what comes back and pins it, and asks `sandbox_provider.adopt` with the pinned plan when it recovers a segment.
+  A refusal crosses as `sandbox_denied` or `sandbox_unavailable`, and anything else (the package down, an internal error) as `sandbox_unavailable`, so nothing runs.
+  The provider's checks see each binding of theirs with its `sandbox`.
+- **`extensions[].sandbox`**: an entry of the type names a process sandbox for the processes the package runs for it, `required` or `optional`; config check refuses a sandbox on any other type.
+  The package launches them through `sandbox.entry_plan`, which the host plans with the entry's own provider and policy in a directory it makes ([entry processes](../sandboxes/#entry-processes)).
+
+### Container providers
+
+`containers` declares container provider types.
+A binding's whole `container` config is checked with `validate` kind `container`.
+
+- **What the provider is given.**
+  `initialize` names each declared type's state directory (`container_dirs`, the host's `<state>/containers/<type>`) and the host's container label (`container_host`, the installation's ID), with any former labels it still recognises (`container_former_hosts`): a provider lists what carries one as the host's too, and labels nothing new with one.
+  `configure` carries `containers`, every enabled binding whose container provider the package declares with its config, for a listing of every container of the host and a reference's context or remote.
+  The host sets its container switches (`OPEN_CONDUIT_GATEWAY_IMAGE`, `OPEN_CONDUIT_GATEWAY_PULL`, `OPEN_CONDUIT_CONTAINER_FORWARD`) in the package's environment.
+  The provider's checks see each binding of theirs with its `container`, and its [version probe](#what-validate-answers) when there is one.
+- **Plan and create.**
+  The host merges the resource's needs and its protected set into a launch's needs before `container_provider.plan`, computes the plan's digest itself, and pins it and the container from `container_provider.create`, with the `size` the provider reports it provisioned (`cpus` and `memory_bytes`, both given, or neither).
+  A plan or create refusal crosses as `sandbox_denied`, `sandbox_unavailable` or `no_capacity`, anything else as `sandbox_unavailable`; `container_running` and `container_unconfirmed` cross as themselves.
+- **Afterwards** the host signals, stops, inspects, lists and removes through the rest, and decides when.
+  It keeps only the listed containers that carry the owner's execution label.
+
+**A connection's credentials.**
+A binding's container config may name a `connection` of a type the package declares; validation refuses one of another type, `connection_type`, or one the scope doesn't grant.
+The provider reads it from the config it gets at every call and resolves its secrets with `secret.resolve` (`{scope_id, connection, names}`, the owner's scope), at use.
+It never puts them in `container_provider.create`'s `argv` or `env`, which reach the executor's wrapper, nor in the plan, the labels or the reference.
+The host resolves the connection's current values for each launch and refuses as `sandbox_denied`, and removes, a placement, plan or created container that carries one ([credentials from a connection](../sandboxes/#credentials-from-a-connection)).
+
+Each option below is a field of the declaration.
+For a type not declared with it the host calls nothing.
+
+- **`forward`**: containers may reach the toolbelt through a TCP address rather than its socket.
+  Before each launch and recovery the host asks `container_provider.forward` with the binding's container config, and serves the execution's toolbelt on the address it names (none when empty), which must be a literal loopback or private IP, or the launch is refused as `sandbox_unavailable`.
+  The forward is always mutual TLS: the host writes the CA's certificate and the execution's client certificate beside `toolbelt.port`, and the provider's containers must verify the host and present that certificate ([the toolbelt forward](../sandboxes/#the-toolbelt-forward)).
+- **`deliver_forward`**, which needs `forward`: the provider's runs share no filesystem with the host.
+  The host calls `container_provider.deliver_forward` with the container's `ref` and the forward's `material` (`host`, `port`, `ca`, `client` and `token`) once the launch's container is created and again each time a recovery adopts or reattaches a running one, since a restart or takeover serves the forward under a new CA, port and address.
+  The provider writes the material where the run's client reads it before it answers `{}`, and never into `argv`, `env` or its `record`.
+  An error fails the launch as `sandbox_unavailable` or leaves the segment unadopted.
+- **`place`**: the provider chooses the machine a launch runs on.
+  Before anything is acquired for an execution, the host asks `container_provider.place` with the binding's container config and the Work's last placement (`prefer`), and plans at the placement it gives (`container_provider.plan`'s `placement`).
+  It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition.
+  A place refusal crosses as `sandbox_unavailable`, or `no_capacity` when the pool is full, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`.
+- **`collect`**: containers write somewhere other than the host, so a run whose wrapper died, with the daemon that ran it, would otherwise leave its work there.
+  - The host calls `container_provider.collect` with an exited container's `ref` before an adoption returns its exit and before it removes it (a launch removing what an earlier one left, a removal of the execution's containers, reconcile, or an attach's detach).
+    Reconcile stops a running container of an execution that is over before it collects it.
+  - The provider brings back only what the run was granted to write, with what a normal end leaves out left out.
+    A container collected already, by its wrapper or by an earlier call, changes nothing, and one with nothing to collect answers `{}`.
+  - Any error keeps the container: the adoption is refused (`not_adoptable`, so the attempt fails rather than ending with the run's exit), the removal fails and keeps the workspace, and the next launch, removal or reconcile pass collects it again.
+  - Before a launch, the host also collects the stopped containers of the Work's other executions (its `dev.open-conduit.work` label, from a host-wide `container_provider.list`), and refuses the launch while one fails, so a retry never runs in the workspace beside work still to come back.
+    Doctor's `resources` check warns `container_uncollected` until one does.
+- **`reattach`**: containers outlive the wrapper that started them ([reattach](../sandboxes/#reattach)).
+  - `container_provider.create` may then answer a `record`, the provider's own record of the container, which the host pins with the segment in the shared store (at most 64 KiB, refused as `sandbox_unavailable` when larger and as `sandbox_denied` when it carries a credential the host resolved).
+  - For a recovered segment whose wrapper is gone, the host calls `container_provider.reattach` with the container's `ref` and the `pin`: its digest, image, daemon and ID, the `paths` it was launched with, its `token_file` and its `record`.
+    It passes this host's `paths` (`run`, the executor's run directory for the segment here, `toolbelt`, `records` and `home`) and its `token_file`, holding the adopting epoch's token.
+  - The answer has the shape of a create's, and its `argv` and `env` are what the executor's new wrapper runs.
+    The new wrapper relays on its stdout and stderr what the run writes from the reattach on.
+  - A provider whose wrapper first writes everything the run has written since its start, because it keeps the run's output where the run is, answers `replays: true`.
+    The host passes it on in `container.reattach`'s plan, and an executor then starts its copy of the run's output afresh.
+    Without it, an executor adds what the new wrapper writes to the copy it has, so a provider that relays only what comes after the reattach loses nothing it kept.
+  - Any error makes the segment not adoptable, and it is stopped and retried.
+- **`probe`**: the provider's check runs an executor's [version probe](#what-validate-answers) in the binding's image.
+
+### Tunnel providers
+
+`tunnels` declares tunnel provider types, which `settings.webhooks.tunnel.provider` names.
+A type is the package's own name, or begins with it.
+
+- **Config.**
+  The tunnel's `config` is the package's own: the host never reads it.
+  `tunnels[].fields` describe it for `open-conduit adapters` and the config editor.
+- **Running.**
+  When `serve` starts its webhook listener with a tunnel of the type, the host calls `tunnel.run` with the listener's address (`addr`), the operator's tunnel config as written (schema `core.config.tunnel.v2`, `{}` when there is none; from `settings.webhooks` or `serve --tunnel-config`) and a fresh `run` ID, and holds the call open for the daemon's life.
+  The package forwards to that address only.
+- **URLs.**
+  The package calls `tunnel.url` with the `run` ID and each public URL as it changes (`""` while the tunnel is down).
+  The host takes only a URL the operator's own `public_url` could be (http or https, with a host and no credentials) and refuses anything else as `invalid`, so a provider can't point webhooks at a malformed or credential-bearing URL.
+  `tunnel.url` is a request, not a notification, so the host takes the URLs in the order they were sent.
+  The host keeps the listener and decides what it serves, and the URL only changes where managed hooks point.
+- **Stopping.**
+  The host cancels the call (`$/cancel`) to stop the tunnel, and the package answers once it has.
+  If the call ends any other way, the host clears the URL, logs the stop and starts the run again after a growing wait (5 seconds, doubling to 5 minutes, reset by a URL).
+  A refusal coded `invalid` is a config the provider can't run, which the host doesn't start again.
+- **Checks.**
+  A check of a package that declares the tunnel's type sees it in its view (`tunnel`: `type` and `config`), from `settings.webhooks` or `serve`'s flags over it, and offline doctor starts that package to run it.
+
+### Backup destinations
+
+`backup_destinations` declares backup destination types, which `settings.backup.destinations[].type` names.
+A type is the package's own name, or begins with it and a hyphen.
+The bytes are opaque to the package, and the host authenticates what it fetches ([backup destinations](../backup-bundles/#backup-destinations)).
+
+A type declared with `prune` also serves `backup_destination.stored` (every name a target holds files under, complete or not, with when the newest was stored) and `backup_destination.delete` (one file; one already gone is no error).
+The destination only lists and deletes: which bundles and parts go is the host's call, since only it reads which parts a bundle names.
+
+### Credential verifiers
+
+`verifiers` declares credential verifier types, which a trusted issuer names ([authentication](../toolbelt-management/#local-management-api)).
+
+- **Trusted issuers are not config.**
+  An admin sets each one through `PUT /v1/auth/issuers/{id}` with its `type`, its `config` (the package's own, which `verifiers[].fields` describe for `open-conduit adapters`) and its group table.
+- **Asking.**
+  When a request's bearer is neither an operator credential nor an execution token, the host offers it to each trusted issuer in ID order with `credential.verify`: the verifier `type`, the issuer's `issuer` ID, its `config` (schema `core.auth.issuer.v1`) and the `token` as the request carried it.
+  The package answers `{subject, groups, expires_at}` or refuses (`unauthorized`, or any code).
+- **The host decides the rest.**
+  The actor is `operator:<issuer>:<subject>`, never anything the package or the request says.
+  The role is the highest one the issuer's group table gives the groups.
+  An answer without a usable subject (1 to 256 printable characters, no spaces) or a future `expires_at` is a refusal, and every refusal or failure is `401`.
+- **Caching.**
+  The host caches an accepted credential by its digest until `expires_at`, tied to the issuer record, so a verifier is asked once per credential and a changed or removed issuer is asked again or refused.
+  A package must not call the network per request: it caches the keys its issuer publishes.
+- **What a verifier must do.**
+  It accepts what its issuer signed, naming that subject and those groups until no later than the credential's expiry and five minutes' leeway.
+  It refuses an expired credential, a forged one and what is no credential at all.
+
+### Secret providers
+
+`secret_schemes` declares secret reference schemes the package resolves ([secrets](../config-management/#secrets-and-process-environment)).
+A scheme is the package's own name, or begins with it and `-`, and is never `stored`, `keyring`, `file`, `env` or `cmd`; `summary` says in a line what a reference names.
+A secret slot may then hold `<scheme>:<reference>`, which validation accepts only while a package declares the scheme.
+
+- **Serving.**
+  The host asks with `secret.serve` (`{scheme, reference}`, the reference being the text after `<scheme>:`) only when the slot's authorised consumer needs the value.
+  The package answers `{value}`, or `{code}` for a reference it can't serve: lower-case letters, digits and underscores, at most 64 characters, never the value, the reference or its manager's error text.
+  An answer with both, an invalid code, an error or a timeout fails closed.
+- **Holding.**
+  The host holds an answer per consumer and reference for at most a minute (a refusal ten seconds), shares one call among concurrent resolutions and drops everything at a config apply.
+  It registers the value for redaction, records each resolution (`secret.resolved`, `secret.refused`) and never asks a package for a credential of its own through a scheme it serves (`provider_cycle`).
+  The package's own identity comes from its environment (`settings.extensions.<name>.pass_env`).
+- **Writing.**
+  A declaration with `writable` says the package stores values of the scheme too, so the daemon's secret store can write to it.
+  - `secret.store` carries `{scheme, name, value, config, owner}`: `name` is the operator's name in the store, `config` the operator's opaque `settings.secret_store.config` and `owner` the secret store's stable identity, one per installation.
+    The package saves the value where it chooses for the name, creating or replacing it, and answers `{reference}`, the text after `<scheme>:` that `secret.serve` reads it back with, or `{code}`.
+  - `secret.delete` (`{scheme, reference, owner}`) removes what a stored reference names, answering `{}` (also when it is already gone) or `{code}`.
+  - Both touch only what the same `owner` stored: a value that exists but that another installation stored, or that was made outside Open Conduit, is refused as `exists_unowned` and left as it was.
+  - The host decides who may write (the `admin` role) and which schemes the daemon policy allows, bounds each call by 10 seconds, as it does `secret.serve`, never logs, records or replays the value, and drops what it holds for the reference once a write ends.
+
+### Executor declarations
+
+- **`session_paths`**: the files and directories under a Work's container home that hold the executor's session, slash-separated and relative to the home.
+  The host saves them to the artifact store as each container segment ends and puts them back in a home that lacks them, so a session resumes on another host ([the Work's home](../sandboxes/#the-works-home)).
+  Name what resuming needs and nothing else: never a credential or a cache.
+  It needs the `container` capability, and a path that is absolute, unclean or leads out of the home is refused with the manifest.
+- **`pool`**: the capacity pool the executor's runs count against.
+  Empty is agent turns (`settings.concurrency`); `jobs` is jobs (`settings.job_concurrency`).
+  Any other value is refused, at discovery and again when the host registers the executor, so no executor runs unbounded.
+- **A run's `host_env`** is the daemon's values of the variables the binding's own `pass_env` names, those set.
+  The operator names them in the configuration and the host checks them there, refusing `OS_*`, `OPEN_CONDUIT_*` and any variable an `env:` secret reference names (`pass_env_reserved`, `pass_env_secret`).
+  A package never chooses which of the daemon's variables it sees.
+
+The other fields are answered through [`validate`](#what-validate-answers) or are [controls](#public-executor-controls).
+
+### Run environment
+
+With `run_environment`, `run.environment` answers an environment layer for each run of Work in a scope that uses the extension.
+
+- It is told the `connection` the run's binding names, the `binding`, and the workspace `resource` it declares (its provider and config).
+- Layers merge into the run's environment before the executor starts: later layers win, and git's `GIT_CONFIG_*` entries are appended.
+  An error fails the run before launch.
+  Executors apply it after the resource's layer and give the process the toolbelt client, so a layer can name `os`.
+- A layer can also carry `files`: at most 16 plain file names of up to 64 KiB each.
+  The host writes them owner-only into `files_dir`, the extension's own directory of the run's files, before the executor starts, replacing what the last segment's layer wrote, so a variable in the layer can name one.
+  The run reads that directory at the same path on the host, in a process sandbox and in a container, and it goes with the run's directory.
+  A run without a toolbelt has none, so `files_dir` is empty and files are dropped.
+
+### Actions, requests and descriptions
+
+- **Actions.**
+  `work.actions` lists what a person may do on a scope or Work, and `work.act` authorises and plans one Event, which the host accepts under `core.action`.
+  A provider goes by its package's name, or with `entry_named` by the name of its first entry on the scope, which its annotations' source takes too.
+- **Actions that ask for a secret** (`secret`) are declared with manifest `secret_actions`.
+  The web view stores the value with `PUT /v1/secrets/{name}` as that person and invokes the action with the name, and the host refuses any other input, so no value reaches the provider or an Event.
+  A package that lists such an action without the declaration has its whole listing refused with `undeclared_secret_action`, which also refuses its invocations.
+- **Opening messages.**
+  An action with `opening` also takes the operator's own words for what it starts to work from, given beside the input, at most 8192 characters whatever they take in bytes.
+  The host refuses one to an action that takes none, `opening_not_taken`.
+- **Requests.**
+  `work.requests` reports the requests its awaited actions answer, open and settled, with who may answer each and how it ended.
+- **Panels.**
+  `view.render` answers a constrained document on a scope or Work page, its buttons naming the provider's actions.
+  A section of `messages` is a conversation.
+- **Event descriptions.**
+  `event.describe` says whose doing an Event of the package's family was, what they wrote and where, for a person reading a Work's history.
+  It is asked when a view is read, never stored, and an installed package only about Work in its own scopes.
+  What a Work said itself is proven by the extension's record of what it posted, never by a mark in the text.
+- **Sealed families.**
+  Only the extension's own emit operations may emit a family declared `sealed: true`.
+  The builtin `emit` refuses it.
+- **Timed work kinds.**
+  A work kind declared `timed` runs on a clock, so a dry run starts none of its Work.
+- **Segment ends.**
+  `segment.ended` tells the package a container segment is settling, so it revokes what it issued.
+  It is best effort and not awaited, so a slow package never holds an execution's settle.
+- **`setup.first_run`**: this setup, run with no flags on a host that prompts for nothing, stores nothing and runs nothing, builds the configuration a daemon runs on when it has no config file and no stored generation ([setup sessions](../setup-sessions/#a-fresh-install)).
+- **Playbooks** are a directory the manifest declares: a first-party convention for agent executors, not a core concept.
 
 ## Public executor controls
 
-- `extension.StopExecutor` is public because an external executor must be able to supply physical-stop evidence. The shell and claude-code executors implement it.
-- `extension.StateSweeper` releases the private state an executor keeps per execution for executions the host's coordination state doesn't know, which `Forget` never reaches: after an [in-place restore](../recovery/#restoring-after-a-bad-release-or-lost-state), every execution from after the bundle, and any whose record went before its `Forget` succeeded. The layout is the executor's, so the executor maps its own state back to execution IDs and asks the host about them through `ExecutionKnownFunc`, at most `extension.MaxKnownBatch` (256) a call (`extension.KnownExecutions` batches a longer list). It releases only what the host says it doesn't hold and never what a live process uses, keeps and reports what it can't map to an execution (`kept`: `in_use`, `unmapped` or `remove_failed`), and fails closed: a failed `known` call fails the sweep. Over the wire, `executor.sweep` carries the executor's name and a sweep ID, which the package quotes in `executor.known` (`{sweep, executions}`, answered `{known}`) while the call runs; the host refuses `executor.known` under any other ID. The daemon asks each executor that declares the control once, when the daemon starts or the executor's package first runs, and again after `SweepInterval` (6 hours) if the sweep failed, which it reports as an `executor_sweep` diagnostic. It logs every execution whose state a sweep released and everything it kept, and doctor's `executor_state` check lists the last sweep of each executor ([doctor](../observability-history/#doctor)). The shell, claude-code and codex executors implement it. `conformance.RunStateSweeper` checks the contract, with executors that keep unknown state, claim a removal they didn't make, remove known state or fail open as its negative controls.
-- `extension.AttachExecutor`, `extension.AttachSpec` and `extension.ErrNothingToAttach` make attach a public optional executor method. Bootstrap does not branch on claude-code. The management wire code is `nothing_to_attach`, and `claudecode.ErrNoSession` wraps `ErrNothingToAttach`. The operator's shell supplies the attach environment.
-- `extension.InteractiveLauncher` starts an executor's own CLI on a playbook in the operator's terminal, outside any Work (`init --with`). `executor.interactive_launch` sends the executor's name, the playbook's text, name and summary, the commands the session may run without asking, the working directory, a host directory for the files the launch needs and the operator's choice of program, and the package answers the argv, the directory and `set_env`, the variables to add. The host decides all of what has authority; the package only expresses it in its CLI's terms. It never receives the operator's environment (its process has only the baseline and its `pass_env` grant, as always), and the host refuses a `set_env` that names an `OS_*` variable or `OPEN_CONDUIT_CONFIG`. `executors[].launch_names` are other names `--with` takes for the executor; they need the control, must be names, and may repeat neither one another nor an executor of the same manifest, and a name two packages claim is refused when an operator gives it.
-- `extension.ContainerAttachExecutor` is attach for Work that ran in a container: `executor.container_attach` sends the Work, its binding's config and secrets and the Work's container home, and the package answers the needs and launch, which the host's container broker plans under the binding's current policy. The package never launches the attach container itself.
-- `extension.LiveExecutor` and `extension.ErrNotLive` give an operator a running attempt's output so far: `executor.live` takes the execution and a `tail`, and answers each output's name, media type, size and last `tail` bytes, or `not_live`.
-- `extension.IntakeExecutor` lets the host tell injected input an attempt took in before it declared a wait or an outcome from input it took in after ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)). `executor.taken_in` takes the execution and answers `{events}`. The attempt is inside its declaring call meanwhile, so the package must answer without waiting for it.
-- `extension.ContinuityExecutor` and `extension.ErrNoContinuity` let an operator see and clear what an executor keeps for a Work between attempts, such as a conversation. Core gives it no meaning. `executor.continuity` takes the Work and a `tail` and answers outputs as `executor.live` does, or `no_continuity`; `executor.clear_continuity` discards it, so the next attempt starts as the first did, and answers `conflict` while an attempt of the Work is running. The chat-completions executor implements it.
-- A package's executor that doesn't declare one of these controls answers `unsupported` without a call, which the operator API reports as the executor not supporting it.
-- `extension.ContractVersion` versions the in-process API. `protocol.Version` versions the wire.
+An executor declares each control in `controls`.
+One it doesn't declare answers `unsupported` without a call, which the operator API reports as the executor not supporting it.
+
+- **`stop`** supplies physical-stop evidence for an execution and epoch, so the host can confirm the attempt stopped.
+- **`forget`** releases the private state the executor keeps for an ended execution whose history retention has expired.
+  The host never calls it for an attempt that could still be recovered or resumed.
+  It must be idempotent, and never signal or adopt a process.
+- **`sweep`** releases the private state an executor keeps for executions the host's coordination state doesn't know, which `forget` never reaches: after an [in-place restore](../recovery/#restoring-after-a-bad-release-or-lost-state), every execution from after the bundle, and any whose record went before its `forget` succeeded.
+  - The executor maps its own state back to execution IDs and asks the host about them.
+    `executor.sweep` carries the executor's name and a sweep ID, which the package quotes in `executor.known` (`{sweep, executions}`, at most 256 a call, answered `{known}`) while the call runs.
+    The host refuses `executor.known` under any other ID.
+  - It releases only what the host says it doesn't hold and never what a live process uses, keeps and reports what it can't map to an execution (`kept`: `in_use`, `unmapped` or `remove_failed`), and fails closed: a failed `known` call fails the sweep.
+  - The daemon asks each executor that declares the control once, when the daemon starts or the executor's package first runs, and again after 6 hours if the sweep failed, which it reports as an `executor_sweep` diagnostic.
+    It logs every execution whose state a sweep released and everything it kept, and doctor's `executor_state` check lists the last sweep of each executor ([doctor](../observability-history/#doctor)).
+- **`attach`** gives an operator the command to attach to an execution's session, or `nothing_to_attach`.
+  The operator's shell supplies the attach environment.
+- **`container_attach`** is attach for Work that ran in a container.
+  `executor.container_attach` sends the Work, its binding's config and secrets and the Work's container home, and the package answers the needs and launch, which the host's container broker plans under the binding's current policy.
+  The package never launches the attach container itself.
+- **`interactive_launch`** starts an executor's own CLI on a playbook in the operator's terminal, outside any Work (`init --with`).
+  - It sends the executor's name, the playbook's text, name and summary, the commands the session may run without asking, the working directory, a host directory for the files the launch needs and the operator's choice of program.
+    The package answers the argv, the directory and `set_env`, the variables to add.
+  - The host decides all of what has authority; the package only expresses it in its CLI's terms.
+    It never receives the operator's environment, and the host refuses a `set_env` that names an `OS_*` variable or `OPEN_CONDUIT_CONFIG`.
+  - `executors[].launch_names` are other names `--with` takes for the executor.
+    They need the control, must be names, and may repeat neither one another nor an executor of the same manifest, and a name two packages claim is refused when an operator gives it.
+- **`live`** gives an operator a running attempt's output so far.
+  `executor.live` takes the execution and a `tail`, and answers each output's name, media type, size and last `tail` bytes, or `not_live`.
+- **`taken_in`** lets the host tell injected input an attempt took in before it declared a wait or an outcome from input it took in after ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
+  `executor.taken_in` takes the execution and answers `{events}`.
+  The attempt is inside its declaring call meanwhile, so the package must answer without waiting for it.
+- **`continuity`** lets an operator see and clear what an executor keeps for a Work between attempts, such as a conversation.
+  Core gives it no meaning.
+  `executor.continuity` takes the Work and a `tail` and answers outputs as `executor.live` does, or `no_continuity`.
+  `executor.clear_continuity` discards it, so the next attempt starts as the first did, and answers `conflict` while an attempt of the Work is running.
 
 ## Runtime, trust model and schema evolution
 
-Provisional, like the rest of the protocol. Code:
-
-- [`protocol`](https://github.com/open-conduit/open-conduit/blob/main/protocol/wire.go): the snake_case wire types and method params ([messages](https://github.com/open-conduit/open-conduit/blob/main/protocol/messages.go)), the [error mapping](https://github.com/open-conduit/open-conduit/blob/main/protocol/errors.go) onto the public sentinels, and [schema evolution](https://github.com/open-conduit/open-conduit/blob/main/protocol/schema.go).
-- [`protocol/jsonrpc`](https://github.com/open-conduit/open-conduit/blob/main/protocol/jsonrpc/conn.go): the transport, hardened from the prototype.
-- [`protocol/sdk`](https://github.com/open-conduit/open-conduit/blob/main/protocol/sdk/sdk.go): a minimal extension-side runtime that serves the public Go contracts and gives the extension a [`Host`](https://github.com/open-conduit/open-conduit/blob/main/protocol/sdk/host.go) client. [Writing an extension with the SDK](../extension-packaging/#writing-an-extension-with-the-sdk) describes its full shape.
-- [`internal/extproc`](https://github.com/open-conduit/open-conduit/blob/main/internal/extproc/discover.go): the host runtime. It covers discovery, conflicts, the [supervised process](https://github.com/open-conduit/open-conduit/blob/main/internal/extproc/process.go), the [scoped host service](https://github.com/open-conduit/open-conduit/blob/main/internal/extproc/service.go) and the [adapters](https://github.com/open-conduit/open-conduit/blob/main/internal/extproc/adapters.go).
-- Examples:
-  - [`protocol/examples/notes`](https://github.com/open-conduit/open-conduit/blob/main/protocol/examples/notes/notes.go) is the example external extension. It covers ingress, a route, operations, an emission with committed records, a recurrence, tasks, three releases and a KV migration.
-  - [`protocol/examples/runner`](https://github.com/open-conduit/open-conduit/blob/main/protocol/examples/runner/runner.go) is the example external executor: detached jobs with inject, interrupt, stop and forget.
+Provisional, like the rest of the protocol.
 
 ### Loading
 
-- **Install location.** `<config dir>/extensions/<name>/open-conduit-extension.json`, beside `config.json` (`extproc.Dir`). The directory must be named after the manifest's name. Install, update, rollback and removal are `open-conduit extension` commands ([packaging](../extension-packaging/#install-update-rollback-and-removal)).
-- **Bundled packages.** Packages can also ship with the binary, in `extensions/` beside the real executable (links resolved, as the `os` toolbelt is found). They are discovered after the installed ones. The release archive bundles `setup`, `claude-code`, `codex`, `shell`, `posthog`, `human`, `observe`, `linear`, `jira`, `bitbucket`, `schedule`, `introspection`, `slack`, `github`, `git`, `srt`, `docker`, `ssh`, `ngrok` and `cloudflared` this way ([packaging](../extension-packaging/#bundled-with-the-release)); all but `setup` are served by `open-conduit extension-run NAME`. An installed package of the same name replaces the bundled one, even when the installed one is refused, so a release that needs a newer Open Conduit is reported rather than silently swapped for the bundled one. Removing the installed copy brings the bundled one back. `extension list` shows bundled packages, marked as such. Every discovered package is in the daemon's catalogue, but only those something needs run (see **Running on demand** below).
-- **Running on demand** ([#734](https://github.com/open-conduit/open-conduit/issues/734), `internal/bootstrap/demand.go`). The daemon runs a package's process only while something needs it, so a configuration that uses five packages runs five processes, not the two dozen the release bundles. A package is needed when:
-  - the configuration uses it, in any scope, enabled or not: an entry of one of its types, a route to one of its handlers, a binding of one of its executors or of its resource, sandbox or container providers, a binding (or one of its grants) given one of its operations, a binding naming a connection of one of its types, or a secret reference (a connection's or a scope's) of a scheme it serves;
-  - the host needs it: the webhook tunnel it runs (`settings.webhooks.tunnel` or `serve --tunnel`), the first-run setup while there is no config file, or the verifier of a stored trusted issuer. Checking a credential never starts a package; an admin storing an issuer (`PUT /v1/auth/issuers/{id}`) starts its verifier's package when it isn't running, at most once a minute after a failed start, and it stays up for the daemon's life;
-  - a timer of one of its recurrence kinds is armed (`runtime.ArmedRecurrencesInTx`), so the timer can fire or be cancelled;
-  - it is a resource or container provider whose state directory (`<state>/resources/<type>`, `<state>/containers/<type>`) holds anything, since the workspaces and containers it made must still be reconciled and swept;
-  - an execution may still need it (one live or parked, or finished with its resource exclusion not yet confirmed, `runtime.HeldExecutionsInTx`): one that ran on one of its executors, or whose binding used it in the generation that stopped using it.
-
-  At start, the packages the generation about to open uses, worked out from the manifests alone, start at once, so the start takes the slowest handshake, not their sum (and the adoption of attempts a graceful restart released isn't held up by them); the configuration's own validation then decides, starting any that were missed and stopping any started needlessly. Every apply starts the packages the new generation uses before it is built, so it composes them; a failed build stops nothing. Only once the generation is active and every running package has had its configure, so that a package whose entries went has let go of what it held for them (the schedule cancels their timers), are the packages it no longer uses retired: each leaves the running set, the generation is rebuilt without it, and then its process stops. One that executions may still need stops once they have finished, the same way. A stopped package's ingress sources are unregistered (`runtime.Ingress.Unregister`); the store keeps their checkpoints for its next start.
-
-  A package that isn't running is still validated by itself. Its catalogue entry asks a validation process, started for `validate` alone with a throwaway state directory (as `config check` does offline) and stopped after a minute unused, so a candidate config that names a stopped package gets that package's own diagnostics. Its setup flow and setup probes start it for the call alone, as `init TYPE` does. Its playbooks and pages are manifest data, so they are written into the turn plugin and listed whether it runs or not (a scope offers a page only once it has an entry of the page's type, which starts the package).
-
-  `GET /v1/extensions` lists every installed package with its `version` and whether it is `running`; `extension list` shows the same when a daemon answers; doctor's `extensions` check lists each package that isn't running, and says of a running one the configuration no longer uses how many live executions it waits for.
-- **Discovery.** `extproc.Discover` parses every manifest strictly and offline. Invalid or misnamed manifests are reported and skipped. A missing root means no extensions.
-- **Conflicts.** `extproc.CheckConflicts` checks a whole set atomically against the names the host itself takes (its own route handlers and reserved names), and against each other. The checked kinds are the name, config types, handlers, executors, resource types, operations, families, work kinds, recurrences and schemas. Either every extension is admitted or none is.
+- **Install location.**
+  `<config dir>/extensions/<name>/open-conduit-extension.json`, beside `config.json`.
+  The directory must be named after the manifest's name.
+  Install, update, rollback and removal are `open-conduit extension` commands ([packaging](../extension-packaging/#install-update-rollback-and-removal)).
+- **Bundled packages.**
+  Packages can also ship with the binary, in `extensions/` beside the real executable (links resolved).
+  They are discovered after the installed ones ([which ones](../extension-packaging/#bundled-with-the-release)).
+  An installed package of the same name replaces the bundled one, even when the installed one is refused, so a release that needs a newer Open Conduit is reported rather than silently swapped for the bundled one.
+  Removing the installed copy brings the bundled one back.
+  `extension list` shows bundled packages, marked as such.
+- **Discovery.**
+  Every manifest is parsed strictly and offline.
+  Invalid or misnamed manifests are reported and skipped.
+  A missing root means no extensions.
+- **Conflicts.**
+  The whole set is checked atomically against the names the host itself takes (its own route handlers and reserved names), and against each other: the name, config types, handlers, executors, resource types, operations, families, work kinds, recurrences and schemas.
+  Either every extension is admitted or none is.
 - **Start.**
   - The command runs in the extension directory, in its own process group.
-  - The environment is the B05 baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `TERM`), plus the daemon variables the operator grants that package by name (`settings.extensions.<name>.pass_env`, [process environment](../extension-packaging/#process-environment)), those set. No credential or Open Conduit setting reaches it. A host built with the race detector, which only tests build, also passes `GORACE`, so a test's race settings, such as the short exit wait the test harnesses set, reach the race-built packages it starts.
-  - stderr goes to a bounded log, `<state>/logs/extensions/<name>.log`. It is truncated with a marker at 1 MiB.
-  - The private state directory is `<state>/extensions/<name>`. It is a host-local cache, not in a backup bundle ([extension packaging](../extension-packaging/#writing-an-extension-with-the-sdk)).
+  - The environment is the B05 baseline (`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_*`, `TZ`, `TMPDIR`, `TERM`), plus the daemon variables the operator grants that package by name (`settings.extensions.<name>.pass_env`, [process environment](../extension-packaging/#process-environment)), those set.
+    No credential or Open Conduit setting reaches it, apart from the [container switches](#container-providers).
+  - stderr goes to a bounded log, `<state>/logs/extensions/<name>.log`.
+    It is truncated with a marker at 1 MiB.
+  - The private state directory is `<state>/extensions/<name>`.
+    It is a host-local cache, not in a backup bundle ([extension packaging](../extension-packaging/#writing-an-extension-with-the-sdk)).
 - **Handshake.**
-  - `initialize` refuses the extension when there is no common version, or when the returned manifest differs from the file. The comparison is semantic, not byte-for-byte.
-  - `configure` sends the generation's entries and `kv: {stored, declared}`. It checks that every registered source name, source namespace, family and webhook path stays in the extension's namespace and matches the manifest.
-  - `Process.Reconfigure` re-sends configure without a restart (config apply, tunnel URL change).
-  - Deterministic refusals (`extproc.ErrRefused`) are never restarted: a version mismatch, a manifest mismatch or a KV downgrade.
+  - `initialize` refuses the extension when there is no common version, or when the returned manifest differs from the file.
+    The comparison is semantic, not byte-for-byte.
+  - `configure` sends the generation's entries and `kv: {stored, declared}`.
+    The host checks that every registered source name, source namespace, family and webhook path stays in the extension's namespace and matches the manifest.
+  - Deterministic refusals are never restarted: a version mismatch, a manifest mismatch or a KV downgrade.
 - **Supervision.**
-  - A crash restarts the process with exponential backoff (100 ms to 30 s; the backoff resets after a minute of uptime), followed by `initialize` and `configure`.
-  - Open artifact writers are aborted.
-  - `Process.Call` waits, bounded by its context, for a running process, but never retries a call. A crash mid-call is `protocol.ErrTransport`, and the caller applies the crash table above.
-  - `Close` sends `shutdown`, closes stdin, then sends SIGTERM and SIGKILL to the group.
-  - The SDK exits on stdin EOF, so a host crash never orphans an extension.
-- **Adapters.** `extproc.Remote` presents a process through the public contracts:
-  - `Ingress(SourceDecl)` is an `extension.Ingress`;
-  - `RouteHandler`;
-  - `Registration()` is an `extension.Registration` for the toolbelt, with handler, wait and emit operations, `emit.commit`, `dependency.filter` and, for `provides.operation_gate` with the `operation.gate` permission, a gate over `operation.gate`, asked only about calls in the package's configured scopes (`{operation, owner, authority, input, capability?, wants?}`, where `capability` names the capability a client made the call for and `wants` is the operation's own sentence for a person, answered with `{wait?}`: no wait lets the call through, and an error refuses it). A gate that times out, crashes or fails with anything but an operation error refuses with `gate_failed`, so the host fails closed. The SDK's `Extension.OperationGate` declares and serves one; the TypeScript SDK has no gates yet, as it has no wait plans;
-  - `Executor(name)` implements every optional executor interface;
-  - `Recurrence(kind)` is a `runtime.RecurrenceFunc`;
-  - `WorkKind(kind)` is a `runtime.WorkKindPolicy`;
-  - `Render`, `Task` and `Check`;
-  - `BindingCheck(handler)`, a handler's binding check.
+  A crash restarts the process with exponential backoff (100 ms to 30 s; the backoff resets after a minute of uptime), followed by `initialize` and `configure`.
+  Open artifact writers are aborted.
+  A call waits, bounded by its context, for a running process.
 
-  Bootstrap composes every package from these (`internal/bootstrap/compose.go`), naming none. The config host behind `config.*` is `extproc.ConfigHost`, which speaks the protocol's own types.
-- **In-transaction calls.** `Process.CallInTx` enforces the 250 ms deadline, does not wait for a restart, and holds every extension-to-host callback while one is outstanding, refusing it with `reentrant_call` only if that call expires (`txGate`). Two outcomes cannot fail a transaction:
-  - A dependency filter that gets no answer (a timeout, a transport failure, an overloaded or restarting process) returns an error, not "no match". The subscription stops before that Event and asks about it again on the next pass; a dependency such as a merge happens once, so passing the Event by would leave the wait parked for good ([#613](https://github.com/open-conduit/open-conduit/issues/613)). Once a namespace's filter can't be reached in a pass, its other filtered subscriptions wait for the next pass, so an extension that isn't answering costs one deadline per pass rather than one per held subscription. Each held subscription records the Event, since when and how many passes asked, and the daemon logs a `dependency_filter_unavailable` diagnostic with the Wait as its subject and the namespace, dependency and Event as its cause. While the filter can't be reached, the subscription holds for as long as that lasts: an outage never passes a merge by. Only a failure the live extension itself returns about the Event (an `internal` error from its handler, which the adapter marks `extension.ErrFilterFailed`) counts towards a bound: after 20 such passes over an hour, the subscription passes the Event by as a non-match, records that on the subscription and logs `dependency_filter_passed_by`, so an Event the filter always fails on can't hold the wait for good. Such a failure says nothing about the namespace's other subscriptions, so it doesn't hold them back; only an unreachable filter does, and the next pass starts with the subscriptions it held back. The extension's own refusal (`unreadable_schema`, `invalid`, `undeclared`, `method_not_found`), like a payload the manifest can't read, is a definite "no match".
-  - Work-kind trigger selection falls back to the runtime's documented first input.
+**Running on demand.**
+The daemon runs a package's process only while something needs it.
+A package is needed when:
 
-  The other two in-transaction methods return errors and abort the transaction, which is retried.
+- the configuration uses it, in any scope, enabled or not: an entry of one of its types, a route to one of its handlers, a binding of one of its executors or of its resource, sandbox or container providers, a binding (or one of its grants) given one of its operations, a binding naming a connection of one of its types, or a secret reference (a connection's or a scope's) of a scheme it serves;
+- the host needs it: the webhook tunnel it runs (`settings.webhooks.tunnel` or `serve --tunnel`), the first-run setup while there is no config file, or the verifier of a stored trusted issuer.
+  Checking a credential never starts a package; an admin storing an issuer (`PUT /v1/auth/issuers/{id}`) starts its verifier's package when it isn't running, at most once a minute after a failed start, and it stays up for the daemon's life;
+- a timer of one of its recurrence kinds is armed, so the timer can fire or be cancelled;
+- it is a resource or container provider whose state directory (`<state>/resources/<type>`, `<state>/containers/<type>`) holds anything, since the workspaces and containers it made must still be reconciled and swept;
+- an execution may still need it (one live or parked, or finished with its resource exclusion not yet confirmed): one that ran on one of its executors, or whose binding used it in the generation that stopped using it.
+
+What follows from that:
+
+- **At start**, the packages the generation about to open uses, worked out from the manifests alone, start at once, so the start takes the slowest handshake, not their sum.
+  The configuration's own validation then decides, starting any that were missed and stopping any started needlessly.
+- **An apply** starts the packages the new generation uses before it is built; a failed build stops nothing.
+  Only once the generation is active and every running package has had its `configure`, so that a package whose entries went has let go of what it held for them, are the packages it no longer uses retired: each leaves the running set, the generation is rebuilt without it, and then its process stops.
+  One that executions may still need stops once they have finished, the same way.
+- **A stopped package's** ingress sources are unregistered; the store keeps their checkpoints for its next start.
+- **A package that isn't running is still validated by itself**, in a process started for `validate` alone with a throwaway state directory and stopped after a minute unused, so a candidate config that names it gets that package's own diagnostics.
+  Its setup flow and setup probes start it for the call alone.
+  Its playbooks and pages are manifest data, so they are available whether it runs or not (a scope offers a page only once it has an entry of the page's type, which starts the package).
+- **What an operator sees.**
+  `GET /v1/extensions` lists every installed package with its `version` and whether it is `running`; `extension list` shows the same when a daemon answers; doctor's `extensions` check lists each package that isn't running, and says of a running one the configuration no longer uses how many live executions it waits for.
 
 ### Executors across extension restarts
 
-An extension crash is not an execution failure. `remoteHandle.Wait` notices that the process generation changed, either through a transport error or because the new process does not know the handle. It then calls `executor.recover` on the restarted process with the last metadata persisted through its run. Re-adoption therefore needs the run's lease-fenced `PersistRecovery`: it goes through the scheduler's fenced function, so an observer whose lease has been superseded is refused. A crash before anything was persisted, and `not_adoptable`, are returned to the scheduler's stop-and-retry policy.
+An extension crash is not an execution failure.
+When the process restarts under a running `executor.wait`, or the new process doesn't know the run, the host calls `executor.recover` on the new process with the last metadata persisted through its run.
 
-Runs are addressed by unguessable host-assigned IDs. A closed run refuses persistence and resources, so a stale or restarted process cannot persist for an attempt the host no longer serves through it. When the host refused the persistence that made the extension's `Run` fail, `Run` returns the host's own error, so the conformance check that `PersistRecovery` failures propagate holds across the wire. In the same way, when the host's answer to `executor.known` failed and the extension's sweep failed with it, `SweepState` returns the host's own error, so a sweep fails closed with the reason the host gave (`conformance.CheckStateSweeper`).
+- Persisting recovery metadata is fenced by the run's lease, so an observer whose lease has been superseded is refused.
+- A crash before anything was persisted, and `not_adoptable`, go to the scheduler's stop-and-retry policy.
+- Runs are addressed by unguessable host-assigned IDs.
+  A closed run refuses persistence and resources, so a stale or restarted process cannot persist for an attempt the host no longer serves through it.
+- When the host refused the persistence that made the extension's `executor.run` fail, the run fails with the host's own error.
+  In the same way, a sweep that failed because the host's answer to `executor.known` failed carries the reason the host gave.
 
 ### Trust model
 
-An extension process runs with the operator's user privileges. **Process separation is fault isolation, not a sandbox.** An extension can read and write anything the operator's account can, open network connections, and spawn processes. Installing an extension is therefore the same trust decision as installing any program the operator runs. [Certification](../extension-packaging/#certification) checks protocol conformance. It cannot make a malicious extension safe. The operator can make that decision enforceable: `settings.extension_trust` names the publishers (Sigstore identities) and digests they trust, and the host refuses any installed package outside it at install and at every start ([provenance](../extension-packaging/#provenance)).
+An extension process runs with the operator's user privileges.
+**Process separation is fault isolation, not a sandbox.**
+An extension can read and write anything the operator's account can, open network connections, and spawn processes.
+Installing an extension is therefore the same trust decision as installing any program the operator runs.
 
-What the host does enforce is the protocol surface. Every extension-to-host call is bound to the identity the host started the process with, never to anything the extension sends:
+[Certification](../extension-packaging/#certification) checks protocol conformance.
+It cannot make a malicious extension safe.
+The operator can make the trust decision enforceable: `settings.extension_trust` names the publishers (Sigstore identities) and digests they trust, and the host refuses any installed package outside it at install and at every start ([provenance](../extension-packaging/#provenance)).
 
-- **KV.** Only the extension's namespaces (`name`, `name.*`). `kv.commit` batches are all-or-nothing with version or absence preconditions; a batch touching any foreign namespace applies nothing. The extension's KV layout version lives in the reserved `core.extensions` namespace, which no extension can address.
-- **State reads.** Only scopes whose configuration uses the extension, and Work of its own declared kinds in any scope. A record outside them is `not_found`, so a read is never an existence oracle. Scope reads drop secret references.
-- **`event.accept` and `kv.commit` Emissions.**
-  - The scope must be configured. The family must be declared. The source must be the extension's (`name`, `name/*`). The payload must be its current schema version.
-  - The host assigns causation, execution and the Event ID.
-  - A derived Event's parent must be an accepted Event of the same scope.
-  - Causal depth and per-minute limits are the runtime's (`AcceptDerivedInTx`), and records commit atomically with a newly added Event.
-  - `event.accept` only derives. A root Event comes only from ingress or a `kv.commit` Emission with no parent, of one of the extension's own families in a configured scope: the same power `inproc.Host.AcceptInTx` gives an in-process extension (introspection's host-watch reports), so a bundled extension running as a package keeps it (#428). A root starts a new causal chain, so an extension that answers its own routed Events with roots can loop where a derived Event would hit the chain's bounds. The host does not detect that; it is the same trust an in-process extension has always had.
-- **`timer.*` and `work.cancel`.** Only declared recurrences and the extension's own families and Work kinds in configured scopes. Cancellation keys are prefixed with the extension name.
-- **`ingress.deliver`.** Only sources the last `configure` registered. The answer comes after durable acceptance. It gives the accepted Events and, in `added`, whether this delivery added each one (false for one already accepted with the same source and delivery ID), as `event.accept` does. `sdk.Host.DeliverAdded` returns both, and so does `inproc.Host.DeliverAdded` for an extension on `extension/inproc`.
-- **`secret.resolve`.** Only configured scopes, through a host resolver that admits only the names bound to the extension's entries, or the secret names of a connection one of those entries or one of the scope's bindings names, or that a binding's container config names (`container.config.connection`) when the binding's container provider is one the extension declares. A connection must be granted by the scope authorization and be of one of the extension's declared connection types (B05). A connection that is not granted, that no entry, binding or container of the extension's in the scope names, or of another type is refused; a binding naming it as its own `connection` counts for an extension with an entry in the scope or one that serves toolbelt operations (which act as the binding's connection wherever its Work came from), so a package that provides only containers resolves only what its containers name. In-process extensions get the same resolver (`inproc.Host.Secrets`). With `binding`, only the names a binding in an enabled scope selects, and only when the binding's executor is one the extension declares (`inproc.Host.BindingSecrets`); another executor's binding, an unselected name or a disabled scope is refused. A check's view carries a binding's selected names (`CheckBinding.secret_names`) only to the extension whose executor it names, as it does its `config`.
-- **`secret.unresolved`.** `{scope_id, binding, grants}` answers `{secrets: [{name, code}]}`: the secrets the binding selects for its runs, with the named grants it offers applied, that don't resolve now, resolved as an attempt's start would, so a name with no reference is `unknown_secret` and a reference whose value is gone carries its resolution's safe code. Only names and codes cross, never a value or reference text. It is allowed only for a binding in an enabled, configured scope that a route of that scope binds to one of the extension's own route handlers; another binding, a grant the binding doesn't offer or a disabled scope is refused. An extension that starts Work on its route's binding, such as setup starting a session, uses it to say which secret to store before it offers to start one that couldn't run (`inproc.Host.UnresolvedBindingSecrets`, `sdk.Host.UnresolvedBindingSecrets`, `host.unresolvedBindingSecrets` in TypeScript).
-- **`execution.persist_recovery`, `resource.*`, `sandbox.*` and `container.*`.** Only through a run the host opened for this process (described above), except `sandbox.entry_plan`, which plans with the sandbox of the package's own entry in a scope that uses it, and `sandbox.*` and `container.*` only for a run whose binding has a sandbox or container: the binding's provider plans every launch the package asks for and the host's guard checks it, so a package can't widen its confinement. Launching through the plan is the executor's job, as it is in process: the host can't see a process the package starts on its own, so the sandbox or container confines the commands of an executor you trust to use it, and installing a package is trusting its code.
-- **`telemetry.capture`, `probe.*` and `config.*`.** Only with the [permission](#permissions) that gates them. A captured event is for a configured scope or the machine; a probe runs only with the arguments it declares; the config host answers only redacted text and applies nothing.
-- **Methods.** Only methods the manifest enables (`Manifest.Enabled`), which leaves out those whose permission it does not declare. A host-to-extension method sent to the host is `method_not_found`.
+What the host does enforce is the protocol surface.
+Every extension-to-host call is bound to the identity the host started the process with, never to anything the extension sends ([authority and scoping](#authority-and-scoping)).
 
-Restarts cannot widen authority. A restarted process gets the same identity. Causal chains, leases, KV layout records and canonical ingress identities all live in host storage, so a restart neither resets a chain nor revives a superseded lease.
+Restarts cannot widen authority.
+A restarted process gets the same identity.
+Causal chains, leases, KV layout records and canonical ingress identities all live in host storage, so a restart neither resets a chain nor revives a superseded lease.
 
 ### Event payload schema evolution
 
-The payload schema identifier is `<base>.v<N>`. The manifest's `provides.schemas` declares each base, in the extension's namespace, with the versions the running release can read, in strictly increasing order. The last of them is the version it writes. Persisted envelopes are immutable: the host never rewrites a stored Event. `Manifest.PayloadStatus` classifies a payload deterministically:
+The payload schema identifier is `<base>.v<N>`.
+The manifest's `provides.schemas` declares each base, in the extension's namespace, with the versions the running release can read, in strictly increasing order.
+The last of them is the version it writes.
+Persisted envelopes are immutable: the host never rewrites a stored Event.
+The host classifies a payload deterministically:
 
 | Status | Meaning | Outcome |
 | --- | --- | --- |
 | `foreign` | absent, or outside the extension's namespace | passed verbatim; reading it is a data contract |
 | `current` | the version the extension writes | passed |
-| `upcast` | an older version still listed | passed verbatim; the SDK chains `Upcaster`s up to the current version before extension code sees it |
+| `upcast` | an older version still listed | passed verbatim; the extension upcasts it to the current version (the SDKs chain upcasters) before its code sees it |
 | `retired` | own, older than every listed version | not passed for decisions |
 | `newer` | own, newer than the written version (persisted before a downgrade) | not passed for decisions |
 | `undeclared` | own namespace, undeclared base or no version suffix | not passed for decisions |
 
-The host applies the gate before any call, so an unreadable payload never depends on what a process does with it. `route.match` answers "no match", so the event falls through to later routes or the unmatched disposition, as for any non-matching route. `dependency.filter` answers false, `event.render` falls back to generic rendering, `event.describe` isn't asked about it, so it goes by its type, and `Remote.SchemaSkips` counts each answer. Executors receive their inputs verbatim, because executors are generic. **Writes** are strict (`Manifest.CheckWrite`): every payload an extension produces must be absent or the current version of one of its own schemas, otherwise it is refused with `unreadable_schema`. This covers ingress observations and events, `event.accept`, emissions, recurrence occurrences and armed timers.
+**Reads.**
+The host applies the gate before any call, so an unreadable payload never depends on what a process does with it.
+`route.match` answers "no match", so the event falls through to later routes or the unmatched disposition, as for any non-matching route.
+`dependency.filter` answers false, `event.render` falls back to generic rendering, and `event.describe` isn't asked about it, so it goes by its type.
+Executors receive their inputs verbatim, because executors are generic.
 
-Ingress identity is part of evolution. Core binds an observation's `(item, version)` and `(source, delivery)` to a canonical signature of the envelope. A release that changes the payload for unchanged items must therefore mint new observation versions and delivery IDs, for example by including the schema version (`rev.s2`). That re-observes each item once, as a visible change. An extension that keeps its identities across a payload change gets core's deterministic `conflict` on every page: nothing is accepted and no checkpoint advances (`TestExternalSchemaEvolution/stable_identity_conflicts`).
+**Writes** are strict: every payload an extension produces must be absent or the current version of one of its own schemas, otherwise it is refused with `unreadable_schema`.
+This covers ingress observations and events, `event.accept`, emissions, recurrence occurrences and armed timers.
+
+**Ingress identity is part of evolution.**
+Core binds an observation's `(item, version)` and `(source, delivery)` to a canonical signature of the envelope.
+A release that changes the payload for unchanged items must therefore mint new observation versions and delivery IDs, for example by including the schema version (`rev.s2`).
+That re-observes each item once, as a visible change.
+An extension that keeps its identities across a payload change gets core's deterministic `conflict` on every page: nothing is accepted and no checkpoint advances.
 
 **Extension KV layout.**
-- The manifest's `kv_version` (default 0) versions the extension's own KV layout. The host records the version the extension last reported from a successful `configure`.
+
+- The manifest's `kv_version` (default 0) versions the extension's own KV layout.
+  The host records the version the extension last reported from a successful `configure`.
 - Starting a manifest with an older `kv_version` is refused before the process starts (`kv_downgrade`).
-- For a newer version, `configure` carries `kv.stored < kv.declared`. The SDK runs the extension's `Migrate` before `Configure`, using ordinary precondition-guarded `kv.commit` batches, which must be idempotent. The host records the new version only after `configure` succeeds, so a crash mid-migration is retried at the next start.
+- For a newer version, `configure` carries `kv.stored < kv.declared`.
+  The extension migrates before it configures, using ordinary precondition-guarded `kv.commit` batches, which must be idempotent.
+  The host records the new version only after `configure` succeeds, so a crash mid-migration is retried at the next start.
 
 **Rolling upgrades and downgrades.**
-- There are no rolling upgrades. One daemon owns a state directory and runs one process per extension, so old and new releases never run at once. An upgrade stops the old process before the new one starts.
-- There is no automatic downgrade. Once a release has migrated KV, the older release is refused. The operator restores a backup taken before the upgrade ([backup bundles](../backup-bundles/)) or reinstalls the newer release.
+
+- There are no rolling upgrades.
+  One daemon owns a state directory and runs one process per extension, so old and new releases never run at once.
+  An upgrade stops the old process before the new one starts.
+- There is no automatic downgrade.
+  Once a release has migrated KV, the older release is refused.
+  The operator restores a backup taken before the upgrade ([backup bundles](../backup-bundles/)) or reinstalls the newer release.
 - An older release that does run against newer events, with an unchanged `kv_version`, answers them deterministically as `newer`.
 - Retiring a version is a release decision, and events still in use should be re-observed first.
 
-### Evidence
-
-- **Same suites, both ways.** `integration/extension_suites_test.go` runs the shared ingress, executor, inject, toolbelt (persistent and reopen) and extension KV (`conformance.RunExtensionKV`) suites against the example code in-process and as a subprocess. `TestWeakenedExtensionKVIsRejected` shows that the KV suite catches an unscoped or non-atomic KV.
-- **Failures.** `integration/extension_faults_test.go` covers:
-  - durable acceptance across a crash and a partial response, plus reconcile across a crash;
-  - the in-transaction deadline and the `reentrant_call` refusal;
-  - an emission commit that hangs or crashes (nothing accepted, then exactly one Event with its record on retry);
-  - protocol mismatches (version, manifest, KV downgrade);
-  - schema evolution across three releases;
-  - causal limits across a restart;
-  - host-surface scoping;
-  - discovery and atomic conflicts;
-  - executor lease fencing across restarts, through the real scheduler.
-- **Unit tests.** `protocol/evolution_test.go`, `protocol/jsonrpc/conn_test.go`, `protocol/sdk/sdk_test.go` and `internal/extproc/process_test.go`.
-
 ## Route traces
 
-A route trace (`POST /v1/scopes/{id}/route/trace`, `open-conduit route --trace`) asks every route how it would decide a hypothetical Event, so `route.match` is called for Events that never happen, as often as an operator asks. A handler must therefore be free of side effects: it decides from its input alone and records, sends, counts and caches nothing. Routing may also call it again for the same Event after a revision conflict. The `reason` it returns explains the verdict in a trace and never changes the decision.
+A route trace (`POST /v1/scopes/{id}/route/trace`, `open-conduit route --trace`) asks every route how it would decide a hypothetical Event, so `route.match` is called for Events that never happen, as often as an operator asks.
+The host calls it outside any transaction.
+A handler must therefore be free of side effects: it decides from its input alone and records, sends, counts and caches nothing.
+Routing may also call it again for the same Event after a revision conflict.
+The `reason` it returns explains the verdict in a trace and never changes the decision.
 
-A handler declared with `"samples": true` in `provides.routes` also answers `route.samples` (`extension.RouteSampler`): given the scope, the route and the host's clock (`now`), it returns named sample Events (`id`, `title`, `event`) that `GET /v1/scopes/{id}/route/samples` and `open-conduit route --samples` offer for a trace. A sample whose data carries a time writes it as of `now`, not the process's own clock, so it traces the same under a test clock or skew. The host drops a sample whose payload the extension may not write (`Manifest.CheckWrite`). Like `route.match`, it must be free of side effects.
+A handler declared with `"samples": true` in `provides.routes` also answers `route.samples`: given the scope, the route and the host's clock (`now`), it returns named sample Events (`id`, `title`, `event`) that `GET /v1/scopes/{id}/route/samples` and `open-conduit route --samples` offer for a trace.
+A sample whose data carries a time writes it as of `now`, not the process's own clock, so it traces the same under a test clock or skew.
+The host drops a sample whose payload the extension may not write.
+Like `route.match`, it must be free of side effects.
 
 ## Work display and wait descriptions
 
-Operator views say what a Work is and what it waits for in the words of the source that knows, not by reading correlation keys or event types. Core stores both and never interprets the text.
+Operator views say what a Work is and what it waits for in the words of the source that knows, not by reading correlation keys or event types.
+Core stores both and never interprets the text.
+The fields below are part of `route.match`'s result.
 
-**Work display.** A route handler may return `display` with a match (`extension.RouteDecision.Display`, wire `route.match` result `display`): `title`, a short `ref` (`#136`, `ENG-12`), `requester`, and up to 8 `links`, each a `label` and an http or https `url`. The router stores it on the Work in the same transaction that routes the Event, replacing what was there; a match without one keeps the current display, which the handler sees on the input's `work.display`, so it can add a link to what it already said. When a key attachment brings earlier input into the same routing pass, the displays apply in evaluation order: the Event's own first, then each earlier input's, each handler seeing the display it replaces, so a link one adds is not lost. `GET /v1/work` and `GET /v1/work/{id}` return it as `display`, and the client as `Work.Display`. Work whose source says nothing has none, and views show the label they always did.
+**Work display.**
+A match may carry `display`: `title`, a short `ref` (`#136`, `ENG-12`), `requester`, and up to 8 `links`, each a `label` and an http or https `url`.
 
-A display describes the Work and decides nothing, so it is the one part of a decision that may draw on more than the input: what the extension already holds, such as a person's name its ingress read. The handler still calls no service. What it holds may be missing (a restart forgets what is in memory), so it falls back to what the Event says and keeps a better display the Work already has. While what it holds is unchanged, the same input gives the same display. Everything else in the decision comes from the input alone.
+- The router stores it on the Work in the same transaction that routes the Event, replacing what was there.
+  A match without one keeps the current display, which the handler sees on the input's `work.display`, so it can add a link to what it already said.
+- When a key attachment brings earlier input into the same routing pass, the displays apply in evaluation order: the Event's own first, then each earlier input's, each handler seeing the display it replaces, so a link one adds is not lost.
+- `GET /v1/work` and `GET /v1/work/{id}` return it as `display`.
+  Work whose source says nothing has none.
+- A display describes the Work and decides nothing, so it is the one part of a decision that may draw on more than the input: what the extension already holds, such as a person's name its ingress read.
+  The handler still calls no service.
+  What it holds may be missing (a restart forgets what is in memory), so it falls back to what the Event says and keeps a better display the Work already has.
+  While what it holds is unchanged, the same input gives the same display.
+  Everything else in the decision comes from the input alone.
+- `work.annotate` carries the display only to extensions configured for the Work's scope.
 
-**Work context.** A route handler may also return `Context` with a match that creates Work (`extension.RouteDecision.Context`). It becomes the new Work's context: what `read_context` returns, and what an executor reads per Work, such as the [Claude Code executor](../claude-code-executor/)'s `model` from its `models`. It applies only to Work the match creates and never changes an existing Work's context. The `setup` package uses it to store the model the operator chose when starting a session. `route.match` carries it as its `context` result.
-
-**Successors.** For input of finished Work, the handler is called with that Work on the input (`work.state` terminal). A match with `successor: true` (`extension.RouteDecision.Successor`) opens new Work to succeed it: `create_id`, `kind`, `display`, `context` and `grants` describe it, and `attach_keys` are its own keys, at least one, the first being its generation key. The core links it to the finished Work, gives it the input, and routes the finished Work's keys to it from then on ([runtime semantics](../runtime-semantics/), rule 9). On input for Work that hasn't finished, `successor` means nothing. Like any Work a route creates, the successor's `kind` must be one the extension declares (else the route fails as `undeclared`), with one exception: a successor of the finished Work's own kind carries that Work on and creates no new kind, so any route may ask for it. The webhook extension uses it so a thread whose Work finished starts again, and the Slack extension so a reply to the post of finished Work (a job's, a webhook delivery's) opens its next generation.
-
-**Renewed retries.** A match with `renew: true` (`extension.RouteDecision.Renew`) says the input is a reason to try again, from someone the route lets start the Work, such as an admitted person's message. If the Work's automatic retries are spent, it gets a fresh retry budget and the input starts an attempt; otherwise the input waits for a manual retry. On any other Work it means nothing, and it lifts no hold or cancellation ([retries](../execution-scheduling/#outcomes-handoff-and-retry)). Leave it out when the route can't tell who sent the input, and for automated news, which would restart Work that fails every time.
-
-**Waking from any wait.** A match with `wake: true` (`extension.RouteDecision.Wake`) says the Work must always hear this input, such as an admitted person's message. Waiting Work wakes for it whatever its Wait matches, so what an agent chose to wait for can't leave a person unanswered; input queued during the turn that then waits does the same. Without it, input a Wait doesn't match is kept as context until something else wakes the Work. It lifts no hold and no causal refusal, and means nothing with `deliver: "none"` or on Work that isn't waiting. A host from before it ignores it, so a Wait should still list the types it expects.
-
-**Work grants.** A route handler may also return `Grants` with a match that creates Work (`extension.RouteDecision.Grants`): the names of the bound binding's [grants](../config-management/#binding-grants) the new Work opts into. They are stored on the Work as `grants` and never change. `route.match` carries them as its `grants` result, and a scope's bindings carry their `grants` over the state reads, so a package can offer them (#243).
-
-Input that reaches a waiting Work goes where its Wait sends it (it wakes the Wait or is queued as context) without a route policy, but the router still evaluates the routes, for its display and `wake`: a match's display replaces the Work's, under the same limits, and nothing else about the decision applies. A route that errs or matches nothing leaves the display as it is and never holds the input up, so a GitHub issue renamed while its agent waits is renamed in `GET /v1/work`. Open Work from before route displays, still without one, gets one once per store when the daemon starts (`Router.BackfillDisplays`): the router reads each such Work's last 50 Events on its keys and its first (a busy thread's first message is often the one that names it), asks the routes about them newest first until one gives a display on its own, then replays the Events after that one so each can add to it (a PR's link). No source service is called, and a route that gives nothing leaves the Work without.
-
-`work.annotate` carries the display only to extensions configured for the Work's scope.
+The bundled sources give:
 
 | Source | Title | Ref | Requester | Links |
 | --- | --- | --- | --- | --- |
@@ -658,12 +1330,69 @@ Input that reaches a waiting Work goes where its Wait sends it (it wakes the Wai
 | Slack thread | the first line of the first message, without mention tokens | | their display name, or the user ID when it isn't known | `Slack thread` |
 | Schedule job | the job name | | | |
 
-**Wait description.** A wait request may carry `description` (`extension.WaitRequest.Description`; wire `operation.wait` result `wait.description`; the builtin `wait` input `description`, and `os wait --description`). The toolbelt stores it on the Wait when it is declared, cut to its first line within the limit (`extension.Clip`), so an agent's or an extension's text never fails the wait; a timed Wait given none is described there as `until 25 Oct 2026 09:00 UTC` (`extension.DueLayout`, the format GitHub uses), which outlives its timer. The description never changes afterwards. `GET /v1/waits` returns it as `description`, with `due_at` while the Wait's timeout timer exists. `github.wait` and holds describe the conditions in words (`checks on PR #137`, `PR #12 to merge, or 25 Oct 2026 09:00 UTC`), and `human.ask` says `a person's answer` without repeating the question, which may be private.
+**Work context.**
+A match that creates Work may carry `context`.
+It becomes the new Work's context: what `read_context` returns, and what an executor reads per Work, such as the [Claude Code executor](../claude-code-executor/)'s `model` from its `models`.
+It applies only to Work the match creates and never changes an existing Work's context.
 
-**Wait progress.** The extension whose operation declared a Wait (a translated wait, `operation.wait`) owns it: the toolbelt records it on the Wait as `Owner`. While the Wait is active, its owner may set a short `progress` line beside the description ("3 of 7 checks finished") with `wait.progress` (`work_id`, `progress`; in process `inproc.Host.WaitProgress`, the SDK's `Host.WaitProgress`). It names the Work, not the Wait: a Work has at most one active Wait, and the extension knows its Work from the wait it planned. The host cuts the text to one line within 120 bytes (`extension.MaxWaitProgress`) and never reads it; `""` clears it. The method is enabled by a wait operation in the manifest. A Work whose active Wait another extension declared, or a builtin `wait` declared (no owner), is refused as `unauthorized`; a Work with no active Wait as `not_found`, so a woken or cancelled Wait keeps the progress it had. `GET /v1/waits` returns it as `progress`, and the client as `Wait.Progress`. GitHub supplies it for `pr:N:checks`: each wait plan records which head the Work waits on, and each `github.checks.pending` observation of that head sets `1 of 2 checks finished, 1 failed` (a required check that has not reported counts as unfinished). The result that wakes the Wait is not pending, so the progress stays as the last pending observation left it.
+**Successors.**
+For input of finished Work, the handler is called with that Work on the input (`work.state` terminal).
+A match with `successor: true` opens new Work to succeed it: `create_id`, `kind`, `display`, `context` and `grants` describe it, and `attach_keys` are its own keys, at least one, the first being its generation key.
+The core links it to the finished Work, gives it the input, and routes the finished Work's keys to it from then on ([runtime semantics](../runtime-semantics/), rule 9).
+On input for Work that hasn't finished, `successor` means nothing.
+Like any Work a route creates, the successor's `kind` must be one the extension declares (else the route fails as `undeclared`), with one exception: a successor of the finished Work's own kind carries that Work on and creates no new kind, so any route may ask for it.
 
-**Limits.** Every display field is one line of UTF-8 without control characters: title 200 bytes, ref 40, requester 100, link label 60 (required), URL 2048; a display needs a title or a ref. A wait description is cut to 200 bytes. A display that breaks a limit is never truncated into something its source did not say, and never stops routing: the router drops it, keeps the Work's current display, routes the Event as usual and records why in the Event's route record (`GET /events/{id}/route` field `display_refused`); the process adapter drops it before that and logs the extension, handler and reason. Producers check text with `extension.ValidateDisplay`, fit it with `extension.Clip` and check links with `extension.DisplayURL`. Certification's `routes.decisions` (criteria version 2) reads each route case's own answer and fails one whose display breaks a limit or links anywhere but http or https.
+**Renewed retries.**
+A match with `renew: true` says the input is a reason to try again, from someone the route lets start the Work, such as an admitted person's message.
+If the Work's automatic retries are spent, it gets a fresh retry budget and the input starts an attempt; otherwise the input waits for a manual retry.
+On any other Work it means nothing, and it lifts no hold or cancellation ([retries](../execution-scheduling/#outcomes-handoff-and-retry)).
+Leave it out when the route can't tell who sent the input, and for automated news, which would restart Work that fails every time.
 
+**Waking from any wait.**
+A match with `wake: true` says the Work must always hear this input, such as an admitted person's message.
+Waiting Work wakes for it whatever its Wait matches, so what an agent chose to wait for can't leave a person unanswered; input queued during the turn that then waits does the same.
+Without it, input a Wait doesn't match is kept as context until something else wakes the Work.
+It lifts no hold and no causal refusal, and means nothing with `deliver: "none"` or on Work that isn't waiting.
+A host from before it ignores it, so a Wait should still list the types it expects.
+
+**Work grants.**
+A match that creates Work may carry `grants`: the names of the bound binding's [grants](../config-management/#binding-grants) the new Work opts into.
+They are stored on the Work and never change.
+A scope's bindings carry their `grants` over the state reads, so a package can offer them.
+
+**Input for waiting Work** goes where its Wait sends it (it wakes the Wait or is queued as context) without a route policy, but the router still evaluates the routes, for its display and `wake`: a match's display replaces the Work's, under the same limits, and nothing else about the decision applies.
+A route that errs or matches nothing leaves the display as it is and never holds the input up.
+
+**Open Work without a display**, from before route displays, gets one once per store when the daemon starts.
+The router reads each such Work's last 50 Events on its keys and its first, and asks the routes about them newest first until one gives a display on its own.
+It then replays the Events after that one, so each can add to it.
+No source service is called, and a route that gives nothing leaves the Work without.
+
+**Wait description.**
+A wait request may carry `description` (`operation.wait` result `wait.description`; the builtin `wait` input `description`, and `os wait --description`).
+The toolbelt stores it on the Wait when it is declared, cut to its first line within the limit, so an agent's or an extension's text never fails the wait.
+A timed Wait given none is described there as `until 25 Oct 2026 09:00 UTC`, which outlives its timer.
+The description never changes afterwards.
+`GET /v1/waits` returns it as `description`, with `due_at` while the Wait's timeout timer exists.
+`github.wait` and holds describe the conditions in words (`checks on PR #137`, `PR #12 to merge, or 25 Oct 2026 09:00 UTC`).
+`human.ask` says `a person's answer` without repeating the question, which may be private.
+
+**Wait progress.**
+The extension whose operation declared a Wait (`operation.wait`) owns it.
+While the Wait is active, its owner may set a short `progress` line beside the description ("3 of 7 checks finished") with `wait.progress` (`work_id`, `progress`).
+
+- It names the Work, not the Wait: a Work has at most one active Wait, and the extension knows its Work from the wait it planned.
+- The host cuts the text to one line within 120 bytes and never reads it; `""` clears it.
+- A Work whose active Wait another extension declared, or a builtin `wait` declared (no owner), is refused as `unauthorized`; a Work with no active Wait as `not_found`, so a woken or cancelled Wait keeps the progress it had.
+- `GET /v1/waits` returns it as `progress`.
+- GitHub supplies it for `pr:N:checks` from each pending observation of the head the Work waits on (`1 of 2 checks finished, 1 failed`); a required check that has not reported counts as unfinished.
+
+**Limits.**
+Every display field is one line of UTF-8 without control characters: title 200 bytes, ref 40, requester 100, link label 60 (required), URL 2048; a display needs a title or a ref.
+A wait description is cut to 200 bytes.
+A display that breaks a limit is never truncated into something its source did not say, and never stops routing: the router drops it, keeps the Work's current display, routes the Event as usual and records why in the Event's route record (`GET /events/{id}/route` field `display_refused`).
+A package's is dropped before that, and the host logs the extension, handler and reason.
+Certification fails a route case whose display breaks a limit or links anywhere but http or https.
 
 ## Provisional decisions for user review
 
@@ -672,67 +1401,27 @@ Input that reaches a waiting Work goes where its Wait sends it (it wakes the Wai
 3. The manifest file name, its fields, and the namespacing rule: identifier names are `name`/`name-…`, dotted names `name.…`, sources `name/…`.
 4. Bounded in-transaction callbacks (250 ms, no reentrancy) for the four existing pure callbacks, rather than restructuring core.
 5. KV through precondition batches (`kv.commit`) rather than interactive transactions.
-6. Disposable processes with no reattach. Crash means restart plus `executor.recover`.
+6. Disposable processes with no reattach.
+   Crash means restart plus `executor.recover`.
 7. State reads limited to the extension's configured scopes.
 8. Limits: 16 MiB messages, 256 KiB chunks, 64 in flight with an `overloaded` refusal, plus 16 reserved for control calls; `executor.wait` takes no slot.
 9. Playbooks as a manifest-declared directory: a first-party convention for agent executors, not a core concept.
 10. The listed cross-extension couplings stay in-process and are not offered to subprocesses.
-
-Runtime, trust model and schema evolution:
-
 11. The install location `<config dir>/extensions/<name>/`, with the directory named after the manifest.
 12. The trust model: process separation is fault isolation, not a sandbox; the host enforces only the protocol surface.
-13. A subprocess mints a causal root only through ingress or a parentless `kv.commit` Emission of its own families (#428); `event.accept` requires a parent in a configured scope.
-14. Payload schemas `<base>.v<N>` declared per base with readable versions. The host gates reads deterministically (no-match, false, generic render). Writes must be current. Envelopes are never rewritten, and older versions are upcast in the extension.
-15. A payload change requires new observation and delivery identities (include the schema version). Otherwise core's canonical-identity conflict applies.
-16. `kv_version` with host-recorded migration and no downgrade. There are no rolling upgrades.
+13. A subprocess mints a causal root only through ingress or a parentless `kv.commit` Emission of its own families; `event.accept` requires a parent in a configured scope.
+14. Payload schemas `<base>.v<N>` declared per base with readable versions.
+    The host gates reads deterministically (no-match, false, generic render).
+    Writes must be current.
+    Envelopes are never rewritten, and older versions are upcast in the extension.
+15. A payload change requires new observation and delivery identities (include the schema version).
+    Otherwise core's canonical-identity conflict applies.
+16. `kv_version` with host-recorded migration and no downgrade.
+    There are no rolling upgrades.
 17. Executor re-adoption after an extension crash happens inside the host adapter, through the run's fenced persistence.
 18. Fallbacks for the in-transaction calls that cannot fail a transaction: a dependency filter with no answer is asked again on a later pass (an extension's own refusal counts as false), and trigger selection falls back to the first input.
-19. Reentrancy is detected by holding every callback while an in-transaction call to that extension is outstanding: an answered call releases it to be served, and an expired one refuses it with `reentrant_call`. Refusing every overlapping callback outright failed unrelated toolbelt calls ([#839](https://github.com/open-conduit/open-conduit/issues/839)). A handler that hangs while an unrelated callback is held is reported as reentrant rather than as a timeout; both abort the transaction with a retryable error.
+19. Reentrancy is detected by holding every callback while an in-transaction call to that extension is outstanding: an answered call releases it to be served, and an expired one refuses it with `reentrant_call`.
+    Refusing every overlapping callback outright would fail unrelated toolbelt calls.
+    A handler that hangs while an unrelated callback is held is reported as reentrant rather than as a timeout; both abort the transaction with a retryable error.
 
 Packaging, SDK and certification: decisions 21–32 in [extension packaging](../extension-packaging/#provisional-decisions-for-user-review).
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- **07-01 (decision B08).** Extracted the protocol from the code that shipped through 05-04 and the 06-01/06-02 code, built the transport prototype and the method catalogue, and recorded decisions 1–10. The transport measurements above come from that prototype. 07-01 also changed two contracts:
-  - the daemon's private `stopper` interface was promoted to the public `extension.StopExecutor`; shell and claude-code implemented it unchanged;
-  - bootstrap's claude-code special case for attach (`Attach`, `ErrNoSession`, wire `no_session`) was generalised to `extension.AttachExecutor`, `AttachSpec` and `ErrNothingToAttach`. The management wire code `no_session` became `nothing_to_attach` (05-04's note), `claudecode.ErrNoSession` was made to wrap `ErrNothingToAttach`, and the unused attach environment that claude-code computed was removed.
-
-  At 07-01 the wire types, the install location and the capture of extension stderr were left to 07-02, and install, update and removal to 07-03. 07-01 allowed 07-02 to move `recurrence.next`, `work_kind.trigger` and `dependency.filter` to evaluation before the transaction with in-transaction revalidation; 07-02 kept all four in-transaction methods as bounded calls. The list of in-process couplings decided which integrations 07-03 could round-trip without change.
-- **07-02.** Implemented the wire types, `protocol/jsonrpc`, a minimal `protocol/sdk`, the host runtime in `internal/extproc` (loading, handshake, supervision, scoping, adapters), the trust model, payload and KV schema evolution, and the example extension and executor through the shared suites. It recorded decisions 11–20. Not done in 07-02:
-  - **Daemon wiring.** `open-conduit serve` did not discover or start extensions. `extproc` provided every piece: `Discover` and `CheckConflicts` against the bootstrap registries; `Load` with `Deps` from runtime ingress, timers, control, artifacts and the secret resolver; registering `Remote`'s adapters next to the first-party ones; feeding config entries through `configure` and `validate`. Wiring it into bootstrap was deferred to 07-03, together with install, the `config validate` hook and the round trip of two first-party integrations, because it touched config validation and the daemon's composition, which 07-03 reshaped anyway.
-  - **Surfaces not adapted.** Host-to-extension `webhook.handle`, `provider.*`, `telemetry.export`, `work.annotate`, `validate` and `setup.run`, and extension-to-host `provider.owner_status` and the `setup.*` callbacks, stayed catalogued but unadapted. The SDK answered the host-to-extension ones `method_not_found`, and the host answered the extension-to-host ones `unsupported`.
-  - Decision 20 recorded that deferral.
-- **07-03.** Delivered both deferred items: `serve` discovers, admits, starts and registers installed packages, and every catalogued surface is adapted. It also delivered the SDK's final shape, the package layout and install location, certification, and the suggested round trip of two materially different first-party integrations that avoid the in-process couplings: Slack (workspace-free ingress, receiver, tools, projector task, setup) and the shell executor (execution with resume, inject, interrupt, stop, artifacts). See [extension packaging](../extension-packaging/), decisions 21–32.
-- **Issue #123.** Added the Work display on route decisions and the Wait description on wait requests, both stored by core and shown through the API, supplied by GitHub, the tracker kit, Slack, schedule and `human.ask`. Certification criteria version 2 checks display limits and link schemes.
-- **Issue #134.** A waiting Work's display follows the routes' answer for input its Wait takes, and the daemon backfills a display for open Work from before #123 from its accepted history, once per store.
-- **Issue #233.** An operation's `Authority` carries the connection the calling Execution's binding names (`connection` on the wire), and the host hands a connection a binding names to the extension that owns its type: its config in `configure` (`binding_connections`) and its secrets through `secret.resolve`, through the one host resolver in-process extensions and packages share. Before this an extension could act only as its own entries' connections, so making a binding write as a second account needed extension-specific config and bootstrap code.
-- **Issue #239.** Carried the in-process-only host surfaces over the protocol behind manifest `permissions`: `telemetry.capture` and `telemetry.sink` (introspection's and PostHog's telemetry events) and `probe.list` and `probe.run` (setup probes). Extension types declare `settings` and `describe`, which the host reads from an entry's config, so a package's entries show typed values as bundled ones do. The host nudges its loop after a package's `event.accept` and `timer.arm`, as it does for in-process extensions. `TestInprocSurfacesAreCarried` maps every `inproc` surface to what carries it, with the remaining gaps owned by #241 and #243.
-- **Issue #241.** Put the config host on the protocol behind the `config.read` permission (`config.base`, `config.edit`, `config.validate`, `config.trace`). The host keeps config text behind handles and answers only redacted copies, so an extension proposes edits against text it never holds. The setup extension moved onto the same handle-based contract and no longer keeps the base's text, with its references, in its KV.
-- **Issue #330.** Carried config check's workspace checks over `validate` (kinds `resource_mode`, `resource_sandbox` and `executor_mode`, declared by `resources[].mode_default`, `resources[].sandbox` and `executors[].resource_mode`), so an installed provider and executor get the `sandbox_workspace` refusal and the mode warning as git and Claude Code do. Before this only `internal/bootstrap` could fill those hooks. The notes and runner examples answer them, and certification checks them (criteria version 3).
-- **Issue #364.** Added `action.submit` (permission `action.submit`, `inproc.Host.Act`, the Go SDK's `Host.Act`): an extension invokes an action for a person on its own surface, as a caller of its own kind, so approvals can be answered from GitHub comments and, later, Slack. The TypeScript SDK doesn't offer it yet.
-- **Issue #364 (Slack).** Added `action.list` (`inproc.Host.Actions`, the Go SDK's `Host.Actions`) under the `action.submit` permission, so an extension can show the actions offered on Work on its own surface.
-- **Issue #727.** A binding's container config may name a connection (`container.config.connection`), and naming it there lets the package that provides the container resolve its secrets with `secret.resolve`. Before, the host refused `secret.resolve` with a connection to any package without an entry of its own type in the scope, so a package that provides only containers couldn't take a credential from a connection at all, and its only route to an API credential was the daemon's environment (`settings.extensions.<name>.pass_env`): one value for every scope, outside the secret reference forms. The host also refuses a launch whose plan or container carries the connection's credential.
-- **Issue #1101.** An operation's authority and a run's environment request carry the workspace resource the binding declares (`resource`), and `configure` sends every enabled scope's binding connections (`binding_connections` on the params), entry or not. A connection a binding names now counts in `secret.resolve` for an extension that serves operations even without an entry in the scope. Before, an extension learnt a binding's connection only through an entry of its own in the scope, so an agent started from Slack could act on GitHub only if its scope also took the repository's events.
-- **Issue #762.** Added a request's `wording` and `settled_at`, an operation's `wants`, and `operation.gate`'s `wants`, so a surface can lay a request out for people (one sentence, the input as fields, the choices' labels and tones) without knowing what it means, and a provider can say in words what each of its operations does. All are optional, and a request without wording reads as its label and detail.
-- **Issue #681.** Added `work.requests` (`extension.RequestProvider`) and `request.list` (`inproc.Host.Requests`, the Go SDK's `Host.Requests`) under the `action.submit` permission. An action says what is offered now and vanishes once taken, so a surface away from the Work (the Slack thread of the conversation that handed it its task) couldn't say who may answer a request or whether it was granted, refused or timed out. The provider now reports that; `human` reports its asks.
-- **Issue #357.** Carried the last in-process-only surfaces: `target.resolve` and manifest `targets` (`inproc.Targeter`, the `job:` waits schedule resolves), `wait.target` (`inproc.Host.WaitTarget`, for a wait operation, in the extension's own scopes), `scope.authorize` (`inproc.Host.Authorize`, asked only for one of its own scopes, answering `{allowed, reason}`), `event.render_owned` (`inproc.Host.Render`, for executors) and `segment.ended` with manifest `segment_end` (`inproc.SegmentEnder`; best effort and not awaited, so a slow package never holds an execution's settle). A package resolves targets only in its own scopes, and a resolved target's Event types must be its own families. `parityGaps` is empty.
-- **Issue #428.** Transaction-bound writes became returned emissions: a `kv.commit` batch carries `emissions`, the root and derived Events a transaction accepts, which the host accepts in its own transaction with the batch's checks and writes (`conformance.RunExtensionEmissions`, with negative controls). `sdk.EmitInTx` returns an Event from an `sdk.Store` transaction, and `protocol/sdk/inprocsdk` maps `inproc.Host.AcceptInTx`, `AcceptDerivedInTx` and `EventScope` onto it, `Timers` onto `timer.arm` and `timer.cancel`, `CancelWork` onto `work.cancel`, and, with their permissions declared, `Config` onto `config.*` and `Probes` onto `probe.*`. So no `inproc.Host` service is nil for a package that declares what it needs. A manifest command of exactly `open-conduit extension-run <name>` (`protocol.HostRunCommand`) runs on the host's own executable, which serves every first-party package, so none builds an executable of its own. `state.waits` reads a Work's Waits in the extension's scopes (human's asks look up their asking Work's Wait), and `protocol/sdk/inprocsdk` carries the operation and start gates, panels, telemetry exporter and sink. Human left the in-process list with `state.sequence` (the latest sequence in one call, rather than paging the log) and manifest `entry_named`, under which a package goes by its first entry's name on each scope, as human's action provider and annotations always have. Since `work.act` names no provider, the bridge hands an action no provider offers now to the scope's only provider, so its own refusal (an answer to a closed question) comes back rather than `unknown_action`. Observe left it next; the bridge now declares a route handler that offers samples (`extension.RouteSampler`) with `samples`, so a route trace asks it through `route.samples`. Linear, Jira and Bitbucket followed: the trackers through the kit's own package entry point (`extensions/tracker/pkg`), with Bitbucket keying a reopened issue's generation from the tracker's Work rather than the kit's in-process registry, so neither needs the other's process. Schedule followed. `validate` answers what a valid entry or route sets up (`describe`), which the host keeps for the config view. A derived Event may name its parent as its cause, which the bridge clears because the host assigns causation. The ingress suite takes a push-only source, whose every family is one-shot, with no canonical observation. Introspection followed: a package reads and cancels Work of its own declared kinds in any scope, and `work_kinds[].run_once` carries a run-once kind. A package offers setup probes of its own: manifest `probes` declares them, which the host lists as `<name>.<probe>`, and `probe.serve` runs one, a failure answering its reason; the bridge serves `extension.SetupProbes`. GitHub followed: a check declaration's `offline` marks one that offline doctor runs, only for a package an enabled scope uses, through the package offline validation has started for that configuration (a package the configuration doesn't use is never started), and the host writes the agents' plugin from every extension's playbooks. Claude Code followed, the last executor in process: `executor.live` and `executor.container_attach` carry an operator's live view and attach in a container, a bridged executor declares `resource_mode` and `playbook` when it names them, and a check's configuration view carries the executor config of the extension's own bindings, so its doctor check reads its bindings itself.
-- **Issue #506.** Added `validate` kind `tunnel` and `tunnels[].fields`. The tunnel config became the package's own: `tunnel.run` carries the operator's `settings.webhooks.tunnel.config` as written (schema `core.config.tunnel.v2`) in place of the host's `extension.TunnelConfig`, so an installed tunnel package is configured as ngrok and cloudflared are. Certification checks the config verdicts (`tunnels.policy`, criteria version 6), and the notes example declares a tunnel type, `notes-relay`, for the `tunnel-open` negative control.
-- **Issue #952.** Added `secret_schemes[].writable`, `secret.store` and `secret.delete` (`extension.SecretWriter`): a provider package stores values as well as serving them, so the Secrets page, `PUT /v1/secrets/{name}` and setup can write to a secrets manager instead of the daemon's keyring or file. The `aws` package stores into Secrets Manager, and the `conformance` secret writer suite checks a provider serves back what it stored, replaced and kept apart, refuses what it deleted, and never replaces or deletes another owner's value, with a provider that answers a write without keeping it and one that ignores owners as the negative controls.
-- **Issue #690.** Added manifest `secret_schemes` and `secret.serve` (`extension.SecretProvider`): a package resolves the secret references of its own schemes, so a Vault or cloud secrets manager adapter is an extension, and the host keeps when to resolve, for whom, for how long and what happens on failure. The `aws` package is the first provider (`aws-sm:`), and the `conformance` secret host suite checks a host fails closed on a refusal, with `trusting` and `echoing` hosts as its negative controls.
-- **Issue #684.** Added manifest `verifiers`, `credential.verify` and `validate` kind `verifier` (`extension.CredentialVerifier`): an identity provider's credentials authenticate at the host, which keeps the actor, the expiry and the role to itself. The `oidc` package is the first verifier. Certification checks the config verdicts and that forged, unsigned and non-credentials are refused (`verifiers.policy`, criteria version 7), and the notes example declares a verifier type, `notes-badge`, for the `verifier-open` negative control.
-- **Issue #536.** Added `state.work_events` (`storage.Tx.WorkEvents`): `sdk.Store` read a Work's Events by paging the whole log through `state.events` and filtering on its own side, so an extension's actions and panels on a long-lived daemon ran past the provider timeout. The host now answers it from its index within the extension's scopes. `sdk.Store`'s `UnroutedEvents`, `UnroutedInput` and `UnroutedOfType` still scan `state.events`; no extension calls them on a request path (`EventByDelivery` reads `state.delivery` since #707).
-- **Issue #707.** `state.works` became a query (`states`, `kind`, `parent_id`, `sources`, `executor`, `correlation`, `updated_since`, with `order`, `cursor` and `limit` to page it) and added `state.execution` and `state.delivery`. `sdk.Store` had answered `LiveWorks`, `QueryWorks`, `WorkFacets` and `WorkByCorrelation` by listing every Work and filtering, `Execution` by listing every Work and then each one's attempts, and `EventByDelivery` by reading the whole log, while the host listed every Work inside a writer transaction. At 40,000 Work that held the daemon's only writer for over 100 ms a read. The host now serves each from the store's indexes, and every state read in a `View`.
-- **Issue #541.** `state.events` now also carries `storage.Tx.ScopeEvents`. The host had worked out every Event's scope on each read, walking the whole log for an extension whose scopes are sparse (3.7 s on a 73,000-Event store holding 565 of the extension's); it now reads the scope each Event's record carries from the store's index.
-- **Issue #664.** Added entry sandboxes (`extensions[].sandbox`, `sandbox.entry_plan`): a package's own processes for an entry, such as the MCP bridge's stdio servers, planned in the sandbox the entry names. Before it, only an executor's run could be sandboxed, through the binding.
-- **Issue #663.** Added entry operations: operations an extension derives from its config entries (`provides.extensions[].operations`, `validate`'s `operations`, `operation.call`'s `entry`, `Registration.EntryOperations`), registered and granted only where an entry declares them. Before it, every operation was fixed in the manifest, so an extension whose operations depend on the operator's config (an MCP bridge) couldn't be built, first-party or installed. The TypeScript SDK doesn't declare them yet.
-- **Issue #927.** Added entry operations of kind `wait` (`EntryOperationDecl.Kind`, `operation.wait`'s `entry`, `Registration.EntryWaitHandler`, `sdk.EntryType.Wait`), so an entry's config can declare a translated wait as well as a call, and a type that declares entry operations enables `operation.wait`, since the manifest can't show which an entry declares. It added `extensions[].ingress_scope` (`in_effect`) for an ingress type whose entries' sources are their own in each scope they are in effect in, rather than named by a `scope` field. The MCP bridge needed both to let an agent wait on the events an operator pins from a server.
-- **Issue #741.** Added manifest `webhook_max_bytes`: the host had read at most 1 MiB of every webhook body, whatever the package could take, so a GitHub delivery over 1 MiB was refused with 413 before the extension saw it, and every retry failed the same way. A package now declares its limit, up to the host's bound of 10 MiB (`MaxWebhookBodyBytes`), and a refusal is logged and recorded as `webhooks.body_too_large`.
-- **Issue #1047.** Added `artifact.read` and moved toolbelt files by reference: a file an agent attached went inline as base64 in the operation call's input, and one an operation returned inline in its result, so neither could exceed what one protocol message carries (10 MiB after #1046), and a load run's 12.7 MB archive couldn't be attached. The host now holds the file as an artifact and the call names it; the extension reads it while it serves the call, and hands a file back by writing one. `github.attachment.upload` now takes up to GitHub's 100 MiB and `slack.upload` up to Slack's 1 GiB (and the entry's `max_bytes`), streamed to Slack from the host.
-- **Issue #800.** Added the executor control `sweep` (`executor.sweep`, `executor.known`, `extension.StateSweeper`): an executor's private state was released only through `Forget`, which retention calls for executions the coordination state knows, so after an in-place restore the run directories of every execution from after the bundle stayed until removed by hand. The executor now maps its own layout back to execution IDs and asks the host which it holds, so the host never needs to know the layout.
-- **Issue #1129.** Added `lease` to `kv.commit` and the code `lease_lost`. `sdk.Store` had dropped its `storage.Guard`, so an executor that fenced a write with its attempt's lease in process was unfenced, without an error, as a package.
