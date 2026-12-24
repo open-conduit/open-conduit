@@ -643,6 +643,7 @@ func (x *Extension) Tasks() []inproc.Task {
 		{Name: "projection", Pace: projectionPace, Plan: x.planProjection},
 		{Name: "webhooks", Pace: time.Second, Plan: x.planHooks},
 		{Name: "git_credentials", Pace: gitTokenPace, Plan: x.planGitTokens},
+		{Name: "hand_backs", Pace: projectionPace, Plan: x.planHandBacks},
 	}
 }
 
@@ -745,6 +746,23 @@ func (x *Extension) planGitTokens(ctx context.Context) (inproc.TaskPlan, error) 
 		return inproc.TaskPlan{}, nil
 	}
 	return inproc.TaskPlan{Idle: true}, nil
+}
+
+// planHandBacks wakes the merges that wait on agents who have handed back
+// (Tools.WakeRefused), then sleeps until Work changes. Its first pass after a
+// start judges them by this release's rules. It names no time, so a merge
+// that waits is no obligation of a stopped daemon.
+func (x *Extension) planHandBacks(ctx context.Context) (inproc.TaskPlan, error) {
+	x.mu.Lock()
+	t := x.tools
+	x.mu.Unlock()
+	if t == nil {
+		return inproc.TaskPlan{}, nil
+	}
+	if err := t.WakeRefused(ctx); err != nil {
+		return inproc.TaskPlan{}, err
+	}
+	return inproc.TaskPlan{Work: true}, nil
 }
 
 // project converges the entries in turn, starting after the one the last

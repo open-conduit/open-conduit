@@ -27,6 +27,11 @@ type busyRecord struct {
 	Execution domain.ID            `json:"execution"`
 	Trigger   domain.ID            `json:"trigger"`
 	Seen      map[string]time.Time `json:"seen"`
+	// Parked: the turn then registered a wait, which counts the hand-backs
+	// of On (none when it waits for something else). A record written
+	// before these were kept has neither.
+	Parked bool     `json:"parked,omitempty"`
+	On     []string `json:"on,omitempty"`
 }
 
 // busyItem names the Work whose hand-back conditions name an issue's or a

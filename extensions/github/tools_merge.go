@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -289,8 +290,8 @@ func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) (
 }
 
 // nobodyWorking refuses while any agent on the PR or its issue hasn't
-// handed back: it is mid-turn, has input routed to it that no turn has read
-// (a comment that has just arrived), or ended its last turn in a state
+// handed back: it is mid-turn, has input routed to it that it has yet to act
+// on (a comment that has just arrived; see holdsMerge), or ended its last turn in a state
 // other than review or done. The refusal names the conditions to wait on,
 // for every Work it names: an issue's agent's turn, or the PR's own.
 func (t *Tools) nobodyWorking(ctx context.Context, b *bound, src Source, p rawPull) error {
@@ -311,7 +312,7 @@ func (t *Tools) nobodyWorking(ctx context.Context, b *bound, src Source, p rawPu
 			return refuse("not_allowed", "%s works in project %s, which project %s may not read, so whether it has finished can't be checked; to allow it, add %q to %s's authorization.read_scopes",
 				who, a.work.ScopeID, b.work.ScopeID, string(a.work.ScopeID), b.work.ScopeID)
 		}
-		why, err := t.stillWorking(ctx, a.work)
+		why, _, err := t.stillWorking(ctx, a.work)
 		if err != nil {
 			return err
 		}
@@ -349,23 +350,64 @@ func (t *Tools) nobodyWorking(ctx context.Context, b *bound, src Source, p rawPu
 	return refuse("work_active", "%s; it merges once every agent on the PR has handed back: wait with conditions [%s]", strings.Join(busy, "; "), strings.Join(q, ", "))
 }
 
-// stillWorking says why live Work hasn't handed back, or "" when it has:
-// no attempt running, nothing routed to it unread, and its last turn ended
-// in review or done.
-func (t *Tools) stillWorking(ctx context.Context, w domain.Work) (string, error) {
+// holdsMerge reports whether an unread input of type typ, for Work parked on
+// wait (nil when it isn't parked), is one its agent may yet act on. Passing
+// checks never are: they are what makes a PR ready to merge, and an agent
+// that still had work to do once they passed wouldn't have handed back.
+// Other check results and conflicts aren't when the agent's own wait leaves
+// them out (github.wait's ignore): no turn starts for them, so a merge
+// waiting for that turn would wait for good (#1262). GitHub still holds the
+// PR for them where its rules say so. Anything else unread holds the merge,
+// a comment included whatever the wait matches: another agent's wakes the
+// Work through a dependency, not the wait's types.
+func holdsMerge(typ string, wait *domain.Wait) bool {
+	if typ == TypeChecksPassed {
+		return false
+	}
+	if wait == nil || len(wait.Match.Types) == 0 || slices.Contains(wait.Match.Types, typ) {
+		return true
+	}
+	for _, families := range ignorable {
+		if slices.Contains(families, typ) {
+			return false
+		}
+	}
+	return true
+}
+
+// activeWait is the wait a Work is parked on, nil when it isn't.
+func activeWait(waits []domain.Wait) *domain.Wait {
+	for i := range waits {
+		if waits[i].State == domain.WaitActive {
+			return &waits[i]
+		}
+	}
+	return nil
+}
+
+// stillWorking says why live Work hasn't handed back, or "" and the status
+// its last turn ended in (review or done) when it has: no attempt running
+// and nothing unread that holds a merge.
+func (t *Tools) stillWorking(ctx context.Context, w domain.Work) (why, status string, err error) {
 	if w.State == domain.WorkRunning {
-		return "is working on a turn", nil
+		return "is working on a turn", "", nil
 	}
 	if t.o.Pending == nil {
 		// Without the host's read, unread input can't be ruled out.
-		return "may have unread input (this host can't say)", nil
+		return "may have unread input (this host can't say)", "", nil
 	}
 	// The newest attempt decides, whatever it ended in: one cancelled or
 	// interrupted mid-turn has consumed its input and declared nothing, and
 	// an earlier attempt's review must not stand in for it.
 	var latest *domain.Execution
-	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		latest = nil
+	var wait *domain.Wait
+	err = t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		latest, wait = nil, nil
+		waits, err := tx.ListWaits(w.ID)
+		if err != nil {
+			return err
+		}
+		wait = activeWait(waits)
 		xs, err := tx.ListExecutions(w.ID)
 		if err != nil {
 			return err
@@ -385,33 +427,34 @@ func (t *Tools) stillWorking(ctx context.Context, w domain.Work) (string, error)
 		return nil
 	})
 	if errors.Is(err, errWorking) {
-		return "is working on a turn", nil
+		return "is working on a turn", "", nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	pending, err := t.o.Pending(ctx, w.ID)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
+	pending = slices.DeleteFunc(pending, func(in inproc.PendingInput) bool { return !holdsMerge(in.Type, wait) })
 	if len(pending) > 0 {
-		return fmt.Sprintf("has %d unread input(s) (%s) it hasn't started on", len(pending), pending[0].Type), nil
+		return fmt.Sprintf("has %d unread input(s) (%s) it hasn't started on", len(pending), pending[0].Type), "", nil
 	}
 	if latest == nil {
-		return "hasn't started yet", nil
+		return "hasn't started yet", "", nil
 	}
 	d, ok := declaration(latest)
 	switch {
 	case ok && slices.Contains(handedBack, d.Status):
-		return "", nil
+		return "", d.Status, nil
 	case ok && d.Status != "":
-		return "ended its last turn in " + d.Status, nil
+		return "ended its last turn in " + d.Status, "", nil
 	case latest.State == domain.ExecutionCancelled:
-		return "had its last turn cancelled before it ended, so what that turn read is unanswered", nil
+		return "had its last turn cancelled before it ended, so what that turn read is unanswered", "", nil
 	case latest.State == domain.ExecutionFailed:
-		return "had its last turn fail before it ended, so what that turn read is unanswered", nil
+		return "had its last turn fail before it ended, so what that turn read is unanswered", "", nil
 	}
-	return "ended its last turn without handing back (no review or done)", nil
+	return "ended its last turn without handing back (no review or done)", "", nil
 }
 
 var errWorking = errors.New("an attempt is running")

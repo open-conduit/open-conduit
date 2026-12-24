@@ -197,7 +197,9 @@ It adds only what GitHub can't know, and checks in this order:
    It is open (`pull_request_closed`) and at the same head (`head_moved`), so a push during the caller's check can't slip in.
 2. **Nobody is still working on it** (`work_active`).
    Every other live Work on the PR, in any scope, must have handed back: the issue's agent, the PR's own Work and Work that opened it.
-   Handed back means no turn is running, no input is unread, and its newest attempt ended in a turn declared `review` or `done`.
+   Handed back means no turn is running, its newest attempt ended in a turn declared `review` or `done`, and it has no unread input it may act on.
+   Passing checks don't count as such input.
+   Nor do other check results or conflicts while the agent waits with an `ignore` that leaves them out: GitHub's rules still hold the PR for those.
    A cancelled or failed attempt hasn't handed back, because what it read is unanswered.
    If such Work is in a scope the caller may not read, the merge is refused `not_allowed` and names the scope to add to `read_scopes`.
 3. **GitHub reports it mergeable** under the repository's rules.
@@ -206,6 +208,7 @@ It adds only what GitHub can't know, and checks in this order:
 
 The `work_active` refusal names the conditions to wait on, such as `issue:eng/12:review`.
 A hand-back that lands between the refusal and the wait still wakes the waiter.
+So does an agent that turns out to have handed back already, with no further turn from it.
 
 GitHub's own refusals are passed on with its reason:
 

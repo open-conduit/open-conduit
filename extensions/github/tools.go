@@ -37,7 +37,9 @@ import (
 // families.
 const (
 	// TypeDependencyMet is the alias a satisfied wait condition delivers to
-	// the waiting Work (B04 dependency subscription).
+	// the waiting Work (B04 dependency subscription). The extension also
+	// accepts it itself for a merge waiting on an agent that has already
+	// handed back (wakeRefused); sealed, so no executor can emit one.
 	TypeDependencyMet = "github.dependency.met"
 	// TypeHoldReleased starts a held issue's first agent turn.
 	TypeHoldReleased = "github.hold.released"
@@ -54,7 +56,10 @@ const (
 	// SchemaPullOwned is TypePullOwned's payload (PullOwned).
 	SchemaPullOwned = "github.pull_request.owned.v1"
 	SchemaFilter    = "github.dependency.filter.v1"
-	SchemaHold      = "github.hold.v1"
+	// SchemaDependencyMet is the payload of a TypeDependencyMet the
+	// extension accepts itself (wakeRefused).
+	SchemaDependencyMet = "github.dependency.met.v1"
+	SchemaHold          = "github.hold.v1"
 	// SchemaHoldRecovery is the hold executor's persisted recovery state.
 	SchemaHoldRecovery = "github.hold.recovery.v1"
 	// SchemaClaim is an operator's claim request (TypeClaimRequested).
@@ -202,7 +207,7 @@ type ToolsOptions struct {
 	// another scope's tracker (its authorization.file_scopes). Nil allows
 	// no other scope.
 	MayFile func(filer, target domain.ID) error
-	// Own accepts a TypePullOwned Event into scope, derived from cause (the
+	// Own accepts a TypePullOwned or TypeDependencyMet Event into scope, derived from cause (the
 	// calling attempt's trigger) when there is one, else as a root
 	// (inproc.Host.AcceptDerivedInTx and AcceptInTx). Nil: a PR that Work
 	// without an issue opens isn't given to it, and the call says so.
@@ -273,8 +278,8 @@ func (t *Tools) Registration() extension.Registration {
 	code := func(f handler) func(context.Context, extension.Authority, domain.Payload) (domain.Payload, error) {
 		return wrap(t.bindCode, f)
 	}
-	return extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeHoldReleased, TypePullOwned},
-		SealedEventTypes: []string{TypePullOwned},
+	return extension.Registration{Version: extension.ContractVersion, Name: Type, EventTypes: []string{TypeHoldReleased, TypePullOwned, TypeDependencyMet},
+		SealedEventTypes: []string{TypePullOwned, TypeDependencyMet},
 		DependencyFilter: extension.PureFilter(DependencyFilter),
 		Operations: []extension.Operation{
 			{Name: OpContext, Handler: pr(t.context)},
