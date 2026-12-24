@@ -1,61 +1,83 @@
 ---
 title: "SQLite coordination and file artifacts"
-description: "How Open Conduit stores coordination state in SQLite and publishes immutable file artifacts."
+description: "What Open Conduit guarantees about coordination state in SQLite and immutable file artifacts."
 ---
 
-Behind the [B02 storage contract](../domain-storage/), coordination state lives by default in a SQLite database ([`internal/storage/sqlite`](https://github.com/open-conduit/open-conduit/tree/main/internal/storage/sqlite)) and large content lives in a separate file artifact store ([`internal/artifacts`](https://github.com/open-conduit/open-conduit/blob/main/internal/artifacts/files.go)). The public coordination and artifact interfaces remain separate. In the running daemon, the composition root in [`internal/bootstrap`](https://github.com/open-conduit/open-conduit/tree/main/internal/bootstrap) opens `conduit.db` and `artifacts/` under the state directory; these packages supply storage only, not event routing, execution scheduling, provider clients or scope ownership.
+Coordination state lives by default in a SQLite database, `conduit.db`, and large content lives in a separate file store, `artifacts/`, both under the state directory.
+Both sit behind the [B02 storage contract](../domain-storage/), so either can be replaced ([storage backends](../domain-storage/#backend-lifecycle)).
 
 ## Coordination backend
 
-`sqlite.Open(ctx, path)` opens an independent Open Conduit database; `Close()` releases its connections. The backend uses the pure Go `modernc.org/sqlite` driver pinned to v1.42.2, preserving the Go 1.24.2 compatibility floor and Darwin/Linux amd64/arm64 targets. Don't pin it below v1.40.1: until then a read cancelled as its first row arrived left its statement open on the pooled connection, so later Views there read an old snapshot ([#1235](https://github.com/open-conduit/open-conduit/issues/1235), `TestCancelledReadLeavesNoSnapshotBehind`). SQLite WAL mode and `synchronous=FULL` are required, not optional throughput flags. Every connection also sets the WAL policy. The store checkpoints beside its writer, on a connection of its own, about every 1,000 pages it writes: a passive checkpoint waits for no write and none waits for it. When little is left uncopied, it takes the writer's turn to finish, so that the WAL can start again. A commit used to checkpoint, holding every other write while it copied and synced what had built up ([#1191](https://github.com/open-conduit/open-conduit/issues/1191)); `wal_autocheckpoint` is now a backstop at 16,000 pages. `journal_size_limit` is 64 MiB, which cuts the WAL file back when it is next reused, since a checkpoint alone never shrinks it. A retired Event's tombstone lives in `event_tombstones` (record format 9), and `LatestSequence` reads AUTOINCREMENT's own high-water mark, so it holds when the newest row has been retired ([retired Events](../domain-storage/#retired-events)). Each Store uses one pooled connection for `Transact`. Its writers queue in the order they ask, but one marked as background work (`storage.WithBackground`: retention, archiving, compaction) lets the others go first until it has waited 15 seconds. A backup copies the file from a snapshot on a reader's connection, so writes go on meanwhile (`TestWritesGoOnDuringABackup`), and compaction moves free pages in turns of about 50 ms. `BEGIN IMMEDIATE` serializes transaction admission across independently opened Store handles before callback evaluation. `View` reads through up to four more connections opened with `query_only`: each runs a deferred read transaction, which in WAL mode reads the snapshot committed when its first statement runs, alongside the writer and other Views. A callback is never transparently retried by the backend. A lock not taken within the 5 s busy timeout (SQLite's busy or locked) is `storage.ErrTransient`, having committed nothing, which `storage.Retry` reruns ([transactions](../domain-storage/#transactions-and-checkpoints)). A constraint failure is `storage.ErrConflict`. Every open runs SQLite's `quick_check` and the foreign key check and refuses a database that fails them. `quick_check` skips matching each index against its table, so it costs less than `integrity_check` as the database grows. `Store.IntegrityCheck` runs the full `integrity_check`; snapshot verification, restore and the stopped-state `database` check use it ([recovery](../recovery/)).
+**Durability.**
+SQLite runs in WAL mode with `synchronous=FULL`, which are requirements and not tuning options.
+A change is acknowledged only after its transaction commits, and an error, a panic or a cancellation before that rolls all of it back.
+Record, lease, event, KV and timer changes made together share one transaction.
 
-Indexed tables store the five primitive records, delivery identity, exclusive correlation ownership, processing checkpoints, timer revision tombstones and namespaced coordination KV. `execution_artifacts` maps each artifact ID to the attempts whose records reference it, so `ReferencedArtifacts` reads an index rather than every attempt. Triggers on `executions` keep it, so any binary that writes an attempt keeps it current whether or not it knows the table, and opening a store that predates it fills it once from the attempts already recorded (the `backfill_execution_artifacts` rewrite). It is derived from the records, so it needs no schema version change. The database is not a serialized in-memory state blob. Revision/lease checks and event/KV/timer changes share the same transaction. A successful callback result is acknowledged only after commit; callback errors, panics and cancellation before commit roll back.
+**Concurrency.**
+One write runs at a time, in the order writers ask, and background work such as retention lets others go first for up to 15 seconds.
+Reads use a committed snapshot, so they neither wait for the writer nor hold it up.
+Checkpoints and backups run beside the writer for the same reason.
+A write that can't get the lock within 5 seconds has committed nothing and can be retried.
 
-The persisted schema is version 1. Opening a newer schema fails without modifying it, and so does opening records a newer binary wrote (a higher `record_format`; [schema compatibility](../domain-storage/#artifacts-and-local-state-compatibility)); migrations are ordered and transactional and failure must preserve the prior schema and records. SQL data is coordination/history, not a place for transcripts or large binary artifacts.
+**Integrity.**
+Every open runs SQLite's `quick_check` and the foreign key check, and refuses a database that fails either.
+The full `integrity_check` costs more as the database grows, so it is left to snapshot verification, restore and the stopped-state `database` check ([recovery](../recovery/)).
 
-SQLite is the `sqlite` [storage backend](../domain-storage/#backend-lifecycle) (`sqlite.Backend`, registered from the package's `init`), and `*sqlite.Store` is its `storage.Database`. A location must be an absolute path. `Open` and `Inspect` hold an exclusive `flock` on `<path>.lock` until `Close`, so a second owner gets `storage.ErrInUse`; `sqlite.Open` itself takes no lock, so tests can still open a file more than once. `Snapshot` reads its copy through an immutable read-only connection, with no lock, WAL or `-shm`, so a bundle can be written to a mount that could not hold a live database. `Inspect` copies the database and its WAL into a private temporary directory and opens the copy, so nothing `Open` does (recovering the WAL, recording the record format) reaches the original; the copy goes on `Close`. `Snapshot` takes an online backup (below) and reads that copy. `Fence` clears every lease in one transaction.
+**Compatibility.**
+A database written by a newer binary is refused and left unchanged.
+Migrations are ordered and transactional, so a failed one leaves the earlier schema and records in place ([schema compatibility](../domain-storage/#artifacts-and-local-state-compatibility)).
 
-`Store.Backup(ctx, destination)` requires a previously absent destination and uses SQLite's online backup API for a consistent standalone snapshot, including committed WAL data. Copying a live `.db` file directly is not a backup. `sqlite.Restore(ctx, snapshot, destination, now)` validates schema/integrity, requires a new isolated destination and fences retained lease authority before the restored database can be used. Restoration is a stopped-state operation; lease fencing alone does not stop old external processes or authorize two daemons to own the same external scope.
+**Ownership.**
+One process owns a database at a time, through a lock file beside it.
+Inspecting a database reads a private copy, so it never changes the original.
+
+**Copies.**
+Copying a live `.db` file is not a backup, because it misses what the WAL holds.
+A backup uses SQLite's online backup API and includes everything committed.
+A restore needs a new, isolated destination and clears every lease before the state can be used.
+That doesn't stop old external processes, and it doesn't let two daemons own the same external scope, so restore only while the daemon is stopped.
+
+The database holds coordination and history.
+Transcripts and large output belong in the artifact store.
 
 ## Artifact publication and integrity
 
-[`internal/artifacts`](https://github.com/open-conduit/open-conduit/blob/main/internal/artifacts/files.go) implements `storage.ArtifactStore`, and `artifacts.Backend` is the `files` [artifact backend](../domain-storage/#artifacts-and-local-state-compatibility), whose location is the store directory's absolute path. `artifacts.Open(root)` creates owner-only directories and takes an exclusive nonblocking filesystem lock on `.lock`; another process or Store handle cannot own the same artifact tree. The lock is the file store's own way of owning a local directory, not something the artifact contract needs. `Close()` aborts active writers and releases ownership. Lock lifetime includes backup pins. Directory ownership and modes are checked; symlink roots, object directories and content/metadata files are rejected. Artifact IDs are random 256-bit hex identifiers; caller paths never select a file.
+A published artifact is immutable, has a random ID that is never reused, and carries its length and SHA-256.
+A caller's path never selects a file.
 
-The layout contains `pending/{id}/data` for unpublished streams and `objects/{prefix}/{id}/{data,meta.json}` for committed immutable objects, where `{prefix}` is the ID's first two hex characters. The fan-out lets a listing page read only the prefix directories it spans. A store opened with objects in the earlier flat layout (`objects/{id}`) has them moved under their prefix by `Open`, under the lock, one rename each, so an interrupted move is finished by the next open. A binary from before the fan-out can't read a moved store, and it can't open the record format 7 database beside it either, so rolling back is a restore from the bundle taken before the upgrade. Files are `0600`; directories are `0700`. Publication performs these steps:
+- **Publication is all or nothing.**
+  Content is streamed to a pending file, synced with its metadata, and renamed into place, and the reference is returned only once the directories are synced too.
+  A failure or a cancellation before then yields no usable reference.
+- **Reads are verified.**
+  The digest is checked as the content is read, so a reader must read to the end and check the final error.
+  Closing a partly read artifact is not an integrity check.
+  Changed content is reported as corrupt, and missing content as not found.
+- **The store is private.**
+  Files are `0600` and directories `0700`, symlinks are refused, and one process owns the store at a time.
+- **Nothing is redacted here.**
+  An executor must redact before it publishes.
 
-1. Stream directly to a pending file while computing its length and SHA-256; no whole-file buffer or coordination KV is used.
-2. On `Commit(ctx)`, flush and close content, write/fsync immutable reference (with its digest), hash and publication-time metadata, and fsync the staging directory.
-3. Atomically rename the staging directory into `objects`, then fsync the objects and pending directories before returning the reference.
+Losing an artifact's content doesn't change or invalidate the coordination history that refers to it.
 
-These guarantees rely on normal local filesystem rename/fsync semantics and functioning storage hardware. `artifacts.Open`, `sqlite.Open` and `management.AcquireLock` therefore refuse a path on a network or FUSE filesystem, or one whose filesystem can't be read (`internal/localfs`); only a bundle's own staged store (`artifacts.OpenBundle`) may be written to one. That store's commits sync nothing, since nobody reads a bundle before it is published: its writer calls `Sync` once, before publishing, which makes all of it durable; the tests do not simulate physical power failure. An acknowledged commit has flushed content and directory entries. Before acknowledgement, cancellation or any publication error yields no usable reference. Best-effort cleanup can leave an orphan after an interrupted/ambiguous filesystem operation, which is why retention cannot assume every object has a coordination reference. `Close` without Commit aborts; repeated commit, close or write-after-close returns `ErrClosed`.
-
-`Open(ctx, ref)` checks the exact reference metadata and content length, then streams while verifying SHA-256 at EOF. An object published before references carried digests has its digest only in `meta.json`'s `SHA256`; the store reads it as the reference's, so a reference with or without the digest opens it. Full consumers and backup copies must read to EOF and check the final read/copy error; closing a partially read reader is not an integrity check. Missing/retained-away content returns `storage.ErrNotFound`; same-size corruption returns `artifacts.ErrCorrupt`. Content loss does not rewrite or invalidate coordination history. The artifact store does not implement producer redaction: executors must redact before publication as required by B03/B05.
+Both stores rely on a local filesystem's locking, rename and sync, and on storage hardware that honours them.
+The daemon therefore refuses a state directory on a network or FUSE filesystem, or on one it can't identify.
+A backup bundle may be written to one, because nothing reads it until it is complete and its digests catch a bad copy.
+Physical power loss hasn't been tested.
 
 ## Recovery and retention
 
-After process death, opening the store again recovers it: once `Open` holds the lock, which proves no other process still owns them, it removes unpublished pending directories and preserves all committed objects. `List(ctx, after, limit)` lists only committed objects. It starts at the cursor's prefix directory and stops at the end of the page, so a page reads the prefix directories it spans, each about 1/256 of the store, never the whole store; a full walk of N objects in pages of 1000 reads each prefix directory about N/256000 + 1 times. A SIGKILL after successful Commit preserves readable content on reopen; a SIGKILL while streaming exposes no reference/content and the pending bytes are cleaned on recovery.
+After a crash, opening the store removes unpublished content and keeps everything committed.
+An interrupted publication can leave an object that no record refers to, so retention never assumes that every object has a reference.
 
-`Delete(ctx, ref)` is idempotent and checks reference identity before removing content. Metadata/history remains in SQLite after content deletion. The store has no collection or pinning of its own: retention, orphan collection and a backup's hold all go through the `storage.ArtifactStore` contract and coordination, so any artifact backend gets them. A pending stream an abort failed to remove stays unreadable and unlisted, and the next `Open` removes it.
+Retention records that an attempt's content has expired before it deletes the content, and the history stays.
+Aged content that no attempt refers to and nothing else holds is collected separately ([retention](../observability-history/#retention)).
 
-In the daemon, artifact retention is the scheduler's `kept_executions` sweep, which records each expiration first and then removes that attempt's content through `Delete`, and orphan collection is `Scheduler.CollectArtifacts`, which pages the store with `List` and deletes aged content no attempt references and nothing else holds (a toolbelt file, a Work's [saved session](../sandboxes/#the-works-home)) ([retention](../observability-history/#retention)). The daemon opens the store once at start, after the state lock and before the scheduler runs, so pending streams a killed process left are removed.
+## Backup bundles
 
-## Complete backup bundles
+A bundle is a database snapshot, the artifacts that snapshot refers to, and a manifest published only once every copy is durable.
+Retention is held off **before** the snapshot is taken, so nothing the snapshot refers to can be deleted while it is copied.
+The hold lapses by itself if the backup dies.
+Content that retention had already expired is listed in the manifest as omitted, and any other missing content fails the backup.
 
-[`internal/backup`](https://github.com/open-conduit/open-conduit/tree/main/internal/backup) composes the backend's snapshot and artifacts with a versioned, complete manifest. Its `Create` operation commits a retention hold in coordination **before** the database snapshot, enumerates references from that exact snapshot (`Database.Snapshot`'s read), copies them through the live store's `Open` with streaming integrity checks, and publishes the manifest only after all required copies are durable. The hold defers retention's deletes until the backup releases it or it lapses ([retention](../observability-history/#retention)). A transient abort of the hold, a renewal or the release is retried (`storage.DefaultRetry`). A release that still fails doesn't fail the backup; the daemon logs it. Concurrent producers can publish new objects, but they are outside the captured database reference set. References of retention-expired Executions are recorded in the manifest as omitted rather than copied; any other missing referenced content fails the backup rather than silently claiming a complete restore point.
-
-`Store.Import(ctx, ref, reader)` restores an immutable reference ID and metadata in a new artifact store, streaming bytes and requiring exact length, the reference's digest when it has one, and successful source EOF. Restore checks each artifact against its reference's digest, which reading and `Import` both verify, and refuses a manifest whose reference names a digest other than the one it records for the bytes; a reference from before digests is checked against the manifest's. A failed/partial copy is unpublished. Verifying or restoring a bundle never changes it. The bundle's artifacts are read through `artifacts.OpenReadOnly`, which creates nothing, moves nothing to the fan-out layout, removes no pending stream, takes no lock, and finds an object in either layout. SQLite reads the bundle's snapshot as an `immutable` file, so it writes no `-shm` or `-wal` beside it. A bundle taken before the fan-out layout therefore stays one the binary that took it can restore. Restore uses new isolated destinations, validates manifest/schema/content and fences the backend's leases before exposing a completed state directory. Partial staging directories are not restore points. The operator commands built on these APIs are described in [backup bundles](../backup-bundles/) and [recovery](../recovery/).
-
-## Evidence
-
-The unchanged shared storage suite and the lifecycle suite run against SQLite, with seven weakened SQLite backends as the lifecycle suite's negative controls ([evidence](../domain-storage/#evidence)). Backend tests cover reopen, competing connections, migration failure/newer schema refusal, callback error/panic/cancellation rollback, process death at transaction boundaries and backup restoration of correlation ownership/pending timers. The deliberately weakened reference controls continue to fail their selected shared cases.
-
-The file store runs the shared artifact suite (`conformance.RunArtifacts`) with seven weakened file stores as its negative controls ([evidence](../domain-storage/#evidence)). Artifact tests exercise normal publication/abort/reopen, streaming concurrency, injected data-flush/publication/directory-flush failures, cancellation, same-size corruption, reference/path/permission checks, directory ownership, retention/live-set protection and a pinned copy racing deletion. Subprocess tests synchronize with a pipe and SIGKILL immediately before or after Commit, then reopen/recover. They do not use elapsed sleeps as correctness barriers. [`TestDaemonArtifactCleanup`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_artifacts_test.go) SIGKILLs the real daemon, leaves an unfinished pending stream and unreferenced objects in its artifact store, and restarts it: the stream is gone once the daemon is ready, the aged orphan goes on the first retention pass, and a backdated referenced object and a recent orphan stay. There is no filesystem or device power-loss testing.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-01 implemented B02 storage after the [contracts gate](../contracts-gate/): the SQLite backend, the artifact store and the backup bundle mechanics. At that stage it supplied durable storage only, with no event routing, execution scheduling, provider clients or operational ownership transfer.
-- Operational conversion and disaster-recovery commands were left to 06-02, which added `open-conduit backup` and the recovery runbooks. Production retention scheduling was also left as later runtime work; the scheduler's `kept_executions` sweep now provides it.
+Verifying or restoring a bundle never changes it, so the binary that made it can still restore it.
+[Backup bundles](../backup-bundles/) and [recovery](../recovery/) describe the operator commands.

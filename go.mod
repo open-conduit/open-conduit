@@ -27,6 +27,9 @@ require (
 	golang.org/x/sys v0.40.0
 	golang.org/x/text v0.33.0
 	google.golang.org/protobuf v1.36.11
+	// Not below v1.40.1: until then a read cancelled as its first row arrived left
+	// its statement open on the pooled connection, so later Views there read an old
+	// snapshot (#1235, TestCancelledReadLeavesNoSnapshotBehind).
 	modernc.org/sqlite v1.42.2
 )
 

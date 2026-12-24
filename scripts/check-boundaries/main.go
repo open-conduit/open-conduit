@@ -245,7 +245,7 @@ func allowed(owner, dependency string, test bool) bool {
 	case owner == "scripts/check-boundaries":
 		return false
 	default:
-		// New packages require an explicit ownership decision in B01.
+		// A new package needs a rule here before it can import anything (B10).
 		return false
 	}
 }
