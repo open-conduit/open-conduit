@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -33,13 +34,15 @@ type onePool struct {
 	quota bool
 	// broken Work fails to launch and takes no place.
 	broken map[domain.ID]bool
+	// off is the Work that runs off the pool (holdSlot).
+	off map[domain.ID]bool
 	// refusing, when set, runs once while a launch is being refused.
 	refusing func()
 }
 
 func newOnePool(t *testing.T, change func(*runtime.SchedulerOptions)) *onePool {
 	t.Helper()
-	p := &onePool{t: t, broken: map[domain.ID]bool{}}
+	p := &onePool{t: t, broken: map[domain.ID]bool{}, off: map[domain.ID]bool{}}
 	d, f, executor := startFixture(t, runtimetest.Store(t, "direct"), func(o *runtime.SchedulerOptions) {
 		o.Container = p.bind
 		if change != nil {
@@ -51,7 +54,7 @@ func newOnePool(t *testing.T, change func(*runtime.SchedulerOptions)) *onePool {
 		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
 			return nil, err
 		}
-		if r.Work.ID != "work/slot" {
+		if !p.off[r.Work.ID] {
 			_, err := r.Context.Container.Launch(ctx, extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"x"}})
 			if errors.Is(err, extension.ErrNoCapacity) {
 				return nil, err
@@ -180,21 +183,46 @@ func (p *onePool) arriveIn(scope domain.ID, name string) domain.ID {
 	return domain.ID("work/" + name)
 }
 
-// holdSlot has a Work of scope run, off the pool, until the test ends it.
-func (p *onePool) holdSlot(scope domain.ID) (end func()) {
+// holdSlot has a new Work of scope run, off the pool, until the test ends it.
+func (p *onePool) holdSlot(scope domain.ID, name string) (end func(domain.OutcomeKind)) {
 	p.t.Helper()
 	ctx := context.Background()
 	s := p.d.current.Load().scheduler
-	a, err := s.Start(ctx, p.arriveIn(scope, "slot"))
+	id := p.arriveIn(scope, name)
+	p.off[id] = true
+	a, err := s.Start(ctx, id)
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	return func() {
+	return func(kind domain.OutcomeKind) {
 		p.t.Helper()
-		if err := s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}); err != nil {
+		if err := s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: kind}}); err != nil {
 			p.t.Fatal(err)
 		}
 	}
+}
+
+// narrowPool is a pool whose daemon has slots to spare, except in the scope
+// "narrow", which has one.
+func narrowPool(t *testing.T, change func(*runtime.SchedulerOptions)) *onePool {
+	t.Helper()
+	p := newOnePool(t, func(o *runtime.SchedulerOptions) {
+		o.GlobalLimit, o.ScopeLimits = 0, map[domain.ID]int{"narrow": 1}
+		if change != nil {
+			change(o)
+		}
+	})
+	if err := p.f.Store.Transact(context.Background(), storage.Guard{Now: p.f.Clock.Now()}, func(tx storage.Tx) error {
+		s, err := tx.Scope("routing-scope")
+		if err != nil {
+			return err
+		}
+		s.ID, s.Name, s.Revision = "narrow", "narrow", 0
+		return tx.PutScope(s, 0)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // TestAFreedContainerWakesTheLongestWaiting (#1294): Work held for a
@@ -241,29 +269,43 @@ func TestAWakeIsPassedOn(t *testing.T) {
 		p.want("freed", ids[1], ids[1])
 	})
 	t.Run("its scope is at its limit", func(t *testing.T) {
-		p := newOnePool(t, func(o *runtime.SchedulerOptions) {
-			o.GlobalLimit, o.ScopeLimits = 0, map[domain.ID]int{"narrow": 1}
-		})
-		if err := p.f.Store.Transact(context.Background(), storage.Guard{Now: p.f.Clock.Now()}, func(tx storage.Tx) error {
-			s, err := tx.Scope("routing-scope")
-			if err != nil {
-				return err
-			}
-			s.ID, s.Name, s.Revision = "narrow", "narrow", 0
-			return tx.PutScope(s, 0)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		p := narrowPool(t, nil)
 		p.waiting()
 		head := p.arriveIn("narrow", "head")
 		p.want("the place is taken", "work/first", head)
 		next := arrive(t, p.f, "next")
 		p.want("the place is taken", "work/first", next)
-		end := p.holdSlot("narrow")
+		end := p.holdSlot("narrow", "slot")
 		p.removed("first", "")
 		p.want("freed", next, next)
-		end()
+		end(domain.OutcomeCompleted)
 		p.want("its scope has room, and the place is taken", next, head)
+	})
+	// The attempt that was refused counts as Work's first, so finish_first
+	// doesn't have woken Work wait, keeping the room: it is claimed, and the
+	// limit that holds back the scope's started Work refuses it too. The
+	// control: new Work there does wait.
+	t.Run("its scope finishes first", func(t *testing.T) {
+		p := narrowPool(t, func(o *runtime.SchedulerOptions) { o.FinishFirst = map[domain.ID]bool{"narrow": true} })
+		p.waiting()
+		head := p.arriveIn("narrow", "head")
+		p.want("the place is taken", "work/first", head)
+		next := arrive(t, p.f, "next")
+		p.want("the place is taken", "work/first", next)
+		p.holdSlot("narrow", "started")(domain.OutcomeHandoff)
+		p.holdSlot("narrow", "slot")
+		reply := runtimetest.Event(p.f, "reply/started", &domain.CorrelationKey{Source: "fixture/account", ExternalID: "started"})
+		if _, _, err := p.d.ingress.Accept(context.Background(), "narrow", reply); err != nil {
+			t.Fatal(err)
+		}
+		runtimetest.RequireRoute(t, p.f.Driver, "reply/started")
+		fresh := p.arriveIn("narrow", "fresh")
+		p.removed("first", "")
+		p.want("freed", next, next)
+		// Behind the Work called started, and head.
+		if want := map[domain.ID]int{fresh: 2}; !maps.Equal(p.d.behind, want) {
+			t.Fatalf("behind started Work: %v, want %v", p.d.behind, want)
+		}
 	})
 	t.Run("control: refused again", func(t *testing.T) {
 		p := newOnePool(t, nil)
@@ -279,7 +321,7 @@ func TestAWakeIsPassedOn(t *testing.T) {
 func TestAWakeWaitsForASlot(t *testing.T) {
 	p := newOnePool(t, nil)
 	ids := p.waiting("head", "next")
-	end := p.holdSlot("routing-scope")
+	end := p.holdSlot("routing-scope", "slot")
 	p.removed("first", "")
 	p.want("no slot", "")
 	if _, held := p.hold(ids[0]); held {
@@ -289,7 +331,7 @@ func TestAWakeWaitsForASlot(t *testing.T) {
 		t.Fatal("a second Work was woken for a container none can use")
 	}
 	p.broken[ids[0]] = true
-	end()
+	end(domain.OutcomeCompleted)
 	p.want("a slot", ids[1], ids...)
 }
 
