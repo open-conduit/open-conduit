@@ -768,6 +768,9 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if usage != nil {
 		exporters = append(exporters, usage)
 	}
+	// Only served secrets need scrubbing by value: a lifecycle record never
+	// carries an executor's environment or a payload, where a binding's
+	// resolved secrets are.
 	d.pipeline, err = telemetry.New(telemetry.Options{Exporters: exporters, FlushInterval: 200 * time.Millisecond, Secrets: d.served.All, Diagnostic: func(x telemetry.Diagnostic) {
 		d.log.Warn("telemetry export degraded", "exporter", x.Exporter, "code", x.Code, "records", x.Records)
 	}})

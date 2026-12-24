@@ -149,7 +149,8 @@ func (s Settings) sendsTraces() bool {
 // OTLP exporter, so that an endpoint from the environment passes
 // checkEndpoint too. As the OpenTelemetry specification has it, a signal's
 // own variable is the whole URL and the general one is a base that the
-// signal's path is added to.
+// signal's path is added to. An export resolves it before the header
+// secrets, so none is read for an endpoint the rule refuses.
 func resolveEndpoint(s Settings, sig signal) (*url.URL, error) {
 	if sig == tracesSignal && s.TracesEndpoint != "" {
 		u, err := checkEndpoint(s.TracesEndpoint, s.Insecure)

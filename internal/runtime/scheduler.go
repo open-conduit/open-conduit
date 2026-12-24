@@ -154,7 +154,9 @@ type SchedulerOptions struct {
 	// attempt's scope contribute (extension.RunEnvironment) before Run and
 	// Resume, outside coordination transactions; a recovery adopts a
 	// process that already has its environment. Values are never persisted;
-	// a failure fails the attempt before the executor is called.
+	// a failure fails the attempt before the executor is called. It is asked
+	// after ToolbeltEndpoints, whose directory for the execution is where the
+	// host writes the files a layer carries.
 	Environment func(context.Context, AttemptState) (map[string]string, error)
 	// Resources binds the attempt's optional resource provider immediately
 	// before Run/Recover/Resume, outside coordination transactions. A nil
@@ -835,6 +837,11 @@ func (s *Scheduler) turnTimeout(b domain.Binding) time.Duration {
 	}
 	return s.options.Timeout
 }
+
+// executorFor is the executor the attempt is pinned to, from the generation
+// that started it. One that generation no longer has is unsupported: another
+// generation's executor of the same name may not know the attempt's process
+// or metadata, so none stands in for it.
 func (s *Scheduler) executorFor(state AttemptState) (extension.Executor, error) {
 	registry := s.options.Executors
 	if state.Generation != s.options.Generation {

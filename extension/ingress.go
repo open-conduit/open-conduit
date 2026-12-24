@@ -21,6 +21,13 @@ type EventFamily struct {
 	Loss string
 }
 type IngressSpec struct{ Families []EventFamily }
+
+// Delivery is one webhook request. ID is often from a header the sender's
+// signature doesn't cover, so someone who captured a signed delivery can send
+// it again under a fresh ID and deduplication won't catch it. Push should
+// therefore take the body as saying only what changed and read the current
+// state back from the provider, and refuse an old delivery where the sender
+// signs a timestamp (WebhookReceivedAt).
 type Delivery struct {
 	ID          string
 	ReceivedAt  time.Time
