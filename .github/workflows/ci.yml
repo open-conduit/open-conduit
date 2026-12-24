@@ -7,10 +7,14 @@ on:
   workflow_call:
 permissions:
   contents: read
-# github.workflow is the caller's name under workflow_call, so a push to main
-# never cancels a release's checks while they queue.
+# A pull request's runs share a group, so a push to it cancels the run it
+# replaces. Every push to main has a group of its own (its commit), so its
+# checks start at once and no commit goes unchecked: in one group, a commit
+# waited for the one before it, and a third replaced the second while it
+# waited. github.workflow is the caller's name under workflow_call, so a push
+# to main never cancels a release's checks while they queue.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # What a PR touches. Docs are site/, docs/**/*.md and the Markdown at the
