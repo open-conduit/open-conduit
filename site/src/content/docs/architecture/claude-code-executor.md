@@ -130,8 +130,7 @@ A kill can lose a record but never repeats one.
 ## Toolbelt over MCP
 
 The agent's toolbelt is an MCP server named `open-conduit`, run by `os mcp`.
-Its tools are `read_context`, `emit`, `create_work`, `cancel_work`, `wait`, `declare_outcome` and `call`, which reaches the operations extensions register.
-Its instructions list the operations the run is granted, with their inputs and guidance, so a playbook need not repeat them.
+Its tools are `read_context`, `emit`, `create_work`, `cancel_work`, `wait`, `declare_outcome`, `call`, which reaches the operations extensions register, and `guide`, which lists those the run is granted, with their inputs and guidance, so a playbook need not repeat them.
 
 - **One authority path.**
   Each call is checked by the host exactly as the CLI's calls are, and a refusal reaches the agent as a tool error.

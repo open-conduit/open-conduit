@@ -434,7 +434,7 @@ func operationsReference(t *testing.T) string {
 	b.WriteString(frontmatter("Toolbelt operations", "Every operation an execution can call through the toolbelt, the extension that serves it, its input and the authority it needs."))
 	fmt.Fprintf(&b, generatedNote, "the operation registry (the core's builtin operations, the bundled extensions' registrations and the installable packages' manifests)")
 	b.WriteString(`
-An execution reaches Open Conduit through its toolbelt: the ` + "`os`" + ` CLI, or the MCP server it serves a coding agent (` + "`os mcp`" + `). The builtin operations are tools of their own; every other operation is called through ` + "`call`" + ` with its ` + "`operation`" + ` name and ` + "`input`" + ` object.
+An execution reaches Open Conduit through its toolbelt: the ` + "`os`" + ` CLI, or the MCP server it serves a coding agent (` + "`os mcp`" + `). The builtin operations are tools of their own; every other operation is called through ` + "`call`" + ` with its ` + "`operation`" + ` name and ` + "`input`" + ` object, and ` + "`guide`" + ` tells the agent which of them it is granted and how to use them.
 
 ## Authority
 

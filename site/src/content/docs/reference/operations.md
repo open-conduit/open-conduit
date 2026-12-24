@@ -5,7 +5,7 @@ description: "Every operation an execution can call through the toolbelt, the ex
 
 This page is generated from the operation registry (the core's builtin operations, the bundled extensions' registrations and the installable packages' manifests) by `make docs-gen`; `make docs-check` fails when it falls behind. Edit the source, not this page.
 
-An execution reaches Open Conduit through its toolbelt: the `os` CLI, or the MCP server it serves a coding agent (`os mcp`). The builtin operations are tools of their own; every other operation is called through `call` with its `operation` name and `input` object.
+An execution reaches Open Conduit through its toolbelt: the `os` CLI, or the MCP server it serves a coding agent (`os mcp`). The builtin operations are tools of their own; every other operation is called through `call` with its `operation` name and `input` object, and `guide` tells the agent which of them it is granted and how to use them.
 
 ## Authority
 
