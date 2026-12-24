@@ -165,37 +165,11 @@ gateway-image:
 # release-snapshot` wrote (which runs this after it, so CI and the release
 # build the image before anything is tagged). It builds both platforms as a
 # release does, without keeping them, then loads Docker's own as
-# open-conduit:dev and checks it: the daemon and os report the snapshot's
-# version, claude, git and the bundled packages are there, it runs as the
-# conduit user (uid 10001), and the entry point installs a mounted config
-# owner-only and removes it once it is no longer mounted. A release pushes
+# open-conduit:dev and checks it (scripts/check-image.sh). A release pushes
 # both platforms (scripts/publish-image.sh).
 image:
 	@scripts/require-tool.sh docker 'image needs Docker (OrbStack or Docker Desktop on macOS)'
-	@set -eu; archive=$$(ls $(RELEASE_DIR)/open-conduit_*_linux_amd64.tar.gz 2>/dev/null | head -n 1); \
-		test -n "$$archive" || { echo 'image: no release archive in $(RELEASE_DIR); run make release-snapshot first' >&2; exit 1; }; \
-		version=$$(basename $$archive _linux_amd64.tar.gz); version=$${version#open-conduit_}; \
-		scripts/publish-image.sh --check $$version; \
-		scripts/publish-image.sh --load $$version; \
-		docker run --rm open-conduit:dev --version | grep -q "^open-conduit $$version "; \
-		docker run --rm --entrypoint /opt/open-conduit/os open-conduit:dev --version | grep -q "^os $$version "; \
-		docker run --rm --entrypoint id open-conduit:dev -u | grep -qx 10001; \
-		docker run --rm --entrypoint claude open-conduit:dev --version >/dev/null; \
-		docker run --rm --entrypoint git open-conduit:dev --version >/dev/null; \
-		docker run --rm open-conduit:dev extension list | grep -q '^  claude-code .*(bundled with open-conduit)'; \
-		mkdir -p dist/image/mount; printf '{}\n' > dist/image/mount/config.json; printf '{"k": "v"}\n' > dist/image/mount/secrets.json; \
-		chmod 0755 dist/image/mount; chmod 0644 dist/image/mount/*.json; \
-		docker run --rm -v "$$PWD/dist/image/mount:/mnt/oc:ro" --entrypoint sh open-conduit:dev -c \
-			'set -e; d=.config/open-conduit; mkdir -p /tmp/now; export OPEN_CONDUIT_CONFIG_SOURCE=/tmp/now; \
-			cp /mnt/oc/config.json /mnt/oc/secrets.json /tmp/now/; \
-			open-conduit-entrypoint version >/dev/null 2>&1; \
-			test "$$(stat -c %a:%u $$d/config.json)" = 600:10001; test "$$(stat -c %a:%u $$d/secrets.json)" = 600:10001; \
-			rm /tmp/now/secrets.json; open-conduit-entrypoint version >/dev/null 2>&1; \
-			test -f $$d/config.json; test ! -e $$d/secrets.json; test ! -e $$d/secrets.json.from-mount; \
-			rm /tmp/now/config.json; printf "{}\n" > $$d/secrets.json; chmod 0600 $$d/secrets.json; \
-			open-conduit-entrypoint version >/dev/null 2>&1; \
-			test ! -e $$d/config.json; test -f $$d/secrets.json'; \
-		echo "image open-conduit:dev: both platforms build; open-conduit and os $$version, claude, git, uid 10001, mounted config installed 0600 and removed once unmounted"
+	@RELEASE_DIR=$(RELEASE_DIR) scripts/check-image.sh
 
 check: check-static test
 
