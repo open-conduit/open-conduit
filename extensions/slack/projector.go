@@ -883,5 +883,8 @@ func ErrorCode(err error) string {
 		// package's manifest doesn't enable).
 		return protocol.ErrorCode(err)
 	}
-	return "failed"
+	return unknownFailure
 }
+
+// unknownFailure is ErrorCode's code for an error it doesn't know.
+const unknownFailure = "failed"

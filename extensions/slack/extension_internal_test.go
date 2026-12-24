@@ -29,7 +29,7 @@ func TestSocketsStartAfterRegistrationAndRefusalsShow(t *testing.T) {
 	}
 	s := &source{name: "slack/eng/e", settings: Settings{Namespace: "slack/T1", Receiver: ReceiverSocket}, client: client, socket: NewSocket(client, SocketOptions{})}
 	x.sources[s.settings.Namespace] = s
-	if s.started {
+	if s.stop != nil {
 		t.Fatal("a receiver started before the sockets task")
 	}
 	if err := x.push(s)(context.Background(), extension.Delivery{}); !errors.Is(err, refused) {
@@ -44,7 +44,7 @@ func TestSocketsStartAfterRegistrationAndRefusalsShow(t *testing.T) {
 		t.Fatalf("a refusal outlived a delivery that succeeded: %+v", c)
 	}
 	x.Stop()
-	if err := x.startSockets(context.Background()); err != nil || s.started {
+	if err := x.startSockets(context.Background()); err != nil || s.stop != nil {
 		t.Fatalf("a receiver started after Stop: %v", err)
 	}
 }

@@ -79,6 +79,18 @@ func (f *Fake) URL() string { return f.Server.URL + "/2.0" }
 // Close stops the server.
 func (f *Fake) Close() { f.Server.Close() }
 
+// HookURLs are the URLs of the webhooks it has, sorted.
+func (f *Fake) HookURLs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, h := range f.Hooks {
+		out = append(out, fmt.Sprint(h["url"]))
+	}
+	sort.Strings(out)
+	return out
+}
+
 // AddPR opens a PR.
 func (f *Fake) AddPR(id int, title, branch, sha string) *PR {
 	f.mu.Lock()

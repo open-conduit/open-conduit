@@ -131,7 +131,7 @@ func socketCode(err error) string {
 	case errors.Is(err, errDisconnect):
 		return "refresh"
 	}
-	if code := ErrorCode(err); code != "failed" {
+	if code := ErrorCode(err); code != unknownFailure {
 		return code
 	}
 	return "connection_failed"

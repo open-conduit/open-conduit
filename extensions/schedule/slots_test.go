@@ -137,7 +137,7 @@ func slotOf(t *testing.T, e *domain.Event) string {
 
 func armed(t *testing.T, j sc.Job, now time.Time) ([]byte, domain.Timer) {
 	t.Helper()
-	timer, spec, changed := sc.Desired("schedule/demo", j, now, nil)
+	timer, spec, changed := sc.Desired("demo", "schedule/demo", j, now, nil)
 	if !changed || timer == nil {
 		t.Fatal("no timer")
 	}
@@ -242,22 +242,22 @@ func TestDesiredEdits(t *testing.T) {
 	ns := "schedule/demo"
 	j := sc.Job{Name: "report", Cron: "0 9 * * *"}
 	now := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
-	cur, _, _ := sc.Desired(ns, j, now, nil)
+	cur, _, _ := sc.Desired("demo", ns, j, now, nil)
 	// New job at 10:00: today's 09:00 is treated as run; next is tomorrow.
 	if !cur.FireAt.Equal(time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)) {
 		t.Fatalf("new %v", cur.FireAt)
 	}
-	if _, _, changed := sc.Desired(ns, j, now.Add(time.Hour), cur); changed {
+	if _, _, changed := sc.Desired("demo", ns, j, now.Add(time.Hour), cur); changed {
 		t.Fatal("unchanged timing rearmed")
 	}
 	// Editing other triggers does not rearm.
-	if _, _, changed := sc.Desired(ns, sc.Job{Name: "report", Cron: "0 9 * * *", On: &sc.Trigger{Webhook: true}}, now, cur); changed {
+	if _, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 9 * * *", On: &sc.Trigger{Webhook: true}}, now, cur); changed {
 		t.Fatal("trigger edit rearmed")
 	}
 	// Edited to 08:00 at 10:00: today's 08:00 is within six hours and is not
 	// the slot that ran last, so it runs now.
 	edited := sc.Job{Name: "report", Cron: "0 8 * * *"}
-	next, spec, changed := sc.Desired(ns, edited, now, cur)
+	next, spec, changed := sc.Desired("demo", ns, edited, now, cur)
 	if !changed || !next.FireAt.Equal(time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC)) {
 		t.Fatalf("edit %v", next)
 	}
@@ -266,7 +266,7 @@ func TestDesiredEdits(t *testing.T) {
 		t.Fatalf("spec %s", spec)
 	}
 	// A cron that never fires leaves no timer.
-	if gone, _, changed := sc.Desired(ns, sc.Job{Name: "report", Cron: "0 0 30 2 *"}, now, cur); gone != nil || !changed {
+	if gone, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 0 30 2 *"}, now, cur); gone != nil || !changed {
 		t.Fatalf("never %v %v", gone, changed)
 	}
 }

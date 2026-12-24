@@ -1,0 +1,75 @@
+package bitbucket_test
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension/inproc"
+	"github.com/open-conduit/open-conduit/extensions/bitbucket"
+	"github.com/open-conduit/open-conduit/extensions/bitbucket/bitbuckettest"
+	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// idleStore is a store the test never reads.
+type idleStore struct{ storage.Store }
+
+// Each configure leaves registered the entries it names, and no other. A
+// managed webhook follows an entry moved to another scope, rather than a
+// second one being made, and isn't checked for one that is gone (#1286).
+func TestRegisteredEntriesFollowTheConfig(t *testing.T) {
+	fake := bitbuckettest.New("acme/app", "me@example.com", "bt")
+	defer fake.Close()
+	x := bitbucket.New()
+	var code string
+	if err := x.Start(context.Background(), inproc.Host{Store: idleStore{}, Report: func(c string) { code = c }, Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
+		return map[string]string{"token": "bt", "hook": "s3cret"}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	conn := &protocol.ConnectionEntry{ID: "bb", Type: bitbucket.Type, Config: json.RawMessage(`{"api_url":"` + fake.URL() + `","username":"me@example.com"}`), Secrets: []string{"token"}}
+	at := func(scope, name, namespace, more string) protocol.ConfigEntry {
+		return protocol.ConfigEntry{ScopeID: scope, Type: bitbucket.Type, Name: name, Connection: conn, Secrets: []string{"hook"},
+			Config: json.RawMessage(`{"namespace":"` + namespace + `","scope":"` + scope + `","repo":"acme/app","webhook_secret":"hook","manage_webhook":true` + more + `}`)}
+	}
+	unconnected := at("eng", "broken", "bitbucket/broken", "")
+	unconnected.Connection = nil
+	const public = "https://hooks.example.test"
+	for _, step := range []struct {
+		name    string
+		entries []protocol.ConfigEntry
+		want    string // the sources, and the webhooks the repository then has
+		hooks   string
+		code    string
+	}{
+		{"two entries and one that can't register", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", ""), at("web", "b", "bitbucket/b", ""), unconnected}, "bitbucket/eng/a=bitbucket/a bitbucket/web/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/web/b", "bitbucket_connection_required"},
+		{"moved to another scope", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", ""), at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", ""},
+		{"changed in place", []protocol.ConfigEntry{at("eng", "a", "bitbucket/a", `,"reconcile_seconds":60`), at("ops", "b", "bitbucket/b", "")}, "bitbucket/eng/a=bitbucket/a bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", "restart_required"},
+		{"one removed", []protocol.ConfigEntry{at("ops", "b", "bitbucket/b", "")}, "bitbucket/ops/b=bitbucket/b", "/bitbucket/eng/a /bitbucket/ops/b", ""},
+		{"every one removed", nil, "", "/bitbucket/eng/a /bitbucket/ops/b", ""},
+	} {
+		x.Configure(context.Background(), protocol.ConfigureParams{Entries: step.entries, PublicURL: public})
+		if code != step.code {
+			t.Fatalf("%s: reported %q, want %q", step.name, code, step.code)
+		}
+		var got []string
+		for _, s := range x.Sources() {
+			got = append(got, s.Name+"="+s.Source.Namespace)
+		}
+		if strings.Join(got, " ") != step.want {
+			t.Fatalf("%s: registered %v, want %s", step.name, got, step.want)
+		}
+		if err := x.Tasks()[0].Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if hooks := strings.ReplaceAll(strings.Join(fake.HookURLs(), " "), public, ""); hooks != step.hooks {
+			t.Fatalf("%s: webhooks %q, want %q", step.name, hooks, step.hooks)
+		}
+	}
+	if c := x.Checks()[0].Run(context.Background(), protocol.CheckConfig{}); c.Code != "not_configured" {
+		t.Fatalf("doctor once every entry is removed: %+v", c)
+	}
+}

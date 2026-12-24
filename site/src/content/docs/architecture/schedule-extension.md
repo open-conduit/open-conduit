@@ -103,6 +103,7 @@ On an apply:
 - Changing a job's timing runs an interval job at once.
   A timed job runs its latest slot if that is less than six hours old and hasn't run, and otherwise waits.
   Changing its other triggers leaves the timer alone.
+- Moving an entry to another scope under its `namespace` takes along the jobs that have never run, each with its next slot.
 - Removing a job cancels its timer.
   A run already going carries on, and late triggers run nothing.
 - A disabled scope's timers are kept, and what is due runs when it is enabled again.
@@ -139,7 +140,9 @@ Running without webhooks (`--no-tunnel`, no listener) affects only the last two.
 ## Operation
 
 Doctor's `schedule` check lists each job's next slot and its event and webhook triggers, and warns when a timer or trigger fails.
-`restart_required` means a namespace moved to another entry, which needs a restart.
+`job_work_in_other_scope` means the entry moved to another scope after the job had run.
+The job's Work holds its history and stays in the old scope, so nothing runs the job in the new one.
+Give the entry a new `namespace` there, and its jobs start afresh.
 `causal_rejected` means the [causal limits](../runtime-semantics/#causal-bounds-and-rejection-evidence) refused a trigger.
 
 ## Job runs

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -72,7 +73,7 @@ type Extension struct {
 	mu         sync.Mutex
 	entries    []Entry // the last configure's, enabled scopes' and disabled ones'
 	public     string
-	sources    map[string]*source // by namespace, for the daemon's lifetime
+	sources    map[string]*source // by namespace, the enabled entries'
 	lastEnsure time.Time
 	codes      map[string]string // by task
 	// jobs are the job Works' IDs as of jobsAt (jobWorksInTx).
@@ -152,8 +153,8 @@ func (x *Extension) Start(_ context.Context, h inproc.Host) error {
 	return nil
 }
 
-// Configure takes the generation's entries and reconciles the timers with
-// them at once.
+// Configure takes the generation's entries, makes the registered sources the
+// enabled ones', and reconciles the timers with them at once.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	var entries []Entry
 	add := func(es []protocol.ConfigEntry, enabled bool) {
@@ -172,8 +173,30 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	add(p.Disabled, false)
 	x.mu.Lock()
 	x.entries, x.public = entries, p.PublicURL
+	x.registerLocked()
 	x.mu.Unlock()
 	x.ensure(ctx, true)
+}
+
+// registerLocked keeps the registration of each enabled entry named as
+// before, whose ingress reads its current settings, and registers the rest.
+// An entry that was removed, or moved to another scope, name or namespace,
+// is let go.
+func (x *Extension) registerLocked() {
+	registered := x.sources
+	x.sources = map[string]*source{}
+	for _, e := range x.entries {
+		ns := e.Settings.Namespace
+		if !e.Enabled || x.sources[ns] != nil {
+			continue
+		}
+		name := Type + "/" + string(e.Scope) + "/" + e.name
+		if prev := registered[ns]; prev != nil && prev.name == name {
+			x.sources[ns] = prev
+			continue
+		}
+		x.sources[ns] = &source{name: name, scope: e.Scope, namespace: ns, ingress: NewIngress(ns, x.settings(ns), x.now)}
+	}
 }
 
 // settings reads an entry's settings from the current generation, so job
@@ -191,29 +214,10 @@ func (x *Extension) settings(namespace string) func() (Settings, bool) {
 	}
 }
 
-// Sources are the enabled entries' webhook ingresses. A registration is
-// immutable for the daemon's lifetime, so a namespace that moved to another
-// entry needs a restart.
+// Sources are the enabled entries' webhook ingresses.
 func (x *Extension) Sources() []inproc.Source {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	restart := false
-	for _, e := range x.entries {
-		if !e.Enabled {
-			continue
-		}
-		name := Type + "/" + string(e.Scope) + "/" + e.name
-		if prev, ok := x.sources[e.Settings.Namespace]; ok {
-			restart = restart || prev.name != name
-			continue
-		}
-		x.sources[e.Settings.Namespace] = &source{name: name, scope: e.Scope, namespace: e.Settings.Namespace, ingress: NewIngress(e.Settings.Namespace, x.settings(e.Settings.Namespace), x.now)}
-	}
-	x.codes["sources"] = ""
-	if restart {
-		x.codes["sources"] = "restart_required"
-	}
-	x.reportLocked()
 	out := make([]inproc.Source, 0, len(x.sources))
 	for _, s := range x.sources {
 		out = append(out, inproc.Source{Name: s.name, Source: extension.Source{Namespace: s.namespace, ScopeID: s.scope}, Ingress: s.ingress})
@@ -324,14 +328,10 @@ func (x *Extension) planTimers(ctx context.Context) (inproc.TaskPlan, error) {
 // success never clears another's failure.
 func (x *Extension) report(task, code string) {
 	x.mu.Lock()
+	defer x.mu.Unlock()
 	x.codes[task] = code
-	x.reportLocked()
-	x.mu.Unlock()
-}
-
-func (x *Extension) reportLocked() {
 	var codes []string
-	for _, task := range []string{"timers", "deliveries", "runs", "sources"} {
+	for _, task := range []string{"timers", "deliveries", "runs"} {
 		if c := x.codes[task]; c != "" {
 			codes = append(codes, c)
 		}
@@ -471,6 +471,14 @@ func (x *Extension) translateDeliveries(ctx context.Context, entries map[domain.
 					if !j.Matches(delivery) {
 						continue
 					}
+					if other, err := workElsewhere(tx, scope, s.Namespace, j.Name); err != nil {
+						return err
+					} else if other != "" {
+						// The host would refuse the trigger, and the
+						// whole pass with it.
+						codes = append(codes, codeWorkElsewhere)
+						continue
+					}
 					trigger := EventTrigger(s.Namespace, j, delivery, a.Event)
 					trigger.ReceivedAt = now
 					if _, _, err := x.h.AcceptDerivedInTx(tx, scope, a.Event.ID, trigger); errors.Is(err, inproc.ErrCausalLimit) {
@@ -508,12 +516,20 @@ func (x *Extension) publishRuns(ctx context.Context, limit int) (int, []string, 
 	var published int
 	var codes []string
 	now := x.now()
+	// The host takes no Event into a scope without an enabled entry, and
+	// would refuse the whole pass for one. A run that ends in such a scope is
+	// announced once the scope has an enabled entry again.
+	open := map[domain.ID]bool{}
+	for _, e := range x.snapshot() {
+		open[e.Scope] = open[e.Scope] || e.Enabled
+	}
 	err := x.h.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		published, codes = 0, nil
 		works, err := x.jobWorksInTx(tx, now)
 		if err != nil {
 			return err
 		}
+		works = slices.DeleteFunc(works, func(w domain.Work) bool { return !open[w.ScopeID] })
 		ended, err := endedRunsInTx(tx, works, now, limit)
 		if err != nil {
 			return err
@@ -608,15 +624,27 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 		return check
 	}
 	var timers map[domain.ID]domain.Timer
+	var elsewhere map[domain.ID]domain.ID // by timer ID, the other scope that has the job's Work
 	_ = x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
-		timers = map[domain.ID]domain.Timer{}
+		timers, elsewhere = map[domain.ID]domain.Timer{}, map[domain.ID]domain.ID{}
 		all, err := tx.ListTimers()
+		if err != nil {
+			return err
+		}
 		for _, t := range all {
 			timers[t.ID] = t
 		}
-		return err
+		for _, e := range entries {
+			for _, j := range e.Settings.Jobs {
+				id := domain.ID(TimerID(e.Settings.Namespace, j.Name))
+				if elsewhere[id], err = workElsewhere(tx, e.Scope, e.Settings.Namespace, j.Name); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
-	for _, task := range []string{"timers", "deliveries", "sources"} {
+	for _, task := range []string{"timers", "deliveries"} {
 		if code := x.code(task); code != "" && check.Status == inproc.CheckOK {
 			check.Status, check.Code = inproc.CheckWarn, code
 		}
@@ -627,8 +655,16 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 	for _, e := range entries {
 		for _, j := range e.Settings.Jobs {
 			item := e.Settings.Namespace + ": job " + j.Name
+			id := domain.ID(TimerID(e.Settings.Namespace, j.Name))
+			if other := elsewhere[id]; other != "" {
+				if check.Status == inproc.CheckOK {
+					check.Status, check.Code = inproc.CheckWarn, codeWorkElsewhere
+				}
+				check.Items = append(check.Items, item+": never runs here, because its Work is in scope "+string(other)+"; give the entry a namespace of its own in this scope")
+				continue
+			}
 			var triggers []string
-			if t, ok := timers[domain.ID(TimerID(e.Settings.Namespace, j.Name))]; ok && j.Recurring() {
+			if t, ok := timers[id]; ok && j.Recurring() {
 				triggers = append(triggers, "next "+t.FireAt.UTC().Format(time.RFC3339))
 			} else if j.Recurring() {
 				triggers = append(triggers, "timer pending")
