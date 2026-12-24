@@ -59,12 +59,35 @@ func (d *daemon) preserveBeforeUpgrade(ctx context.Context) error {
 		return nil
 	}
 	defer prior.Close()
-	stored := prior.Stored()
+	// The state is this daemon's to raise from here: no other instance is
+	// live on it.
+	if err := d.door.open(); err != nil {
+		return err
+	}
+	stored, writes := prior.Stored(), c.backend.Writes()
+	upgrading := func() {
+		d.log.Info("upgrading the database", "record_format", stored.Records, "to_record_format", writes.Records, "schema", stored.Schema, "to_schema", writes.Schema)
+		d.starting("upgrading the database", 0, nil)
+		d.upgrading = d.now()
+	}
 	if d.o.NoUpgradeBundle {
 		d.log.Warn("starting on an older database without a pre-upgrade bundle, as --no-upgrade-bundle asks: going back to the older binary will need a bundle taken earlier", "record_format", stored.Records, "schema", stored.Schema)
+		upgrading()
 		return prior.Close()
 	}
+	// What isn't a file here can't be sized: say no total rather than a
+	// wrong one.
+	size, whole := bundleSize(d.o.StateDir, c)
+	if !whole {
+		size = 0
+	}
+	began := d.now()
+	d.starting("taking the bundle that makes going back possible", size, func() int64 { return stagedSize(d.o.BackupDir) })
+	d.log.Info("taking a pre-upgrade bundle before the database is upgraded: the daemon answers once it is kept and verified", "record_format", stored.Records, "to_record_format", writes.Records, "bytes_about", size, "backup_dir", d.o.BackupDir)
 	path, created, err := d.takeUpgradeBundle(ctx, c.name, prior)
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("stopped before the pre-upgrade bundle was kept: the database is unchanged, and the next start takes the bundle again: %w", ctx.Err())
+	}
 	if err != nil {
 		return fmt.Errorf("not starting: this binary would upgrade the database from record format %d, schema %d, and the bundle that makes going back possible could not be taken (backup directory %s): %w. The database is unchanged. Fix that, or run serve --no-upgrade-bundle once to go ahead without a way back", stored.Records, stored.Schema, d.o.BackupDir, err)
 	}
@@ -90,8 +113,9 @@ func (d *daemon) preserveBeforeUpgrade(ctx context.Context) error {
 			return err
 		}
 	}
-	d.log.Info("pre-upgrade bundle kept", "path", path, "record_format", stored.Records, "schema", stored.Schema, "bytes", treeSize(path))
+	d.log.Info("pre-upgrade bundle kept", "path", path, "record_format", stored.Records, "schema", stored.Schema, "bytes", treeSize(path), "took", d.now().Sub(began).Round(time.Millisecond))
 	d.pruneUpgradeBundles()
+	upgrading()
 	return prior.Close()
 }
 
@@ -105,11 +129,7 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 	if err := os.MkdirAll(d.o.BackupDir, 0o700); err != nil {
 		return "", false, err
 	}
-	if stale, err := filepath.Glob(filepath.Join(d.o.BackupDir, ".conduit-snapshot-*")); err == nil {
-		for _, p := range stale {
-			_ = os.RemoveAll(p)
-		}
-	}
+	clearStages(d.o.BackupDir)
 	_, files, err := openArtifacts(ctx, d.o.StateDir)
 	if err != nil {
 		return "", false, fmt.Errorf("artifacts: %w", err)
@@ -137,7 +157,9 @@ func (d *daemon) takeUpgradeBundle(ctx context.Context, backendName string, prio
 		return "", false, err
 	}
 	within := d.upgradeVerifyDir()
-	if err := verifyUpgradeBundle(ctx, stage, within, backendName, now); err != nil {
+	d.starting("verifying the bundle that makes going back possible", 0, nil)
+	d.log.Info("verifying the pre-upgrade bundle", "bytes", treeSize(stage))
+	if err := verifyUpgradeBundle(ctx, stage, within, now); err != nil {
 		return "", false, fmt.Errorf("verifying it by restoring it into %s: %w", within, err)
 	}
 	staged, err := backup.Inspect(stage)
@@ -186,26 +208,19 @@ func (d *daemon) upgradeVerifyDir() string {
 	return d.o.BackupDir
 }
 
-// verifyUpgradeBundle restores the bundle into a private directory within
-// dir, as backup verify does. The bundle was made here a moment ago, so it is
-// checked for being whole, not for who signed it.
-//
-// A backend whose state is on a server has no private place to restore to, so
-// its bundle is checked as a restore checks it, with the snapshot read and not
-// restored.
-func verifyUpgradeBundle(ctx context.Context, bundle, dir, backendName string, now time.Time) error {
+// verifyUpgradeBundle checks the bundle as a restore would, in a private
+// directory within dir: its database is copied, verified, opened and raised,
+// and every artifact and archived Event it needs is read back against its
+// digest. Nothing is kept, so nothing is imported. The bundle was made here a
+// moment ago, so it is checked for being whole, not for who signed it.
+func verifyUpgradeBundle(ctx context.Context, bundle, dir string, now time.Time) error {
 	tmp, err := os.MkdirTemp(dir, upgradeVerifyPrefix)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(tmp)
-	dest := filepath.Join(tmp, "state")
-	inDirectory, err := restoresIntoDirectory(ctx, backendName, dest)
-	if err != nil {
-		return err
-	}
-	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: !inDirectory}
-	return backup.Restore(ctx, bundle, dest, backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
+	target := backup.Target{Artifacts: artifacts.Backend, EventArchive: sqlite.ArchiveBackend, CheckOnly: true}
+	return backup.Restore(ctx, bundle, filepath.Join(tmp, "state"), backup.Trust{}, now, retentionExpired, restoreBackends, target, recordChoice)
 }
 
 // upgradeBundles are the pre-upgrade bundles in dir, oldest first, with their

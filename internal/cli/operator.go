@@ -320,6 +320,8 @@ func (o *operator) emit(v any, err error) int {
 		var api *client.Error
 		if nr, ok := daemonDown(err); ok {
 			fmt.Fprintf(o.errOut, "open-conduit: %s\n", nr)
+		} else if message, ok := client.Starting(err); ok {
+			fmt.Fprintf(o.errOut, "open-conduit: %s\n", message)
 		} else if errors.As(err, &api) {
 			fmt.Fprintf(o.errOut, "open-conduit: %s\n", api.Error())
 		} else {

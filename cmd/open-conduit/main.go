@@ -41,9 +41,15 @@ var updater = func() *upgrade.Updater {
 
 // webUpdates are the web view's release check and the service it restarts
 // after the daemon installs one, unless updates are off.
-func webUpdates(o web.Options, off bool) web.Options {
+func webUpdates(o web.Options, off bool, stateDir string) web.Options {
 	if off {
 		return o
+	}
+	o.FirstStart = func(ctx context.Context, r upgrade.Release) string {
+		if f := bootstrap.FirstStart(ctx, stateDir, r.Formats); f != nil {
+			return f.Notice()
+		}
+		return ""
 	}
 	o.Updates, o.Service = updater, cli.NewServiceControl(cli.SystemServiceHost(), os.Getenv)
 	return o
@@ -85,6 +91,14 @@ func main() {
 	// run`).
 	if len(os.Args) > 2 && os.Args[1] == "remote" && os.Args[2] == "run" {
 		os.Exit(ssh.RunHelper(os.Args[3:], ssh.HelperOptions{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}))
+	}
+	// The release publishes what its binaries store state at (.goreleaser.yaml).
+	if len(os.Args) == 3 && os.Args[1] == "record-formats" {
+		if err := bootstrap.WriteRecordFormats(os.Args[2]); err != nil {
+			fmt.Fprintf(os.Stderr, "open-conduit: record-formats: %s\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 	// This binary serves the host-run packages, so discovery reads their
 	// manifests in process.
@@ -214,7 +228,7 @@ func serveWeb(r cli.WebRequest) error {
 		_, err = fmt.Fprintf(r.Out, "%s\nor, if your browser does not resolve *.localhost (%s):\n%s\n", urls[0], web.AddressWarning, urls[1])
 		return err
 	}
-	srv, err := web.New(r.Client, webUpdates(web.Options{Addr: r.Addr, Host: r.Host, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.SignIn), SubjectHeader: r.SubjectHeader, Name: r.Name, PortalURL: r.PortalURL, PortalLabel: r.PortalLabel, ThemeDomain: r.ThemeDomain, NoShell: r.NoShell, BarScript: r.BarScript}, r.NoUpdates))
+	srv, err := web.New(r.Client, webUpdates(web.Options{Addr: r.Addr, Host: r.Host, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.SignIn), SubjectHeader: r.SubjectHeader, Name: r.Name, PortalURL: r.PortalURL, PortalLabel: r.PortalLabel, ThemeDomain: r.ThemeDomain, NoShell: r.NoShell, BarScript: r.BarScript}, r.NoUpdates, r.StateDir))
 	if err != nil {
 		return err
 	}
@@ -268,7 +282,7 @@ func runDaemonWeb(ctx context.Context, r cli.ServeRequest) error {
 	if err != nil {
 		return err
 	}
-	srv, err := web.New(c, webUpdates(web.Options{Addr: r.WebAddr, Host: r.WebHost, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.WebSignIn), SubjectHeader: r.WebSubjectHeader, Name: r.WebName, PortalURL: r.WebPortalURL, PortalLabel: r.WebPortalLabel, ThemeDomain: r.WebThemeDomain, NoShell: r.WebNoShell, BarScript: r.WebBarScript}, r.NoUpdates))
+	srv, err := web.New(c, webUpdates(web.Options{Addr: r.WebAddr, Host: r.WebHost, NewKey: cli.NewKey, SignIn: &in, SaveSignIn: saveSignIn(r.WebSignIn), SubjectHeader: r.WebSubjectHeader, Name: r.WebName, PortalURL: r.WebPortalURL, PortalLabel: r.WebPortalLabel, ThemeDomain: r.WebThemeDomain, NoShell: r.WebNoShell, BarScript: r.WebBarScript}, r.NoUpdates, r.StateDir))
 	if err != nil {
 		return err
 	}

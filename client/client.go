@@ -349,6 +349,20 @@ type Error struct {
 	Details   []Detail `json:"details,omitempty"`
 }
 
+// CodeStarting is the Code of every answer from a daemon that holds its state
+// but doesn't serve yet; Message says what it is doing and for how long.
+const CodeStarting = "starting"
+
+// Starting is what a daemon that is still starting said it is doing, when err
+// is its answer.
+func Starting(err error) (string, bool) {
+	var e *Error
+	if errors.As(err, &e) && e.Code == CodeStarting {
+		return e.Message, true
+	}
+	return "", false
+}
+
 func (e *Error) Error() string {
 	s := fmt.Sprintf("%d %s: %s", e.Status, e.Code, e.Message)
 	for _, d := range e.Details {

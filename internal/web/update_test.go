@@ -173,3 +173,26 @@ func TestUpdatePageLeavesHomebrewToBrew(t *testing.T) {
 		t.Fatal("homebrew page")
 	}
 }
+
+// A release whose first start takes a while says so before it is installed and
+// while it restarts, when the view can't answer.
+func TestUpdatePageWarnsOfASlowFirstStart(t *testing.T) {
+	u := &fakeUpdates{latest: upgrade.Release{Version: "1.0.0"}}
+	_, s, h := updateSetup(t, u, nil)
+	said := "Its first start takes a backup."
+	s.opts.FirstStart = func(_ context.Context, r upgrade.Release) string {
+		if r.Version != "1.0.0" {
+			t.Errorf("asked about %q", r.Version)
+		}
+		return said
+	}
+	for _, path := range []string{"/update", "/update?restarting=1.0.0"} {
+		if body := do(h, "GET", path, nil, s).Body.String(); !strings.Contains(body, said) {
+			t.Fatalf("%s doesn't warn", path)
+		}
+	}
+	said = ""
+	if body := do(h, "GET", "/update?restarting=1.0.0", nil, s).Body.String(); strings.Contains(body, "first start") {
+		t.Fatal("warned of an ordinary start")
+	}
+}

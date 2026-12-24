@@ -77,6 +77,8 @@ open-conduit upgrade           # install it
 
 `upgrade` downloads the latest release for this machine, verifies the signature on the release's `checksums.txt` (made by the release workflow on `main`; no `cosign` needed), checks the archive against that list and replaces `open-conduit`, the `os` beside it and the bundled `extensions/` directory, wherever they are installed. Packages you installed yourself, in the config directory, are left alone. If the [background service](/open-conduit/guides/background-service/) is running, it then restarts it on the new version; pass `--no-restart` to leave that to you. A daemon you started with `open-conduit serve` keeps the old version until you restart it. If the signature is missing or doesn't verify, nothing is installed. `--version 2.0.0` installs a particular release; one from before v1.15.0 has no signature, and needs `--allow-unsigned` as well to install on its checksum alone.
 
+When a release changes the stored record format, `upgrade` and `upgrade --check` say so first. The daemon's first start on it then takes and verifies a backup before it answers, which can take a few minutes on a large database. `open-conduit service status` says how it is getting on; don't restart it meanwhile ([the bundle taken before an upgrade](/open-conduit/architecture/recovery/#the-bundle-taken-before-an-upgrade)).
+
 A Homebrew install belongs to Homebrew: `upgrade` tells you to run `brew upgrade --cask open-conduit` instead.
 
 The web view says when a newer release is out, in the status line along the bottom, and its Update page installs it the same way for an admin (see [the web view](/open-conduit/guides/operating/#the-web-view)).

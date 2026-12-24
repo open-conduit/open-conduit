@@ -6,7 +6,7 @@
   <div class="state-page update-page">
     {{- if $d.Restarting}}
     <h1>Restarting on {{$d.Restarting}}</h1>
-    <p>{{$d.Restarting}} is installed and the background service is restarting on it. This page reloads until the daemon answers with the new version.</p>
+    <p>{{$d.Restarting}} is installed and the background service is restarting on it. This page reloads until the daemon answers with the new version.{{if $d.FirstStart}} If it stops loading, open it again once the first start is done.{{end}}</p>
     {{- else if $d.Newer}}
     <h1>{{$d.Latest.Version}} is out</h1>
     {{- else if $d.Latest.Version}}
@@ -21,6 +21,9 @@
       <dt>Latest release</dt>
       <dd>{{with $d.Latest.Version}}{{.}}{{with $d.Latest.URL}} · <a href="{{.}}" rel="noreferrer" target="_blank">release notes</a>{{end}}{{else}}<span class="quiet">unknown</span>{{end}}</dd>
     </dl>
+    {{- with $d.FirstStart}}
+    <p>{{.}}</p>
+    {{- end}}
     {{- with $d.CheckErr}}<pre class="code-block is-error" role="alert">{{.}}</pre>{{end}}
 
     {{- if and $d.Newer (not $d.Restarting)}}

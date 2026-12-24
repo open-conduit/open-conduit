@@ -325,8 +325,13 @@ func (o *operator) serviceStart(h *ServiceHost) error {
 	} else if err := systemctl(h, "start", systemdUnit); err != nil {
 		return err
 	}
-	if err := o.awaitService(h); err != nil {
+	starting, err := o.awaitService(h)
+	if err != nil {
 		return err
+	}
+	if starting != "" {
+		fmt.Fprintf(o.out, "%s\nfollow it with tail -f %s or open-conduit service status\n", starting, s.Log)
+		return nil
 	}
 	fmt.Fprintf(o.out, "started; follow it with tail -f %s, check it with open-conduit doctor\n", s.Log)
 	return nil
@@ -345,24 +350,34 @@ const serviceStartWait = 30 * time.Second
 // awaitService waits, up to serviceStartWait, for the started service to run
 // and the daemon to answer. On macOS, once the throttle has passed with the
 // service still not running, it asks launchd to start it once more. A daemon
-// that doesn't come up is an error naming the log, never "started".
-func (o *operator) awaitService(h *ServiceHost) error {
+// that doesn't come up is an error naming the log, never "started". One that
+// answers that it is still starting is not an error, and what it says it is
+// doing is returned.
+func (o *operator) awaitService(h *ServiceHost) (starting string, err error) {
 	const step = time.Second
 	kicked := false
 	for waited := time.Duration(0); ; waited += step {
 		s, err := o.serviceQuery(h)
 		if err != nil {
-			return err
+			return "", err
 		}
-		if s.Running && o.daemonAnswers(h) {
-			return nil
+		answers, starting := false, ""
+		if s.Running {
+			answers, starting = o.daemonAnswers(h)
+		}
+		if answers {
+			return "", nil
 		}
 		if waited >= serviceStartWait {
+			// It is at work and says so: a long first start isn't a failed one.
+			if starting != "" {
+				return starting, nil
+			}
 			state := "is not running"
 			if s.Running {
 				state = fmt.Sprintf("runs (pid %d) but does not answer", s.PID)
 			}
-			return fmt.Errorf("the daemon %s after %s; see %s and open-conduit service status", state, serviceStartWait, s.Log)
+			return "", fmt.Errorf("the daemon %s after %s; see %s and open-conduit service status", state, serviceStartWait, s.Log)
 		}
 		if h.GOOS == "darwin" && !s.Running && !kicked && waited > launchdThrottle {
 			kicked = true
@@ -389,18 +404,21 @@ func (h *ServiceHost) alive(pid int) bool {
 	return syscall.Kill(pid, 0) == nil
 }
 
-func (o *operator) daemonAnswers(h *ServiceHost) bool {
+// daemonAnswers reports whether the daemon serves and, when it answers that it
+// is still starting, what it says it is doing.
+func (o *operator) daemonAnswers(h *ServiceHost) (answers bool, starting string) {
 	if h.Answers != nil {
-		return h.Answers()
+		return h.Answers(), ""
 	}
 	c, _, err := o.client()
 	if err != nil {
-		return false
+		return false, ""
 	}
 	cx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, err = c.Health(cx)
-	return err == nil
+	starting, _ = client.Starting(err)
+	return err == nil, starting
 }
 
 func (o *operator) serviceStop(h *ServiceHost) error {
@@ -499,6 +517,9 @@ func (o *operator) serviceStatus(h *ServiceHost) int {
 	fmt.Fprintf(o.out, "installed: %s\nstate:     %s\nlog:       %s\n", s.Path, state, s.Log)
 	if !s.Running {
 		return 3
+	}
+	if _, starting := o.daemonAnswers(h); starting != "" {
+		fmt.Fprintf(o.out, "starting:  %s\n", starting)
 	}
 	return 0
 }

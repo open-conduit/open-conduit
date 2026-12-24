@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/internal/cli/upgrade"
 )
 
 // The offline recovery commands. internal/cli reaches the state directory
@@ -323,7 +324,11 @@ type StateOps struct {
 	// and the shared parts no remaining bundle names.
 	PruneDestination func(ctx context.Context, name string, o PruneOptions) (DestinationPrune, error)
 	Check            func(ctx context.Context, stateDir string) (StateReport, error)
-	RecoverOperator  func(ctx context.Context, stateDir, tokenPath string) error
+	// FirstStart is what the first start of a release storing state at
+	// formats will do to the state in stateDir, nil when that is nothing out
+	// of the ordinary or isn't known.
+	FirstStart      func(ctx context.Context, stateDir string, formats upgrade.Formats) *FirstStart
+	RecoverOperator func(ctx context.Context, stateDir, tokenPath string) error
 	// LastStop reads a stopped daemon's record of its latest stop while
 	// quiescent.
 	LastStop func(ctx context.Context, stateDir string) (LastStop, error)

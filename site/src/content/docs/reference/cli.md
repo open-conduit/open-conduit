@@ -393,7 +393,8 @@ Installs the latest release in place of this open-conduit and the os beside
 it, then restarts the background service so the daemon runs the new version.
 The release's checksums.txt must carry a signature made by its release
 workflow on main, and the archive must match checksums.txt; otherwise
-nothing is installed.
+nothing is installed. When the release changes the stored record format, it
+says how long its first start will take to back up the state.
 
   --check           only say whether a newer release is out
   --version V       install release V (for example 2.0.0) instead of the latest

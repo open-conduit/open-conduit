@@ -16,6 +16,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -109,6 +110,8 @@ type Options struct {
 	// afterUpgradeBundle, in tests, runs between keeping a pre-upgrade bundle
 	// and raising the state it preserved.
 	afterUpgradeBundle func()
+	// startTicks, in tests, replaces the ticker that paces a long start's log.
+	startTicks <-chan time.Time
 	// WebhookAddr enables the webhook listener on this TCP address (for
 	// example 127.0.0.1:8787). Empty falls back to settings.webhooks, and
 	// with neither the daemon is reconcile-only.
@@ -212,8 +215,15 @@ type daemon struct {
 	// timing, recorded once its first pass is done.
 	retaining atomic.Bool
 	// pace spaces out the pieces of a retention pass (housekeeping.go).
-	pace          pacer
-	startup       startupClock
+	pace    pacer
+	startup startupClock
+	// progress is what the start is doing, which door answers with until
+	// serving is set. upgrading is when this start began raising the stored
+	// format, zero when it didn't.
+	progress      startProgress
+	door          *frontDoor
+	serving       atomic.Bool
+	upgrading     time.Time
 	configs       *management.ConfigService
 	resolver      *config.Resolver
 	pipeline      *telemetry.Pipeline
@@ -600,13 +610,36 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// Opening raises the stored format, after which an older binary refuses
 	// the database: a bundle of it as it stands is kept first, once no other
 	// instance is changing it.
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { d.current.Load().server.ServeHTTP(w, r) })
+	d.door = &frontDoor{listen: func() (net.Listener, error) { return management.Listen(lock, o.Socket) }, handler: d.answering(api)}
+	defer d.door.close()
+	d.starting("opening the database", 0, nil)
+	stopReporting := d.reportingStart(ctx)
+	defer stopReporting()
+	// On shared state a live holder may make this a standby, which opens no
+	// listener: there the door opens once the state is this daemon's.
+	if located, err := coordinationOf(o.StateDir); err != nil {
+		return err
+	} else if !located.shared() {
+		if err = d.door.open(); err != nil {
+			return err
+		}
+	}
 	backend, store, err := openServing(ctx, o.StateDir, d.log, o.instanceLease, o.instanceRetry, d.prepareToOpen, func() {
 		d.health.phase.Store(management.PhaseStandby)
+		d.starting("", 0, nil)
 	})
 	if err != nil {
 		return err
 	}
 	defer store.Close()
+	if !d.upgrading.IsZero() {
+		d.log.Info("database upgraded", "took", d.now().Sub(d.upgrading).Round(time.Millisecond))
+	}
+	d.starting("loading the configuration and its packages", 0, nil)
+	if err = d.door.open(); err != nil {
+		return err
+	}
 	d.health.phase.CompareAndSwap(management.PhaseStandby, management.PhaseStarting)
 	// Read again once the state is open: state that isn't shared is read
 	// only here, and a start that waited as a standby may have taken over
@@ -934,22 +967,15 @@ func Serve(ctx context.Context, o Options) (err error) {
 	defer stopLoop()
 	d.ctx = loopCtx
 	d.requestStop = stopLoop
-	listener, err := management.Listen(lock, o.Socket)
-	if err != nil {
-		return err
-	}
 	stopWebhooks, err := d.startWebhooks(loopCtx, snapshot.Settings.Webhooks)
 	if err != nil {
 		return err
 	}
 	defer stopWebhooks()
-	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { d.current.Load().server.ServeHTTP(w, r) })
-	srv := &http.Server{Handler: api, ReadHeaderTimeout: 5 * time.Second}
-	served := make(chan error, 1)
-	go func() { served <- srv.Serve(listener) }()
+	d.serving.Store(true)
+	stopReporting()
 	stopNetwork, err := d.startNetwork(api)
 	if err != nil {
-		_ = srv.Close()
 		return err
 	}
 	defer stopNetwork()
@@ -1000,13 +1026,13 @@ func Serve(ctx context.Context, o Options) (err error) {
 	// release live leases so the next daemon can recover them immediately.
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(shutdown)
+	_ = d.door.srv.Shutdown(shutdown)
 	stopNetwork()
 	d.endpoints.Shutdown(shutdown)
 	stopLoop()
 	d.wg.Wait()
 	d.releaseAll(shutdown)
-	if err := <-served; err != nil && !errors.Is(err, http.ErrServerClosed) && loopErr == nil {
+	if err := <-d.door.served; err != nil && !errors.Is(err, http.ErrServerClosed) && loopErr == nil {
 		loopErr = err
 	}
 	if usage != nil {
