@@ -134,9 +134,10 @@ var (
 
 	_ inproc.Executing = (*Extension)(nil)
 
-	_ extension.RunEnvironment = (*Extension)(nil)
-	_ extension.SetupProbes    = (*Extension)(nil)
-	_ inproc.Playbooker        = (*Extension)(nil)
+	_ extension.RunEnvironment  = (*Extension)(nil)
+	_ extension.SetupProbes     = (*Extension)(nil)
+	_ inproc.Playbooker         = (*Extension)(nil)
+	_ extension.AddressProvider = (*Extension)(nil)
 )
 
 // Executors is the hold executor that runs held issues, a job.
@@ -481,6 +482,35 @@ func (x *Extension) Webhook(path string) http.Handler {
 		}
 	}
 	return nil
+}
+
+// DeliveryAddresses are where GitHub sends each entry's deliveries: its
+// connection's webhook, when the connection names a webhook_secret, and the
+// entry's own, when it does. The secret checks each delivery's signature, so
+// neither URL is one.
+func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddress, error) {
+	var out []extension.DeliveryAddress
+	for _, e := range x.list() {
+		s := e.ingress.Settings()
+		x.own.mu.Lock()
+		shared, st := e.shared, x.own.hooks[s.Namespace]
+		x.own.mu.Unlock()
+		if shared {
+			out = append(out, extension.DeliveryAddress{Source: e.name, Name: "connection", Path: "/" + Type + "/" + e.connection})
+		}
+		if s.WebhookSecret == "" {
+			continue
+		}
+		own := extension.DeliveryAddress{Source: e.name, Path: "/" + e.name}
+		if s.ManageWebhook && !shared {
+			own.Senders = []extension.AddressSender{}
+			if st != nil && st.code == "ok" && st.id != "" {
+				own.Senders = append(own.Senders, extension.AddressSender{ID: st.id})
+			}
+		}
+		out = append(out, own)
+	}
+	return out, nil
 }
 
 // WebhookPaths are the connections' webhook routes: each connection of an

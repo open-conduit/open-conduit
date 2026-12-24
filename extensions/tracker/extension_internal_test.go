@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
@@ -146,5 +147,33 @@ func TestDoctorSaysWhyTheHostRefused(t *testing.T) {
 		if c := x.check(context.Background(), protocol.CheckConfig{}); c.Code != "ok" || slices.ContainsFunc(c.Items, func(i string) bool { return strings.Contains(i, "projection") }) {
 			t.Errorf("%v: doctor on the moved entry before its first pass: %+v", tc.err, c)
 		}
+	}
+}
+
+// An entry with a webhook_secret says where its service sends, and, when its
+// webhook is managed, whether the hook is there.
+func TestAddresses(t *testing.T) {
+	ctx := context.Background()
+	x, _ := acme(t, failingStore{})
+	x.Configure(ctx, protocol.ConfigureParams{Entries: []protocol.ConfigEntry{acmeEntry("eng", "a", "acme/a", "")}, PublicURL: "https://hooks.example.test"})
+	address := func() extension.DeliveryAddress {
+		t.Helper()
+		as, err := x.DeliveryAddresses(ctx)
+		if err != nil || len(as) != 1 || as[0].Source != "acme/eng/a" || as[0].Path != "/acme/eng/a" || as[0].Validate() != nil || x.Webhook("eng/a") == nil {
+			t.Fatalf("addresses: %+v %v", as, err)
+		}
+		return as[0]
+	}
+	if a := address(); a.Senders == nil || len(a.Senders) != 0 {
+		t.Fatalf("before the hook is made: %+v", a.Senders)
+	}
+	if err := x.manageHooks(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a := address(); len(a.Senders) != 1 || a.Senders[0].ID != "hook-1" {
+		t.Fatalf("once it is: %+v", a.Senders)
+	}
+	if got := x.hooks.Senders("acme/a", false); got != nil {
+		t.Fatalf("an unmanaged webhook claims to know: %+v", got)
 	}
 }

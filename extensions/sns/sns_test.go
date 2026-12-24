@@ -183,6 +183,40 @@ func TestTokenComesFirst(t *testing.T) {
 	}
 }
 
+// The entry's address is a secret its listing leaves out, with the topics
+// confirmed for it. Asked for, it is the URL that serves them, worked out
+// from that entry's secret alone.
+func TestAddress(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t)
+	address := func() extension.DeliveryAddress {
+		t.Helper()
+		as, err := e.h.Addresses(ctx)
+		if err != nil || len(as) != 1 || as[0].Source != sns.FixtureSource || !as[0].Secret || as[0].Path != "" || as[0].Senders == nil {
+			t.Fatalf("addresses: %+v %v", as, err)
+		}
+		return as[0]
+	}
+	if a := address(); len(a.Senders) != 0 {
+		t.Fatalf("connected before any topic is: %+v", a.Senders)
+	}
+	revealed, err := e.h.RevealAddress(ctx, sns.FixtureSource, "")
+	if err != nil || revealed != path() {
+		t.Fatalf("revealed %q %v", revealed, err)
+	}
+	if got := e.handle(protocol.WebhookHandleParams{Path: revealed, Body: snstest.Confirmation("SubscriptionConfirmation", "s-1").Body()}).Status; got != http.StatusOK {
+		t.Fatalf("subscribing the address shown: %d", got)
+	}
+	if a := address(); len(a.Senders) != 1 || a.Senders[0].ID != snstest.Topic || !a.Senders[0].Since.Equal(fired) {
+		t.Fatalf("connected: %+v", a.Senders)
+	}
+	for _, other := range [][2]string{{sns.FixtureSource, "x"}, {"sns/other/cloudwatch", ""}} {
+		if got, err := e.h.RevealAddress(ctx, other[0], other[1]); protocol.ErrorCode(err) != protocol.CodeNotFound {
+			t.Errorf("revealed %v: %q %v", other, got, err)
+		}
+	}
+}
+
 // A subscription is confirmed by itself, and doctor and the log say which
 // topic it was; unsubscribing the topic takes it off doctor's list and
 // doesn't subscribe it again.

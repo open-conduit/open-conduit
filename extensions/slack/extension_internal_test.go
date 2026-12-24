@@ -103,3 +103,33 @@ func TestForeignRecordsOnlyWorkUnknownHere(t *testing.T) {
 		t.Fatal("another entry's thread was recorded durably")
 	}
 }
+
+// A receiver http entry says both Request URLs its app needs, the
+// connection's when the connection names the signing secret, and each is
+// one the extension serves. A Socket Mode entry has none.
+func TestAddresses(t *testing.T) {
+	x := New()
+	for _, s := range []*source{
+		{name: "slack/eng/a", connection: "app", shared: true, settings: Settings{Namespace: "slack/A", Receiver: ReceiverHTTP}},
+		{name: "slack/eng/b", connection: "own", settings: Settings{Namespace: "slack/B", Receiver: ReceiverHTTP, SigningSecret: "sign"}},
+		{name: "slack/eng/c", connection: "app", shared: true, settings: Settings{Namespace: "slack/C", Receiver: ReceiverSocket}},
+		{name: "slack/eng/d", connection: "own", settings: Settings{Namespace: "slack/D", Receiver: ReceiverHTTP}},
+	} {
+		x.sources[s.settings.Namespace] = s
+	}
+	as, err := x.DeliveryAddresses(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, a := range as {
+		if err := a.Validate(); err != nil || a.Secret || x.Webhook(strings.TrimPrefix(a.Path, "/slack/")) == nil {
+			t.Errorf("%+v: %v, or not served", a, err)
+		}
+		got = append(got, a.Source+"["+a.Name+"]="+a.Path)
+	}
+	want := "slack/eng/a[events]=/slack/app slack/eng/a[interactivity]=/slack/app/interactivity slack/eng/b[events]=/slack/eng/b slack/eng/b[interactivity]=/slack/eng/b/interactivity"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("addresses\n%s\nwant\n%s", strings.Join(got, " "), want)
+	}
+}

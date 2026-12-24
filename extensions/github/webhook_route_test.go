@@ -55,3 +55,47 @@ func TestEntryWebhookAnswersAMisroute(t *testing.T) {
 		t.Fatalf("recorded %v", items)
 	}
 }
+
+// Each entry says where GitHub sends its deliveries: its connection's
+// webhook, its own, or both, each one the extension serves. A managed
+// webhook says whether the hook is there.
+func TestAddresses(t *testing.T) {
+	x := New()
+	add := func(name string, s Settings, shared bool) {
+		s.Namespace = "github/" + name
+		x.own.entries[s.Namespace] = &entry{name: "github/eng/" + name, scope: "eng", connection: "app", shared: shared, ingress: NewIngress(s, nil, time.Now, IngressOptions{})}
+	}
+	add("both", Settings{Repo: "octo/a", WebhookSecret: "hook"}, true)
+	add("managed", Settings{Repo: "octo/b", WebhookSecret: "hook", ManageWebhook: true}, false)
+	add("polled", Settings{Repo: "octo/c"}, false)
+	list := func() string {
+		t.Helper()
+		as, err := x.DeliveryAddresses(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, a := range as {
+			if err := a.Validate(); err != nil || a.Secret || x.Webhook(strings.TrimPrefix(a.Path, "/github/")) == nil {
+				t.Errorf("%+v: %v, or not served", a, err)
+			}
+			line := a.Source + "[" + a.Name + "]=" + a.Path
+			if a.Senders != nil {
+				line += "<"
+				for _, s := range a.Senders {
+					line += s.ID
+				}
+			}
+			out = append(out, line)
+		}
+		return strings.Join(out, " ")
+	}
+	const both = "github/eng/both[connection]=/github/app github/eng/both[]=/github/eng/both "
+	if got := list(); got != both+"github/eng/managed[]=/github/eng/managed<" {
+		t.Fatalf("before the hook is made: %s", got)
+	}
+	x.own.hooks["github/managed"] = &hook{id: "42", code: "ok"}
+	if got := list(); got != both+"github/eng/managed[]=/github/eng/managed<42" {
+		t.Fatalf("once it is: %s", got)
+	}
+}

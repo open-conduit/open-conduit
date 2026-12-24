@@ -312,3 +312,20 @@ func TestEntryIntervalDefaultsToTheHostsPace(t *testing.T) {
 		t.Fatalf("source intervals %v, want %v", got, want)
 	}
 }
+
+// An entry that takes webhooks says where, which is no secret; one that only
+// reconciles has nowhere to send to.
+func TestAddresses(t *testing.T) {
+	h, _ := harness(t, "client-secret")
+	as, err := h.Addresses(context.Background())
+	if err != nil || len(as) != 1 || as[0].Source != source || as[0].Path != "/"+source || as[0].Secret || as[0].Senders != nil {
+		t.Fatalf("addresses: %+v %v", as, err)
+	}
+	conn := &protocol.ConnectionEntry{ID: "sentry", Type: sentry.Name, Config: json.RawMessage(`{}`), Secrets: []string{sentry.SecretToken}}
+	if _, err := h.Configure(context.Background(), protocol.ConfigureParams{Entries: []protocol.ConfigEntry{{ScopeID: scope, Type: sentry.Name, Name: "errors", Config: json.RawMessage(`{"scope":"` + scope + `","org":"acme"}`), Connection: conn}}}); err != nil {
+		t.Fatal(err)
+	}
+	if as, err := h.Addresses(context.Background()); err != nil || len(as) != 0 {
+		t.Fatalf("reconcile only: %+v %v", as, err)
+	}
+}

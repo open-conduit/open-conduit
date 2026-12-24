@@ -198,6 +198,7 @@ func Build(o Options) *sdk.Extension {
 		sdk.Summary("PagerDuty incidents as Work, with operations to read the incident, add a note and (when allowed) acknowledge it."))
 	ext.Manifest.Provides.Connections = []protocol.TypeDecl{{Type: Name}}
 	ext.Manifest.Provides.Webhooks = true
+	ext.Manifest.Provides.Addresses = true
 	ext.Manifest.Provides.Render = true
 	ext.Manifest.Provides.Schemas = []protocol.SchemaDecl{{Name: "pagerduty.incident", Versions: []int{1}}}
 	ext.IngressType(Name, func(name string) (extension.Ingress, bool) {
@@ -265,6 +266,16 @@ func Build(o Options) *sdk.Extension {
 			return err
 		}
 		return WebhookHandler(secret, push, o.Now), true
+	}
+	// The URL is no secret: each delivery's signature is what is checked.
+	ext.Addresses = func(context.Context, *sdk.Host) ([]extension.DeliveryAddress, error) {
+		var out []extension.DeliveryAddress
+		for _, e := range st.list() {
+			if e.settings.WebhookSecret != "" {
+				out = append(out, extension.DeliveryAddress{Source: e.name, Path: "/" + e.name})
+			}
+		}
+		return out, nil
 	}
 	ext.Render = Render
 	return ext

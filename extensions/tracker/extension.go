@@ -102,6 +102,8 @@ var (
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Checker    = (*Extension)(nil)
 	_ inproc.Playbooker = (*Extension)(nil)
+
+	_ extension.AddressProvider = (*Extension)(nil)
 )
 
 func (x *Extension) Name() string { return x.k.Type }
@@ -318,6 +320,19 @@ func (x *Extension) Webhook(path string) http.Handler {
 		}
 	}
 	return nil
+}
+
+// DeliveryAddresses are the webhook URLs of the entries that name a
+// webhook_secret, which checks each delivery's signature, so the URL is no
+// secret.
+func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddress, error) {
+	var out []extension.DeliveryAddress
+	for _, s := range x.list() {
+		if s.settings.WebhookSecret != "" {
+			out = append(out, extension.DeliveryAddress{Source: s.name, Path: "/" + s.name, Senders: x.hooks.Senders(s.settings.Namespace, s.settings.ManageWebhook)})
+		}
+	}
+	return out, nil
 }
 
 // secret resolves an entry's webhook_secret among its selected secrets.
@@ -584,6 +599,20 @@ func (h *Hooks) ID(ns string) string {
 		return st.id
 	}
 	return ""
+}
+
+// Senders is a namespace's hook as what is connected to its entry's address:
+// nil when the entry's webhook isn't managed, since nobody here can tell.
+func (h *Hooks) Senders(ns string, managed bool) []extension.AddressSender {
+	if !managed {
+		return nil
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if st := h.hooks[ns]; st != nil && st.code == "ok" && st.id != "" {
+		return []extension.AddressSender{{ID: st.id}}
+	}
+	return []extension.AddressSender{}
 }
 
 // Set records a namespace's hook; a failure is retried after a minute.

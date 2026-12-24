@@ -64,6 +64,8 @@ var (
 	_ inproc.Tooled     = (*Extension)(nil)
 	_ inproc.Tasker     = (*Extension)(nil)
 	_ inproc.Checker    = (*Extension)(nil)
+
+	_ extension.AddressProvider = (*Extension)(nil)
 )
 
 func (*Extension) Name() string { return Type }
@@ -272,6 +274,19 @@ func (x *Extension) Webhook(path string) http.Handler {
 		}
 	}
 	return nil
+}
+
+// DeliveryAddresses are the webhook URLs of the entries that name a
+// webhook_secret, which checks each delivery's signature, so the URL is no
+// secret.
+func (x *Extension) DeliveryAddresses(context.Context) ([]extension.DeliveryAddress, error) {
+	var out []extension.DeliveryAddress
+	for _, s := range x.list() {
+		if st := s.src.Settings; st.WebhookSecret != "" {
+			out = append(out, extension.DeliveryAddress{Source: s.name, Path: "/" + s.name, Senders: x.hooks.Senders(st.Namespace, st.ManageWebhook)})
+		}
+	}
+	return out, nil
 }
 
 func (x *Extension) secret(s *source) func(context.Context) (string, error) {
