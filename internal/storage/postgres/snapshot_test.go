@@ -380,3 +380,46 @@ func TestSnapshotOutlastsTheIdleLimit(t *testing.T) {
 		t.Fatalf("a snapshot whose read sat idle past the limit: %v", err)
 	}
 }
+
+// The integrity check reads every table in one transaction and checks the
+// rows as it reads them, so its session sits idle on the server while the
+// check works through rows the server has finished sending: for longer than
+// the idle limit when the state is large and the host slow. The limit must
+// spare it as it spares the snapshot, or the server ends the session and
+// sound state fails its check. The link stalls here in place of a slow
+// host, once the check has asked for a table, until the server has counted
+// the session idle for twice the limit.
+func TestIntegrityCheckOutlastsTheIdleLimit(t *testing.T) {
+	dsn := testDSN(t)
+	ctx := context.Background()
+	location := freshLocation(t)
+	s, err := postgres.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const limit = time.Second
+	defer postgres.SetIdleTimeout(limit)()
+	link := newStallingLink(t, dsn)
+	app := "idle-check-" + schemaOf(t, location)
+	i, err := postgres.Backend.Inspect(ctx, link.through(t, location, app))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer i.Close()
+	link.stallAt(" FROM audit ")
+	checked := make(chan error, 1)
+	go func() { checked <- i.IntegrityCheck(ctx) }()
+	select {
+	case <-link.stalled:
+	case err := <-checked:
+		t.Fatalf("the check ended without reading audit over the link, so nothing stalled it: %v", err)
+	}
+	spared := idlePast(t, dsn, app, 2*limit)
+	link.resume()
+	if err := <-checked; err != nil || !spared {
+		t.Fatalf("a check whose session sat idle past the limit: %v (the server kept its transaction open: %v)", err, spared)
+	}
+}

@@ -39,6 +39,12 @@ func integrityCheck(ctx context.Context, db *sql.DB, schema string) error {
 		return mapError(err)
 	}
 	defer tx.Rollback()
+	// The rows are checked as they are read, so the session sits idle in
+	// its transaction while the check works through each table's last rows,
+	// which the server has already sent.
+	if err = mayIdle(ctx, tx); err != nil {
+		return err
+	}
 	if err = checkShape(ctx, tx, schema); err != nil {
 		return err
 	}
