@@ -1,6 +1,7 @@
 /* Open Conduit — design tokens
    Ground: paper and ink, in rounded sheets. One signal colour, used only for what needs
-   a person. State colours are muted and always paired with a shape. */
+   a person. State colours are muted and always paired with a shape.
+   The docs site imports this file too (site/src/styles/custom.css). */
 
 :root {
   --font-sans: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
