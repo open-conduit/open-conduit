@@ -252,15 +252,60 @@ func matchRoute(t *testing.T, scope domain.Scope, config string, e domain.Accept
 }
 
 func TestParseRoute(t *testing.T) {
-	for _, raw := range []string{``, `{}`, `null`, `{"claim":"issues"}`, `{"claim":"pull_requests"}`, `{"claim":"pull_requests","drafts":true}`, `{"claim":"pull_requests","authors":["dependabot[bot]","renovate[bot]"]}`, `{"claim":"acknowledgements"}`} {
+	for _, raw := range []string{``, `{}`, `null`, `{"claim":"issues"}`, `{"claim":"pull_requests"}`, `{"claim":"pull_requests","drafts":true}`, `{"claim":"pull_requests","authors":["dependabot[bot]","renovate[bot]"]}`, `{"authors":["dependabot[bot]"]}`, `{"claim":"issues","authors":["dependabot[bot]"]}`, `{"claim":"acknowledgements"}`} {
 		if err := gh.ValidateRoute(json.RawMessage(raw)); err != nil {
 			t.Fatalf("%q: %v", raw, err)
 		}
 	}
-	for _, raw := range []string{`{"claim":"prs"}`, `{"claim":"issues","drafts":true}`, `{"label":"x"}`, `{"authors":["dependabot[bot]"]}`, `{"claim":"pull_requests","authors":[""]}`, `{"claim":"pull_requests","authors":["acme/bots"]}`, `{"claim":"acknowledgements","drafts":true}`, `{"claim":"acknowledgements","authors":["mallory"]}`} {
+	for _, raw := range []string{`{"claim":"prs"}`, `{"claim":"issues","drafts":true}`, `{"label":"x"}`, `{"authors":[""]}`, `{"claim":"pull_requests","authors":[""]}`, `{"claim":"pull_requests","authors":["acme/bots"]}`, `{"claim":"acknowledgements","drafts":true}`, `{"claim":"acknowledgements","authors":["mallory"]}`} {
 		if gh.ValidateRoute(json.RawMessage(raw)) == nil {
 			t.Fatalf("%q validated", raw)
 		}
+	}
+}
+
+// An issues route with authors claims only those logins' issues, admitted by
+// name, and the labels still decide. What names no author it leaves to a
+// route without authors, and other Work's news stays on that Work's binding.
+func TestIssuesRouteNamesAuthors(t *testing.T) {
+	scope := scopeWith(t, `{"namespace":"`+ns+`","scope":"eng","repo":"`+repo+`","labels":{"require":["agent"]}}`)
+	const tracker = `{"authors":["Some-Tracker[bot]"]}`
+	issue := func(author, association string, labels ...string) domain.AcceptedEvent {
+		return event(gh.TypeIssueOpen, "issue/1", gh.SchemaIssue, gh.IssuePayload{Repo: repo, Number: 1, State: "open", Labels: labels, Author: author, AuthorType: "Bot", AuthorAssociation: association})
+	}
+	for name, tc := range map[string]struct {
+		config string
+		e      domain.AcceptedEvent
+		reason string // "" when claimed
+	}{
+		"the named bot":                 {tracker, issue("some-tracker[bot]", "NONE", "agent"), ""},
+		"without the required label":    {tracker, issue("some-tracker[bot]", "NONE"), "none of agent"},
+		"with a skip label":             {tracker, issue("some-tracker[bot]", "NONE", "agent", "backlog"), "skip label backlog"},
+		"already claimed":               {tracker, issue("some-tracker[bot]", "NONE", "agent", "agent-in-progress"), "already carries"},
+		"another bot":                   {tracker, issue("other[bot]", "NONE", "agent"), "the issue is by other[bot], not one of this route's authors (Some-Tracker[bot])"},
+		"the team":                      {tracker, issue("alice", "MEMBER", "agent"), "not one of this route's authors"},
+		"the team, on the next route":   {`{}`, issue("alice", "MEMBER", "agent"), ""},
+		"the bot, on the next route":    {`{}`, issue("some-tracker[bot]", "NONE", "agent"), "is NONE on the repository"},
+		"a stranger, on the next route": {`{}`, issue("mallory", "NONE", "agent"), "is NONE on the repository"},
+	} {
+		d := matchRoute(t, scope, tc.config, tc.e, nil)
+		if d.Match != (tc.reason == "") || !strings.Contains(d.Reason, tc.reason) || d.Match && d.Kind != gh.WorkKind {
+			t.Errorf("%s: %+v", name, d)
+		}
+	}
+	claim := event(gh.TypeClaimRequested, "issue/1", "", struct{}{})
+	claim.Event.Source = extension.ActionSource
+	if d := matchRoute(t, scope, tracker, claim, nil); d.Match || !strings.Contains(d.Reason, "without authors") {
+		t.Fatalf("a claim by hand: %+v", d)
+	}
+	held := &domain.Work{ID: "work/h", Kind: gh.WorkKindHeld}
+	released := event(gh.TypeHoldReleased, "issue/1", gh.SchemaHoldReleased, gh.ReleasedPayload{Why: "now"})
+	released.Event.WorkID = held.ID
+	if d := matchRoute(t, scope, tracker, released, held); d.Match || !strings.Contains(d.Reason, "without authors") {
+		t.Fatalf("a held issue's release: %+v", d)
+	}
+	if d := matchRoute(t, scope, `{}`, released, held); !d.Match || d.Deliver != extension.DeliverRoute {
+		t.Fatalf("a held issue's release on the next route: %+v", d)
 	}
 }
 

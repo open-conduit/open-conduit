@@ -39,11 +39,11 @@ const (
 // observes; or acknowledgements, Work for each new issue whose author
 // admit.authors doesn't admit, from the copies an entry with
 // acknowledge_issues observes. Drafts lets a pull_requests route claim draft PRs too; by
-// default a draft is claimed once it is marked ready. Authors limits a
-// pull_requests route to PRs opened by those logins (dependabot[bot],
+// default a draft is claimed once it is marked ready. Authors limits an issues
+// or pull_requests route to what those logins opened (dependabot[bot],
 // renovate[bot]), compared without case, and admits them by name in place
-// of the entry's admit.authors (admit.forks still holds); a PR by anyone
-// else falls through to the next route.
+// of the entry's admit.authors (labels and admit.forks still hold); anyone
+// else's falls through to the next route.
 type RouteConfig struct {
 	Claim   string   `json:"claim,omitempty"`
 	Drafts  bool     `json:"drafts,omitempty"`
@@ -66,8 +66,8 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 	if c.Drafts && c.Claim != TrackPullRequests {
 		return c, errors.New("github route: drafts applies only to claim pull_requests")
 	}
-	if len(c.Authors) > 0 && c.Claim != TrackPullRequests {
-		return c, errors.New("github route: authors applies only to claim pull_requests")
+	if len(c.Authors) > 0 && c.Claim == ClaimAcks {
+		return c, errors.New("github route: authors applies only to claim issues or pull_requests")
 	}
 	for _, a := range c.Authors {
 		if strings.TrimSpace(a) == "" || strings.ContainsAny(a, " \t\n/") {
@@ -75,6 +75,18 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 		}
 	}
 	return c, nil
+}
+
+// authorSkip says why a route that names authors leaves what author opened
+// to the next route ("" when it names them, or names no one).
+func (c RouteConfig) authorSkip(what, author string) string {
+	if len(c.Authors) == 0 || slices.ContainsFunc(c.Authors, func(a string) bool { return strings.EqualFold(a, author) }) {
+		return ""
+	}
+	if author == "" {
+		author = "(unknown)"
+	}
+	return "the " + what + " is by " + author + ", not one of this route's authors (" + strings.Join(c.Authors, ", ") + ")"
 }
 
 // ValidateRoute is the config.Registry validator of a `github` route.
@@ -283,21 +295,42 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	if ownedWork(in) {
 		return r.ownedNews(in), nil
 	}
-	if rc.Claim == TrackPullRequests {
-		return r.matchPull(in, rc), nil
+	var d extension.RouteDecision
+	switch rc.Claim {
+	case TrackPullRequests:
+		d = r.matchPull(in, rc)
+	case ClaimAcks:
+		d = matchAck(in)
+	default:
+		d = r.matchIssue(in, rc)
 	}
-	if rc.Claim == ClaimAcks {
-		return matchAck(in), nil
+	if len(rc.Authors) > 0 && in.Work != nil && d.Match && d.Deliver == extension.DeliverRoute {
+		// News of existing Work doesn't say who opened the issue or PR, so
+		// this route also hears of Work a later route claimed. That Work
+		// stays with the agent it has.
+		d.Deliver = extension.DeliverCurrent
 	}
+	return d, nil
+}
+
+// matchIssue is an issues route: it creates Work for an admitted issue, or
+// one claimed by hand, and selects that Work's input. With authors it leaves
+// what no author can be read from, a claim by hand and a held issue's Work
+// (which HoldRoute claims under admit.authors), to a route without.
+func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.RouteDecision {
+	e := in.Event.Event
 	if in.Work != nil && in.Work.Kind == WorkKindPull {
-		return extension.Skip("a PR's own Work takes input from a pull_requests route"), nil
+		return extension.Skip("a PR's own Work takes input from a pull_requests route")
 	}
 	if in.Work != nil && in.Work.Kind == WorkKindAck {
-		return extension.Skip("an acknowledgement takes input from an acknowledgements route"), nil
+		return extension.Skip("an acknowledgement takes input from an acknowledgements route")
+	}
+	if in.Work != nil && in.Work.Kind == WorkKindHeld && len(rc.Authors) > 0 {
+		return extension.Skip("a held issue's Work takes input from an issues route without authors")
 	}
 	if k := e.CorrelationKey; k != nil {
 		if _, ok := ParseIssueAckKey(k.ExternalID); ok {
-			return extension.Skip("a copy of an issue's opening, for an acknowledgements route"), nil
+			return extension.Skip("a copy of an issue's opening, for an acknowledgements route")
 		}
 	}
 	source := e.Source
@@ -308,58 +341,69 @@ func (r Route) match(_ context.Context, in extension.RouteInput) (extension.Rout
 	if e.Type == TypeClaimRequested {
 		// Only the claim action claims by hand; the key names the entry's issue.
 		if e.Source != extension.ActionSource || e.CorrelationKey == nil {
-			return extension.Skip("a claim comes only from the claim action"), nil
+			return extension.Skip("a claim comes only from the claim action")
 		}
 		if _, generation, ok := ParseIssueKey(e.CorrelationKey.ExternalID); !ok || generation != "" {
-			return extension.Skip("a claim names an issue number"), nil
+			return extension.Skip("a claim names an issue number")
 		}
 		source = e.CorrelationKey.Source
 	}
 	s, ok := settingsFor(in.Scope, source)
 	if !ok {
-		return extension.Skip("no github entry in this scope reads " + source), nil
+		return extension.Skip("no github entry in this scope reads " + source)
 	}
 	if e.CorrelationKey == nil {
-		return extension.Skip("the event names no issue or pull request"), nil
+		return extension.Skip("the event names no issue or pull request")
 	}
 	if e.Type == TypeClaimRequested {
 		// A manual claim overrides the admission labels.
 		// It never feeds existing Work, which already owns the issue.
 		if in.Work != nil {
-			return extension.Skip("the issue already has Work"), nil
+			return extension.Skip("the issue already has Work")
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "claimed by hand"}, nil
+		if len(rc.Authors) > 0 {
+			return extension.Skip("a claim by hand doesn't say who opened the issue; an issues route without authors takes it")
+		}
+		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "claimed by hand"}
 	}
 	if in.Work == nil {
 		if e.Type != TypeIssueOpen || e.Data.Schema != SchemaIssue {
-			return extension.Skip("only an opened issue starts Work"), nil
+			return extension.Skip("only an opened issue starts Work")
 		}
 		var p IssuePayload
 		if json.Unmarshal(e.Data.Data, &p) != nil {
-			return extension.Skip("the issue data is unreadable"), nil
+			return extension.Skip("the issue data is unreadable")
+		}
+		if reason := rc.authorSkip("issue", p.Author); reason != "" {
+			return extension.Skip(reason)
+		}
+		if len(rc.Authors) > 0 {
+			// Admitted by name, whatever their association (a bot's is
+			// NONE); the labels still decide.
+			p.ByConnection = true
 		}
 		if reason := s.issueRefusal(s.Labels, p); reason != "" {
-			return extension.Skip(reason), nil
+			return extension.Skip(reason)
 		}
-		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "an open issue the labels and its author admit"}, nil
+		return extension.RouteDecision{Match: true, Kind: WorkKind, Reason: "an open issue the labels and its author admit"}
 	}
 	switch e.Type {
 	case TypeIssueClosed, TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
-		return extension.RouteDecision{Match: true, Reason: "news for the issue's agent"}, nil
+		return extension.RouteDecision{Match: true, Reason: "news for the issue's agent"}
 	case TypeHoldReleased:
 		if in.Event.Event.WorkID != in.Work.ID {
-			return extension.Skip("released for other Work"), nil
+			return extension.Skip("released for other Work")
 		}
-		return extension.RouteDecision{Match: true, Reason: "the hold ended; the agent starts"}, nil
+		return extension.RouteDecision{Match: true, Reason: "the hold ended; the agent starts"}
 	case TypeCommentHuman, TypeCommentAgent:
-		return r.commentNews(e, s, in.Work), nil
+		return r.commentNews(e, s, in.Work)
 	case TypePullOpen:
 		var p PullPayload
 		if e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && openedBy(p, in.Work.ID) {
-			return ownHistory("a PR this Work opened", true), nil
+			return ownHistory("a PR this Work opened", true)
 		}
 	}
-	return extension.Skip(e.Type + " is not passed to the agent"), nil
+	return extension.Skip(e.Type + " is not passed to the agent")
 }
 
 // githubKind reports whether a Work kind is one of this extension's (an
@@ -497,13 +541,13 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		if p.Draft && !rc.Drafts {
 			return extension.Skip("the PR is a draft; it is claimed once it is marked ready")
 		}
+		if reason := rc.authorSkip("PR", p.Author); reason != "" {
+			return extension.Skip(reason)
+		}
 		if len(rc.Authors) > 0 {
-			if !slices.ContainsFunc(rc.Authors, func(a string) bool { return strings.EqualFold(a, p.Author) }) {
-				return extension.Skip("the PR is by " + p.Author + ", not one of this route's authors (" + strings.Join(rc.Authors, ", ") + ")")
-			}
 			// A login the route names is admitted by name, whatever its
 			// association (a bot's is NONE); a fork is still refused.
-			p.AuthorAssociation, p.ByConnection = "", true
+			p.ByConnection = true
 		}
 		if reason := s.pullRefusal(p); reason != "" {
 			return extension.Skip(reason)

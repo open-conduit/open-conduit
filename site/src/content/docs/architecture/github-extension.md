@@ -45,7 +45,7 @@ A few listed fields need more than a line:
 | --- | --- |
 | `claim` | `issues` (the default), `pull_requests` or `acknowledgements`. |
 | `drafts` | With `pull_requests`, `true` claims draft PRs too. |
-| `authors` | With `pull_requests`, claims only PRs these logins opened, such as `dependabot[bot]`. A PR by anyone else falls through to the next route. Naming a login admits it in place of `admit.authors`; `admit.forks` still holds. |
+| `authors` | With `issues` or `pull_requests`, claims only what these logins opened, such as `dependabot[bot]`. Anyone else's falls through to the next route, so put this route before one without `authors`. Naming a login admits it in place of `admit.authors`; the labels and `admit.forks` still hold. An issue claimed by hand or held by `github-hold` goes to a route without `authors`. |
 
 ### A brokered App
 
