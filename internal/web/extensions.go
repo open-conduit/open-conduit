@@ -13,11 +13,13 @@ import (
 // fields, table, links and action controls, in that order.
 
 // panelView is a panel with what its controls need: the page and the
-// target.
+// target. Own says the panel is from the extension whose page it is on, so
+// the page already says whose it is.
 type panelView struct {
 	client.Panel
 	Page            *page
 	ScopeID, WorkID string
+	Own             bool
 }
 
 // actionView is one action control with its target and page. Back, when
