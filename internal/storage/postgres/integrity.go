@@ -147,8 +147,16 @@ func checkShape(ctx context.Context, tx *sql.Tx, schema string) error {
 			}
 		}
 	}
+	// The index's own catalog row says whether it is unique. Its definition
+	// (pg_indexes.indexdef) says so too, but the server writes a definition
+	// out for every index of this name in the database before it looks at
+	// the schema, and to write one with a predicate it locks the index's
+	// table. Beside another schema's tables being dropped (another
+	// installation on the server) the check then waited for the drop and
+	// failed with "could not open relation".
 	var unique bool
-	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname=$1 AND indexname='one_active_attempt' AND indexdef LIKE 'CREATE UNIQUE INDEX%')`, schema).Scan(&unique); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_index x JOIN pg_class i ON i.oid=x.indexrelid JOIN pg_namespace n ON n.oid=i.relnamespace
+		WHERE n.nspname=$1 AND i.relname='one_active_attempt' AND x.indisunique)`, schema).Scan(&unique); err != nil {
 		return mapError(err)
 	}
 	if !unique {
