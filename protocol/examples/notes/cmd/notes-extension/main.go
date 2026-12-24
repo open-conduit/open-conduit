@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"sync/atomic"
 	"time"
 
 	"github.com/open-conduit/open-conduit/protocol/examples/notes"
@@ -33,12 +32,14 @@ func main() {
 	flag.Parse()
 	protocolOut := os.Stdout
 	os.Stdout = os.Stderr
-	var server atomic.Pointer[sdk.Server]
+	// The server serves from the moment it is made, so a request can be
+	// under way before this has it: what a handler asks of the server
+	// waits until it is here, never answering for a server not yet known.
+	var server *sdk.Server
+	known := make(chan struct{})
 	o := notes.Options{Release: *release, StableIdentity: *stable, Fixture: *fixture, StateDir: func() string {
-		if s := server.Load(); s != nil {
-			return s.StateDir()
-		}
-		return ""
+		<-known
+		return server.StateDir()
 	}}
 	ext := notes.Build(o, func(f notes.Fault) {
 		switch f.Mode {
@@ -54,9 +55,10 @@ func main() {
 		}
 	})
 	notes.SetReenter(func() ([]byte, string, error) {
-		return server.Load().Host().Get(context.Background(), notes.IndexNS, "reentrant")
+		<-known
+		return server.Host().Get(context.Background(), notes.IndexNS, "reentrant")
 	})
-	s := sdk.NewServer(ext, os.Stdin, protocolOut)
-	server.Store(s)
-	<-s.Done()
+	server = sdk.NewServer(ext, os.Stdin, protocolOut)
+	close(known)
+	<-server.Done()
 }

@@ -60,26 +60,35 @@ func Manifest() protocol.Manifest {
 			Checks: []protocol.CheckDecl{{Name: chatcompletions.AuthCheckName, Deep: true}}}}
 }
 
-// executor creates the executor on first use, once the state directory
-// (initialize) and the host (configure) are known.
+// executor creates the executor on first use, once the host has configured
+// the package. Its state directory is the one that Host was given at
+// initialize: the Host serving the package knows it from the first request
+// on, where a pointer to the server, set once the server is already
+// serving, may still be nil when the first run arrives.
 type executor struct {
-	stateDir func() string
-	host     *atomic.Pointer[sdk.Host]
-	once     sync.Once
-	e        *chatcompletions.Executor
-	err      error
+	host *atomic.Pointer[sdk.Host]
+	mu   sync.Mutex
+	e    *chatcompletions.Executor
 }
 
+// get is the executor. A call that comes before configure is refused and
+// leaves nothing behind, so the first call after it makes the executor.
 func (x *executor) get() (*chatcompletions.Executor, error) {
-	x.once.Do(func() {
-		dir, host := x.stateDir(), x.host.Load()
-		if dir == "" || host == nil {
-			x.err = errors.New("chat-completions extension: not initialized")
-			return
-		}
-		x.e, x.err = chatcompletions.New(chatcompletions.Options{Store: sdk.NewStore(host), StateDir: filepath.Join(dir, "chat-completions"), Artifacts: hostArtifacts{x.host}})
-	})
-	return x.e, x.err
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.e != nil {
+		return x.e, nil
+	}
+	host := x.host.Load()
+	if host == nil || host.StateDir() == "" {
+		return nil, errors.New("chat-completions extension: not configured")
+	}
+	e, err := chatcompletions.New(chatcompletions.Options{Store: sdk.NewStore(host), StateDir: filepath.Join(host.StateDir(), "chat-completions"), Artifacts: hostArtifacts{x.host}})
+	if err != nil {
+		return nil, err
+	}
+	x.e = e
+	return e, nil
 }
 
 // hostArtifacts is sdk.Artifacts over the connection's host.
@@ -191,11 +200,10 @@ func (x *executor) maintain(ctx context.Context, _ *sdk.Host) (protocol.TaskRunR
 	return protocol.TaskRunResult{Wake: &protocol.TaskWake{Work: true}}, nil
 }
 
-// Build returns the served extension. stateDir returns the private state
-// directory the host gave at initialize.
-func Build(stateDir func() string) *sdk.Extension {
+// Build returns the served extension.
+func Build() *sdk.Extension {
 	host := &atomic.Pointer[sdk.Host]{}
-	x := &executor{stateDir: stateDir, host: host}
+	x := &executor{host: host}
 	return &sdk.Extension{Manifest: Manifest(),
 		Configure: func(_ context.Context, h *sdk.Host, _ protocol.ConfigureParams) (protocol.ConfigureResult, error) {
 			host.Store(h)
@@ -249,17 +257,9 @@ func Main(args []string) int {
 		}
 		return 0
 	}
-	out := os.Stdout
-	os.Stdout = os.Stderr
-	var server atomic.Pointer[sdk.Server]
-	ext := Build(func() string {
-		if s := server.Load(); s != nil {
-			return s.StateDir()
-		}
-		return ""
-	})
-	s := sdk.NewServer(ext, os.Stdin, out)
-	server.Store(s)
-	<-s.Done()
+	if err := sdk.Serve(Build()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	return 0
 }

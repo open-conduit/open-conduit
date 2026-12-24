@@ -35,7 +35,7 @@ func TestAuthCheck(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
 	t.Cleanup(api.Close)
-	h := sdktest.New(t, chatcompletionsext.Build(func() string { return t.TempDir() }),
+	h := sdktest.New(t, chatcompletionsext.Build(),
 		sdktest.WithBindingSecrets("eng", "good", map[string]string{"key": "sk-good"}),
 		sdktest.WithBindingSecrets("eng", "wrong", map[string]string{"key": "sk-wrong"}))
 	if !slices.ContainsFunc(chatcompletionsext.Manifest().Provides.Checks, func(c protocol.CheckDecl) bool { return c.Name == chatcompletions.AuthCheckName && c.Deep }) {
