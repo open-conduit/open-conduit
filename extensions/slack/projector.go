@@ -556,10 +556,11 @@ func (p *Projector) opened(tx storage.Tx, rec intentRecord) error {
 	return err
 }
 
-// IntentState is an intent's durable record: its state, the posted
-// message's ts, and a refusal's code and what Slack said about it.
+// IntentState is an intent's durable record: its state, the thread it is
+// for, the posted message's ts, and a refusal's code and what Slack said
+// about it.
 type IntentState struct {
-	State, TS, Code, Detail string
+	State, Channel, Thread, TS, Code, Detail string
 }
 
 // Lookup reads an intent's durable record (State is "" when unknown).
@@ -570,7 +571,7 @@ func (p *Projector) Lookup(ctx context.Context, id string) (IntentState, error) 
 		_, e := p.get(tx, intentKey(id), &rec)
 		return e
 	})
-	return IntentState{State: rec.State, TS: rec.TS, Code: rec.Code, Detail: rec.Detail}, err
+	return IntentState{State: rec.State, Channel: rec.Channel, Thread: rec.Thread, TS: rec.TS, Code: rec.Code, Detail: rec.Detail}, err
 }
 
 func replyDeclaration(x domain.Execution) (ReplyDeclaration, bool) {
@@ -579,19 +580,6 @@ func replyDeclaration(x domain.Execution) (ReplyDeclaration, bool) {
 		return d, false
 	}
 	return d, true
-}
-
-// Thread is the thread a Work owns in this projector's namespace.
-func (p *Projector) Thread(w domain.Work) (channel, thread string, ok bool) {
-	for _, k := range w.CorrelationKeys {
-		if k.Source != p.o.Settings.Namespace {
-			continue
-		}
-		if c, t, ok := ParseOwnedKey(k.ExternalID); ok {
-			return c, t, true
-		}
-	}
-	return "", "", false
 }
 
 // worksCursor keys the projector's change cursor: the since of its next
@@ -631,8 +619,7 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 			if string(w.ScopeID) != p.o.Settings.Scope {
 				continue
 			}
-			channel, thread, ok := p.Thread(w)
-			if !ok {
+			if _, _, ok := p.Thread(w); !ok {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -642,7 +629,19 @@ func (p *Projector) outcomeIntents(ctx context.Context) ([]Intent, outcomePass, 
 			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
 			for _, x := range xs {
 				if d, ok := replyDeclaration(x); ok {
-					out = append(out, Intent{ID: "outcome/" + string(x.ID), Work: w.ID, Execution: x.ID, Channel: channel, Thread: thread, Text: d.Text, Broadcast: d.Broadcast, Binding: x.ExecutorBinding,
+					id := "outcome/" + string(x.ID)
+					var rec intentRecord
+					if _, err := p.get(tx, intentKey(id), &rec); err != nil {
+						return err
+					}
+					if rec.State == IntentPosted || rec.State == IntentFailed {
+						continue
+					}
+					channel, thread, _, err := p.threadFor(tx, w, x)
+					if err != nil {
+						return err
+					}
+					out = append(out, Intent{ID: id, Work: w.ID, Execution: x.ID, Channel: channel, Thread: thread, Text: d.Text, Broadcast: d.Broadcast, Binding: x.ExecutorBinding,
 						Feedback: p.o.Settings.AsksFeedback(x.ExecutorBinding)})
 				}
 			}
@@ -732,6 +731,11 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 		}
 		if st.State == IntentPosted || st.State == IntentFailed {
 			continue
+		}
+		if st.State != "" {
+			// Begun for one thread, it is finished there, whichever the
+			// Work acts in by now.
+			in.Channel, in.Thread = st.Channel, st.Thread
 		}
 		done++
 		state, err := p.Deliver(ctx, in)

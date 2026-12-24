@@ -272,11 +272,21 @@ If Slack's answer is lost, or Slack reports a fault of its own, the extension wa
 - **A rate limit or a refused credential** leaves the reply to a later pass.
 - **The same request with different content** is refused as `intent_conflict`.
 
-`slack.reply`, `slack.thread` and `slack.context` act only on the Work's own thread.
+**A reply goes to the thread it answers.**
+Work holds every thread it posted, so a nightly job's one Work holds a thread for each report.
+`slack.reply`, `slack.thread`, `slack.context` and `slack.upload` act only on threads the Work holds:
+
+- A turn that a message led to acts on that message's thread, also when a wait's timeout or a child's result comes in between.
+- Any other turn, such as a job's next slot, acts on the latest thread the Work posted.
+  A conversation acts on its own.
+- `thread_ts` on `slack.reply`, `slack.thread` and `slack.upload` names another.
+  Each message the agent is given says which thread it came from, and a thread the Work doesn't hold is refused as `thread_not_held`.
+
+Prompts, failure replies and the reply an outcome declares follow the same rule.
 
 ## Uploads
 
-`slack.upload` puts a file in the Work's own thread.
+`slack.upload` puts a file in the thread a reply would go to.
 It is off until the entry's `uploads` sets the media types it accepts and, optionally, the largest size.
 
 - **The host checks before anything is sent**: `uploads_off`, `too_large`, `media_type_not_allowed`, or `upload_scope_missing` without `files:write`.
@@ -399,9 +409,8 @@ To claim recent history anyway, set `claim_from`; threads an earlier daemon repl
 - **Real Slack.**
   One short run used a real workspace, over Socket Mode.
   The HTTP receiver, rate limits, `--via slack-cli`, `slack.post`, identities, progress messages and feedback buttons have only been tested against a fake.
-- **Several posted threads.**
-  Work that posts several threads owns them all, but `slack.reply` and `slack.thread` act on the first.
-  A successor answers only the thread whose question opened it.
+- **A successor answers one thread.**
+  Work that posted several threads owns them all while it is open, but its successor answers only the thread whose question opened it.
 - **A name without its marker.**
   If Slack withholds metadata, a message posted under a binding's own name is read as another bot's.
   It is still never input.

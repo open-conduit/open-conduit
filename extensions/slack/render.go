@@ -46,9 +46,15 @@ func RenderEvent(e domain.Event) (string, bool) {
 			}
 			text += "\n\n(Files: " + strings.Join(names, ", ") + ")"
 		}
-		return fmt.Sprintf("### %s by %s (%s%s; reply with `call %s {\"text\": …}`)\n%s", where, who, at, edited, OpReply, text), true
+		return fmt.Sprintf("### %s by %s (%s%s; reply with `%s`)\n%s", where, who, at, edited, replyCall(p.Thread), text), true
 	case TypeMessageRemoved:
 		return "### A message in the thread was deleted", true
 	}
 	return "", false
+}
+
+// replyCall is the call that answers in a thread. It names the thread: a
+// Work may hold several, and a turn have messages from more than one.
+func replyCall(thread string) string {
+	return fmt.Sprintf("call %s {\"thread_ts\": %q, \"text\": …}", OpReply, thread)
 }

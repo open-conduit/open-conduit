@@ -83,12 +83,20 @@ type mdHost struct {
 func newMDHost(t *testing.T, e *slEnv, x *mdExecutor) *mdHost {
 	t.Helper()
 	h := &mdHost{e: e, x: x, leases: map[domain.ID]domain.LeaseRef{}}
-	var err error
+	tools, err := sl.NewTools(sl.ToolsOptions{Store: e.store, Now: e.clock.Now, Sources: func() []sl.Source {
+		return []sl.Source{{Settings: e.settings, Client: e.client, Projector: e.projector}}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if h.belt, err = runtime.NewToolbelt(e.store, e.clock.Now, e.router, runtime.ToolbeltOptions{
 		Grant: func(context.Context, runtime.AttemptState) (runtime.ToolbeltGrant, error) {
-			return runtime.ToolbeltGrant{Operations: []string{extension.Wait, extension.ReadContext}}, nil
+			return runtime.ToolbeltGrant{Operations: append(sl.Operations(), extension.Wait, extension.ReadContext)}, nil
 		},
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.belt.Register(tools.Registration()); err != nil {
 		t.Fatal(err)
 	}
 	if h.sched, err = runtime.NewScheduler(e.store, e.clock.Now, e.router, runtime.SchedulerOptions{Owner: "multiday", LeaseDuration: time.Hour, Generation: "1",

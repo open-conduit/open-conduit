@@ -37,20 +37,19 @@ type asker struct {
 	who  string
 }
 
-// latestBinding is the binding of w's latest attempt ("" before one).
-func latestBinding(tx storage.Tx, w domain.ID) (string, error) {
+// latestAttempt is w's latest attempt (the zero Execution before one).
+func latestAttempt(tx storage.Tx, w domain.ID) (domain.Execution, error) {
 	xs, err := tx.ListExecutions(w)
 	if err != nil {
-		return "", err
+		return domain.Execution{}, err
 	}
-	binding := ""
-	var latest uint32
+	var latest domain.Execution
 	for _, x := range xs {
-		if x.Attempt >= latest {
-			latest, binding = x.Attempt, x.ExecutorBinding
+		if x.Attempt >= latest.Attempt {
+			latest = x
 		}
 	}
-	return binding, nil
+	return latest, nil
 }
 
 // who names the agent asking: its binding's Slack identity, else its
@@ -83,11 +82,11 @@ func (p *Projector) subtree(tx storage.Tx, root domain.Work, f *family) ([]asker
 		if _, _, own := p.Thread(w); own {
 			return nil
 		}
-		binding, err := latestBinding(tx, w.ID)
+		x, err := latestAttempt(tx, w.ID)
 		if err != nil {
 			return err
 		}
-		out = append(out, asker{work: w, who: p.who(w, binding)})
+		out = append(out, asker{work: w, who: p.who(w, x.ExecutorBinding)})
 		kids, err := f.children(w.ID)
 		if err != nil {
 			return err
@@ -214,16 +213,19 @@ func (p *Projector) childPrompts(ctx context.Context) ([]Intent, error) {
 			if !ok {
 				continue
 			}
-			channel, thread, _ := p.Thread(anc)
-			binding, err := latestBinding(tx, w.ID)
+			x, err := latestAttempt(tx, w.ID)
 			if err != nil {
 				return err
 			}
-			ancBinding, err := latestBinding(tx, anc.ID)
+			ancX, err := latestAttempt(tx, anc.ID)
 			if err != nil {
 				return err
 			}
-			hs = append(hs, held{asker{w, p.who(w, binding)}, channel, thread, ancBinding})
+			channel, thread, _, err := p.threadFor(tx, anc, x, ancX)
+			if err != nil {
+				return err
+			}
+			hs = append(hs, held{asker{w, p.who(w, x.ExecutorBinding)}, channel, thread, ancX.ExecutorBinding})
 		}
 		return nil
 	})
