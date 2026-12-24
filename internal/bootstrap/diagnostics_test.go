@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -260,5 +261,92 @@ func TestHeldCode(t *testing.T) {
 		if code := errorCode(err); holdCode(code) != hold {
 			t.Errorf("%v is reported as %s, a hold: %v", err, code, !hold)
 		}
+	}
+}
+
+// stoppable is a runtimetest executor whose attempts can be stopped.
+type stoppable struct {
+	*runtimetest.Executor
+	stops *atomic.Int32
+}
+
+func (s stoppable) Stop(context.Context, domain.ID, uint64) error {
+	s.stops.Add(1)
+	return nil
+}
+
+// TestCancelledAttemptIsNoDiagnostic: Work cancelled while its attempt
+// launches or runs takes the attempt's authority away. The attempt is
+// stopped, and neither logged at WARN nor listed by doctor. The control: a
+// launch that fails by itself is listed, until its Work is cancelled.
+func TestCancelledAttemptIsNoDiagnostic(t *testing.T) {
+	persist := func(r extension.RunRequest) error {
+		return r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
+	}
+	completed := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeCompleted}}
+	for name, c := range map[string]struct {
+		// run is the executor's; cancelled returns once the Work has been.
+		run   func(r extension.RunRequest, cancelled func()) (extension.RunHandle, error)
+		stops int32
+	}{
+		"before its executor has it": {func(r extension.RunRequest, cancelled func()) (extension.RunHandle, error) {
+			cancelled()
+			return nil, persist(r)
+		}, 1},
+		// Nothing says the launch failed, so the runtime's follow-up stops it.
+		"as its launch ends": {func(r extension.RunRequest, cancelled func()) (extension.RunHandle, error) {
+			err := persist(r)
+			cancelled()
+			return &runtimetest.Handle{Result: completed}, err
+		}, 0},
+		"while it runs": {func(r extension.RunRequest, cancelled func()) (extension.RunHandle, error) {
+			return &runtimetest.Handle{WaitFn: func(context.Context) (extension.Result, error) {
+				cancelled()
+				return completed, nil
+			}}, persist(r)
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, f, executor := startFixture(t, runtimetest.Store(t, "direct"), nil)
+			var log bytes.Buffer
+			d.log = slog.New(slog.NewTextHandler(&log, nil))
+			stops := &atomic.Int32{}
+			d.external.executors = map[string]extension.Executor{"fixture": stoppable{executor, stops}}
+			executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+				return c.run(r, func() {
+					if err := d.current.Load().scheduler.Cancel(context.Background(), r.Work.ID); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			arrive(t, f, "a")
+			d.startReady(d.ctx)
+			d.wg.Wait()
+			if check := d.diagnosticsCheck(d.ctx); check.Status != runtime.CheckOK || strings.Contains(log.String(), "level=WARN") {
+				t.Fatalf("a cancel is a problem: %+v\n%s", check, log.String())
+			}
+			if stops.Load() != c.stops {
+				t.Fatalf("stopped %d times, want %d", stops.Load(), c.stops)
+			}
+		})
+	}
+
+	d, f, executor := startFixture(t, runtimetest.Store(t, "direct"), nil)
+	d.external.executors = map[string]extension.Executor{"fixture": stoppable{executor, &atomic.Int32{}}}
+	executor.OnRun = func(context.Context, extension.RunRequest) (extension.RunHandle, error) {
+		return nil, errors.New("no such image")
+	}
+	work := arrive(t, f, "a")
+	d.startReady(d.ctx)
+	d.wg.Wait()
+	if check := d.diagnosticsCheck(d.ctx); len(check.Items) != 1 || !strings.Contains(check.Items[0], "code=executor_failed") {
+		t.Fatalf("control: a failed launch isn't listed: %+v", check)
+	}
+	if err := d.current.Load().scheduler.Cancel(d.ctx, work); err != nil {
+		t.Fatal(err)
+	}
+	d.startReady(d.ctx)
+	if check := d.diagnosticsCheck(d.ctx); len(check.Items) != 0 {
+		t.Fatalf("cancelled Work is still listed: %+v", check)
 	}
 }

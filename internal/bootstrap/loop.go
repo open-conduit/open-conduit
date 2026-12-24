@@ -526,6 +526,7 @@ func (d *daemon) admit(ctx context.Context, c *components) {
 
 func (d *daemon) startReady(ctx context.Context) {
 	order := &runtime.StartOrder{}
+	var live map[domain.ID]bool
 	timed := map[string]bool{}
 	if d.o.DryRun {
 		timed = d.timedKinds()
@@ -534,7 +535,7 @@ func (d *daemon) startReady(ctx context.Context) {
 	// under the writer, so the choice reads a View, off the writer lock,
 	// and the queue once rather than once per Work (#1033).
 	err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) error {
-		order = &runtime.StartOrder{}
+		order, live = &runtime.StartOrder{}, nil
 		// A drain starts nothing. Input stays queued for whichever daemon
 		// next runs on this state.
 		if _, draining, err := runtime.DrainInTx(tx); err != nil || draining {
@@ -543,6 +544,10 @@ func (d *daemon) startReady(ctx context.Context) {
 		works, err := tx.LiveWorks()
 		if err != nil {
 			return err
+		}
+		live = make(map[domain.ID]bool, len(works))
+		for _, w := range works {
+			live[w.ID] = true
 		}
 		if d.o.DryRun {
 			// A dry run starts no scheduled job; its triggers wait.
@@ -562,6 +567,9 @@ func (d *daemon) startReady(ctx context.Context) {
 		return
 	}
 	d.clear("start", "")
+	if live != nil {
+		d.clearFinished(live)
+	}
 	// Idle and held Work is not waiting for a slot: drop whatever its last
 	// start left, so capacity stops counting it and doctor stops listing it.
 	for _, id := range slices.Concat(order.Idle, order.Held) {
@@ -617,6 +625,22 @@ func (d *daemon) startReady(ctx context.Context) {
 	d.mu.Lock()
 	d.behind = behind
 	d.mu.Unlock()
+}
+
+// clearFinished drops the start reports of Work that isn't in live, the Work
+// that hasn't finished: nothing starts it again, which would clear them.
+func (d *daemon) clearFinished(live map[domain.ID]bool) {
+	d.mu.Lock()
+	var finished []domain.ID
+	for key := range d.reported {
+		if id, ok := strings.CutPrefix(key, "start\x00"); ok && id != "" && !live[domain.ID(id)] {
+			finished = append(finished, domain.ID(id))
+		}
+	}
+	d.mu.Unlock()
+	for _, id := range finished {
+		d.clear("start", id)
+	}
 }
 
 // attend holds a claimed attempt from its claim to its end, off the
@@ -719,20 +743,33 @@ func (d *daemon) keepDeadline(ctx context.Context, c *components, ref domain.Lea
 	}
 }
 
-// launchFailed handles an attempt whose launch returned an error. A lost
-// lease leaves it to recovery: with nothing pinned it is relaunched, with
-// a process pinned that process is adopted. Shutdown leaves it for the next
-// daemon. Otherwise the failure is reported, and a launch failure after the
-// claim leaves an uncertain hold until the executor proves the attempt is
-// not running.
+// launchFailed handles an attempt whose launch returned an error. Shutdown
+// leaves it for the next daemon. An attempt ended while it launched (its Work
+// was cancelled, say) lost its authority to that, which is no failure to
+// report. Any other lost lease leaves it to recovery: with nothing pinned it
+// is relaunched, with a process pinned that process is adopted. Otherwise the
+// failure is reported. A launch failure after the claim leaves an uncertain
+// hold until the executor proves the attempt is not running.
 func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, lost <-chan struct{}, err error) {
+	if d.ctx.Err() != nil {
+		return
+	}
+	// A write the launch makes can find the lease gone before a renewal does.
+	leaseLost := errors.Is(err, storage.ErrLeaseLost)
 	select {
 	case <-lost:
-		d.log.Warn("lease lost while launching; leaving the attempt for recovery", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
-		return
+		leaseLost = true
 	default:
 	}
-	if d.ctx.Err() != nil {
+	if leaseLost {
+		if c.scheduler.Adoptable(d.ctx, a.Lease) {
+			d.log.Warn("lease lost while launching; leaving the attempt for recovery", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
+			return
+		}
+		d.log.Info("the attempt ended while it launched", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
+		if stopUncertain(errorCode(err)) {
+			d.confirmStopped(d.ctx, c, a.Lease.ExecutionID, a.Lease.Epoch)
+		}
 		return
 	}
 	if work != "" {
@@ -742,7 +779,7 @@ func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, 
 			cause = runtime.FailureCause(err)
 		}
 		d.report("start", work, code, cause)
-		if code == "executor_failed" || code == "invalid_state" {
+		if stopUncertain(code) {
 			d.confirmStopped(d.ctx, c, a.Lease.ExecutionID, a.Lease.Epoch)
 		}
 		return
@@ -756,6 +793,10 @@ func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, 
 		d.confirmStopped(d.ctx, c, a.Lease.ExecutionID, 0)
 	}
 }
+
+// stopUncertain reports whether a launch that failed with code may have
+// left something running.
+func stopUncertain(code string) bool { return code == "executor_failed" || code == "invalid_state" }
 
 // observe waits for a launched attempt's result under its hold (ctx ends
 // when the lease is lost, and lost is closed then).
@@ -798,14 +839,20 @@ func (d *daemon) observe(ctx context.Context, c *components, a runtime.Attempt, 
 	if d.ctx.Err() != nil {
 		return // shutdown: keep the process for adoption
 	}
-	if errors.Is(err, storage.ErrLeaseLost) && c.scheduler.Adoptable(d.ctx, a.Lease) {
+	switch {
+	case !errors.Is(err, storage.ErrLeaseLost):
+		d.report("observe", a.Lease.ExecutionID, errorCode(err), runtime.FailureCause(err))
+	case c.scheduler.Adoptable(d.ctx, a.Lease):
 		// The lease lapsed (the host slept or stalled past it) but the
 		// attempt still runs and nothing has ended it: Poll's recovery
 		// adopts the process, or already has, so it is left running.
 		d.log.Warn("lease lost; leaving the running attempt for recovery to adopt", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
 		return
+	default:
+		// Something ended it (a cancel, its deadline), and says so in its
+		// history. Only a stop that fails is a problem, reported as one.
+		d.log.Info("the attempt ended while it ran; stopping it", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
 	}
-	d.report("observe", a.Lease.ExecutionID, errorCode(err), runtime.FailureCause(err))
 	d.stopAttempt(d.ctx, c, a.Lease.ExecutionID, a.Lease.Epoch, stopped)
 }
 
