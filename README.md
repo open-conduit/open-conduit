@@ -1,6 +1,6 @@
 # Open Conduit
 
-**Your coding agents finish the job.** Open Conduit turns issues, pull requests, threads and alerts into durable Work that survives waits, restarts and failed runs. Claude Code, a script or a person can run it, with permissions enforced outside the prompt.
+**Turn intelligence into outcomes.** Open Conduit turns whatever happens (an issue, a message, an alert, a schedule) into durable Work, and sees it through with agents, scripts and people.
 
 ***Open Conduit builds itself.*** Its own issues are worked by Open Conduit agents: they post the start comment, open the pull request, fix the red checks and answer the reviews. Of the 508 pull requests merged into this repository by 29 November 2026, 489 came from an agent's `agent/issue-N` branch ([see them](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)).
 
@@ -14,7 +14,7 @@ And around those:
 
 - **One daemon, every source.** GitHub, Linear, Jira, Slack, schedules and webhooks all feed the same core, with one history and one view of everything in flight, in a terminal UI or a browser.
 - **It improves itself.** Agents report what trips them up and log the corrections they are given. A daily triage turns the reports into fixes, and a sweep folds the corrections into your project's rules.
-- **Runs where you run it.** On your own machine it is one daemon that uses your CLI and keyring logins. For a team it runs on a server, with a credential and a role for each person and the web view behind your own sign-in ([Share it with a team](https://open-conduit.github.io/open-conduit/guides/team/)). Its image runs on Kubernetes, ECS or Nomad ([Run it on a cluster](https://open-conduit.github.io/open-conduit/guides/headless/)), and on PostgreSQL a standby on another host takes over when the active daemon goes ([Standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/)). Nothing is hosted for you, and no credential ever sits in the config.
+- **Runs where you want it.** Run it yourself, or use [Open Conduit Cloud](https://openconduit.net/deployment/cloud/). On your own machine it is one daemon that uses your CLI and keyring logins. For a team it runs on a server, with a credential and a role for each person and the web view behind your own sign-in ([Share it with a team](https://open-conduit.github.io/open-conduit/guides/team/)). Its image runs on Kubernetes, ECS or Nomad ([Run it on a cluster](https://open-conduit.github.io/open-conduit/guides/headless/)), and on PostgreSQL a standby on another host takes over when the active daemon goes ([Standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/)). No credential ever sits in the config.
 
 [How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Copilot's coding agent, Claude Code GitHub Actions, Devin, OpenHands, Temporal and n8n.
 
