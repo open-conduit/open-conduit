@@ -38,11 +38,12 @@ const siteTimeout = 10 * time.Minute
 // siteDistrust is the prelude of a script that runs git in a clone the
 // agent may have written ($dir): the git directory pinned to its own .git,
 // and the config that makes git run a program turned off, filter drivers
-// included, as distrust does on the host. Objects a partial clone left out
-// are never fetched: the clone's config says how, and Reconcile, which has
-// no toolbelt, couldn't sign in. g runs git there.
-const siteDistrust = `export GIT_DIR="$dir/.git" GIT_COMMON_DIR="$dir/.git" GIT_WORK_TREE="$dir" GIT_OPTIONAL_LOCKS=0 GIT_PROTOCOL_FROM_USER=0 GIT_NO_LAZY_FETCH=1
-over="-c core.fsmonitor=false -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false -c protocol.allow=never -c protocol.file.allow=always"
+// included, as distrust does on the host. No transport is open (as
+// noTransport), so objects a partial clone left out are never fetched: the
+// clone's config says how, and Reconcile, which has no toolbelt, couldn't
+// sign in. g runs git there.
+const siteDistrust = `export GIT_DIR="$dir/.git" GIT_COMMON_DIR="$dir/.git" GIT_WORK_TREE="$dir" GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETCH=1 ` + noTransport + `
+over="-c core.fsmonitor=false -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false"
 names=$(git config --show-scope --name-only --get-regexp '^filter\.' 2>/dev/null)
 case $? in 0|1) ;; *) echo "git couldn't read the clone's config" >&2; exit 3;; esac
 names=$(printf '%s\n' "$names" | awk -F'\t' '$1!="global" && $1!="system" && $1!="command" {print $2}' | sed 's/^filter\.//; s/\.[^.]*$//' | sort -u)

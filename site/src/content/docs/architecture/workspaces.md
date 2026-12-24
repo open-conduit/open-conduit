@@ -111,7 +111,9 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   If that fails, or git can't say whether there are such commits, the removal fails and is retried as `cleanup_failed`.
   The sweep removes an orphaned clone (no lease) only when it has nothing unpushed.
 - **Host-side git never runs the clone's config.**
-  A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too), every transport but a local path, and fetching objects the clone lacks.
+  A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too), and every transport, so git never fetches objects the clone lacks.
+  Only making a clone opens one, a local path, to fetch from the checkout.
+  The git that serves a removed clone's commits to the checkout has none open either.
   The git directory is pinned to the clone's own `.git`, so a file the agent wrote can't point git at another repository's config.
   Its `status` ignores submodules.
   A filter driver that can't be turned off makes the command fail, which leaves the clone unreadable, and so kept.

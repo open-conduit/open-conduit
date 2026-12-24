@@ -24,6 +24,8 @@ import (
 type fakeSite struct {
 	id   string
 	home string
+	// bin is a directory of programs that come before the machine's.
+	bin  string
 	mu   sync.Mutex
 	down bool
 	gone bool
@@ -62,7 +64,11 @@ func (s *fakeSite) Run(ctx context.Context, cmd extension.SiteCommand) (extensio
 	}
 	c := exec.CommandContext(ctx, cmd.Argv[0], cmd.Argv[1:]...)
 	c.Dir = cmd.Dir
-	c.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + s.home,
+	path := os.Getenv("PATH")
+	if s.bin != "" {
+		path = s.bin + string(os.PathListSeparator) + path
+	}
+	c.Env = append([]string{"PATH=" + path, "HOME=" + s.home,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t"}, cmd.Env...)
 	var stdout, stderr bytes.Buffer
 	c.Stdin, c.Stdout, c.Stderr = bytes.NewReader(cmd.Stdin), &stdout, &stderr
@@ -299,18 +305,23 @@ func TestPartialCloneAtSite(t *testing.T) {
 			if err := os.Rename(f.origin, away); err != nil {
 				t.Fatal(err)
 			}
-			got, err := f.provider.info(context.Background(), f.sites["ssh/one"], r.Dir)
-			if err != nil || !got.valid || exists(ran) {
-				t.Fatalf("info %+v, %v; ran the clone's upload-pack %v", got, err, exists(ran))
+			site := f.sites["ssh/one"]
+			for _, bin := range []string{"", filepath.Dir(oldGit(t, filepath.Join(f.dir, "old")))} {
+				site.bin = bin
+				got, err := f.provider.info(context.Background(), site, r.Dir)
+				if err != nil || !got.valid || exists(ran) {
+					t.Fatalf("git in %q: info %+v, %v; ran the clone's upload-pack %v", bin, got, err, exists(ran))
+				}
+				// Directory listings are left out too with tree:0, so there it
+				// can't say, and the clone is kept as one it can't read.
+				if want := (siteInfo{head: got.head, branch: "agent/work-W1", dirty: 2, valid: true}); filter != "tree:0" && got != want {
+					t.Fatalf("git in %q: info %+v, want %+v", bin, got, want)
+				}
+				if got.kept() == "" {
+					t.Fatal("a clone with a staged rename would be removed")
+				}
 			}
-			// Directory listings are left out too with tree:0, so there it
-			// can't say, and the clone is kept as one it can't read.
-			if want := (siteInfo{head: got.head, branch: "agent/work-W1", dirty: 2, valid: true}); filter != "tree:0" && got != want {
-				t.Fatalf("info %+v, want %+v", got, want)
-			}
-			if got.kept() == "" {
-				t.Fatal("a clone with a staged rename would be removed")
-			}
+			site.bin = ""
 			if err := os.Rename(away, f.origin); err != nil {
 				t.Fatal(err)
 			}
