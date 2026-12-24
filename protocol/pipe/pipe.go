@@ -1,8 +1,13 @@
-// Package pipe writes lines to a process's input without letting a process
-// that has stopped reading hold its writers up. A pipe takes a line only as
-// fast as its reader does, and a write already under way can't be taken
-// back, so each write runs apart from the caller waiting for it: the caller
-// leaves when its context ends, and the line goes on in its turn.
+// Package pipe carries lines between processes without letting one that has
+// gone quiet hold the other up.
+//
+// Writer writes to a process that may have stopped reading. A pipe takes a
+// line only as fast as its reader does, and a write already under way can't
+// be taken back, so each write runs apart from the caller waiting for it:
+// the caller leaves when its context ends, and the line goes on in its turn.
+//
+// Reader waits for a process that may send nothing more, without stopping
+// the rest of its own.
 package pipe
 
 import (
