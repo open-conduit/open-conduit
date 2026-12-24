@@ -26,7 +26,7 @@ INTEGRATION_RUN ?=
 # drill daemon, extension processes) is built the same way.
 RACE_GOFLAGS = -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false -gcflags=modernc.org/memory=-race=false
 # The targets that run tests under -race.
-RACE_TARGETS = test-unit test-unit-packages test-unit-runtime test-integration drill drill-replication test-postgres
+RACE_TARGETS = test-unit test-unit-packages test-unit-runtime test-integration drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills
 $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 # A race-built process sleeps a second as it exits, in case a late report is
 # still coming (GORACE atexit_sleep_ms). Every package's test binary paid
@@ -37,7 +37,7 @@ $(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
 $(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -265,7 +265,26 @@ PGBOUNCER_PIN = sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294
 POSTGRES_IMAGE ?=
 PGBOUNCER_IMAGE ?=
 PREVIOUS_RELEASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/null)
-test-postgres: previous-release
+# The three parts, each against a server of its own, so CI can give each a
+# runner: the store's tests, bootstrap's and the drills. The first two run
+# in a pool of processes (scripts/test-pool), because most of their time is
+# a few long tests that go test would run one after another. The server
+# allows more connections than its 100 for that: four processes of store
+# tests at once ran out.
+test-postgres: test-postgres-store test-postgres-daemon test-postgres-drills
+
+test-postgres-store:
+	$(call with_postgres,$(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) ./internal/storage/postgres)
+
+test-postgres-daemon:
+	$(call with_postgres,$(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap)
+
+test-postgres-drills: previous-release
+	$(call with_postgres,$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration)
+
+# with_postgres runs a command with OPEN_CONDUIT_TEST_POSTGRES and
+# OPEN_CONDUIT_TEST_PGBOUNCER naming a throwaway server and its pooler.
+define with_postgres
 	@scripts/require-tool.sh docker 'test-postgres needs Docker (OrbStack or Docker Desktop on macOS)'
 	@set -eu; \
 	postgres='$(POSTGRES_IMAGE)'; [ -n "$$postgres" ] || postgres=$$(scripts/pull-image.sh $(POSTGRES_PIN)); \
@@ -274,7 +293,7 @@ test-postgres: previous-release
 	trap 'docker rm -fv "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
 	docker network create "$$name" >/dev/null; \
-	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" >/dev/null; \
+	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" -c max_connections=400 >/dev/null; \
 	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 "$$pgbouncer" >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
@@ -286,9 +305,8 @@ test-postgres: previous-release
 	bouncer=$$(docker port "$$name-pgbouncer" 6432/tcp | head -n 1 | sed 's/.*://'); \
 	export OPEN_CONDUIT_PREVIOUS_RELEASE='$(CURDIR)/bin/previous-$(PREVIOUS_RELEASE)/open-conduit'; \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OPEN_CONDUIT_TEST_PGBOUNCER="postgres://postgres@127.0.0.1:$$bouncer/?sslmode=disable"; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration
+	$(1)
+endef
 
 # previous-release builds the latest release tag's daemon and toolbelt into
 # bin/previous-<tag>, laid out as the drills lay out this binary, for the
