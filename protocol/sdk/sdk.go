@@ -333,8 +333,6 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 			_ = s.ext.Exporter.Shutdown(ctx)
 		}
 		return struct{}{}, nil
-	case "validate", "probe.serve", "webhook.handle", "address.list", "address.reveal", "provider.acquire", "provider.lookup", "provider.refresh", "provider.reconcile", "provider.sweep", "provider.unsaved", "sandbox_provider.plan", "sandbox_provider.adopt", "container_provider.plan", "container_provider.create", "container_provider.signal", "container_provider.stop", "container_provider.inspect", "container_provider.list", "container_provider.remove", "container_provider.forward", "container_provider.place", "container_provider.site_run", "container_provider.collect", "container_provider.deliver_forward", "container_provider.reattach", "tunnel.run", "backup_destination.write", "backup_destination.abort", "backup_destination.list", "backup_destination.files", "backup_destination.read", "backup_destination.stored", "backup_destination.delete", "credential.verify", "secret.serve", "secret.store", "secret.delete", "telemetry.export", "telemetry.metrics", "telemetry.traces", "run.environment", "work.annotate", "work.actions", "work.requests", "work.act", "view.render", "config.candidate", "setup.run":
-		return s.surface(ctx, method, raw)
 	case "ingress.push", "ingress.reconcile":
 		return s.ingress(ctx, method, raw)
 	case "telemetry.sink":
@@ -583,7 +581,9 @@ func (s *Server) handle(ctx context.Context, method string, raw json.RawMessage)
 	if len(method) > 9 && method[:9] == "executor." {
 		return s.executor(ctx, method, raw)
 	}
-	return nil, notFound(method)
+	// surface refuses what it doesn't know, so a new method is added there
+	// and not listed here as well.
+	return s.surface(ctx, method, raw)
 }
 
 func (s *Server) initialize(raw json.RawMessage) (any, error) {
