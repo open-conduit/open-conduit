@@ -17,43 +17,32 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # What a PR touches. Docs are site/, docs/**/*.md and the Markdown at the
-  # repository root; anything else is code (the playbooks' Markdown is
-  # embedded in the binaries, so it is code too). Every job below is
-  # skipped when there is nothing for it to check, and check gates them all.
-  # Pushes to main check everything.
+  # What this run has left to check (scripts/checked.py). A pull request
+  # checks the parts it changes, docs and code; a push to main and a release
+  # check both. And a part that has passed on these very files is not
+  # checked again: main after a merge is often the tree its pull request has
+  # just checked, and a release checks the commit main already did. Every
+  # job below is skipped when there is nothing for it to check, and check
+  # gates them all. The script's output goes straight to the file, so a
+  # script that fails fails this job, and with it check.
   changes:
     runs-on: ubuntu-26.04
     outputs:
-      code: ${{ steps.diff.outputs.code }}
-      docs: ${{ steps.diff.outputs.docs }}
-      workflows: ${{ steps.diff.outputs.workflows }}
+      code: ${{ steps.plan.outputs.code }}
+      docs: ${{ steps.plan.outputs.docs }}
+      workflows: ${{ steps.plan.outputs.workflows }}
+      code-marker: ${{ steps.plan.outputs.code-marker }}
+      docs-marker: ${{ steps.plan.outputs.docs-marker }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
-      - id: diff
+      - id: plan
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            printf 'code=true\ndocs=true\nworkflows=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          code=false docs=false workflows=false
-          while IFS= read -r f; do
-            case "$f" in
-              .github/workflows/*) workflows=true; code=true ;;
-              site/*|docs/*.md) docs=true ;;
-              */*) code=true ;;
-              *.md) docs=true ;;
-              *) code=true ;;
-            esac
-          done < <(git diff --name-only "$BASE...$HEAD")
-          printf 'code=%s\ndocs=%s\nworkflows=%s\n' "$code" "$docs" "$workflows" | tee -a "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/checked.py >> "$GITHUB_OUTPUT"
   # make check, spread over parallel jobs so the check takes as long as its
   # slowest part rather than the sum: the static checks and build (with the
   # config contract and docs-check), the unit tests, the integration package
@@ -227,24 +216,50 @@ jobs:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
   # The one required check from this workflow: passes when every other job
-  # passed or was skipped because the PR has nothing for it to check, and
+  # passed or was skipped because the run has nothing for it to check, and
   # fails when any failed or was cancelled (a failed changes job included,
-  # so a broken diff fails closed). A job added to this workflow goes in
-  # its needs, not in the ruleset: a skipped job reports no result under a
-  # matrix name, so requiring jobs directly blocks PRs that skip them.
+  # so a broken plan fails closed), or was skipped when the changes job said
+  # to check the code. A job added to this workflow goes in its needs, not
+  # in the ruleset: a skipped job reports no result under a matrix name, so
+  # requiring jobs directly blocks PRs that skip them.
   check:
     needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
       - env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.changes.outputs.code }}
         run: |
-          echo "$RESULTS"
-          if printf '%s' "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
-            echo "A part of check failed; see its job."
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+          jq -e --arg code "$CODE" '
+            all(to_entries[];
+              .value.result == "success"
+              or (.value.result == "skipped"
+                and ($code == "false" or .key == "docs-check" or .key == "workflows")))
+          ' <<<"$NEEDS" >/dev/null || {
+            echo "::error::A part of check failed, was cancelled, or was skipped when it had something to check; see its job."
             exit 1
-          fi
+          }
+      # What tells a later run that this one passed on these files, so that
+      # it needn't check them again (scripts/checked.py): an artifact named
+      # for each part's key. There is nothing in it but this run's number.
+      - if: needs.changes.outputs.docs-marker != ''
+        run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/checked"
+      - if: needs.changes.outputs.code-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.code-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 30
+          overwrite: true
+      - if: needs.changes.outputs.docs-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.docs-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 30
+          overwrite: true
   # The TypeScript SDK's, web view's and example packages' format check,
   # typecheck and tests, on the oldest Node the SDK's package.json supports
   # (engines: >=22.18) and on the current one.
@@ -345,7 +360,7 @@ jobs:
   # gets this from the static job above.
   docs-check:
     needs: changes
-    if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code != 'true'
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
