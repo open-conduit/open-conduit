@@ -7,7 +7,7 @@
 #   scripts/publish-image.sh --check <version>  both platforms, built and kept nowhere
 #   scripts/publish-image.sh --load <version>   Docker's own platform, loaded as open-conduit:dev
 #
-# The release (.releaserc.json) pushes after GoReleaser has published the
+# The release (scripts/publish-release.sh) pushes after GoReleaser has published the
 # archives; `make image` (run by `make release-snapshot`, so by CI and by the
 # release before anything is tagged) checks and loads. The Dockerfile runs
 # apt and npm, so building the other platform needs emulation: when the

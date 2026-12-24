@@ -16,7 +16,7 @@ TEST_TIMEOUT ?= 20m
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -508,13 +508,21 @@ certify: require-node build packages ts-packages ts-scaffold-check ts-client-che
 	done
 	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
 
+# What cuts a release (scripts/release.sh), installed in node_modules, and its
+# test against a throwaway repository.
+release-deps: require-node
+	npm install --no-save --no-package-lock --no-audit --no-fund semantic-release@25 @semantic-release/exec@7 conventional-changelog-conventionalcommits@9
+
+release-test: require-node
+	scripts/check-temp-dir.sh scripts/test-release.sh
+
 # 09-03 release packaging without publishing: GoReleaser --snapshot builds
 # every platform's archive, the checksums and the Homebrew cask into
 # dist/release (.goreleaser.yaml). Then this host's archive is extracted and
 # smoke-tested, its binaries must report the snapshot version, and the cask
 # must link only open-conduit and state no license, and the daemon's image
 # is built from the Linux archives and checked (`make image`). CI runs it on
-# pull requests; the release workflow runs it before publishing.
+# pull requests, and for the release workflow before it publishes.
 GORELEASER ?= goreleaser
 RELEASE_DIR = dist/release
 release-snapshot:

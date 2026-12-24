@@ -4,7 +4,7 @@
 #
 #   scripts/publish-sdk.sh <version>
 #
-# The release (.releaserc.json) runs this before GoReleaser, so no binary
+# The release (scripts/publish-release.sh) runs this before GoReleaser, so no binary
 # ships naming an SDK version that isn't on npm. It signs in with npm trusted
 # publishing, through the release workflow's id-token permission, so there is
 # no token to keep; the package's trusted publisher names release.yml.
