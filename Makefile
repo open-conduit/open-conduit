@@ -15,6 +15,17 @@ TEST_TIMEOUT ?= 20m
 # INTEGRATION_RUN='1 2 3'.
 INTEGRATION_SHARDS ?= 4
 INTEGRATION_RUN ?=
+# What -race leaves alone. modernc.org/sqlite is SQLite's own C translated to
+# Go, beside a C library and an allocator (modernc.org/libc and memory), so
+# the race detector would follow every memory access inside SQLite: checks a
+# SQLite built from C never gets, and four fifths of the time the tests that
+# use the store took. These flags build those packages without it. This
+# repository's code, the standard library and the database/sql driver
+# (modernc.org/sqlite itself) are instrumented as before. They go in GOFLAGS
+# rather than on a command line so that what the tests build with -race (the
+# drill daemon, extension processes) is built the same way.
+RACE_GOFLAGS = -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false -gcflags=modernc.org/memory=-race=false
+test-unit test-integration drill drill-replication test-postgres: export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 
 .PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
