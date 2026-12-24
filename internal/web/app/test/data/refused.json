@@ -1,0 +1,198 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-refused",
+  "now": 1793188800000,
+  "title": "#224 Compress the backup before it uploads",
+  "needs_you": 0,
+  "work": {
+    "asked": "3.1",
+    "id": "w-refused",
+    "title": "Compress the backup before it uploads",
+    "ref": "#224",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "Priya",
+    "group": "running",
+    "kind": "running",
+    "label": "Running",
+    "line": "Issue assigned",
+    "since": 1793188500000,
+    "life": {
+      "start": 1793188260000,
+      "end": 0,
+      "ran": 304000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793188262000,
+          "b": 1793188264000,
+          "tone": "muted"
+        },
+        {
+          "turn": 2,
+          "segment": 1,
+          "a": 1793188320000,
+          "b": 1793188322000,
+          "tone": "muted"
+        },
+        {
+          "turn": 3,
+          "segment": 1,
+          "a": 1793188500000,
+          "b": 0,
+          "tone": "run"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "A turn is running"
+      },
+      {
+        "label": "Hold",
+        "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-refused\u0026id=w-refused"
+      },
+      {
+        "label": "Interrupt this turn",
+        "href": "/work/confirm?action=interrupt\u0026back=%2Fwork%3Fid%3Dw-refused\u0026id=w-refused"
+      },
+      {
+        "label": "Cancel this turn",
+        "href": "/work/confirm?action=cancel-turn\u0026back=%2Fwork%3Fid%3Dw-refused\u0026id=w-refused",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-refused\u0026id=w-refused",
+        "destructive": true
+      }
+    ],
+    "state": "running",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793188260000,
+    "keys": [
+      "acme/shop#224"
+    ],
+    "links": [
+      {
+        "label": "Issue #224",
+        "url": "https://example.com/issues/224"
+      }
+    ],
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793188262000,
+        "b": 1793188264000,
+        "tone": "muted",
+        "summary": "No runner was free, so it waited for one.",
+        "refused": true,
+        "followed": "It was tried again 56 seconds later."
+      },
+      {
+        "turn": 2,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793188320000,
+        "b": 1793188322000,
+        "tone": "muted",
+        "summary": "No runner was free, so it waited for one.",
+        "refused": true,
+        "followed": "It was tried again 3 minutes later."
+      },
+      {
+        "turn": 3,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793188500000,
+        "b": 0,
+        "tone": "run"
+      }
+    ],
+    "request": {
+      "who": "Priya",
+      "text": "Compress the backup before it uploads"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793188262000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      },
+      {
+        "kind": "run",
+        "at": 1793188320000,
+        "text": "",
+        "turn": 2,
+        "segment": 1
+      },
+      {
+        "kind": "run",
+        "at": 1793188500000,
+        "text": "",
+        "turn": 3,
+        "segment": 1
+      }
+    ],
+    "message": {
+      "note": "The agent reads it when this run ends."
+    },
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-refused/1",
+        "state": "cancelled",
+        "binding": "agent",
+        "executor": "claude-code"
+      },
+      {
+        "n": 2,
+        "id": "w-refused/2",
+        "state": "cancelled",
+        "binding": "agent",
+        "executor": "claude-code"
+      },
+      {
+        "n": 3,
+        "id": "w-refused/3",
+        "state": "running",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

@@ -170,7 +170,9 @@ export interface Stretch {
   then?: string;
   failure?: Failure;
   report?: string;
-  /** What became of a run that failed. */
+  /** It never started, for want of a runner. */
+  refused?: boolean;
+  /** What became of a run that failed or was refused. */
   followed?: string;
 }
 /** One entry of a Work's conversation; body is HTML the server escaped. */

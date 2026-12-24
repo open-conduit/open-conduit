@@ -276,14 +276,16 @@ func (ch *chat) orchestrate(run client.Run) {
 	}
 	if run.State == "cancelled" {
 		at := parseTime(run.FinishedAt)
-		text := "Cancelled"
+		text, tone := "Cancelled", "cancel"
 		switch {
+		case run.NoCapacity():
+			text, tone = "Not started: no runner was free. The Work waits for one and is tried again", "park"
 		case run.TurnTimeLimit():
 			text = "Turn ended at its time limit; the next turn carries on"
 		case run.InterruptEventID != "":
 			text = "Interrupted"
 		}
-		rules = append(rules, chatBlock{Kind: "orch", Tone: "cancel", At: at, Text: text})
+		rules = append(rules, chatBlock{Kind: "orch", Tone: tone, At: at, Text: text})
 	}
 	timed := false
 	for _, b := range ch.Blocks {

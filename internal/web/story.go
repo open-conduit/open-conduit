@@ -109,7 +109,8 @@ func (m rowMaker) story(w workView, runs []stretch) []storyItem {
 	}
 	retried := map[string]bool{}
 	for i, s := range runs {
-		again := i > 0 && runs[i-1].Tone == "fail"
+		// A run says itself when it was tried again after it.
+		again := i > 0 && (runs[i-1].Tone == "fail" || runs[i-1].Refused)
 		if again && s.Type == "core.retry.due" {
 			// The failed run already says it was tried again, and when.
 			retried[s.event] = true
@@ -119,7 +120,9 @@ func (m rowMaker) story(w workView, runs []stretch) []storyItem {
 			out = append(out, storyItem{Kind: "wait", At: runs[i-1].B, Text: "Waited " + spell(time.Duration(s.A-runs[i-1].B)*time.Millisecond) + wait})
 		}
 		it := storyItem{Kind: "run", At: s.A, Turn: s.Turn, Segment: s.Segment}
-		if (s.event == "" || !told[s.event]) && !(again && s.Type == "core.retry.due") {
+		// One tried again after a refusal has the same reason to start.
+		same := i > 0 && runs[i-1].Refused && s.event != "" && s.event == runs[i-1].event
+		if (s.event == "" || !told[s.event]) && !(again && s.Type == "core.retry.due") && !same {
 			it.Text = s.Woke
 		}
 		out = append(out, it)
@@ -181,8 +184,9 @@ func cameOf(story []storyItem, runs []stretch) cameView {
 	}
 	latest := true
 	for _, s := range slices.Backward(runs) {
-		// A failure that a later run got past is no outcome.
-		if s.B == 0 || s.Tone == "fail" && !latest {
+		// A failure that a later run got past is no outcome, and nor is a
+		// run that never started.
+		if s.B == 0 || s.Refused || s.Tone == "fail" && !latest {
 			continue
 		}
 		c.Failed, latest = s.Tone == "fail", false
@@ -231,15 +235,28 @@ func (m rowMaker) ask(w workView, story []storyItem, runs []stretch) (*askView, 
 	return a, cameOf(story, runs)
 }
 
-// followed says whether a run that failed mattered: what the next one did.
+// followed says whether a run that failed mattered: what the next one to
+// start did. One refused a runner says when it was tried again.
 func followed(runs []stretch) {
 	for i := range runs {
-		if runs[i].Tone != "fail" || i+1 == len(runs) {
+		if runs[i].Tone != "fail" && !runs[i].Refused || i+1 == len(runs) {
 			continue
 		}
 		next := runs[i+1]
+		if !runs[i].Refused {
+			for _, later := range runs[i+2:] {
+				if !next.Refused {
+					break
+				}
+				next = later
+			}
+		}
 		after := spell(time.Duration(next.A-runs[i].B) * time.Millisecond)
 		switch {
+		case runs[i].Refused:
+			runs[i].Followed = "It was tried again " + after + " later."
+		case next.Refused:
+			runs[i].Followed = "It is to be tried again when a runner is free."
 		case next.B == 0:
 			runs[i].Followed = "It was tried again " + after + " later and is running now."
 		case next.Tone == "fail":

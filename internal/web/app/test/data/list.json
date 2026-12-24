@@ -9,7 +9,7 @@
       {
         "label": "Open",
         "href": "/",
-        "n": 10,
+        "n": 11,
         "on": true
       },
       {
@@ -20,7 +20,7 @@
       {
         "label": "Running",
         "href": "/?g=running",
-        "n": 2
+        "n": 3
       },
       {
         "label": "Queued",
@@ -442,7 +442,7 @@
       {
         "key": "running",
         "label": "Running",
-        "n": 2,
+        "n": 3,
         "rows": [
           {
             "asked": "1.1",
@@ -500,6 +500,80 @@
               {
                 "label": "Cancel Work",
                 "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-launch",
+                "destructive": true
+              }
+            ]
+          },
+          {
+            "asked": "3.1",
+            "id": "w-refused",
+            "title": "Compress the backup before it uploads",
+            "ref": "#224",
+            "scope": "shop",
+            "scope_name": "Shop",
+            "requester": "Priya",
+            "group": "running",
+            "kind": "running",
+            "label": "Running",
+            "line": "Issue assigned",
+            "since": 1793188500000,
+            "life": {
+              "start": 1793188260000,
+              "end": 0,
+              "ran": 304000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793188262000,
+                  "b": 1793188264000,
+                  "tone": "muted"
+                },
+                {
+                  "turn": 2,
+                  "segment": 1,
+                  "a": 1793188320000,
+                  "b": 1793188322000,
+                  "tone": "muted"
+                },
+                {
+                  "turn": 3,
+                  "segment": 1,
+                  "a": 1793188500000,
+                  "b": 0,
+                  "tone": "run"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "A turn is running"
+              },
+              {
+                "label": "Hold",
+                "note": "Holds apply between turns; this one is running. Cancel the turn or wait."
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-refused"
+              },
+              {
+                "label": "Interrupt this turn",
+                "href": "/work/confirm?action=interrupt\u0026back=%2F\u0026id=w-refused"
+              },
+              {
+                "label": "Cancel this turn",
+                "href": "/work/confirm?action=cancel-turn\u0026back=%2F\u0026id=w-refused",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-refused",
                 "destructive": true
               }
             ]
@@ -846,11 +920,11 @@
         ]
       }
     ],
-    "open_for": 1485960000,
-    "ran": 17120000,
+    "open_for": 1486500000,
+    "ran": 17424000,
     "shown": 0,
     "closed": 2,
-    "faceted": 12,
+    "faceted": 13,
     "state": "open",
     "start": false
   }

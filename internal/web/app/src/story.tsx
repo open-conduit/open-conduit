@@ -250,9 +250,11 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
             ? "The agent is starting."
             : live
               ? `The agent has been working for ${ran}.`
-              : failed
-                ? `The agent ran for ${ran} and failed.`
-                : `The agent ran for ${ran}.`}{" "}
+              : s.refused
+                ? s.summary
+                : failed
+                  ? `The agent ran for ${ran} and failed.`
+                  : `The agent ran for ${ran}.`}{" "}
           {turn && !pending && (
             <button
               type="button"
@@ -265,7 +267,7 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
             </button>
           )}
         </p>
-        {s.summary && (
+        {s.summary && !s.refused && (
           <p>
             <Inline text={s.summary} />
           </p>

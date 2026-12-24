@@ -132,6 +132,16 @@ func example(t *testing.T) (*fake, *Server) {
 	work("w-launch", "running", "Cache the product images", "#223", 2*m)
 	launching := turn("w-launch", 1, "pending", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "workspace", StartedAt: at(m)}}})
 	f.runs = append(f.runs, launching)
+	// Refused a runner twice, then started, each for the same Event.
+	work("w-refused", "running", "Compress the backup before it uploads", "#224", 9*m)
+	for i, s := range []client.RunSegment{seg(9*m-2*time.Second, 9*m-4*time.Second), seg(8*m, 8*m-2*time.Second)} {
+		refused := turn("w-refused", uint32(i+1), "cancelled", "github.issue.assigned", s)
+		refused.LaunchState, refused.Usage, refused.Trigger.ID = "no_capacity", nil, "w-refused-e1"
+		f.runs = append(f.runs, refused)
+	}
+	started := turn("w-refused", 3, "running", "github.issue.assigned", seg(5*m, 0))
+	started.Trigger.ID = "w-refused-e1"
+	f.runs = append(f.runs, started)
 	work("w-queue", "ready", "Sort the search results by price", "#222", 4*m)
 	// Its turn ended with an answer and no Wait.
 	none := 0
@@ -195,7 +205,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

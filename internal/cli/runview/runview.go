@@ -94,6 +94,9 @@ func Outcome(r client.Run) string {
 		if r.TurnTimeLimit() {
 			return TurnTimeLimit
 		}
+		if r.NoCapacity() {
+			return NoCapacity
+		}
 		return ""
 	}
 	if r.Outcome.Summary == "" {
@@ -105,6 +108,10 @@ func Outcome(r client.Run) string {
 // TurnTimeLimit is the outcome of a run whose turn ended at its time limit
 // and whose Work carried on (client.Run.TurnTimeLimit).
 const TurnTimeLimit = "turn ended at its time limit"
+
+// NoCapacity is the outcome of a run that found no room to start and whose
+// Work is tried again (client.Run.NoCapacity).
+const NoCapacity = "never started: no runner was free"
 
 // TriggerText renders the trigger type, preferring the resumed segment's.
 func TriggerText(r client.Run) string {

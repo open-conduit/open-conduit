@@ -2328,6 +2328,12 @@ func (r Run) TurnTimeLimit() bool {
 	return r.Interrupt != nil && r.Interrupt.Type == domain.TypeExecutionTimeout
 }
 
+// NoCapacity says the run never started, because a container provider or its
+// executor had no room for it. Its State is cancelled, but nobody cancelled
+// it and nothing failed: its input went back on the queue and the Work was
+// held, to be tried again with a new attempt.
+func (r Run) NoCapacity() bool { return r.LaunchState == "no_capacity" }
+
 // OutputError is what the run's latest turn wrote that its artifacts leave
 // out, and why; "" when nothing is missing.
 func (r Run) OutputError() string {
