@@ -138,7 +138,7 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
-	return phasedResources{d.rememberedResources(broker, state.WorkID), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
+	return phasedResources{d.rememberedResources(broker, state.WorkID, *desc.Declared()), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
 }
 
 // resourceEnv is the host's values of the variables a binding's resource
@@ -166,21 +166,27 @@ func resourceEnv(names []string, lookup func(string) (string, bool)) map[string]
 const remadeSummary = "made again: the one earlier turns used was lost"
 
 // rememberedResources tells the executor when a resource the Work had
-// before was made again (extension.Resource.Remade). A provider's own
-// record is on the host, so only the shared store can say the Work had one.
-func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID) extension.ResourceBroker {
-	return rememberedResources{b, func(ctx context.Context, ref string, created bool) (remade bool, err error) {
+// before was made again (extension.Resource.Remade), and when it holds
+// another version than the Work's last turn started with (MovedFrom). A
+// provider's own record is on the host, so only the shared store can say the
+// Work had one.
+func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID, of extension.BindingResource) extension.ResourceBroker {
+	return rememberedResources{b, func(ctx context.Context, res extension.Resource) (news runtime.ResourceNews, err error) {
 		err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
-			remade, err = runtime.AcquiredResourceInTx(tx, work, ref, created)
+			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot})
 			return err
 		})
-		return remade, err
+		return news, err
+	}, func(err error) {
+		d.log.Warn("ignored the version a resource provider named", "provider", of.Provider, "work", work, "error", err.Error())
 	}}
 }
 
 type rememberedResources struct {
 	extension.ResourceBroker
-	acquired func(ctx context.Context, ref string, created bool) (bool, error)
+	acquired func(context.Context, extension.Resource) (runtime.ResourceNews, error)
+	// refused hears of a Snapshot the host won't keep.
+	refused func(error)
 }
 
 func (r rememberedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
@@ -195,20 +201,33 @@ func (r rememberedResources) Lookup(ctx context.Context, ref string) (extension.
 }
 
 func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error) (extension.Resource, error) {
-	res.Remade = false
+	res.Remade, res.MovedFrom = false, ""
+	// A version the host can't keep isn't worth the run: it goes on as if
+	// the provider had named none.
+	if e := extension.CheckSnapshot(res.Snapshot); e != nil {
+		r.refused(e)
+		res.Snapshot = ""
+	}
 	// A resource whose setup failed was made all the same.
 	if res.Ref == "" || err != nil && !errors.Is(err, extension.ErrResourceSetup) {
 		return res, err
 	}
-	remade, e := r.acquired(ctx, res.Ref, res.Created)
+	news, e := r.acquired(ctx, res)
 	if e != nil {
 		return res, errors.Join(err, e)
 	}
-	if res.Remade = remade; remade {
+	res.Remade, res.MovedFrom = news.Remade, news.MovedFrom
+	say := func(what string) {
 		if res.Summary != "" {
 			res.Summary += "; "
 		}
-		res.Summary += remadeSummary
+		res.Summary += what
+	}
+	if res.Remade {
+		say(remadeSummary)
+	}
+	if res.MovedFrom != "" {
+		say("at upstream version " + res.Snapshot + ", was " + res.MovedFrom)
 	}
 	return res, err
 }

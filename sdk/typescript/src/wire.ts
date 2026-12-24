@@ -167,6 +167,8 @@ export const BindingResource = t.object(
   {
     provider: t.string(),
     config: t.optional(t.any()),
+    // In an operation's authority, the version of the resource the Work is at: a read that names none is of this one.
+    snapshot: t.optional(t.string()),
   },
   open,
 );
@@ -2493,6 +2495,10 @@ export const Resource = t.object(
     remade: t.optional(t.boolean()),
     // The provider's: what goes when it is lost, for an agent to read.
     remade_note: t.optional(t.string()),
+    // The provider's: the version of its resource this one holds.
+    snapshot: t.optional(t.string()),
+    // The host's: the version the Work's last turn started with, when that was another.
+    moved_from: t.optional(t.string()),
   },
   open,
 );

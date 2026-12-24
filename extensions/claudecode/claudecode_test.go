@@ -916,15 +916,58 @@ type fakeResources struct {
 	acquired []extension.ResourceRequest
 	looked   []string
 	remade   bool
+	// at and from are the Snapshot and MovedFrom the host gives.
+	at, from string
 }
 
 func (f *fakeResources) Acquire(_ context.Context, r extension.ResourceRequest) (extension.Resource, error) {
 	f.acquired = append(f.acquired, r)
-	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Remade: f.remade, RemadeNote: "Unsaved drafts are gone.", Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
+	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Remade: f.remade, RemadeNote: "Unsaved drafts are gone.", Snapshot: f.at, MovedFrom: f.from, Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
 }
 func (f *fakeResources) Lookup(_ context.Context, ref string) (extension.Resource, error) {
 	f.looked = append(f.looked, ref)
-	return extension.Resource{Kind: "git", Ref: ref, Dir: f.dir}, nil
+	return extension.Resource{Kind: "git", Ref: ref, Dir: f.dir, Snapshot: f.at, MovedFrom: f.from}, nil
+}
+
+// TestToldItsWorkspaceMoved: a turn whose workspace holds another version
+// than the last one started with is told both, whether the turn acquired
+// the workspace or looked it up, and no other turn is told.
+func TestToldItsWorkspaceMoved(t *testing.T) {
+	h := newHarness(t)
+	h.mode("review")
+	e := h.executor()
+	res := &fakeResources{dir: filepath.Join(h.root, "worktree"), at: "v1"}
+	if err := os.MkdirAll(res.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, saved := h.request("work/w", "exec-w", 1, nil)
+	r.Context.Resources = res
+	h.run(e, r)
+	res.at, res.from = "v2", "v1"
+	wake := domain.Event{ID: "ev-wake", Type: "github.checks.passed", Data: domain.Payload{Data: json.RawMessage(`{"number":7}`)}}
+	r.Trigger, r.Inputs = wake, []domain.Event{wake}
+	r.Execution.Lease.Epoch = 2
+	handle, err := e.Resume(context.Background(), r, *saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.wait(handle)
+	next, _ := h.request("work/w", "exec-next", 2, nil)
+	next.Context.Resources = res
+	h.run(e, next)
+	if len(res.looked) != 1 || len(res.acquired) != 2 {
+		t.Fatalf("looked up %v, acquired %d", res.looked, len(res.acquired))
+	}
+	p := h.prompts()
+	if len(p) != 3 {
+		t.Fatalf("%d prompts", len(p))
+	}
+	for i, want := range []bool{false, true, true} {
+		told := strings.Contains(p[i], "## Your workspace is at another version") && strings.Contains(p[i], "`v2`") && strings.Contains(p[i], "`v1`")
+		if told != want {
+			t.Errorf("turn %d told %v, want %v:\n%s", i+1, told, want, p[i])
+		}
+	}
 }
 
 // TestWorkspaceAndResume: a work workspace is acquired with the branch

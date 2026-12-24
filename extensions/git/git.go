@@ -540,6 +540,30 @@ func (p *Provider) head(ctx context.Context, dir string) string {
 	return h
 }
 
+// snapshot is the version of the repository the work tree at dir holds
+// (extension.Resource.Snapshot): the newest commit of the base branch's
+// remote that its HEAD contains. Commits made there never move it, and
+// fetching doesn't either: a merge, a rebase or a fast-forward does. A
+// repository without the remote branch is compared with its own base
+// branch. It is empty when git can't say.
+func (p *Provider) snapshot(ctx context.Context, dir, remote, base string) string {
+	if base == "" {
+		return ""
+	}
+	for _, ref := range []string{"refs/remotes/" + remote + "/" + base, "refs/heads/" + base} {
+		if has, err := p.refExists(ctx, dir, ref); err != nil {
+			return ""
+		} else if has {
+			at, err := p.git(ctx, dir, "merge-base", "HEAD", ref)
+			if err != nil {
+				return ""
+			}
+			return at
+		}
+	}
+	return ""
+}
+
 // gitDir is a work tree's own git directory, where the setup stamp lives out
 // of the work tree.
 func (p *Provider) gitDir(ctx context.Context, path string) (string, error) {

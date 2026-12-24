@@ -64,7 +64,8 @@ export interface ResourceFixture {
  * alone, another execution's of the same Work), and an unknown reference,
  * with resource_not_found, never creating one; reconcile keeps the lease of an
  * owner still running, and runs again, once the owner is done, without
- * failing.
+ * failing. A provider that names the version a resource holds (snapshot)
+ * names the same one however an unchanged resource is handed out.
  */
 export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
   const p = f.provider;
@@ -103,6 +104,14 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
     .catch((err) => fail(`lookup of the owner's lease: ${String(err)}`));
   if (found.ref !== ref || found.dir !== first.resource.dir)
     fail(`lookup answered ${show(found)}, not the acquired lease`);
+  for (const [how, r] of [
+    ["acquiring again", again.resource],
+    ["lookup", found],
+  ] as const)
+    if (r.snapshot !== first.resource.snapshot)
+      fail(
+        `${how} named the snapshot ${show(r.snapshot)} of a resource nothing changed, first ${show(first.resource.snapshot)}`,
+      );
   await refused(
     "lookup of a lease by another Work",
     p.lookup(other, ref),

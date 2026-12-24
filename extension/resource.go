@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -105,6 +109,20 @@ type ResourceRequest struct {
 // when this kind of resource is lost and made again (work that was never
 // pushed, say). A provider gives it whether or not that has happened, since
 // only the host knows; it is empty when there is nothing to add.
+//
+// Snapshot is the provider's name for the version of what it provides that
+// this resource holds, for a provider whose resources have versions (B12): a
+// commit, say. It is the newest version from outside that the resource
+// contains, read from the resource itself each time it is handed out. So
+// the owner's own changes never move it, and a newer version is named only
+// once the resource holds it. It is empty when there are no versions or the
+// provider can't tell now. The host keeps it with the Work, gives it to
+// operations (BindingResource.Snapshot) and never reads it (CheckSnapshot).
+//
+// MovedFrom is the host's, whatever a provider says: the Snapshot the Work's
+// last turn started with, when this is another. It stays set until a turn
+// has ended normally. An executor whose process carries on from earlier
+// turns tells it, with MovedNote.
 type Resource struct {
 	Kind       string
 	Ref        string
@@ -118,6 +136,34 @@ type Resource struct {
 	Created    bool
 	Remade     bool
 	RemadeNote string
+	Snapshot   string
+	MovedFrom  string
+}
+
+// MaxSnapshot bounds a Resource's Snapshot, in bytes.
+const MaxSnapshot = 256
+
+// CheckSnapshot reports whether s can be a Resource's Snapshot: at most
+// MaxSnapshot bytes of printable text on one line, with no backtick, since
+// an agent is shown it as code.
+func CheckSnapshot(s string) error {
+	if len(s) > MaxSnapshot {
+		return fmt.Errorf("%w: a snapshot is at most %d bytes", ErrInvalid, MaxSnapshot)
+	}
+	if !utf8.ValidString(s) || strings.ContainsFunc(s, func(r rune) bool { return r == '`' || !unicode.IsPrint(r) }) {
+		return fmt.Errorf("%w: a snapshot is printable text on one line, without backticks", ErrInvalid)
+	}
+	return nil
+}
+
+// MovedNote tells an agent, in Markdown, that its workspace holds another
+// version than its last turn started with (MovedFrom). It is empty when the
+// version is the same.
+func (r Resource) MovedNote() string {
+	if r.MovedFrom == "" {
+		return ""
+	}
+	return "## Your workspace is at another version\n\nIt contains the upstream version `" + r.Snapshot + "`. When your last turn started, that was `" + r.MovedFrom + "`. If you didn't bring the new version in yourself, look at what changed between the two before you rely on what you read earlier."
 }
 
 // ResourceAcquisition is the trusted request a provider receives: the bound

@@ -92,13 +92,14 @@ if [ -n "$initial" ] && [ "$initial" != "$branch" ]; then git branch -q -D "$ini
 mkdir -p .git/hooks .git/info
 printf '%s\n' "$base"
 `
-	// siteScriptInfo <dir>: whether dir is still a clone of its own (exit
-	// 2 when nothing is there, 5 when something else is), and its head,
-	// branch, uncommitted paths and commits no remote-tracking branch has.
+	// siteScriptInfo <dir> <remote> <base>: whether dir is still a clone of
+	// its own (exit 2 when nothing is there, 5 when something else is), and
+	// its head, branch, uncommitted paths, commits no remote-tracking
+	// branch has, and the version it holds, as Provider.snapshot has it.
 	// Any other exit code means git couldn't say, never that there is
 	// nothing. Renames aren't looked for: finding one compares contents,
 	// which a partial clone may not have.
-	siteScriptInfo = `dir=$1
+	siteScriptInfo = `dir=$1 remote=$2 base=$3
 [ -d "$dir" ] || exit 2
 cd -- "$dir" 2>/dev/null || exit 4
 [ -d .git ] && [ ! -L .git ] && [ ! -e .git/commondir ] && [ ! -e .git/objects/info/alternates ] || {
@@ -112,7 +113,15 @@ branch=$(g symbolic-ref -q --short HEAD || true)
 changes=$(g status --porcelain --no-renames --ignore-submodules=all -- .) || exit 4
 if [ -n "$changes" ]; then dirty=$(printf '%s\n' "$changes" | wc -l | tr -d ' '); else dirty=0; fi
 if [ -n "$head" ]; then unpushed=$(g rev-list --count HEAD --not --remotes) || exit 4; else unpushed=0; fi
-printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\n' "$head" "$branch" "$dirty" "$unpushed"
+snapshot=
+if [ -n "$head" ] && [ -n "$base" ]; then
+	for ref in "refs/remotes/$remote/$base" "refs/heads/$base"; do
+		g show-ref --verify -q "$ref" || continue
+		snapshot=$(g merge-base HEAD "$ref") || snapshot=
+		break
+	done
+fi
+printf 'head=%s\nbranch=%s\ndirty=%s\nunpushed=%s\nsnapshot=%s\n' "$head" "$branch" "$dirty" "$unpushed" "$snapshot"
 `
 	// siteScriptRepoint <dir> <remote> <old> <new>: remote's URL changed
 	// from old to new in the clone's own config, and nothing else. It
@@ -223,16 +232,36 @@ func exitCode(err error) int {
 // siteInfo is what siteScriptInfo reports of a workspace at a site.
 type siteInfo struct {
 	head, branch      string
+	snapshot          string
 	dirty, unpushed   int
 	valid, unreadable bool
 }
 
-// info reads a workspace at a site. An error means the site couldn't be
+// siteLookTimeout bounds the look Lookup takes at a workspace at a site: it
+// only says which version is there, so a site that is slow to answer costs
+// the launch no more than this, and never fails it.
+const siteLookTimeout = 20 * time.Second
+
+// lookAtSite is what a lease's workspace at its site holds, for Lookup,
+// which has the site from the host rather than an acquisition. It reports
+// false when that can't be told now.
+func (p *Provider) lookAtSite(ctx context.Context, l lease) (siteInfo, bool) {
+	ctx, cancel := context.WithTimeout(ctx, siteLookTimeout)
+	defer cancel()
+	site, err := p.resolve(ctx, l.Site)
+	if err != nil {
+		return siteInfo{}, false
+	}
+	info, err := p.info(ctx, site, l)
+	return info, err == nil && info.valid && !info.unreadable
+}
+
+// info reads a lease's workspace at a site. An error means the site couldn't be
 // reached; a workspace that isn't a clone of its own is !valid, and one
 // git can't read is unreadable. What is there but isn't the clone is both:
 // it may hold work, and nothing can say what.
-func (p *Provider) info(ctx context.Context, site extension.Site, path string) (siteInfo, error) {
-	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptInfo, path)
+func (p *Provider) info(ctx context.Context, site extension.Site, l lease) (siteInfo, error) {
+	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptInfo, l.Path, l.Remote, l.Base)
 	switch exitCode(err) {
 	case 2:
 		return siteInfo{}, nil
@@ -257,6 +286,8 @@ func (p *Provider) info(ctx context.Context, site extension.Site, path string) (
 			got.dirty, _ = strconv.Atoi(v)
 		case "unpushed":
 			got.unpushed, _ = strconv.Atoi(v)
+		case "snapshot":
+			got.snapshot = v
 		}
 	}
 	return got, nil
@@ -297,7 +328,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	var w workspace
 	var info siteInfo
 	if ok && l.Site == site.ID() && l.Path != "" {
-		if info, err = p.info(ctx, site, l.Path); err != nil {
+		if info, err = p.info(ctx, site, l); err != nil {
 			return extension.Resource{}, err
 		}
 	}
@@ -343,7 +374,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			p.abandonAtSite(ctx, site, &l, log, err)
 			return extension.Resource{}, err
 		}
-		if info, err = p.info(ctx, site, l.Path); err != nil || !info.valid {
+		if info, err = p.info(ctx, site, l); err != nil || !info.valid {
 			cause := errors.New("the new clone at the site couldn't be read")
 			if err != nil {
 				cause = err
@@ -357,15 +388,15 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		l.Holders = append(l.Holders, a.Owner.ExecutionID)
 	}
 	l.Sign, l.RetainSeconds = cfg.Sign, cfg.RetainFailedSeconds
-	w.Dirty, w.Head = info.dirty, info.head
+	w.Dirty, w.Head, w.snapshot = info.dirty, info.head, info.snapshot
 	if w.Dirty > 0 && w.Reused {
 		logf(log, "the workspace has %d uncommitted path(s) from earlier runs; they were kept", w.Dirty)
 	}
 	ran, setupErr := p.setupAtSite(ctx, cfg, site, l.Path, a.Request)
 	w.SetupRan = ran
 	if setupErr == nil {
-		if info, err := p.info(ctx, site, l.Path); err == nil && info.valid {
-			w.Head = info.head
+		if info, err := p.info(ctx, site, l); err == nil && info.valid {
+			w.Head, w.snapshot = info.head, info.snapshot
 		}
 	}
 	res := resource(l, w)
@@ -650,7 +681,7 @@ func (p *Provider) takeBack(ctx context.Context, site extension.Site, ref string
 	if err != nil || !ok || l.Site != site.ID() {
 		return lease{}, siteInfo{}, err
 	}
-	info, err := p.info(ctx, site, l.Path)
+	info, err := p.info(ctx, site, l)
 	if err != nil {
 		return lease{}, siteInfo{}, err
 	}
@@ -702,7 +733,7 @@ func (p *Provider) removeAtSite(ctx context.Context, l *lease, force bool) (stri
 		return "", err
 	}
 	if !force {
-		info, err := p.info(ctx, site, l.Path)
+		info, err := p.info(ctx, site, *l)
 		if err != nil {
 			return "", err
 		}

@@ -535,6 +535,8 @@ The extension never supplies that identity.
     Every other request about the scope is refused: its other Work, emitting Events, timers, actions, secrets.
   - Its `connection` is the connection the calling Execution's binding names (empty when it names none), so an operation can act as it: its config arrives in `configure` and its secrets through `secret.resolve`.
   - Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt.
+    Its `snapshot` is the version of that resource the Work is at when the call is made, as the provider named it, and is absent while there is none.
+    An operation that reads the resource reads that version unless its caller names another ([B12](../resource-access/#snapshots)).
 - **Entry operations.**
   Named `<name>.<entry>.<operation>`, in the extension's own namespace, served only in the scopes where the entry that declares them is in effect, and called with that entry as the caller's scope configures it ([entry operations](#entry-operations)).
 - **`artifact.read`.**
@@ -898,6 +900,16 @@ An extension type declares this with `"operations": true`, and its entries' conf
   The host remembers which resource each Work last had, and gives the executor `remade` when the provider made that one again, so an agent can be told that what it left there is gone ([a workspace that was lost](../workspaces/#a-workspace-that-was-lost)).
   What is gone is the provider's to say, in `remade_note`, which it gives with every answer and the executor passes on when `remade` is set.
   A provider that never says `created` gets no such notice, and what a provider says in `remade` is ignored.
+- **`snapshot` and `moved_from`.**
+  A provider whose resources have versions names the one a resource holds in `snapshot`, each time it answers `provider.acquire` or `provider.lookup` ([B12](../resource-access/#snapshots)).
+  - It is the newest version from outside that the resource contains, a commit for git, read from the resource itself.
+    So the owner's own changes don't move it, and a newer version is named only once the resource holds it.
+  - It is at most 256 bytes of printable text on one line, without backticks.
+    The host ignores any other and logs that it did, and the run goes on.
+  - The host keeps it with the Work and never reads it.
+    It gives the executor `moved_from`, the version the Work's last turn started with, when that was another, so an agent can be told that what it read then may no longer hold.
+    That stays set until a turn has ended normally, and what a provider says in `moved_from` is ignored.
+  - `conformance.CheckResourceSnapshot` checks a provider in Go.
 - **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
   Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
   - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.

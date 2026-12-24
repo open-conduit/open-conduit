@@ -136,6 +136,15 @@ export interface ResourceOut {
    * only the host knows whether that has happened, and passes it on then.
    */
   remadeNote?: string;
+  /**
+   * Your name for the version this resource holds, when what you provide
+   * has versions (a commit, say): the newest version from outside that it
+   * contains. Read it from the resource each time you hand it out, so the
+   * owner's own changes don't move it and a newer version is named only once
+   * the resource holds it. At most 256 bytes on one line, without
+   * backticks. The host keeps it with the Work and never reads it.
+   */
+  snapshot?: string;
 }
 
 /**
@@ -592,6 +601,7 @@ function resourceOut(r: ResourceOut): ResourceResult["resource"] {
       : {}),
     ...(r.created ? { created: true } : {}),
     ...(r.remadeNote ? { remade_note: r.remadeNote } : {}),
+    ...(r.snapshot ? { snapshot: r.snapshot } : {}),
   };
 }
 

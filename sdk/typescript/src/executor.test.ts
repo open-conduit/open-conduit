@@ -484,6 +484,8 @@ describe("executor", () => {
           res.setupFailed,
           res.remade,
           res.remadeNote,
+          res.snapshot,
+          res.movedFrom,
         ];
         return {
           wait: async () => ({
@@ -508,6 +510,8 @@ describe("executor", () => {
             data: {},
             remade: true,
             remade_note: "Drafts are gone.",
+            snapshot: "v2",
+            moved_from: "v1",
           };
         },
       },
@@ -525,6 +529,8 @@ describe("executor", () => {
       false,
       true,
       "Drafts are gone.",
+      "v2",
+      "v1",
     ]);
     assert.equal(res.workspace?.dir, "/w/r1");
   });
