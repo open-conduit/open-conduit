@@ -23,6 +23,11 @@
   --signal-ink: #b93a0c;
   --signal-wash: #fbe6dc;
 
+  /* The logo's three rings, from the outside in. Nothing else uses them. */
+  --logo-1: #c12c0a;
+  --logo-2: #ed5013;
+  --logo-3: #ff931c;
+
   --run: #2d50d6;
   --run-wash: #e2e7fa;
   --wait: #93680a;
@@ -71,6 +76,11 @@
   --signal-ink: #ff8a5c;
   --signal-wash: #3a1d12;
 
+  /* The logo's three rings, from the outside in. Nothing else uses them. */
+  --logo-1: #ff5125;
+  --logo-2: #ff9140;
+  --logo-3: #ffda85;
+
   --run: #8ea2ff;
   --run-wash: #1c2240;
   --wait: #e2b54a;
@@ -107,6 +117,11 @@
     --signal: #ff6a33;
     --signal-ink: #ff8a5c;
     --signal-wash: #3a1d12;
+
+    /* The logo's three rings, from the outside in. Nothing else uses them. */
+    --logo-1: #ff5125;
+    --logo-2: #ff9140;
+    --logo-3: #ffda85;
 
     --run: #8ea2ff;
     --run-wash: #1c2240;
