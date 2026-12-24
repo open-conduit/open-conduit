@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -40,6 +41,7 @@ func keepBuildsMain() int {
 	}
 	began := time.Now()
 	failed := make([]error, len(builds))
+	took := make([]string, len(builds))
 	var wg sync.WaitGroup
 	for i, b := range builds {
 		wg.Add(1)
@@ -48,6 +50,7 @@ func keepBuildsMain() int {
 			if err := b.build(); err != nil {
 				failed[i] = fmt.Errorf("%s: %w", b.name, err)
 			}
+			took[i] = fmt.Sprintf("%s %s", b.name, time.Since(began).Round(time.Second))
 		}()
 	}
 	wg.Wait()
@@ -59,8 +62,9 @@ func keepBuildsMain() int {
 		}
 	}
 	if code == 0 {
-		// The line the pool waits for before it starts a test.
-		fmt.Printf("built what the tests share in %s\n", time.Since(began).Round(time.Second))
+		// The line the pool waits for before it starts a test, with when
+		// each build was there: every test waits for the slowest.
+		fmt.Printf("built what the tests share in %s: %s\n", time.Since(began).Round(time.Second), strings.Join(took, ", "))
 		_, _ = bufio.NewReader(os.Stdin).ReadByte()
 	}
 	removeKeptDirs()
