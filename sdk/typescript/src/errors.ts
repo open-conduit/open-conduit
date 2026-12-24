@@ -75,6 +75,29 @@ export class ProtocolError extends Error {
 }
 
 /**
+ * A container provider's refusal for want of room
+ * (extension.NoCapacityError): throw one from place, plan or create. The
+ * reason is a line for the Work's history. The host holds the Work, spends
+ * no retry and tries again at resetAt, or after a delay of its own.
+ *
+ * inUse says the containers the host already has from the provider are why
+ * there is no room, so removing one may make some: the host then tries the
+ * Work that has waited longest as soon as it removes one. Leave it out for
+ * a reason a removal doesn't fix, such as a quota used up.
+ */
+export class NoCapacityError extends ProtocolError {
+  readonly inUse: boolean;
+  constructor(
+    reason = "",
+    { resetAt, inUse = false }: { resetAt?: string; inUse?: boolean } = {},
+  ) {
+    super(Code.NoCapacity, reason, resetAt);
+    this.name = "NoCapacityError";
+    this.inUse = inUse;
+  }
+}
+
+/**
  * One thing wrong with a config object (extension.ConfigDiagnostic): the
  * JSON pointer of the field within the object ("/jobs/1/cron", "" for the
  * object itself), a stable snake_case code and a message saying what is
@@ -200,7 +223,13 @@ export function decode(
   message: string,
   resetAt?: string,
   diagnostics: ConfigDiagnostic[] = [],
+  inUse = false,
 ): Error {
+  if (code === Code.NoCapacity)
+    return new NoCapacityError(
+      message,
+      resetAt === undefined ? { inUse } : { resetAt, inUse },
+    );
   return isProtocolCode(code)
     ? new ProtocolError(
         code,
@@ -216,6 +245,7 @@ export function encode(err: unknown): {
   code: string;
   message: string;
   resetAt?: string;
+  inUse?: boolean;
   diagnostics?: ConfigDiagnostic[];
 } {
   if (err instanceof ConfigError && err.diagnostics.length > 0)
@@ -226,9 +256,12 @@ export function encode(err: unknown): {
     };
   if (err instanceof ProtocolError) {
     const message = err.detail === "" ? err.code : err.detail;
-    return err.resetAt === undefined
-      ? { code: err.code, message }
-      : { code: err.code, message, resetAt: err.resetAt };
+    return {
+      code: err.code,
+      message,
+      ...(err.resetAt === undefined ? {} : { resetAt: err.resetAt }),
+      ...(err instanceof NoCapacityError && err.inUse ? { inUse: true } : {}),
+    };
   }
   if (err instanceof OperationError)
     return { code: err.code, message: err.message };

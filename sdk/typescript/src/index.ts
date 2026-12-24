@@ -250,6 +250,7 @@ export {
   Code,
   OperationError,
   ProtocolError,
+  NoCapacityError,
   ConfigError,
   CredentialRefusal,
   SecretRefusal,

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -283,6 +284,79 @@ func CheckContainerCapacity(f CapacityFixture) error {
 		return fmt.Errorf("create once there is room: %v", err)
 	}
 	return p.Remove(ctx, created.Ref)
+}
+
+// InUseFixture is a container provider to check that says when its own
+// containers are why it has no room (extension.NoCapacityError.InUse), with a
+// launch it can plan. It must be full by the time the check has made Max
+// containers.
+type InUseFixture struct {
+	Provider extension.ContainerProvider
+	Policy   extension.ContainerPolicy
+	Needs    extension.SandboxNeeds
+	Launch   extension.SandboxLaunch
+	Max      int
+}
+
+// CheckContainerInUse checks what a host relies on to start waiting Work as
+// it removes a container (#1294): a pool the host's containers have filled
+// refuses with InUse, and once one of them is removed the refused launch is
+// created.
+func CheckContainerInUse(f InUseFixture) error {
+	ctx := context.Background()
+	p := f.Provider
+	var made []extension.ContainerRef
+	defer func() {
+		for _, ref := range made {
+			_ = p.Remove(ctx, ref)
+		}
+	}()
+	create := func(name string) error {
+		owner := extension.ResourceOwner{ScopeID: "conformance-scope", WorkID: "conformance-work", ExecutionID: domain.ID("conformance-in-use-" + name)}
+		policy := f.Policy
+		if placer, ok := p.(extension.ContainerPlacer); ok {
+			at, err := placer.Place(ctx, owner, extension.ContainerPolicy{Config: policy.Config}, "")
+			if err != nil {
+				return err
+			}
+			policy.Placement = at.ID
+		}
+		plan, err := p.Plan(ctx, owner, policy, f.Needs, f.Launch)
+		if err != nil {
+			return err
+		}
+		plan.Digest = extension.ContainerDigest(plan.Image, plan.Data)
+		created, err := p.Create(ctx, plan, map[string]string{extension.ContainerLabelExecution: string(owner.ExecutionID), extension.ContainerLabelSegment: "1", extension.ContainerLabelDigest: plan.Digest})
+		if err == nil {
+			made = append(made, created.Ref)
+		}
+		return err
+	}
+	for {
+		err := create(strconv.Itoa(len(made)))
+		if err == nil {
+			if len(made) > f.Max {
+				return fmt.Errorf("%d containers and still not full", len(made))
+			}
+			continue
+		}
+		var refusal *extension.NoCapacityError
+		if !errors.As(err, &refusal) {
+			return fmt.Errorf("a full pool: %v, want a NoCapacityError", err)
+		}
+		if len(made) == 0 || !refusal.InUse {
+			return fmt.Errorf("refused with %d containers made and InUse %v, want it full of them and saying so", len(made), refusal.InUse)
+		}
+		break
+	}
+	if err := p.Remove(ctx, made[0]); err != nil {
+		return fmt.Errorf("remove a container of a full pool: %v", err)
+	}
+	made = made[1:]
+	if err := create("again"); err != nil {
+		return fmt.Errorf("a pool that said its containers in use were why has no room once one is removed: %v", err)
+	}
+	return nil
 }
 
 // CollectorFixture is a container provider that collects

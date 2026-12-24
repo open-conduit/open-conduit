@@ -747,7 +747,8 @@ export interface ForwardMaterial {
  * Refuse with a ProtocolError of the confinement codes, whose message
  * crosses to the executor: Code.SandboxDenied for a need outside the
  * policy, Code.SandboxUnavailable when the provider can't run the launch,
- * Code.NoCapacity (with resetAt when known) when it has no room now, and
+ * a NoCapacityError (with resetAt when known, and inUse when removing one of
+ * the host's containers may make room) when it has no room now, and
  * Code.SiteUnavailable from siteRun for a placement it can't name or
  * reach, or Code.SiteGone, from then on, for one whose machine it knows was
  * destroyed. Anything else thrown crosses as internal, which the host treats

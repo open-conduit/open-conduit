@@ -16,8 +16,11 @@ import (
 type Error struct {
 	Code    string
 	Message string
-	// ResetAt is carried by CodeRetryAfter (extension.RetryHint).
+	// ResetAt is carried by CodeRetryAfter (extension.RetryHint) and
+	// CodeNoCapacity (extension.NoCapacityError.RetryAt).
 	ResetAt *time.Time
+	// InUse is carried by CodeNoCapacity (extension.NoCapacityError.InUse).
+	InUse bool
 	// Diagnostics are carried by a CodeInvalid answer to validate: the
 	// owner's own reasons for refusing a config object
 	// (extension.ConfigError), which the host passes through.
@@ -140,7 +143,7 @@ func Encode(err error) *Error {
 		out := &Error{Code: CodeNoCapacity, Message: err.Error()}
 		var refusal *extension.NoCapacityError
 		if errors.As(err, &refusal) {
-			out.Message, out.ResetAt = refusal.Reason, refusal.RetryAt
+			out.Message, out.ResetAt, out.InUse = refusal.Reason, refusal.RetryAt, refusal.InUse
 		}
 		return out
 	}
@@ -187,19 +190,23 @@ func Decode(code, message string, resetAt *time.Time) error {
 // DecodeWith is Decode for an error that may carry config diagnostics
 // (Error.Diagnostics), which only CodeInvalid keeps.
 func DecodeWith(code, message string, resetAt *time.Time, diagnostics []ConfigDiagnostic) error {
-	if code == CodeInvalid && len(diagnostics) > 0 {
-		return &Error{Code: code, Message: message, Diagnostics: diagnostics}
+	return DecodeError(Error{Code: code, Message: message, ResetAt: resetAt, Diagnostics: diagnostics})
+}
+
+// DecodeError is Decode for everything an error may carry. Each field is
+// kept only for the codes that carry it.
+func DecodeError(e Error) error {
+	switch {
+	case e.Code == CodeInvalid && len(e.Diagnostics) > 0:
+		return &Error{Code: e.Code, Message: e.Message, Diagnostics: e.Diagnostics}
+	case e.Code == CodeRetryAfter:
+		return RetryAfter{&Error{Code: e.Code, Message: e.Message, ResetAt: e.ResetAt}}
+	case e.Code == CodeNoCapacity:
+		return &extension.NoCapacityError{Reason: e.Message, RetryAt: e.ResetAt, InUse: e.InUse}
+	case Known(e.Code):
+		return &Error{Code: e.Code, Message: e.Message}
 	}
-	if code == CodeRetryAfter {
-		return RetryAfter{&Error{Code: code, Message: message, ResetAt: resetAt}}
-	}
-	if code == CodeNoCapacity {
-		return &extension.NoCapacityError{Reason: message, RetryAt: resetAt}
-	}
-	if Known(code) {
-		return &Error{Code: code, Message: message}
-	}
-	return &extension.OperationError{Code: code, Message: message}
+	return &extension.OperationError{Code: e.Code, Message: e.Message}
 }
 
 // Known reports whether code is one of the protocol's own codes.
