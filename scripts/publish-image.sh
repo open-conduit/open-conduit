@@ -8,10 +8,11 @@
 #   scripts/publish-image.sh --load <version>   Docker's own platform, loaded as open-conduit:dev
 #
 # The release (scripts/publish-release.sh) pushes after GoReleaser has published the
-# archives; `make image` (run by `make release-snapshot`, so by CI and by the
-# release before anything is tagged) checks and loads. The Dockerfile runs
-# apt and npm, so building the other platform needs emulation: when the
-# builder can't run one of them, this registers QEMU with the host's kernel
+# archives; `make image` (which CI runs on the archives `make
+# release-snapshot` built, before anything is tagged) checks and loads. The
+# Dockerfile runs apt and npm, so building the other platform needs
+# emulation: when the builder can't run one of them, this registers QEMU
+# with the host's kernel
 # (tonistiigi/binfmt, as docker/setup-qemu-action does), which needs a
 # privileged container. A multi-platform build needs a docker-container
 # builder, so it uses one of its own (open-conduit-image). Pushing needs a

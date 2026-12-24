@@ -381,6 +381,10 @@ jobs:
   # Packaging breaks show up here, before anyone tags: every platform's
   # archive, the checksums and the Homebrew cask, built and smoke-tested
   # without publishing anything, with the same stable Go the release uses.
+  # Then the daemon's image, from the Linux archives that wrote (make
+  # image). A release pushes the image after GoReleaser has published, with
+  # the script this runs, so this is where a break in it shows before anyone
+  # tags.
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -396,6 +400,7 @@ jobs:
           version: v2.20.7
           install-only: true
       - run: make release-snapshot
+      - run: make image
   # scripts/release.sh against a throwaway repository: what it releases once
   # main has moved on, and when it fails.
   release-test:

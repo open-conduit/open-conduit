@@ -162,11 +162,11 @@ gateway-image:
 		docker $(DOCKER_CONTEXT_FLAG) build -q --build-arg TARGETARCH=$$arch -f gateway/Dockerfile -t open-conduit-gateway:dev dist/gateway
 
 # The daemon's image (image/Dockerfile), from the Linux archives `make
-# release-snapshot` wrote (which runs this after it, so CI and the release
-# build the image before anything is tagged). It builds both platforms as a
-# release does, without keeping them, then loads Docker's own as
-# open-conduit:dev and checks it (scripts/check-image.sh). A release pushes
-# both platforms (scripts/publish-image.sh).
+# release-snapshot` wrote. It builds both platforms as a release does,
+# without keeping them, then loads Docker's own as open-conduit:dev and
+# checks it (scripts/check-image.sh). CI runs it after make
+# release-snapshot, so the image is built before anything is tagged. A
+# release pushes both platforms (scripts/publish-image.sh).
 image:
 	@scripts/require-tool.sh docker 'image needs Docker (OrbStack or Docker Desktop on macOS)'
 	@RELEASE_DIR=$(RELEASE_DIR) scripts/check-image.sh
@@ -582,9 +582,10 @@ release-test: require-node
 # every platform's archive, the checksums and the Homebrew cask into
 # dist/release (.goreleaser.yaml). Then this host's archive is extracted and
 # smoke-tested, its binaries must report the snapshot version, and the cask
-# must link only open-conduit and state no license, and the daemon's image
-# is built from the Linux archives and checked (`make image`). CI runs it on
-# pull requests, and for the release workflow before it publishes.
+# must link only open-conduit and state no license. `make image` then builds
+# the daemon's image from the Linux archives this wrote. CI runs both on
+# pull requests, one after the other, and for the release workflow before
+# it publishes.
 GORELEASER ?= goreleaser
 RELEASE_DIR = dist/release
 release-snapshot:
@@ -612,4 +613,3 @@ release-snapshot:
 		! grep -qi 'license' $$cask; \
 		echo "snapshot $$version: 4 archives, checksums verified, setup $(BUNDLED_PACKAGES) bundled, cask links open-conduit only"
 	$(MAKE) --no-print-directory smoke-run SMOKE_BIN=$(RELEASE_DIR)/smoke
-	$(MAKE) --no-print-directory image
