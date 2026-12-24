@@ -28,6 +28,15 @@ description: >-
   used by that run and is deleted. A saved cache then holds about two runs'
   output at most. The module cache is never carried from one go.sum to the
   next, so it doesn't grow.
+
+  What is left is then dated an hour and a half ago. A restored file keeps
+  the time it had when it was saved, and a go command ends by deleting the
+  entries more than five days old, once a day: from a cache saved more
+  than five days before (a quiet week, or a release cut some days after
+  the last merge), a job's first go command would delete everything it had
+  not used itself, and the commands after it would build from nothing. An
+  hour and a half is old enough that Go still refreshes what this run
+  uses, so the next restore prunes the rest as before.
 inputs:
   cache:
     description: >-
@@ -109,10 +118,13 @@ runs:
           then=$(stat -c %Y "$marker" 2>/dev/null || stat -f %m "$marker")
           # Minutes since the saving run started, plus Go's hour and a margin.
           age=$(( ($(date +%s) - then) / 60 + 70 ))
+          # The time to give what is kept: ninety minutes ago.
+          dated=$(date -d '90 minutes ago' +%Y%m%d%H%M.%S 2>/dev/null || date -v-90M +%Y%m%d%H%M.%S)
           for dir in "$gocache" "$(dirname "$gocache")/staticcheck"; do
             [ -d "$dir" ] || continue
             before=$(du -sm "$dir" | cut -f1)
             find "$dir" -type f -mmin +"$age" ! -name README ! -name trim.txt ! -path "$marker" -delete
+            find "$dir" -type f ! -path "$marker" -exec touch -t "$dated" {} +
             echo "pruned $dir: ${before} MB -> $(du -sm "$dir" | cut -f1) MB"
           done
         fi
