@@ -31,9 +31,12 @@ repository: a fork's pull request runs the fork's copy of the workflow,
 which can upload an artifact of any name. In any doubt (GitHub doesn't
 answer, the artifact has expired) the part runs.
 
-A push to main that changes go.sum checks the code whatever has passed. Its
-jobs save the module and build caches every later run restores
-(.github/actions/go), and no other run saves them for that go.sum.
+A push to main that changes what the caches are kept by (CACHE_FILES) checks
+the code whatever has passed. Its jobs save the module and build caches
+every later run restores (.github/actions/go), and only a run on main can
+save them: left out, every pull request would fetch or build from nothing
+whatever the change had given a new key or a new name, until some later push
+to main had something to check.
 
 The workflows job (actionlint) runs when a pull request changes a workflow,
 and on a push or a release unless the code has passed: a workflow is code,
@@ -195,10 +198,16 @@ def find(name):
     return passing_run(listing, name, os.environ.get("GITHUB_REPOSITORY_ID"))
 
 
-def go_sum_changed():
-    """Whether this commit changes a go.sum. True when that can't be told."""
+# What the caches are kept by: the two go.sum files are the module cache's
+# key, the Go action names, restores and prunes the build caches, and ci.yml
+# says which job saves which.
+CACHE_FILES = ("go.sum", "tools/go.sum", ".github/actions/go", ".github/workflows/ci.yml")
+
+
+def caches_changed():
+    """Whether this commit changes what the caches are kept by. True when that can't be told."""
     done = subprocess.run(
-        ("git", "diff", "--quiet", "HEAD^", "HEAD", "--", "go.sum", "tools/go.sum"),
+        ("git", "diff", "--quiet", "HEAD^", "HEAD", "--") + CACHE_FILES,
         stderr=subprocess.DEVNULL,
     )
     return done.returncode != 0
@@ -219,8 +228,8 @@ def main():
     runs = "%s/%s/actions/runs/" % (os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ.get("GITHUB_REPOSITORY", ""))
 
     def passed(part):
-        if part == "code" and event == "push" and go_sum_changed():
-            note("code: this push changes go.sum, so it is checked whatever has passed, and saves the caches")
+        if part == "code" and event == "push" and caches_changed():
+            note("code: this push changes what the caches are kept by, so it is checked whatever has passed, and saves them")
             return False
         run = find(markers[part])
         if run:

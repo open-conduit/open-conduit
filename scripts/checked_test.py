@@ -254,6 +254,19 @@ class Run(unittest.TestCase):
         self.commit({"README.md": "three\n"})
         self.assertEqual(self.run_main("push", passed=[marker])["code"], "false")
 
+    def test_a_push_that_changes_how_the_caches_are_kept_checks_the_code_whatever_passed(self):
+        for path in ("tools/go.sum", ".github/actions/go/action.yml", ".github/workflows/ci.yml"):
+            self.commit({path: "changed\n"})
+            marker = self.run_main("push")["code-marker"]
+            self.assertEqual(self.run_main("push", passed=[marker])["code"], "true", path)
+            # The push after it changes none of them.
+            self.commit({"README.md": "after " + path + "\n"})
+            self.assertEqual(self.run_main("push", passed=[marker])["code"], "false", path)
+        # Another workflow saves none of the caches.
+        self.commit({".github/workflows/docs.yml": "name: docs\n"})
+        marker = self.run_main("push")["code-marker"]
+        self.assertEqual(self.run_main("push", passed=[marker])["code"], "false")
+
     def test_both_platforms_of_the_image_are_built_when_how_it_is_built_changes(self):
         self.commit({"image/Dockerfile": "FROM scratch\n"})
         first = self.run_main("push")
