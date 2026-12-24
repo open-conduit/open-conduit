@@ -43,11 +43,18 @@ IDs, revisions, bindings, outcomes, leases, matches and artifact references are 
 - **Only the host says who caused an Event.**
   It records an actor, and the client that acted for them, on Events from operators and actions, and drops both from any other source.
   An Event may also carry a valid W3C `traceparent` from any source, since that grants nothing.
+  An invalid one is dropped.
   Only the runtime marks an Event as [revising an item](../event-ingress/#registration-canonical-identities-and-push) already seen.
 - **An Event's Scope is recorded once, when the runtime accepts it.**
   Recording the same Scope again changes nothing, and another Scope conflicts.
+  An empty one is invalid.
+  The Scope survives routing and comes back on a duplicate delivery.
 - **An Execution keeps every artifact it published.**
   When a later turn's result replaces the artifacts of an earlier one, the earlier ones stay on the record, so collection, backup and retention still see them.
+- **An attempt's executor is recorded once.**
+  Storage keeps the latest attempt's executor on its Work, and ignores a writer's value for it.
+- **Work's source doesn't change during its life.**
+  It is the source of the first key that isn't the one naming the Work itself, and otherwise the Work's kind.
 - **A Scope needs no workspace.**
   It holds a parent, routes, bindings, opaque config and secret references.
   Its parent must exist, and updates can't form a cycle.
@@ -58,7 +65,8 @@ IDs, revisions, bindings, outcomes, leases, matches and artifact references are 
 
 Work that hasn't finished can be updated without changing state, and the update still checks and advances the revision.
 Finished records are immutable, except that a finished attempt can take the artifacts of the turn it was stopped during, once that turn's process has written them.
-That adds references and changes no state or outcome.
+That applies whatever state its Work is in.
+It adds references and changes no state or outcome, and offering the same references again changes nothing.
 
 | From Work state | Allowed next states |
 | --- | --- |
@@ -81,7 +89,7 @@ Ready Work completes without another attempt only when its last attempt complete
   A pending, running or cancelled Execution has no outcome.
 - **Attempts are numbered from 1 with no gaps**, and one Work has at most one unfinished attempt.
 - **Waiting releases authority.**
-  An executor that can resume parks its attempt with a waiting outcome.
+  An executor that can resume, which is checked when its binding is validated, parks its attempt with a waiting outcome.
   For any other, waiting ends the attempt.
   A wake is an accepted Event: it resumes a parked attempt through a new claim, or creates the next attempt.
 - **A failed attempt doesn't fail its Work.**
@@ -106,8 +114,10 @@ A transaction is the only way to change coordination state.
 - **All or nothing, and durable.**
   Transactions are serializable, and one is acknowledged only after its commit is durable.
   An error, a panic or a cancellation before the commit leaves no writes.
+  A callback must return the errors its operations give it.
 - **Nothing external happens inside one.**
   A callback makes only short local computations: no network call, external write or executor launch.
+  A rollback can't undo an effect on another service.
   A transaction must not outlive its callback, be nested or be shared between goroutines.
 - **One transaction can cover everything that belongs together**: accepting an Event, creating or updating Work, routing progress, claims, waits, timers and KV.
 
@@ -115,6 +125,7 @@ A transaction is the only way to change coordination state.
 
 Two refusals mean different things.
 `ErrConflict` is a clash over records, such as a stale revision or a key another Work owns, and running the same logic again can't cure it.
+A lease renewal refused that way ends the attempt's hold.
 `ErrTransient` says nothing about the records: the transaction lost to another or couldn't take a lock in time.
 A backend returns it only when nothing committed, so one that can't tell whether a commit took effect must return something else.
 
@@ -157,14 +168,18 @@ Work receives its own input in acceptance order, and independent Work doesn't wa
 - **Cost follows what is asked for.**
   Reads of live Work, unrouted input and one Work's Events don't scale with retained history.
   A backend may add indexes and pagination without weakening these guarantees.
+  Every read returns the backend's errors.
 - **An idle host doesn't poll the store.**
   A backend may say when its state has changed, and must then cover every commit made while its process holds the state.
+  It may wake a reader for nothing, but never for a read, a rollback or the instance lease's own renewal.
   Without it the host reads on every pass.
 
 ## Lease authority and recovery
 
 - **Time is the runtime's.**
   Each transaction uses one trusted time, which executors can't supply.
+  It is fixed when the transaction is admitted, and the runtime supplies a UTC clock that never decreases.
+  A backend must keep that order of admission and commit under competing connections.
   A lease has already expired at the instant it names.
 - **A claim gives one owner authority.**
   It moves the Work and the attempt to running, and gives the attempt a strictly higher epoch.
@@ -176,7 +191,9 @@ Work receives its own input in acceptance order, and independent Work doesn't wa
 - **Every executor's write is fenced.**
   Before anything can change, the store checks that the Work is unfinished, the attempt is running, the owner and epoch match and the lease hasn't expired.
   This covers context, emissions, outcomes, timers and KV.
-- **Renewing never shortens a lease or revives an expired one.**
+  Updating an Execution can't change its epoch, owner or expiry.
+- **Renewing and releasing need the same authority.**
+  Renewing never shortens a lease or revives an expired one.
   Releasing, parking or finishing clears the owner and expiry and keeps the epoch.
 - **A write that names no lease is the trusted control plane's.**
   It is never the default for an executor's toolbelt.
@@ -188,8 +205,10 @@ Work receives its own input in acceptance order, and independent Work doesn't wa
 A timer holds a time and an Event template.
 Firing it accepts the Event and removes or rearms the timer in one transaction.
 A rearmed timer keeps its ID, fires later than before and has a new Event identity; its next time may already be overdue.
-Firing early or with an old revision fails.
+The Event's occurrence time is the time the timer was due, and its receipt time is the trusted clock's.
+Firing early or with an old revision fails, and deleting a timer requires its current revision.
 Revisions keep rising even when a timer is deleted and its ID is used again, so an old fire request can't act on the replacement.
+Compacting what records those revisions must keep that guarantee.
 A template can't reuse the identity of an Event already accepted.
 Recurrence belongs to extensions, and firing due timers to the runtime ([timers and waits](../timers-waits/)).
 
@@ -201,6 +220,7 @@ It changes state once, to woken by an existing Event or to cancelled.
 Until then only its progress line can change, and only if it has an owner.
 The waking transaction records the winning Event, consumes the timeout and updates the Work and the attempt together.
 [B04](../runtime-semantics/#wait-registration-observation-and-exactly-one-wake) defines matching, races and ties.
+A finished Wait stays inspectable.
 
 **KV.**
 Entries live under a nonempty namespace and key, and deleting an absent key is safe.
@@ -210,6 +230,7 @@ Logs, indexes and artifact bytes don't belong there, and an external store is an
 
 **Reconciliation.**
 Observations and cursors commit with the Events they led to.
+So does a recurrence's cursor, which can't be committed without its Event.
 A page's cursor advances only once its changes are durably accepted, and only a complete snapshot shows that something is absent ([B03](../extensions/#ingress-identity-observations-and-recovery)).
 
 ## Identifier and payload limits
@@ -232,6 +253,7 @@ A stored record that already exceeds a limit stays usable: it can still be updat
 Audit records commit in the caller's transaction.
 Storage numbers them from 1 with no gaps, stamps them with the transaction's time, and chains each to the hash of the one before.
 A writer's own values for those fields are ignored, and records are never changed or removed.
+A record with no action or no outcome is refused.
 An extension reads the ledger through the management API and can't write to it.
 [Observability and history](../observability-history/#audit-ledger) lists what the host records.
 
@@ -244,6 +266,7 @@ A tombstone stays behind: its envelope and routing, without the payload.
   A redelivery is still a duplicate, and other records can still cite the Event.
 - **Lists skip it**, as a gap in the sequence, and the latest sequence never goes back.
 - **Its routing and Scope stay fixed.**
+- **Tombstones can be listed in sequence order**, so a backup can prove the archive holds what each stands for.
 - **Extensions see it marked `retired`**, so a released payload can be told from an empty one.
 
 ## Event archive
@@ -264,14 +287,27 @@ A record that conflicts with the archive's copy stays live and is counted, and d
 - those an operator can still route again (`failed` or `skipped`);
 - operator controls and actions, a Work's creation Event and once-only emissions, because a repeat is compared with or answered from them;
 - those of unfinished Work and its attempts;
-- those an active Wait or dependency has yet to scan.
+- those an active Wait or dependency has yet to scan;
+- those whose Scope isn't recorded, since recording a scope later would change the record the archive holds.
 
 **Reads cross both.**
 The management API and extensions' state reads page the live log and the archive as one.
 A failed archive read is an error and never a silent gap.
 If the archive has no record of a retired Event, the read answers with its tombstone, marked retired.
+A tombstone's recorded scope stands over the archived copy's, because authority is decided on it.
+An Event in both is answered once, and a sequence that disagrees is an error.
 The runtime decides from the live log alone, so no write waits on the archive.
-A dependency that asks about the past reads the archive too, and if it can't, it stops where it is and asks again.
+A dependency that asks about the past reads the archive too.
+It is registered first, which keeps every Event it has yet to scan in the live log.
+If it can't read the archive, it stops where it is and asks again.
+
+**What an archive must do.**
+
+- A stored batch is durable when the call returns.
+- Storing a record it already holds changes nothing, and records are compared by value and not by their encoding.
+- A different record under an ID or sequence it holds is refused with `ErrConflict`, and a tombstone or an unrouted Event with `ErrInvalid`.
+  Neither stores any of the batch.
+- Reads are in sequence order, however the archive is divided.
 
 **On shared state the archive must be shared too.**
 Otherwise a successor on another host couldn't read what was archived, so nothing is archived, Events stay in the database, and `doctor` reports `archive_off_on_shared_state`.
@@ -283,7 +319,8 @@ An archive that doesn't say counts as not shared.
 There are two built-in archives:
 
 - `sqlite`, the default, keeps a private file for each month under `archive/` in the state directory.
-- `postgres` keeps one table in a schema of its own, which must not be the state's:
+- `postgres` keeps one table in a schema of its own.
+  It refuses a schema that holds anything else, and the state refuses an archive's:
 
 ```json
 {"backend": "postgres", "location": "postgres://oc@db.example:5432/conduit?search_path=oc",
@@ -298,10 +335,15 @@ While `settings.archive_finished_days` is set, each retention pass also returns 
 A database created before this was possible must be rewritten once.
 That happens at a daemon start, before any package runs, when at least 64 MiB and a quarter of the file are free.
 It holds up every write and needs room for a copy.
-If it fails, the start goes on, `doctor` shows the cause under `event_archive`, and no start tries again for seven days.
+The attempt is recorded first.
+If it fails or the process dies during it, the start goes on, `doctor` shows the cause under `event_archive`, and no start tries again for seven days.
 Watch for `database.compacted` and `database.compaction_failed` in telemetry.
 
-On shared state that rewrite is never attempted, because it would stop the holder renewing its lease and hand healthy state to a standby.
+Compaction runs outside a transaction, so the [instance lease](#instance-lease)'s epoch check doesn't cover it, and `Compactor` methods must change no record.
+On a shared location the holder proves its tenure immediately before each `Reclaim`, and a superseded one stops without touching the file.
+A holder paused just after that proof can still move free pages, which changes no record.
+
+On shared state the rewrite is never attempted, because it would stop the holder renewing its lease and hand healthy state to a standby.
 `doctor` reports `rebuild_not_attempted_on_shared_state`, and the free space stays in the file for reuse.
 
 ## Artifacts and local state compatibility
@@ -316,21 +358,31 @@ Artifacts are stored apart from the coordination transaction.
 - **Every publication gets a new ID**, even for identical bytes, because content is released by ID.
 - **A reference carries its own check**: the size, media type and SHA-256.
   Opening content with a reference that doesn't match is refused, and a reader that reaches the end of changed content gets `ErrCorrupt`.
+  Deleting is refused in the same way, and deleting absent content is safe.
   References recorded before digests existed have none, and a store must still open them.
 - **Failed or partial content is never readable.**
+  Closing a writer without a commit aborts it, and a second commit or a write after closing is an error.
+  A failed or ambiguous publication returns no usable reference.
+  A backend clears up an unfinished write that a dead process left, and never lists it.
   A crash while streaming may lose what wasn't committed, so a log that can't lose much publishes in chunks.
+- **An import publishes exactly the reference it was given, or nothing.**
+  An ID already there is refused.
+- **Nothing depends on a lock within one process.**
+  A backend may let several hosts open one location or refuse a second owner, and collection and backup work over either.
 - **A reference grants no authority to change Work.**
 - **Lost content doesn't invalidate history.**
   It is reported as an artifact error.
 - **Content goes only when nothing needs it.**
-  Two attempts may hold one reference, and retention deletes it only once every holder has expired.
+  Retention deletes content only after policy has released its references or recorded that they expired.
+  Two attempts may hold one reference, so every holder must have expired.
   Run metadata stays, and content still being written is never deleted.
 
 A backend must state what it flushes, and whether a power failure can lose a recent publication ([the file store's guarantees](../sqlite-artifacts/#artifact-publication-and-integrity)).
 
 ### Versions and upgrades
 
-The stored state has a schema version and a record format.
+The stored state has a schema version, recorded when it is created and separate from the Go API, and a record format.
+Every backend reports the versions its state is at.
 
 - **An older binary refuses newer state and changes nothing.**
   Records are rewritten whole, so it would otherwise drop the fields it doesn't know.
@@ -338,6 +390,7 @@ The stored state has a schema version and a record format.
 - **Any change to a stored field raises the record format.**
 - **Schema upgrades are explicit, ordered and transactional.**
   There is no automatic downgrade and no destructive reset.
+  Each needs tests that open state from before it.
 - **Going back a release means restoring a bundle** from before the upgrade, which the daemon [takes by itself](../recovery/#the-bundle-taken-before-an-upgrade).
 
 ### Backup and restore
@@ -345,6 +398,7 @@ The stored state has a schema version and a record format.
 A backup is a snapshot the backend takes and the artifacts it refers to, held from retention before the snapshot is taken, checked, and then published with a manifest.
 Copying live files is not a backup, and a partial backup is not a restore point.
 Artifacts that retention has explicitly expired may be left out if the backup records it.
+Any other missing content fails the backup.
 A restore goes into stopped, isolated state, is validated, and fences every old lease before any executor can commit.
 Never run both the old and the restored runtime as owners of one Scope.
 [Backup bundles](../backup-bundles/) and [recovery](../recovery/) give the commands.
@@ -376,7 +430,7 @@ It must mean the same from every process, so a relative path is refused.
 An unknown backend, an unknown field or a missing name stops the daemon and the commands that open that store, because a fallback would start empty state beside the real one.
 
 **A named archive must hold the history.**
-The daemon refuses to start on one that would cut off Events already archived: when the directory's own archive still holds Events, or the named one lacks the earliest retired Event.
+The daemon refuses to start on one that would cut off Events already archived: when the directory's own archive still holds Events, or the named one lacks the earliest Event the database has retired (other than one a replica restore recorded as lost).
 Move the records into it, or remove the choice.
 
 To move existing state, take a bundle and restore it with the new backend or location ([restoring a bundle](../backup-bundles/#restoring-a-bundle)).
@@ -404,6 +458,7 @@ A backend that takes no password refuses the setting.
 Errors name the source and what went wrong, and never what it printed.
 
 Storage opens before the config and packages do, so a config secret reference can't be a source.
+The source is the operator's, so the policy's secret schemes don't limit it, and a bundle never carries one.
 A command that asks the secrets manager can.
 The example prints an [RDS IAM token](../aws-extension/#rds-iam-authentication-tokens) and needs no AWS CLI.
 
@@ -433,11 +488,14 @@ Two installations sharing one, through a copied `storage.json` for example, woul
 - The daemon claims the archive and then the artifact store before using either, and won't start if another installation has claimed one.
 - A location inside a claimed one, or around it, is refused where locations can nest.
 - A store too old to keep a claim is still used, with a warning.
+- Opening a location changes nothing another installation could own, so a backend clears up after dead writers only once it has claimed the location.
 - `doctor`'s `storage_ownership` check looks at both again on every run.
   With the daemon stopped, `doctor` and `state check` say which location was refused.
 
 `backup restore` claims a named location before importing into it.
 `--take-over-storage` replaces another installation's claim on that location, and never a nested one's.
+A bundle from before installations had IDs claims nothing, and is refused any claimed location.
+A restore that fails after claiming leaves its claim, which a retry of the same bundle passes.
 
 ### Writing a backend
 
@@ -457,6 +515,11 @@ The contract asks this of a backend's lifecycle:
 - **Snapshot consistently.**
   A snapshot is a complete, verified copy, and what a backup reads from it is exactly what it holds.
 - **Restore only into an absent location**, with every Execution lease fenced and any instance's tenure ended before the state can be opened.
+- **Fence open state on request.**
+  That clears every Execution lease's owner and expiry and keeps its epoch.
+  It is refused while an instance holds the state, so a superseded one can't use it against its successor.
+- **State the recovery point, and only what the backend can see.**
+  It says that the state can't be continuously copied, that it can but the backend can't see whether it is, or that the backend sees a copy, with its lag.
 - **Check a snapshot without publishing it**, because a database on a server can't be taken back.
 - **Preserve older state before raising it**, unchanged and under the same ownership.
 - **Check the whole of the stored state on request**, beyond what opening it checks.
@@ -469,7 +532,7 @@ Optional interfaces add more, and are separate so that a new one breaks no exist
 | `CommitNotifier` | Lets an idle host wait for a change |
 | `InstanceLeaser`, `PriorRaiser` | The instance lease, and an upgrade that can't miss a write. The lifecycle suite requires both |
 | `SharedBackend` | Takeover by another host |
-| `RecoveryStater` | States how much could be lost with the location, which `doctor` reports as `recovery_point`. The lifecycle suite requires it |
+| `RecoveryStater` | The recovery point, which `doctor` reports as `recovery_point`. The lifecycle suite requires it |
 | `CredentialBackend` | Password sources |
 | `Compactor` | Giving free space back to the disk |
 | `ReplicaRestorer` | [Restoring from a replica](../recovery/#restoring-from-a-replica) |
@@ -493,10 +556,13 @@ The [PostgreSQL guide](/open-conduit/guides/postgres/) covers setting that up, a
   The backend compares them inside the transaction, so a paused daemon that wakes after a takeover commits nothing.
   A write that names no holder while one is recorded is refused too.
   Reads are not fenced.
+  A backend without the lease refuses a write that names a holder, and never ignores it.
 - **Expiry only decides when a successor may acquire.**
   The backend judges it by its own clock, so a clock error can delay a takeover or start one early, and can't let two daemons commit.
 - **A takeover fences every Execution lease**, because what proved those attempts went with the old host.
-- **A restart on the same host takes over at once** and keeps its attempts to adopt.
+- **Renewing never shortens the lease, and releasing it lets a successor in without waiting.**
+  A superseded holder is refused both.
+- **A restart on the same host takes over at once**, superseding its earlier tenure, and keeps its attempts to adopt.
   A state directory copied to another host counts as a different owner.
 - **A restore ends the tenure its snapshot recorded.**
 
@@ -512,8 +578,9 @@ SQLite is not shared: its one owner needs no lease, and a [replica](../recovery/
 
 #### Upgrades wait for the holder
 
-Raising the record format, or adding or dropping an index, trigger or table, happens only when no instance holds a live lease, and ends an expired holder's tenure in the same transaction.
+Raising the record format, creating a missing index, trigger or table, or dropping an index no longer wanted happens only when no instance holds a live lease, and ends an expired holder's tenure in the same transaction.
 Otherwise a holder could go on writing records it doesn't expect.
+An existing object is never replaced, so a changed definition needs a new name.
 A newer standby therefore waits, and an older one can't take over upgraded state.
 The bundle taken before the upgrade can't miss a write: the state is raised only if nothing has committed since, and otherwise a new bundle is taken.
 A daemon restarted onto a newer binary after a crash waits out its own lease.
@@ -525,15 +592,16 @@ A daemon restarted onto a newer binary after a crash waits out its own lease.
 - **Artifacts** follow only if their store is shared.
   `doctor` warns `artifacts_on_this_host` for the default file store, and the daemon still starts.
 - **The operator token.**
-  The store holds only digests, so a successor without a working token file issues itself an owner credential.
-  That retires the one the previous takeover issued.
+  The store holds only digests, so a successor whose token file is missing, or holds a credential a later takeover retired, issues itself an owner credential.
+  That retires the one the previous takeover issued, and the records of the last ten retired this way are kept.
   Every other credential stays valid, so a client that must survive takeovers should use a named operator credential.
-  A revoked, expired, unknown or unreadable token file is left alone and logged, and `auth recover` replaces it.
+  A token file that is unreadable, or holds an expired or unknown credential or one an operator revoked, is left alone and logged, and `auth recover` replaces it.
 
 **Config is never replaced from one host's file.**
 A successor may only lack a package the others have.
 A daemon that can't validate the stored generation doesn't serve, and changes nothing.
 Install what it names, which means installing a package on the standbys before a config that uses it.
+A package that is installed but refused is reported as refused and not as missing, because the fix is on this host.
 To replace the config for every host on purpose, start with `serve --adopt-config GENERATION`, which is audited as `core.config.adopted`.
 
 **Policy is never lowered unnoticed.**
@@ -543,6 +611,7 @@ The flag names one policy, so it accepts no later change.
 Adding a policy to state recorded as having none needs no flag, because it can only narrow what is allowed.
 State that has run with no record, such as SQLite state that has just moved, needs the flag once.
 Every change is audited as `core.policy.changed`.
+A restore brings back the record its bundle holds.
 This puts the authority limit before availability: a failover to a host without its policy waits until that host is fixed.
 
 **Shared state is never swapped out of a directory.**

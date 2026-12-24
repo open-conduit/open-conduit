@@ -10,7 +10,7 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 Each page separates three kinds of material:
 
 - **Current behaviour and guarantees.** The opening and the body of every page describe the code as it is now: what the part does, what it promises and its current limits. A limit stated here is a real limit today.
-- **Design decisions.** Ten pages record a decision, numbered B01 to B10, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise.
+- **Design decisions.** Eleven pages record a decision, numbered B01 to B11, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise.
 - **History.** Where a page has a **History** section at the end, it records how that part was built: which delivery ticket (numbered like `02-04`) added what, what each stage left out at the time, and the evidence runs made then. Those notes describe the code at the time, not current limitations.
 
 [Performance](performance/) gathers the evidence on throughput, latency, contention and resource use, and names what has not been measured yet.
@@ -24,6 +24,7 @@ Each page separates three kinds of material:
 - [Primitive and transactional storage contracts](domain-storage/) (decision B02)
 - [Ingress, executor, toolbelt and observability contracts](extensions/) (decision B03)
 - [Routing, waits and recovery semantics](runtime-semantics/) (decision B04)
+- [The core counts active time](active-time-budget/) (decision B11)
 - [Configuration, secrets and local management](config-management/) (decision B05), with [the configuration schema](https://github.com/open-conduit/open-conduit/blob/main/docs/architecture/config.schema.json) and [its fixtures](https://github.com/open-conduit/open-conduit/tree/main/docs/architecture/examples/config)
 - [Contracts, supported build targets and development checks](contracts-gate/) (decision B06)
 

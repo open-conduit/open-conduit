@@ -340,7 +340,8 @@ Retry bounds failures, and budgets bound everything else Work consumes.
 The host checks them where it admits a turn, so no prompt or playbook is relied on.
 
 - Each executor reports its usage in named units on its result (`usd`, `tokens`, `minutes` or its own).
-  Core counts turns, attempts and active time itself.
+  Core counts `turns` and `attempts` itself.
+  [B11](../active-time-budget/) later added active time to what it counts.
   It adds the amounts up per Work, per Scope and across every Scope, over the Work's life or a UTC day or week, and never decides what counts as a cost.
 - No turn starts once a ledger has reached its limit.
   The Work is held with the reason and stays nonterminal, with input queueing, until an operator releases the hold (one more turn) or raises the limit.

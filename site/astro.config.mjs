@@ -108,6 +108,7 @@ export default defineConfig({
 								{ label: 'B08 Extension protocol', slug: 'architecture/extension-protocol' },
 								{ label: 'B09 Sandboxes and containers', slug: 'architecture/sandboxes' },
 								{ label: 'B10 Package ownership', slug: 'architecture/package-ownership' },
+								{ label: 'B11 Active time', slug: 'architecture/active-time-budget' },
 							],
 						},
 						{
