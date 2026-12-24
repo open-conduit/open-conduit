@@ -139,8 +139,8 @@ A refresh is how an agent asks for the latest version.
 
 **With nothing made yet,** the snapshot moves at once.
 
-**With a checkout, the snapshot follows the files.**
-Reads that name no version must match what is on disk, so refresh doesn't move them ahead of it:
+**With a checkout, the snapshot is the checkout's upstream baseline:** the newest version from upstream that it contains.
+Reads that name no version come from that baseline, so refresh doesn't move them ahead of it:
 
 1. Refresh fetches the latest version.
    It leaves the files, the branch and the snapshot as they are, since [reuse never resets](../workspaces/#modes-from-the-real-github-needs).
