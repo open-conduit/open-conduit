@@ -750,6 +750,9 @@ func view(kind string, c rawComment, reply string) commentView {
 	return v
 }
 
+// stamp is how an operation gives a time GitHub reported.
+func stamp(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+
 func (t *Tools) issueNumber(b *bound, n int) int {
 	if n > 0 {
 		return n
@@ -797,7 +800,8 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	for _, l := range i.Labels {
 		labels = append(labels, l.Name)
 	}
-	out := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels, "body": strings.TrimSpace(i.Body)}
+	out := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
+		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt), "body": strings.TrimSpace(i.Body)}
 	views := []commentView{}
 	for _, c := range comments {
 		views = append(views, view(KindIssue, c, fmt.Sprintf("call %s {%s\"body\": …}", OpIssueComment, reply)))
@@ -884,7 +888,8 @@ func (t *Tools) issueList(ctx context.Context, b *bound, data json.RawMessage) (
 		for _, l := range i.Labels {
 			labels = append(labels, l.Name)
 		}
-		out = append(out, map[string]any{"number": i.Number, "title": i.Title, "labels": labels, "url": i.HTMLURL})
+		out = append(out, map[string]any{"number": i.Number, "title": i.Title, "labels": labels,
+			"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt), "url": i.HTMLURL})
 	}
 	return map[string]any{"issues": out}, nil
 }
@@ -1236,7 +1241,8 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 	}
 	out := []map[string]any{}
 	for _, p := range pulls {
-		out = append(out, map[string]any{"number": p.Number, "state": pullState(p), "branch": p.Head.Ref, "title": p.Title, "url": p.HTMLURL})
+		out = append(out, map[string]any{"number": p.Number, "state": pullState(p), "branch": p.Head.Ref, "title": p.Title,
+			"created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL})
 	}
 	return map[string]any{"prs": out}, nil
 }
@@ -1294,7 +1300,7 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	}
 	sort.SliceStable(views, func(i, j int) bool { return views[i].At < views[j].At })
 	return map[string]any{"repo": repo, "number": p.Number, "title": p.Title, "url": p.HTMLURL, "state": pullState(p), "branch": p.Head.Ref, "base": p.Base.Ref,
-		"head": p.Head.SHA, "body": strings.TrimSpace(p.Body), "changes": changes, "comments": views}, nil
+		"head": p.Head.SHA, "author": p.User.Login, "created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "body": strings.TrimSpace(p.Body), "changes": changes, "comments": views}, nil
 }
 
 type prCreateInput struct {

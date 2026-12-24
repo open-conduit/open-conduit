@@ -1559,6 +1559,49 @@ func TestGitHubIssueOperationsFollowTheCurrentLabels(t *testing.T) {
 	}
 }
 
+// Reading or listing issues and PRs says when each was opened and last
+// updated, so a triage can tell a stale one nobody has commented on, and
+// whose a PR is.
+func TestGitHubReadsGiveDates(t *testing.T) {
+	e := newToolsEnv(t)
+	n, w := e.claim("Header wobbles", "", "bug")
+	pr := e.fake.OpenPull("Fix the header", "Closes #"+itoa(n), "agent/issue-"+itoa(n), "h1", ghAlice)
+	e.fake.Advance(48 * time.Hour)
+	e.fake.SetLabels(n, append(e.fake.Labels(n), "web")...)
+	e.fake.SetDraft(pr, true)
+	a := e.start(w.ID)
+	job := e.start(e.request("triage-dates").ID)
+
+	dated := func(what string, got map[string]any, number int) {
+		t.Helper()
+		i := e.fake.Issue(number)
+		created, updated := i.Created.UTC().Format(time.RFC3339), i.Updated.UTC().Format(time.RFC3339)
+		if created == updated {
+			t.Fatalf("%s: #%d was never updated, so the test can't tell the dates apart", what, number)
+		}
+		if got["created_at"] != created || got["updated_at"] != updated {
+			t.Fatalf("%s: created_at %v, updated_at %v; want %s and %s", what, got["created_at"], got["updated_at"], created, updated)
+		}
+	}
+	only := func(out map[string]any, key string) map[string]any {
+		t.Helper()
+		list := out[key].([]any)
+		if len(list) != 1 {
+			t.Fatalf("%s: %v, want one", key, list)
+		}
+		return list[0].(map[string]any)
+	}
+	dated("issue.view", e.must(job, gh.OpIssueView, "", map[string]any{"number": n}), n)
+	dated("issue.list", only(e.must(job, gh.OpIssueList, "", map[string]any{}), "issues"), n)
+	dated("pr.list", only(e.must(a, gh.OpPRList, "", map[string]any{}), "prs"), pr)
+	dated("pr.list open", only(e.must(job, gh.OpPRList, "", map[string]any{"open": true}), "prs"), pr)
+	view := e.must(job, gh.OpPRView, "", map[string]any{"number": pr})
+	dated("pr.view", view, pr)
+	if view["author"] != ghAlice.Login {
+		t.Fatalf("pr.view author: %v", view["author"])
+	}
+}
+
 // Work that owns no issue (a triage, a scheduled job, a Slack thread) files
 // and reads issues: in its own project's tracker, naming the issue to view
 // or comment on, and in another project through file_scopes, as an issue's

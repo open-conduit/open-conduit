@@ -115,7 +115,8 @@ func (t *Tools) ownedList(ctx context.Context, b *bound, repo string) (any, erro
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{"repo": o.src.Settings.Repo, "number": p.Number, "state": pullState(p), "branch": p.Head.Ref, "title": p.Title, "url": p.HTMLURL})
+		out = append(out, map[string]any{"repo": o.src.Settings.Repo, "number": p.Number, "state": pullState(p), "branch": p.Head.Ref, "title": p.Title,
+			"created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL})
 	}
 	return map[string]any{"prs": out}, nil
 }
