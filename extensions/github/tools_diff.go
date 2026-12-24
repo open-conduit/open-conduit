@@ -499,7 +499,7 @@ func cutText(s string, n int) (string, int) {
 
 type fileViewInput struct {
 	Path   string `json:"path" doc:"the file's path in the repository"`
-	Commit string `json:"commit,omitempty" doc:"the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or the head of the base branch when it has none"`
+	Commit string `json:"commit,omitempty" doc:"the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch"`
 	Start  int    `json:"start,omitempty" doc:"the first line to read; 1 if omitted"`
 	End    int    `json:"end,omitempty" doc:"the last line to read; as much as fits if omitted"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one"`

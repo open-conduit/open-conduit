@@ -46,7 +46,7 @@ type fileSearchInput struct {
 	Regexp     bool     `json:"regexp,omitempty" doc:"take text as a regular expression (RE2 syntax), such as \\bparse\\w*\\("`
 	IgnoreCase bool     `json:"ignore_case,omitempty" doc:"match upper and lower case alike"`
 	Paths      []string `json:"paths,omitempty" doc:"only these files, or the files under these directories; every file if omitted"`
-	Commit     string   `json:"commit,omitempty" doc:"the SHA of the commit to search; if omitted, this Work's version of the repository, or the head of the base branch when it has none"`
+	Commit     string   `json:"commit,omitempty" doc:"the SHA of the commit to search; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch"`
 	Repo       string   `json:"repo,omitempty" doc:"the repository (owner/name); defaults to this Work's own, else this project's only one"`
 	Next       string   `json:"next,omitempty" doc:"the next value of the page before, with the same other inputs, to read on"`
 }

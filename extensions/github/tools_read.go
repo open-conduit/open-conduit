@@ -91,8 +91,9 @@ func (v version) in(out map[string]any) map[string]any {
 
 // versionOf is the commit a read of src's repository is of: the one the
 // call names, else the version the Work is at (workVersion), else the head
-// of the base branch. A read never moves the Work's version: only the
-// resource's provider names it (decision B12).
+// of the PR the Work is for, else the head of the base branch. A read never
+// moves the Work's version: only the resource's provider names it (decision
+// B12).
 func (t *Tools) versionOf(ctx context.Context, b *bound, src Source, named string) (version, error) {
 	if named = strings.TrimSpace(named); named != "" {
 		if !commitSHA.MatchString(named) {
@@ -103,6 +104,11 @@ func (t *Tools) versionOf(ctx context.Context, b *bound, src Source, named strin
 	}
 	if sha, err := t.workVersion(ctx, b, src); err != nil || sha != "" {
 		return version{sha, "this Work's version of the repository, without any changes made in its checkout"}, err
+	}
+	if b.pull > 0 && strings.EqualFold(src.Settings.Repo, b.code.Settings.Repo) {
+		// The base branch is the code before the change the Work is about.
+		p, err := src.Client.Pull(ctx, src.Settings.Repo, b.pull)
+		return version{p.Head.SHA, fmt.Sprintf("the head of PR #%d when this was read", b.pull)}, err
 	}
 	branch, sha, err := baseHead(ctx, src)
 	return version{sha, "the head of " + branch + " when this was read"}, err
@@ -614,7 +620,7 @@ func (t *Tools) branchList(ctx context.Context, b *bound, data json.RawMessage) 
 
 type fileListInput struct {
 	Path      string `json:"path,omitempty" doc:"the directory to list, from the repository's root; the root if omitted"`
-	Commit    string `json:"commit,omitempty" doc:"the SHA of the commit to list it at; if omitted, this Work's version of the repository, or the head of the base branch when it has none"`
+	Commit    string `json:"commit,omitempty" doc:"the SHA of the commit to list it at; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch"`
 	Recursive bool   `json:"recursive,omitempty" doc:"list every file beneath the directory, not only what is directly in it"`
 	Repo      string `json:"repo,omitempty" doc:"the repository (owner/name); defaults to this Work's own, else this project's only one"`
 	Next      string `json:"next,omitempty" doc:"the next value of the page before, with the same other inputs, to read on"`

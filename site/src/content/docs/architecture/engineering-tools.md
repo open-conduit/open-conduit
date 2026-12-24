@@ -82,7 +82,8 @@ An agent can read a repository without a checkout: its files, commits and branch
 
 - **`github.file.view`, `.list` and `.search` read one commit,** and every answer names it.
   A call can name the commit.
-  One that doesn't reads the version the Work's checkout is based on, or the head of the base branch when the Work has no version of that repository.
+  One that doesn't reads the version the Work's checkout is based on.
+  Work with no version of that repository reads the head of the PR it is for, or else of the base branch.
 - **Commits and branches are read as they are now,** whatever version the Work is at.
 - **`github.file.search` downloads the commit's files to search them.**
   That takes a few seconds, or longer for a large repository, and one over 256 MiB compressed is refused (`repository_too_large`).

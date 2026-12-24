@@ -408,7 +408,7 @@ List what a directory of the repository holds, or every file beneath it, at this
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `commit` | string |  | the SHA of the commit to list it at; if omitted, this Work's version of the repository, or the head of the base branch when it has none |
+| `commit` | string |  | the SHA of the commit to list it at; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch |
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `path` | string |  | the directory to list, from the repository's root; the root if omitted |
 | `recursive` | boolean |  | list every file beneath the directory, not only what is directly in it |
@@ -420,7 +420,7 @@ Find text or a regular expression in the repository's files, at this Work's vers
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `commit` | string |  | the SHA of the commit to search; if omitted, this Work's version of the repository, or the head of the base branch when it has none |
+| `commit` | string |  | the SHA of the commit to search; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch |
 | `ignore_case` | boolean |  | match upper and lower case alike |
 | `next` | string |  | the next value of the page before, with the same other inputs, to read on |
 | `paths` | array of string |  | only these files, or the files under these directories; every file if omitted |
@@ -434,7 +434,7 @@ Read a text file of the repository, whole or by line range, at this Work's versi
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `commit` | string |  | the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or the head of the base branch when it has none |
+| `commit` | string |  | the SHA of the commit to read it at, such as a PR's head for the new file or its merge_base for the old, as github.pr.diff gives them; if omitted, this Work's version of the repository, or when it has none the head of the PR it is for, else of the base branch |
 | `end` | integer |  | the last line to read; as much as fits if omitted |
 | `path` | string | yes | the file's path in the repository |
 | `repo` | string |  | the repository (owner/name) the file is in; defaults to this Work's own, else this project's only one |

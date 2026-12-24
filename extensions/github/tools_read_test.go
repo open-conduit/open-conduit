@@ -162,6 +162,7 @@ func TestReadsWithoutACheckout(t *testing.T) {
 func TestReadsAreOfTheWorksVersion(t *testing.T) {
 	const checkout = `{"checkout":"/src/widgets","mode":"work"}`
 	issue := domain.Work{ID: "work/issue", Kind: "github.issue", ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: "github/github.com/" + repo, ExternalID: "issue/7"}}}
+	pull := pullWork(1)
 	for _, tc := range []struct {
 		name, config, version, want, code string
 		work                              *domain.Work
@@ -174,6 +175,7 @@ func TestReadsAreOfTheWorksVersion(t *testing.T) {
 		{name: "a checkout of something else", config: checkout, version: third, want: second},
 		{name: "an issue's checkout", config: checkout, version: first, want: first, work: &issue},
 		{name: "an issue's checkout GitHub lacks", config: checkout, version: third, code: "unknown_version", work: &issue},
+		{name: "a PR's checkout", config: checkout, version: first, want: first, work: &pull},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newReadLab(t).at(tc.config, tc.version)
@@ -205,6 +207,39 @@ func TestReadsAreOfTheWorksVersion(t *testing.T) {
 				t.Fatalf("the latest commits are from %v", out["from"])
 			}
 		})
+	}
+}
+
+// pullWork is a PR's own Work.
+func pullWork(n int) domain.Work {
+	return domain.Work{ID: "work/pull", Kind: "github.pull_request", ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: "github/github.com/" + repo, ExternalID: gh.PullRequestKey(n)}}}
+}
+
+// A PR's own Work with no version of its repository, such as a reviewer's,
+// reads the PR as it is now, and never the code before its change. The
+// repository's latest commits are still the base branch's.
+func TestReadsForAPullRequestAreOfItsHead(t *testing.T) {
+	l := newReadLab(t)
+	n := l.fake.OpenPull("Say more", "", "agent/side", side, githubtest.User{Login: "carol", Type: "User"})
+	l.grantLab = l.as(t, pullWork(n))
+	reads := map[string]map[string]any{gh.OpFileView: {"path": "README.md"}, gh.OpFileList: nil, gh.OpFileSearch: {"text": "More."}}
+	for _, head := range []string{side, third} {
+		if head == third {
+			more := "# Widgets\n\nMore. And more.\n"
+			l.fake.AddCommit("agent/side", githubtest.Commit{SHA: third, Parent: side, Message: "docs: say yet more", Files: map[string]*string{"README.md": &more}})
+			l.fake.PushPull(n, third)
+		}
+		for op, in := range reads {
+			if out := l.read(t, op, in); out["commit"] != head || out["commit_is"] != fmt.Sprintf("the head of PR #%d when this was read", n) {
+				t.Fatalf("%s: %v, want it at %s", op, out, head)
+			}
+		}
+	}
+	if out := l.read(t, gh.OpFileSearch, reads[gh.OpFileSearch]); out["total_matches"] != float64(1) {
+		t.Fatalf("what the PR adds: %v", out)
+	}
+	if out := l.read(t, gh.OpCommitList, nil); out["from"] != second {
+		t.Fatalf("the latest commits are from %v", out["from"])
 	}
 }
 
