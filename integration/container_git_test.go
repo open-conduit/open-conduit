@@ -40,9 +40,9 @@ import (
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// dockerGitImage is the image the git test's agent and stand-in GitHub
-// run, pinned by digest: Alpine with git 2.47.
-const dockerGitImage = "alpine/git@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c"
+// dockerGitDigest pins the image the git test's agent and stand-in GitHub
+// run: alpine/git, Alpine with git 2.47.
+const dockerGitDigest = "sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c"
 
 // gitClaude stands in for claude: it takes its turn's message and runs git
 // as an agent would, writing "name: ALLOWED|DENIED" for each attempt to
@@ -153,8 +153,9 @@ func buildFakeGitHub(t *testing.T, l *dockerLab, dir string) {
 func TestDockerGitCredential(t *testing.T) {
 	l := newDockerLab(t)
 	ctx := context.Background()
-	if out, err := l.docker("pull", "-q", dockerGitImage); err != nil {
-		t.Fatalf("pulling %s: %v %s", dockerGitImage, err, out)
+	dockerGitImage, err := pullPinned(l.dctx, dockerGitDigest, "alpine/git", "mirror.gcr.io/alpine/git")
+	if err != nil {
+		t.Fatal(err)
 	}
 	bin, fake, certs, fg := filepath.Join(l.root, "bin"), filepath.Join(l.root, "fake"), filepath.Join(l.root, "certs"), filepath.Join(l.root, "fg")
 	execState := filepath.Join(l.state, "executors", "claude-code")

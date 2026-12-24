@@ -69,6 +69,12 @@ make release-snapshot     # a local release build with GoReleaser (below); publi
 
 staticcheck is a `tool` in a module of its own, `tools/go.mod`, which `make lint` runs with `go tool -modfile=tools/go.mod staticcheck`. That keeps staticcheck's dependencies and its Go 1.26 minimum out of `go.mod`, and its version and checksums in the repository. To upgrade it, run `go get -tool honnef.co/go/tools/cmd/staticcheck@<version>` in `tools/`.
 
+### Images the checks pull
+
+`make container-test` runs two images from Docker Hub, Alpine and `alpine/git`. A check must not fail because one registry is down, so an image a check runs is pinned by digest and listed with every registry that serves that digest: Docker Hub, then its mirrors that need no Docker Hub sign-in (`public.ecr.aws/docker/library/<name>` and `mirror.gcr.io/library/<name>` for an official image, `mirror.gcr.io/<name>` for any other). `scripts/pull-image.sh` uses the copy already on the machine, without calling a registry, or pulls from the first registry that answers. The digest holds every registry to the same image.
+
+To move a pin, read the new digest with `docker buildx imagetools inspect <image>:<tag>`, check that each mirror listed serves it (`docker buildx imagetools inspect <mirror>@<digest>`), and change the digest where the pin is: `dockerTestDigest` and `dockerGitDigest` in `integration/`. When you add an image to a check, give it a second registry the same way.
+
 `make check` needs only Go, Make, Git and the `config-deps` virtualenv; it never needs Node. The web view's React app is built into `internal/web/static/view.js`, which is committed: after changing `internal/web/app`, run `npm run build` there. After changing the data the server sends it, run `OPEN_CONDUIT_UPDATE_VIEW_DATA=1 go test ./internal/web -run TestViewData`. `OPEN_CONDUIT_WEB_EXAMPLE=127.0.0.1:7499 go test ./internal/web -run TestServeExample -timeout 0` serves the pages with example Work. The targets above check for their tools first and stop with what to install (`scripts/require-tool.sh`): `config-check` without the virtualenv says to run `make config-deps`, and the Node targets say when `node` is missing or older than 22.18.
 
 ## Commits and pull requests
