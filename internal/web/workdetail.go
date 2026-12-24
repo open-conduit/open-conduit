@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +35,7 @@ type launchView struct {
 }
 
 type launchPhaseRow struct {
+	// Name is the phase's, or what a step of one says it is doing.
 	Name string
 	// Inside says the phase ran inside an earlier one (a workspace or a
 	// container's creation inside the executor's launch).
@@ -346,6 +348,9 @@ func launchesOf(r client.Run, now time.Time) []launchView {
 		var spans []span
 		for _, ph := range g.Launch {
 			row := launchPhaseRow{Name: ph.Name, Took: ph.Took(now), Running: ph.EndedAt == ""}
+			if ph.Step != "" {
+				row.Name, row.Inside = ph.Step, true
+			}
 			if ph.Outcome != "" && ph.Outcome != "ok" {
 				row.Outcome = ph.Outcome
 			}
@@ -374,6 +379,25 @@ func launchesOf(r client.Run, now time.Time) []launchView {
 		out = append(out, v)
 	}
 	return out
+}
+
+// starting says whether a run's agent has yet to start, or to start again
+// after a wait, and what its launch is doing meanwhile, when a part of it
+// said (client.LaunchPhase.Step). A run being recovered isn't: its agent may
+// be working.
+func starting(r client.Run) (bool, string) {
+	launching := r.State == "running" && (r.LaunchState == "launching" || r.LaunchState == "resuming")
+	if r.State != "pending" && !launching {
+		return false, ""
+	}
+	if len(r.Segments) > 0 {
+		for _, ph := range slices.Backward(r.Segments[len(r.Segments)-1].Launch) {
+			if ph.Step != "" && ph.EndedAt == "" {
+				return true, ph.Step
+			}
+		}
+	}
+	return true, ""
 }
 
 // workFuncs are the template functions the Work page and its transcript

@@ -203,7 +203,7 @@ export function Launches({ turn }: { turn: Turn }) {
         <details
           key={i}
           className="launch"
-          open={turn.state === "pending" || undefined}
+          open={(turn.starting && !turn.launches?.[i + 1]) || undefined}
         >
           <summary className="link-btn">
             {l.label}: {long(l.took)}

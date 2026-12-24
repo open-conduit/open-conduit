@@ -12,7 +12,7 @@ import {
   takesText,
 } from "./parts.tsx";
 import type { Detail, Link, StoryItem, Stretch, Turn } from "./types.ts";
-import { clock, count, long } from "./words.ts";
+import { clock, count, long, startingOn } from "./words.ts";
 import { keyOf, LATEST } from "./work.tsx";
 
 /** What someone wrote. The server escaped it (prose). */
@@ -232,7 +232,7 @@ interface RunProps {
 function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
   const failed = s.tone === "fail";
   const live = !s.b;
-  const pending = turn?.state === "pending";
+  const starting = live && turn?.starting;
   const ran = long((s.b || now) - s.a);
   return (
     <li
@@ -246,8 +246,8 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
       <div>
         <p className="by" title={s.type}>
           {why && `${why}. `}
-          {pending
-            ? "The agent is starting."
+          {starting
+            ? `The agent is ${startingOn(turn)}.`
             : live
               ? `The agent has been working for ${ran}.`
               : s.refused
@@ -255,7 +255,7 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
                 : failed
                   ? `The agent ran for ${ran} and failed.`
                   : `The agent ran for ${ran}.`}{" "}
-          {turn && !pending && (
+          {turn && !starting && (
             <button
               type="button"
               className="link-btn"
@@ -280,7 +280,7 @@ function Run({ s, why, turn, latest, now, open, onOpen }: RunProps) {
             <Prose html={s.report} />
           </details>
         )}
-        {turn && latest && (open || pending) && <Launches turn={turn} />}
+        {turn && latest && (open || starting) && <Launches turn={turn} />}
         {open && turn && (
           <ActivityLog
             turn={turn}

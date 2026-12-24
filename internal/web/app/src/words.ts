@@ -45,6 +45,11 @@ export function count(n: number, one: string): string {
   return `${n.toLocaleString("en-GB")} ${one}${n === 1 ? "" : "s"}`;
 }
 
+/** That an agent is starting, and what is being done before it can. */
+export function startingOn(turn: { doing?: string }): string {
+  return `starting${turn.doing ? `: ${turn.doing}` : ""}`;
+}
+
 /** An extension's name: the last part of its provider. */
 export function providerName(p: string): string {
   return p.slice(p.lastIndexOf("/") + 1) || p;

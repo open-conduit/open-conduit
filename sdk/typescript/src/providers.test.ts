@@ -412,6 +412,36 @@ test("an acquisition at a site runs its commands there, under its call", async (
   );
 });
 
+test("what an acquisition says it is doing reaches the host in order, and no later", async () => {
+  let late: ((doing: string) => void) | undefined;
+  const h = await testHost(
+    extension("s", { version: "0" }).resourceProvider("s", {
+      modes: ["fresh"],
+      acquire: (a) => {
+        a.step("cloning the repository");
+        a.step("running setup");
+        late = a.step;
+        return { kind: "dir", ref: "r", data: {} };
+      },
+      lookup: () => ({ kind: "dir", ref: "r", data: {} }),
+      reconcile: () => ({ active: 0, released: 0, removed: 0, retained: 0 }),
+    }),
+  );
+  const p = h.resourceProvider("s");
+  const got = await p.acquire(owner, {});
+  assert.deepEqual(got.steps, ["cloning the repository", "running setup"]);
+  // Said once it is over, it is refused, which the provider never sees.
+  late?.("too late");
+  await p.lookup(owner, "r");
+  assert.equal(got.steps.length, 2);
+  // A provider that says nothing is none the worse for it.
+  const quiet = await testHost(resourceExtension(referenceResources()));
+  assert.deepEqual(
+    (await quiet.resourceProvider("mem").acquire(owner, {})).steps,
+    [],
+  );
+});
+
 test("a failed setup answers the resource with setup_failed, and refusals cross with their codes", async () => {
   const h = await testHost(resourceExtension(referenceResources()));
   const p = h.resourceProvider("mem");

@@ -304,9 +304,16 @@ func TestProductionSchedulerRelaunchesALaunchThatPinnedNothing(t *testing.T) {
 
 // TestProductionSchedulerRecordsLaunchPhases: each launch phase is
 // recorded with the open segment, with how long it took and its outcome,
-// including those the container binding runs inside the executor's launch.
+// including those the container binding runs inside the executor's launch
+// and the steps a phase's own runner reports.
 func TestProductionSchedulerRecordsLaunchPhases(t *testing.T) {
 	r := newLaunchRig(t)
+	observer := &auditObserver{}
+	store, err := runtime.Instrument(r.f.Store, runtime.TelemetryOptions{Observer: observer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.f.Store = store
 	work := seedSchedulerWork(t, r.f, "phases")
 	r.slow = func() { r.f.Clock.Advance(40 * time.Second) }
 	s := r.scheduler(t, "host-a")
@@ -314,8 +321,12 @@ func TestProductionSchedulerRecordsLaunchPhases(t *testing.T) {
 		t.Fatal(err)
 	}
 	broken := seedSchedulerWork(t, r.f, "phases-broken")
-	r.o.Container = func(context.Context, runtime.AttemptState, extension.ResourceBroker, map[string]string, func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
-		return runtime.ContainerBinding{}, errors.New("docker missing")
+	r.o.Container = func(ctx context.Context, _ runtime.AttemptState, _ extension.ResourceBroker, _ map[string]string, _ func(extension.ContainerPin) error) (runtime.ContainerBinding, error) {
+		end := runtime.LaunchSteps(ctx)("container", "looking for docker")
+		r.f.Clock.Advance(3 * time.Second)
+		err := errors.New("docker missing")
+		end(err)
+		return runtime.ContainerBinding{}, err
 	}
 	b, err := r.scheduler(t, "host-a").Start(context.Background(), broken)
 	if !errors.Is(err, extension.ErrSandboxUnavailable) {
@@ -326,7 +337,7 @@ func TestProductionSchedulerRecordsLaunchPhases(t *testing.T) {
 		want []string
 	}{
 		{work + "/attempt/1", []string{"container ok 0s", "executor ok 40s", "container create ok 40s", "container pin ok 0s"}},
-		{b.Lease.ExecutionID, []string{"container failed 0s"}},
+		{b.Lease.ExecutionID, []string{"container failed 3s", "container: looking for docker failed 3s"}},
 	} {
 		state, err := s.InspectAttempt(context.Background(), tc.id)
 		if err != nil {
@@ -337,7 +348,11 @@ func TestProductionSchedulerRecordsLaunchPhases(t *testing.T) {
 			if p.EndedAt == nil {
 				t.Fatalf("phase %s never ended", p.Name)
 			}
-			got = append(got, p.Name+" "+p.Outcome+" "+p.Duration(time.Time{}).String())
+			name := p.Name
+			if p.Step != "" {
+				name += ": " + p.Step
+			}
+			got = append(got, name+" "+p.Outcome+" "+p.Duration(time.Time{}).String())
 		}
 		if len(got) != len(tc.want) {
 			t.Fatalf("%s phases %v, want %v", tc.id, got, tc.want)
@@ -347,6 +362,18 @@ func TestProductionSchedulerRecordsLaunchPhases(t *testing.T) {
 				t.Fatalf("%s phases %v, want %v", tc.id, got, tc.want)
 			}
 		}
+	}
+	// Each goes out as a record too, a step under its phase's name.
+	var steps []string
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	for _, rec := range observer.records {
+		if rec.Name == "execution.launch_phase" && rec.Attributes["launch.step"] != "" {
+			steps = append(steps, rec.Attributes["launch.phase"]+": "+rec.Attributes["launch.step"]+" "+rec.To)
+		}
+	}
+	if len(steps) != 1 || steps[0] != "container: looking for docker failed" {
+		t.Fatalf("step records %q", steps)
 	}
 }
 

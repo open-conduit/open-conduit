@@ -564,7 +564,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 		w.created = true
 		logf(log, "checked out %s/%s at %s in %s", cfg.Remote, l.Base, p.head(ctx, l.Path), l.Path)
 	}
-	return p.prepare(ctx, cfg, &l, w, log)
+	return p.prepare(ctx, cfg, &l, w, a.Request)
 }
 
 func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout string, l *lease) error {
@@ -655,7 +655,7 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 	if w.Dirty > 0 {
 		logf(log, "the workspace has %d uncommitted path(s) from earlier runs; they were kept", w.Dirty)
 	}
-	return p.prepare(ctx, cfg, &l, w, log)
+	return p.prepare(ctx, cfg, &l, w, a.Request)
 }
 
 // takeOver hands this lease the workspace of another Work that still has the
@@ -799,9 +799,10 @@ func (p *Provider) startOf(ctx context.Context, cfg Config, checkout string, l *
 // prepare copies files and runs setup, then records the lease's outcome. A
 // setup failure keeps the workspace (retained under the failure policy once
 // its owner finishes) and returns it with ErrResourceSetup.
-func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspace, log io.Writer) (extension.Resource, error) {
+func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspace, r extension.ResourceRequest) (extension.Resource, error) {
+	log := r.Log
 	copyFiles(log, l.Checkout, l.Path, cfg.Copy)
-	ran, err := p.runSetup(ctx, log, cfg, l.Path, environment(l.Checkout, l.DotEnv, l.Sign))
+	ran, err := p.runSetup(ctx, r, cfg, l.Path, environment(l.Checkout, l.DotEnv, l.Sign))
 	w.SetupRan, w.Head = ran, p.head(ctx, l.Path)
 	if git := (*gitError)(nil); errors.As(err, &git) {
 		// Setup didn't run, so it didn't fail: the next attempt runs it.

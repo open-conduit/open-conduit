@@ -524,8 +524,11 @@ const MaxLaunchPhases = 32
 // the run environment, a resource (a workspace), the sandbox or container
 // and its plan, creation and pin, and the executor's own launch. A phase
 // still running has no EndedAt; Outcome is "ok", "failed" or "cancelled".
+// With Step, it is a part of the phase Name, in the words of what ran it
+// (extension.ResourceRequest.Step).
 type LaunchPhase struct {
 	Name      string
+	Step      string `json:",omitempty"`
 	StartedAt time.Time
 	EndedAt   *time.Time `json:",omitempty"`
 	Outcome   string     `json:",omitempty"`
@@ -1760,7 +1763,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	}
 	trail := &launchTrail{s: s, ctx: ctx, ref: attempt.Lease}
 	defer trail.closed.Store(true)
-	ctx = context.WithValue(ctx, phaseKey{}, PhaseFunc(trail.begin))
+	ctx = context.WithValue(ctx, phaseKey{}, trail)
 	var persisted atomic.Bool
 	attempt.Request.PersistRecovery = func(payload domain.Payload) error {
 		if !validRecovery(payload) {

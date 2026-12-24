@@ -26,6 +26,7 @@ const (
 	MaxDisplayURL       = 2048
 	MaxWaitDescription  = 200
 	MaxWaitProgress     = 120
+	MaxLaunchStep       = 80
 )
 
 // ValidateDisplay reports why a Work display cannot be stored, or nil. A

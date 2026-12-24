@@ -128,6 +128,10 @@ type turnView struct {
 	Cost      string `json:"cost,omitempty"`
 	Tokens    string `json:"tokens,omitempty"`
 	Deadline  int64  `json:"deadline,omitempty"`
+	// Starting says the agent has yet to start, and Doing what is being
+	// done before it can.
+	Starting bool   `json:"starting,omitempty"`
+	Doing    string `json:"doing,omitempty"`
 	// Launches say where the time before the executor ran went.
 	Launches []launchItem `json:"launches,omitempty"`
 }
@@ -386,6 +390,7 @@ func turnOf(t turnInfo, now time.Time) turnView {
 	if t.Live() {
 		v.Deadline = millis(parseTime(t.Deadline))
 	}
+	v.Starting, v.Doing = starting(t.Run)
 	for _, l := range launchesOf(t.Run, now) {
 		it := launchItem{Label: l.Label, Took: l.Took.Milliseconds()}
 		for _, p := range l.Phases {

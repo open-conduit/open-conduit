@@ -22,6 +22,35 @@ func (s *recordingSite) Run(_ context.Context, cmd extension.SiteCommand) (exten
 	return extension.SiteResult{ExitCode: 0, Stdout: []byte("ok")}, nil
 }
 
+// provider.step reaches the acquisition that gave its call, while it runs
+// and from its own resource type. Anything else is refused.
+func TestProviderStepIsBoundToItsAcquisition(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
+		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: "acme", Modes: []string{"work"}}, {Type: "acme-other", Modes: []string{"work"}}}}}
+	s, err := NewService(m, Deps{Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said []string
+	s.steps["call-1"] = acquireStep{typ: "acme", step: func(step string) { said = append(said, step) }}
+	step := func(p protocol.ProviderStepParams) error {
+		raw, _ := json.Marshal(p)
+		_, err := s.Handle(context.Background(), "provider.step", raw)
+		return err
+	}
+	if err := step(protocol.ProviderStepParams{Type: "acme", Call: "call-1", Step: "making it"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []protocol.ProviderStepParams{{Type: "acme", Call: "call-2", Step: "x"}, {Type: "acme-other", Call: "call-1", Step: "x"}, {Type: "acme", Step: "x"}} {
+		if err := step(p); protocol.ErrorCode(err) != protocol.CodeConflict {
+			t.Errorf("%+v: %v, want conflict", p, err)
+		}
+	}
+	if len(said) != 1 || said[0] != "making it" {
+		t.Fatalf("steps %q", said)
+	}
+}
+
 // site.run reaches only a site the host gave: an acquisition's, under its
 // call while it runs, or one the host resolves for a resource type the
 // package declares with sites. Anything else is refused.

@@ -141,6 +141,7 @@ var Methods = []Method{
 	{Name: "provider.lookup", Direction: HostToExtension, Provides: "resources", Contract: []string{"extension.ResourceProvider.Lookup"}},
 	{Name: "provider.reconcile", Direction: HostToExtension, Provides: "resources", Contract: []string{"extension.ResourceProvider.Reconcile"}},
 	{Name: "provider.owner_status", Direction: ExtensionToHost, Provides: "resources", Contract: []string{"extension.ResourceStatusFunc"}},
+	{Name: "provider.step", Direction: ExtensionToHost, Provides: "resources", Contract: []string{"extension.ResourceRequest.Step"}},
 	{Name: "site.run", Direction: ExtensionToHost, Provides: "resources.sites", Contract: []string{"extension.Site.Run", "extension.SiteResolver", "extension.ResourceSiteUser.UseSites"}},
 	{Name: "provider.sweep", Direction: HostToExtension, Provides: "resources.sweep", Contract: []string{"extension.ResourceSweeper.Sweep", "extension.ResourceSweepReport", "extension.ResourceSpare"}},
 	{Name: "provider.unsaved", Direction: HostToExtension, Provides: "resources.unsaved", Contract: []string{"extension.ResourceUnsavedReporter.Unsaved", "extension.ResourceUnsaved"}},

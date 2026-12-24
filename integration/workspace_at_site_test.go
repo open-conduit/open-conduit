@@ -277,9 +277,13 @@ func TestWorkspaceAtSiteEndToEnd(t *testing.T) {
 
 	// The first attempt, on runner-a.
 	c1 := h.bind(a, "x1", "", nil)
-	res, err := c1.Resources(extension.BindResources(p, owner("x1"), h.resource)).Acquire(ctx, extension.ResourceRequest{Mode: "clone"})
+	var steps []string
+	res, err := c1.Resources(extension.BindResources(p, owner("x1"), h.resource)).Acquire(ctx, extension.ResourceRequest{Mode: "clone", Step: func(s string) { steps = append(steps, s) }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0] != "cloning the repository" {
+		t.Fatalf("while it was made, the host heard %q", steps)
 	}
 	if res.Site != a.site() || !strings.HasPrefix(res.Dir, state+"/") {
 		t.Fatalf("resource %+v, want a workspace at %s under the lease's path", res, a.site())

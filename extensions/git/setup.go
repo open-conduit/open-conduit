@@ -133,7 +133,8 @@ const setupStamp = "open-conduit-setup"
 // last succeeded in this workspace. With watched files configured and none of
 // them present (a pnpm install in a repo without pnpm-lock.yaml) it is skipped.
 // It reports whether the command ran.
-func (p *Provider) runSetup(ctx context.Context, log io.Writer, cfg Config, path string, env map[string]string) (bool, error) {
+func (p *Provider) runSetup(ctx context.Context, r extension.ResourceRequest, cfg Config, path string, env map[string]string) (bool, error) {
+	log := r.Log
 	if cfg.Setup == "" {
 		return false, nil
 	}
@@ -175,6 +176,7 @@ func (p *Provider) runSetup(ctx context.Context, log io.Writer, cfg Config, path
 		return false, nil
 	}
 	logf(log, "running setup")
+	step(r, "running setup")
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(cfg.SetupTimeoutSeconds)*time.Second)
 	defer cancel()
 	cmd := exec.Command("/bin/sh", "-c", cfg.Setup)
@@ -211,6 +213,13 @@ func (p *Provider) setupEnv(ctx context.Context, layer map[string]string) []stri
 		out = append(out, k+"="+v)
 	}
 	return out
+}
+
+// step says what an acquisition is doing now, when the host asked to know.
+func step(r extension.ResourceRequest, doing string) {
+	if r.Step != nil {
+		r.Step(doing)
+	}
 }
 
 func logf(w io.Writer, format string, args ...any) {

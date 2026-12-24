@@ -620,9 +620,13 @@ func TestSetupWhenAndSetupFailure(t *testing.T) {
 	}
 	// Runs once while the watched file is unchanged, again when it changes.
 	c = cfg(map[string]any{"mode": "work", "setup": "echo ran >> setup.log", "setup_when": []string{"lock.txt"}})
-	r, err := f.acquire(owner("w1", "x1"), c, "", nil)
+	var steps []string
+	r, err := extension.BindResources(f.provider, owner("w1", "x1"), c).Acquire(context.Background(), extension.ResourceRequest{Step: func(s string) { steps = append(steps, s) }})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(steps) != 1 || steps[0] != "running setup" {
+		t.Fatalf("steps %q", steps)
 	}
 	if _, err = f.acquire(owner("w1", "x2"), c, "", nil); err != nil {
 		t.Fatal(err)

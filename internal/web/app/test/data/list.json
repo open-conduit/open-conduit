@@ -490,7 +490,7 @@
               },
               {
                 "label": "Interrupt this turn",
-                "note": "No turn is running"
+                "href": "/work/confirm?action=interrupt\u0026back=%2F\u0026id=w-launch"
               },
               {
                 "label": "Cancel this turn",

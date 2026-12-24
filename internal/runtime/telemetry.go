@@ -514,11 +514,15 @@ func (r *recorder) resolve(diagnostic func(string)) []observability.Record {
 			add(observability.Record{Name: "execution.launched", Correlation: c, Attributes: map[string]string{"launch.mode": mode, "lease.epoch": epoch, "executor": after.Executor, "config.generation": after.Generation, "record_id": identity("execution.launched", string(x.ID), epoch)}})
 		}
 		for _, p := range endedLaunchPhases(before, after) {
-			add(observability.Record{Name: "execution.launch_phase", Correlation: c, To: p.phase.Outcome, Attributes: map[string]string{
+			attrs := map[string]string{
 				"launch.phase": p.phase.Name, "launch.outcome": p.phase.Outcome, "launch.duration_ms": strconv.FormatInt(p.phase.Duration(p.phase.StartedAt).Milliseconds(), 10),
 				"launch.started_at": timeAttr(p.phase.StartedAt), "lease.epoch": epoch, "segment": strconv.Itoa(after.SegmentNumber()),
 				"record_id": identity("execution.launch_phase", string(x.ID), strconv.Itoa(after.SegmentNumber()), strconv.Itoa(p.index)),
-			}})
+			}
+			if p.phase.Step != "" {
+				attrs["launch.step"] = p.phase.Step
+			}
+			add(observability.Record{Name: "execution.launch_phase", Correlation: c, To: p.phase.Outcome, Attributes: attrs})
 		}
 		if prior := r.execs[x.ID]; after.Excluded && before != nil && !before.Excluded && x.State.Terminal() && (prior == nil || prior.State == x.State) {
 			add(observability.Record{Name: "execution.stop_confirmed", Correlation: c, Attributes: map[string]string{"lease.epoch": epoch, "record_id": identity("execution.stop_confirmed", string(x.ID), epoch)}})

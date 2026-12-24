@@ -292,6 +292,9 @@ type ProviderAcquireParams struct {
 	HostEnv map[string]string `json:"host_env,omitempty"`
 	// Files is extension.ResourceRequest.Files.
 	Files []string `json:"files,omitempty"`
+	// Call names this acquisition for provider.step, while it runs. A host
+	// that takes no steps gives none.
+	Call string `json:"call,omitempty"`
 	// Site is extension.ResourceAcquisition.Site, given only to a provider
 	// declared with sites: commands run there through site.run quoting
 	// Call, which the host answers while this provider.acquire runs.
@@ -303,6 +306,14 @@ type ProviderAcquireParams struct {
 type AcquireSite struct {
 	ID   string `json:"id"`
 	Call string `json:"call"`
+}
+
+// ProviderStepParams say what the provider.acquire that gave Call is doing
+// now (provider.step; extension.ResourceRequest.Step).
+type ProviderStepParams struct {
+	Type string `json:"type"`
+	Call string `json:"call"`
+	Step string `json:"step"`
 }
 
 // SiteRunParams asks the host to run a command at a site for a provider

@@ -1855,6 +1855,7 @@ export interface components {
       name: string;
       outcome?: string;
       started_at: string;
+      step?: string;
     };
     Lease: {
       epoch: string;

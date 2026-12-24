@@ -86,6 +86,7 @@ type wireSegment struct {
 
 type wireLaunchPhase struct {
 	Name       string `json:"name"`
+	Step       string `json:"step,omitempty"`
 	StartedAt  string `json:"started_at"`
 	EndedAt    string `json:"ended_at,omitempty"`
 	DurationMS int64  `json:"duration_ms"`
@@ -181,7 +182,7 @@ func toRun(r runtime.Run) wireRun {
 	for _, g := range r.Segments {
 		seg := wireSegment{StartedAt: ts(g.StartedAt), EndedAt: tsPtr(g.EndedAt), WakeEventID: string(g.WakeEventID), Parked: g.Parked, Recovered: g.Recovered, Relaunched: g.Relaunched, ArtifactsPending: g.ArtifactsPending, OutputError: g.OutputError}
 		for _, p := range g.Launch {
-			seg.Launch = append(seg.Launch, wireLaunchPhase{Name: p.Name, StartedAt: ts(p.StartedAt), EndedAt: tsPtr(p.EndedAt), DurationMS: p.Duration(p.StartedAt).Milliseconds(), Outcome: p.Outcome})
+			seg.Launch = append(seg.Launch, wireLaunchPhase{Name: p.Name, Step: p.Step, StartedAt: ts(p.StartedAt), EndedAt: tsPtr(p.EndedAt), DurationMS: p.Duration(p.StartedAt).Milliseconds(), Outcome: p.Outcome})
 		}
 		if g.Sandbox != nil {
 			seg.Sandbox = &wireSandbox{Digest: g.Sandbox.Digest, Summary: g.Sandbox.Summary}
