@@ -627,7 +627,8 @@ func (t *Tools) openList(ctx context.Context, b *bound, repo string) (any, error
 	out := []map[string]any{}
 	for _, p := range pulls {
 		out = append(out, map[string]any{"repo": src.Settings.Repo, "number": p.Number, "state": pullState(p), "draft": p.Draft, "branch": p.Head.Ref,
-			"head": p.Head.SHA, "author": p.User.Login, "title": p.Title, "url": p.HTMLURL})
+			"head": p.Head.SHA, "author": p.User.Login, "title": p.Title,
+			"created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL})
 	}
 	return map[string]any{"prs": out}, nil
 }

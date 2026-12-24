@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
-	"time"
 )
 
 // OpPRSearch reads the repository's PRs, whoever opened them: what Work
@@ -123,10 +122,10 @@ func (t *Tools) prSearch(ctx context.Context, b *bound, data json.RawMessage) (a
 
 func searchedPull(p rawPull) map[string]any {
 	m := map[string]any{"number": p.Number, "title": p.Title, "author": p.User.Login, "state": pullState(p), "draft": p.Draft,
-		"branch": p.Head.Ref, "base": p.Base.Ref, "created_at": p.CreatedAt.UTC().Format(time.RFC3339),
-		"updated_at": p.UpdatedAt.UTC().Format(time.RFC3339), "url": p.HTMLURL}
+		"branch": p.Head.Ref, "base": p.Base.Ref, "created_at": stamp(p.CreatedAt),
+		"updated_at": stamp(p.UpdatedAt), "url": p.HTMLURL}
 	if p.MergedAt != nil {
-		m["merged_at"] = p.MergedAt.UTC().Format(time.RFC3339)
+		m["merged_at"] = stamp(*p.MergedAt)
 	}
 	return m
 }
