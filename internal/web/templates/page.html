@@ -30,7 +30,7 @@ box stays out of them, so typing never holds back what the agent says. */}}
         {{- end}}
         {{- end}}
         {{- else}}
-        <p class="quiet">Nothing has been said yet.</p>
+        {{- if not (or .Busy .Failure .Ended)}}<p class="quiet">No messages yet.</p>{{end}}
         {{- end}}
         {{- with .Compose}}{{if .Choices}}
         <form method="post" action="/actions" class="choices" aria-label="{{.Label}}">
@@ -139,10 +139,10 @@ box stays out of them, so typing never holds back what the agent says. */}}
           <li><span></span><b>Scope</b><span><a href="/config?scope={{.W.ScopeID}}">{{.Scope}}</a></span></li>
           <li><span></span><b>Turns</b><span>{{len .W.Turns}}</span></li>
         </ul>
-        {{- range .Panels}}{{template "panel" .}}{{end}}
+        {{- range .Panels}}{{template "bench-panel" .}}{{end}}
         {{- with .Changes}}
         <h2 class="section-rule">Changes</h2>
-        <p class="quiet small">Based on generation {{.BaseGeneration}}. Nothing changes until you apply the approved changes.</p>
+        <p class="quiet small">Based on generation {{.BaseGeneration}}. Approved changes take effect when you apply them.</p>
         <div class="ledger-states"><span><b>{{len .Open}}</b> open</span><span><b>{{.Approved}}</b> approved</span><span><b>{{len .All}}</b> in all</span></div>
         <table class="change-table">
           <thead><tr><th>Change</th><th>What</th><th>State</th></tr></thead>
@@ -240,7 +240,7 @@ each grant turned on. */}}
           <legend>Also give the agent, for this session only</legend>
           {{- range .}}<label class="xchoice xtoggle"><input type="checkbox" name="input" value="+{{.Name}}"><span>{{or .Label .Name}}</span></label>{{end}}
         </fieldset>
-        <p class="quiet small">Without these it has only what its binding gives every session. What you turn on lasts until the session ends; your config file decides what can be offered.</p>
+        <p class="quiet small">Without these it has only its usual access. What you turn on lasts until the session ends.</p>
         {{- end}}
 {{- end}}{{end}}
 

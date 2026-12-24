@@ -184,6 +184,11 @@ func TestPageDrawsTheSessionFromItsPanels(t *testing.T) {
 	if strings.Contains(body, `value="start"`) || strings.Contains(body, "not on this page") {
 		t.Fatalf("start or another provider's panel beside an open session:\n%s", body)
 	}
+	// Beside the conversation a panel is no card, and the page already says
+	// whose it is.
+	if strings.Contains(body, `class="xpanel"`) || strings.Contains(body, "From jot") {
+		t.Fatalf("a panel beside the conversation drawn as a card:\n%s", body)
+	}
 	// Nothing would be lost, so End session just ends it.
 	if !strings.Contains(body, `action="/pages/end"`) {
 		t.Fatalf("no End session:\n%s", body)
