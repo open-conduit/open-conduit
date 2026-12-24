@@ -43,6 +43,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          # Where the branch was before a push, which can bring several
+          # commits (a pull request merged by rebase).
+          BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/checked.py >> "$GITHUB_OUTPUT"
   # make check, spread over parallel jobs so the check takes as long as its

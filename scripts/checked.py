@@ -36,7 +36,8 @@ the code whatever has passed. Its jobs save the module and build caches
 every later run restores (.github/actions/go), and only a run on main can
 save them: left out, every pull request would fetch or build from nothing
 whatever the change had given a new key or a new name, until some later push
-to main had something to check.
+to main had something to check. A push is every commit it brings, not only
+its last: a pull request merged by rebase is one push.
 
 The workflows job (actionlint) runs when a pull request changes a workflow,
 and on a push or a release unless the code has passed: a workflow is code,
@@ -205,9 +206,16 @@ CACHE_FILES = ("go.sum", "tools/go.sum", ".github/actions/go", ".github/workflow
 
 
 def caches_changed():
-    """Whether this commit changes what the caches are kept by. True when that can't be told."""
+    """Whether this push changes what the caches are kept by. True when that can't be told.
+
+    The push is taken whole, from the commit the branch was at before it
+    (BEFORE, the push event's before) to this one: a pull request merged by
+    rebase is one push of many commits, and its last may change none of
+    them. Without BEFORE (a test) it is this commit against its parent.
+    """
+    before = os.environ.get("BEFORE") or "HEAD^"
     done = subprocess.run(
-        ("git", "diff", "--quiet", "HEAD^", "HEAD", "--") + CACHE_FILES,
+        ("git", "diff", "--quiet", before, "HEAD", "--") + CACHE_FILES,
         stderr=subprocess.DEVNULL,
     )
     return done.returncode != 0

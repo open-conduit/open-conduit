@@ -193,7 +193,7 @@ class Run(unittest.TestCase):
         patch = mock.patch.dict(os.environ, self.env)
         patch.start()
         self.addCleanup(patch.stop)
-        for name in ("GITHUB_EVENT_NAME", "BASE", "HEAD", "GH_TOKEN", "GITHUB_TOKEN"):
+        for name in ("GITHUB_EVENT_NAME", "BASE", "HEAD", "BEFORE", "GH_TOKEN", "GITHUB_TOKEN"):
             os.environ.pop(name, None)
         before = os.getcwd()
         os.chdir(self.dir.name)
@@ -266,6 +266,22 @@ class Run(unittest.TestCase):
         self.commit({".github/workflows/docs.yml": "name: docs\n"})
         marker = self.run_main("push")["code-marker"]
         self.assertEqual(self.run_main("push", passed=[marker])["code"], "false")
+
+    def test_a_push_of_several_commits_is_taken_whole(self):
+        before = self.git("rev-parse", "HEAD")
+        self.commit({".github/workflows/ci.yml": "name: contracts\n"})
+        self.commit({"cmd/main.go": "package main // after\n"})
+        marker = self.run_main("push")["code-marker"]
+        # Its last commit alone changes none of them.
+        self.assertEqual(self.run_main("push", passed=[marker])["code"], "false")
+        self.assertEqual(self.run_main("push", passed=[marker], BEFORE=before)["code"], "true")
+        # Where the branch was before can't be found: checked.
+        self.assertEqual(self.run_main("push", passed=[marker], BEFORE="0" * 40)["code"], "true")
+        # A push of several commits that change none of them is not.
+        before = self.git("rev-parse", "HEAD")
+        self.commit({"README.md": "two\n"})
+        self.commit({"README.md": "three\n"})
+        self.assertEqual(self.run_main("push", passed=[marker], BEFORE=before)["code"], "false")
 
     def test_both_platforms_of_the_image_are_built_when_how_it_is_built_changes(self):
         self.commit({"image/Dockerfile": "FROM scratch\n"})
