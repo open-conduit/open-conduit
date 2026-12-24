@@ -110,7 +110,9 @@ type Conn struct {
 
 // NewConn starts reading r. A read failure, a protocol error or Close ends
 // the connection. If w is also an io.Closer, the end closes it, which tells
-// a peer process reading it to exit.
+// a peer process reading it to exit. A pipe opened in blocking mode, such as
+// os.Stdin, is read through Go's poller (pipe.Reader) and belongs to the
+// connection from here on.
 func NewConn(r io.Reader, w io.Writer, h Handler, o Options) *Conn {
 	if o.MaxMessage == 0 {
 		o.MaxMessage = protocol.MaxMessageBytes
@@ -120,7 +122,7 @@ func NewConn(r io.Reader, w io.Writer, h Handler, o Options) *Conn {
 	}
 	c := &Conn{handler: h, opts: o, pending: map[string]chan message{}, cancels: map[string]context.CancelFunc{}, done: make(chan struct{}), slots: make(chan struct{}, o.MaxInflight), control: make(chan struct{}, protocol.MaxControlInflight)}
 	c.w = pipe.NewWriter(w, func() { c.shutdown(protocol.ErrTransport) })
-	go c.read(r)
+	go c.read(pipe.Reader(r))
 	return c
 }
 

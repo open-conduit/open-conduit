@@ -110,6 +110,11 @@ type rpcResponse struct {
 // mcp serves the toolbelt as an MCP server over stdio (newline-delimited
 // JSON-RPC 2.0) until stdin closes. The credential is re-read for every call,
 // so an adopted process keeps working after its token file is replaced.
+//
+// Stdin is the client's and is read as it comes, not through pipe.Reader:
+// each request is answered before the next is read, so a read that stalls
+// the process (golang/go#81759) never holds back an answer. Serving requests
+// side by side would need it.
 func (t *toolbelt) mcp(args []string) int {
 	if len(args) != 0 {
 		return t.usage("mcp takes no arguments")
