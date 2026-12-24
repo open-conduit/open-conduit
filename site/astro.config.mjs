@@ -12,7 +12,7 @@ export default defineConfig({
 			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
 			description:
-				'Durable Work for coding agents: issues, pull requests, threads and alerts that survive waits, restarts and failed runs, with permissions enforced outside the prompt.',
+				'Open Conduit turns whatever happens (an issue, a message, an alert, a schedule) into durable Work, and sees it through with agents, scripts and people.',
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/open-conduit/open-conduit' },
 			],

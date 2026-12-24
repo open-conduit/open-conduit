@@ -3,7 +3,7 @@ title: What Open Conduit does
 description: The daemon, the five primitives everything is built from, and how integrations plug in.
 ---
 
-Open Conduit runs coding and support agents against the places work arrives: GitHub issues, Slack threads, schedules and its own defect reports. One daemon, on your machine, a team's server or a cluster, accepts what happens, decides which agent or command handles it, runs that attempt, and keeps going across waits, restarts and failures. You watch and steer it from a terminal UI or a browser.
+Open Conduit runs work wherever it arrives: GitHub issues, Slack threads, alerts, schedules and your own systems. One daemon, on your machine, a team's server, a cluster or [Open Conduit Cloud](https://openconduit.net/deployment/cloud/), accepts what happens, decides which agent or command handles it, runs that attempt, and keeps going across waits, restarts and failures. You watch and steer it from a terminal UI or a browser.
 
 ## Five primitives
 
