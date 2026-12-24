@@ -9,6 +9,7 @@ export default defineConfig({
 	integrations: [
 		starlight({
 			title: 'Open Conduit',
+			logo: { light: './src/assets/logo-light.svg', dark: './src/assets/logo-dark.svg', alt: '' },
 			customCss: ['./src/styles/custom.css'],
 			description:
 				'Durable Work for coding agents: issues, pull requests, threads and alerts that survive waits, restarts and failed runs, with permissions enforced outside the prompt.',
