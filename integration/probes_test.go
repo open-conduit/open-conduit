@@ -3,13 +3,51 @@ package integration_test
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
+	"os"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// A drill never picks a port for its daemon by binding one and closing it:
+// the port is anyone's again until the daemon binds it, and on a busy
+// machine another process's listener or outgoing connection does take it
+// (the daemon then can't bind, or a view that "keeps running without it"
+// refuses the test's connection). The daemon binds port 0 and the drill
+// reads the address it logged.
+var (
+	startMarker    = regexp.MustCompile(`(?m)^--- (?:restart-always )?start \d+`)
+	probeListening = regexp.MustCompile(`probe listener serving" address=(\S+)`)
+	webSignIn      = regexp.MustCompile(`http://127\.0\.0\.1:\d+/login\?token=[0-9a-f]+`)
+)
+
+// sinceStart is what the drill's daemon has logged since its latest start.
+func (d *drill) sinceStart() []byte {
+	log, _ := os.ReadFile(d.log.Name())
+	if starts := startMarker.FindAllIndex(log, -1); len(starts) > 0 {
+		return log[starts[len(starts)-1][0]:]
+	}
+	return log
+}
+
+// probeAddr is the address the running daemon's probe listener is bound to
+// (--probe-addr 127.0.0.1:0), or "" before it has logged one.
+func (d *drill) probeAddr() string {
+	if m := probeListening.FindSubmatch(d.sinceStart()); m != nil {
+		return string(m[1])
+	}
+	return ""
+}
+
+// webSignInURL is the running daemon's web view's sign-in URL by address
+// (--web-addr 127.0.0.1:0), or "" before the view has printed one. Only
+// that view signs a browser in at it: the token in it is the view's own.
+func (d *drill) webSignInURL() string {
+	return string(webSignIn.Find(d.sinceStart()))
+}
 
 // TestDaemonProbes runs the daemon with --probe-addr: /livez and /readyz
 // answer an orchestrator with no credential and a one-word body, the
@@ -20,15 +58,13 @@ func TestDaemonProbes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process drills")
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	l.Close()
 	d := newDrill(t)
-	d.extra = []string{"--probe-addr", addr}
+	d.extra = []string{"--probe-addr", "127.0.0.1:0"}
 	d.start("")
+	addr := d.probeAddr()
+	if addr == "" {
+		t.Fatal("the daemon serves but logged no probe listener")
+	}
 	get := func(method, path string) (int, string) {
 		req, _ := http.NewRequest(method, "http://"+addr+path, nil)
 		res, err := http.DefaultClient.Do(req)
