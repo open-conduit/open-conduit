@@ -49,6 +49,8 @@ Types (from the registered extensions):
            [--scope ID] [--base-url URL --models M1,M2 [--api-key-secret NAME | --no-api-key]]
   slack    add a workspace-free scope whose agent works Slack threads (package slack 0.1.0)
            [--scope ID] [--name APP] [--channel C…] [--start all|mention] [--receiver socket|http] [--public-url URL] [--bot-token REF (--app-token REF | --signing-secret REF) --team T…] [--via slack-cli] [--no-open] [--connection ID] [--dir FOLDER]
+  sns      add a scope that files CloudWatch alarms from an SNS topic as issues (package sns 0.1.0)
+           --file-in SCOPE [--scope ID] [--webhook-secret REF]
 ```
 
 ### `open-conduit config`

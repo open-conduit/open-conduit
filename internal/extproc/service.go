@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -41,7 +42,8 @@ type Deps struct {
 	Limits  runtime.CausalLimits
 	// Scopes returns the scopes whose current configuration uses the
 	// extension. State reads, event.accept, timers, secrets and work.cancel
-	// are limited to them.
+	// are limited to them, but for the lookups an operation call needs of
+	// the Work that made it (grantCall).
 	Scopes func() []domain.ID
 	// Secrets resolves names bound to the extension's entries in scope: an
 	// entry's selected secret names, or with connection set the secret names
@@ -173,6 +175,9 @@ type Service struct {
 	// lately, which it may hand back as a file (files.go).
 	reads   map[string]*readGrant
 	written map[string]writtenArtifact
+	// serving are the Work whose operation calls the extension is serving,
+	// which it may look up in any scope (calls.go).
+	serving map[domain.ID]*servedWork
 }
 
 // NewService returns the scoped service for a validated manifest.
@@ -401,8 +406,9 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		if err := jsonrpc.Params(raw, &p); err != nil {
 			return nil, err
 		}
-		// The extension asks on behalf of one of its own scopes only.
-		if !s.allowedScopes()[domain.ID(p.From)] {
+		// The extension asks on behalf of one of its own scopes, or of the
+		// scope of a call it is serving.
+		if from := domain.ID(p.From); !s.allowedScopes()[from] && !s.servesScope(from) {
 			return nil, unauthorized("scope is not configured for this extension")
 		}
 		if p.Kind != "read" && p.Kind != "file" {
@@ -829,14 +835,18 @@ func (s *Service) kvCommit(ctx context.Context, p protocol.KVCommitParams) (prot
 	return out, nil
 }
 
-// State reads, limited to configured scopes, and Work of the extension's
-// own kinds wherever it is. A record outside them is not_found, so a read
+// State reads, limited to configured scopes, Work of the extension's own
+// kinds wherever it is, and the Work whose operation calls it is serving
+// (grantCall). A record outside them is not_found, so a read
 // is never an existence oracle for other scopes. They run in a View, so a
 // read never holds the writer: routing, claims and toolbelt calls don't
 // queue behind an extension's reads.
 
 func (s *Service) state(ctx context.Context, method string, p protocol.StateParams) (any, error) {
 	allowed := s.allowedScopes()
+	readable := func(w domain.Work) bool {
+		return allowed[w.ScopeID] || s.ownKind(w.Kind) || s.serves(w.ID, w.ScopeID)
+	}
 	notFound := protocol.Errorf(protocol.CodeNotFound, "not found")
 	var out any
 	err := storage.View(ctx, s.deps.Store, s.deps.Now(), func(tx storage.Tx) error {
@@ -847,7 +857,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+			if !readable(w) {
 				return notFound
 			}
 			out = protocol.FromWork(w)
@@ -873,7 +883,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+			if !readable(w) {
 				return notFound
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -894,7 +904,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+			if !readable(w) {
 				return notFound
 			}
 			out = protocol.FromExecution(x)
@@ -907,7 +917,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				return err
 			}
 			scope, err := runtime.EventScopeInTx(tx, a)
-			if err != nil || !allowed[scope] {
+			if err != nil || !allowed[scope] && !s.servesEvent(a, scope) {
 				return notFound
 			}
 			event := protocol.FromAccepted(a)
@@ -925,7 +935,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 				return err
 			}
 			scope, err := runtime.EventScopeInTx(tx, a)
-			if err != nil || !allowed[scope] {
+			if err != nil || !allowed[scope] && !s.servesEvent(a, scope) {
 				return notFound
 			}
 			event := protocol.FromAccepted(a)
@@ -953,8 +963,13 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			// never an existence oracle.
 			list := []protocol.AcceptedEvent{}
 			if p.ID != "" {
+				scopes := allowed
+				if served, ok := s.servedScope(domain.ID(p.ID)); ok && !allowed[served] {
+					scopes = maps.Clone(allowed)
+					scopes[served] = true
+				}
 				var err error
-				list, err = scopedEvents(tx, allowed, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
+				list, err = scopedEvents(tx, scopes, p, func(after uint64, limit int) ([]domain.AcceptedEvent, error) {
 					return s.deps.History.WorkEvents(ctx, tx, domain.ID(p.ID), after, limit)
 				})
 				if err != nil {
@@ -990,7 +1005,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] {
+			if !allowed[w.ScopeID] && !s.serves(w.ID, w.ScopeID) {
 				return notFound
 			}
 			waits, err := tx.ListWaits(w.ID)
@@ -1011,7 +1026,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+			if !readable(w) {
 				return notFound
 			}
 			unread, err := runtime.UnreadInputsInTx(tx, w.ID)
@@ -1030,7 +1045,7 @@ func (s *Service) state(ctx context.Context, method string, p protocol.StatePara
 			if err != nil {
 				return err
 			}
-			if !allowed[w.ScopeID] && !s.ownKind(w.Kind) {
+			if !readable(w) {
 				return notFound
 			}
 			st, failed, err := runtime.RetryStateInTx(tx, w.ID)

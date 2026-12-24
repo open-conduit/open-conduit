@@ -316,6 +316,7 @@ func (r *Remote) Registration() extension.Registration {
 		case protocol.OperationHandler:
 			op.Handler = func(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
 				var out protocol.OperationResult
+				defer r.s.grantCall(a)()
 				defer r.s.grantReads(extension.CallFiles(ctx))()
 				if err := r.p.Call(ctx, "operation.call", params(ctx, a, in), &out); err != nil {
 					return domain.Payload{}, err
@@ -325,6 +326,7 @@ func (r *Remote) Registration() extension.Registration {
 		case protocol.OperationWait:
 			op.Wait = func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
 				var out protocol.WaitPlan
+				defer r.s.grantCall(a)()
 				if err := r.p.Call(ctx, "operation.wait", params(ctx, a, in), &out); err != nil {
 					return extension.WaitPlan{}, err
 				}
@@ -333,6 +335,7 @@ func (r *Remote) Registration() extension.Registration {
 		case protocol.OperationEmit:
 			op.Emit = func(ctx context.Context, a extension.Authority, in domain.Payload) (extension.EmitPlan, error) {
 				var out protocol.EmitPlan
+				defer r.s.grantCall(a)()
 				if err := r.p.Call(ctx, "operation.emit", params(ctx, a, in), &out); err != nil {
 					return extension.EmitPlan{}, err
 				}
