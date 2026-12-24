@@ -147,6 +147,11 @@
   gap: 4px;
   min-width: 0;
 }
+/* As tall as the search beside it, so they sit the same on a tab without one. */
+.toolbar2 .tabs2 {
+  min-height: 32px;
+  align-content: center;
+}
 .tabs2.is-small {
   margin-bottom: 12px;
   font-size: var(--t-small);

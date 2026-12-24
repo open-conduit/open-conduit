@@ -140,6 +140,8 @@ export interface Failure {
 export interface Needs {
   /** The Work list's tabs, when this page is one of them. */
   tabs?: Tab[];
+  /** Offers Start Work, as the list does, when it is one of its tabs. */
+  start?: boolean;
   decisions: (Row & { panels: Panel[]; extra: Action[] })[];
   /** The last turn asked something of a person. */
   asks: (Row & { dismiss?: MenuItem })[];

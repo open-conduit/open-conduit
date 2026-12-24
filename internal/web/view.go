@@ -436,6 +436,8 @@ type needsView struct {
 	Receipts  []receiptItem  `json:"receipts"`
 	// Tabs are the Work list's, when Needs you is one of them (needsTab).
 	Tabs []tabView `json:"tabs,omitempty"`
+	// Start offers Start Work, as the list does, when it is one of its tabs.
+	Start bool `json:"start,omitempty"`
 }
 
 type decisionView struct {
