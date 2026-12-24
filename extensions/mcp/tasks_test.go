@@ -39,7 +39,7 @@ func newTaskFixture(t *testing.T, plain bool) *taskFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := map[string]string{fakeServerEnv: "1", fakeToolsEnv: f.tools, fakeCallsEnv: f.calls}
+	env := fakeEnv(f.tools, f.calls)
 	if !plain {
 		env[fakeTasksEnv] = f.tasks
 	}

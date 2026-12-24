@@ -7,16 +7,37 @@ LDFLAGS = -X main.version=$(VERSION) -X main.commit=$(COMMIT)
 # Per-package test timeout. The integration package (real daemon drills) takes
 # about 8 minutes on hosted runners under -race when run in one process.
 TEST_TIMEOUT ?= 20m
-# test runs the integration package in this many shards, one process each
-# (scripts/test-integration.sh). Its tests mostly wait on daemons, so the
-# shards overlap well even on a 4-vCPU hosted runner. INTEGRATION_RUN picks
-# which shards this run takes (all of them when empty), so CI can spread
-# them over runners: make test-integration INTEGRATION_SHARDS=12
-# INTEGRATION_RUN='1 2 3'.
-INTEGRATION_SHARDS ?= 4
-INTEGRATION_RUN ?=
+# test runs the integration package from a pool of test processes
+# (scripts/test-integration.sh, scripts/test-pool): INTEGRATION_PROCS at a
+# time, one for each processor when empty, each taking the next tests from
+# one queue as it comes free. INTEGRATION_SLICE is the share of the package
+# this run takes, i/n, so CI can spread it over runners:
+# make test-integration INTEGRATION_SLICE=2/3.
+INTEGRATION_PROCS ?=
+INTEGRATION_SLICE ?= 1/1
+# What -race leaves alone. modernc.org/sqlite is SQLite's own C translated to
+# Go, beside a C library and an allocator (modernc.org/libc and memory), so
+# the race detector would follow every memory access inside SQLite: checks a
+# SQLite built from C never gets, and four fifths of the time the tests that
+# use the store took. These flags build those packages without it. This
+# repository's code, the standard library and the database/sql driver
+# (modernc.org/sqlite itself) are instrumented as before. They go in GOFLAGS
+# rather than on a command line so that what the tests build with -race (the
+# drill daemon, extension processes) is built the same way.
+RACE_GOFLAGS = -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false -gcflags=modernc.org/memory=-race=false
+# The targets that run tests under -race.
+RACE_TARGETS = test-unit test-unit-packages test-unit-runtime test-integration drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills
+$(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
+# A race-built process sleeps a second as it exits, in case a late report is
+# still coming (GORACE atexit_sleep_ms). Every package's test binary paid
+# that, and so did each process a test started: the tests of a package whose
+# fakes are processes spent most of their time in it (#491). A report is
+# printed by the goroutine that finds the race, so 50ms still lets one finish.
+# A GORACE that already sets atexit_sleep_ms is left alone.
+RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
+$(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration integration-durations boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static checked-test cross-build smoke smoke-run drill drill-replication test-postgres test-postgres-store test-postgres-daemon test-postgres-drills load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -55,8 +76,19 @@ test: test-unit test-rerun test-integration
 
 # Both run under scripts/check-temp-dir.sh, which fails a run that leaves
 # anything in the temp directory (#445).
-test-unit:
-	scripts/check-temp-dir.sh $(GO) test -race -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v '/integration$$')
+#
+# go test runs packages side by side but one package's tests one after
+# another, and internal/runtime's tests take as long as every other
+# package's together. So that package runs in a pool of processes
+# (scripts/test-pool), and each half is a target of its own for CI to give
+# a runner.
+test-unit: test-unit-packages test-unit-runtime
+
+test-unit-packages:
+	scripts/check-temp-dir.sh $(GO) test -race -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v -e '/integration$$' -e '/internal/runtime$$')
+
+test-unit-runtime:
+	scripts/check-temp-dir.sh $(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) ./internal/runtime
 
 # test-rerun runs the unit tests with every transaction's first run aborted
 # (storage.ErrTransient) and rerun by storage.Retry, in the SQLite backend
@@ -67,7 +99,15 @@ test-rerun:
 	scripts/check-temp-dir.sh $(GO) test -tags rerun -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v -e '/integration$$' -e '/internal/storage/sqlite$$' -e '/conformance$$')
 
 test-integration:
-	GO='$(GO)' TEST_TIMEOUT='$(TEST_TIMEOUT)' scripts/check-temp-dir.sh scripts/test-integration.sh $(INTEGRATION_SHARDS) $(INTEGRATION_RUN)
+	GO='$(GO)' TEST_TIMEOUT='$(TEST_TIMEOUT)' scripts/check-temp-dir.sh scripts/test-integration.sh -slice $(INTEGRATION_SLICE) $(if $(INTEGRATION_PROCS),-procs $(INTEGRATION_PROCS)) $(INTEGRATION_RECORD)
+
+# integration-durations runs the whole integration package and rewrites
+# integration/testdata/durations.txt, the processor time each test costs,
+# which is what evens the slices. Nothing fails when the file is stale: a
+# test it doesn't list counts as a second, and a run of the whole package
+# says when the file has drifted far enough to rewrite.
+integration-durations: INTEGRATION_RECORD = -record integration/testdata/durations.txt
+integration-durations: test-integration
 
 boundaries:
 	$(GO) run ./scripts/check-boundaries
@@ -122,45 +162,28 @@ gateway-image:
 		docker $(DOCKER_CONTEXT_FLAG) build -q --build-arg TARGETARCH=$$arch -f gateway/Dockerfile -t open-conduit-gateway:dev dist/gateway
 
 # The daemon's image (image/Dockerfile), from the Linux archives `make
-# release-snapshot` wrote (which runs this after it, so CI and the release
-# build the image before anything is tagged). It builds both platforms as a
-# release does, without keeping them, then loads Docker's own as
-# open-conduit:dev and checks it: the daemon and os report the snapshot's
-# version, claude, git and the bundled packages are there, it runs as the
-# conduit user (uid 10001), and the entry point installs a mounted config
-# owner-only and removes it once it is no longer mounted. A release pushes
-# both platforms (scripts/publish-image.sh).
+# release-snapshot` wrote. It builds both platforms as a release does,
+# without keeping them, then loads Docker's own as open-conduit:dev and
+# checks it (scripts/check-image.sh). CI runs it after make
+# release-snapshot, so the image is built before anything is tagged. A
+# release pushes both platforms (scripts/publish-image.sh).
+# IMAGE_PLATFORMS=own builds only Docker's own: the build of both takes
+# minutes, and CI leaves it out once it has passed for the files that say
+# how the image is built.
 image:
 	@scripts/require-tool.sh docker 'image needs Docker (OrbStack or Docker Desktop on macOS)'
-	@set -eu; archive=$$(ls $(RELEASE_DIR)/open-conduit_*_linux_amd64.tar.gz 2>/dev/null | head -n 1); \
-		test -n "$$archive" || { echo 'image: no release archive in $(RELEASE_DIR); run make release-snapshot first' >&2; exit 1; }; \
-		version=$$(basename $$archive _linux_amd64.tar.gz); version=$${version#open-conduit_}; \
-		scripts/publish-image.sh --check $$version; \
-		scripts/publish-image.sh --load $$version; \
-		docker run --rm open-conduit:dev --version | grep -q "^open-conduit $$version "; \
-		docker run --rm --entrypoint /opt/open-conduit/os open-conduit:dev --version | grep -q "^os $$version "; \
-		docker run --rm --entrypoint id open-conduit:dev -u | grep -qx 10001; \
-		docker run --rm --entrypoint claude open-conduit:dev --version >/dev/null; \
-		docker run --rm --entrypoint git open-conduit:dev --version >/dev/null; \
-		docker run --rm open-conduit:dev extension list | grep -q '^  claude-code .*(bundled with open-conduit)'; \
-		mkdir -p dist/image/mount; printf '{}\n' > dist/image/mount/config.json; printf '{"k": "v"}\n' > dist/image/mount/secrets.json; \
-		chmod 0755 dist/image/mount; chmod 0644 dist/image/mount/*.json; \
-		docker run --rm -v "$$PWD/dist/image/mount:/mnt/oc:ro" --entrypoint sh open-conduit:dev -c \
-			'set -e; d=.config/open-conduit; mkdir -p /tmp/now; export OPEN_CONDUIT_CONFIG_SOURCE=/tmp/now; \
-			cp /mnt/oc/config.json /mnt/oc/secrets.json /tmp/now/; \
-			open-conduit-entrypoint version >/dev/null 2>&1; \
-			test "$$(stat -c %a:%u $$d/config.json)" = 600:10001; test "$$(stat -c %a:%u $$d/secrets.json)" = 600:10001; \
-			rm /tmp/now/secrets.json; open-conduit-entrypoint version >/dev/null 2>&1; \
-			test -f $$d/config.json; test ! -e $$d/secrets.json; test ! -e $$d/secrets.json.from-mount; \
-			rm /tmp/now/config.json; printf "{}\n" > $$d/secrets.json; chmod 0600 $$d/secrets.json; \
-			open-conduit-entrypoint version >/dev/null 2>&1; \
-			test ! -e $$d/config.json; test -f $$d/secrets.json'; \
-		echo "image open-conduit:dev: both platforms build; open-conduit and os $$version, claude, git, uid 10001, mounted config installed 0600 and removed once unmounted"
+	@RELEASE_DIR=$(RELEASE_DIR) scripts/check-image.sh
 
 check: check-static test
 
 # Everything in check but the tests; CI runs it beside them.
-check-static: fmt-check vet lint boundaries config-check docs-check build smoke
+check-static: fmt-check vet lint boundaries config-check docs-check checked-test build smoke
+
+# The tests of scripts/checked.py, which tells a CI run what it has left to
+# check.
+checked-test:
+	@scripts/require-tool.sh $(PYTHON) 'install Python 3.10 or later, or set PYTHON' 3.10
+	$(PYTHON) scripts/checked_test.py
 
 smoke: build smoke-run
 
@@ -178,10 +201,14 @@ smoke-run:
 	@$(SMOKE_BIN)/os emit >/dev/null 2>&1; result=$$?; test $$result -eq 2
 
 # Build evidence only; cross compilation is not runtime/platform verification.
+# ./... is built with -trimpath because the binaries are: the flag is part of
+# Go's build cache key, and without it every platform was compiled twice
+# here. GoReleaser builds with the same flags (.goreleaser.yaml), so `make
+# release-snapshot` after this compiles nothing a second time.
 cross-build:
 	@set -eu; for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do \
 		target_os=$${target%/*}; target_arch=$${target#*/}; \
-		CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build ./...; \
+		CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build -trimpath ./...; \
 		mkdir -p dist/$$target_os-$$target_arch; \
 		for binary in open-conduit os; do \
 			CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o dist/$$target_os-$$target_arch/$$binary ./cmd/$$binary; \
@@ -212,17 +239,51 @@ drill-replication:
 # (the latest release tag, PREVIOUS_RELEASE, built into bin/ with the
 # faultinject tag as the drills build this one) beside this binary, so it
 # fetches the history and tags it needs when the checkout is shallow.
-POSTGRES_IMAGE ?= postgres:17
-PGBOUNCER_IMAGE ?= edoburu/pgbouncer:v1.26.1-p0
+#
+# The server and the pooler are pinned by digest: PostgreSQL 17 (what
+# postgres:17 was on 24 December 2026) and PgBouncer 1.26.1
+# (edoburu/pgbouncer:v1.26.1-p0), so a run tests the same server until a
+# commit moves the pin. Each pin is the digest and then the registries that
+# serve it, Docker Hub's first; scripts/pull-image.sh uses the copy already
+# on this machine or pulls from the first registry that answers, so the
+# tests run through an outage of one of them. POSTGRES_IMAGE or
+# PGBOUNCER_IMAGE names another image instead, as docker run takes it
+# (POSTGRES_IMAGE=postgres:13 for the oldest server the store supports).
+POSTGRES_PIN = sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 postgres public.ecr.aws/docker/library/postgres mirror.gcr.io/library/postgres
+PGBOUNCER_PIN = sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624 edoburu/pgbouncer mirror.gcr.io/edoburu/pgbouncer
+POSTGRES_IMAGE ?=
+PGBOUNCER_IMAGE ?=
 PREVIOUS_RELEASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/null)
-test-postgres: previous-release
+# The three parts, each against a server of its own, so CI can give each a
+# runner: the store's tests, bootstrap's and the drills. The first two run
+# in a pool of processes (scripts/test-pool), because most of their time is
+# a few long tests that go test would run one after another. The server
+# allows more connections than its 100 for that: four processes of store
+# tests at once ran out.
+test-postgres: test-postgres-store test-postgres-daemon test-postgres-drills
+
+test-postgres-store:
+	$(call with_postgres,$(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) ./internal/storage/postgres)
+
+test-postgres-daemon:
+	$(call with_postgres,$(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap)
+
+test-postgres-drills: previous-release
+	$(call with_postgres,$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration)
+
+# with_postgres runs a command with OPEN_CONDUIT_TEST_POSTGRES and
+# OPEN_CONDUIT_TEST_PGBOUNCER naming a throwaway server and its pooler.
+define with_postgres
+	@scripts/require-tool.sh docker 'test-postgres needs Docker (OrbStack or Docker Desktop on macOS)'
 	@set -eu; \
+	postgres='$(POSTGRES_IMAGE)'; [ -n "$$postgres" ] || postgres=$$(scripts/pull-image.sh $(POSTGRES_PIN)); \
+	pgbouncer='$(PGBOUNCER_IMAGE)'; [ -n "$$pgbouncer" ] || pgbouncer=$$(scripts/pull-image.sh $(PGBOUNCER_PIN)); \
 	name="open-conduit-test-postgres-$$$$"; \
 	trap 'docker rm -fv "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
 	docker network create "$$name" >/dev/null; \
-	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
-	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 '$(PGBOUNCER_IMAGE)' >/dev/null; \
+	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" -c max_connections=400 >/dev/null; \
+	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 "$$pgbouncer" >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
 		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
@@ -233,9 +294,8 @@ test-postgres: previous-release
 	bouncer=$$(docker port "$$name-pgbouncer" 6432/tcp | head -n 1 | sed 's/.*://'); \
 	export OPEN_CONDUIT_PREVIOUS_RELEASE='$(CURDIR)/bin/previous-$(PREVIOUS_RELEASE)/open-conduit'; \
 	export PGPASSWORD=test OPEN_CONDUIT_TEST_POSTGRES="postgres://postgres@127.0.0.1:$$port/conduit?sslmode=disable" OPEN_CONDUIT_TEST_PGBOUNCER="postgres://postgres@127.0.0.1:$$bouncer/?sslmode=disable"; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) ./internal/storage/postgres/...; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -run Postgres ./internal/bootstrap; \
-	$(GO) test -race -count=1 -timeout $(TEST_TIMEOUT) -v -run '^TestPostgres' ./integration
+	$(1)
+endef
 
 # previous-release builds the latest release tag's daemon and toolbelt into
 # bin/previous-<tag>, laid out as the drills lay out this binary, for the
@@ -309,10 +369,11 @@ load-soak:
 LOAD_POSTGRES_SCENARIOS ?= TestLoadIngress|TestLoadScheduler|TestLoadRecovery
 define load_postgres_run
 	@set -eu; \
+	postgres='$(POSTGRES_IMAGE)'; [ -n "$$postgres" ] || postgres=$$(scripts/pull-image.sh $(POSTGRES_PIN)); \
 	name="open-conduit-load-postgres-$$$$"; \
 	trap 'docker rm -fv "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
-	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' -c max_connections=500 >/dev/null; \
+	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" -c max_connections=500 >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
 		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
@@ -501,32 +562,41 @@ ts-hooks-check: require-node ts-packages
 # 07-03 certification: the public runner over the two first-party workloads
 # and the examples, the TypeScript one included (reports beside the
 # packages), then the negative controls, which must each fail their
-# criterion.
-certify: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check
+# criterion. certify-packages is all of it but the controls: they are
+# integration tests like any other, so CI's integration job runs them, under
+# -race, and its certify job doesn't run them a second time.
+certify: certify-packages
+	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
+
+certify-packages: require-node build packages ts-packages ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check
 	@set -eu; for name in aws slack github shell claude-code sentry pagerduty codex chat-completions mcp posthog human observe linear jira bitbucket schedule introspection srt git docker ssh ngrok cloudflared oidc otlp webhook notes runner setup weather memvault jwks farm shelf steps signoff yard tally clerk window; do \
 		bin/open-conduit extension certify $(PACKAGES_DIR)/$$name --report $(PACKAGES_DIR)/$$name.certification.json; \
 	done
-	$(GO) test -timeout $(TEST_TIMEOUT) -count=1 -v -run 'TestCertification' ./integration
 
 # What cuts a release (scripts/release.sh), installed in node_modules, and its
-# test against a throwaway repository.
+# test against a throwaway repository. With it, the image build's test
+# against a stand-in docker whose registries can be down
+# (scripts/publish-image.sh).
 release-deps: require-node
 	npm install --no-save --no-package-lock --no-audit --no-fund semantic-release@25 @semantic-release/exec@7 conventional-changelog-conventionalcommits@9
 
 release-test: require-node
 	scripts/check-temp-dir.sh scripts/test-release.sh
+	scripts/check-temp-dir.sh scripts/test-image-build.sh
 
 # 09-03 release packaging without publishing: GoReleaser --snapshot builds
 # every platform's archive, the checksums and the Homebrew cask into
 # dist/release (.goreleaser.yaml). Then this host's archive is extracted and
 # smoke-tested, its binaries must report the snapshot version, and the cask
-# must link only open-conduit and state no license, and the daemon's image
-# is built from the Linux archives and checked (`make image`). CI runs it on
-# pull requests, and for the release workflow before it publishes.
+# must link only open-conduit and state no license. `make image` then builds
+# the daemon's image from the Linux archives this wrote. CI runs both on
+# pull requests, one after the other, and for the release workflow before
+# it publishes.
 GORELEASER ?= goreleaser
 RELEASE_DIR = dist/release
 release-snapshot:
 	@scripts/require-tool.sh $(GORELEASER) 'install GoReleaser v2 (https://goreleaser.com/install/), or set GORELEASER'
+	$(GO) mod tidy -diff
 	$(GORELEASER) release --snapshot --clean --skip=sign
 	@set -eu; host=$$($(GO) env GOOS)_$$($(GO) env GOARCH); \
 		test $$(ls $(RELEASE_DIR)/open-conduit_*.tar.gz | wc -l) -eq 4; \
@@ -549,4 +619,3 @@ release-snapshot:
 		! grep -qi 'license' $$cask; \
 		echo "snapshot $$version: 4 archives, checksums verified, setup $(BUNDLED_PACKAGES) bundled, cask links open-conduit only"
 	$(MAKE) --no-print-directory smoke-run SMOKE_BIN=$(RELEASE_DIR)/smoke
-	$(MAKE) --no-print-directory image

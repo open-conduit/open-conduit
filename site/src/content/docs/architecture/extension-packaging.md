@@ -751,6 +751,7 @@ func TestForecast(t *testing.T) {
 - **`UseFakeClaude()`** runs a fake Claude Code on a `claude-code` binding instead, with the MCP toolbelt, inject and resume.
   Use it to keep a Work open without a wait, which fails a shell turn.
 - **`Webhooks(fields)`** starts the webhook listener, and `d.WebhookURL()` is where it listens.
+  Unless `fields` names an `addr`, the daemon picks the port each time it starts, so read the URL again after `d.Restart()`.
   A handler reads when the host received a request with `extension.WebhookReceivedAt`, and judges a sender's signed timestamp against that and not its own clock.
 - **`d.Client()`** is the operator's client, to assert what an operator sees.
   `d.Restart()` kills the daemon and starts it again on the same state.
@@ -775,6 +776,7 @@ open-conduit dev ./weather --secret api_key=env:WEATHER_KEY --entry 'weather={"s
 `open-conduit dev [DIR]` builds and installs the package, and starts `serve` on the [generated Scope](#daemon-tests-extensiontest) with a `claude-code` binding running your own Claude Code.
 Its state is a new directory under `/tmp`, never your own config or state.
 It prints the web view's sign-in URL, the command that starts a Work, and where the state, config and log are.
+`dev` serves the web view itself, on one address it holds from start to exit, so the URL keeps working through every restart of the daemon.
 
 - **A config that `config check` would refuse** stops it from starting, with each refusal and the generated config.
 - **On a change** in `DIR` it rebuilds the package and restarts the daemon on the same state.
@@ -786,6 +788,7 @@ It prints the web view's sign-in URL, the command that starts a Work, and where 
 - **`--agent PATH`** is the Claude Code CLI to run, by default `claude` on `PATH`.
   It uses your own sign-in, and has only the toolbelt and no built-in tools.
 - **`--web-addr ADDR`** picks where the web view listens.
+  `dev` stops before it builds anything when it can't listen there.
 
 ## Certification
 

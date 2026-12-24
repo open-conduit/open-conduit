@@ -58,7 +58,7 @@ func FakeCodex(dir string, turns ...Turn) (*Codex, error) {
 	if err = os.WriteFile(filepath.Join(dir, "turns.json"), b, 0o600); err != nil {
 		return nil, err
 	}
-	script := fmt.Sprintf("#!/bin/sh\n%s=%s exec %s \"$@\"\n", fakeCodexEnv, shellQuote(dir), shellQuote(self))
+	script := fmt.Sprintf("#!/bin/sh\n%s%s=%s exec %s \"$@\"\n", raceExitEnv(), fakeCodexEnv, shellQuote(dir), shellQuote(self))
 	path := filepath.Join(dir, "codex")
 	if err = os.WriteFile(path, []byte(script), 0o755); err != nil {
 		return nil, err

@@ -37,7 +37,8 @@ import (
 // environment-recording package (envPackageMain) through its command's
 // symlink. Under -race it shortens the race runtime's exit for every process
 // the tests start. It reclaims what dead runs left in the temp directory, and
-// after the run removes what this one kept.
+// after the run removes what this one kept. For a pool of test processes it
+// is also the keeper of what they build and share (keepBuildsMain).
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "os" {
 		cwd, _ := os.Getwd()
@@ -56,6 +57,9 @@ func TestMain(m *testing.M) {
 		// certification sessions) would otherwise sleep a second at exit
 		// (#491); see raceExitMillis.
 		_ = os.Setenv("GORACE", shortRaceExit(os.Getenv("GORACE")))
+	}
+	if os.Getenv(keepBuildsEnv) != "" {
+		os.Exit(keepBuildsMain())
 	}
 	code := m.Run()
 	cleanupHistory()

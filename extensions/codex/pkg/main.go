@@ -5,7 +5,6 @@ import (
 	"github.com/open-conduit/open-conduit/extensions/codex"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
 	"os"
-	"sync/atomic"
 )
 
 // Main serves the package over protocol version 1 on stdin and stdout, as
@@ -30,17 +29,9 @@ func Main(args []string) int {
 			return 0
 		}
 	}
-	out := os.Stdout
-	os.Stdout = os.Stderr
-	var server atomic.Pointer[sdk.Server]
-	ext := Build(func() string {
-		if s := server.Load(); s != nil {
-			return s.StateDir()
-		}
-		return ""
-	})
-	s := sdk.NewServer(ext, os.Stdin, out)
-	server.Store(s)
-	<-s.Done()
+	if err := sdk.Serve(Build()); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	return 0
 }

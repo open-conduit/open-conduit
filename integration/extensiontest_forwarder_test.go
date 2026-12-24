@@ -102,3 +102,20 @@ func TestExtensiontestForwardedWebhook(t *testing.T) {
 		}
 	}
 }
+
+// TestExtensiontestWebhooksWithoutAListener: serve's --no-tunnel starts no
+// webhook listener, whatever settings.webhooks says. The harness asks the
+// daemon where it listens, so it takes the daemon's word that it listens
+// nowhere: the daemon starts, on a restart too, and there is no WebhookURL.
+func TestExtensiontestWebhooksWithoutAListener(t *testing.T) {
+	d := extensiontest.Daemon(t, extensiontest.Package("testdata/relay"), extensiontest.Entry("relay", map[string]any{"scope": extensiontest.ScopeID}),
+		extensiontest.Options{Args: []string{"--no-tunnel"}},
+		extensiontest.Webhooks(map[string]any{"public_url": "https://hooks.example.test", "probe": false}))
+	if url := d.WebhookURL(); url != "" {
+		t.Fatalf("WebhookURL under --no-tunnel: %q, want none", url)
+	}
+	d.Restart()
+	if url := d.WebhookURL(); url != "" {
+		t.Fatalf("WebhookURL under --no-tunnel after a restart: %q, want none", url)
+	}
+}

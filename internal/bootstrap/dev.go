@@ -24,17 +24,23 @@ import (
 // devSession is one `open-conduit dev`: a temporary directory holding the
 // daemon's config, extensions and state, and the daemon running on it.
 type devSession struct {
-	r       cli.DevRequest
-	self    string
-	root    string
-	state   string
-	config  string
-	agent   string
+	r      cli.DevRequest
+	self   string
+	root   string
+	state  string
+	config string
+	agent  string
+	// view is the web view's listener and webAddr its address. Dev binds
+	// it once and serves the view on it itself (serveView), so the address
+	// it prints is one it holds for the whole session.
+	view    net.Listener
 	webAddr string
-	env     []string
-	log     *os.File
-	cmd     *exec.Cmd
-	exited  chan struct{}
+	// viewEnded receives the view's error if it stops serving.
+	viewEnded chan error
+	env       []string
+	log       *os.File
+	cmd       *exec.Cmd
+	exited    chan struct{}
 	// started are the processes each daemon started, seen as it was
 	// stopped; an agent's wrapper outlives its daemon, so dev kills what
 	// is left of them on exit.
@@ -62,11 +68,17 @@ func devRun(ctx context.Context, r cli.DevRequest) (err error) {
 			return errors.New("no claude on PATH: install Claude Code, or give the agent's binary with --agent PATH")
 		}
 	}
-	if s.webAddr = r.WebAddr; s.webAddr == "" {
-		if s.webAddr, err = freeAddr(); err != nil {
-			return err
-		}
+	// The view's port is bound here and kept, never found free and released
+	// for a daemon to bind later: the package is built in between, and
+	// another process can be given a released port in that time.
+	addr := r.WebAddr
+	if addr == "" {
+		addr = "127.0.0.1:0"
 	}
+	if s.view, err = web.Listen(addr); err != nil {
+		return fmt.Errorf("the web view cannot listen on %s: %w", addr, err)
+	}
+	s.webAddr = s.view.Addr().String()
 	// Unix socket paths are short (104 bytes on macOS), and the state
 	// directory holds the management socket and each run's toolbelt
 	// socket, so the directory is under /tmp rather than TMPDIR.
@@ -75,10 +87,18 @@ func devRun(ctx context.Context, r cli.DevRequest) (err error) {
 		base = "/tmp"
 	}
 	if s.root, err = os.MkdirTemp(base, "oc-dev-"); err != nil {
+		s.view.Close()
 		return err
 	}
 	s.state, s.config = filepath.Join(s.root, "state"), filepath.Join(s.root, "config.json")
+	viewCtx, stopView := context.WithCancel(context.Background())
 	defer func() {
+		stopView()
+		if s.viewEnded != nil {
+			<-s.viewEnded
+		} else {
+			s.view.Close()
+		}
 		s.stop()
 		s.reap()
 		if s.log != nil {
@@ -99,6 +119,9 @@ func devRun(ctx context.Context, r cli.DevRequest) (err error) {
 	if err := s.start(ctx); err != nil {
 		return err
 	}
+	if err := s.serveView(viewCtx); err != nil {
+		return err
+	}
 	s.announce()
 	//duty:dev_watch
 	tick := time.NewTicker(r.Watch)
@@ -107,6 +130,9 @@ func devRun(ctx context.Context, r cli.DevRequest) (err error) {
 		select {
 		case <-ctx.Done():
 			return nil
+		case err := <-s.viewEnded:
+			s.viewEnded = nil
+			return fmt.Errorf("the web view on %s stopped: %v", s.webAddr, err)
 		case <-tick.C:
 		}
 		next := devSnapshot(r.Dir)
@@ -198,7 +224,7 @@ func (s *devSession) rebuild(ctx context.Context) error {
 // start starts the daemon and waits until the management API answers.
 func (s *devSession) start(ctx context.Context) error {
 	fmt.Fprintf(s.log, "--- start %s\n", time.Now().UTC().Format(time.RFC3339))
-	cmd := exec.Command(s.self, "--data-dir", s.state, "serve", "--config", s.config, "--web-addr", s.webAddr)
+	cmd := exec.Command(s.self, "--data-dir", s.state, "serve", "--config", s.config)
 	cmd.Env = append(os.Environ(), s.env...)
 	cmd.Stdout, cmd.Stderr = s.log, s.log
 	if err := cmd.Start(); err != nil {
@@ -232,6 +258,36 @@ func (s *devSession) start(ctx context.Context) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+}
+
+// serveView serves the web view on the session's listener until ctx ends.
+// The view is a client of the daemon's socket with the operator token the
+// daemon wrote, as serve --web's is. The token, the socket's path and the
+// sign-in are the state directory's, so the one view carries on with each
+// daemon dev starts there, and its URL stays good through every restart.
+// It offers no release to install: the daemon is a throwaway.
+func (s *devSession) serveView(ctx context.Context) error {
+	token, err := client.ReadTokenFile(filepath.Join(s.state, "private", "operator.token"))
+	if err != nil {
+		return err
+	}
+	c, err := client.New("unix://"+filepath.Join(s.state, "management.sock"), token.Token)
+	if err != nil {
+		return err
+	}
+	signIn := cli.WebSignInPath(s.state)
+	in, err := web.LoadSignIn(signIn)
+	if err != nil {
+		return err
+	}
+	srv, err := web.New(c, web.Options{Addr: s.webAddr, NewKey: cli.NewKey, SignIn: &in,
+		SaveSignIn: func(in web.SignIn) error { return web.SaveSignIn(signIn, in) }})
+	if err != nil {
+		return err
+	}
+	s.viewEnded = make(chan error, 1)
+	go func() { s.viewEnded <- srv.Serve(ctx, s.view, s.log) }()
+	return nil
 }
 
 // stop stops the daemon: SIGTERM, then SIGKILL if it is still running a
@@ -294,16 +350,6 @@ func (s *devSession) announce() {
 	fmt.Fprintf(out, "  Start Work: open-conduit --data-dir %s work create --scope-id %s --kind %s --binding %s\n", s.state, devscope.ScopeID, kind, devscope.AgentBinding)
 	fmt.Fprintf(out, "  State:      %s\n  Config:     %s\n  Daemon log: %s\n", s.state, s.config, s.log.Name())
 	fmt.Fprintf(out, "Watching %s for changes; Ctrl-C stops everything.\n", s.r.Dir)
-}
-
-// freeAddr is a free port on the loopback interface.
-func freeAddr() (string, error) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer l.Close()
-	return l.Addr().String(), nil
 }
 
 // devFiles is each watched file's size and modification time.

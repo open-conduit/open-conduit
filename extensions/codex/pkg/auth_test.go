@@ -49,7 +49,7 @@ func TestAuthCheck(t *testing.T) {
 	openai, openaiSeen := fakeAPI(t, "sk-good")
 	gateway, gatewaySeen := fakeAPI(t, "gw-key")
 	base := map[string]string{"OPENAI_BASE_URL": openai.URL + "/v1"}
-	h := sdktest.New(t, codexext.Build(func() string { return t.TempDir() }),
+	h := sdktest.New(t, codexext.Build(),
 		sdktest.WithBindingSecrets("eng", "good", map[string]string{"openai": "sk-good"}),
 		sdktest.WithBindingSecrets("eng", "wrong", map[string]string{"openai": "sk-wrong"}),
 		sdktest.WithBindingSecrets("eng", "gateway", map[string]string{"gw": "gw-key"}),
@@ -106,7 +106,7 @@ func TestAuthCheck(t *testing.T) {
 // resolve fails as secret_unresolved, without a request.
 func TestAuthCheckRefusedSecret(t *testing.T) {
 	openai, seen := fakeAPI(t, "sk-good")
-	h := sdktest.New(t, codexext.Build(func() string { return t.TempDir() }), sdktest.WithSecrets("eng", map[string]string{"openai": "sk-good"}))
+	h := sdktest.New(t, codexext.Build(), sdktest.WithSecrets("eng", map[string]string{"openai": "sk-good"}))
 	cfg := protocol.CheckConfig{Scopes: []protocol.CheckScope{{ID: "eng", Bindings: []protocol.CheckBinding{
 		binding("agent", map[string]any{"env": map[string]string{"OPENAI_BASE_URL": openai.URL}, "secret_env": map[string]string{"openai": "CODEX_API_KEY"}}, "", "openai"),
 	}}}}

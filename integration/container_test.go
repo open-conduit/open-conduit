@@ -40,9 +40,14 @@ import (
 	"github.com/open-conduit/open-conduit/protocol"
 )
 
-// dockerTestImage is the image the tests run, pinned by digest: Alpine
-// 3.20, for its busybox shell, wget and awk.
-const dockerTestImage = "alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+// dockerTestDigest pins the image the tests run: Alpine 3.20, for its
+// busybox shell, wget and awk.
+const dockerTestDigest = "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
+
+// dockerTestImage is that image's reference: Docker Hub's until
+// dockerContext has the image on the context, and from then on the one it
+// is under there, which may be a mirror's (pullPinned).
+var dockerTestImage = "alpine@" + dockerTestDigest
 
 var (
 	dockerOnce    sync.Once
@@ -80,16 +85,37 @@ func dockerContext(t *testing.T) string {
 			dockerErr = fmt.Errorf("building the helper: %v\n%s", err, out)
 			return
 		}
-		if out, err := exec.Command("docker", "--context", dctx, "pull", "-q", dockerTestImage).CombinedOutput(); err != nil {
-			dockerErr = fmt.Errorf("pulling %s: %v\n%s", dockerTestImage, err, out)
+		image, err := pullPinned(dctx, dockerTestDigest, "alpine", "public.ecr.aws/docker/library/alpine", "mirror.gcr.io/library/alpine")
+		if err != nil {
+			dockerErr = err
 			return
 		}
+		dockerTestImage = image
 		dockerGateway, dockerErr = buildGateway(dctx, dir)
 	})
 	if dockerErr != nil {
 		t.Fatal(dockerErr)
 	}
 	return dctx
+}
+
+// pullPinned makes an image pinned by digest present on a context and
+// returns the reference it is under there (scripts/pull-image.sh). repos are
+// the registries that serve the digest, Docker Hub's first and then its
+// mirrors. A copy already on the context is used without a call to any
+// registry, and otherwise the first registry that answers is, so the tests
+// run through an outage of one of them.
+func pullPinned(dctx, digest string, repos ...string) (string, error) {
+	cmd := exec.Command("scripts/pull-image.sh", append([]string{digest}, repos...)...)
+	cmd.Dir = ".."
+	cmd.Env = append(os.Environ(), "OPEN_CONDUIT_DOCKER_CONTEXT="+dctx)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("pulling %s from %s: %v\n%s", digest, strings.Join(repos, ", "), err, stderr.String())
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // buildGateway builds the gateway image from this tree for the context's

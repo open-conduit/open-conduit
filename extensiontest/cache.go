@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -63,9 +64,10 @@ func openCache() (string, error) {
 	return root, nil
 }
 
-// pruneCache removes every entry (and every half-built one) under root
-// last used before now less cacheTTL, and every bin- entry but the
-// keptBins most recently used, unless it was used within inUse.
+// pruneCache removes every entry (and every half-built one, and a killed
+// build's lock file) under root last used before now less cacheTTL, and
+// every bin- entry but the keptBins most recently used, unless it was used
+// within inUse.
 func pruneCache(root string, now time.Time) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -78,7 +80,14 @@ func pruneCache(root string, now time.Time) {
 	var bins []bin
 	for _, e := range entries {
 		info, err := e.Info()
-		if err != nil || !e.IsDir() {
+		if err != nil {
+			continue
+		}
+		if !e.IsDir() {
+			// The lock file of a build that was killed.
+			if strings.HasPrefix(e.Name(), lockPrefix) && now.Sub(info.ModTime()) > cacheTTL {
+				_ = os.Remove(filepath.Join(root, e.Name()))
+			}
 			continue
 		}
 		if now.Sub(info.ModTime()) > cacheTTL {
@@ -98,12 +107,24 @@ func pruneCache(root string, now time.Time) {
 // cacheEntry is root/key, made by fill on a miss. fill writes into a new
 // directory, which becomes the entry whole by a rename, so a concurrent
 // test binary sees no entry or a complete one. A hit marks the entry used.
+//
+// A miss takes the entry's lock before it fills. Test binaries that miss
+// the same entry at once (several packages' tests, or one package's run
+// from a pool of processes) would otherwise each build it, and the entry
+// that takes longest is the race-built daemon every one of them needs
+// first. With the lock one builds and the rest wait and reuse it.
 func cacheEntry(root, key string, fill func(dir string) error) (string, error) {
 	entry := filepath.Join(root, key)
-	if _, err := os.Stat(entry); err == nil {
-		now := time.Now()
-		_ = os.Chtimes(entry, now, now)
+	if usedEntry(entry) {
 		return entry, nil
+	}
+	// Without a lock (a filesystem that has none) it builds as before:
+	// settleEntry keeps the first of two builds.
+	if unlock, err := lockEntry(root, key); err == nil {
+		defer unlock()
+		if usedEntry(entry) {
+			return entry, nil
+		}
 	}
 	tmp, err := os.MkdirTemp(root, ".building-")
 	if err != nil {
@@ -114,6 +135,58 @@ func cacheEntry(root, key string, fill func(dir string) error) (string, error) {
 		return "", err
 	}
 	return settleEntry(tmp, entry)
+}
+
+// usedEntry reports whether entry is there, and marks it used.
+func usedEntry(entry string) bool {
+	if _, err := os.Stat(entry); err != nil {
+		return false
+	}
+	now := time.Now()
+	_ = os.Chtimes(entry, now, now)
+	return true
+}
+
+// lockPrefix starts the name of an entry's lock file in the cache root.
+const lockPrefix = ".lock-"
+
+// lockWait, when a test sets it, is called before lockEntry waits for a
+// lock that is held.
+var lockWait func()
+
+// lockEntry takes the lock of the entry key, waiting while another test
+// binary (or another test in this one) holds it. The lock is an flock on
+// a file in root, which the kernel releases if its holder dies. unlock
+// removes the file while it still holds the lock, so the cache keeps no
+// file for each entry; a waiter that was given the removed file's lock
+// sees that the name is no longer its file and starts again.
+func lockEntry(root, key string) (unlock func(), err error) {
+	path := filepath.Join(root, lockPrefix+key)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+		if err != nil {
+			return nil, err
+		}
+		if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			if lockWait != nil {
+				lockWait()
+			}
+			err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		}
+		if err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		held, herr := f.Stat()
+		named, nerr := os.Stat(path)
+		if herr == nil && nerr == nil && os.SameFile(held, named) {
+			return func() {
+				_ = os.Remove(path)
+				_ = f.Close()
+			}, nil
+		}
+		_ = f.Close()
+	}
 }
 
 // settleEntry renames the built directory tmp to entry; when entry is

@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -113,18 +113,14 @@ func (m *restartAlways) scaleToZero() {
 	<-m.done
 }
 
-// freeAddr is a loopback address nothing listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// probeBody is what the running copy's probe listener answers on path, or
+// zero before the copy has one. Each copy binds a port of its own, as a
+// replacement pod gets an address of its own.
+func (a afterStop) probeBody(path string) (int, string) {
+	addr := a.d.probeAddr()
+	if addr == "" {
+		return 0, ""
 	}
-	defer l.Close()
-	return l.Addr().String()
-}
-
-func probeBody(addr, path string) (int, string) {
 	r, err := http.Get("http://" + addr + path)
 	if err != nil {
 		return 0, ""
@@ -158,10 +154,25 @@ func lastStopFromStore(t *testing.T, d *drill, action string) (stop *client.Quie
 
 // afterStop is a stop while quiescent run under the stand-in.
 type afterStop struct {
-	d      *drill
-	m      *restartAlways
-	probes string
-	stop   client.QuiescenceStop
+	d    *drill
+	m    *restartAlways
+	stop client.QuiescenceStop
+	// web is the web view's sign-in URL, when the daemon serves one.
+	web string
+}
+
+// webServes reports whether the daemon's web view answers its sign-in URL:
+// it signs the browser in and sends it on to the view. Asking that, not
+// whether anything listens on the port, tells the view from another
+// process that was given its port since.
+func (a afterStop) webServes() bool {
+	browser := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	r, err := browser.Get(a.web)
+	if err != nil {
+		return false
+	}
+	r.Body.Close()
+	return r.StatusCode == http.StatusSeeOther && len(r.Cookies()) > 0
 }
 
 // stopUnderRestartAlways runs the stop while quiescent under the stand-in,
@@ -169,18 +180,13 @@ type afterStop struct {
 // replacement serving.
 func stopUnderRestartAlways(t *testing.T, then string, extra ...string) afterStop {
 	t.Helper()
-	a := afterStop{d: newDrill(t), probes: freeAddr(t)}
-	a.m = superviseRestartAlways(t, a.d, append([]string{"--probe-addr", a.probes, "--after-stop", then}, extra...)...)
-	for i, f := range extra {
-		if f == "--web-addr" && i+1 < len(extra) {
-			a.d.until("web view serving", 20*time.Second, func() bool {
-				c, err := net.DialTimeout("tcp", extra[i+1], time.Second)
-				if err == nil {
-					c.Close()
-				}
-				return err == nil
-			})
-		}
+	a := afterStop{d: newDrill(t)}
+	a.m = superviseRestartAlways(t, a.d, append([]string{"--probe-addr", "127.0.0.1:0", "--after-stop", then}, extra...)...)
+	if slices.Contains(extra, "--web") {
+		a.d.until("web view serving", 20*time.Second, func() bool {
+			a.web = a.d.webSignInURL()
+			return a.web != "" && a.webServes()
+		})
 	}
 	a.d.until("stopped while quiescent", 30*time.Second, func() bool {
 		var err error
@@ -188,7 +194,7 @@ func stopUnderRestartAlways(t *testing.T, then string, extra ...string) afterSto
 		return err == nil && a.stop.Stopped
 	})
 	a.d.until("the stop settled", 30*time.Second, func() bool {
-		if _, body := probeBody(a.probes, "/readyz"); body == "parked\n" {
+		if _, body := a.probeBody("/readyz"); body == "parked\n" {
 			return true
 		}
 		starts, _ := a.m.copies()
@@ -232,7 +238,7 @@ func (a afterStop) replace(t *testing.T) {
 		if starts, _ := a.m.copies(); starts <= before {
 			return false
 		}
-		if _, body := probeBody(a.probes, "/readyz"); body == "parked\n" {
+		if _, body := a.probeBody("/readyz"); body == "parked\n" {
 			return true
 		}
 		_, err := a.d.c.Health(context.Background())
@@ -256,15 +262,14 @@ func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 	if why := stopUnderRestartAlways(t, "exit").startedAgain(t); why == "" {
 		t.Fatal("negative control: exiting 0 under a restart-always manager stayed stopped")
 	}
-	web := freeAddr(t)
-	a := stopUnderRestartAlways(t, "park", "--web", "--web-addr", web)
+	a := stopUnderRestartAlways(t, "park", "--web", "--web-addr", "127.0.0.1:0")
 	if why := a.startedAgain(t); why != "" {
 		t.Fatalf("parked, the daemon started again by itself: %s", why)
 	}
-	if code, body := probeBody(a.probes, "/livez"); code != http.StatusOK {
+	if code, body := a.probeBody("/livez"); code != http.StatusOK {
 		t.Fatalf("parked /livez: %d %q", code, body)
 	}
-	code, body := probeBody(a.probes, "/stopped")
+	code, body := a.probeBody("/stopped")
 	var parked struct {
 		Schema string                       `json:"schema"`
 		Stop   *client.QuiescenceStopRecord `json:"stop"`
@@ -273,8 +278,7 @@ func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 		t.Fatalf("parked /stopped: %d %s", code, body)
 	}
 	// The web view went with the rest.
-	if c, err := net.DialTimeout("tcp", web, time.Second); err == nil {
-		c.Close()
+	if a.webServes() {
 		t.Fatal("a parked daemon still serves its web view")
 	}
 	// Holding nothing, it leaves the store readable with no state directory,
@@ -289,7 +293,7 @@ func TestStopStaysStoppedUnderARestartAlwaysManager(t *testing.T) {
 	if starts, _ := a.m.copies(); starts != 2 {
 		t.Fatalf("copies after a replacement: %d", starts)
 	}
-	if _, body := probeBody(a.probes, "/readyz"); body != "parked\n" {
+	if _, body := a.probeBody("/readyz"); body != "parked\n" {
 		t.Fatalf("the replacement of a parked copy didn't park: /readyz %q", body)
 	}
 	if why := a.startedAgain(t); why != "" {

@@ -7,56 +7,53 @@ on:
   workflow_call:
 permissions:
   contents: read
-# github.workflow is the caller's name under workflow_call, so a push to main
-# never cancels a release's checks while they queue.
+# A pull request's runs share a group, so a push to it cancels the run it
+# replaces. Every push to main has a group of its own (its commit), so its
+# checks start at once and no commit goes unchecked: in one group, a commit
+# waited for the one before it, and a third replaced the second while it
+# waited. github.workflow is the caller's name under workflow_call, so a push
+# to main never cancels a release's checks while they queue.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # What a PR touches. Docs are site/, docs/**/*.md and the Markdown at the
-  # repository root; anything else is code (the playbooks' Markdown is
-  # embedded in the binaries, so it is code too). Every job below is
-  # skipped when there is nothing for it to check, and check gates them all.
-  # Pushes to main check everything.
+  # What this run has left to check (scripts/checked.py). A pull request
+  # checks the parts it changes, docs and code; a push to main and a release
+  # check both. And a part that has passed on these very files is not
+  # checked again: main after a merge is often the tree its pull request has
+  # just checked, and a release checks the commit main already did. Every
+  # job below is skipped when there is nothing for it to check, and check
+  # gates them all. The script's output goes straight to the file, so a
+  # script that fails fails this job, and with it check.
   changes:
     runs-on: ubuntu-26.04
     outputs:
-      code: ${{ steps.diff.outputs.code }}
-      docs: ${{ steps.diff.outputs.docs }}
-      workflows: ${{ steps.diff.outputs.workflows }}
+      code: ${{ steps.plan.outputs.code }}
+      docs: ${{ steps.plan.outputs.docs }}
+      workflows: ${{ steps.plan.outputs.workflows }}
+      image: ${{ steps.plan.outputs.image }}
+      code-marker: ${{ steps.plan.outputs.code-marker }}
+      docs-marker: ${{ steps.plan.outputs.docs-marker }}
+      image-marker: ${{ steps.plan.outputs.image-marker }}
     steps:
       - uses: actions/checkout@v7
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
-      - id: diff
+      - id: plan
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" != pull_request ]; then
-            printf 'code=true\ndocs=true\nworkflows=true\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          code=false docs=false workflows=false
-          while IFS= read -r f; do
-            case "$f" in
-              .github/workflows/*) workflows=true; code=true ;;
-              site/*|docs/*.md) docs=true ;;
-              */*) code=true ;;
-              *.md) docs=true ;;
-              *) code=true ;;
-            esac
-          done < <(git diff --name-only "$BASE...$HEAD")
-          printf 'code=%s\ndocs=%s\nworkflows=%s\n' "$code" "$docs" "$workflows" | tee -a "$GITHUB_OUTPUT"
+          # Where the branch was before a push, which can bring several
+          # commits (a pull request merged by rebase).
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/checked.py >> "$GITHUB_OUTPUT"
   # make check, spread over parallel jobs so the check takes as long as its
   # slowest part rather than the sum: the static checks and build (with the
   # config contract and docs-check), the unit tests, the integration package
-  # in four runners of three shards each (scripts/test-integration.sh shares
-  # its tests out by expected duration), and the TypeScript checks with
-  # certify. check below is the one required check and fails if any of them
-  # did. Every Go job restores its own build cache from main (see
+  # over three runners that take a slice of it each, and the TypeScript
+  # checks with certify. check below is the one required check and fails if
+  # any of them did. Every Go job restores a build cache from main (see
   # .github/actions/go), so a pull request only compiles what it changed.
   static:
     needs: changes
@@ -81,15 +78,23 @@ jobs:
           path: ${{ steps.go.outputs.modules-path }}
           key: ${{ steps.go.outputs.modules-key }}
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
-  # -count=1: the restored cache holds main's test results too, and every
-  # test runs on every change, as it did before the cache.
+  # make test-unit in its two parts, a runner each: internal/runtime's tests
+  # take as long as every other package's together, so they run in a pool of
+  # processes beside the rest. -count=1: the restored cache holds main's test
+  # results too, and every test runs on every change, as it did before the
+  # cache.
   unit:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    name: unit (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [packages, runtime]
     runs-on: ubuntu-26.04
     env:
       GOFLAGS: -count=1
@@ -99,9 +104,11 @@ jobs:
         id: go
         with:
           cache: unit
-      - run: make test-unit
+      - run: make test-unit-${{ matrix.part }}
+      # The packages part builds nearly all the runtime part does, so it
+      # saves for both.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push' && matrix.part == 'packages'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -119,12 +126,15 @@ jobs:
           cache: rerun
       - run: make test-rerun
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
   # The supported WAL replication setup, against a real daemon and the pinned
-  # Litestream.
+  # Litestream. It keeps no build cache: the drill is one of the integration
+  # tests, so it restores that job's, which has the test binary and the
+  # daemon. What that leaves is Litestream, built in about half a minute:
+  # kept, it was most of a 570 MB cache on every push.
   replication:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -132,48 +142,50 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
-        id: go
         with:
-          cache: replication
+          cache: integration
       - run: make drill-replication
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
-        with:
-          path: ${{ steps.go.outputs.paths }}
-          key: ${{ steps.go.outputs.key }}
-  # The PostgreSQL store against the shared storage suite, on a throwaway server.
+  # The PostgreSQL tests are three runners, each with a server of its own:
+  # one job ran them in turn and took eight minutes. None keeps a build
+  # cache. The store's tests and bootstrap's build what the unit tests
+  # build, and the drills what the integration tests build, so each restores
+  # that job's. What the drills add, the previous release, is built in a new
+  # directory every run, which is part of how Go keys what it compiles, so
+  # a saved copy would never be used.
   postgres:
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/go
-        id: go
-        with:
-          cache: postgres
-      - run: make test-postgres
-      - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
-        with:
-          path: ${{ steps.go.outputs.paths }}
-          key: ${{ steps.go.outputs.key }}
-  integration:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    name: integration (${{ matrix.group }}/4)
+    name: postgres (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - group: 1
-            shards: 1 2 3
-          - group: 2
-            shards: 4 5 6
-          - group: 3
-            shards: 7 8 9
-          - group: 4
-            shards: 10 11 12
+          - part: store
+            cache: unit
+          - part: daemon
+            cache: unit
+          - part: drills
+            cache: integration
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/go
+        with:
+          cache: ${{ matrix.cache }}
+      - run: make test-postgres-${{ matrix.part }}
+  # The integration package, a third of it to a runner. Each runs its slice
+  # from a pool of four test processes (scripts/test-integration.sh), and
+  # the slices are evened by what each test costs
+  # (integration/testdata/durations.txt). A fourth runner would take about
+  # thirty seconds off each: change the matrix and the two 3s.
+  integration:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: integration (${{ matrix.slice }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3]
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -181,15 +193,21 @@ jobs:
         id: go
         with:
           cache: integration
-      - run: make test-integration INTEGRATION_SHARDS=12 INTEGRATION_RUN='${{ matrix.shards }}'
-      # The groups build the same things, so one saves for all four.
+      - run: make test-integration INTEGRATION_SLICE=${{ matrix.slice }}/3
+      # Slice 1's run builds everything the others do (measured: each of
+      # them added 2 MB to what it left), so it saves for all three. It
+      # does because TestTutorialFirstExtension, which builds the daemon
+      # without the race detector, is one of its tests: if a new durations
+      # file moves that test, the slice that has it should save.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled() && matrix.group == 1
+        if: github.event_name == 'push' && matrix.slice == 1
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
-  # The TypeScript SDK's checks on current Node, and the CLI's
-  # certification of the built packages.
+  # The CLI's certification of the built packages, the TypeScript ones on
+  # current Node. The certifier's own tests (TestCertification) run in the
+  # integration job with the rest of their package, and the TypeScript
+  # packages' own checks in the ts job.
   certify:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -204,45 +222,93 @@ jobs:
         with:
           node-version: 24
       - run: make ts-deps
-      - run: make ts-check
-      - run: make certify
+      - run: make certify-packages
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
   # The one required check from this workflow: passes when every other job
-  # passed or was skipped because the PR has nothing for it to check, and
+  # passed or was skipped because the run has nothing for it to check, and
   # fails when any failed or was cancelled (a failed changes job included,
-  # so a broken diff fails closed). A job added to this workflow goes in
-  # its needs, not in the ruleset: a skipped job reports no result under a
-  # matrix name, so requiring jobs directly blocks PRs that skip them.
+  # so a broken plan fails closed), or was skipped when the changes job said
+  # to check the code. A job added to this workflow goes in its needs, not
+  # in the ruleset: a skipped job reports no result under a matrix name, so
+  # requiring jobs directly blocks PRs that skip them.
   check:
-    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
+    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
       - env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
+          NEEDS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.changes.outputs.code }}
         run: |
-          echo "$RESULTS"
-          if printf '%s' "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
-            echo "A part of check failed; see its job."
+          jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+          jq -e --arg code "$CODE" '
+            all(to_entries[];
+              .value.result == "success"
+              or (.value.result == "skipped"
+                and ($code == "false" or .key == "docs-check" or .key == "workflows")))
+          ' <<<"$NEEDS" >/dev/null || {
+            echo "::error::A part of check failed, was cancelled, or was skipped when it had something to check; see its job."
             exit 1
-          fi
-  # The TypeScript SDK's typecheck and tests on the oldest Node its
-  # package.json supports (engines: >=22.18).
-  ts-node22:
+          }
+      # What tells a later run that this one passed on these files, so that
+      # it needn't check them again (scripts/checked.py): an artifact named
+      # for each part's key. There is nothing in it but this run's number.
+      - if: needs.changes.outputs.docs-marker != ''
+        run: echo "$GITHUB_RUN_ID" > "$RUNNER_TEMP/checked"
+      - if: needs.changes.outputs.code-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.code-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 30
+          overwrite: true
+      - if: needs.changes.outputs.docs-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.docs-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 30
+          overwrite: true
+      # Kept a week: the image's build for both platforms also reads what no
+      # commit changes (the base image, Debian's packages, npm), so it is
+      # built again weekly, by the first run to find no marker. A shorter
+      # time here finds a break in those for the emulated platform sooner,
+      # and makes one run in so many two and a half minutes longer.
+      - if: needs.changes.outputs.image-marker != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.changes.outputs.image-marker }}
+          path: ${{ runner.temp }}/checked
+          retention-days: 7
+          overwrite: true
+  # The TypeScript SDK's, web view's and example packages' format check,
+  # typecheck and tests, on the oldest Node the SDK's package.json supports
+  # (engines: >=22.18) and on the current one.
+  ts:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    name: ts (node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.18', '24']
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
-          node-version: '22.18'
+          node-version: ${{ matrix.node }}
       - run: make ts-deps
       - run: make ts-check
+  # Every package, compiled for every platform a release ships. It compiles
+  # as the release does (CGO_ENABLED=0 and -trimpath, both part of how Go
+  # keys what it compiles), so it starts from the cache the release-snapshot
+  # job saves and compiles what that job doesn't build: the packages that
+  # are in no binary.
   cross-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -250,6 +316,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
+        with:
+          cache: release
       - run: make cross-build
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
@@ -286,7 +354,7 @@ jobs:
           fi
       - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -315,7 +383,7 @@ jobs:
         env:
           OPEN_CONDUIT_CONTAINER_FORWARD: tcp
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -324,7 +392,7 @@ jobs:
   # gets this from the static job above.
   docs-check:
     needs: changes
-    if: needs.changes.outputs.docs == 'true' && needs.changes.outputs.code != 'true'
+    if: needs.changes.outputs.docs == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -336,6 +404,23 @@ jobs:
   # Packaging breaks show up here, before anyone tags: every platform's
   # archive, the checksums and the Homebrew cask, built and smoke-tested
   # without publishing anything, with the same stable Go the release uses.
+  # Then the daemon's image, from the Linux archives that wrote (make
+  # image). A release pushes the image after GoReleaser has published, with
+  # the script this runs, so this is where a break in it shows before anyone
+  # tags. The image for this runner is built and checked every time. Both
+  # platforms, as a release builds them, are two and a half minutes more,
+  # most of it one layer under emulation, and are built only when that has
+  # not passed in the last week for the files that say how the image is
+  # built (scripts/checked.py).
+  #
+  # The snapshot is the release's build at another version, so the build
+  # cache this job saves on main is the one a release starts from
+  # (release.yml), and the cross-build job. It saves before the image is
+  # built, which adds nothing to it. This job saves, not the cross-build,
+  # though that one has the time to: from the cache the cross-build leaves,
+  # the snapshot was measured to build 83 MB more and take 52 s where it
+  # takes 40, on every run; from this job's, the cross-build builds 55 MB
+  # more, and is still the shorter of the two.
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -345,13 +430,24 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
+        id: go
+        with:
+          cache: release
+      # The version the release installs (release.yml); move the two together.
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: v2.20.7
           install-only: true
       - run: make release-snapshot
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push'
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
+      - run: make image IMAGE_PLATFORMS=${{ needs.changes.outputs.image == 'true' && 'both' || 'own' }}
   # scripts/release.sh against a throwaway repository: what it releases once
-  # main has moved on, and when it fails.
+  # main has moved on, and when it fails. And the image build against a
+  # stand-in docker: that it goes through an outage of Docker Hub.
   release-test:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -375,7 +471,7 @@ jobs:
           cache: workflows
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}

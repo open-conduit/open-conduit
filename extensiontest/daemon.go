@@ -34,10 +34,10 @@ package extensiontest
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,8 +93,10 @@ type Instance struct {
 	// nil when the test gave its own config.
 	scope *scope
 	seq   int
-	// webhookAddr is the listener's address when Webhooks gave one.
+	// webhookAddr is the listener's address when Webhooks gave one. With
+	// webhookAsk the daemon picks its port, and start asks it which.
 	webhookAddr string
+	webhookAsk  bool
 }
 
 var (
@@ -151,7 +153,12 @@ func buildBinaries(dir string) error {
 			return fmt.Errorf("extensiontest: build %s: %v\n%s", name, err, out)
 		}
 	}
-	out, err := exec.Command(filepath.Join(dir, "open-conduit"), "extension-run", "--bundle", filepath.Join(dir, "extensions")).CombinedOutput()
+	bundle := exec.Command(filepath.Join(dir, "open-conduit"), "extension-run", "--bundle", filepath.Join(dir, "extensions"))
+	if raceEnabled {
+		// It runs itself twice for each package it bundles.
+		bundle.Env = append(os.Environ(), "GORACE="+shortRaceExit(os.Getenv("GORACE")))
+	}
+	out, err := bundle.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("extensiontest: bundle packages: %v\n%s", err, out)
 	}
@@ -233,8 +240,10 @@ func install(dir, extensions string) error {
 // Restart.
 func (d *Instance) Client() *client.Client { return d.c }
 
-// WebhookURL is the base URL of the daemon's webhook listener, which
-// Webhooks starts; "" without it.
+// WebhookURL is the base URL of the running daemon's webhook listener,
+// which Webhooks starts; "" without it. Unless Webhooks named an addr the
+// daemon picks its port, so the URL is a new one after a Restart, and ""
+// when the daemon starts no listener (serve's --no-tunnel in Options.Args).
 func (d *Instance) WebhookURL() string {
 	if d.webhookAddr == "" {
 		return ""
@@ -242,15 +251,12 @@ func (d *Instance) WebhookURL() string {
 	return "http://" + d.webhookAddr
 }
 
-// freeAddr is a local address no listener holds now.
-func freeAddr() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer ln.Close()
-	return ln.Addr().String(), nil
-}
+// webhookListener is the listener's address in doctor's webhooks check, and
+// noWebhookListener what the check says instead under serve's --no-tunnel,
+// which starts none whatever settings.webhooks holds.
+var webhookListener = regexp.MustCompile(`listener (\S+:[0-9]+) `)
+
+const noWebhookListener = "no webhook listener (serve --no-tunnel)"
 
 // Root is the daemon's directory.
 func (d *Instance) Root() string { return d.root }
@@ -316,6 +322,30 @@ func (d *Instance) start() {
 		_, err := d.c.Health(context.Background())
 		return err == nil
 	})
+	if d.webhookAsk {
+		d.Until("the daemon to say where its webhook listener is", 30*time.Second, func() bool {
+			r, err := d.c.Doctor(context.Background(), false)
+			if err != nil {
+				return false
+			}
+			for _, c := range r.Checks {
+				if c.Name != "webhooks" {
+					continue
+				}
+				if m := webhookListener.FindStringSubmatch(c.Detail); m != nil {
+					d.webhookAddr = m[1]
+					return true
+				}
+				// The daemon says it will never have one, which is as good
+				// an answer: there is nothing to wait for.
+				if strings.Contains(c.Detail, noWebhookListener) {
+					d.webhookAddr = ""
+					return true
+				}
+			}
+			return false
+		})
+	}
 }
 
 // Until calls fn every 25ms until it reports true, failing the test with
@@ -421,6 +451,18 @@ func shortRaceExit(gorace string) string {
 		return gorace
 	}
 	return strings.TrimSpace(gorace + " atexit_sleep_ms=" + strconv.Itoa(raceExitMillis))
+}
+
+// raceExitEnv is what a fake agent's script sets before it runs this test
+// binary again: nothing, or under the race detector GORACE with the exit
+// shortened as the daemon's is. An executor gives its command a short list
+// of variables that GORACE is not on, so each turn of a fake agent would
+// otherwise wait out the race runtime's second when it ends.
+func raceExitEnv() string {
+	if !raceEnabled {
+		return ""
+	}
+	return "GORACE=" + shellQuote(shortRaceExit(os.Getenv("GORACE"))) + " "
 }
 
 // lastEnv is the value environ gives name, the last entry winning as it

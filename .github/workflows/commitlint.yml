@@ -9,8 +9,18 @@ on:
     types: [opened, edited, synchronize, reopened]
 permissions:
   contents: read
+# An edit to a PR's description starts a run as an edit to its title does,
+# and a tool that writes the description does it several times in a row: only
+# the newest run of a PR has anything to say.
+concurrency:
+  group: commitlint-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 jobs:
   commitlint:
+    # Only while the PR is open. An edit made as it merges arrives once its
+    # branch is gone, and the commits can no longer be read, so every merged
+    # PR ended with a failed run that judged nothing.
+    if: github.event.pull_request.state == 'open'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7

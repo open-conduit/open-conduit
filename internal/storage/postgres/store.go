@@ -88,6 +88,33 @@ func bounded(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// mayIdle exempts tx from idleTimeout. Only a read-only transaction that
+// reads the whole state calls it: a backup's snapshot and the integrity
+// check.
+//
+// The server counts a session idle in its transaction whenever it waits for
+// the client's next statement, and it has finished a statement once the last
+// of its rows is in the connection's buffers. So the limit times more than a
+// host that has stopped or been cut off. It times what the client does
+// between statements (a backup syncs and verifies the file it wrote, and may
+// copy a whole event archive), and how long the client takes to work through
+// the rows the server has already sent (the integrity check decodes and
+// checks every one). Both grow with the state and with how slow the host is,
+// so the server would end a large backup part way, and fail the check of
+// sound state.
+//
+// A read-only transaction takes only ACCESS SHARE locks, so it never holds
+// up a writer or a takeover. The server reverts SET LOCAL when a statement
+// fails, which is why the limit itself is a session setting; here that is
+// harmless, since both callers stop at the first error and roll back. The
+// caller's context bounds the transaction instead.
+func mayIdle(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL idle_in_transaction_session_timeout = 0"); err != nil {
+		return mapError(err)
+	}
+	return nil
+}
+
 // Store is coordination storage in one PostgreSQL schema.
 type Store struct {
 	db  *sql.DB

@@ -131,12 +131,14 @@ func printJSON(w io.Writer, v any) error {
 }
 
 func serve(m Mode, stdin io.Reader, stdout io.Writer) error {
+	// The server serves from the moment it is made, so a request can be
+	// under way before this has it: what a handler asks of the server
+	// waits until it is here, never answering for a server not yet known.
 	var server *sdk.Server
+	known := make(chan struct{})
 	stateDir := func() string {
-		if server != nil {
-			return server.StateDir()
-		}
-		return ""
+		<-known
+		return server.StateDir()
 	}
 	var ext *sdk.Extension
 	if m.Base == runner.Name {
@@ -163,6 +165,7 @@ func serve(m Mode, stdin io.Reader, stdout io.Writer) error {
 		in = rewriteInitialize(stdin)
 	}
 	server = sdk.NewServer(ext, in, stdout)
+	close(known)
 	<-server.Done()
 	if m.Name == "no-eof-exit" {
 		for { // the defect: never exit

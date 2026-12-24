@@ -60,44 +60,52 @@ func Manifest() protocol.Manifest {
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
 }
 
-// executor creates the codex executor on first use, once the state
-// directory (initialize) and the host (configure) are known.
+// executor creates the codex executor on first use, once the host has
+// configured the package. Its state directory is the one that Host was
+// given at initialize: the Host serving the package knows it from the first
+// request on, where a pointer to the server, set once the server is already
+// serving, may still be nil when the first run arrives.
 type executor struct {
-	stateDir func() string
-	host     *atomic.Pointer[sdk.Host]
-	once     sync.Once
-	e        *codex.Executor
-	err      error
+	host *atomic.Pointer[sdk.Host]
+	mu   sync.Mutex
+	e    *codex.Executor
 }
 
+// get is the executor. A call that comes before configure, or one that
+// can't make the executor, is refused and leaves nothing behind, so the
+// next call tries again.
 func (x *executor) get() (*codex.Executor, error) {
-	x.once.Do(func() {
-		dir := x.stateDir()
-		if dir == "" || x.host.Load() == nil {
-			x.err = errors.New("codex extension: not initialized")
-			return
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.e != nil {
+		return x.e, nil
+	}
+	host := x.host.Load()
+	if host == nil || host.StateDir() == "" {
+		return nil, errors.New("codex extension: not configured")
+	}
+	self, err := sdk.Self()
+	if err != nil {
+		return nil, err
+	}
+	// The executor's state is in the directory the host names for it,
+	// <state>/executors/codex, as in process: its runs are then under
+	// the root the host's sandbox and container guards know.
+	state := filepath.Join(host.StateDir(), "codex")
+	if named := host.ExecutorDir(Name); named != "" {
+		if err := moveState(state, named); err != nil {
+			return nil, err
 		}
-		self, err := sdk.Self()
-		if err != nil {
-			x.err = err
-			return
-		}
-		// The executor's state is in the directory the host names for it,
-		// <state>/executors/codex, as in process: its runs are then under
-		// the root the host's sandbox and container guards know.
-		state := filepath.Join(dir, "codex")
-		if named := x.host.Load().ExecutorDir(Name); named != "" {
-			if err := moveState(state, named); err != nil {
-				x.err = err
-				return
-			}
-			state = named
-		}
-		// Segments run this extension again, under the host's multicall
-		// or from its own binary alike.
-		x.e, x.err = codex.New(codex.Options{StateDir: state, Store: hostStore{x.host}, Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
-	})
-	return x.e, x.err
+		state = named
+	}
+	// Segments run this extension again, under the host's multicall
+	// or from its own binary alike.
+	e, err := codex.New(codex.Options{StateDir: state, Store: hostStore{x.host}, Artifacts: hostArtifacts{x.host}, Driver: append(self, codex.SegmentCommand)})
+	if err != nil {
+		return nil, err
+	}
+	x.e = e
+	return e, nil
 }
 
 // moveState moves the state an earlier version kept in the package's own
@@ -234,11 +242,10 @@ func (x *executor) SweepState(ctx context.Context, known extension.ExecutionKnow
 	return e.SweepState(ctx, known)
 }
 
-// Build returns the served extension. stateDir returns the private state
-// directory the host gave at initialize.
-func Build(stateDir func() string) *sdk.Extension {
+// Build returns the served extension.
+func Build() *sdk.Extension {
 	host := &atomic.Pointer[sdk.Host]{}
-	x := &executor{stateDir: stateDir, host: host}
+	x := &executor{host: host}
 	return &sdk.Extension{Manifest: Manifest(),
 		Configure: func(_ context.Context, h *sdk.Host, _ protocol.ConfigureParams) (protocol.ConfigureResult, error) {
 			host.Store(h)

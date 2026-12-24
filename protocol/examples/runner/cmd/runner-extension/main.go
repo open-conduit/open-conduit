@@ -6,7 +6,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"sync/atomic"
 
 	"github.com/open-conduit/open-conduit/protocol/examples/runner"
 	"github.com/open-conduit/open-conduit/protocol/sdk"
@@ -30,14 +29,16 @@ func main() {
 	}
 	out := os.Stdout
 	os.Stdout = os.Stderr
-	var server atomic.Pointer[sdk.Server]
+	// The server serves from the moment it is made, so a request can be
+	// under way before this has it: what a handler asks of the server
+	// waits until it is here, never answering for a server not yet known.
+	var server *sdk.Server
+	known := make(chan struct{})
 	e := &runner.Executor{Job: []string{self, "job"}, StateDir: func() string {
-		if s := server.Load(); s != nil {
-			return s.StateDir()
-		}
-		return ""
+		<-known
+		return server.StateDir()
 	}}
-	s := sdk.NewServer(runner.Build(e), os.Stdin, out)
-	server.Store(s)
-	<-s.Done()
+	server = sdk.NewServer(runner.Build(e), os.Stdin, out)
+	close(known)
+	<-server.Done()
 }

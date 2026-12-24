@@ -63,6 +63,21 @@ const (
 	fakeTasksEnv = "MCP_FAKE_TASKS"
 )
 
+// fakeEnv is the environment an entry config gives the fake server: the
+// file it reads its tools from and the one it records its calls in. The
+// fake is this test binary, so in a race run it is race-built, and it gets
+// the run's race detector settings (GORACE) the same way. A stdio server
+// sees nothing else of its host's environment, and a race-built process
+// sleeps a second as it exits unless GORACE says otherwise, which a test
+// waited out for every server it stopped.
+func fakeEnv(tools, calls string) map[string]string {
+	env := map[string]string{fakeServerEnv: "1", fakeToolsEnv: tools, fakeCallsEnv: calls}
+	if gorace := os.Getenv("GORACE"); gorace != "" {
+		env["GORACE"] = gorace
+	}
+	return env
+}
+
 // fakeTask is a task the fake holds: a test sets its status, and its
 // result or error, by rewriting the tasks file.
 type fakeTask struct {

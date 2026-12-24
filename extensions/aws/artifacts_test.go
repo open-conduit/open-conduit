@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -434,19 +435,19 @@ func TestS3ArtifactFirstClaimSkipsTheObjects(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var listed []string
-	fake.S3Listed = func(prefix string) { listed = append(listed, prefix) }
-	if err := s.(storage.OwnedLocation).Claim(ctx, storage.Ownership{Installation: testInstallation}); err != nil {
-		t.Fatal(err)
-	}
-	fake.S3Listed = nil
+	// The claim starts the store's sweep, which lists pending/ from a
+	// goroutine of its own, so the listings are read once it has finished:
+	// neither reads objects/, and only the claim reads the prefix itself.
+	before := len(fake.S3Listings())
+	swept(t, s)
+	listed := fake.S3Listings()[before:]
 	for _, p := range listed {
 		if strings.HasPrefix(p, c.root()+"objects/") {
 			t.Fatalf("the first claim listed %s: %v", p, listed)
 		}
 	}
-	if len(listed) == 0 {
-		t.Fatal("the first claim looked below the prefix not at all")
+	if !slices.Contains(listed, c.root()) {
+		t.Fatalf("the first claim looked below the prefix not at all: %v", listed)
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

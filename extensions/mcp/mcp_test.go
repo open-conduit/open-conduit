@@ -133,7 +133,7 @@ func newFixture(t *testing.T, extra ...Tool) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.cfg = Config{Command: []string{self}, Env: map[string]string{fakeServerEnv: "1", fakeToolsEnv: f.tools, fakeCallsEnv: f.calls},
+	f.cfg = Config{Command: []string{self}, Env: fakeEnv(f.tools, f.calls),
 		SecretEnv: map[string]string{"CRM_TOKEN": "crm_token"},
 		Tools:     append([]Tool{{Name: "lookup", Description: lookupDescription, InputSchema: lookupSchema}}, extra...)}
 	listed := []ServerTool{

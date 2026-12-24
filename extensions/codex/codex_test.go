@@ -146,6 +146,14 @@ func (f *fixture) executorWith(set func(*codex.Options)) *codex.Executor {
 // config is a binding config running the fake, with env added.
 func (f *fixture) config(extra map[string]any, env map[string]string) domain.Payload {
 	vars := map[string]string{"FAKE_DIR": f.fake}
+	// The segment driver is this test binary, so in a race run it is
+	// race-built, and it gets the run's race detector settings the way a
+	// run gets any variable. Without them the driver sleeps a second as it
+	// exits (the race runtime's default), which a test waited out for
+	// every turn it ran.
+	if gorace := os.Getenv("GORACE"); gorace != "" {
+		vars["GORACE"] = gorace
+	}
 	for k, v := range env {
 		vars[k] = v
 	}

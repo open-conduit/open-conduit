@@ -27,7 +27,7 @@ func TestMaintainReleasesThreads(t *testing.T) {
 	record := []byte(`{"thread":"thread-1","handoff":"note","scope":"eng"}`)
 	hidden := []byte(`{"thread":"thread-1","handoff":"note","scope":"paused"}`)
 	unscoped := []byte(`{"thread":"thread-1","handoff":"note"}`)
-	h := sdktest.New(t, codexext.Build(func() string { return dir }),
+	h := sdktest.New(t, codexext.Build(), sdktest.WithStateDir(dir),
 		sdktest.WithScopes(domain.Scope{ID: "eng"}),
 		sdktest.WithWorks(work("ready", domain.WorkReady), work("old", domain.WorkReady), work("done", domain.WorkCompleted)),
 		sdktest.WithKV("codex", "work/ready", record),

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -32,6 +34,75 @@ func TestCacheEntryBuildsOnceAndReuses(t *testing.T) {
 		t.Fatalf("entry holds %q, %v", b, err)
 	}
 	assertOnly(t, root, "bin-k")
+}
+
+// Test binaries that miss the same entry at once build it once: the second
+// waits at the entry's lock and reuses what the first built.
+func TestCacheEntryBuildsOnceForTwoThatMissAtOnce(t *testing.T) {
+	root := t.TempDir()
+	building, waiting, finish := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	lockWait = func() { close(waiting) }
+	t.Cleanup(func() { lockWait = nil })
+	var fills atomic.Int32
+	fill := func(dir string) error {
+		if fills.Add(1) == 1 {
+			close(building)
+			<-finish
+		}
+		return os.WriteFile(filepath.Join(dir, "bin"), []byte("built"), 0o755)
+	}
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := cacheEntry(root, "bin-k", fill)
+		first <- err
+	}()
+	<-building
+	go func() {
+		_, err := cacheEntry(root, "bin-k", fill)
+		second <- err
+	}()
+	select {
+	case <-waiting:
+	case err := <-second:
+		t.Fatalf("the second did not wait for the first's build: %v, after %d fills", err, fills.Load())
+	}
+	close(finish)
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	if n := fills.Load(); n != 1 {
+		t.Fatalf("%d fills; want the one", n)
+	}
+	assertOnly(t, root, "bin-k")
+}
+
+// An entry's lock keeps a second holder out until the first lets go, and
+// leaves no file behind.
+func TestLockEntryExcludesUntilUnlocked(t *testing.T) {
+	root := t.TempDir()
+	unlock, err := lockEntry(root, "bin-k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(filepath.Join(root, lockPrefix+"bin-k"), os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+		t.Fatal("a second holder took a held lock")
+	}
+	unlock()
+	assertOnly(t, root)
+	again, err := lockEntry(root, "bin-k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
+	assertOnly(t, root)
 }
 
 // A failed fill leaves nothing behind.
@@ -90,6 +161,24 @@ func TestPruneCacheRemovesUnused(t *testing.T) {
 	// Unused, bin-recent would be past cacheTTL by then.
 	pruneCache(root, now.Add(cacheTTL-30*time.Minute))
 	assertOnly(t, root, "bin-recent", "pkg-just-now")
+}
+
+// A killed build's lock file goes once nothing has touched it for cacheTTL;
+// one that may be held stays.
+func TestPruneCacheRemovesAnOldLockFile(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	for name, age := range map[string]time.Duration{lockPrefix + "bin-old": cacheTTL + time.Hour, lockPrefix + "bin-held": time.Minute} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneCache(root, now)
+	assertOnly(t, root, lockPrefix+"bin-held")
 }
 
 // Beyond the keptBins most recently used, pruning removes bin- entries

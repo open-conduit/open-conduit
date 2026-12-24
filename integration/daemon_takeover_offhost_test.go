@@ -41,6 +41,14 @@ var (
 // offhostBinaries builds the drill's package and its fake ssh client.
 func offhostBinaries(t *testing.T) map[string]string {
 	t.Helper()
+	if err := buildOffhostBinaries(); err != nil {
+		t.Fatal(err)
+	}
+	return offhostBins
+}
+
+// buildOffhostBinaries builds them on first use.
+func buildOffhostBinaries() error {
 	offhostOnce.Do(func() {
 		builds := []struct{ out, pkg string }{{"offhost-extension", "./integration/testdata/offhost"}, {"fakessh", "./integration/testdata/fakessh"}}
 		dir, err := sharedBuild("offhost-bin", []string{"race=" + strconv.FormatBool(raceEnabled)}, func(dir string) error {
@@ -66,10 +74,7 @@ func offhostBinaries(t *testing.T) map[string]string {
 			offhostBins[b.out] = filepath.Join(dir, b.out)
 		}
 	})
-	if offhostErr != nil {
-		t.Fatal(offhostErr)
-	}
-	return offhostBins
+	return offhostErr
 }
 
 // offhostScript is the binding's command, run on the remote. The remote

@@ -8,14 +8,21 @@ project_name: open-conduit
 # removes only this directory.
 dist: dist/release
 
+# Everything here is built without cgo and with -trimpath, the hooks' builds
+# for this machine included. Go's build cache is keyed by both, so a hook that
+# builds open-conduit to run it shares its compile with the release build for
+# this machine's platform, where it used to be a compile of its own (twice:
+# `go run` and scripts/bundle-packages.sh differed in -trimpath too).
+env:
+  - CGO_ENABLED=0
+
 before:
   hooks:
-    - go mod tidy -diff
+    - go run -trimpath ./cmd/open-conduit record-formats dist/record-formats.json
     # The bundled extension packages (extensions/<name>/ in each archive),
     # such as setup from github.com/open-conduit/extension-setup, pinned in
     # go.mod. The daemon finds them beside the real binary; one installed in
     # the config directory replaces the bundled copy.
-    - go run ./cmd/open-conduit record-formats dist/record-formats.json
     - scripts/bundle-packages.sh dist/bundled darwin_amd64 darwin_arm64 linux_amd64 linux_arm64
 
 builds:

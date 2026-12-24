@@ -312,8 +312,9 @@ func TestLargeSnapshotRestores(t *testing.T) {
 }
 
 // What the stream can't see without a set of keys, the integrity check asks
-// the server: an Event both live and retired, and a key the tables no longer
-// declare.
+// the server: an Event both live and retired, a key the tables no longer
+// declare, and the index that admits one live attempt for a Work, gone or
+// no longer unique.
 func TestIntegrityCheckAsksTheServer(t *testing.T) {
 	testDSN(t)
 	ctx := context.Background()
@@ -321,6 +322,8 @@ func TestIntegrityCheckAsksTheServer(t *testing.T) {
 		"live_and_retired":   {`INSERT INTO event_tombstones SELECT id, source, delivery_id, sequence, convert_to(jsonb_set(convert_from(record, 'UTF8')::jsonb, '{Retired}', 'true')::text, 'UTF8') FROM events LIMIT 1`, "both live and retired"},
 		"foreign_key_gone":   {`ALTER TABLE works DROP CONSTRAINT works_scope_id_fkey`, "foreign keys"},
 		"timer_off_its_line": {`UPDATE timer_versions SET revision = revision + 5`, "isn't its version"},
+		"unique_index_gone":  {`DROP INDEX one_active_attempt`, "one_active_attempt is missing"},
+		"index_not_unique":   {`DO $$ BEGIN DROP INDEX one_active_attempt; CREATE INDEX one_active_attempt ON executions(work_id) WHERE active; END $$`, "one_active_attempt is missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			location := freshLocation(t)
@@ -378,5 +381,94 @@ func TestSnapshotOutlastsTheIdleLimit(t *testing.T) {
 		return err
 	}); err != nil {
 		t.Fatalf("a snapshot whose read sat idle past the limit: %v", err)
+	}
+}
+
+// The integrity check reads every table in one transaction and checks the
+// rows as it reads them, so its session sits idle on the server while the
+// check works through rows the server has finished sending: for longer than
+// the idle limit when the state is large and the host slow. The limit must
+// spare it as it spares the snapshot, or the server ends the session and
+// sound state fails its check. The link stalls here in place of a slow
+// host, once the check has asked for a table, until the server has counted
+// the session idle for twice the limit.
+func TestIntegrityCheckOutlastsTheIdleLimit(t *testing.T) {
+	dsn := testDSN(t)
+	ctx := context.Background()
+	location := freshLocation(t)
+	s, err := postgres.Open(ctx, location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	const limit = time.Second
+	defer postgres.SetIdleTimeout(limit)()
+	link := newStallingLink(t, dsn)
+	app := "idle-check-" + schemaOf(t, location)
+	i, err := postgres.Backend.Inspect(ctx, link.through(t, location, app))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer i.Close()
+	link.stallAt(" FROM audit ")
+	checked := make(chan error, 1)
+	go func() { checked <- i.IntegrityCheck(ctx) }()
+	select {
+	case <-link.stalled:
+	case err := <-checked:
+		t.Fatalf("the check ended without reading audit over the link, so nothing stalled it: %v", err)
+	}
+	spared := idlePast(t, dsn, app, 2*limit)
+	link.resume()
+	if err := <-checked; err != nil || !spared {
+		t.Fatalf("a check whose session sat idle past the limit: %v (the server kept its transaction open: %v)", err, spared)
+	}
+}
+
+// The integrity check asks the catalogs about its own schema and no other.
+// Another schema on the server that holds the same tables (a second
+// installation, a tenant, a schema a test has finished with) can be dropped
+// at any moment, and a drop holds its tables locked until it commits. A
+// check that asks the server anything about that schema's tables waits for
+// the drop and then fails, with sound state of its own. The drop here is
+// never committed, so such a check would wait for good: the bound is only
+// what ends one that does.
+func TestIntegrityCheckBesideAnotherSchemasDrop(t *testing.T) {
+	dsn := testDSN(t)
+	ctx := context.Background()
+	// The other schema is the older of the two, so a scan of the catalogs
+	// by name comes to its relations before the checked schema's.
+	other := freshLocation(t)
+	o, err := postgres.Open(ctx, other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := postgres.Open(ctx, freshLocation(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	drop, err := admin.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer drop.Rollback()
+	if _, err := drop.ExecContext(ctx, "DROP SCHEMA "+schemaOf(t, other)+" CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s.IntegrityCheck(bounded); err != nil {
+		t.Fatalf("the integrity check while another schema is being dropped: %v", err)
 	}
 }

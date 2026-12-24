@@ -115,9 +115,10 @@ func Grant(operations ...string) Option {
 
 // Webhooks starts the daemon's webhook listener with the generated config's
 // settings.webhooks: the given fields (public_url, probe, forwarder, as in
-// the configuration reference) and, unless they name one, an addr on a free
-// local port. Instance.WebhookURL is where it listens, so a test can post a
-// package's webhook requests to it as its service, or a forwarder, would.
+// the configuration reference) and, unless they name one, an addr on a local
+// port the daemon picks each time it starts. Instance.WebhookURL is where it
+// listens now, so a test can post a package's webhook requests to it as its
+// service, or a forwarder, would.
 func Webhooks(fields map[string]any) Option {
 	return optionFunc(func(s *settings) {
 		if s.webhooks == nil {
@@ -247,12 +248,12 @@ func (d *Instance) generate(set *settings, manifests []protocol.Manifest) {
 		for k, v := range set.webhooks {
 			hooks[k] = v
 		}
+		// The daemon binds the port and says which (start): one found free
+		// here and released can be another process's before the daemon,
+		// which is built and has its config checked first, binds it.
 		if _, ok := hooks["addr"]; !ok {
-			addr, err := freeAddr()
-			if err != nil {
-				d.t.Fatalf("extensiontest: a port for the webhook listener: %v", err)
-			}
-			hooks["addr"] = addr
+			hooks["addr"] = "127.0.0.1:0"
+			d.webhookAsk = true
 		}
 		d.webhookAddr, _ = hooks["addr"].(string)
 		b, err := json.Marshal(hooks)

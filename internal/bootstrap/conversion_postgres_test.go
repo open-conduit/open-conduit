@@ -20,27 +20,43 @@ import (
 // PostgreSQL, PostgreSQL to SQLite, and a round trip that goes on from what
 // the first conversion left, each held to the conversion suite. Each backend
 // converting to itself runs in its own package.
-func TestPostgresConvertsWithSQLite(t *testing.T) {
+//
+// Each direction is a test of its own, so a pool of test processes (make
+// test-postgres-daemon) runs the three at once: as one test they ran one
+// after another and took longer than every other PostgreSQL test here
+// together.
+func TestSQLiteConvertsToPostgres(t *testing.T) {
+	sqliteSide, postgresSide := conversionSides(t)
+	conformance.RunConversion(t, conformance.ConversionHarness{Source: sqliteSide, Target: postgresSide})
+}
+
+func TestPostgresConvertsToSQLite(t *testing.T) {
+	sqliteSide, postgresSide := conversionSides(t)
+	conformance.RunConversion(t, conformance.ConversionHarness{Source: postgresSide, Target: sqliteSide})
+}
+
+// The round trip converts SQLite state to PostgreSQL and back: its source is
+// a backend whose Dump reads PostgreSQL's import of SQLite's snapshot, so
+// what comes back has crossed twice.
+func TestSQLiteRoundTripsThroughPostgres(t *testing.T) {
+	sqliteSide, _ := conversionSides(t)
+	conformance.RunConversion(t, conformance.ConversionHarness{Source: sqliteSide, Target: conformance.ConversionSide{
+		Backend:  roundTrip{Backend: sqlite.Backend, via: postgres.Backend, location: func() string { return postgresLocation(t) }},
+		Location: sqliteSide.Location,
+	}})
+}
+
+// conversionSides is each backend as a side of a conversion, the PostgreSQL
+// one at a schema of its own for each location asked for. Without a server
+// the test skips.
+func conversionSides(t *testing.T) (sqliteSide, postgresSide conformance.ConversionSide) {
+	t.Helper()
 	if os.Getenv("OPEN_CONDUIT_TEST_POSTGRES") == "" {
 		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to convert between SQLite and PostgreSQL (make test-postgres starts one)")
 	}
-	sqliteSide := conformance.ConversionSide{Backend: sqlite.Backend, Location: func(_ *testing.T, dir string) string { return filepath.Join(dir, "conduit.db") }}
-	postgresSide := conformance.ConversionSide{Backend: postgres.Backend, Location: func(t *testing.T, _ string) string { return postgresLocation(t) }}
-	t.Run("sqlite_to_postgres", func(t *testing.T) {
-		conformance.RunConversion(t, conformance.ConversionHarness{Source: sqliteSide, Target: postgresSide})
-	})
-	t.Run("postgres_to_sqlite", func(t *testing.T) {
-		conformance.RunConversion(t, conformance.ConversionHarness{Source: postgresSide, Target: sqliteSide})
-	})
-	// The round trip converts SQLite state to PostgreSQL and back: its
-	// source is a backend whose Dump reads PostgreSQL's import of SQLite's
-	// snapshot, so what comes back has crossed twice.
-	t.Run("round_trip", func(t *testing.T) {
-		conformance.RunConversion(t, conformance.ConversionHarness{Source: sqliteSide, Target: conformance.ConversionSide{
-			Backend:  roundTrip{Backend: sqlite.Backend, via: postgres.Backend, location: func() string { return postgresLocation(t) }},
-			Location: sqliteSide.Location,
-		}})
-	})
+	sqliteSide = conformance.ConversionSide{Backend: sqlite.Backend, Location: func(_ *testing.T, dir string) string { return filepath.Join(dir, "conduit.db") }}
+	postgresSide = conformance.ConversionSide{Backend: postgres.Backend, Location: func(t *testing.T, _ string) string { return postgresLocation(t) }}
+	return sqliteSide, postgresSide
 }
 
 // roundTrip imports a dump into via first, at a fresh location, then

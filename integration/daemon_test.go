@@ -40,6 +40,15 @@ var (
 
 func daemonBinary(t *testing.T) string {
 	t.Helper()
+	bin, err := builtDaemon()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+// builtDaemon is the drill daemon, built on first use.
+func builtDaemon() (string, error) {
 	daemonOnce.Do(func() {
 		dir, err := sharedBuild("daemon-bin", []string{"faultinject", "race=" + strconv.FormatBool(raceEnabled)}, buildDaemonDir)
 		if err != nil {
@@ -48,10 +57,7 @@ func daemonBinary(t *testing.T) string {
 		}
 		daemonBin = filepath.Join(dir, "open-conduit")
 	})
-	if daemonErr != nil {
-		t.Fatal(daemonErr)
-	}
-	return daemonBin
+	return daemonBin, daemonErr
 }
 
 // buildDaemonDir builds the daemon and its toolbelt into dir, with the
@@ -75,12 +81,18 @@ func buildDaemonDir(dir string) error {
 	}
 	// The setup package is bundled beside the binary, as the release
 	// archive has it (#243), so a drill with no config starts on its
-	// first-run configuration.
-	if err := copySetup(dir); err != nil {
-		return err
+	// first-run configuration. So are the packages open-conduit serves
+	// itself (#428). The two are laid out at the same time, each in a
+	// directory of its own: the first waits for the setup package to be
+	// built and the second starts the binary fifty times, and nearly every
+	// test waits for this directory.
+	setup := make(chan error, 1)
+	go func() { setup <- copySetup(dir) }()
+	err := bundleHostPackages(dir)
+	if serr := <-setup; serr != nil {
+		return serr
 	}
-	// So are the packages open-conduit serves itself (#428).
-	return bundleHostPackages(dir)
+	return err
 }
 
 // bundleHostPackages lays out the packages the open-conduit in dir

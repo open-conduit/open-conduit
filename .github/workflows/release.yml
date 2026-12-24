@@ -1,7 +1,8 @@
 # Cuts a release by hand: Actions → release → Run workflow. It releases the
-# commit main was at when the run started. The full checks run first on that
-# commit (ci.yml, the same jobs a push to main runs), and what merges in the
-# meantime waits for the next release. scripts/release.sh then has
+# commit main was at when the run started. The checks come first (ci.yml,
+# the same jobs a push to main runs): whichever of them have not already
+# passed on that commit's files run now (scripts/checked.py). What merges in
+# the meantime waits for the next release. scripts/release.sh then has
 # semantic-release read the Conventional Commits since the last tag, pick the
 # next version and tag the commit (main is protected, so nothing is committed
 # back to it; the GitHub release is the changelog), and
@@ -47,15 +48,26 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v7
+      # Go as ci.yml's release-snapshot job has it, which built this commit's
+      # snapshot: stable Go, the modules, and the build cache that job saved
+      # on main (.github/actions/go), so GoReleaser compiles only what has
+      # changed since. setup-go's own cache, which this job had before, has
+      # one key for every job in the repository and was saved by one that
+      # built nothing, so every release compiled every platform from
+      # nothing. A dry run builds nothing and restores no build cache. This
+      # job saves none: main's pushes do.
+      - uses: ./.github/actions/go
         with:
-          go-version: stable
+          cache: ${{ !inputs.dry_run && 'release' || '' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+      # Pinned, and to the version ci.yml's release-snapshot job installs, so
+      # that a release is built by the GoReleaser that last built this commit's
+      # snapshot, not by one published since. Move the two together.
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: v2.20.7
           install-only: true
       - uses: sigstore/cosign-installer@v4.1.2
       - uses: docker/setup-buildx-action@v3
