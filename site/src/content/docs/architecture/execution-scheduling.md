@@ -1,199 +1,351 @@
 ---
 title: "Execution scheduling, recovery and control"
-description: "How Open Conduit starts, recovers, retries and controls execution attempts under B04 policy."
+description: "What Open Conduit guarantees when it starts, recovers, retries, limits and controls execution attempts, and what an operator sees when Work can't start."
 ---
 
-The scheduler starts execution attempts for ready Work, recovers them after lost authority, applies retry policy and dispatches inject/interrupt controls. It implements [B04 execution policy](../runtime-semantics/) over the public storage and executor contracts. [The scheduler](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler.go), [retry policy](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_policy.go) and [control dispatch](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_control.go) compose with the production [router](../routing-lifecycle/). They contain no process, service, SQLite or configuration-loader dependency. A host drives these operations: in the daemon, the host loop in [`internal/bootstrap`](https://github.com/open-conduit/open-conduit/tree/main/internal/bootstrap) starts ready Work, observes attempts, renews leases, dispatches controls and confirms physical stops ([daemon](../daemon-core-gate/)).
+The scheduler starts attempts for ready Work, recovers them after a crash, retries failures and delivers controls to running ones.
+It implements the execution rules of [B04](../runtime-semantics/).
+The [daemon](../daemon-core-gate/) drives it.
 
 ## Starting attempts
 
-`NewScheduler(store, now, router, options)` takes a trusted clock, owner, configuration generation and mechanically validated executor registrations. Defaults are four concurrent attempts, a one-minute lease, a one-hour turn timeout and three total failure attempts. Scope limits apply to the selected scope and its ancestors. Constructor options are copied. Binding inheritance resolves before claim; the commit rechecks Work, input and Scope snapshots.
+- **Work never runs twice at once.**
+  A start is claimed in one transaction that checks the Work, its input, its Scope and the capacity again, so competing starts can't create two attempts or exceed a limit.
+- **An attempt keeps what it started with.**
+  Its config generation, binding, executor, capabilities and retry policy are pinned.
+  After a config change, later attempts use the new config and a running one keeps its own.
+  If the exact executor it was pinned to is gone, recovery and control are refused and no other executor stands in.
+- **A slow launch loses nothing.**
+  The attempt's lease is renewed from the claim until the attempt ends, so a long clone or image pull keeps it.
+  If the lease is lost, the launch stops at once.
+- **An executor can't block the scheduler.**
+  Executor calls run outside storage transactions.
+- **Secrets aren't stored with the attempt.**
+  Neither are the environment values extensions contribute.
+  If either can't be had, the attempt fails before its executor is called.
 
-`Claim` atomically selects ordered pending input, creates the next monotonic attempt, claims its lease, pins behavior and records consumed-input history. The durable launch intent precedes `Run`. `Launch` then launches the claimed attempt outside storage, under the claim's lease; `Start` is the two together. A host that must not block on a launch claims on its pass and launches elsewhere, holding the lease from the claim with `Hold(ctx, lease, ticks, report)`. `Hold` renews the lease on every tick (a host ticks every third of the lease duration) until it is stopped or a renewal is refused. A refusal is a lost lease, a conflict, an invalid or unknown attempt; any other failure, a transient abort (`storage.ErrTransient`) included, is reported and renewed again on the next tick, so contention never ends a healthy attempt. When the lease is lost, the returned context ends with cause `ErrLeaseLost` (it matches `storage.ErrLeaseLost`) before the `lost` channel closes, so a caller that stops the hold on seeing `lost` still reads that cause, and a launch under it stops at once rather than at its next fenced write. One holder holds an attempt's lease from its claim, through its launch and observation, until it completes, parks, is stopped or loses the lease. A launch that takes longer than the lease therefore keeps it. Executor calls, capability methods and retry-hint callbacks run outside coordination transactions; a blocked executor cannot retain the storage lock. No process-local global lock coordinates claims. Real serializable storage prevents competing schedulers from creating simultaneous attempts or exceeding configured capacity.
-
-The attempt snapshot retains its configuration generation, full binding, executor registration, capabilities, retry policy, timeout deadline, control error fallback and handoff policy. `HistoricalExecutors[generation][registration]` must reinstall the exact older implementation for recovery/control after reload. A missing generation is unsupported; it never selects a replacement executor silently. Future attempts use current validated bindings and policy. Secret resolution and authorization ceilings belong to the [configuration](../config-management/) composition, not the scheduler; secrets are not part of durable attempt snapshots. The same goes for the run environment layer: `SchedulerOptions.Environment` asks the extensions of the attempt's scope for it (`extension.RunEnvironment`) before `Run` and `Resume`, never for a recovery, and puts it in `ExecutionContext.Env`. It is asked after the execution's toolbelt endpoint is served, so the daemon can write the files a layer carries into the run's token directory ([extension protocol](../extension-protocol/)). The environment is never persisted, and a failure fails the attempt as `run environment unavailable` (`ErrEnvironmentUnavailable`) before the executor is called.
-
-A binding may set `timeout_seconds`, which replaces `SchedulerOptions.Timeout` for its attempts (pinned with the binding in the attempt state). The timeout limits one turn, not the attempt: the first start and every resume after a wake get the full limit, pinned with the segment (`AttemptState.TurnTimeout`), however many turns came before. The cost of many turns is capped elsewhere, by [budgets](../../guides/budgets/) and by `causal_max_depth`, which stops an attempt that keeps waking itself; parking needs a real wake, so it is no way to escape the limit. See [deadlines](#deadlines). When a Work opted into [binding grants](../config-management/#binding-grants), the binding the attempt pins already has their config applied, and the attempt state's `Grants` names the ones it took, so recovery and resume keep them.
-
-`SchedulerOptions.WorkKinds` registers an extension's lifecycle policy for the Work kind it creates. `Standing` Work returns to ready (idle) after a completed attempt and arms no automatic retry after a failed one; `RunOnce` Work does all its work in one attempt, so an attempt that hands back settles as completed; `Trigger` selects which input of the pending batch triggers the attempt. Scheduled jobs use both for the one-pending-run rule ([runtime semantics](../runtime-semantics/#pending-job-coalescing-and-standing-work)).
+An extension can declare that its kind of Work is standing, or does everything in one attempt ([standing Work](../runtime-semantics/#pending-job-coalescing-and-standing-work)).
 
 ## Attempt segments
 
-The attempt state keeps the attempt's segments, the stretches it held a lease, each a turn with its own deadline. `Start` begins one in its claim transaction: the first start, or a resume of a parked attempt, carrying the wake's event ID when a wake started it. A resume wait's registration ends the open segment in the park transaction and clears its deadline; the resume gets a fresh one. `Recover` ends the open segment and begins one marked `recovered` at the same instant, with no gap. Recovery keeps the segment's deadline, so the time between a lost lease and its recovery is charged to the open segment, in its deadline and in its active time alike. This holds whether the lease expired after a crash or `Release` cleared it in a graceful stop. A timeout processed after the lease expired recovers first, so it leaves a zero-length `recovered` segment. Every other end, a non-resume wait included, is the execution's terminal finish, which the history record uses to close the last segment.
+Run history divides an attempt into segments, the stretches in which it held a lease.
+A segment begins with the first start, with each resume after a wake, and with each recovery.
+It ends when the attempt parks, finishes or is recovered.
 
-Each segment records its launch, phase by phase (`Segment.Launch`, at most `MaxLaunchPhases`): `toolbelt`, `secrets`, `environment`, `sandbox` or `container` (the hook binding it), `isolation` (when neither bound one and the scope's requirement is asked, below), and `executor` (the executor's own launch). The steps the executor's launch runs inside it are recorded too: `workspace` (the daemon's resource broker acquiring it), `sandbox plan`, `container plan`, `container create` (which pulls the image when it isn't there) and the `sandbox pin` or `container pin`. Each phase is written, fenced by the lease, as it begins and again as it ends, with its outcome (`ok`, `failed` or `cancelled`), so a slow phase shows while it runs. A write the lease refuses only leaves the trail short. The hooks reach the recorder through `runtime.LaunchPhases(ctx)` on the context they are bound with, and the extension's container and sandbox bindings take it as `Phase`. A segment also records how far its launch got towards its executor (`Invoke`). The claim that begins it sets `pending`. The fenced write just before the executor is called sets `called`, together with whether a sandbox or container was bound first (`Isolated`).
-
-An attempt keeps its last 50 segments (`MaxSegments`), with the count and active time of the dropped ones accumulated. An attempt started before segments were recorded gains none, so its history shows no segments rather than a partial record. Segments are lease-held time, not proof that a process ran: an adopted detached process may have run through the gap, and an attempt that crashed between claim and launch held a lease without running.
+- **Active time includes a gap left by a crash.**
+  Recovery continues the segment's deadline and leaves no gap, while parked time is in no segment.
+  Segments show how long a lease was held, and don't prove that a process ran throughout.
+- **A slow launch shows while it runs.**
+  Each segment records the phases of its launch (toolbelt, secrets, environment, workspace, sandbox or container, executor) with how each went.
+- **Long attempts are shortened, not lost.**
+  Only the last 50 segments are listed.
+  The count and active time of the older ones are kept.
 
 ## Recovery and relaunch
 
-`Start` and `Recover` return an `Attempt` containing its lease, request and handle. An executor must successfully use the fenced `PersistRecovery` callback before returning a successful handle. The scheduler validates bounded opaque JSON recovery metadata and checks current authority around launch acknowledgement. Missing acknowledgement or an ambiguous operation records a safe failure and retains resource exclusion. Executors own closing the process launch/persist crash window through deterministic discovery, prelaunch intent or cleanup, as required by B03.
+After a crash or a lost lease, the same attempt is recovered under a new lease epoch.
+The old holder's results, renewals and tool calls are refused from then on.
 
-`Recover` claims the same nonterminal attempt at a higher epoch and persists recovery-in-progress before calling `Recover` outside storage (`ClaimRecovery` then `Launch`; `PollClaims` is `Poll` for a host that launches recoveries itself). It never calls `Run` to replace a process. The exception is an attempt whose launch lost its lease before it started anything. That attempt is still `launching` (or `resuming`), and nothing is pinned with its open segment. Either its executor is known never to have been called (`Invoke` is `pending`), or it was called after a sandbox or container was bound (`Isolated`), which holds every process until it is pinned. A segment with no `Invoke`, such as one an earlier release began, proves neither and is adopted. Such an attempt is relaunched: the recovery's segment is marked `relaunched`, and `Launch` calls `Run` (or `Resume`) again under the new epoch. A relaunch fails nothing, uses no retry and waits out no backoff. Losing the lease was the host's failure, not the execution's. The old launch can't do harm: its fenced writes are refused, a refused container pin removes its own container, and the new launch's binding removes any stopped container the execution left. A launch that pinned a container or sandbox is adopted as before. So is any unisolated launch whose executor was called, whether or not it recorded metadata: the executor contract lets it start its process before persisting, so it may be running, and adoption fails closed when it can't prove otherwise. A timeout that recovers authority to time an attempt out never relaunches it. An unapplied toolbelt declaration carries over to the new epoch. Renew/release use the exact lease; release makes that same attempt recoverable. Renewals that arrive while one is being written are written together in the next transaction, rather than a transaction each, so a host holding many attempts doesn't hold the writer once per renewal ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)). Each `Renew` in it authorizes its own lease, and one refused (the lease lost) writes nothing and fails only its own caller; the storage conformance case `lease_renewals_share_a_transaction` holds every backend to that. When such a transaction fails as a whole, each of its renewals is made again on its own. A renewal is judged at the time its holder asked, not when the store got to it: one asked for while the lease was live is honoured however long it waited behind another write, for a whole lease from when it is written, unless another holder has claimed the attempt since, which its epoch shows. So a write that holds the store for longer than a lease doesn't cost every running attempt its lease ([#1130](https://github.com/open-conduit/open-conduit/issues/1130)). One asked for after the lease ran out is refused. `Renew` sets the expiry to now plus the lease duration unless the stored expiry is later (the clock stepped back), which it keeps: a renewal never shortens a lease, and the storage conformance case `lease_renew_survives_clock_step_back` holds every backend to it. `Adoptable(lease)` tells a host whose lease was lost whether the attempt still belongs to recovery: its Execution is running and its Work open, at this epoch or a newer one. The daemon stops a process after lost authority only when it is not. A turn's deadline is applied by its own holder as it falls due (`keepDeadline`), and by its Timer should the holder be gone: the run's toolbelt authority ends at the deadline, so a loop held up by a long pass used to leave the run working on for minutes with every call refused ([#1191](https://github.com/open-conduit/open-conduit/issues/1191)).
+- **A running process is adopted, never started again.**
+  The executor must prove it has found the right process.
+  If it can't, the attempt fails and the retry policy applies.
+- **A launch that had started nothing is launched again.**
+  This needs proof: its executor was never called, or a sandbox or container was bound first and held every process.
+  It uses no retry.
+  Any other launch may have started a process, so it is adopted or fails.
+- **A declared wait or outcome survives.**
+  What the turn declared before the crash still applies.
+- **A slow store doesn't cost an attempt its lease.**
+  A renewal is judged by when it was asked for, not by when it was written.
+  A clock that steps back never shortens a lease.
+- **Losing a lease doesn't kill a healthy process.**
+  The daemon stops a process only once its attempt is no longer running.
 
-A turn the host stopped answering is tried again. The toolbelt notes, in memory, a run whose last call got no answer (its caller gave up after 45 seconds or more), was refused while its authority was being recovered, or was refused because the turn's time was up; a later call that is answered clears it. If that turn then ends as a handoff without having declared so, `Complete` fails the attempt with the reason `toolbelt_unavailable` and has it retried half a minute later, whatever the Work's kind, instead of passing "not merged" or "needs help" on to a person. A turn that completed is taken at its word, since running it again would repeat finished work. With no retry left under the policy the result stands (`TestProductionTurnCutOffByTheHostIsTriedAgain`).
+**A replacement waits for proof that the old process stopped.**
+Ending an attempt and stopping its process are separate.
+Until the executor proves the stop, the attempt keeps its slot, new attempts of the Work are refused as `resource_held`, and the daemon goes on asking.
+A timeout, a transport error or an accepted interrupt is no proof.
 
-Old outcomes, metadata callbacks and renewals fail after expiry, release, cancellation or a newer epoch. Observation cancellation cancels `Wait` observation only and does not assert that a detached process stopped.
-
-Lease fencing and physical resource exclusion are separate. Durable attempt holds survive restart, including terminal attempts with uncertain external processes, and count against Work/global/ancestor capacity. `ErrNotAdoptable`, transport errors, timeout and a successful interrupt request do not prove that resources stopped. Replacement remains blocked until the trusted host supplies `ConfirmStopped(executionID, expectedEpoch)`. Until then a new attempt for the same Work is refused with `ErrResourceHeld` (a `ResourceHeldError` naming the held attempt; the daemon reports `resource_held` with the attempt as its cause), and `Poll` keeps following the held attempt up: it returns it in `SchedulerPoll.Stops` at its current epoch, with backoff, for as long as it is finished and unexcluded ([daemon](../daemon-core-gate/)). A successfully observed structured terminal result establishes finished attempt resources. Confirmations cannot target an attempt that has since been adopted at another epoch. A binding's sandbox ([B09](../sandboxes/)) is bound by `SchedulerOptions.Sandbox` beside the resource; its plan's digest is pinned with the open segment (`Segment.Sandbox`) through a lease-fenced callback, and a recovered segment carries it. When neither a sandbox nor a container was bound and the executor runs processes (`Capabilities.NoProcess` false), `SchedulerOptions.Isolation` asks the host whether the current generation requires the attempt's scope to run confined ([requiring isolation](../sandboxes/#requiring-isolation)). If it does, or the answer fails, the attempt fails closed as `ErrIsolationRequired` before the executor is called: a launch ran nothing and is excluded, and a recovery isn't adopted and is left unconfirmed, so the daemon stops what it left. The generic scheduler does not inspect process IDs or executor metadata: the [shell executor](../shell-executor/) supplies verified-stop evidence through `Stop(execution, epoch)`, and the [daemon](../daemon-core-gate/) renews observed leases and performs that stop/confirm after lost authority to an ended attempt, observation failure or a failed recovery. A lease that merely lapsed on a running attempt is left for recovery to adopt.
+**Required isolation fails closed.**
+If the Scope requires a sandbox or container and none was bound, or the host can't tell, the attempt fails before its executor is called.
+An unconfined process from before a crash isn't adopted and is stopped ([requiring isolation](../sandboxes/#requiring-isolation)).
 
 ## Deadlines
 
-A turn's deadline is a durable `core.execution.timeout` Event template ([timers and waits](../timers-waits/#polling-and-execution-deadlines)), its payload (`core.execution.timeout.v1`) the execution, the deadline and the turn's limit in seconds. Both are published in `domain` (`TypeExecutionTimeout`, `SchemaExecutionTimeout`, `ExecutionTimeout`), so an independently installed executor reads the Event the same way a bundled one does. What its firing does depends only on the capabilities the attempt pinned, never on what kind of executor it is:
+A turn may run for its binding's `timeout_seconds`, or `settings.timeout_seconds` when the binding sets none (an hour by default).
+The limit applies to each turn: a resume after a wait gets all of it.
+[Budgets](#budgets) and `causal_max_depth` bound how many turns there are.
 
-- **Interrupt and resume.** The deadline ends the turn through the interrupt path rather than failing the attempt. In one transaction the attempt is fenced (cancelled, with the deadline Event as its `InterruptEventID`), the Work returns to ready, the deadline Event is queued as its next input (routed to the Work as `turn_time_limit`) and an interrupt intent is recorded already fenced, which `DispatchControl` then delivers. No failure is counted and no backoff waited. Like an operator's interrupt, a failed dispatch never takes the binding's `control_error_fallback`, whose drop would discard the queued Event. Once the old process is confirmed stopped, the next attempt starts with the deadline Event as its trigger, so its executor can tell the agent its last turn was cut off and resume the session. Run history shows the run as ended at its time limit (`interrupt`, the Event's envelope).
-- **Anything else** (a shell command, an executor that cannot resume) fails the attempt as `execution timed out` under retry policy, and the Event is routed as `execution_timeout`.
+What happens at the deadline depends on the capabilities pinned for the attempt, whatever kind of executor it is:
 
-If causal acceptance refuses the deadline Event, the attempt fails and automatic retry is held either way (`BlockedReason=causal_rejection`). Each turn the deadline ends deepens the causal chain by one, so an attempt that runs out its limit turn after turn is stopped by `causal_max_depth`.
+- **It can be interrupted and resumed.**
+  The turn is interrupted, and once its process has stopped the Work carries on in its next attempt.
+  No retry is used.
+  The next attempt starts with the deadline Event, so the agent can be told its last turn was cut off.
+- **Anything else** fails as `execution timed out` under the retry policy.
+
+The Event is `core.execution.timeout`, with payload `core.execution.timeout.v1`: the execution, the deadline and the limit in seconds.
+Each deadline that ends a turn deepens the causal chain, so Work that always runs out its limit is stopped in the end.
+If the causal limits refuse the Event, the attempt fails and automatic retry is held until an operator retries it.
 
 ## Outcomes, handoff and retry
 
-`Observe` waits outside storage (`Await`), then applies a lease-fenced structured result (`Complete`). Unrouted input never refuses a result, because some of it can only be routed once the attempt has ended (it is for another binding, or needs a control the attempt lacks) and some is waiting out a route failure's backoff. The host first offers the Work's unrouted input to the router (`InputBeforeCompletion`), so what can be routed is routed under a running attempt's policy. `Complete` then records the result whatever is left. Work with input still unrouted stays ready, with a durable settlement naming the attempt that completed it. Input that queues starts the next attempt. If none of it was for the Work (no route took it, routing gave up on it, an operator skipped it), the settlement pass (`SettleCompleted`, after routing in each loop pass) completes the Work without another attempt. A handle gives its result once (an out-of-process executor forgets the handle as it answers), so the host never waits on it a second time. Queued or unconfirmed injected input leaves it ready for N+1. Results preserve common outcome, usage and artifact-reference history. Failed attempts return Work to ready with bounded retry eligibility, unless an explicit terminal-on-exhaustion policy fails Work. An executor whose handle fails with an `extension.OperationError` leaves its code and message on the failed attempt's summary (`executor observation failed: <code>: <message>`, `runtime.FailureCause`), and the host's `observe` diagnostic logs it as `cause`; any other executor error's text is kept out, since it may carry provider output. `Timeout` requires the persisted deadline to be due and current lease authority, then settles the deadline as its Timer would ([deadlines](#deadlines)), retaining the uncertain resource hold. A host must recover expired authority before applying such a mutation; a clock deadline does not grant a stale lease authority.
+**A result is never lost to late input.**
+An attempt's result is recorded at once.
+If input for the Work is still unrouted or unread, the Work stays ready.
+Input that queues starts the next attempt, and if none of it was for the Work, the Work completes.
 
-An outcome whose data declares a turn (`core.turn.v1` `{status, comment}`, `status` any word of the right shape: a lower-case letter, then up to 63 lower-case letters, digits, `-` or `_`) publishes a `core.execution.turn` Event in the transition that stores it, whatever the outcome kind: one per correlation key of the Work (one without a key for keyless Work), derived from the attempt's trigger, with payload `core.execution.turn.v1` `{status, work, execution}` and delivery `turn/<execution>/<lease epoch>[/<key>]`, so a repeated transition is a no-op and a resumed attempt's next turn is a new Event. It is recorded as unmatched, never input: another Work's dependency subscription on the key is what it is for, and, like every Event a Work's own execution published, it never wakes that Work's Wait ([timers and waits](../timers-waits/#waits)). The core knows no status vocabulary: `building`, `review`, `help`, `done` and `finished` are the `work-issue` playbook's words, which the Claude Code executor offers by default and the tracker and GitHub projectors map to labels and holds. A shell job or a person can end a turn in a status of its own, `approved` say, for another Work to wait on. A turn that leaves the Work with a person may also say so in `asks`: a few words that follow "needs", such as `an answer` or `a sign-off`. Whoever declares the turn decides which of its statuses ask (the agent executors take it from their binding's `asks`), a shell job writes it in its outcome's data, and no status is given a meaning by the host. The web view lists such Work under Needs you until something new comes in for it. Outcomes stored under the source-named `<source>.status.v1` of earlier releases are rewritten to `core.turn.v1` the first time the SQLite store opens (a `metadata` key records it, so later opens skip the scan), and nothing reads the old name any more. Causal refusal skips it and keeps the outcome.
+**A handoff leaves Work ready** for its next input, and nothing continues it before then.
+Work of a kind that does everything in one attempt completes instead.
 
-Handoff ends the attempt and leaves Work ready for eligible input. Automatic continuation is off by default. If explicitly enabled, a stable derived `core.execution.handoff` Event and queue checkpoint join the outcome transaction. Causal refusal records a diagnostic and preserves the handoff outcome: past the per-minute budget the continuation comes the next minute, and past the depth limit the Work is held with the reason until an operator releases it. A bare waiting outcome cannot bypass event-based suspension; predicate registration, structured waiting results and fenced acknowledgement are described in [timers and waits](../timers-waits/).
+**A turn the host cut off is tried again.**
+If the toolbelt stopped answering a run and its turn then ended as an undeclared handoff, the attempt fails as `toolbelt_unavailable` and is retried half a minute later.
+A completed turn is taken at its word.
+With no retry left, the handoff stands.
 
-Failures arm a durable retry Timer template with the failed attempt generation and trigger ancestry. Default delays are five and ten minutes; an explicit four-attempt policy adds fifteen minutes. Failure counts are separate from attempt numbers. Up to 100 configured delays yield 101 total attempts, matching the B05 schema. A generic retry hint with a reset time is retried a margin after it: a quarter of the wait, at least two seconds and at most two minutes, so a rate limit that lifts in seconds is retried seconds later and a usage limit hours away gets the whole two minutes. A Work whose previous attempt failed too gets the whole two minutes however near the reset, so a provider that keeps naming a time too soon neither spends the budget in seconds nor retries standing Work in a tight loop. A reset already past, however long ago (the host slept through it), has lifted, so only the margin is left to wait. A hint with an unknown reset waits thirty minutes. A hint that says nothing usable (a zero time, or a reset a year or more away) counts as no hint, and the failure takes the ordinary backoff. A hint never refuses the result it came with, and one on a turn that declared a wait is ignored. Hinted failures still consume the bounded failure budget. Provider classification stays outside core.
+### Turn status
 
-A failed result marked `extension.Result.Permanent` is one the executor knows trying again cannot cure, such as a binding whose resource is misconfigured. It arms no retry Timer and exhausts the failure budget at once, with `BlockedReason` `permanent_failure` (telemetry's `retry.blocked_reason`, which a manual retry clears), so the Work is `exhausted` (failed, with `TerminalOnExhaustion`) at its first attempt rather than after the delays run out. A manual retry still runs once the config is fixed, and so does the next input whose route renews the budget (below). Standing Work arms nothing for a hintless failure anyway. Shell, Codex and Claude Code mark `invalid_config` and a workspace refused as `extension.ErrInvalid` this way. `TestSchedulerPermanentFailureArmsNoRetry` covers it, with an unmarked failure arming its first delay as the negative control.
+An outcome can declare how its turn ended with data of schema `core.turn.v1`:
 
-A failed outcome says why with a stable code, the `reason` in its data, which `domain.FailureReason` reads whatever the data's schema. An executor puts its own there (`auth`, `no_credit` or `rate_limit` from chat-completions, codex and claude-code). A failure the host records itself carries `core.failure.v1` `{reason}`: `secret_unavailable` (a secret the binding selects didn't resolve), `toolbelt_unavailable`, `environment_unavailable`, `resource_unavailable`, `sandbox_unavailable`, `container_unavailable`, `isolation_required`, `executor_failed` or `timeout`. An extension that shows failures to people picks its words by the code and never shows the summary or detail. It reads what follows the failure (the time of the next attempt, or none) with `Host.Retry`.
+| Field | Meaning |
+| --- | --- |
+| `status` | A word: a lower-case letter, then up to 63 lower-case letters, digits, `-` or `_`. The core gives no status a meaning. |
+| `comment` | One comment to publish. |
+| `asks` | What the turn needs from a person, in a few words that follow "needs", such as `an answer`. The Work is listed under Needs you until something new comes in for it. |
+| `result` | What the turn hands back to whoever asked for the Work, as any JSON value. |
 
-Input can renew a spent budget. When a route's match sets `RouteDecision.Renew` and the Work is exhausted (its retries ran out, or it failed permanently), the route transaction clears the retry state and resets the failure count, so the queued input starts the next attempt. Starting spent Work again takes the authority to start it, so a route sets it only for someone it would let do that. The Slack route sets it for a person's message ([who may](../slack-extension/#thread-execution-and-conversation-lifecycle)), the `github` route for a comment by someone `admit.authors` admits ([route policy](../github-extension/#route-policy)) and the `manual` route for an operator's Event, and an operator's Event no route took that names the Work renews it too. Comments on Bitbucket, Linear and Jira don't: those entries have no setting for whom they admit, and anyone may be able to comment. Nor do checks, merges, other Works' messages, timers and webhooks, so they can't keep restarting Work that fails every time. A message accepted before the failure renews nothing. Holds (an operator's, a budget's, a start gate's) are separate records, so held Work stays held and starts once released; an operator's cancellation and a causal refusal still need a retry. The Event's `RouteRecord` has reason `retry_renewed` (`runtime.ReasonRetryRenewed`), telemetry records `retry.unblocked` with the Event as `retry.event_id`, and a route trace says the budget is renewed. `TestSchedulerRenewingInputRestartsSpentWork` covers these cases, and `TestSlackMessageRestartsAThreadWhoseRunFailedPermanently` a Slack thread and `TestGitHubAdmittedCommentRestartsSpentWork` a GitHub issue.
+A declared status publishes a `core.execution.turn` Event (payload `core.execution.turn.v1`: `status`, `work`, `execution`) on each of the Work's keys, so other Work can wait for it.
+It is never input, and never wakes the Work that published it.
+If the causal limits refuse it, the outcome still stands.
 
-An executor's retry hint also applies to standing Work: a hinted failure arms the retry timer and blocks scheduling until it fires, without exhausting the Work, while a hintless failure of standing Work arms nothing. A hint's delay does not index the failure-budget delays, so a standing Work with many failures cannot overrun them.
+### Retry
 
-Executor errors implement the optional public `extension.RetryHintProvider`; they do not import runtime implementation types. `Complete`/`Fail` accept a trusted host's finished structured result. A toolbelt outcome or wait declaration is recorded under the current fence but applied only when the host observes the executor finishing or suspending that segment through `Complete`, so process/resource exclusion is established before replacement capacity is granted; a client declaration alone is not stop evidence.
+- **Default policy.**
+  Work gets three tries in all, with waits of five and then ten minutes.
+  `settings.retry_delays_seconds` changes the delays, up to 100 of them, and allows one more attempt than it has delays.
+- **Rate limits set their own delay.**
+  When the executor names a reset time, the retry comes a quarter of the wait after it, at least two seconds and at most two minutes.
+  If the previous attempt failed too, that margin is always two minutes, so a provider that keeps naming a time too soon can't use up the retries in seconds.
+  An unknown reset waits thirty minutes.
+  An unusable hint falls back to the ordinary delays.
+- **A permanent failure isn't retried.**
+  An executor can say that trying again won't help, as for a misconfigured binding.
+  The retries are then spent at once, with the reason `permanent_failure`.
+  After fixing the cause, retry it by hand.
+- **Standing Work isn't retried**, because its next input is its next attempt.
+  It still waits out a rate limit.
+- **Ordinary input doesn't cut a delay short.**
+- **A manual retry gives a fresh set of retries.**
+  Attempt numbers carry on.
 
-`ProcessRetry` consumes an already accepted trusted retry Event. The timer driver must first accept through `AcceptDerivedInTx` and atomically remove/fire the timer. A due clock alone never clears eligibility. `core.retry.requested` (B04) and `core.manual.retry` (B05) are manual aliases. The event must follow the current failure's acceptance-sequence boundary, and a processed Event cannot clear a later failure. Manual retry resets the automatic failure budget, not attempt numbering. Old due generations, terminal Work and replay remain historical; live attempts/Waits prevent retry. Ordinary queued input during backoff does not clear it.
+**Some input restarts Work whose retries are spent.**
+The route decides which.
+An operator's Event does, as do a message from a person the [Slack route](../slack-extension/#thread-execution-and-conversation-lifecycle) allows and a comment from an author the [`github` route](../github-extension/#route-policy) admits.
+Checks, merges, timers, webhooks and comments on other trackers don't, so they can't keep restarting Work that fails every time.
+Only input accepted after the failure counts.
+Held or cancelled Work stays as it is.
+
+### Failure reasons
+
+A failed outcome gives a stable code as `reason` in its data.
+An executor uses codes of its own, such as `auth`, `no_credit` or `rate_limit`.
+A failure the host records has schema `core.failure.v1` and one of these:
+
+`secret_unavailable`, `toolbelt_unavailable`, `environment_unavailable`, `resource_unavailable`, `sandbox_unavailable`, `container_unavailable`, `isolation_required`, `executor_failed`, `timeout`.
+
+An extension that shows failures to people should choose its words by the code.
+A run's summary carries an executor's error only when the executor wrote it for a reader.
+Any other text is left out, since it may contain provider output or credentials.
 
 ## Control dispatch
 
-`DispatchControl` claims a durable intent, performs `Inject`/`Interrupt` outside storage, and acknowledges only with the same live dispatch token. The call has a deadline of half the lease duration, the dispatch claim's own lease, so a call that hangs ends while the claim is still its own and its outcome is recorded. Running out of time is ambiguous like any other failure (the executor may have taken the input): the intent is retried, or takes its configured fallback, never settled as refused. It uses the pinned attempt executor, capabilities, target and epoch. A new executor registration cannot grant control capability to an older attempt. Inject acknowledgement means accepted, not consumed: pending input remains eligible for subsequent presentation. Ambiguous delivery retries the same intent/Event identity, with no exactly-once transport promise. An explicit pinned queue/drop error fallback is recorded; provider error text is not persisted. Late acknowledgements, completed targets and superseded epochs cannot retarget a newer attempt. An `ErrNotAccepting` answer settles the intent as `not_accepting` (no retry, input retained). An intent for an attempt still launching, resuming or being recovered waits, undispatched, until a later pass finds it launched. An inject intent for an attempt that has declared a wait or an outcome goes `stale`, undispatched, and its input stays pending. A result's `ConsumedInputs`, on any outcome and even while the dispatch acknowledgement is in flight, settles it as `consumed` ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
+An inject or interrupt is recorded before it is sent, and goes only to the attempt it was meant for.
+A newer attempt never receives it.
 
-Interrupt fences the old attempt and leaves Work ready before sending control, but retains its resource hold until stopping is verified. The fenced attempt can no longer complete, but what its stopped turn wrote is still its record. `RecordStopped` publishes the artifacts of a result from the attempt's own epoch, once it has ended and until its stop is confirmed, to the execution (`storage.Tx.PublishFinishedArtifacts`) and to its last segment. It applies nothing else of that result: state, outcome, proved inputs and usage stay the fence's. `Complete` calls it on any result it refuses, so a result that arrives just after the fence is kept from the handle's one answer. When the hold ended before the handle answered, the host calls `CollectStopped` between the verified stop and `ConfirmStopped` instead ([daemon](../daemon-core-gate/)). `AttemptState.StoppedTurnRecorded` keeps the record to one per attempt, and a result without artifacts records nothing (#647). Work cancellation atomically fences attempts, Waits, owned timers and queue eligibility through the router. Physical cleanup follows that commit. The host must not treat acknowledgement of a stop request as proof of resource exclusion.
+- **An accepted inject isn't a consumed one.**
+  The input stays pending until the executor proves the turn took it in ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
+- **A call that hangs ends in time.**
+  Each has a deadline.
+  An ambiguous answer is tried again with the same identity, or takes the configured fallback, so an executor may see one Event twice.
+- **Controls wait for a launch to finish.**
+- **An interrupt takes authority first.**
+  The attempt can no longer complete, and the Work is ready again, but nothing replaces it until its process is proved stopped.
+  What the stopped turn wrote, such as its transcript, is still kept.
+  Nothing else of its result is.
 
 ## Capacity pools
 
-Capacity is split by executor, so scheduled jobs and agent turns do not take slots from each other. `SchedulerOptions.ExecutorPools` gives an executor registration its own pool, bounded by `PoolLimits[pool]`; an executor without a pool counts against `GlobalLimit`. An attempt counts only against its own pool, and `Start` refuses with a `CapacityError` (it matches `ErrCapacity`) naming the full pool, or the scope for a scope limit. Scope limits still count every pool.
+Jobs and agent turns have separate slots, so neither can hold the other back.
 
-The job executors (`shell`, `github-hold`) are in the `jobs` pool, bounded by `settings.job_concurrency` (default 4). Each executor declares its pool where it is registered (`inproc.Executor.Pool`, an installed package's manifest `executors[].pool`), so an installed executor can be a job too. `settings.concurrency` (default 4) then bounds agent turns (`claude-code`) and every executor that declares no pool. With the agent limit reached a due job still starts, subject to `job_concurrency`, and the reverse holds. A job and a turn can run at once up to the sum of the two limits. A config that relies on `concurrency` to bound jobs as well should add `job_concurrency`. An agent job (a `claude-code` binding selected by a `schedule` route) is an agent turn and counts against `concurrency`.
+| Setting | Default | What it bounds |
+| --- | --- | --- |
+| `settings.concurrency` | 4 | Agent turns, scheduled ones included, and every executor that declares no pool |
+| `settings.job_concurrency` | 4 | Executors in the `jobs` pool: `shell`, `github-hold` and installed executors that declare it |
+| a scope's `limits.concurrency` | none | Every running attempt in the scope and its descendants, from both pools |
 
-A scope's `limits.concurrency` narrows this further: the daemon passes each scope whose limit is below its parent's (or `settings.concurrency` at the root) as `ScopeLimits`, and the scheduler checks the attempt's scope and every ancestor, counting attempts from both pools.
-
-An attempt holds a slot while it is unfinished and not parked, and also after it ends until its resource exclusion is confirmed. The capacity check reads only those attempts: the unfinished ones (`storage.Tx.LiveExecutions`) and an index of attempts with unconfirmed exclusion (`core.scheduler.unexcluded`), which every attempt-state write keeps current. A store written before the index existed is indexed by the first `Poll`; until then the check reads every attempt. A host starting several Work in one pass reads those attempts once (`PlanCapacity`) and claims each with `ClaimWithin`, which refuses a start the plan leaves no room for before it takes the writer and adds each start it makes to the plan; a start the plan allows is checked again in the transaction that claims ([#1033](https://github.com/open-conduit/open-conduit/issues/1033)).
+An attempt holds a slot while it is unfinished and not parked, and after it ends until its process is proved stopped.
 
 ### Start order
 
-When more Work is ready than there are slots, a host starts the Work that has waited longest since its oldest unread input was accepted (`Scheduler.StartOrderInTx`). It reads the order from the input queue it already reads once a pass. New input joins behind what already waits, so newer Work never passes older Work over, and an answer to Work that has run before waits its turn like any other input. Work a full pool or scope can't start holds back nothing behind it that has room.
+When Work has to wait for a slot, whichever has waited longest since its oldest unread input starts first.
+New input joins behind, a reply to started Work included.
+Work that a full pool or scope holds back doesn't delay Work behind it that has room.
 
-An operator can put some Work before the rest with `settings.start_first`, an ordered list of entries that each name a `scope` (with its descendants), a `binding` (the one the Work's oldest unread input goes to), or both:
+`settings.start_first` puts some Work before the rest.
+It is an ordered list of entries that each name a `scope` (with its descendants), a `binding`, or both:
 
 ```json
 "start_first": [{"binding": "reviewer"}, {"scope": "incidents"}]
 ```
 
-Work matching an earlier entry starts before Work matching a later one, Work matching none starts last, and within each the longest waiting comes first. It is a setting rather than a scope's or binding's own field, so an included folder can't move its own Work forward. It orders starts and reserves nothing: it never stops a running turn, and a steady flow of Work it names can keep the rest waiting. Cap that Work with its scope's `limits.concurrency` where that matters. There is no default: unset, the order is oldest first.
+Work matching an earlier entry starts first, and within an entry the longest waiting does.
+It only orders starts: it reserves no slot and stops no running turn.
+A steady flow of the Work it names can keep the rest waiting, so cap that Work with its scope's `limits.concurrency` if that matters.
+It is a daemon setting, so an included folder can't move its own Work forward.
 
 ### Finish first
 
-By that order a new issue that has waited longest starts before a reply on Work that is nearly done. A scope with `finish_first: true` finishes what it has started before it starts anything new ([#1220](https://github.com/open-conduit/open-conduit/issues/1220)):
+A scope with `finish_first: true` finishes what it has started before it starts anything new.
+It is off by default.
 
 ```json
 {"id": "app", "name": "App", "finish_first": true}
 ```
 
-While started Work in the scope has unread input that could run now, Work there that has never had a turn doesn't start. It is off by default, and off it changes nothing.
+While started Work in the scope has unread input that could run now, Work that has never had a turn doesn't start there.
 
-- **What counts.** Started Work counts while it is ready with unread input and only a full pool or scope limit keeps it from starting. Work that is held, waiting to retry, over budget, waiting on a condition or bound to a binding that is gone can't run now, so it holds nothing up. Neither does Work with nothing unread, such as a PR waiting for its checks. The limit of a child scope that is full holds up only new Work in that child scope, since its slot is no use to the rest.
-- **Child scopes.** The setting covers the scope and its descendants together: started Work anywhere in them holds back new Work anywhere in them. A descendant may set it for itself alone, and can't turn an ancestor's off.
-- **Child Work** is part of its parent, which has started, so it counts and never waits.
-- **Standing Work** neither counts nor waits, and nor do its children.
-- **Jobs** (input for an executor with a [capacity pool](#capacity-pools) of its own, such as `shell` or `github-hold`) neither count nor wait, because they take no agent slot. A job's attempt doesn't make Work started: an issue whose hold has just ended is new until its first agent turn.
-- **What it leaves alone.** It never stops a running turn, and never refuses or loses an Event: input keeps queueing, and the Work keeps its place in the order.
-- **Starting one anyway.** `open-conduit work release ID` (or **Start without waiting for started Work** in the web view) lets one new Work's first attempt start past the setting, recorded as `core.manual.release` in its history. It still needs a free slot and takes its turn in the start order. Releasing an admission hold passes the setting as well.
+- **What counts as started.**
+  Work counts only while a full pool or scope is all that keeps it from running.
+  Work that is held, over budget, waiting to retry, waiting on a condition or without unread input holds nothing up.
+  A full child scope holds back only new Work in that child scope.
+- **Descendants are included.**
+  The setting covers the scope and its descendants together.
+  A descendant can turn it on for itself and can't turn an ancestor's off.
+- **Child Work** counts as started and never waits.
+- **Jobs and standing Work** neither count nor wait.
+  A job's attempt doesn't make Work started, so an issue whose hold has just ended is new until its first agent turn.
+- **Nothing is stopped or lost.**
+  Running turns carry on and input keeps queueing.
+- **With other settings.**
+  `start_first` orders the Work that may start.
+  Work held by `admission_limit` neither counts nor waits.
+  `limits.concurrency` still decides how much runs.
 
-It combines with the other settings like this:
-
-- **`start_first`** orders the Work that may start. New Work an entry names still waits for its scope's started Work, and `finish_first` moves no Work ahead of another scope's.
-- **`admission_limit`** is applied before it. Held Work neither counts nor waits, and new Work it admits then waits for started Work.
-- **`limits.concurrency`** still caps what runs. `finish_first` decides which of the scope's Work gets a slot, never how many it has.
-
-A steady flow of input to started Work can keep new Work waiting for as long as it lasts, which is the point of the setting.
-
-It places no hold and writes nothing. Each pass works it out from the live Work and the queue it already reads: a Work's `LatestExecutor` says whether it has started, and only Work whose latest attempt was a job has its attempts listed. The holds and releases are listed once, when there is new Work to judge. The pass (`StartOrder`) claims everything else first and leaves new Work until last, when `Behind` counts the started Work a limit is still holding back. So Work whose claim fails for any other reason stops counting in that same pass.
+A steady flow of input to started Work can keep new Work waiting.
+To start one anyway, run `open-conduit work release ID`, or choose **Start without waiting for started Work** in the web view.
+It still needs a free slot and takes its turn.
+Releasing an admission hold passes the setting too.
 
 ### Waiting for a slot
 
-A start held back by a limit is reported with the code of its setting: `capacity_concurrency`, `capacity_job_concurrency` or `capacity_scope`. `open-conduit doctor` has a `capacity` check: each pool's running attempts against its limit, and each ready Work a limit held back, with what it waits for now. The Work's detail (`GET /v1/work/{id}`, the CLI and the TUI) carries a `waiting` annotation that says the same. Both come from one reading of the attempts holding capacity (`Scheduler.ReadCapacity`): the last refusal says only which pool the Work needs. If that pool or a scope of the Work is full, the text is `limit reached` with the count; if there is room by now, it is `waiting for its turn` with the count, and a later pass starts it. `GET /v1/capacity` gives the same accounting to clients: for each pool (`agents` for `settings.concurrency`, `jobs` for `settings.job_concurrency`), its `limit` (zero: unbounded), the attempts holding a slot (`in_use`) and the ready Work its limit held back (`waiting`). Work held back by a scope limit counts in no pool. `in_use` is read from storage on each request. `waiting` is the daemon's process-local result of its last start pass, so it reads 0 after a restart until the first pass, and for one pass it can disagree with `in_use`. Ready Work skipped as idle (no pending input) is cleared from it.
+`open-conduit doctor` has a `capacity` check that shows each pool's use and each Work held back.
+The Work's detail in the CLI, the TUI and `GET /v1/work/{id}` says the same in a `waiting` annotation.
+The daemon reports each start it holds back with one of these codes:
 
-New Work that waits under [`finish_first`](#finish-first) is reported as `finish_first`. The same check and annotation say `waiting for started Work to catch up` with how many started Work it waits for, as of the last start pass. It counts in no pool's `waiting`, because no limit holds it back.
+| Code | What the Work waits for |
+| --- | --- |
+| `capacity_concurrency` | `settings.concurrency` |
+| `capacity_job_concurrency` | `settings.job_concurrency` |
+| `capacity_scope` | a scope's `limits.concurrency` |
+| `finish_first` | started Work in its scope |
+
+`limit reached` means the limit is full now, and `waiting for its turn` that there is room and a later pass will start it.
+
+`GET /v1/capacity` gives each pool (`agents` and `jobs`) with its `limit` (0 is unbounded), `in_use` and `waiting`.
+`waiting` is what the last pass of starts found, so it is 0 just after a restart and can briefly disagree with `in_use`.
+It doesn't count Work held back by a scope's limit or by `finish_first`.
 
 ## Admission
 
-Concurrency caps the attempts running at once; admission caps the open Work a scope has in flight (#706). `SchedulerOptions.AdmissionLimits` gives each capped scope its limit: the daemon passes every scope's `limits.admission_limit`, as validation narrowed it from `settings.admission_limit` and its ancestors'. The field has no default. A config that sets it nowhere caps nothing, and a scope may set one where no ancestor does. A generation committed while it defaulted to 10 (unenforced) carries that 10 whether or not anyone chose it. So the first time the config opens after the upgrade, a committed generation with exactly 10 is published again without it, as the next generation with an audit record of its own ([audit ledger](../observability-history/#audit-ledger)). Stored generations are never rewritten, and a 10 applied after the upgrade stays, as does one in a new install's first config. An upgrade therefore caps nothing an operator didn't choose. Admitted Work counts against its scope's limit and every ancestor's from its admission until it finishes, whatever state it is in. Ready, running and waiting Work all hold a place, so Work handed back to a reviewer keeps its place until it completes or is cancelled. Child Work is part of the Work that created it and standing Work never finishes, so neither is subject to admission nor counts.
+Concurrency caps what runs at once.
+Admission caps the open Work a scope has in flight, with `limits.admission_limit` on a scope or `settings.admission_limit` for every scope.
+There is no default, so a config that sets neither caps nothing.
 
-Admission never refuses an Event. A route creates its Work as always, and the Work owns its keys and records its trigger. The admission pass (`Scheduler.Admit`, which the daemon runs before it claims) reads the open Work, the admission records and the holds once each, lists attempts only for Work with neither a record nor a hold, and plans in a read-only view, so a pass that changes nothing writes nothing. It takes open root Work not yet admitted in creation order. It admits each one while its scope and every ancestor are under their limits, recording the admission in `core.admission.admitted`. It holds the rest with a hold of kind `admission` (`Hold.Kind`) giving the scope, its limit and the count, and a `core.admission.held` control Event addressed to the Work. Input keeps queueing while it is held. As admitted Work finishes, or a limit is raised or removed, a later pass releases held Work oldest first with a `core.admission.released` Event. `Claim` refuses the first attempt of Work not yet admitted with `ErrNotAdmitted` (it matches `ErrNotEligible`; the daemon reports `not_admitted`). Work that already had an attempt when admission came in is admitted as it is. An operator's `ReleaseWork` of an admission hold admits the Work at once, past the limit. Held Work shows in the web view's Needs you list, the TUI and `GET /v1/work/{id}` (`hold.kind` is `admission`). An extension decides what held Work means in its domain by reading the hold from the Work's Events with `storage.HeldForAdmission`, which works in process and over the protocol, where the runtime's own hold record is out of reach. The GitHub projection uses it to leave the claimed label off a held issue.
+- **No Event is refused.**
+  Work beyond the limit is still created and keeps queueing input, but is held before its first attempt.
+- **A place is kept until the Work finishes**, whether it is ready, running or waiting for a reviewer.
+  It counts against its scope and every ancestor.
+- **The oldest goes first.**
+  As places free, or a limit is raised or removed, held Work is let in by age.
+- **Child Work and standing Work** aren't subject to admission and don't count.
+- **An operator can let Work in early** by releasing its hold, past the limit.
+
+Held Work appears in Needs you, the TUI and `GET /v1/work/{id}` with `hold.kind` `admission`, and a start refused before then is reported as `not_admitted`.
+Its history records `core.admission.held` and `core.admission.released`.
+An extension can read the hold to decide what it shows for the Work.
 
 ## Container capacity
 
-A container provider whose pool is full refuses `Place`, `Plan` or `Create` with `extension.ErrNoCapacity`, or a `NoCapacityError` with a reason and an optional time to ask again (#702). Nothing ran and nothing is wrong, so the attempt spends no retry. The host records the refusal on the bound container (`BoundContainer.Refusal`) and asks it there, so the outcome doesn't depend on what the executor made of the error, and a refusal followed by a launch that got a container doesn't count. It keeps the refusal in the attempt state (`AttemptState.NoCapacity`), with the launch still `launching` or `resuming`, so an attempt whose daemon goes before the claim is returned is relaunched and spends no retry.
+When a container provider has no room, nothing ran and nothing is wrong, so the attempt spends no retry.
+Its input goes back on the queue, its budget charge is returned and the Work is held with `hold.kind` `capacity`.
 
-`Scheduler.holdForCapacity` returns the claim under the attempt's lease. The inputs this claim took go back on the queue, and those an earlier segment handled stay consumed. Its budget charge is refunded and a budget release's one-turn pass it used is restored (`AttemptState.StartCharge`). A start gate's pass needs no restoring, because gates are asked only about a Work's first attempt. A fresh attempt ends as `cancelled`, because an Execution can't return to pending; a refused resume goes back to parked as the same attempt, with its wake ready. The Work is held with a hold of kind `capacity` and a `core.capacity.held` Event in its history. A durable Timer armed with the hold fires at the provider's time, bounded to between 5 seconds and an hour, or after a backoff that doubles from 30 seconds to 5 minutes. Its `core.capacity.due` Event, handled in the poll's bounded event pass, ends the hold with a `core.capacity.released` Event. A launch that gets a container ends the run of refusals, and an operator's release tries again at once.
+The launch is tried again at the time the provider names, kept between 5 seconds and an hour, or else after a delay that doubles from 30 seconds to 5 minutes.
+Releasing the hold tries at once.
+The Work's history records `core.capacity.held` and `core.capacity.released`.
 
-Which node runs a launch, bin-packing and autoscaling stay the provider's. The scheduler doesn't ask a pool for its free capacity: a refusal is the answer, and `settings.concurrency` remains the host's own limit.
+The provider decides where a launch runs and when to scale.
+The scheduler doesn't ask for its free capacity in advance.
 
 ## Budgets
 
-Budgets cap what Work consumes, in named units, and `Start` enforces them in its claim transaction, after the capacity check (`SchedulerOptions.Budgets`, from `settings.budgets`; the [guide](../../guides/budgets/) covers configuring them). A `runtime.Budget` is at most `Max` of `Unit` per Work, per scope or across every scope (`Per`), over the ledger's life or each UTC day or week (`Period`), optionally narrowed to one scope (`ScopeID`, which config refuses on a `per: all` budget, since that ledger is shared by every scope).
+A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day or week.
+The [budgets guide](../../guides/budgets/) covers setting one and what to do when it is used up.
 
-Usage is reported, not interpreted. Core counts `turns` (every start, a resume included) and `attempts` (every new execution) itself. Every other unit comes from the executor's `Result.Usage`: `Usage.Units` names any amounts it reports, and `Usage.Amounts()` adds the cost in its currency's lower-case code and the input plus output `tokens`. `InputTokens` is every input token of the segment's own model calls, those read from or written to a prompt cache included; `CachedTokens` is the part of it read from a cache, never an addition; and an executor whose tool reports a conversation's running total reports only what the segment added. `conformance.CheckExecutorUsage` gives each executor the same usage and expects the same numbers. `ValidateResult` refuses a unit outside `extension.UnitPattern`, a negative or non-finite amount, and the reserved `turns` and `attempts`, as units or as a currency. Claude Code reports `usd` and `tokens`; the shell executor reports the segment's wall time in `minutes`. Out-of-process executors carry `units` on the wire result.
+- **Checked before a turn starts.**
+  A budget never ends a running turn, so usage can pass the limit.
+  The binding's timeout bounds a turn.
+- **Usage is reported, not interpreted.**
+  The host counts `turns`, `attempts` and `active_seconds`.
+  Everything else, such as `usd`, `tokens` or `minutes`, is what the executor reports.
+  An executor can't report the host's units.
+- **Charged once.**
+  A crash or a repeated write doesn't charge usage twice.
+  A launch refused for capacity is refunded.
+  A budget counts from when it is first configured.
+- **Over budget holds the Work**, with `hold.kind` `budget`.
+  Releasing the hold allows exactly one more turn.
+- **The daemon's policy can't be passed.**
+  At a limit the [daemon policy](../config-management/#daemon-policy) sets, a release is refused (`409 policy_denied`).
+- **Notices.**
+  Crossing `warn_at` or `max` accepts a `core.budget.warning` or `core.budget.exceeded` Event (`core.budget.v1`) in the Work's scope, once for each period and limit.
+  Routes can act on it.
+  It is never the Work's own input.
 
-`putAttemptState` stages the part of an attempt's usage that is not yet staged (`AttemptState.Charged`, compared with the stored state, so a stale copy never charges twice) in the `core.budget.pending` namespace, so a finish, park, failure or timeout each charge it once. Staged usage is charged to the ledgers (`core.budget.ledger`, one record per Work, scope or everything and window) at the next `Start` or `Scheduler.SettleBudgets`, which the daemon runs every pass; without budgets it is dropped. A ledger counts from the time its budget is first configured.
+**The usage record.**
+With or without budgets, each result that used something publishes a `core.execution.usage` Event (`core.execution.usage.v1`) in the transaction that stores the result, so an attempt's records add up to its usage.
+It carries the Work, execution, scope, binding, executor, segment and its times, any container, the amounts in each unit and the executor's own attribution, such as the model.
+[Usage in the history](../observability-history/) covers how to collect it.
 
-Core counts `active_seconds` (`extension.UnitActiveSeconds`, reserved like `turns` and `attempts`) from the attempt's segments with the calculation run history uses, so the two agree. `stageUsageInTx` stages what the ended segments add, and an execution's last segment ends at its `FinishedAt`. Paths that end an execution without writing its attempt state afterwards call `stageFinishedInTx`. Recovery splits a segment with no gap or overlap, so time across it counts once, and parked time is in no segment. A fresh launch refused for capacity is `Unmetered`, as its start is refunded. An attempt already running when an upgrade adds the unit counts from what it had then. A budget is checked only at admission and never ends a running turn; the binding's turn timeout does that.
-
-The same write publishes the usage record, whether or not budgets are configured: one `core.execution.usage` Event (schema `core.execution.usage.v1`, `domain.UsageRecord`) for each landed result that added to the attempt's usage, in the transaction that stores the result, with delivery `usage/<execution>/<n>`. It compares with the stored state (`AttemptState.UsageRecorded`), so a stale copy or a repeated write publishes nothing and an attempt's records sum to its usage. An attempt already running when an upgrade adds records counts from what it had then. The record carries the Work, execution, scope, binding, executor, segment number, the segment's start and end, its container pin, the amounts of each unit (the named units, the cost in its currency's code, `tokens`, and `input_tokens`, `output_tokens` and `cached_tokens`) and the executor's opaque `Usage.Attribution` (Claude Code and Chat Completions give `model`). A result that reports no usage writes no record, and neither does a turn killed before it returned one, whose active time stays in run history.
-
-The record is an Event so that a collector follows the one durable cursor and an ordinary extension can route on it. It names the Work in its data, as a budget notice does, so it is never that Work's input. It is accepted whatever the causal limits say, because a record of what was used can't be refused, and it cites the attempt's trigger as its cause. Work a route starts from a record reports usage of its own, so routing applies the limit instead: a record at the causal depth limit is recorded as unmatched and starts nothing, and it stays in the feed.
-
-`Start` refuses a turn when an applicable ledger has reached its `Max`. The refusal commits a hold of kind `budget` (`Hold.Kind`) with the reason, and a `core.budget.held` control Event addressed to the Work, then returns `ErrBudgetHeld` (it matches `ErrNotEligible`; the daemon reports `over_budget`). Input keeps queueing while it is held. Releasing a budget hold (`Control.ReleaseWork`) leaves a pass that covers the first admission after it, over budget or not, so a pass is never left over for a later limit; the turn after is checked again. An admitted turn is charged one `turns`, and one `attempts` when it creates an execution.
-
-A budget the [daemon policy](../config-management/#daemon-policy) sets applies whatever the config says: a config budget on the same ledger can't exceed it, and a config without one still has it. Its limit is carried as `PinnedMax`, apart from the effective `Max`, which a config's stricter limit may hold lower. A release still passes that stricter limit. Once usage reaches `PinnedMax`, `ReleaseWork` refuses (`ErrBudgetPinned`, `409 policy_denied`) and admission ignores any pass. The policy's concurrency ceilings reach the scheduler as the clamped `GlobalLimit`, pool and scope limits.
-
-A charge that crosses a budget's `WarnAt` fraction or its `Max` accepts a routable root `core.budget.warning` or `core.budget.exceeded` Event (schema `core.budget.v1`, `runtime.BudgetNotice`) in the Work's scope, once per ledger window, kind, limit and scope (a `per: all` budget notifies each scope in its own scope). It names the Work in its data instead of addressing it, so it never becomes the Work's input. The hold path accepts the exceeded notice too, for a limit lowered below what was already used. `open-conduit doctor` has a `budgets` check listing held Work with its reason, and held Work shows in the web view's Needs you list, the TUI and `GET /v1/work/{id}` (`hold.kind` is `budget`).
+- `tokens` is input plus output.
+  `input_tokens` includes tokens read from or written to a cache, and `cached_tokens` is the part read from one.
+- A turn killed before it returned a result writes no record.
+  Its active time is still in run history.
+- The causal limits never refuse a record.
+  One at the depth limit starts nothing, so a route on usage records can't feed itself.
 
 ## Start gates
 
-A toolbelt registration can carry a start gate (`extension.Registration.StartGate`). Before the first attempt of a Work starts, and only once capacity allows that start (asking can have effects, such as a request a person sees), `Start` asks every registered start gate, in registration-name order and outside any transaction, with the Work, the binding the attempt would run on and the Event that would be its first input. Later attempts of the same Work are not asked. A gate answers in one of three ways:
+An extension can hold Work before its first attempt with a start gate, such as an [approval](../../workflows/human-decisions/#approval-gates).
+The gates are asked in turn until one holds the Work, and only once there is room for the start, because asking may send a request to a person.
+Later attempts aren't asked about.
 
-- **Let it start.** The next gate is asked, and once all have, the start goes on to its capacity and budget checks as usual.
-- **Hold it** (`extension.StartHold{Reason}`). In the claim transaction, after the capacity check and before a budget counts the turn, the start commits a hold of kind `gate` (`Hold.Kind`) naming the registration (`Hold.Holder`) and its reason, and a `core.gate.held` control Event addressed to the Work. It then returns `ErrGateHeld` (it matches `ErrNotEligible`). Input keeps queueing while it is held, and held Work is not asked again.
-- **Fail to decide** (an error, or a panic). The start returns `ErrStartGate` and nothing is held, so the next pass asks again: the host fails closed.
+- **It may start.**
+  The start goes on to its remaining checks.
+- **It is held**, with `hold.kind` `gate`, the gate's name and its reason.
+  Input keeps queueing, and the gate isn't asked again.
+- **The gate can't decide.**
+  The start is refused and asked again on the next pass, so a broken gate lets nothing through.
 
-Only the holding registration settles its hold: `Control.SettleGateHold`, which an extension reaches as `inproc.Host.SettleHold` (`work.settle_hold` for a package). Admitting it deletes the hold and leaves a pass, so the next start skips the start gates once. The pass is spent only by a start that is admitted: a budget that holds that start leaves it for the start the budget's release lets through. Refusing it cancels the Work. Either way a `core.gate.released` or `core.gate.refused` control Event records the settlement with its reason, idempotent per key. An operator's `ReleaseWork` refuses a gate's hold with `ErrGateHold`. They can cancel the Work instead. The core knows nothing of why a gate holds Work. The `human` extension's approval gates on kinds and bindings are the first ([human decisions](../../workflows/human-decisions/#approval-gates)).
+Only the extension that placed the hold can settle it, by letting one start through or by cancelling the Work.
+An operator can't release it, and can cancel the Work instead.
+If a budget holds the approved start, the approval is kept for the start that follows.
+The Work's history records `core.gate.held`, `core.gate.released` and `core.gate.refused`.
 
 ## Quiescence
 
-Scheduling state is one input to [when the daemon next needs to be awake](../timers-waits/#when-the-daemon-next-needs-to-be-awake): a pending or running attempt, an unconfirmed stop, ready unheld Work with unread input, an unsettled control and staged budget usage each keep the daemon from being quiescent. A parked attempt doesn't. Budget ledgers are keyed by period, so a rollover needs no wake, and a budget hold waits for an operator rather than a time.
+Any of these keeps the daemon from being [quiescent](../timers-waits/#when-the-daemon-next-needs-to-be-awake): a pending or running attempt, a stop not yet proved, ready Work with unread input and no hold, an undelivered control, or usage not yet charged.
+A parked attempt doesn't, and nor does Work a budget holds.
 
-The scheduled backup's due time is durable. One overdue at a start (a daemon off for days) waits for the first request the daemon serves, other than the health and quiescence reads a waker polls, or for ten minutes, counted from the first start that put it off, so that short runs can't postpone it for ever. When that time has passed it runs at once, and the log says why.
-
-## Evidence
-
-[SQLite scheduler tests](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_test.go) run eleven applicable shared runtime cases through the production scheduler with persistent and independently reopened handles. A small explicit timer-contract adapter accepts the retry Event and fires its stored timer for these tests. Additional cases cover blocked Run progress, global/scope/ancestor capacity, same-attempt recovery, stale callbacks, uncertain-launch restart, resource holds, cancellation orders, inject/completion races, interruption, deadlines and handoff. [Policy regressions](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/policy_test.go) cover generation-pinned retry/capabilities, missing launch acknowledgement, retry bounds and explicit control error policies. [`TestProductionSchedulerExecutorPools`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_test.go) and [`TestDaemonJobConcurrency`](https://github.com/open-conduit/open-conduit/blob/main/integration/daemon_schedule_test.go) cover capacity pools. [`TestProductionSchedulerAdmission`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/admission_test.go) covers the hold beyond the limit, its reason and history, and the release once admitted Work finishes; `TestProductionSchedulerAdmissionRelease` covers an operator admitting held Work early, `TestProductionSchedulerAdmissionLimitRemoved` covers releasing every hold once no limit is left, and `TestProductionSchedulerAdmissionOff` is the negative control. [`TestAdmissionLimitOptIn`](https://github.com/open-conduit/open-conduit/blob/main/internal/config/config_test.go) covers a config without the field capping nothing, and [`TestStoredAdmissionDefaultIsDropped`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/admission_migrate_test.go) covers the new generation and its audit record on upgrade, the applied generation's text and hash left as they were, and a chosen value and a later 10 kept. [`TestProductionSchedulerBudgets`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/budget_test.go) covers budget warnings, the hold, its reason and the one-turn release, with `TestProductionSchedulerBudgetsOffByDefault` as its negative control. [`TestProductionSchedulerStartGateHoldsTheFirstStart`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/startgate_test.go) covers a start gate's hold, its history, that only its registration settles it and that the settled start runs without asking again. `TestProductionSchedulerStartGatePassSurvivesABudgetHold` and `TestProductionSchedulerStartGateWaitsForCapacity` cover the pass outliving a budget hold and the gates waiting for capacity. `TestProductionSchedulerStartGateRefusalCancels` covers refusal, and `TestProductionSchedulerStartGateFailsClosed` covers an undecided gate, with ungated Work starting as its negative control. [`TestProductionTurnLimitEndsAResumableTurn`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/turn_limit_test.go) covers a deadline ending a resumable turn: interrupted, no retry, the next attempt carrying on from the deadline Event; `TestProductionTurnLimitFailsAnAttemptThatCannotResume` is its negative control. [`TestProductionEachTurnGetsTheFullTimeout`](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/waits_test.go) covers six turns, across a restart, that add up to four times the limit without timing out, and one turn that runs to its limit being cut off. [Launch regressions](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/scheduler_launch_test.go) cover the lease across a slow launch. In `TestProductionSchedulerHeldLaunchOutlastsItsLease`, a container that takes three lease durations to create keeps its lease under `Hold` and runs; its negative control loses the lease at the pin without a holder. `TestProductionSchedulerRelaunchesALaunchThatPinnedNothing` covers the relaunch of a launch that lost its lease before its pin or before its executor: not failed, no retry spent, the old epoch's container removed. Its negative controls are all adopted: a lease lost after the pin, an unisolated launch that recorded metadata, one whose executor started its process before recording any, and segments with no `Invoke`, as an earlier release wrote them. `TestProductionSchedulerRecordsLaunchPhases` covers the phase trail, and `TestProductionSchedulerHoldEndsOnLostLease` covers the hold's cancellation. [`TestStartReadyHandsLaunchesOffTheLoop`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/launch_test.go) shows the daemon's start step returning, and the next Work launching, while another launch is stuck.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-04 implemented the scheduler, retry policy and control dispatch. The daemon, authenticated toolbelt, durable timer driver and shell process implementation were left to later tickets; secret resolution and authorization ceilings were assigned to 02-06. Its tests used a small timer-contract adapter because the production due-event driver arrived in 02-05, and claimed no real process, daemon crash drill, service integration or hosted CI execution.
-- Real shell cleanup, adoption and resource evidence were assigned to 02-07 and 02-09. 02-07 added the shell executor's `Stop(execution, epoch)` evidence; 02-09 added daemon lease renewal and stop/confirmation, and made `Recover` carry an unapplied toolbelt declaration to the new epoch.
-- Ticket 02-05 supplied wait predicate registration, structured waiting results and fenced acknowledgement.
-- Ticket 04-02 added the `not_accepting` and `consumed` inject settlements.
-- Ticket 05-01 added `SchedulerOptions.WorkKinds` (standing Work and trigger selection).
-- Ticket 05-02 added binding `timeout_seconds` and retry hints for standing Work; before it, a hint's delay indexed the failure-budget delays.
-- Capacity pools (#13) replaced a single `settings.concurrency` bound on every running attempt, under which two long agent turns held every due job back and two long jobs held back agent work. Existing configs kept working unchanged.
+A scheduled backup that is overdue when the daemon starts waits for the first request the daemon serves, other than health and quiescence reads, or for ten minutes.
+The ten minutes count from the first start that put it off, so short runs can't postpone it for ever.
+When that time has already passed, the backup runs at once and the log says why.

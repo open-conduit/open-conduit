@@ -203,6 +203,9 @@ type Tx interface {
 	WorkByCorrelation(domain.CorrelationKey) (domain.Work, error)
 	// Put methods require expected=0 for create, otherwise the exact current revision.
 	// Backend assigns revision/timestamps. Work correlations are exclusively owned.
+	// Finished Work goes on owning its keys, so a replayed Event can't make a
+	// second Work for an old objective. A Work's kind, Scope and parent are
+	// fixed at creation, which is also what keeps parent links free of cycles.
 	// A Work's UpdatedAt (and a new Work's CreatedAt, equal to it) is the
 	// transaction's Now, or the latest UpdatedAt already committed when
 	// that is later (the clock stepped back): a Work written after another
@@ -264,6 +267,9 @@ type Tx interface {
 	ListTimers() ([]domain.Timer, error)
 	Timer(domain.ID) (domain.Timer, error)
 	DeleteTimer(domain.ID, domain.Revision) error
+	// PutTimer arms or replaces a timer. Revisions go on rising when a timer
+	// is deleted or fired and its ID used again, so a stale FireTimer or
+	// DeleteTimer can't act on the timer that replaced the one it read.
 	PutTimer(domain.Timer, domain.Revision) error
 	// FireTimer accepts the due event and deletes or replaces the timer atomically.
 	// Replacement keeps the timer ID with a later FireAt and a new event identity.

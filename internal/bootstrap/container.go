@@ -162,7 +162,9 @@ func legacyContainerHost(state string) string {
 // executions (an upgrade from a release that labelled by path), the path
 // hash as a former label, since a daemon upgraded mid-run still has
 // containers under it. They are kept in the store, so a restored backup
-// keeps the ID: it is the same installation.
+// keeps the ID: it is the same installation. Two daemons with one ID on the
+// same container runtime would each remove the other's live runs as ones it
+// doesn't know, so the old one must be stopped for good first.
 func (d *daemon) loadContainerHosts(ctx context.Context, store storage.Store) (extension.ContainerHosts, error) {
 	var hosts extension.ContainerHosts
 	err := store.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {

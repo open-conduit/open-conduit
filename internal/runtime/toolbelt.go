@@ -662,6 +662,8 @@ func (t *Toolbelt) issueInTx(tx storage.Tx, a extension.Authority) (string, stri
 	if x.State != domain.ExecutionRunning || x.WorkID != a.WorkID || w.ScopeID != a.ScopeID || x.Lease.Epoch != a.Lease.Epoch || x.Lease.Owner != a.Lease.Owner || state.Epoch != a.Lease.Epoch {
 		return "", "", extension.ErrUnauthorized
 	}
+	// A token never outlives the attempt's deadline, which ends the authority
+	// it carries.
 	if !state.Deadline.IsZero() && state.Deadline.Before(a.ExpiresAt) {
 		a.ExpiresAt = state.Deadline
 	}

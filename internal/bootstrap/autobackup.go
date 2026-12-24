@@ -241,10 +241,9 @@ func (d *daemon) requestServed() {
 
 // scheduleBackup starts a backup in the background when one is due or asked
 // for and none is running. One asked for counts as the schedule's: the next is
-// due an interval after it. The loop goes on meanwhile: the database snapshot
-// briefly holds the store's connection, and the artifact copy pins the
-// artifact store against deletion, so the retention pass waits for it
-// (retentionPass) while artifact reads and writes go on.
+// due an interval after it. The loop goes on meanwhile, and so do writes and
+// the retention pass: a retention hold (backup.Retention) defers the deletes
+// of what the snapshot names until the copy is done.
 func (d *daemon) scheduleBackup(ctx context.Context) {
 	b := &d.backups
 	if d.o.BackupInterval < 0 || b.db == nil {

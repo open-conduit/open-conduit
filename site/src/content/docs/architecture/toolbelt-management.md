@@ -1,230 +1,372 @@
 ---
 title: "Toolbelt authority and local management"
-description: "How Open Conduit authorizes toolbelt calls, loads configuration and secrets, and serves the local management API."
+description: "Who may do what: how Open Conduit authorizes an execution's toolbelt calls and an operator's management calls."
 ---
 
-The toolbelt is how a running execution asks Open Conduit for outcomes, and the local management API is how an operator controls the daemon. Together they implement [B03](../extensions/) toolbelt authority and [B05](../config-management/) configuration, secrets and the local management API. The pieces are the runtime [toolbelt](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/toolbelt.go) and [operator control](https://github.com/open-conduit/open-conduit/blob/main/internal/runtime/manual.go) operations, [configuration loading/validation/secrets](https://github.com/open-conduit/open-conduit/tree/main/internal/config), the [management server](https://github.com/open-conduit/open-conduit/tree/main/internal/management), the public [client](https://github.com/open-conduit/open-conduit/blob/main/client/client.go) and the [`open-conduit` operator commands](https://github.com/open-conduit/open-conduit/blob/main/internal/cli/operator.go). The daemon composes them with the scheduler and poll loops and owns the server's lifetime ([daemon composition](../daemon-core-gate/)); the shell executor builds the execution environment and the `os` CLI transport ([shell executor](../shell-executor/)).
+The toolbelt is how a running execution asks Open Conduit for outcomes, and the management API is how an operator controls the daemon.
+This page describes who may do what through each.
+Together they implement the toolbelt authority of [B03](../extensions/) and the configuration, secrets and management API of [B05](../config-management/).
 
 ## Toolbelt authority
 
-`runtime.Toolbelt` implements `extension.Toolbelt`, `TokenIssuer` and `Registrar`. Tokens are unpadded base64url encodings of 32 random bytes. Coordination storage keeps only their SHA-256 digest, the pinned authority, binding and generation, a revocation ID and revocation state. Plaintext is returned once to the trusted issuer. With `SchedulerOptions.Toolbelt` set, the scheduler issues a fresh token after every claim, recovery and resume, for executors whose transport is not `none`. It places the token in `RunRequest.Context`, with the execution's own endpoint (see [Execution endpoints](#execution-endpoints)). Issuing a token revokes all lower-epoch tokens for that execution. Token lifetime is limited by the attempt deadline (or an optional `Lifetime`), so it can never outlive active authority. The same sweep deletes a token record, with its ID and per-execution index rows, 24 hours after it was revoked or expired; a deleted token is unknown, which every check refuses just as it refused the revoked one.
+An execution calls the toolbelt with a token of its own.
 
-Every call, reads included, passes these checks in order. None of them waits for the database's writer, so a call that changes nothing in Open Conduit (`read_context`, or an operation that only reads a service, called without a request ID) is answered however busy the writer is:
+- **A token is one turn's authority.**
+  Each start, recovery and resume issues a fresh token and revokes the execution's older ones.
+  It expires by the attempt's deadline.
+  Only its digest is stored.
+- **Every call is checked where it is served, reads included.**
+  The token must be live, and the call must name only its own Scope, Work and execution.
+  The execution must hold its lease, and it and its Work must be running.
+  The operation must be registered and in the grant the attempt started with.
+- **The current configuration can only narrow a grant.**
+  It is asked on every call, so disabling a Scope or removing an operation takes effect at once, on runs already going.
+- **A run speaks only for itself.**
+  The host sets an emitted Event's source, Work and cause, and refuses a forged one or an Event family the run isn't granted.
+  A run can create child Work only of the kinds its binding grants, and cancel only its own Work's unfinished children ([child Work](../routing-lifecycle/#child-work)).
+- **Extensions see who is calling, never the token.**
+  An operation's handler is given the authority the host has checked.
 
-1. Digest lookup, revocation and exclusive expiry.
-2. Narrowing `scope_id`/`work_id`/`execution_id` assertions.
-3. The operation is declared and in the token allowlist.
-   An operation that serves a capability (`Operation.Serves`) is served only to the host's own call for it (`ToolCall.Capability`, which only the host sets, for [git's transport](#git-transport)): any other call of it is `422 capability_only` with what to do instead, and so is any `POST /v1/toolbelt/call` that names a `capability` at all, as the request carries none ([extensions](../extensions/)). Its answer is never kept for replay.
-4. The current B05 ceiling, checked through `ToolbeltOptions.Authorize` outside storage. A config reload or disabled scope therefore revokes immediately.
-5. In one snapshot of the state, and again under the lease guard in any transaction the call writes in: the execution is running at the token's epoch, the owner matches, the lease is not expired, the Work is running in the token scope and the segment has no pending declaration. A genuine token whose segment has declared a wait or outcome is refused with `extension.ErrAuthorityReleased` (`403 authority_released`, recorded as `toolbelt.result` `authority_released`), which wraps `ErrUnauthorized`. A call that has not run, refused because its lease lapsed under it (a host that slept or stalled past the lease) or because recovery has already superseded its token, while its execution is still running and its Work open, is refused with `extension.ErrAuthorityRecovering` (`503 authority_recovering`, recorded as `toolbelt.result` `authority_recovering` with its `toolbelt.refusal`), which also wraps `ErrUnauthorized`: recovery adopts the same process with a fresh token, so the same call made again with the execution's current credential is accepted. The toolbelt's reads (guidance, and the operations serving a capability) refuse a token recovery superseded the same way. The `os` toolbelt CLI, its MCP server and its git remote helper (`os git-remote`) do that themselves, for calls and reads alike: they re-read the token file, which recovery replaces, and make the call again with the same request ID, backing off for up to 30 seconds, so the agent sees only the answer. A refusal after an extension handler has started (its effect may have happened), a token past its expiry under a live lease and a token whose execution has finished keep the bare refusal (`TestProductionToolbeltRecoveringOnlyWhileAdoptable`). Every other failure is the bare `403 forbidden`, so an executor can tell "I already parked this run" and "retry shortly" apart from a bad, forged or superseded token.
-6. For an extension operation, after the replay lookup: every registered gate but the operation owner's (see [Gates](#gates)).
+A call that only reads doesn't wait for the store's writer, however busy it is, unless its answer has to be kept for a request ID.
 
-Emit uses only declared and allowed families. It assigns trusted execution source, Work, Execution and continuation causation, rejects forged sources/parents/targets and unowned correlations, and accepts through `AcceptDerivedInTx`, which applies causal bounds. The daemon passes the configured `causal_max_depth`/`causal_per_minute` to the toolbelt, so an execution's first emission off a new root pins the configured limits. `create_work` joins child creation and its causal `core.work.created` in one transaction, and is refused for a kind the token's `WorkKinds` or the current config's `work_kinds` doesn't grant ([child Work](../routing-lifecycle/#child-work)). `cancel_work` cancels only the calling Work's own child that hasn't ended, recording the cancel on the child in the transaction that cancels it. The host adds its own guidance to the operations': the kinds the token may ask for, each with the description of the `work` route that takes it, and how to wait for the answer (and, when the grant includes `cancel_work`, how to cancel a child it no longer needs); and, for child Work a parent asked for, that its turn's `result` is what the parent receives. Extension handlers run outside storage after a fenced authority check. They receive validated authority and never the token. Handler refusals (`extension.OperationError`) return `422` with the handler's code and message.
+### Refusals
 
-Idempotency semantics:
+A refused call tells an executor only what it can act on:
 
-- **emit**: idempotent by delivery identity.
-- **Request IDs** (`request_id`, or the HTTP `Idempotency-Key` when absent): replay the committed result for the same execution and operation, and reject a changed body with `ErrRequestConflict`. Replay records name their execution. The retention pass (`Toolbelt.SweepToolbelt`) deletes them 24 hours after they were written once their execution has finished, since only that execution's tokens could replay them and those are revoked when it finishes. Records written before they named their execution are kept.
-- **Children**: allocate stable IDs from the request ID before commit.
-- **Extension handlers**: run once per request ID, unless the host crashes in the window between the handler's effect and the commit of its result: the retry then runs the handler again. Handlers must be idempotent on the request ID ([extension protocol](../extension-protocol/#operation-handlers-and-request-ids)). `TestProductionToolbeltReplayWindow` drills that window.
-- **wait and declare_outcome**: release authority, so a duplicate after a lost response fails authorization with `authority_released`, which says the declaration landed. Resolve anything further by inspection, as B05 requires.
+| Answer | Meaning |
+| --- | --- |
+| `403 authority_released` | The run already declared a wait or its outcome, so its turn is over. |
+| `503 authority_recovering` | The host slept or stalled past the lease and is restoring this run's authority. The call did not run, so make it again with the current token. |
+| `422` with a code of its own | The operation or a [gate](#gates) refused, and says why. |
+| `422 capability_only` | The operation answers only the host's own calls, such as [git's sign-in](#git-transport). |
+| `403 undeclared` | The operation or Event family isn't registered, or the run may not emit it. |
+| `403 forbidden` | Any other refusal of authority. |
 
-`wait` and `declare_outcome` are recorded under the fence as a per-epoch declaration. Toolbelt authority is released at once. A request alone does not register a predicate or establish physical exclusion; this resolves the B03 "atomic release" wording against the scheduler's handshake rule ([execution scheduling](../execution-scheduling/), [timers and waits](../timers-waits/)). When the trusted host observes the segment finish or suspend, `Scheduler.Complete` applies the declaration:
+The `os` command retries `authority_recovering` by itself for up to 30 seconds, with the same request ID.
+The host never says "recovering" once an extension's handler has started, because its effect may have happened.
 
-- **Declared wait**: arms its timeout timer and registers the Wait in one transaction (via `WaitWithResult`), keeping executor usage/artifacts. Resume-capable executors park; other executors end waiting.
-- **Declared outcome**: replaces the executor's structured outcome.
+Each refusal of a genuine token is recorded as `toolbelt.rejected`.
+For a refusal of authority, `toolbelt.refusal` says which check refused it:
 
-The declared watermark defaults to the attempt's acknowledged input, so registration backscans every Event accepted in between. A type-only `wait` subscribes on the Work's keys, and an unapplied declaration survives recovery ([daemon composition](../daemon-core-gate/)). Transport/observation errors still follow failure policy.
+- `config_drift`: the binding's own playbook uses the operation but the configuration doesn't grant it, which is the operator's to fix.
+- `not_granted`: the run reached outside its grant.
+- `lease_lost`, `token_ended` or `not_running`: the run's authority had ended.
+
+### Retrying a call
+
+- **A request ID makes a retry safe.**
+  The same ID, operation and input from the same execution returns the first result, and different input is refused.
+  Results are kept while the execution can still ask.
+  A result that holds a credential is never kept.
+- **An extension's handler can run twice.**
+  If the host crashes between the handler's effect and recording its result, the retry runs it again.
+  Handlers must therefore be idempotent on the request ID ([extension protocol](../extension-protocol/#operation-handlers-and-request-ids)).
+- **`wait` and `declare_outcome` end the run's authority.**
+  Repeating one after a lost answer is refused as `authority_released`, which means the first one landed.
+
+A declared wait or outcome is only a request.
+It takes effect when the host sees the executor finish or suspend its turn, because the request doesn't prove that a process stopped ([timers and waits](../timers-waits/#waits)).
 
 ### Gates
 
-A registration may carry a gate (`extension.Registration.Gate`). An installed package declares `provides.operation_gate`, serves `operation.gate` and needs the `operation.gate` permission, which the operator sees at install; without it the host installs no gate, and with it the package is asked only about calls in the scopes it is configured for. The toolbelt asks every gate, in registration-name order, before it runs another registration's operation; a gate never sees its own registration's operations, and builtins (`emit`, `create_work`, `cancel_work`, `wait`, `declare_outcome`, `read_context`) pass no gate. Each gate is given the call's operation, owner, input and capability, and the operation's own sentence for a person (`extension.Operation.Wants`, such as "sign in to git for {path}", as `GateCall.Wants`), so a gate that asks a person can say what the call does without knowing the operation. A gate answers in one of three ways:
+An extension can put an operator's policy, such as a person's approval, in the host's path.
+The host asks every gate before it runs another extension's operation.
+Builtin operations pass no gate, and an extension's gate isn't asked about its own operations.
 
-- **Let the call through**: the next gate is asked, and once all have, the operation runs.
-- **Park the caller**: it returns a `WaitPlan`, which the toolbelt declares exactly like a translated wait, owned by the gating registration (so its dependencies use that registration's dependency filter). The operation does not run, authority is released, and the call returns the plan's output and the Wait. The caller is resumed by whatever the plan waits on, or its timeout, and makes the call again.
-- **Refuse**: its error reaches the caller verbatim (an `extension.OperationError` is `422` with its code and message), wrapped in `extension.GateRefusal`, which names the gate. Authority is kept for other calls.
+An installed package needs the `operation.gate` permission, which the operator sees at install.
+It is asked only about calls in the Scopes it is configured for.
 
-A gate that panics, or an installed one that times out, crashes or answers with anything but an operation error, refuses with `gate_failed`: the host fails closed. A parked call records `toolbelt.called` with `toolbelt.gate` naming the gate; a refused one records `toolbelt.rejected` with `toolbelt.result` `gate_refused` and the same attribute. The core knows nothing of why a gate decides as it does. The `human` extension's approval gates are the first ([human decisions](../../workflows/human-decisions/#approval-gates)). A registration can also carry a start gate (`extension.Registration.StartGate`), which the scheduler, not the toolbelt, asks before a Work's first attempt starts ([start gates](../execution-scheduling/#start-gates)).
+A gate gives one of three answers:
+
+- **Let the call through.**
+  The operation runs once every gate has agreed.
+- **Park the caller.**
+  The operation doesn't run, the turn ends, and the Work waits for what the gate named.
+  When it resumes, it makes the call again.
+- **Refuse.**
+  The caller sees the gate's reason and keeps its authority for other calls.
+
+**Gates fail closed.**
+A gate that crashes, times out or answers with nonsense refuses the call as `gate_failed`.
+The call's record names the gate that parked or refused it.
+
+The `human` extension's [approval gates](../../workflows/human-decisions/#approval-gates) work this way.
+A [start gate](../execution-scheduling/#start-gates) is asked before a Work's first attempt starts, by the scheduler.
 
 ### Execution endpoints
 
-`SchedulerOptions.ToolbeltEndpoints` is required whenever `SchedulerOptions.Toolbelt` is set (`NewScheduler` refuses the options otherwise), so each execution that uses the toolbelt gets its own toolbelt endpoint in a host-owned run directory, `<state>/runs/<key>/`, where the key is 16 hex characters of the execution ID's SHA-256 ([`management.Endpoints`](https://github.com/open-conduit/open-conduit/blob/main/internal/management/endpoints.go)):
+Each execution that uses the toolbelt has a run directory of its own, holding a Unix socket and its current token.
 
-- `toolbelt.sock`, owner-only `0600`, served by `Server.ExecutionHandler`. It answers only `POST /v1/toolbelt/call`, `GET /v1/toolbelt/guidance` (the agent guidance of the token's granted operations, each one's summary and input, which `os mcp` serves as its instructions, and `granted`, the name of every operation the token is granted, builtins included and described or not, so an executor that gives its model one tool per operation offers exactly those it may call) and `GET /v1/toolbelt/serving?capability=` (which of the token's granted operations serve a capability; nothing in a run uses it now) the git routes: `POST /v1/toolbelt/git` (open a session for a repository), `DELETE /v1/toolbelt/git/{session}`, and `GET` and `POST /v1/toolbelt/git/{session}/{service}` ([git transport](#git-transport)), and the file routes: `POST /v1/toolbelt/files?name=` (send a file's content, the body, streamed; it answers the file to name in a call's input) and `GET /v1/toolbelt/files/{id}` (read a file the execution holds, streamed) ([toolbelt files](../extension-protocol/#toolbelt-files)). Every other path is `404 not_found` before authentication, so operator endpoints are not served there to either credential class. An operator credential on the toolbelt call is `403 wrong_credential_class`, as an execution credential is on the management socket. Each request asserts the socket's execution (as `execution_id` would), so a token issued to any other execution fails the toolbelt's narrowing check (`403`), as does a call that asserts another execution.
-- `token/token`, the execution's current token. After every claim, recovery and resume the scheduler issues the fresh token and calls `ToolbeltEndpoints` before the executor's `Run`, `Recover` or `Resume`. It writes the token through a temporary file in `token/` and a rename, so a process that sees `token/` through a directory mount sees the rotated file (a single-file bind mount pins the old inode). The executor receives the endpoint as `ExecutionContext.ToolbeltEndpoint` and the file as `ToolbeltTokenFile`, and points its process at both (`OS_ENDPOINT`, `OS_TOKEN_FILE`) instead of writing a token file of its own.
-- `execution`, the execution ID, so a restarted daemon can tell whose run directory it is. A run directory that names another execution is refused.
+- **A socket serves one execution.**
+  Another execution's token is refused there, and so is an operator's credential.
+  Only toolbelt routes exist on it; any other path is `404`.
+- **Only the daemon's own user can open it.**
+  The socket and its directory are owner-only, and the host refuses a directory that isn't.
+- **A token is replaced in place.**
+  The file is swapped by a rename, so mount the token's directory into a sandbox, never the file: a mount of the file keeps the old token.
+- **A run can be refused on the record until it has stopped.**
+  The run directory outlives a timeout or cancel until the host confirms that the process stopped.
+  A call made in between reaches the host and is refused there.
+- **It survives a restart.**
+  The next daemon serves the socket again, with a fresh token, when it adopts the attempt.
 
-With the endpoint the scheduler also gives the executor `ExecutionContext.ToolbeltDir` (`SchedulerOptions.ToolbeltDir`: the directory holding the host's `os` binary), so an executor that runs outside the host's own directory, such as an installed package, can name `os` and `os mcp` without guessing where it lives. Every attempt, with a toolbelt or not, gets `ExecutionContext.PlaybookDir` (`SchedulerOptions.PlaybookDir`: the directory the daemon writes the playbooks to, one per skill as `skills/<name>/SKILL.md`), so such an executor can start a turn on the playbook its binding names. Both cross the [extension protocol](../extension-protocol/) as `toolbelt_dir` and `playbook_dir` in the run request's context.
+The run request gives the executor the endpoint and the token file, along with the directories that hold `os` and the playbooks, so an executor needn't guess where they are.
+An executor that speaks to the endpoint itself uses these routes:
 
-The token, the lease epoch and the binding's allowed operations are checked on every call. The daemon's loop closes the socket and removes the run directory of every execution that is gone, or terminal with its process confirmed stopped (`Scheduler.Holding`), including run directories an earlier daemon left. A parked execution keeps its run directory. So does one that timed out or was cancelled, until the host confirms its process stopped: its token is revoked when it ends, so a call the process makes in the meantime reaches the host and is refused there (`403`, recorded as `toolbelt.rejected`), rather than failing in the process for want of a token file. If the token file is gone anyway, `os` says the execution has ended instead of that the toolbelt was never set up. On shutdown the daemon stops serving every socket and keeps the run directories; the next daemon serves a socket again when it adopts that attempt (recovery calls `ToolbeltEndpoints` with the rotated token).
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/toolbelt/call` | Call an operation. |
+| `GET /v1/toolbelt/guidance` | The granted operations: `granted` names each one the model may call, beside the guidance, summary and input of those that have them. |
+| `GET /v1/toolbelt/serving?capability=` | Which granted operations serve a capability. |
+| `POST /v1/toolbelt/files?name=`, `GET /v1/toolbelt/files/{id}` | Send a file to name in a call, or read one the execution holds, up to 1 GiB ([toolbelt files](../extension-protocol/#toolbelt-files)). |
+| `/v1/toolbelt/git` and below | The [git transport](#git-transport), which `os git-remote` speaks. |
 
-A Unix socket path is limited to 104 bytes on macOS. When `<state>/runs/<key>/toolbelt.sock` would pass 100 bytes, the socket goes in `/tmp/open-conduit-<uid>/<key>/toolbelt.sock` instead, both directories owner-only and refused if they are not; the token stays in the run directory. If that path is too long as well, the attempt fails with `toolbelt endpoint unavailable` and the error names the path and asks for a shorter state directory.
-
-The management socket is operator-only. An execution token is `403 wrong_credential_class` on every route there, `/v1/toolbelt/call` included, so it is served only by its execution's own `toolbelt.sock`. Executors that call the toolbelt themselves (the GitHub hold executor) dial the endpoint in their `RunRequest` like any other, which is that socket. Test harnesses that call the toolbelt in process pass a `ToolbeltEndpoints` of their own. Earlier releases also served execution tokens there, so that an attempt launched by a daemon from before per-execution sockets (v1.8.0) kept its toolbelt when a newer daemon adopted it. An attempt still running from such a daemon loses its toolbelt on upgrade.
+A Unix socket's path is limited to about 100 bytes.
+When the state directory's path is too long, the socket goes under `/tmp/open-conduit-<uid>` instead, owner-only too.
+If that is too long as well, the attempt fails with `toolbelt endpoint unavailable`, and the error asks for a shorter state directory.
 
 ### Git transport
 
-The run's git never holds a credential. The host signs git's requests in itself, over the execution's own toolbelt socket, so it works the same for the host, a process sandbox and a container.
+A run's git never holds a credential for a host that an extension serves this way.
+The daemon signs git's requests in itself, over the execution's socket, so git works the same on the host, in a sandbox and in a container.
 
-- **The layer.** `extension.GitTransportLayer(hosts...)` is a run environment layer that sets, through `GIT_CONFIG_*`, `url.open-conduit::https://<host>/.insteadOf https://<host>/`, `alias.remote-open-conduit=!os git-remote` and `protocol.open-conduit.allow=always`. Git then runs `os git-remote <remote> <url>` as the remote helper for that host's `https` remotes. There is no second binary: git's alias runs `os`.
-- **A session.** `os git-remote` asks `POST /v1/toolbelt/git` with `{"url"}`. The host asks each operation the execution is granted that serves `git.credential`, in turn, with `{protocol: https, host, path}`, until one answers with a username and password. That call is the host's own (`ToolCall.Capability`, set only by the host), and gates apply to it as to any call, so one approval opens one session, which serves one git command. The host keeps the credential in memory in the session (one transport per daemon, so a config reload keeps it and a restart doesn't). An execution holds at most eight sessions (a ninth evicts its oldest), so a run can't fill the host's table, and the daemon's endpoint sweep drops an ended execution's sessions, until the credential's expiry or an hour, whichever is first, or until the helper ends it with `DELETE /v1/toolbelt/git/{session}`. It returns only an opaque session ID. When the daemon doesn't answer within a minute, the helper asks again, up to three tries, for the session and for the repository's advertisement: neither changes the repository, and git can't ask again itself. It sends git's own exchange once, because a push's pack streams through.
-- **The exchange.** The helper speaks git's `connect` remote-helper protocol. It fetches with git protocol v2 (each request is one exchange) and pushes with receive-pack's one exchange, relaying through `GET /v1/toolbelt/git/{session}/{service}` (the advertisement, `info/refs`) and `POST /v1/toolbelt/git/{session}/{service}` (an exchange, streamed). `service` is `git-upload-pack` or `git-receive-pack`, nothing else. The host forwards to `https://<host>/<path>/info/refs?service=...` or `/<service>` with Basic auth and never follows a redirect. On every request it checks that the execution's token is live and still granted an operation that serves `git.credential`.
-- **No credential, no session.** When no granted operation gives a credential for the repository, the host refuses the session (`git_no_credential`) and `os git-remote` hands the command to git's own `git remote-https`, which reaches the repository directly and unsigned, as git would without the transport. The host forwards nothing it can't sign in, so it is not a proxy and doesn't widen the sandbox's network.
-- **A held gate.** A gate holding the sign-in refuses the session with `git_sign_in_held` and the gate's instruction. The helper prints `os: no git sign-in yet: <instruction>`, which git shows the agent.
-- **The boundary.** No request from the run gets a capability's answer: the toolbelt call refuses any request that names a `capability` (`capability_only`), and an agent's own call of an operation that serves one is refused the same way. This is an authority boundary, put at the host. `os git-credential get`, `store` and `erase` are retired: they answer nothing and ask nothing, and stay so an old config naming the helper keeps working.
-- **A run from before the transport.** A run's environment is set when it launches, and a daemon adopts the runs an older one launched, giving them its own `os` through the stable toolbelt (`<state>/toolbelt`). A run launched before the transport (6.3.0) and adopted after the upgrade therefore has the old git config, with `credential.helper=!os git-credential` and no URL rewrite, and a toolbelt whose helper answers nothing, so git falls through to prompting (`could not read Username`). For an `https` host, `os git-credential get` says so on stderr, which git shows, and gives the `git -c` options (the alias, the protocol and the URL rewrite for that host) that send the command through the transport. A run launched by a current daemon never names the helper. Issue #656 was three runs caught this way across one upgrade.
+- **The credential stays in the daemon's memory.**
+  The daemon asks the operations the run is granted that serve `git.credential`, and keeps the answer until the git command ends, the credential expires or an hour passes.
+  Git is given only an opaque session.
+- **The run can't ask for the credential itself.**
+  Only the host can make the call that is answered with it.
+  Any toolbelt request that asks for a capability is refused.
+- **One sign-in serves one git command.**
+  [Gates](#gates) apply to it, so an approval covers that command and no other.
+  While a gate holds the sign-in, git prints the gate's instruction.
+- **The daemon is not a proxy.**
+  It forwards only git's fetch and push, only to the repository the session was opened for, and follows no redirect.
+  On each request it checks again that the token is live and the grant still stands.
+- **Without a credential, git goes direct.**
+  A repository no granted operation gives a credential for is reached unsigned, by git itself, within whatever network the sandbox allows.
+
+If the daemon is slow to answer, `os git-remote` asks again for the session and the repository's refs, which change nothing.
+It sends a push only once.
+
+A run launched before 6.3.0 and adopted after an upgrade still has the old git configuration.
+Its git command fails to sign in, and the error gives the options to run it again with.
 
 ### Registered operations
 
-The daemon registers each extension's operations on every generation's toolbelt and lists them in the config registry (`Registry.Operations`), so a binding may grant them:
-
-- GitHub tool operations, with translated wait operations declared like `wait` ([engineering tools, waits and playbooks](../engineering-tools/)).
-- Slack operations (`slack.context`, `slack.thread`, `slack.reply`) as a second extension registration ([Slack extension](../slack-extension/)).
-- Introspection operations, only for a generation with an enabled `introspection` entry.
-
-**Operation names.** Each extension owns the namespace of its registration name: every operation it registers is `<name>.<suffix>`, so `github.*` belongs to the `github` registration alone. A registration name is a lower-case letter followed by lower-case letters, digits, `-` or `_` (`extension.RegistrationName`, the same rule as a package manifest's name), with no dot, so two namespaces never nest. `Toolbelt.Register` checks `extension.OwnsOperation` and refuses an operation outside the registration's namespace with `invalid` whatever order extensions load in, so a package that starts first can't take the calls meant for another. A collision (a repeated registration name, a builtin such as `emit`, or an operation registered twice) is refused with `conflict`. Either error names the operation and why, and a refused registration registers nothing. An installed package's operations are also checked against its manifest name when it is discovered and installed, and its names can't be ones the host itself takes or another package claims. The shared `operation_namespace` toolbelt case checks the rule on every toolbelt implementation, with a negative control that accepts squatting.
-
-**Entry operations.** An extension type may declare that its entries' config declares operations ([entry operations](../extension-protocol/#entry-operations)): an MCP bridge entry named `crm` whose tools become `mcp.crm.lookup_customer`. Validation asks the owner which operations each entry declares and adds them to the registry it resolves every list against, so they are granted, denied and gathered into toolsets (`@mcp.crm.<toolset>`) like any other, and only what an entry declares resolves. A binding may name one only in a scope where its entry is in effect (`operation_not_in_effect` otherwise), and a toolset is narrowed to those. Each generation registers them as the registration's `EntryOperations`, each with the enabled scopes its entry is in effect in, served by the registration's `EntryHandler`, or for one of kind `wait` planned by its `EntryWaitHandler` and declared as any translated wait is. `Toolbelt.Register` names each `<registration>.<entry>.<operation>` and applies the same namespace and conflict checks, and a call from a scope not listed is `undeclared`, as a name no entry declares is, whatever the grant says. An execution is described only the entry operations its scope has. The shared `entry_operations` toolbelt case checks both, with a registrar that registers an operation the config doesn't declare as its negative control.
-
-Translated emissions (`Operation.Emit`) are accepted under the same fence, replay and causal checks as `emit` ([issue reporting](../issue-reporting/)). A registration can seal some of its families (`Registration.SealedEventTypes`, `"sealed": true` on a manifest family): the builtin `emit` refuses a sealed family as `unauthorized` although every execution's authority lists the registered families, so only the registration's own Emit operations, which check their input at the host, emit it. A route can then trust such an Event: the Slack extension seals `slack.thread.opened`, which attaches a thread to the Work that posted it, so no executor can claim a thread with the builtin `emit`, and `slack.feedback`, so no executor can record a person's feedback. The `sealed_family` toolbelt case checks it, with a registrar that drops the seal as its negative control. The daemon narrows each binding's grant to the operations registered on the generation's toolbelt, so a binding that still lists the operations of a disabled extension keeps running (its calls are `undeclared`) instead of failing token issuance.
+- **An extension owns its namespace.**
+  Every operation it registers is `<its name>.<something>`, and any other is refused, whatever order extensions load in.
+  One extension therefore can't take the calls meant for another.
+- **A clash registers nothing.**
+  A repeated name, or a builtin's, refuses the whole registration and names the operation.
+- **A sealed Event can be trusted.**
+  An extension can seal an Event family so that only its own operations emit it, after their checks.
+  A run can't forge one with the builtin `emit`.
+- **An entry's operations exist only where the entry is in effect.**
+  From any other Scope they are undeclared, whatever the grant says ([entry operations](../extension-protocol/#entry-operations)).
+- **Disabling an extension doesn't break a binding that grants its operations.**
+  The binding keeps running, and calls to those operations are refused.
 
 ### Toolsets
 
-A grant names operations, but an extension's agents need them by role: an issue's author, a PR's reviewer. A list of names copied into the config when setup ran never receives an operation a later release gives that role, so the agent is refused something the operator never meant to withhold (issue #461). An extension therefore publishes **toolsets**, named sets of its operations for each role, and config grants one by name.
+An extension publishes toolsets: named sets of its operations for one role, such as `github.author`.
+Granting the toolset rather than a copied list means that an upgrade which adds an operation to the role grants it too.
 
-- **Granting.** An entry of a scope's `authorization.operations`, a binding's `operations` or a binding grant's `operations` is an operation name, a toolset as `@<name>` (`@github.author`), or either denied with a leading `!` (`!github.pr.edit`, `!@github.reviewer`). `config.ResolveOperations` turns a list into operation names: what it names and its toolsets' operations, in order, less what it denies. Explicit names and toolsets mix freely, so an operator can still narrow or widen a grant one operation at a time.
-- **Resolved where the host checks.** Validation resolves every list against the running release's registry, so a snapshot's `EffectiveScope` holds only operation names and `AuthorizeOperation`, the token grant and the ceiling check are unchanged. The stored generation keeps what the operator wrote (`@github.author`), and the daemon revalidates it at every start, so an upgrade that adds an operation to a toolset grants it to every install that names the toolset, with no config change and the same config hash. Running attempts keep their pinned grant; the next attempt gets the new operation.
-- **Failing closed.** A toolset, operation or denial that isn't registered is `unknown_reference`, so a typo never grants, nor fails to deny. A toolset grants only registered operations, and only within the ceiling: a binding's toolset is narrowed to what its scope grants, and a child scope's to its parent's, rather than refused. A release that adds an operation to a toolset therefore never stops a config whose scope lists operations by name from loading; doctor reports what the narrowing leaves out (below). An explicit name outside the ceiling is still `authority_widening` or `operation_denied`.
-- **Publishing.** A package declares `provides.toolsets` in its manifest ([manifest](../extension-protocol/#manifest)), which `inprocsdk` fills from `inproc.Toolsetter` for an extension written on `extension/inproc`, so first-party and installed extensions publish them the same way and the core resolves them without knowing what any of them is for. A toolset (`extension.Toolset`) is named in its extension's namespace (`github.author`), grants only that extension's own operations and builtins (`extension.CheckToolset`), and records the version each operation joined in (`since`). A toolset only gains operations. The [operations reference](../../reference/operations/#toolsets) lists every bundled toolset with its versions.
+- **Granting.**
+  An operations list takes an operation's name, a toolset as `@github.author`, or either with a leading `!` to take it back out.
+- **An upgrade changes the next attempt.**
+  The configuration keeps what the operator wrote, and each start of the daemon resolves it against the running release.
+  Running attempts keep the grant they started with.
+- **A typo fails.**
+  A name that isn't registered is refused as `unknown_reference`, in a grant or a denial.
+- **A toolset never widens a ceiling.**
+  It is narrowed to what the Scope grants, and a child Scope's to its parent's.
+  An operation named outright beyond the ceiling is refused.
+- **A toolset only gains operations.**
+  It holds only its own extension's operations and builtins.
 
-**Playbooks declare what they use.** A playbook lists the operations it relies on in its frontmatter (`operations: [github.issue.view, …]`, read by `extension.PlaybookOperations`), and an executor says which playbook a binding config starts its turns on (`extension.PlaybookNamer`; for a package's executor, `executors[].playbook` and `validate` with kind `executor_playbook`). Claude Code and Codex both implement it. `config.GrantWarnings` then reports, for every enabled scope:
+The [operations reference](../../reference/operations/#toolsets) lists the bundled ones.
 
-- a binding whose playbook uses operations that the binding or its scope doesn't grant, naming the scope, the binding, the playbook and the operations, since its agent would be refused them at run time;
-- an operations list that names every operation of an earlier version of a toolset one by one, but not the toolset, and so lacks what the toolset gained since. The warning names those operations and gives the `open-conduit config set` command that grants the toolset instead (the same validated change path as any other edit).
+A playbook declares the operations it relies on.
+`config check`, `config validate`, `config apply` and doctor's `grants` check warn, without failing the configuration, about two gaps:
 
-`config check`, `config validate` and `config apply` print them as warnings, and `doctor` shows them as its `grants` check, offline and from the daemon ([doctor](../operator-setup/#doctor)). None of them fails the config.
-
-**Refusals as drift.** Validation records each effective binding's playbook and the operations it declares (`Binding.Playbook`, `PlaybookOperations`), asking each executor once per binding config. When a refused call's operation is one of those, in the generation the call's execution is pinned to, `ConfigService.Refusal` (the daemon's `ToolbeltOptions.Refusal`) classifies it without asking any executor, and its `toolbelt.rejected` record carries `toolbelt.refusal` `config_drift`: the configuration lags what the playbook uses, which is the operator's to fix, not an agent reaching outside its role. Only a refusal of the grant is classified this way. Every other refused call of a genuine token says which authority check refused it: `lease_lost` when the execution's lease has lapsed or moved to a newer epoch (a host that slept or stalled past the lease, before recovery resumes the execution with fresh authority), `token_ended` when the token was revoked (its segment ended, or recovery superseded it) or has expired, `not_running` when the execution or its Work is no longer running, and `not_granted` when the grant or the current ceiling doesn't cover the operation. The caller sees only the refusal, or `authority_recovering` for a `lease_lost` or superseded `token_ended` refusal recovery will undo (step 5 above).
+- A binding whose playbook uses operations that the binding or its Scope doesn't grant.
+- A list that names a toolset's earlier operations one by one, and so lacks what the toolset has gained.
+  The warning gives the `open-conduit config set` command that grants the toolset.
 
 ## Configuration and secrets
 
-`config.Validate` strictly parses version 1 JSON: duplicate keys, unknown fields, nulls, types and the 1 MiB limit. It then applies defaults, validates the scope graph, inheritance, tombstones and stable slots, checks registrations and owners, references and authorization, and mechanical capabilities. It returns every independent diagnostic as a safe JSON pointer/code/remedy in deterministic order and never echoes values or reference text. It ports every rule and negative mutation of `scripts/check-config-contract.py`, and the exact invalid-capability diagnostic. A snapshot carries:
+**Only an apply changes what runs.**
+Editing the file does nothing until it is applied.
+An apply checks the candidate's hash and the generation it was based on, saves the file, then publishes the new generation in one transaction.
+A refused publish puts the file back, and a crash before the commit keeps the old generation.
 
-- a canonical hash
-- redacted normalized config (as written, toolsets unresolved)
-- `DomainScopes` (scope metadata without reference text)
-- `AuthorizeOperation`/`AuthorizeRead` ceiling checks, on operation lists with their [toolsets](#toolsets) resolved
+**A Scope with open Work can't be removed or moved under another parent.**
+The apply is refused as `scope_in_use`, which names the Work.
 
-`config.Resolver` accepts only `keyring:`, `file:` (key in an owner-only `secrets.json`), `env:` and `cmd:`. The default keyring uses the platform helper; tests inject a backend. `cmd:` runs `sh -c` under a 10-second process-group deadline with 64 KiB bounded stdout. Stderr is discarded, the environment is minimal with no toolbelt or Open Conduit variables, exactly one trailing LF/CRLF is trimmed and empty output is rejected. Errors carry stable codes only. No resolution is cached across consumers. `SchedulerOptions.Secrets` resolves only the binding-selected names that both the pinned and the current generation grant. It runs immediately before Run/Recover/Resume, outside transactions; failure blocks that attempt with a safe diagnostic.
+**At start, the committed generation wins over the file.**
+If a new release can no longer validate that generation, a valid file replaces it and the daemon logs that; otherwise the daemon doesn't start.
+The file is not used by itself when the daemon's policy refuses the generation, or when several hosts share the state: the daemon doesn't start, and says what the operator can do.
+With no generation and no file, the daemon starts on the [default configuration](../setup-sessions/#a-fresh-install).
 
-`management.ConfigService` restores the committed generation from coordination storage. The first start activates the config file as generation 1. With no config file either, it activates the default configuration (`bootstrap.DefaultConfig`: what `init setup` writes into an empty file, a [setup scope](../setup-sessions/#a-fresh-install)) as generation 1 without writing a file; the first apply writes it. A config file that exists but doesn't validate still stops the start. If the committed generation no longer validates at start (a release stopped registering an operation or executor it names), the config file is published over it as the next generation when the file validates, and the daemon logs the adoption; otherwise start fails naming both errors. Apply proceeds in this order:
+**Diagnostics never quote values.**
+They give a place, a code and a remedy, and never a value or a secret's reference.
 
-1. Revalidate and check the candidate hash and expected generation.
-2. Save the file atomically (same-directory 0600 temp, fsync, rename, parent fsync, `.last-good` backup).
-3. Publish the generation, its normalized snapshot and changed scope records in one transaction.
-
-A publish that is refused (a scope in use, another host's newer generation) or fails puts the config file and `.last-good` back as they were, so the file still holds the active config. When the commit's outcome can't be read back, the saved file stays, as after a crash. A crash before that commit keeps the old generation, and a disk edit alone never changes running behavior. Removing or reparenting a scope with nonterminal Work returns `scope_in_use`, naming the scope and its open Work. The check covers what the publish changes: a stored scope the committed generation already lacks isn't being removed, so its open Work doesn't block a publish or the daemon's start. That Work can't launch, and stays visible and cancellable through the usual controls. `OnApply` lets the host rebuild generation-pinned components. Toolbelt grants are the pinned binding operations, plus those of the [binding grants](../config-management/#binding-grants) the attempt's Work took, intersected with the current ceiling.
+**A run gets only the secrets its binding selects.**
+They are resolved just before each launch, and only if the current configuration still grants them.
+A secret that can't be resolved blocks the attempt with a safe code.
+A `cmd:` reference runs for at most 10 seconds, without Open Conduit's variables or a toolbelt, and its stderr is discarded.
+[B05](../config-management/#secrets-and-process-environment) has the rules.
 
 ## Local management API
 
-The server implements B05 API version 1 over HTTP/1.1 JSON on an owner-only Unix socket. `AcquireLock` takes an exclusive `flock` and rejects group/world-accessible or foreign-owned state directories. `Listen` removes a stale socket only after lock and ownership checks, rejects over-long paths and sets mode 0600.
+The daemon serves the API on a Unix socket that only its own user can open.
+One daemon at a time holds the state directory, which must be owner-only.
+The [HTTP API reference](../../reference/http-api/) lists each route with its role and target.
 
-Authentication:
+### Credentials
 
-- Every endpoint requires a bearer token.
-- Operator credentials (digest-only records, bootstrapped under the lock into `private/operator.token`) never reach `/v1/toolbelt/call`, `/v1/toolbelt/guidance` or `/v1/toolbelt/serving`. Execution tokens reach only those endpoints.
-- Rotation atomically revokes the caller and returns a replacement once, with the caller's name, role and expiry; it is never stored in idempotency history. `RecoverOperator` is the locked local path after a lost response.
-- **Roles.** Each operator credential carries a role: `view`, `operate`, `configure` or `admin`, given when it is issued and kept by rotation. The owner's is always `admin`; a named credential without a role is `view`. The server checks the role where it serves the route, after matching it and before reading the body (`requiredRole`), and refuses with `403 forbidden_role`: reads, route trace and config validate need `view`; applying a submitted include's fragment needs `configure` ([submitted includes](../config-management/#submitted-includes)); config apply, asking for a backup, listing or issuing operators and listing or trusting issuers need `admin`; every other control needs `operate`. Revoking another operator's credential needs `admin`, which `revoke` checks itself.
-- **Grants at scopes.** Besides its daemon-wide role, a credential (`grants` on `POST /v1/auth/operators`) or a trusted issuer's group table (`grants` rows of `{group, scope, role}`) can carry grants: a role at a scope that covers the scope's subtree, followed through each stored scope's `ParentID`. A grant is `view`, `operate` or `configure`; `admin` stays daemon-wide, since the whole config, secrets and operators are the daemon's. `configure` lets a team apply the fragment of a submitted include whose parent its grant covers, which is part of the config the config file's owner has delegated to that subtree. A credential with grants and no role holds nothing daemon-wide. Like roles, grants live in the auth store, not in config. Every route declares a `target`, which `APIRoutes` reports and the API reference's test requires. When an operator lacks the route's role daemon-wide, the router checks the target before the handler runs, and before an idempotent replay answers. A `daemon` target (config, export, apply and validate, a Work's config candidate, whose text is the whole daemon's config, secrets, operators, issuers, doctor, pages, capacity) is refused (`403 forbidden_role`). An `any` target (health, schema, extension titles, rotating or revoking one's own credential) needs the role at some grant. A record named by the path (scope, Work, execution or run, Event, Wait, artifact) or by the body's `scope_id` (sending an Event, creating Work) has its scope resolved in a read transaction (`targetScopeIn`), and a submitted include named by the path (`include`) has its parent in the committed generation as its scope, and is refused with `403 forbidden_scope` unless a grant of the role covers it. A record that doesn't exist is `404`, and an Event whose scope isn't resolved yet is refused, so the check fails closed. A `list` target keeps only the records of covered scopes (`call.reach`): the Work list and facets select through `storage.WorkQuery.Within`, the Event list reads the covered scopes' index, and the other lists drop each record outside the reach, so a `scope_id` filter can narrow a list but never widen it. Work never moves scope (rebind picks another binding of the same scope, and child Work is created in its parent's), so a grant's reach can't be left. Idempotency keys stay namespaced per principal.
-- Revocation by token ID covers execution tokens, the caller's own operator token and, for an `admin`, any named operator's. The owner's own credential (the state directory's) is revoked only by itself or by `RecoverOperator`, so no named operator can lock the owner out.
-- An operator credential names its operator. The state directory's is the owner's, `local`. `POST /v1/auth/operators` issues one for a named operator (`[a-z][a-z0-9-]{0,31}`, not `local`) and returns its token once, uncached and never stored in idempotency history, as rotation does. An optional `ttl` (a Go duration) sets the record's `ExpiresAt`; `authenticate` refuses a credential at or past it (`401 unauthenticated`, "credential expired"), and so does `rotate`. A name has at most one active credential without an expiry (a second is `409 operator_exists`) and any number with one, so a broker can issue one person a credential per session. Every credential of a name is the same principal, `operator:<name>`, so its sessions share the operator's idempotency slots and key namespace. The owner's credential never expires. `for_host` marks a credential whoever hosts the daemon made for its own use, such as a view's; it is recorded, kept by rotation and grants or limits nothing. `GET /v1/auth/operators` reports it, and reports the owner's own credential the same way, so a list can show people's apart. The retention pass (`Server.SweepOperators`) deletes an expiring credential's record and token ID index 24 hours after it expired; credentials without an expiry are kept, revoked or not. `GET /v1/auth/operators` needs `admin` and lists every credential by name and role, with `expires_at` when it has one, without tokens. `BootstrapOperator` looks only at the owner's credential, so a named operator's never stands in for a missing token file.
-- **Trusted issuers.** A bearer that is neither an operator credential nor an execution token is offered to the trusted issuers: identity providers an admin has trusted with `PUT /v1/auth/issuers/{id}` (an ID like an operator name, a credential verifier `type` a running package provides, that verifier's `config`, which the package checks first, and `groups`, a table of the issuer's group names to roles). They are kept in the auth store, not in config, so a config apply can't grant a role. `verifyIssued` asks each issuer's verifier in ID order through `extension.CredentialVerifier` (out of process, `credential.verify`) and takes the first that accepts: the operator is `<issuer>:<subject>`, recorded as `operator:<issuer>:<subject>`, so two issuers can't name the same operator; its role is the highest one its groups map to, and with none it is authenticated and may nothing (`403 forbidden_role`). No issuer, an issuer whose verifier no running package provides, a refusal, a verifier error or timeout (5 seconds), a missing or past expiry and an unusable subject are all `401`, so the host fails closed; the owner's own credential never depends on an issuer, which keeps it the break-glass owner while the identity provider is down. An accepted credential is cached by its digest (up to 4096) until its expiry, tied to the issuer record's `UpdatedAt`, so the verifier is asked once per credential, a changed group table applies from the next request, and a removed issuer's credentials are refused from the next request. Such a credential can't be rotated (`409 not_rotatable`): it is renewed at its issuer. Its operator's `Idempotency-Key`s are their own, like a named operator's, but namespaced by `operator:<issuer>:` and the SHA-256 of the subject rather than the subject itself: a subject may hold `/` and be 256 characters long, and the prefixed key becomes a delivery ID, which must stay unambiguous between two subjects and within 256 characters. Each time a verifier is asked (not for a cached credential), the outcome is recorded: `auth.credential_verified` with the operator, or `auth.credential_refused` with a code (`refused`, `verifier_failed`, `timeout`, `no_verifier`, `invalid_subject`, `no_expiry`, `expired`) and the verifier's reason, the token redacted; the caller still gets a bare `401`. The server reads bearers up to 16 KiB. Listing (`GET /v1/auth/issuers`), setting and removing them need `admin`; setting and removing are recorded in the operator trail (`operator.issuer_set`, `operator.issuer_removed`). The bundled `oidc` package verifies OpenID Connect tokens: their signature against the issuer's published keys (fetched once and cached for an hour, fetched again when a token names an unknown key, at most every 30 seconds, and kept through a failed fetch), and `iss`, `aud`, `exp` and `nbf`, with asymmetric algorithms only.
-- **Every operator is recorded as itself.** The server puts the authenticated principal (`operator:<name>`, or `operator:<issuer>:<subject>`) on the request context (`runtime.WithActor`), and `runtime.Control` stamps it as the `Actor` of every `core.manual` Event it accepts. Actions are invoked with the same principal as `Caller`, and `Control.Act` stamps the caller on the `core.action` Event. Acceptance (`AcceptInTx`) drops the `Actor` of an Event from any other source, so only the host can say who did something.
-- **Every administrative call is in the audit ledger.** The server records who made each call that changes something, what it acted on and how it ended. It does the same for every request it refuses for an operator's role, scope or subject (`403`), and, within a budget per client, for its credential (`401`, on any route). A refused credential the host issued is named by its token ID. A config apply, and a credential issued, rotated or revoked, commit their record with the change. A control commits it with its Event. An admin reads the ledger with `GET /v1/audit?after=N` ([audit ledger](../observability-history/#audit-ledger)).
-- **Acting for a subject.** A credential issued with `act_for` (a subject kind) may name, on each request, the person it acts for: `Open-Conduit-Subject: kind:id`, or for operators their own credential in `Open-Conduit-Subject-Token`. `Server.actFor` resolves it after the route is matched and before the role check, so no route, extension pages and panels included, is served on the client's own authority once a subject is named. The kind must be the credential's own; a kind an installed package has (`Options.ExtensionKind`, the packages' names, which `Host.Act` vouches for) is refused at issue (`409 act_for_taken`) and on each request, so a client never vouches for `slack:U123`. A subject of another kind than `operator` holds no role or grants and may only invoke actions (`403 subject_not_permitted` elsewhere): the provider authorises it as the caller. `act_for: operator` trusts the credential to assert operators: a named operator (never `local`) with the highest role and every grant of its active credentials, so revoking them ends it, or whoever a subject credential authenticates as, through `issuedOperator` or the trusted issuers. Its authority is intersected with the client's: `principal.may` and `mayAnywhere` need both, and `principal.reachIn` covers only the scopes both reach. The subject is the `Actor` (`runtime.WithActor`) and action `Caller`; the client is put on the context as `runtime.WithVia` and stamped as the Event's `Via`, which acceptance drops with the `Actor`; operator-trail records carry it as `operator.via`. Idempotency slots and key prefixes add the subject (its SHA-256 in the key, which becomes a delivery ID), so two people's equal keys through one client are two requests. Auth rotate and revoke act on the client's own credential and take no subject. Signing the person in stays the client's.
+- **Every request needs a credential, and the two kinds never cross.**
+  An execution's token is refused on the management socket, and an operator's on an execution's.
+- **The owner's credential is always `admin` and never expires.**
+  The daemon writes it to `private/operator.token` in the state directory, and it acts as `operator:local`.
+  No other operator can revoke it, so nobody can lock the owner out.
+- **`open-conduit auth recover` is the way back in.**
+  With the daemon stopped, it revokes every operator credential the daemon issued and writes a new one for the owner.
+- **`open-conduit auth add` issues a credential for a named operator.**
+  The token is shown once and only its digest is stored.
+  `--ttl` makes it expire.
+  A name can have one active credential that never expires, and any number that do.
+- **Rotating keeps what a credential may do.**
+  It revokes the old one and returns a replacement with the same name, role, grants and expiry.
+- **Revoking someone else's credential needs `admin`.**
+  Rotating or revoking your own needs `operate`, daemon-wide or at any Scope.
 
-Request handling:
+### Roles and grants
 
-- Mutations require `application/json`, a body of at most 1 MiB (14 MiB for an extension operation on `POST /v1/toolbelt/call`, whose input reaches its extension in one protocol message; a built-in operation's input becomes durable state and keeps 1 MiB), strict fields (no unknown, duplicate or null fields) and no query string. A file isn't a mutation's body: `POST /v1/toolbelt/files` streams its content into the artifact store, bounded by the host's limit on one file (1 GiB) rather than a body's, and `413 file_too_large` refuses a larger one.
-- Every mutating POST except validate, rotate, operator issue, route trace and toolbelt calls requires `Idempotency-Key`. The key is bound to principal, method, path and canonical body hash, and kept for 30 days, after which the retention pass deletes its record (`Server.SweepIdempotency`). A named operator's key is prefixed with its principal before anything derives an identity from it, so two operators' requests under the same key never meet; the owner's keys are unchanged. A replay returns the original status and body; a changed body is `409 idempotency_conflict`.
-- Operator actions derive durable identities from the key, so retrying a timed-out request completes the same operation.
-- Opaque IDs may contain `/`. Routes match escaped path segments.
+| Role | Allows |
+| --- | --- |
+| `view` | Reads, route traces and configuration checks. |
+| `operate` | Also controls and actions, sending Events, creating Work and opening a terminal. |
+| `configure` | Also applying the fragment of a [submitted include](../config-management/#submitted-includes). |
+| `admin` | Also applying and exporting the whole configuration, secrets, other operators, trusted issuers, the audit ledger, the portability report, backups and installing a release. |
 
-Reads:
+- **The host checks the role where it serves the route**, before it reads or changes anything.
+  A refusal is `403 forbidden_role`.
+- **A role can be granted at a Scope.**
+  It then covers that Scope and those beneath it, and nothing else.
+  `admin` is only ever daemon-wide, because the configuration, secrets and operators belong to the daemon and not to a Scope.
+- **A grant can't be stretched.**
+  The host finds the Scope of what a request names before it acts, and before it replays an earlier answer.
+  A record outside every grant is `403 forbidden_scope`, and one whose Scope isn't known yet is refused too.
+  A list holds only what the grants cover, whatever its filters ask for.
+  Work never changes Scope.
+- **No configuration can grant a role.**
+  Roles and grants are kept with the credentials, never in the configuration.
 
-- Lists use HMAC-authenticated cursors bound to endpoint, filters, a captured upper bound and a 15-minute expiry. Events use acceptance-sequence keyset traversal; other primitives use `(created_at,id)`.
-- Single reads expose revision ETags and answer `If-None-Match` with 304.
-- Errors use the B05 envelope with safe codes and never include backend/provider text.
+### Trusted issuers
 
-Operator controls go through `runtime.Control`:
+An admin can trust an identity provider, so that its tokens are accepted as credentials (`open-conduit auth issuer set`).
+A package verifies them; the bundled `oidc` package verifies signed OpenID Connect tokens.
 
-- **Manual events**: `core.manual` root, or a derived event when a readable parent is supplied. Routed immediately when possible.
-- **Manual Work**: atomic ready Work, root `core.work.created` (carrying the Work's `Kind` and `Context`, so its first turn reads the task) and explicitly bound queued input. Nothing is launched directly.
-- **Work cancel**: a control Event plus full fencing in one transaction.
-- **Execution cancel**: fences one attempt and holds scheduling (`BlockedReason=operator_cancelled`) until a manual retry. Physical stop still needs trusted `ConfirmStopped`.
-- **Retry**: `core.manual.retry` processed by retry policy.
-- **Wake**: an ordinary owned-key event that reports whether it matched.
+- **The issuer says who; the admin says what.**
+  A table maps the issuer's groups to roles and grants.
+  Someone whose groups map to nothing is authenticated and may do nothing.
+- **Names can't collide.**
+  The operator is `operator:<issuer>:<subject>`.
+- **It fails closed.**
+  A token that no verifier accepts within five seconds, or that has no expiry, is `401`.
+  The owner's own credential depends on no issuer, so it still works while the identity provider is down.
+- **A change applies from the next request.**
+  An accepted token is remembered until it expires, but changing or removing its issuer forgets it.
+  Revoking a token at the provider may therefore take effect here only when the token expires.
+- **Such a credential is renewed at its issuer.**
+  Rotating it here is `409 not_rotatable`.
 
-**Route trace.** `POST /v1/scopes/{id}/route/trace` takes a hypothetical Event (`type`, optional `source`, which defaults to `core.manual`, `correlation_key`, `work_id` and `data`) and returns how the router would handle it now, against the active generation and current Work state. It returns each effective route in order with its verdict (`match`, `skip`, `not_reached`, or `bypassed` when the Work is waiting or finished) and the handler's reason, the Work the Event resolves to, and the `effect` (`start`, `queue`, `inject`, `interrupt`, `wake`, `drop` or `unmatched`) with a short detail. `also` lists other wakes: Work it would wake through a dependency subscription, or another input waking its own Work first. Nothing is accepted, routed or recorded, so it takes no `Idempotency-Key`. An Event acceptance would refuse is refused with `422 invalid_request` rather than explained: a type or payload schema that is not namespaced, data that is not JSON, a core type or a core source other than `core.manual` and `core.action` (an operator's Event and an action's, which the host accepts for the operator; `runtime.CheckTraceEvent`), a registered source that belongs to another scope (`Ingress.AdmitsTrace`), a package payload the package may not write, and an unknown source: one that is not `core.manual`, no ingress registers and whose type no package owns. `GET /v1/scopes/{id}/route/samples` lists the named sample Events the scope's route handlers offer, so a view can show "Suppose…" choices without hard-coding them. `open-conduit route --trace TYPE|SAMPLE --scope S` and `route --samples --scope S` call these endpoints.
+Why a verifier refused a token is recorded as `auth.credential_refused`; the caller sees only `401`.
 
-Rebind, hold/release, attach and scope reconcile are described in [operator setup and controls](../operator-setup/).
+### Acting for someone
 
-Control checkpoints keep the Work in the envelope but use an empty routed association, so earlier runnable input cannot delay fencing. `artifacts/{id}/content` streams through `storage.Artifacts` and supports one byte range.
+A client that serves many people can hold one credential and name, on each request, the person it acts for ([how to](../../reference/http-api/#acting-for-someone)).
 
-**Published description.** The API is described as an [OpenAPI 3.1 document](https://open-conduit.github.io/open-conduit/openapi/management-v1.json), which `management.OpenAPI` generates from the route table. It is checked in at `site/public/openapi/management-v1.json` and attached to each release. A route is declared with its handler through `respond` (no body) or `accept` (a JSON body), which take the request and response types from the handler's own signature: the handler decodes its body with `c.decode()` into the request it was given, and returns a pointer to its response, so neither can be something the document doesn't name. Each operation carries its least role, target and Idempotency-Key rule (`x-open-conduit-role`, `x-open-conduit-target`, `x-open-conduit-idempotency-key`) as `APIRoutes` reports them, with the bearer credential, the act-for headers, list cursors and filters, and the error envelope. A route also declares the statuses it answers a success with (`accept(…, 202)`; 200 when it names none), and the document lists each one, so a client knows a `201` from a `202`; a handler that answers with another reports `undeclared_status` to the server's diagnostics. A response field without `omitempty` is required, and a nil pointer may be null. A request takes no fields but its own, as the strict decoder reads them, and requires those its handler refuses it without: a field tagged `api:"required"`, and of the fields tagged `api:"oneof=GROUP"` exactly one (`config` or `config_text`), or `api:"anyof=GROUP"` at least one (an operator's `role` or `grants`). The toolbelt's routes are left out: only an execution's token reaches them. `TestOpenAPICoversEveryOperatorRoute` holds the document to `APIRoutes`, `TestOpenAPIDetectsDrift` is its negative control (a route, a request field or a response field changed), `TestManagementRequiredFields` holds every operation that takes a body to its handler against a daemon (the request with only its required fields succeeds with a status the document lists, and leaving out any one of them, at the top or in a nested object, is refused), `TestManagementRequiredFieldsControls` is that check's negative control (a field wrongly marked required, a needed one left unmarked, a status not listed), and `docs-check` fails while the checked-in copy differs from what the route table generates (`make docs-gen` rewrites it).
+- **The credential must allow it.**
+  `act_for` names the one kind of person it may act for.
+  It can't be a kind that an installed package speaks for, so a client can never vouch for a Slack user, for example.
+- **A person of the client's own kind has no role.**
+  They may only invoke actions, which the action's provider authorises.
+- **An operator acts with the lesser of two authorities.**
+  A client trusted with `act_for: operator` can do only what both it and that operator may.
+  The owner's `operator:local` can never be named, nor can an operator with no active credential.
+- **Nothing falls back to the client's own authority** once a request names a person.
+- **The client signs people in.**
+  The daemon never runs a login.
 
-**TypeScript client.** [`sdk/management`](https://github.com/open-conduit/open-conduit/tree/main/sdk/management) (`@open-conduit/management`) is a typed client generated from that document with `openapi-typescript`, over `openapi-fetch`. `createManagementClient` calls the socket (or a listener's `baseUrl`) with an operator credential and, optionally, a subject. Its tests fail when its generated types are stale or the document doesn't validate, and `make ts-client-check` runs it against a daemon: it creates Work, lists runs and reads a run's live output.
+### On the record
 
-The client dials only the configured endpoint: the socket, with the fixed host `localhost`, or an `https://` endpoint (`client.NewWithOptions`, with `Options.CAFile` to trust only that CA and `ClientCertFile`/`ClientKeyFile` for mutual TLS); never a proxy, a redirect or `http://`. The CLI takes those as `--ca-file`, `--client-cert` and `--client-key`, or `OPEN_CONDUIT_CA_FILE`, `OPEN_CONDUIT_CLIENT_CERT` and `OPEN_CONDUIT_CLIENT_KEY` for an https endpoint. `open-conduit` resolves the endpoint (`--endpoint`, then `OPEN_CONDUIT_ENDPOINT`, then `--socket` or `OPEN_CONDUIT_SOCKET`, then the selected profile's, then `state/management.sock`), the token (`--token-file`, then the token itself in `OPEN_CONDUIT_TOKEN`, then `OPEN_CONDUIT_TOKEN_FILE`, then the profile's `token_file` or `token_env`, then `state/private/operator.token`; no flag carries the token, it is never printed, and `auth rotate` refuses one from the environment) and each TLS file the same way. A profile is a named daemon in the CLI's own config (`cli.json` beside `config.json`, never the daemon's): an endpoint, where its token comes from (a file, or the name of an environment variable holding it; one is required, so the local daemon's token never goes to a profile's endpoint, and the file never holds a token: an unknown field such as `token` is refused) and its TLS files. `--profile NAME`, then `OPEN_CONDUIT_PROFILE`, then `profile use NAME` selects one; with none, the CLI reaches the local daemon. A profile applies only when its endpoint is the one used: an endpoint from a flag or the environment sets it aside whole, so one daemon's credential is never sent to another. It supports, among other commands:
+- **Only the host says who did something.**
+  It takes the actor from the credential, and the client a person came through, and drops any such claim made elsewhere.
+- **Every administrative call that changes something is in the [audit ledger](../observability-history/#audit-ledger)**, and so are refusals.
 
-- health
-- scopes, work, events (including causal `events chain`), executions, waits and artifacts (`artifacts cat` for logs)
-- emit, work create/cancel/retry/wake and execution cancel
-- config validate/apply
-- auth rotate/revoke, and auth operators/add for named operators
-- unified run history (`runs list|get|table|log`), `doctor` and `tui` ([observability and history](../observability-history/))
+### Requests
+
+- **An `Idempotency-Key` makes a control safe to retry for 30 days.**
+  The same request returns the first answer, and a different one under the same key is refused.
+  Keys belong to the operator, or to the person a client acts for, so equal keys from two people never meet.
+- **Bodies are strict.**
+  Unknown, duplicate and null fields are refused, and a body is limited to 1 MiB.
+  An extension's operation takes up to 14 MiB on the toolbelt.
+- **Errors carry safe codes**, never a backend's own text.
+- **Cancelling fences first.**
+  A cancelled execution loses its authority at once, and its Work is held until an operator retries it.
+  Its process counts as stopped only once the host has confirmed it.
+
+`open-conduit route --trace TYPE|SAMPLE --scope S` shows how the router would handle an Event now, and records nothing.
+It gives each route's verdict and reason, the Work the Event would reach, and what else it would wake.
+`route --samples --scope S` lists example Events to try.
+
+[Operator setup](../operator-setup/#operator-controls) describes the controls.
+
+### Clients
+
+The API is published as an [OpenAPI 3.1 document](https://open-conduit.github.io/open-conduit/openapi/management-v1.json), generated from the routes and attached to each release.
+[`@open-conduit/management`](https://github.com/open-conduit/open-conduit/tree/main/sdk/management) is a typed TypeScript client built from it.
+
+The Go client and the CLI send a credential only to the endpoint they were given.
+They use no proxy, follow no redirect and refuse plain `http://`.
+
+A profile names a daemon for the CLI: its endpoint, where its token comes from and its TLS files, but never the token itself.
+Naming another endpoint sets the whole profile aside, so one daemon's credential is never sent to another.
+No flag takes a token's value, so it never shows in a process list.
+The [CLI reference](../../reference/cli/) gives the flags, the environment variables and their order.
 
 ### Management listener
 
-The daemon can also serve the management API on a TCP address, for clients on other machines: `serve --management-addr HOST:PORT` (`bootstrap.Options.Management`, a `management.NetworkConfig`). It is off unless the address is given, so the socket stays the only way in on a laptop install. `NetworkConfig.Check` runs before the daemon takes its lock and refuses, as a startup error, anything that would serve plaintext to the network or is half-configured: an address without a certificate and key, a certificate without its key, settings without an address, a client CA without TLS, and `--management-trusted-proxy` with TLS or on anything but a loopback IP literal. `ListenNetwork` then loads the certificate, key and client CA, so a bad file stops the start too:
+The daemon can also serve the API over TCP, for clients on other machines: `serve --management-addr HOST:PORT`.
+It is off unless that is given.
 
-- **TLS.** `--management-tls-cert` and `--management-tls-key`, TLS 1.2 or later. The pair is read again on a handshake after either file changes, so a renewed certificate needs no restart, and a half-written renewal keeps the last good pair.
-- **Mutual TLS.** `--management-client-ca` makes every connection present a client certificate that bundle verifies (`RequireAndVerifyClientCert`). It is a second factor: the request still needs an operator credential, and the certificate names no principal.
-- **Trusted proxy.** `--management-trusted-proxy` on `127.0.0.1` or `::1` serves plaintext to a proxy on the same machine that terminates TLS. The last address in its `X-Forwarded-For` names the client.
+**It never serves plaintext to the network.**
+A half-configured listener, or a certificate that can't be read, stops the daemon at start.
 
-`management.Network` wraps the same handler the socket serves (the current generation's server, so a config apply changes both at once) and marks each request with its client. `serve` then differs from the socket in four ways only, and every other check is the socket's: credential class, role and grants, the body cap, idempotency and the actor stamp.
+- `--management-tls-cert` and `--management-tls-key` serve TLS 1.2 or later.
+  A renewed certificate is picked up without a restart, and a half-written one leaves the last good one in use.
+- `--management-client-ca` also requires a client certificate.
+  It is a second factor and names nobody: a request still needs an operator's credential.
+- `--management-trusted-proxy`, on `127.0.0.1` or `::1` only, serves plaintext to a proxy on the same machine that terminates TLS.
+  The last address in its `X-Forwarded-For` is taken as the client.
 
-- The toolbelt is not served (`404 not_found`), before the bearer is read, and an execution token is `403 wrong_credential_class` on every other route, as on the socket. Executions keep their own sockets.
-- `POST /work/{id}/attach` and `/container-attach` return a command to run on the daemon's machine (and a container attach a command for its Docker), so they are refused with `409 local_only`, after the role check. An operator elsewhere uses `GET /work/{id}/terminal`, which the daemon runs and streams ([operator setup](../operator-setup/)). Container detach, which only removes an attach container, is served. `POST /releases/install`, which replaces the daemon's binaries, is refused the same way and names `open-conduit upgrade`. `upgrade` itself is not a management call: it replaces the binaries of the machine it runs on, so a remote client can't reach it.
-- Once a client has failed authentication (`401`) `AuthFailureLimit` (10) times in `AuthFailureWindow` (a minute), each further failure is answered `429 too_many_auth_failures` with `Retry-After` until the window ends. The daemon logs the first in each window. Only failures are refused: the bearer is always checked, and one that authenticates is served, so an attacker behind the same load balancer or NAT as an operator can't lock the operator out. Guessing a credential is not what the limit stops (a host credential is 256 random bits, and an issuer's token is signed); it marks and logs a client that keeps failing. A client is its address, or for IPv6 its /64, which one host can draw addresses from. Up to 4096 clients are tracked: a full table first drops ended windows, then the oldest window still under the limit, and never one at it; with every window at its limit, new clients share one overflow window. The limits outlive config reloads. The socket is never limited.
-- `NetworkServer` reads headers within 10 seconds (up to 64 KiB) and a request within a minute, writes a response within 5 minutes (an artifact's content gets 5 minutes for each write instead, so a large download isn't cut off while its client keeps reading) and closes an idle connection after 2. One operator route streams: `GET /work/{id}/terminal` upgrades to a WebSocket, which clears these deadlines before it upgrades and pings every 20 seconds, so a load balancer must pass WebSocket upgrades over HTTP/1.1 and allow an idle timeout above that. `runs/{id}/live` returns the output so far and is polled, and the git relay is a toolbelt route, which the listener doesn't serve.
+Every check on the socket applies here too, with these differences:
 
-The listener doesn't make the daemon multi-tenant: what a request may do is the credential's role and grants. The bundled web view stays a client of the socket and binds only loopback; to reach it from elsewhere, put it behind a proxy as before.
+- **The toolbelt isn't served.**
+  Executions keep their own sockets.
+- **What acts on the daemon's machine is refused** as `409 local_only`: attaching to Work or its container, and installing a release.
+  Over `https://`, `open-conduit work attach` streams a terminal from the daemon instead.
+  Run `open-conduit upgrade` on the machine itself.
+- **Failed sign-ins are limited.**
+  After 10 failures in a minute, a client's further failures are `429` until the minute ends, and the daemon logs it.
+  A credential that authenticates is always served, so an attacker behind the same address can't lock an operator out.
+- **Requests have time limits.**
+  A request must arrive within a minute.
+  A response has five minutes, except a download of an artifact, which lasts as long as its client keeps reading.
+  A terminal is a WebSocket with a ping every 20 seconds, so a load balancer must pass upgrades and allow idle connections longer than that.
 
-## Evidence
-
-- The [toolbelt integration cases](https://github.com/open-conduit/open-conduit/blob/main/integration/toolbelt_test.go) run every shared toolbelt conformance case against real scheduled attempts on persistent and reopened SQLite. They add issue-on-claim/recovery supersession, digest-only storage, live ceiling narrowing, revocation by ID, request replay and conflict, extension handler at-most-once, forged source/correlation refusal, and declared wait/outcome handshakes.
-- The [execution endpoint cases](https://github.com/open-conduit/open-conduit/blob/main/integration/endpoints_test.go) run real scheduled attempts through the per-execution sockets: each socket serves only its own token, another execution's token and a call asserting another execution are refused, operator endpoints are not served and operator credentials are refused, recovery rotates the token in its token directory and refuses the old one, the socket is served again after a restart for the adopted attempt, a cancelled attempt's run directory stays and its socket refuses the revoked token until its stop is confirmed, and a terminal attempt's run directory then goes while a live one's stays. The [endpoint unit tests](https://github.com/open-conduit/open-conduit/blob/main/internal/management/endpoints_test.go) cover the short-path fallback, the over-long path error and an unsafe fallback directory. The daemon kill drill checks the real daemon: a detached shell process's socket and token file are in one run directory, the restarted daemon serves the socket with a rotated token and refuses the old one, and the run directory is removed once the attempt ends.
-- The [management integration cases](https://github.com/open-conduit/open-conduit/blob/main/integration/management_test.go) start the real server on a Unix socket and drive it only through the CLI and client. They cover socket permissions and lock exclusion, credential-class separation, the causal chain from operator root to toolbelt emission, execution cancel with idempotent response-loss replay, confirmed-stop hold and manual retry, artifact range reads, Work cancel, rotation/revocation/lease expiry, config validate/apply with diagnostics, stale-generation conflict, immediate narrowing of a live token, atomic save/backup, restart restoring the committed generation despite a disk edit, pagination with tamper/filter mismatch, strict request validation, toolbelt wait plus operator wake, and the absence of secrets/references/tokens in responses and coordination storage.
-- [Config tests](https://github.com/open-conduit/open-conduit/tree/main/internal/config) cover the four examples, the invalid-capability diagnostic, every oracle mutation, all four secret schemes and file safety.
-
-These cases are local in-process and socket evidence; they do not exercise a real keyring. Daemon restart and multi-process drills are described in [daemon composition](../daemon-core-gate/).
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-06 implemented toolbelt authority, configuration and secrets, the management server, the client and the operator commands. Composing a long-running daemon was left to the core gate (02-09), which also clarified that a type-only `wait` subscribes on the Work's keys and that an unapplied declaration survives recovery. Shell environment construction and the `os` CLI transport were left to 02-07. The 02-06 evidence made no daemon-restart, multi-process or real-keyring claims.
-- Ticket 02-08 added `runs`, `doctor` and `tui`. Ticket 03-05 added rebind and scope reconcile endpoints, together with hold/release and attach.
-- Ticket 03-04 registered the GitHub tool operations, added translated wait operations and made handler refusals return `422`.
-- Ticket 04-01 registered the Slack operations.
-- Issue #162 gave each execution its own toolbelt socket and token directory in a host-owned run directory, a prerequisite for process sandboxes (#160). Before it, every execution's toolbelt was the shared `management.sock`, and executors wrote the token to a single file in their own segment directory.
-- Issue #348 restricted each extension's operations to its own name's namespace. Before it, the first registration to claim an operation name took it, whatever its own name.
-- Issue #364 added gates, so an extension can put an operator's policy (a person's approval) in the host's path for any operation.
-- Issue #461 added toolsets, `!` denials in operation lists, playbooks' declared operations, the `grants` doctor check and config warnings, and the `config_drift` refusal classification. Before it, a grant was the list of names setup wrote, so a scope never received an operation a later release added to its role (`github.git.credential` in #303, `github.pr.edit` in #394) until someone added it by hand, and nothing reported the gap before an agent was refused.
-- Issue #626 moved git's sign-in off a credential helper in the run and onto the host ([git transport](#git-transport)). Before it, `os git-credential` called the toolbelt with a `capability` it declared itself and was handed a GitHub token, so the agent, which holds the same socket and token, could ask for the token itself (`os git-credential get`, a hand-made call naming the capability, or `git credential fill`).
-- Issue #558 kept an ended execution's run directory until its process is confirmed stopped. Before it, the run directory went as soon as the execution was terminal, so after a timeout the still-running agent's toolbelt calls failed in the process with `OS_ENDPOINT and OS_TOKEN are not set` until its stop arrived, and the host recorded none of them.
-- Issue #663 added entry operations, which an extension's config entries declare and the toolbelt registers only in the scopes those entries are in effect in.
-- Ticket 03-08 added translated emissions, passed the configured causal limits to the toolbelt and narrowed binding grants to registered operations. Before it, an execution's first emission off a new root pinned the default causal limits.
+The listener doesn't make the daemon multi-tenant: what a request may do is its credential's role and grants.
+The web view stays a client of the socket and binds only loopback; put it behind a proxy to reach it from elsewhere ([team guide](../../guides/team/#4-the-web-view-behind-your-own-sign-in)).

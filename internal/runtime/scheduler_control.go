@@ -195,6 +195,8 @@ func (s *Scheduler) DispatchControl(ctx context.Context, id string) error {
 				current.Reason = "stop_confirmation_required"
 			}
 		} else {
+			// The executor's own error text is not kept: it may carry
+			// provider output or credentials.
 			current.Status = "retryable"
 			current.Reason = "dispatch_failed_or_ambiguous"
 			fallback := attempt.ControlErrorFallback
@@ -423,7 +425,9 @@ func consumedInTx(tx storage.Tx, work domain.ID, sequence uint64) (bool, error) 
 // the execution is cancelled, its Work (unless terminal) goes back to
 // ready, and the attempt records the interrupting Event. Every interrupt
 // goes through here, whether an operator's, an input's or a turn's
-// deadline, so they all fence the same way. It returns the Work.
+// deadline, so they all fence the same way. The attempt stays unexcluded, so
+// it holds its Work and its slot until its process is proved stopped: the
+// fence alone stops nothing. It returns the Work.
 func fenceInterruptInTx(tx storage.Tx, x *domain.Execution, attempt *AttemptState, eventID domain.ID) (domain.Work, error) {
 	work, err := tx.Work(x.WorkID)
 	if err != nil {

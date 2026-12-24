@@ -1,6 +1,7 @@
 // Package client is the public local management API client and wire types.
-// It dials only the configured Unix socket, ignores proxy environment
-// variables and never follows redirects.
+// It dials only the configured endpoint (a Unix socket or an https URL),
+// ignores proxy environment variables and never follows redirects, so the
+// bearer token goes nowhere else.
 package client
 
 import (

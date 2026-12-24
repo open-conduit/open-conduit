@@ -3,48 +3,135 @@ title: "Local backup bundles"
 description: "How Open Conduit captures, verifies and restores a complete local backup of its state directory."
 ---
 
-A backup bundle is a complete, self-verifying copy of the coordination database and the artifacts it references. [`internal/backup`](https://github.com/open-conduit/open-conduit/blob/main/internal/backup/backup.go) builds and restores bundles over the [storage backend lifecycle](../domain-storage/#backend-lifecycle) and the [artifact store](../sqlite-artifacts/); it never names a backend. The operator commands `open-conduit backup create`, `backup verify` and `backup restore` wrap it in [`internal/bootstrap/state.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/state.go), and the [recovery](../recovery/) page holds the runbooks. The backup package itself never starts a daemon or transfers scope ownership.
+A backup bundle is a complete, self-verifying copy of the coordination state and the artifacts it refers to.
+It works the same over any [storage backend](../domain-storage/#backend-lifecycle).
+This page covers what a bundle guarantees, how it is trusted, and where it can be kept.
+[Recovery](../recovery/) has the runbooks.
 
 ## Creating a bundle
 
-`backup.Create(ctx, destination, key, backend, database, artifacts, build, retention)` requires a previously absent destination under an operator-controlled parent directory. `artifacts` is the live `storage.ArtifactStore`, of any backend. Create commits a retention hold (`retention.Hold`, the runtime's `HoldRetention`) **before** taking the database's snapshot (`Database.Snapshot`), renews it every third of `HoldFor` (default 15 minutes, or whenever `Renewals` fires) while it copies, and releases it when done, published or not ([retention](../observability-history/#retention)). The hold's expiry is set on `retention.Now`, which must be the clock the retention sweep checks it against: the daemon passes its own clock, the scheduler's, and the offline command the wall clock. A renewal that fails stops the copy, since the hold could then lapse under it, and a backup without a hold is refused. It reads Execution references from that snapshot's own state, copies every referenced artifact with streaming integrity checks, a few at a time, makes those copies durable together once they are all written (nobody reads a bundle before it is published, and a sync per file costs far more than the copy), and writes a versioned manifest containing the backend's name (omitted for SQLite, which older binaries assume), the database schema, build identity and SHA-256 digests. The snapshot is `conduit.db` in the bundle whatever the backend. References of Executions whose [retention](../observability-history/#retention) has expired are not copied: the manifest lists them under `Omitted`, since the sweep may already have deleted their content. The runtime owns the retention ledger, so the caller passes the lookup and the hold in `retention` (`internal/bootstrap` wires `runtime.RetentionInTx`, `HoldRetention` and `ReleaseRetention`); a nil `Expired` treats nothing as expired. Any other missing content fails the backup, which publishes nothing. The bundle's own `artifacts/` is a file store whatever the live backend, since it is part of the bundle format. No logs or artifact bytes enter coordination KV.
+There are three ways a bundle is made:
 
-The bundle is built in a private sibling staging directory. Files and directories are flushed before rename; the parent is flushed after publication. Until publication, the destination is absent. A crash may leave a `.conduit-snapshot-*` directory: it is incomplete and must not be selected as a restore point. Remove abandoned staging directories only with no backup/restore operation running. A final directory-sync failure may leave a complete published destination with an ambiguous durability result; the API returns the error, and callers must inspect that destination before retrying. Bundle paths must not be shared by concurrent publishers.
+- **On request, offline**: `open-conduit backup create DEST`, with the daemon stopped.
+- **On a schedule**, by the running daemon.
+  Every `--backup-interval` (24 hours by default) it publishes `conduit-<UTC time>` into `--backup-dir` and keeps the newest `--backups-kept` ([scheduled backups](../recovery/#scheduled-backups)).
+- **Before an upgrade**, by the daemon's first start on a newer schema or record format, as `pre-upgrade-<UTC time>`, outside the rotation ([pre-upgrade bundle](../recovery/#the-bundle-taken-before-an-upgrade)).
+
+Whichever way it is made:
+
+- **It is one consistent state.**
+  The bundle holds a snapshot and exactly the artifacts that snapshot refers to.
+- **Retention can't delete what is being copied.**
+  A hold commits before the snapshot is taken and is renewed during the copy.
+  If a renewal fails the backup stops, and if the backup dies the hold lapses by itself.
+  A pre-upgrade bundle needs no hold, because the sweep isn't running yet.
+- **Missing content fails the backup.**
+  The one exception is content that [retention](../observability-history/#retention) has already expired, which the manifest lists as omitted.
+- **It is published whole or not at all.**
+  The bundle is built in a private directory beside the destination, flushed and renamed into place.
+  The destination must not exist, and two backups must not share one.
+
+A crash can leave a `.conduit-snapshot-*` directory, which is never a restore point.
+Remove it only while no backup or restore is running.
+If the last flush fails, the command reports an error although the bundle may be complete, so look at the destination before trying again.
+
+**What a bundle leaves out.**
+Secret values, installed packages and extensions' private directories are not in it.
+Every committed config generation is, so a restored directory needs no config file ([what a bundle holds](../recovery/#backup-restore-and-credential-recovery)).
 
 ## Restoring a bundle
 
-`backup.Restore(ctx, bundle, destination, trust, now, expired, backends, target, record)` first applies `trust` to the manifest bytes it goes on to use ([signing](#signing-and-trust)), then imports the bundle's artifacts into the store `target` names: an artifact backend and a location, or, with no location, the backend opened at the staged directory's `artifacts` (bootstrap passes the file store, `artifacts.Backend`, unless the operator names another). The store must be empty: one that already holds content is refused, so a restore never mixes a bundle into a live store. When the location is outside the directory and the restore fails before the directory is published, what it imported there is deleted again; once it is published, its `storage.json` names that store, so a later failure (syncing the parent directory) leaves the content in place. A store inside the directory goes with the staged directory. `backup verify` always restores into the file store in its own temporary directory. A backend whose state is on a server can't be restored into a directory (it refuses a path as a location with `ErrInvalid`), so its bundle is checked with `target.CheckOnly`: everything a restore checks, with the snapshot read through the backend's `ReadSnapshot`, each artifact and archived Event read against its digest, and nothing imported or written. The daemon verifies every pre-upgrade bundle that way, whatever its backend, since it has no use for the restored state. A restore of such a bundle without a database location (`--database-location`) is refused before anything is copied. Each is checked against its reference's digest; a reference recorded before references carried one is checked against the digest the manifest records. It looks up the manifest's backend through `backends` (the daemon passes `storage.LookupBackend`; a backend not built into the binary refuses the bundle). `record` writes into the staged directory before it is published (bootstrap's `storage.json` for a non-default backend), so a failure there publishes nothing. It requires a stopped, isolated, absent destination. It rejects unsupported/incomplete manifests, altered database bytes, altered artifact bytes and omitted or changed references from the captured database. A reference listed as omitted is accepted only on an Execution the restored retention ledger records as expired. It restores into a private staging directory with the backend's `Restore`, which fences every backed-up lease while preserving its epoch, then publishes the complete state directory. `target.DatabaseBackend` names another backend to restore the database into, looked up through `backends` (`--database-backend`, [#948](https://github.com/open-conduit/open-conduit/issues/948)). The bundle's backend then dumps the snapshot (`storage.Dumper`) and the named one imports it at the location (`storage.Importer`), which fences the leases as `Restore` does ([converting between backends](../domain-storage/)). A backend lacking either contract, or one not built in, refuses the restore before anything is copied. The location's presence check and the decision whether the database can be kept in the directory are the named backend's, and `record` is given its name, so `storage.json` names the backend the state is now in. Bootstrap binds a database password source to the named backend alone, since the bundle's backend only reads the bundle. A new Claim must advance that epoch; old execution credentials cannot commit. Failed validation publishes no destination. The resulting layout contains `conduit.db` and, for the default artifact store, `artifacts/`; `record` adds `storage.json` naming the backend when it is not SQLite and the artifact backend when the operator chose one. The database carries every committed config generation (`core.config`), normalized and self-contained, so the restored directory starts from the generation the bundle was taken on without a config file ([config management](../config-management/)). Secret values, installed packages and extensions' private state directories are not part of the bundle ([recovery](../recovery/#backup-restore-and-credential-recovery)); the operator command writes a fresh operator credential (below).
+A restore writes a new directory (`--to DIR`) or the stopped daemon's own (`--in-place`).
+
+- **Everything is checked before the restore is published.**
+  Altered bytes, missing or changed references, and a manifest this binary doesn't understand are refused.
+  An omission is accepted only for an attempt the restored state records as expired.
+- **A newer bundle is refused from its manifest**, before anything is copied.
+- **The bundle never changes**, so the binary that made it can still restore it.
+  The bytes checked are the bytes restored, which takes room for one more copy of the database beside the destination.
+- **It never writes over or mixes with existing state.**
+  A named database, artifact store or archive must be empty.
+- **Old authority ends.**
+  Every lease is fenced, the bundle's operator credential is revoked, and a fresh `private/operator.token` is written.
+- **A process that survived isn't adopted**, and a restore doesn't let two daemons own one Scope.
+
+**Where the parts go.**
+By default everything goes into the restored directory, and each part can go elsewhere, which the restored `storage.json` then records:
+
+- `--database-location LOC` is required for a backend on a server.
+- `--database-backend NAME` converts the state to another backend.
+  Both backends must support conversion, or the restore is refused before anything is copied.
+- `--artifacts NAME --artifacts-location LOC`, with `--artifacts-command` for a provider.
+- `--archive NAME --archive-location LOC`.
+- A [password source](../domain-storage/#password-sources) for the database or the archive.
+
+**If it fails part way.**
+A failed restore publishes no directory, and removes the artifacts it imported elsewhere.
+It can't take back a database or an archive it wrote to a named location, and says so.
+The archive is therefore written last, once the whole bundle has been checked and the database written.
+
+**In place.**
+What a restore replaces moves into `before-restore-*`.
+The directory's own `archive/` always moves too, because a later archive could hold sequences the restored log will issue again.
+If the swap is interrupted, the daemon and the other offline commands refuse the directory until the restore is run again, which finishes it.
+A store that `storage.json` names outside the directory is never left behind unless you name its replacement.
+
+**The config is checked and only reported.**
+The restore validates the restored generation as the daemon will at start, and lists what is wrong under `config_problems`, such as a package that isn't installed.
+Such a generation doesn't start: the daemon adopts a config file that validates over it, or refuses to start ([restoring](../recovery/#restoring-after-a-bad-release-or-lost-state)).
+
+`backup verify` makes the same checks and keeps nothing.
 
 ## The event archive
 
-A retired Event's payload exists only in the [event archive](../domain-storage/#event-archive), so a bundle of a database with tombstones has to account for it. Copying the whole archive into every bundle would make retained backups grow as the kept count times all history, so a bundle names **segments** instead. A segment is an immutable file of whole records, one JSON object a line in sequence order, stored once in a directory beside the bundles named `event-segment-<sha256>`. The signed manifest lists the digest and record count of each segment the bundle needs, its total record count and the sequence it runs through, so the signature still covers every record. The format depends neither on how a backend lays out an archive nor on what the bundle's filesystem supports.
+The payload of a retired Event exists only in the [event archive](../domain-storage/#event-archive), so a bundle accounts for that too.
+Copying all of history into every bundle would be wasteful, so a bundle names **segments**: immutable files of whole records, stored once beside the bundles as `event-segment-<sha256>`.
 
-`backup.CreateWithArchive` runs after the snapshot and stops at the snapshot's latest sequence. An Event is archived before it is retired, so by then the archive holds everything the snapshot's tombstones stand for. A later record is left out because a restored daemon issues sequences after the restored log's, and that record would then share a sequence with a different new Event. A record copied but not yet retired when the snapshot was taken is included, and reads answer it from the live log.
+- **The manifest covers them.**
+  It lists each segment's digest, so a signature covers every record.
+- **A bundle writes only new records.**
+  It reuses the last bundle's segments after comparing every record with the archive, because others may be able to write to the directory, and because sequences can be issued again after a restore to an earlier point.
+  Small segments are merged, so their number stays low.
+- **A gap fails the backup.**
+  Every retired Event in the snapshot must have its record.
+  Records from after the snapshot are left out, because a restored daemon will issue those sequences to new Events.
+- **A missing segment fails the restore**, so part of history is never restored as if it were whole.
 
-A new bundle starts from the newest bundle's segments. It keeps each one whose digest holds and whose every record still equals the archive's, and writes the remaining records to one new segment, so it writes and ships only what is new. It still reads the archive and the segments it keeps, to check them. The comparison matters because the directory may be writable by others, and because after a restore to an earlier point a kept segment can hold sequences the daemon has since issued to different Events. Segments follow what was newly archived rather than months or sequence ranges, because an old Event can be retired late. Segments are merged whenever one is not more than twice the size of the next, which keeps a bundle's segments logarithmic in its records. Merged inputs stay until no bundle names them.
+To move a bundle by hand, move the segments it names with it.
 
-Create fails, publishing nothing, when any tombstone in the snapshot has no record, including when it is given no archive. `backup.Create` takes no archive, so it refuses a database that has tombstones. The daemon and `backup create` pass the state directory's archive to `CreateWithArchive`, and `backup.CreatePrior` takes it too, so an upgrade after archiving still gets its bundle. Restore looks for each segment beside the bundle, reads it once into a private copy and checks its digest. A missing segment fails the restore rather than restoring part of history. It then checks that the records are in order across the segments, stop at the snapshot, match the manifest's count and cover every tombstone, and imports them into `archive/` in the restored directory before a named database is written. To move a bundle by hand, move the segments it names with it.
-
-After each scheduled backup, `backup.PruneShared` removes the segments and [objects](#shared-artifacts) no bundle in the directory names, counting every bundle there, pre-upgrade ones included. If a manifest can't be read it removes nothing, since that bundle might need any of them. Shipping puts a bundle's segments before its files, under their own names with no manifest, so a destination never lists one as a bundle, and doesn't send a segment already there. A destination that has lost a segment no longer counts as holding the bundle, so the next shipment restores it. `backup fetch` brings the segments a bundle's authenticated manifest names back beside it, and fails if the destination lacks one. A retention rule on the destination that expires segments by age can expire one a kept bundle needs, making that bundle unfetchable until it is shipped again; [`backup prune`](#pruning-a-destination) removes only what no kept bundle names.
-
-A restore imports the records into the restored directory's own archive, or, with `target.EventArchiveLocation` (`--archive NAME --archive-location LOC`), into that archive, which must hold no Events yet and is opened and checked before anything is copied. A named archive is written only after the whole bundle has checked out against the snapshot and the database has been written, so a database refused when it is written (one sharing the archive's schema, say) leaves the archive without the bundle's Events. It is never written by a check-only restore, and a restore that fails after writing it says the archive now holds the bundle's Events, since an archive offers no way to remove them. The restored `storage.json` names it, so a daemon on shared PostgreSQL state keeps archiving into the [PostgreSQL archive](../domain-storage/#event-archive) after a restore. An in-place restore always moves an existing `archive/` into `before-restore-*`, whether or not the bundle has one, because an archive from after the bundle could hold sequences the restored log will issue again.
+After each scheduled backup, segments and [objects](#shared-artifacts) that no bundle in the directory names are removed.
+If any manifest there can't be read nothing is removed, since that bundle might need them.
 
 ## Shared artifacts
 
-Copying every artifact into every bundle would make a short `--backup-interval` cost a full copy each time, so a scheduled bundle (`backup.CreateScheduled`) names its artifacts instead. Each is an **object**: an immutable file stored once in a directory beside the bundles named `artifact-object-<sha256>`. The signed manifest lists each reference and its digest under `SharedArtifacts`, so the signature still covers the bytes.
+A scheduled bundle names its artifacts too, so a short interval costs the database and what is new.
+Each is an **object**, an immutable file stored once beside the bundles as `artifact-object-<sha256>`, and the manifest lists its digest.
 
-- **What shares.** Only scheduled bundles. `backup create` and the [pre-upgrade bundle](../recovery/#the-bundle-taken-before-an-upgrade) hold their artifacts, because they are made to be carried to another host or restored by an older binary, which refuses a manifest with a field it doesn't know.
-- **Reuse is checked.** One copy stands behind every kept bundle, so a backup hashes a held object before naming it. A damaged one is replaced from the live store, which also repairs the earlier bundles that name it. The backup still opens each artifact in the live store, so content missing there fails it as before.
-- **Restore.** Restore reads each object from beside the bundle, checking it against its digest as it imports it. A missing or damaged object fails the restore and publishes nothing. If the live store has lost that artifact too, no kept bundle naming it can be restored, which is the cost of keeping one copy. Ship bundles to a [destination](#backup-destinations) to hold a second one.
-- **Pruning and shipping.** Objects are pruned, shipped and fetched exactly as segments are: an object stays until no bundle names it, a destination isn't sent one it already holds at its size, and `backup fetch` brings back the ones an authenticated manifest names.
+- **Only scheduled bundles share.**
+  `backup create` and pre-upgrade bundles hold their own artifacts, because they are made to be carried elsewhere or restored by an older binary.
+- **Reuse is checked.**
+  One copy stands behind every kept bundle, so each backup hashes the object first, and replaces a damaged one from the live store.
+  Content missing from the live store still fails the backup.
+- **A lost object can cost every bundle that names it.**
+  A missing or damaged one fails the restore, and if the live store has lost it too, none of those bundles can be restored.
+  Keep a second copy at a [destination](#backup-destinations).
+
+Objects are pruned, shipped and fetched as segments are.
 
 ## Signing and trust
 
-The manifest holds the digest of the database and of every artifact, so an Ed25519 signature over its exact bytes authenticates the whole bundle ([`internal/backup/sign.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/backup/sign.go)). Restore acts only on the bytes it checked, so a bundle changed during a restore gains nothing: it parses the manifest bytes the signature covers, reads the database once into a private copy hashed as it is written and restores that copy (which needs room for one more copy of the database beside the destination), and imports each artifact through a check on the stream it writes. The signature is a separate `manifest.sig`, so a binary from before signing still reads a signed bundle.
+Digests catch corruption, and a signature shows who made the bundle.
+An Ed25519 signature over the manifest covers everything, since the manifest holds every digest.
+It is a separate file, so an older binary can still read a signed bundle.
 
-`open-conduit backup keygen FILE` writes a private key to an absent owner-only file and prints the public key. The operator stores the private key behind a secret reference outside the state directory and sets `settings.backup.signing_key` to that reference and `settings.backup.trust_keys` to the public key. A key kept only in the state directory would be lost with the disk.
+1. Run `open-conduit backup keygen FILE`.
+   It writes a private key to a new owner-only file and prints the public key.
+2. Keep the private key behind a secret reference outside the state directory, or it is lost with the disk.
+3. Set `settings.backup.signing_key` to that reference and `settings.backup.trust_keys` to the public key.
 
-Trust never comes from the bundle: `backup verify`, `backup restore` and `serve --restore` read the keys from the operator's config file and from `--trust-key` (`--restore-trust-key` for serve), which is how a host that has lost its config names one. A config file that exists but can't be parsed fails the command rather than turning the check off.
+**Trust never comes from the bundle.**
+The keys are read from the operator's config file and from `--trust-key` (`--restore-trust-key` for `serve --restore`), which is how a host that has lost its config names one.
+A config file that can't be parsed fails the command, so it can't turn the check off.
 
 | Bundle | Trust keys configured | No trust keys |
 | --- | --- | --- |
@@ -52,62 +139,95 @@ Trust never comes from the bundle: `backup verify`, `backup restore` and `serve 
 | Signed by another key, or the signature is wrong | refused | `unverified` |
 | No signature | refused, or `unsigned` with `--accept-unsigned` | `unsigned` |
 
-`--accept-unsigned` admits only a bundle with no signature, never one whose signature fails. The result is reported as `authenticity`. With no trust keys nothing is checked, so existing bundles and runbooks keep working and the report says the bundle is not authenticated. An in-place restore checks trust only when it will restore, so a container restarting with `serve --restore` on a bundle it already restored keeps serving after a key rotation.
+The result is reported as `authenticity`.
+`--accept-unsigned` never admits a signature that fails.
+A `serve --restore` that finds its bundle already restored checks nothing, so it keeps serving after a key rotation.
 
-A scheduled backup whose signing key can't be resolved still publishes, unsigned, and raises the `backup_signing` diagnostic until signing works again: when the disk goes, a bundle that needs `--accept-unsigned` beats no bundle. `backup create` has an operator watching, so it fails instead, and `--unsigned` publishes without the key. It resolves references without starting packages, so a package-provided scheme works for scheduled backups only.
+**A lost key doesn't cost a scheduled backup.**
+If the signing key can't be resolved the bundle is published unsigned, and the `backup_signing` diagnostic stays until signing works, because an unsigned bundle beats none when the disk goes.
+`backup create` has an operator watching, so it fails unless given `--unsigned`.
+It starts no packages, so a key behind a package's secret scheme works only for scheduled backups.
 
 ## Backup destinations
 
-A package can store bundles off the host by declaring `backup_destinations` and implementing [`extension.BackupDestination`](https://github.com/open-conduit/open-conduit/blob/main/extension/backup.go) (`Put`, `List`, `Files`, `Read`), carried over the `backup_destination.*` methods in chunks of at most `MaxChunkBytes`. An independently installed package can do this the same way as the bundled `aws-s3` type, which stores bundles in an S3 bucket with the daemon's own AWS identity. `settings.backup.destinations` names each one, with a type and that type's config, which the package validates. `conformance.RunBackup` holds a destination to the contract whatever it stores bundles in: what it puts reads back as the same bytes from any offset, a read answers no more than it was asked and says where the file ends, only a bundle holding its manifest is listed, a bundle it doesn't hold has no files, putting the same file again succeeds and putting a different one either replaces it whole or fails and keeps the first, a put whose reader fails or ends short leaves nothing, names that leave the bundle are refused, and two targets share nothing. A type declared with `prune` also implements `extension.BackupPruner` (`Stored`, `Delete`, over `backup_destination.stored` and `.delete`), and `conformance.RunBackup` then holds it to `BackupPruneCases` as well: `Stored` names every bundle and part a target holds a file under, whole or cut short, each once and dated with its newest file; `Delete` removes one file, so a bundle whose manifest goes stops being listed while its other files stay; deleting what isn't there is no error; and names that leave the bundle are refused. `aws-s3` passes both against a fake S3, and the TypeScript example `protocol/examples/shelf`, which keeps bundles in a directory, passes both under a real host.
+`settings.backup.destinations` lists places off the host that the daemon ships scheduled bundles to.
+Each has a type from a package, and that type's config.
+The bundled [`aws-s3`](../aws-extension/#backup-destination) type stores bundles in a bucket.
 
-A stored file is never meant to change, so a destination may be write-once. Shipping doesn't put a file the destination already holds at its size, shared part or bundle file alike, so a retry puts only what an earlier attempt didn't land. It puts a held path again only when it never learned whether a put landed, and a write-once destination then answers that the same file is already there. A destination that refuses to replace a file fails the put and keeps the file; one that replaces it replaces it whole. A shared part replaced with other bytes would corrupt every bundle that names it, so an operator who wants that ruled out makes the destination write-once (for `aws-s3`, with [conditional writes](../aws-extension/#backup-destination)).
+**Shipping never delays or fails a backup.**
+It runs apart from the backup, and a destination that makes no progress for 15 minutes is given up on for that attempt.
+A failure raises the `backup_destination` diagnostic, and the newest bundle is tried again after 15 minutes, or after the backup interval if that is shorter.
+Each attempt emits `backup.shipped`.
+`doctor`'s `backup_destinations` check shows each destination's latest outcome.
+If the backup directory is lost while a shipment is owed, `doctor` reports that bundle as missing until a later shipment lands everywhere.
 
-After publishing a scheduled bundle, the daemon ships it separately from the backup, so a slow or hung destination never delays the next local bundle or its pruning. Pruning leaves a bundle that is still being shipped until the next backup. The shipment puts its files to every destination: the data first, then the signature, then `manifest.json`. A file becomes visible only once all of it is stored, and a bundle counts as complete only once it holds its manifest, so one cut short is never listed. The daemon then checks that the destination holds every file at its size. A destination that makes no progress for 15 minutes is given up on for that attempt; the limit covers silence rather than the whole transfer, so a large bundle on a slow link still lands. A failure never fails the backup. It raises a `backup_destination` diagnostic naming how many files landed, records a `backup.shipped` telemetry event with the outcome, and is tried again 15 minutes later with the newest bundle (at once, if a newer one was published while it failed), skipping a destination that already holds that bundle and the parts it names at their sizes, which takes one query per stored name. A new bundle isn't there yet, which the first query settles, and its upload then asks once about each shared part. A daemon that restarts checks its newest bundle the same way. One that restarts owing a shipment and finds no scheduled bundle in its directory (the disk was lost, or starts empty) can't ship what it owed: it logs that and owes nothing more. The loss is stored with the shipment's schedule, so doctor reports each destination as missing that bundle, across restarts, until a shipment lands at every destination. Doctor's `backup_destinations` check reports each destination's latest outcome since the daemon started, and a signing key that has stopped working.
+**A bundle at a destination is complete or not listed.**
+Shared parts go first, then the bundle's data and signature, and `manifest.json` last.
+The daemon then checks that every file is there at its size.
+A file already held at its size isn't sent again, and a part the destination has lost is.
 
-`backup list DESTINATION` names a destination's complete bundles, and `backup fetch DESTINATION BUNDLE DIR` downloads one into an absent directory, which `backup restore` then takes. A destination is untrusted, so a fetch needs a trust key or an explicit `--accept-unsigned`, even though a local restore with no trust keys is allowed. It accepts only a bundle's own file names, fetches the manifest and signature first and stops there if they fail, holds each file to the size the destination stated, and verifies the whole bundle before publishing the directory.
+**Stored files never change**, so a destination can be write-once.
+Make it so if you want to rule out a shared part being replaced, which would corrupt every bundle that names it.
 
-How a destination is encrypted, versioned or locked is its owner's policy: bundles reach it as they are, so server-side encryption is configured on the bucket. The size of a bundle is not covered by its signature, so a destination can make a fetch use disk up to what it states before the verification refuses it.
+**A destination is not trusted.**
+`backup list DESTINATION` names its complete bundles, and `backup fetch DESTINATION BUNDLE DIR` downloads one, with the parts it names, for `backup restore`.
+A fetch needs a trust key or `--accept-unsigned`, checks the manifest and signature before anything else, and verifies the whole bundle before it publishes the directory.
+
+Encryption, versioning, locking and retention belong to the destination's owner.
+A rule that expires files by age can expire a part a kept bundle still needs, and that bundle can't be fetched until it is shipped again.
+
+**Writing one.**
+A package declares `backup_destinations` and implements [`extension.BackupDestination`](https://github.com/open-conduit/open-conduit/blob/main/extension/backup.go), and `extension.BackupPruner` too if it declares `prune`.
+Any package can do this as the bundled type does.
+A file must become visible only once all of it is stored.
+`conformance.RunBackup` checks an implementation.
 
 ### Pruning a destination
 
-The daemon never deletes at a destination. `backup prune DESTINATION --keep N [--keep-within DURATION] [--trust-key KEYS] [--accept-unsigned]` ([`internal/bootstrap/backupprune.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/backupprune.go)) runs offline with whatever identity the destination's package has, so an operator can give the prune a role that may delete while the daemon's can't. Which bundles to keep is the operator's choice; which parts may then go is the host's, because only it reads which parts a bundle names, so the destination is asked only to list and delete (`extension.BackupPruner`). A type not declared with `prune` is refused.
+The daemon never deletes at a destination.
+An operator does, offline, so the identity that may delete can be one the daemon doesn't have:
 
-Anyone who can write to the destination can put a bundle there, or rewrite one, and the prune may hold a delete the writer lacks. So, as with `backup fetch`, the prune needs a trust key (`settings.backup.trust_keys` or `--trust-key`) or an explicit `--accept-unsigned`, and it reads every complete bundle's `manifest.json` and `manifest.sig` and checks them before deleting anything. Only a bundle that passes counts: it can be kept, it is dated by its manifest's `CreatedAt` rather than its name, and the parts it names are protected. A bundle that fails, or whose manifest is dated after now, is left where it is, listed under `untrusted` with the reason, and protects nothing, since a fetch would refuse it too. A signature covers a manifest's bytes but not the name it is stored under, so a writer can also copy a genuine manifest and signature under another name. The prune therefore counts a manifest once: the names holding the same manifest bytes count as one bundle toward `--keep` and `--keep-within`, and are kept or removed together, so a copy can add names but never take another bundle's place. So a writer who plants bundles under later names, replays a genuine manifest, or rewrites a kept bundle's manifest to name nothing, gains no say over which bundles go. With `--accept-unsigned` an unsigned bundle passes, so a writer can again plant one; it is the same trade a fetch makes. A manifest that passes but that this binary can't read (one from a newer release, say) might need any part, so the prune stops there and removes nothing.
+```sh
+open-conduit backup prune DESTINATION --keep N [--keep-within DURATION] [--trust-key KEYS] [--accept-unsigned]
+```
 
-It keeps the newest N passing scheduled bundles (`conduit-<UTC time>`), and any made within `--keep-within`, and every passing complete bundle that isn't a scheduled one. It then removes each other passing scheduled bundle with its `manifest.json` first, so a bundle is never listed whole while its parts go, lists the complete bundles again and checks any a shipment finished meanwhile, and finally removes every stored segment and object that no kept bundle names, and every scheduled bundle cut short. A shipment puts a bundle's parts before its manifest, so what a shipment in flight has put is named by no bundle yet: a part or a bundle cut short is removed only once nothing has been stored under it for 24 hours. A part a pruned bundle shared with a bundle whose shipment is still in flight, and that no kept bundle names, can still go; the bundle being shipped is newer than every kept one, so this needs an artifact or segment that was dropped and then named again, and the next shipment of a bundle that names it puts it back. Every delete may be repeated, so a prune cut short is run again. Names the host doesn't put there are left alone. It prints the bundles kept, removed and untrusted, the number of parts removed and the number left because something was stored under them recently.
+It keeps the newest N scheduled bundles, any made within `--keep-within`, and every complete bundle that isn't a scheduled one.
+It removes the other scheduled bundles, manifest first, then the shared parts no kept bundle names and scheduled bundles cut short.
+The type must be declared with `prune`.
+
+**Someone who can write to the destination gains no say over what goes.**
+Like a fetch, a prune needs a trust key or `--accept-unsigned`, and it checks every manifest before deleting anything:
+
+- Only a bundle that passes counts, dated by its manifest and not its name.
+- One that fails, or is dated in the future, is left where it is, listed under `untrusted`, and protects nothing.
+- Copies of one manifest under several names count as one bundle.
+- With `--accept-unsigned` an unsigned bundle passes, so a writer could plant one.
+
+A trusted manifest this binary can't read might need any part, so the prune stops and removes nothing.
+
+**A shipment in flight is left alone.**
+A part no bundle names, or a bundle cut short, goes only once nothing has been stored under it for 24 hours.
+In a rare case an older part that only the bundle in flight names again can still go, and the next shipment that names it puts it back.
+
+A prune that is cut short can be run again.
 
 ## Limits
 
-Digests detect corruption and incomplete copies. A signature proves a trusted key made the bundle, but not that it is the newest: someone able to write where bundles are kept can put back an older genuine bundle. Bundles are not encrypted. Keep bundles owner-only because snapshots contain private Work/Event/configuration and executor continuity. Backups require a compatible schema/build. The live state they read must be on a local or block disk ([`internal/localfs`](https://github.com/open-conduit/open-conduit/tree/main/internal/localfs) refuses anything else). A bundle's destination may be a network mount, because a bundle has one writer and digests that detect a bad copy, but it is still a SQLite file plus renames and directory syncs, so its durability is that mount's and doctor's `filesystem` check warns about it. Power-loss guarantees depend on the filesystem and storage honoring flushes. Restore neither adopts a surviving external process nor authorizes a second scope owner; those remain runtime recovery responsibilities.
+- **A signature doesn't prove a bundle is the newest.**
+  Someone who can write where bundles are kept can put back an older genuine one.
+- **Bundles are not encrypted.**
+  They hold private Work, Events, config and executor continuity, so keep them owner-only.
+- **A destination can waste disk during a fetch**, because a file's size isn't covered by the signature until the bundle is verified.
+- **A bundle on a network mount is only as durable as the mount.**
+  It is allowed, because a bundle has one writer and digests that catch a bad copy, and `doctor`'s `filesystem` check warns about it.
+  The live state must be on a local or block disk.
+- **Surviving power loss depends on the filesystem and storage honouring flushes.**
 
 ## Operator commands
 
-`open-conduit backup create DEST [--unsigned]`, `backup verify BUNDLE` and `backup restore BUNDLE (--to DIR | --in-place) [--database-backend NAME] [--database-location LOC [--database-password-command PATH [--database-password-arg ARG]... | --database-password-file PATH]] [--archive NAME --archive-location LOC [--archive-password-command PATH [--archive-password-arg ARG]... | --archive-password-file PATH]] [--artifacts NAME --artifacts-location LOC [--artifacts-command PATH [--artifacts-arg ARG]...]] [--trust-key KEYS] [--accept-unsigned]` run offline under the state directory's daemon lock ([`internal/bootstrap/state.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/state.go)). `--in-place` ([`restore_inplace.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/restore_inplace.go)) calls `backup.Restore` with a stage inside the daemon's own state directory as the destination, so the swap that follows renames on one filesystem. Under the lock it first removes stages earlier restores left before their swap began, and refuses to move the daemon off a database, artifact store or event archive its `storage.json` names outside the directory unless the operator names the new one. It then completes the stage (fresh token, `restored.json` with the bundle's database digest), journals the swap, moves the replaced items into `before-restore-*`, renames the staged ones in, removes the toolbelt run directories of executions the restored database doesn't know (`management.ForgetRuns`) and runs `state check`. A journal left by a swap that stopped makes the daemon and the other offline commands refuse the directory until the restore is run again, which finishes it. `serve --restore BUNDLE` runs the same restore before serving, skipping it when `restored.json` already names the bundle ([recovery](../recovery/#restoring-after-a-bad-release-or-lost-state)). A restore also revokes the bundle's operator credential and writes a fresh `private/operator.token` through the locked local reset (`auth recover`). It then reads the restored generation (`management.StoredGeneration`) and validates it as `management.OpenConfig` will at start, against the packages installed beside the config file (`--config FILE`, default the operator's), through the same helper `config check` uses. It reports the generation as `config_generation` and every diagnostic under `config_problems` (path, code, message), packages that couldn't start included; a check that can't run is one problem, `unchecked`. The report changes nothing. A generation with problems is one the daemon won't start from: it adopts a config file that validates over it, and otherwise refuses to start ([recovery](../recovery/#restoring-after-a-bad-release-or-lost-state)). `backup.Inspect` reads a manifest without verifying its bytes.
+`backup create`, `backup verify` and `backup restore` need the daemon stopped and take the state directory's lock.
+`backup list`, `backup fetch` and `backup prune` only reach a destination.
+`serve --restore BUNDLE` restores in place before serving, once for each bundle ([in a container](../recovery/#in-a-container)).
+`POST /v1/backups` asks a running daemon for a scheduled bundle now.
 
-The running daemon also calls `backup.CreateScheduled` on a schedule ([`internal/bootstrap/autobackup.go`](https://github.com/open-conduit/open-conduit/blob/main/internal/bootstrap/autobackup.go)), without stopping: every `--backup-interval` (default 24h) it publishes `conduit-<UTC time>` into `--backup-dir` (default `<data-dir>/backups`) and removes the oldest such bundles beyond `--backups-kept` (default 7). It takes one the same way when [asked to](../recovery/#scheduled-backups) (`POST /v1/backups`). The [recovery](../recovery/#scheduled-backups) page has the details and the restore runbook.
-
-Before its first start on a newer record format or schema, the daemon also calls `backup.CreatePrior` on the storage contract's `Backend.OpenPrior`, which holds the state as the older binary left it and snapshots it without writing. It commits no retention hold, because a hold is a write and the state directory's lock already keeps the sweep from running. The bundle is verified (`target.CheckOnly`), published as `pre-upgrade-<UTC time>` outside the rotating set, and labelled in the manifest's `Build` (`<build> pre-upgrade records=N schema=N from=<build>`), which `backup.Inspect` parses. The label isn't a new manifest field because binaries already released decode manifests strictly and would refuse the bundle made for them ([recovery](../recovery/#the-bundle-taken-before-an-upgrade)).
-
-Every other bundle names its record format the same way, as `<build> records=N` in `Build`, which `backup.Inspect` reads back as `Records`. `backup verify` and `backup restore` compare it with the backend's `Writes` once the manifest has passed trust, and refuse a bundle from a newer format (`stored records are newer than this binary writes`) before a stage is made or a byte is copied. A bundle from before this names no format, and is left to the backend's own check when the restored state is opened.
-
-## Evidence
-
-`go test -race ./internal/backup` exercises captured correlation/timer/history/content, exclusion of later live changes, lease fencing, existing-destination refusal, manifest/database/artifact corruption, missing-reference rejection, refusal of an omission on an unexpired Execution, a retention hold committed before the snapshot and held through every read then released (published or not), refusal without a hold, and a copy stopped by a failed renewal. `TestRestoreReportsTheConfigAndWhatItNeeds` restores a bundle onto a host with no config file and no packages, and checks that the restore reports the generation, the connection type nothing provides, and a diagnostic of another kind (a generation altered so a scope's parent is gone), with a generation that validates as its negative control. `TestTrustPolicy` covers every row of the signing table, `TestRestoreRefusesAForgedBundle` re-signs a bundle with another key, with the genuine bundle as its negative control, `TestRestoreUsesTheBytesItChecked` swaps the database for a forged one after the digest check and finds the genuine state restored, and `TestBundleTrustThroughTheCommands` runs signing, a rotated key and a stripped signature through the operator commands. `TestScheduledBundleIsShippedManifestLast` and `TestFailedShipmentIsReportedAndRetried` cover shipping, a failure that lands nothing listed, and the retry. `TestHungDestinationDoesNotStopBackups` keeps publishing and pruning while a destination never answers, keeps the in-flight bundle, and gives up on the stalled call. `TestFetchAuthenticatesTheBundle` refuses a fetch with no trust key, with the wrong key before the database is read and with a swapped database, with the genuine bundle as its negative control, and `TestFetchRefusesWhatADestinationCantMean` refuses paths outside a bundle. `TestS3PutListReadRoundTrip` runs the `aws-s3` type against a fake S3 that checks every request's signature and body digest. `TestRestoreInPlace` restores into a state directory with a later timeline: the replaced database and token are moved aside intact, the run directory of the execution the bundle doesn't know is removed and the bundle's kept, the executor's and extension's private state is reported and kept, the token is fresh and the check passes; `serve --restore`'s once leaves the directory alone and an explicit restore (the negative control) restores again. `TestRestoreInPlaceFinishesAnInterruptedSwap` stops a swap after its first move, checks that the directory is refused, and finishes it without a second restore. `TestRestoreInPlaceKeepsAnExternalStore` refuses to move a directory off an external artifact store unasked, with `--artifacts files` as its negative control, and refuses a database outside the directory. `TestRestoreConvertsIntoAnotherBackend` restores a SQLite bundle into SQLite under another name, so the restore goes through `Dump` and `Import`: it checks one import, a stored revision kept, the lease fenced and the named backend recorded, and it refuses a target that can't import, an unknown backend, a source that can't dump and a location that holds state. Skipping the conversion is its negative control. Under `make test-postgres`, `TestRestoreConvertsSQLiteStateOntoPostgres` (in `internal/bootstrap`) moves a SQLite daemon's bundle onto PostgreSQL into a new directory and in place, refuses it without a location and into a schema that holds state, and restores a bundle of the result back into SQLite. `TestRestorePasswordBindsTheBackendRestoredInto` binds a password source to the PostgreSQL target and not the SQLite source. `TestRestoreInPlaceClearsStaleStages` removes and reports the stages killed restores left. `TestNewerBundleIsRefusedBeforeAnythingIsCopied` refuses a bundle from a newer record format from its manifest and leaves nothing beside the destination, with the binary that wrote it restoring the same bundle as its negative control. `TestBundleCarriesTheArchiveThroughTheSnapshot` restores a retired Event's whole record and leaves out one past the snapshot. `TestBundlesShareTheirSegments` writes only new records and restores each bundle whole, `TestSegmentsStayFewAsBackupsAccumulate` bounds the segments a restore reads, `TestASegmentTheArchiveNoLongerMatchesIsNotReused` and `TestADamagedSegmentIsWrittenAgain` refuse to vouch for a stale or damaged segment, `TestRestoreRefusesASegmentItCannotTrust` refuses a missing segment and a digest that is a path, and `TestPruneKeepsWhatABundleNames` keeps every named segment and removes nothing past an unreadable manifest. `TestBackupRefusesTombstonesItCannotBack` refuses a snapshot with no archive or an archive missing the record, `TestBackupRefusesAnArchiveThatMissesATombstoneMidway` refuses a gap before later records and a different Event at the tombstone's sequence, `TestUpgradeBundleOfAStoreFromBeforeTombstones` still makes the upgrade bundle of a database with no tombstone table, and `TestRestoreRefusesABundleWhoseArchiveDoesNotStandUp` refuses an altered archive, one removed from the manifest, one from another snapshot and a target with nowhere to put it. `TestRestoreInPlaceCommands` (in `internal/cli`) covers the flags, a `serve --restore` that doesn't serve after a failed restore or check, and `service install` refusing `--restore`. `TestShellRetentionReleasesRunDirectories` runs the retention sweep on real shell attempts, then backs up and restores, with the expired attempt's references omitted. SQLite and artifact suites separately exercise process kill/reopen and transaction/publication fault boundaries. No composed-daemon drill exercises the offline commands since `TestDaemonMigrationRehearsal` went with the migrator in [#413](https://github.com/open-conduit/open-conduit/pull/413).
-
-`TestScheduledBundlesShareTheirArtifacts` proves a later bundle reuses an object and each bundle restores its own artifacts. `TestDamagedObjectIsRefusedAndReplaced` has a damaged and a missing object as its negative controls. `TestShipmentSendsOnlyNewArtifacts` ships two bundles, checks only the new object is sent, and fetches one back.
-
-## History
-
-:::note
-These notes record how this part was built and the evidence gathered at each stage. They describe the code at the time; the sections above describe current behaviour.
-:::
-
-- Ticket 02-01 implemented backup composition alongside SQLite and artifacts as backend APIs and tested bundle mechanics. Operator commands and recovery runbooks were left to 06-02, and instance credentials/config were left to later bootstrap work.
-- Ticket 06-02 added the `open-conduit backup` commands, the restore-time operator credential reset, the [recovery](../recovery/) runbooks and `TestDaemonMigrationRehearsal`.
-- Until [#352](https://github.com/open-conduit/open-conduit/issues/352), bundles were made only by the offline `backup create`; the daemon now makes them on a schedule while it runs.
-- Until [#37](https://github.com/open-conduit/open-conduit/issues/37), `Create` copied every reference, so a backup failed with "not found" once the retention sweep had released any attempt's content. Expired references are now recorded as omitted.
-- Until [#774](https://github.com/open-conduit/open-conduit/issues/774), `Create` pinned the file artifact store with an in-process lock while it copied, and retention and collection waited for the backup to end; a hold in coordination replaced it, and `Create` and `Restore` take any artifact store.
-- Until [#700](https://github.com/open-conduit/open-conduit/issues/700), a restore only wrote a new directory, and putting it back where the daemon ran was a manual swap of the database, its side files, the artifacts and the token.
-- Until [#699](https://github.com/open-conduit/open-conduit/issues/699), these pages said a bundle held no config, and a restore didn't say which packages its generation needed.
-- Until [#698](https://github.com/open-conduit/open-conduit/issues/698), digests were the only check on a bundle, and any self-consistent bundle restored; and bundles stayed on the host unless the operator built a job to copy them.
-- Until [#767](https://github.com/open-conduit/open-conduit/issues/767), `Create` and `Restore` took the SQLite store and called SQLite's backup and restore directly; they now work over the storage lifecycle contract, and the manifest names a non-default backend.
+The [command reference](../../reference/cli/#open-conduit-backup) lists every flag.
