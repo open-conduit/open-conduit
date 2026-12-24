@@ -75,7 +75,8 @@ Doctor reports a webhook that couldn't be set, as `hook_permission_denied` when 
 
 - `linear`, `jira` and `bitbucket` report registration, rate limits, projection and webhooks.
   With `--check-secrets`, `linear-auth`, `jira-auth` and `bitbucket-auth` sign in.
-- A changed entry reports `restart_required` until the daemon restarts.
+- An entry that is removed, renamed, moved to another scope or given another `namespace` takes effect at the apply.
+  Any other change to an entry reports `restart_required` until the daemon restarts.
 - `serve --dry-run` makes these integrations write nothing, and report `dry_run`.
 
 ## Linear

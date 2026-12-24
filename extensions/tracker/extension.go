@@ -64,6 +64,9 @@ type source struct {
 	service   Service
 	ingress   *Ingress
 	projector *Projector
+	// projection is the last projection pass's code, and cause why the pass
+	// failed when that wasn't the tracker's answer (inproc.HostAnswer).
+	projection, cause string
 }
 
 // Extension is one tracker type's in-process extension.
@@ -73,7 +76,7 @@ type Extension struct {
 	tools *Tools
 
 	mu      sync.Mutex
-	sources map[string]*source // by namespace, for the daemon's lifetime
+	sources map[string]*source // by namespace, the entries the applied config names
 	failed  map[string]string  // registration failure code by namespace
 	public  string
 	hooks   Hooks
@@ -165,11 +168,17 @@ func (x *Extension) report(task, code string) {
 	}
 }
 
-// Configure registers every enabled scope's entry not yet registered.
-// Registrations are immutable for one runtime instance: a changed entry
-// reports restart_required.
+// Configure makes the registered entries those the config names. It lets go
+// of one the config no longer names, or now names in another scope or for
+// another namespace: the host refuses this extension a scope the config
+// doesn't have, so every pass over an entry kept there would fail. Then it
+// registers every enabled scope's entry not yet registered. A registration is
+// immutable, so an entry changed in any other way reports restart_required.
 func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
-	var restart []string
+	type key struct{ namespace, name string }
+	named, namespaces := map[key]bool{}, map[string]bool{}
+	var entries []protocol.ConfigEntry
+	var of []string // each entry's namespace
 	for _, e := range p.Entries {
 		if e.Type != x.k.Type {
 			continue
@@ -180,17 +189,34 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		if json.Unmarshal(e.Config, &common) != nil || common.Scope != e.ScopeID || x.k.ValidateExtension(e.Config, e.Secrets) != nil {
 			continue
 		}
+		named[key{common.Namespace, x.entryName(e)}], namespaces[common.Namespace] = true, true
+		entries, of = append(entries, e), append(of, common.Namespace)
+	}
+	x.mu.Lock()
+	for ns, s := range x.sources {
+		if !named[key{ns, s.name}] {
+			delete(x.sources, ns)
+		}
+	}
+	for ns := range x.failed {
+		if !namespaces[ns] {
+			delete(x.failed, ns)
+		}
+	}
+	x.hooks.Keep(namespaces)
+	x.mu.Unlock()
+	restart := false
+	for i, e := range entries {
+		ns := of[i]
 		x.mu.Lock()
-		prev, ok := x.sources[common.Namespace]
+		prev, ok := x.sources[ns]
 		x.mu.Unlock()
 		if ok {
-			if string(prev.config) != string(e.Config) {
-				restart = append(restart, common.Namespace)
-			}
+			restart = restart || string(prev.config) != string(e.Config)
 			continue
 		}
 		code := ""
-		if err := x.add(e, common.Namespace); err != nil {
+		if err := x.add(e, ns); err != nil {
 			var named CodeError
 			if code = ErrorCode(err); errors.As(err, &named) {
 				code = string(named)
@@ -198,9 +224,9 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 		}
 		x.mu.Lock()
 		if code != "" {
-			x.failed[common.Namespace] = code
+			x.failed[ns] = code
 		} else {
-			delete(x.failed, common.Namespace)
+			delete(x.failed, ns)
 		}
 		x.mu.Unlock()
 	}
@@ -212,13 +238,18 @@ func (x *Extension) Configure(ctx context.Context, p protocol.ConfigureParams) {
 	}
 	x.mu.Unlock()
 	code := ""
-	if len(restart) > 0 {
+	if restart {
 		code = "restart_required"
 	} else if len(failed) > 0 {
 		sort.Strings(failed)
 		code = failed[0]
 	}
 	x.report("register", code)
+}
+
+// entryName is the registration name of e's source, and its webhook's path.
+func (x *Extension) entryName(e protocol.ConfigEntry) string {
+	return x.k.Type + "/" + e.ScopeID + "/" + e.Name
 }
 
 func (x *Extension) add(e protocol.ConfigEntry, ns string) error {
@@ -241,7 +272,7 @@ func (x *Extension) add(e protocol.ConfigEntry, ns string) error {
 	if err != nil {
 		return err
 	}
-	src := &source{name: x.k.Type + "/" + e.ScopeID + "/" + e.Name, scope: scope, config: append(json.RawMessage(nil), e.Config...),
+	src := &source{name: x.entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...),
 		settings: settings, service: service, ingress: NewIngress(settings, service, x.now, IngressOptions{Store: x.h.Store}), projector: projector}
 	x.mu.Lock()
 	x.sources[ns] = src
@@ -330,23 +361,32 @@ func (x *Extension) project(ctx context.Context) error {
 			break
 		}
 		res, err := s.projector.Converge(ctx, passLimit)
-		code := strings.Join(res.Codes, ",")
-		if err != nil && code == "" {
-			code = ErrorCode(err)
-		}
-		if ctx.Err() == nil {
-			x.hooks.SetProjection(s.settings.Namespace, code)
+		code, cause := strings.Join(res.Codes, ","), inproc.HostAnswer(err)
+		if err != nil && code == "" && ctx.Err() == nil {
+			if code = ErrorCode(err); code == unknownFailure && cause == "" {
+				cause = inproc.InLog
+			}
+			if x.h.Log != nil {
+				x.h.Log.Warn(x.k.Type+" projection failed", "name", s.name, "code", code, "error", err.Error())
+			}
 		}
 		x.mu.Lock()
+		if ctx.Err() == nil {
+			s.projection, s.cause = code, cause
+		}
 		x.next = k + 1
 		x.mu.Unlock()
 	}
+	// An apply during the pass may have let go of an entry it covered.
+	sources = x.list()
 	var codes []string
+	x.mu.Lock()
 	for _, s := range sources {
-		if c := x.hooks.Projection(s.settings.Namespace); c != "" {
-			codes = append(codes, c)
+		if s.projection != "" {
+			codes = append(codes, s.projection)
 		}
 	}
+	x.mu.Unlock()
 	x.report("projection", strings.Join(codes, ","))
 	return nil
 }
@@ -368,7 +408,13 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		existing := x.hooks.ID(s.settings.Namespace)
 		id, c := x.ensureHook(cx, s, target, existing)
 		cancel()
-		x.hooks.Set(s.settings.Namespace, target, id, c, x.now())
+		x.mu.Lock()
+		// An entry an apply moved meanwhile re-points this hook; one it
+		// removed leaves none behind.
+		if x.sources[s.settings.Namespace] != nil {
+			x.hooks.Set(s.settings.Namespace, target, id, c, x.now())
+		}
+		x.mu.Unlock()
 		if c != "ok" && c != "dry_run" {
 			code = c
 		}
@@ -443,9 +489,16 @@ func (x *Extension) check(context.Context, protocol.CheckConfig) inproc.CheckRes
 				notes = append(notes, "rate limited until "+until.UTC().Format(time.RFC3339))
 			}
 		}
-		if code := x.hooks.Projection(s.settings.Namespace); code != "" {
+		x.mu.Lock()
+		code, cause := s.projection, s.cause
+		x.mu.Unlock()
+		if code != "" {
 			Raise(&check, inproc.CheckWarn, "projection_failing")
-			notes = append(notes, "projection "+code)
+			note := "projection " + code
+			if cause != "" {
+				note += " (" + cause + ")"
+			}
+			notes = append(notes, note)
 		}
 		notes = append(notes, x.hooks.Item(&check, s.settings.Namespace, s.name, s.settings.WebhookSecret != "", s.settings.ManageWebhook))
 		if x.h.DryRun || s.settings.Projection.DryRun {
@@ -503,12 +556,11 @@ func Raise(check *inproc.CheckResult, status, code string) {
 	}
 }
 
-// Hooks is the state of an extension's managed service webhooks and its
-// projection codes, by entry namespace.
+// Hooks is the state of an extension's managed service webhooks, by entry
+// namespace.
 type Hooks struct {
-	mu         sync.Mutex
-	hooks      map[string]*hook
-	projection map[string]string
+	mu    sync.Mutex
+	hooks map[string]*hook
 }
 
 type hook struct {
@@ -548,21 +600,17 @@ func (h *Hooks) Set(ns, url, id, code string, now time.Time) {
 	h.hooks[ns] = st
 }
 
-// SetProjection records a namespace's last projection code.
-func (h *Hooks) SetProjection(ns, code string) {
+// Keep forgets the hook of every namespace the config no longer names. An
+// entry moved under its namespace keeps its hook, which is then due at the
+// entry's new URL.
+func (h *Hooks) Keep(namespaces map[string]bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.projection == nil {
-		h.projection = map[string]string{}
+	for ns := range h.hooks {
+		if !namespaces[ns] {
+			delete(h.hooks, ns)
+		}
 	}
-	h.projection[ns] = code
-}
-
-// Projection is a namespace's last projection code.
-func (h *Hooks) Projection(ns string) string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.projection[ns]
 }
 
 // Item is a doctor note on an entry's webhook, warning check on a failed

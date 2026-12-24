@@ -359,5 +359,8 @@ func ErrorCode(err error) string {
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		return "timeout"
 	}
-	return "failed"
+	return unknownFailure
 }
+
+// unknownFailure is ErrorCode's code for an error it doesn't know.
+const unknownFailure = "failed"

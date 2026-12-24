@@ -40,7 +40,7 @@ type Extension struct {
 	tools *Tools
 
 	mu      sync.Mutex
-	sources map[string]*source // by namespace, for the daemon's lifetime
+	sources map[string]*source // by namespace, the entries the applied config names
 	failed  map[string]string
 	public  string
 	hooks   tracker.Hooks
@@ -122,10 +122,16 @@ func (x *Extension) report(task, code string) {
 	}
 }
 
-// Configure registers every enabled scope's entry not yet registered; a
-// changed entry reports restart_required.
+// Configure makes the registered entries those the config names. It lets go
+// of one the config no longer names, or now names in another scope or for
+// another namespace, since the host refuses this extension a scope the config
+// doesn't have. Then it registers every enabled scope's entry not yet
+// registered. An entry changed in any other way reports restart_required.
 func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
-	restart := false
+	type key struct{ namespace, name string }
+	named, namespaces := map[key]bool{}, map[string]bool{}
+	var entries []protocol.ConfigEntry
+	var settings []Settings // each entry's
 	for _, e := range p.Entries {
 		if e.Type != Type {
 			continue
@@ -134,6 +140,25 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 		if err != nil || st.Scope != e.ScopeID {
 			continue
 		}
+		named[key{st.Namespace, entryName(e)}], namespaces[st.Namespace] = true, true
+		entries, settings = append(entries, e), append(settings, st)
+	}
+	x.mu.Lock()
+	for ns, s := range x.sources {
+		if !named[key{ns, s.name}] {
+			delete(x.sources, ns)
+		}
+	}
+	for ns := range x.failed {
+		if !namespaces[ns] {
+			delete(x.failed, ns)
+		}
+	}
+	x.hooks.Keep(namespaces)
+	x.mu.Unlock()
+	restart := false
+	for i, e := range entries {
+		st := settings[i]
 		x.mu.Lock()
 		prev, ok := x.sources[st.Namespace]
 		x.mu.Unlock()
@@ -173,6 +198,9 @@ func (x *Extension) Configure(_ context.Context, p protocol.ConfigureParams) {
 	x.report("register", code)
 }
 
+// entryName is the registration name of e's source, and its webhook's path.
+func entryName(e protocol.ConfigEntry) string { return Type + "/" + e.ScopeID + "/" + e.Name }
+
 func (x *Extension) add(e protocol.ConfigEntry, st Settings) error {
 	if e.Connection == nil {
 		return tracker.CodeError(Type + "_connection_required")
@@ -197,7 +225,7 @@ func (x *Extension) add(e protocol.ConfigEntry, st Settings) error {
 	if ns := st.TrackerNS; ns != "" {
 		gens = StoreGenerations(x.h.Store, scope, ns, x.now)
 	}
-	s := &source{name: Type + "/" + e.ScopeID + "/" + e.Name, scope: scope, config: append(json.RawMessage(nil), e.Config...),
+	s := &source{name: entryName(e), scope: scope, config: append(json.RawMessage(nil), e.Config...),
 		src:     Source{Settings: st, Client: client, Outbox: NewOutbox(x.h.Store, st, x.now)},
 		ingress: NewIngress(st, client, x.now, IngressOptions{Generations: gens})}
 	x.mu.Lock()
@@ -294,7 +322,13 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 			}
 		}
 		cancel()
-		x.hooks.Set(st.Namespace, target, id, c, x.now())
+		x.mu.Lock()
+		// An entry an apply moved meanwhile re-points this hook; one it
+		// removed leaves none behind.
+		if x.sources[st.Namespace] != nil {
+			x.hooks.Set(st.Namespace, target, id, c, x.now())
+		}
+		x.mu.Unlock()
 		if c != "ok" && c != "dry_run" {
 			code = c
 		}
