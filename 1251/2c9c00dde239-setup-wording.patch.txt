@@ -1,0 +1,189 @@
+From 90c350b2b87812df36f6b97acf321e36b8c63b16 Mon Sep 17 00:00:00 2001
+From: "openconduit-bot[bot]"
+ <350813702+openconduit-bot[bot]@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 04:10:05 +0000
+Subject: [PATCH] fix: say what the assistant can change in words a new user
+ understands
+
+A session's page no longer says the assistant "has no shell" and that
+nothing it says changes the configuration, which was untrue. With nothing
+extra turned on, it says the assistant suggests changes and nothing changes
+until they are approved and applied. With a grant, it makes no such promise
+and shows the extra access given.
+
+A session with no messages yet has no conversation panel, so nothing is
+drawn beside the conversation in its place.
+
+Part of open-conduit/open-conduit#1251.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ daemon_session_test.go |  2 +-
+ init.go                |  2 +-
+ page.go                | 42 ++++++++++++++++++++++++++----------------
+ page_test.go           | 34 ++++++++++++++++++++++++++--------
+ 4 files changed, 54 insertions(+), 26 deletions(-)
+
+diff --git a/daemon_session_test.go b/daemon_session_test.go
+index 07a9002..0e467f9 100644
+--- a/daemon_session_test.go
++++ b/daemon_session_test.go
+@@ -183,7 +183,7 @@ func TestDaemonSetupSession(t *testing.T) {
+ 	if q := messages[1]; q.Label != "Assistant asks" || q.Text != "Which repository?" || strings.Join(q.Choices, ",") != "octo/widgets,octo/gadgets" || q.Chosen != "" {
+ 		t.Fatalf("the question: %s", mustJSONString(q))
+ 	}
+-	if got := mustJSONString(panels[1].Sections); !strings.Contains(got, `{"name":"Model","value":"sonnet"}`) || !strings.Contains(got, `{"name":"Access","value":"A shell"}`) {
++	if got := mustJSONString(panels[1].Sections); !strings.Contains(got, `{"name":"Model","value":"sonnet"}`) || !strings.Contains(got, `{"name":"Extra access","value":"A shell"}`) {
+ 		t.Fatalf("the session's panel: %s", got)
+ 	}
+ 
+diff --git a/init.go b/init.go
+index dbb2ab8..fc07b79 100644
+--- a/init.go
++++ b/init.go
+@@ -30,7 +30,7 @@ const ModelSecret = "anthropic-api-key"
+ // value not stored yet fails only a session that took it.
+ func DefaultGrants() []any {
+ 	return []any{
+-		map[string]any{"name": "shell", "label": "A shell: run commands and read and edit files on this machine",
++		map[string]any{"name": "shell", "label": "Run commands, and read and edit files, on this machine",
+ 			"operations": []string{}, "config": map[string]any{"builtin_tools": []string{"Bash", "Read", "Edit", "Write", "Glob", "Grep"}}},
+ 		map[string]any{"name": "connectors", "label": "Your MCP servers and claude.ai connectors",
+ 			"operations": []string{}, "config": map[string]any{"strict_mcp": false}},
+diff --git a/page.go b/page.go
+index 04d439e..39e6492 100644
+--- a/page.go
++++ b/page.go
+@@ -15,8 +15,8 @@ import (
+ 
+ // The Setup page (open-conduit/open-conduit#242) is core's generic extension page: setup only
+ // declares it, and draws a session as panels. The conversation panel is
+-// the session's Events as messages; the session panel is what the operator
+-// chose at the start. Core reviews the change set from ConfigCandidate.
++// the session's Events as messages; the session panel is what its assistant
++// can do and what the operator chose at the start. Core reviews the change set from ConfigCandidate.
+ 
+ // PageID is the Setup page's ID, and its path under /pages/.
+ const PageID = "setup"
+@@ -35,7 +35,7 @@ func (*Extension) Pages() []extension.Page {
+ 	return []extension.Page{{
+ 		ID:       PageID,
+ 		Title:    "Setup",
+-		Summary:  "A Claude Code session running Open Conduit's setup playbook looks at this machine, explains what it finds and asks what you want. It builds on what's there and never removes anything you didn't ask it to; nothing changes until you apply the changes you approve.",
++		Summary:  "An assistant looks at what is set up on this machine, explains what it finds and asks what you want. It then suggests changes to your configuration, and each takes effect only when you approve and apply it.",
+ 		Entry:    Type,
+ 		WorkKind: WorkKind,
+ 		Start:    ActionStart,
+@@ -71,20 +71,30 @@ func (a Actions) Panels(ctx context.Context, t extension.ActionTarget) ([]extens
+ 		_ = json.Unmarshal(w.Context.Data, &s)
+ 	}
+ 	labels := grantLabels(s.Grants, Grants(t.Scope))
+-	lead := "It has no shell: it only talks and asks here, and nothing it says changes your configuration."
+-	if len(labels) > 0 {
+-		lead = "You gave it more than talking for this session: " + strings.Join(labels, "; ") + "."
++	var out []extension.Panel
++	// A panel is a conversation by its messages: with none yet it would be
++	// drawn as one more panel beside it.
++	if msgs := Conversation(events); len(msgs) > 0 {
++		out = append(out, extension.Panel{ID: PanelConversation, Title: "Conversation", Sections: []extension.PanelSection{{Messages: msgs}}})
+ 	}
+-	convo := extension.Panel{ID: PanelConversation, Title: "Conversation", Sections: []extension.PanelSection{{Text: lead, Messages: Conversation(events)}}}
+-	access := "Talking only"
+-	if len(labels) > 0 {
+-		access = strings.Join(labels, "; ")
++	return append(out, assistantPanel(s.Model, labels)), nil
++}
++
++// assistantPanel says what the session's assistant can do. The promise that
++// it changes nothing itself holds only for a session with no grant: a grant
++// may let it act directly (run commands, use a connector), so then the panel
++// names what was given instead.
++func assistantPanel(model string, granted []string) extension.Panel {
++	var sec extension.PanelSection
++	if model != "" {
++		sec.Fields = append(sec.Fields, extension.PanelField{Name: "Model", Value: cut(model)})
+ 	}
+-	session := extension.Panel{ID: PanelSession, Title: "Model and access", Sections: []extension.PanelSection{{Fields: []extension.PanelField{{Name: "Access", Value: cut(access)}}}}}
+-	if s.Model != "" {
+-		session.Sections[0].Fields = append([]extension.PanelField{{Name: "Model", Value: cut(s.Model)}}, session.Sections[0].Fields...)
++	if len(granted) > 0 {
++		sec.Fields = append(sec.Fields, extension.PanelField{Name: "Extra access", Value: cut(strings.Join(granted, "; "))})
++	} else {
++		sec.Text = "The assistant suggests changes. Nothing changes until you approve and apply them."
+ 	}
+-	return []extension.Panel{convo, session}, nil
++	return extension.Panel{ID: PanelSession, Title: "Assistant", Sections: []extension.PanelSection{sec}}
+ }
+ 
+ // scopePanels say, on a scope with no open session, which secrets to store
+@@ -182,9 +192,9 @@ func Conversation(events []domain.AcceptedEvent) []extension.PanelMessage {
+ 			if !ok {
+ 				continue
+ 			}
+-			m.From, m.Label, m.Text = extension.MessageNote, "Change set", line
++			m.From, m.Label, m.Text = extension.MessageNote, "Changes", line
+ 			if e.Type == TypeProbe {
+-				m.Label = "Probe"
++				m.Label = "Check"
+ 			}
+ 		}
+ 		m.Text = clipText(m.Text)
+diff --git a/page_test.go b/page_test.go
+index 2f71017..53f953c 100644
+--- a/page_test.go
++++ b/page_test.go
+@@ -52,18 +52,18 @@ func TestConversation(t *testing.T) {
+ 		{extension.MessageOperator, "", "Let the Slack agent open PRs."},
+ 		{extension.MessageAgent, "Assistant", "Claude Code is **signed in**."},
+ 		{extension.MessageOperator, "", "hello\nthere\nnow"},
+-		{extension.MessageNote, "Probe", "The assistant ran gh auth status: which logins you have"},
++		{extension.MessageNote, "Check", "The assistant ran gh auth status: which logins you have"},
+ 		{extension.MessageAgent, "Assistant asks", "Which repository?\n\nBoth are checked out."},
+ 		{extension.MessageOperator, "", "dotfiles"},
+-		{extension.MessageNote, "Change set", "Proposed c1: replace /scopes/setup/name (1 problem)"},
+-		{extension.MessageNote, "Change set", "You rejected c4: not yet"},
+-		{extension.MessageNote, "Change set", "The assistant withdrew c3"},
+-		{extension.MessageNote, "Change set", "You validated the approved changes: 2 changes, valid"},
+-		{extension.MessageNote, "Change set", "Applied c1, c2 as generation 2"},
+-		{extension.MessageNote, "Change set", "The assistant validated the approved changes: 2 problems\n" +
++		{extension.MessageNote, "Changes", "Proposed c1: replace /scopes/setup/name (1 problem)"},
++		{extension.MessageNote, "Changes", "You rejected c4: not yet"},
++		{extension.MessageNote, "Changes", "The assistant withdrew c3"},
++		{extension.MessageNote, "Changes", "You validated the approved changes: 2 changes, valid"},
++		{extension.MessageNote, "Changes", "Applied c1, c2 as generation 2"},
++		{extension.MessageNote, "Changes", "The assistant validated the approved changes: 2 problems\n" +
+ 			"- /secrets/github: policy_denied: the daemon's policy does not allow the secret scheme keyring; use one of: aws-sm\n" +
+ 			"- invalid: no scopes"},
+-		{extension.MessageNote, "Change set", "Proposed c2: Let the Slack agent open PRs"},
++		{extension.MessageNote, "Changes", "Proposed c2: Let the Slack agent open PRs"},
+ 	}
+ 	if len(msgs) != len(want) {
+ 		t.Fatalf("messages: %+v", msgs)
+@@ -91,6 +91,24 @@ func TestConversation(t *testing.T) {
+ 	}
+ }
+ 
++// A session with nothing extra turned on says what its assistant can change;
++// one with a grant says what it was given and makes no promise.
++func TestAssistantPanel(t *testing.T) {
++	plain := assistantPanel("opus", nil)
++	given := assistantPanel("", []string{"Run commands", "Your connectors"})
++	for _, p := range []extension.Panel{plain, assistantPanel("", nil), given} {
++		if err := p.Validate(); err != nil {
++			t.Fatal(err)
++		}
++	}
++	if s := plain.Sections[0]; !strings.Contains(s.Text, "until you approve and apply") || len(s.Fields) != 1 || s.Fields[0].Value != "opus" {
++		t.Errorf("plain: %+v", s)
++	}
++	if s := given.Sections[0]; s.Text != "" || len(s.Fields) != 1 || s.Fields[0].Name != "Extra access" || s.Fields[0].Value != "Run commands; Your connectors" {
++		t.Errorf("given: %+v", s)
++	}
++}
++
+ // The review lists every change, and offers decisions only on an open
+ // session: approve and reject while proposed, reject while approved,
+ // Approve all over more than one open change, and validate once one is
+-- 
+2.53.0
+
