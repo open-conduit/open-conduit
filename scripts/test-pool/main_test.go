@@ -423,6 +423,35 @@ func TestKeeperOutlivesTheTests(t *testing.T) {
 	}
 }
 
+// -skip leaves tests out of the run altogether: the pool, the tests that
+// run alone and the durations it records.
+func TestSkipLeavesTestsOut(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "durations.txt")
+	code, out, ran := pool(t, options{skip: "^(TestT|TestAlone)", alone: "^TestAlone", record: path})
+	if code != 0 {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	var want []string
+	for _, name := range sampleTests {
+		if !strings.HasPrefix(name, "TestT") && name != "TestAloneMeasures" {
+			want = append(want, name)
+		}
+	}
+	if got := names(ranBy(ran)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ran %v\nwant %v", got, want)
+	}
+	if !strings.Contains(out, "3 tests left out") {
+		t.Fatalf("the run does not say what it left out:\n%s", out)
+	}
+	recorded, err := readDurations(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := recorded["TestTwo"]; ok || len(recorded) != len(want) {
+		t.Fatalf("recorded %v", recorded)
+	}
+}
+
 // A process's processor time is its tests' by how long each ran.
 func TestCostsShareAProcessesTimeByHowLongEachTestRan(t *testing.T) {
 	r := &ran{cpu: 8 * time.Second, tests: []*tested{{name: "TestA", wall: 3 * time.Second}, {name: "TestB", wall: time.Second}, {name: "TestC"}}}

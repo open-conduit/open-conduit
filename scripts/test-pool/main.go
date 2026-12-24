@@ -50,6 +50,7 @@ type options struct {
 	durations string
 	record    string
 	alone     string
+	skip      string
 	keeper    string
 	race      bool
 	tags      string
@@ -64,6 +65,7 @@ func main() {
 	flag.StringVar(&o.durations, "durations", "", "the file of expected processor seconds per test (default: testdata/durations.txt in the package)")
 	flag.StringVar(&o.record, "record", "", "write the processor seconds this run measured to this file; needs the whole package (-slice 1/1)")
 	flag.StringVar(&o.alone, "alone", "", "a regular expression for tests that time what they do: they run after the pool, with nothing beside them, in the run that takes slice 1")
+	flag.StringVar(&o.skip, "skip", "", "a regular expression for tests this run leaves out, because another check runs them")
 	flag.StringVar(&o.keeper, "keeper", "", "an environment variable that makes the test binary keep what its tests share: it is run once with the variable set for as long as the tests run, and ends when its standard input closes")
 	flag.BoolVar(&o.race, "race", false, "build with the race detector")
 	flag.StringVar(&o.tags, "tags", "", "build tags")
@@ -119,10 +121,15 @@ func run(ctx context.Context, o options, w io.Writer) (int, error) {
 	if o.record != "" && slices != 1 {
 		return 2, errors.New("-record needs the whole package: a slice would drop the other slices' tests from the file")
 	}
-	var alone *regexp.Regexp
+	var alone, skip *regexp.Regexp
 	if o.alone != "" {
 		if alone, err = regexp.Compile(o.alone); err != nil {
 			return 2, fmt.Errorf("-alone: %w", err)
+		}
+	}
+	if o.skip != "" {
+		if skip, err = regexp.Compile(o.skip); err != nil {
+			return 2, fmt.Errorf("-skip: %w", err)
 		}
 	}
 	dir, err := packageDir(ctx, o)
@@ -153,10 +160,14 @@ func run(ctx context.Context, o options, w io.Writer) (int, error) {
 		return 2, err
 	}
 	var pooled, apart []string
+	skipped := 0
 	for _, test := range all {
-		if alone != nil && alone.MatchString(test) {
+		switch {
+		case skip != nil && skip.MatchString(test):
+			skipped++
+		case alone != nil && alone.MatchString(test):
 			apart = append(apart, test)
-		} else {
+		default:
 			pooled = append(pooled, test)
 		}
 	}
@@ -174,6 +185,9 @@ func run(ctx context.Context, o options, w io.Writer) (int, error) {
 		what = fmt.Sprintf("%s slice %d/%d", o.pkg, slice, slices)
 	}
 	fmt.Fprintf(w, "--- %s: %d of %d tests in %d batches over %d processes (test binary built in %s)\n", what, len(mine), len(pooled), len(queue), o.procs, built.Round(time.Second))
+	if skipped > 0 {
+		fmt.Fprintf(w, "--- %s: %d tests left out (-skip %s)\n", what, skipped, o.skip)
+	}
 
 	var kept *keeper
 	if o.keeper != "" {
