@@ -6,6 +6,7 @@ description: "Decision B07: how executors acquire optional workspaces from a res
 This page records decision B07: the workspace provider contract, and how workspaces are made fresh or shared, copied into, set up and cleaned up.
 A Scope may bind a resource provider.
 An executor acquires a workspace from it for each attempt, and the host reconciles and removes workspaces once their owners finish.
+[B12](../resource-access/) later separated being granted a resource from having it made.
 The contract is [`extension/resource.go`](https://github.com/open-conduit/open-conduit/blob/main/extension/resource.go), whose comments define each type, and the Git provider is [`extensions/git`](https://github.com/open-conduit/open-conduit/tree/main/extensions/git).
 
 A resource provider is an extension like any other.

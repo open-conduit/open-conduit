@@ -8,7 +8,7 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 ## How to read these pages
 
 - **Guarantees.** Every page describes the code as it is now: what you can rely on, how to operate it and its current limits. How the code does it is in the code and its comments, and how it came to be is in Git.
-- **Design decisions.** Eleven pages record a decision, numbered B01 to B11, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise.
+- **Design decisions.** Twelve pages record a decision, numbered B01 to B12, with its rules and the reasons for them. Code and other pages cite these numbers. The decisions still hold unless the page says otherwise. A decision can be recorded before it is built, and its page then says so.
 
 [Performance](performance/) gathers the evidence on throughput, latency, contention and resource use, and names what has not been measured yet.
 
@@ -44,6 +44,7 @@ These pages are for people working on Open Conduit itself, or anyone who wants t
 
 - [GitHub ingress, routing policy and projections](github-extension/)
 - [Optional workspaces and the Git provider](workspaces/) (decision B07)
+- [Resource grants, snapshots and access](resource-access/) (decision B12)
 - [Process sandboxes and the srt provider](sandboxes/) (decision B09)
 - [Claude Code executor and private continuity](claude-code-executor/)
 - [Codex executor](codex-executor/)
