@@ -305,7 +305,7 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
 - **Failed cleanup.**
   A failed removal becomes `cleanup_failed`, is reported by doctor's `resources` check (`warn`), and is retried on every pass, including after a restart.
 
-The daemon reconciles every five seconds by default, in the background.
+The daemon reconciles every five seconds by default and whenever a run ends or parks, in the background.
 Doctor shows `ok`, `info retained` with each retained lease and its expiry, or `warn cleanup_failed/reconcile_failed`.
 
 ### When git doesn't answer

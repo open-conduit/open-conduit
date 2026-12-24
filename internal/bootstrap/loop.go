@@ -680,7 +680,7 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID) {
 				d.leftForNext = append(d.leftForNext, a.Lease)
 			}
 			d.mu.Unlock()
-			d.poke()
+			d.releaseSoon()
 		}()
 		//duty:lease_renewal
 		ticker := time.NewTicker(d.o.LeaseDuration / 3)
@@ -979,6 +979,7 @@ func (d *daemon) stopAttempt(ctx context.Context, c *components, id domain.ID, e
 		return
 	}
 	d.clear("stop", id)
+	d.releaseSoon()
 }
 
 // releaseAll releases, at shutdown and once every attendance has ended, the
