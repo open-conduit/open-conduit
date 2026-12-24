@@ -297,3 +297,42 @@ func TestContainerCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestPackageReadsScopesGrantedItsOperations: a package may read a scope
+// that grants a binding one of its operations, though nothing else there is
+// the package's, since the operation has to look up the Work that calls it.
+// Such a scope doesn't use the package otherwise, and lends it no
+// connection or secret.
+func TestPackageReadsScopesGrantedItsOperations(t *testing.T) {
+	m := protocol.Manifest{Name: "acme", Provides: protocol.Provides{Extensions: []protocol.ExtensionDecl{{Type: "acme"}}, Connections: []protocol.TypeDecl{{Type: "acme"}},
+		Operations: []protocol.OperationDecl{{Name: "acme.issue.create"}}}}
+	scope := func(id string, enabled bool, entries []config.Extension, bindings ...config.Binding) *config.EffectiveScope {
+		return &config.EffectiveScope{ID: domain.ID(id), Enabled: enabled, Extensions: entries, Bindings: bindings}
+	}
+	calls := config.Binding{Name: "agent", Operations: []string{"read_context", "acme.issue.create"}}
+	scopes := []*config.EffectiveScope{
+		scope("tracker", true, []config.Extension{{Name: "acme", Type: "acme"}}),
+		scope("alarms", true, nil, calls),
+		scope("granted", true, nil, config.Binding{Name: "agent", Grants: []config.Grant{{Name: "file", Operations: []string{"acme.issue.create"}}}}),
+		scope("other", true, []config.Extension{{Name: "chat", Type: "chat"}}, config.Binding{Name: "agent", Operations: []string{"read_context", "chat.reply"}}),
+		scope("off", false, nil, calls),
+	}
+	s := &config.Snapshot{Scopes: map[domain.ID]*config.EffectiveScope{}}
+	for _, sc := range scopes {
+		s.Order, s.Scopes[sc.ID] = append(s.Order, sc.ID), sc
+	}
+	d := &daemon{resolver: &config.Resolver{}}
+	d.external.current.Store(&generationSnapshot{s: s, gen: 1})
+	if got, want := d.packageScopes(m), []domain.ID{"tracker", "alarms", "granted"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("scopes the package may read: %v, want %v", got, want)
+	}
+	if usesExtension(s, s.Scopes["alarms"], m) {
+		t.Fatal("a scope that only grants an operation counts as using the package")
+	}
+	secrets := d.scopedSecrets(m.Name, map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, true)
+	for _, connection := range []string{"", "acme-main"} {
+		if v, err := secrets(context.Background(), "alarms", connection, []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
+			t.Fatalf("the scope lent a secret of connection %q: %v %v", connection, v, err)
+		}
+	}
+}

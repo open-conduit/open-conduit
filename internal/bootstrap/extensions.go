@@ -671,7 +671,13 @@ func usesExtension(s *config.Snapshot, scope *config.EffectiveScope, m protocol.
 	return len(s.BindingConnections(scope.ID, connTypes)) > 0
 }
 
-// packageScopes are the enabled scopes that use the package: what it may read.
+// packageScopes are what the package may read: the enabled scopes that use
+// it, and those that grant a binding one of its operations. An operation
+// acts for the Work that calls it, which the package looks up to know what
+// it may do, so a scope with nothing else of the package's (one that only
+// files issues in another scope's tracker) would otherwise have every call
+// refused. It is no use of the package otherwise (usesExtension): the scope
+// gets none of its actions, annotations or run environment.
 func (d *daemon) packageScopes(m protocol.Manifest) []domain.ID {
 	s, _ := d.extensionSnapshot()
 	if s == nil {
@@ -679,7 +685,11 @@ func (d *daemon) packageScopes(m protocol.Manifest) []domain.ID {
 	}
 	var out []domain.ID
 	for _, id := range s.Order {
-		if scope := s.Scopes[id]; scope != nil && scope.Enabled && usesExtension(s, scope, m) {
+		scope := s.Scopes[id]
+		if scope == nil || !scope.Enabled {
+			continue
+		}
+		if usesExtension(s, scope, m) || slices.ContainsFunc(scope.Bindings, func(b config.Binding) bool { return grantsOperation(b, m) }) {
 			out = append(out, id)
 		}
 	}
