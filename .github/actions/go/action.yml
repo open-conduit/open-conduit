@@ -20,7 +20,8 @@ description: >-
   GitHub keeps 10 GB of caches for the repository, and every push to main
   that checks the code saves a new set, so two sets have to fit inside
   that beside CodeQL's and the modules. The modules are the same in every
-  job, so they are saved once for each go.sum, by the static job.
+  job, so they are saved once for each go.sum and tools/go.sum, by the
+  static job.
 
   After restoring, it prunes the build and staticcheck caches to what the
   run that saved them used. Each save starts from the last one and adds its
@@ -90,7 +91,11 @@ runs:
         NAME: ${{ inputs.cache }}
         GO_VERSION: ${{ steps.go.outputs.go-version }}
         SHA: ${{ github.sha }}
-        GO_SUM: ${{ hashFiles('go.sum') }}
+        # Both modules: staticcheck's (tools/) are fetched into the same
+        # cache. With only go.sum in the key, a change to tools/go.sum
+        # alone would restore the old key, which is saved once, and every
+        # static job after it would fetch the difference again.
+        GO_SUM: ${{ hashFiles('go.sum', 'tools/go.sum') }}
       run: |
         gocache=$(go env GOCACHE)
         prefix="go-$RUNNER_OS-$RUNNER_ARCH-$GO_VERSION-$NAME-"
