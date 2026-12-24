@@ -25,7 +25,9 @@ INTEGRATION_RUN ?=
 # rather than on a command line so that what the tests build with -race (the
 # drill daemon, extension processes) is built the same way.
 RACE_GOFLAGS = -gcflags=modernc.org/sqlite/lib=-race=false -gcflags=modernc.org/libc/...=-race=false -gcflags=modernc.org/memory=-race=false
-test-unit test-integration drill drill-replication test-postgres: export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
+# The targets that run tests under -race.
+RACE_TARGETS = test-unit test-unit-packages test-unit-runtime test-integration drill drill-replication test-postgres
+$(RACE_TARGETS): export GOFLAGS := $(strip $(GOFLAGS) $(RACE_GOFLAGS))
 # A race-built process sleeps a second as it exits, in case a late report is
 # still coming (GORACE atexit_sleep_ms). Every package's test binary paid
 # that, and so did each process a test started: the tests of a package whose
@@ -33,9 +35,9 @@ test-unit test-integration drill drill-replication test-postgres: export GOFLAGS
 # printed by the goroutine that finds the race, so 50ms still lets one finish.
 # A GORACE that already sets atexit_sleep_ms is left alone.
 RACE_EXIT = $(if $(findstring atexit_sleep_ms=,$(GORACE)),$(GORACE),$(strip $(GORACE) atexit_sleep_ms=50))
-test-unit test-integration drill drill-replication test-postgres: export GORACE := $(RACE_EXIT)
+$(RACE_TARGETS): export GORACE := $(RACE_EXIT)
 
-.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
+.PHONY: previous-release build fmt fmt-check vet lint test test-unit test-unit-packages test-unit-runtime test-rerun test-integration boundaries config-check config-deps docs-check docs-gen container-test gateway-image image check check-static cross-build smoke smoke-run drill drill-replication test-postgres load-postgres bench-history bench-backlog bench-upgrade bench-extension load-ingress load-scheduler load-contention load-writer load-recovery load-idle load-soak load-on-postgres protocol-prototype packages certify certify-packages release-snapshot release-deps release-test ts-deps ts-check ts-scaffold-check ts-client-check ts-secrets-check ts-verifier-check ts-containers-check ts-storage-check ts-executor-check ts-actions-check ts-providers-check ts-telemetry-check ts-config-check ts-hooks-check ts-packages require-node
 
 build:
 	$(GO) build ./...
@@ -74,8 +76,19 @@ test: test-unit test-rerun test-integration
 
 # Both run under scripts/check-temp-dir.sh, which fails a run that leaves
 # anything in the temp directory (#445).
-test-unit:
-	scripts/check-temp-dir.sh $(GO) test -race -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v '/integration$$')
+#
+# go test runs packages side by side but one package's tests one after
+# another, and internal/runtime's tests take as long as every other
+# package's together. So that package runs in a pool of processes
+# (scripts/test-pool), and each half is a target of its own for CI to give
+# a runner.
+test-unit: test-unit-packages test-unit-runtime
+
+test-unit-packages:
+	scripts/check-temp-dir.sh $(GO) test -race -timeout $(TEST_TIMEOUT) $$($(GO) list ./... | grep -v -e '/integration$$' -e '/internal/runtime$$')
+
+test-unit-runtime:
+	scripts/check-temp-dir.sh $(GO) run ./scripts/test-pool -race -timeout $(TEST_TIMEOUT) ./internal/runtime
 
 # test-rerun runs the unit tests with every transaction's first run aborted
 # (storage.ErrTransient) and rerun by storage.Retry, in the SQLite backend

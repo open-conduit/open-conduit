@@ -89,11 +89,19 @@ jobs:
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
-  # -count=1: the restored cache holds main's test results too, and every
-  # test runs on every change, as it did before the cache.
+  # make test-unit in its two parts, a runner each: internal/runtime's tests
+  # take as long as every other package's together, so they run in a pool of
+  # processes beside the rest. -count=1: the restored cache holds main's test
+  # results too, and every test runs on every change, as it did before the
+  # cache.
   unit:
     needs: changes
     if: needs.changes.outputs.code == 'true'
+    name: unit (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [packages, runtime]
     runs-on: ubuntu-26.04
     env:
       GOFLAGS: -count=1
@@ -103,9 +111,11 @@ jobs:
         id: go
         with:
           cache: unit
-      - run: make test-unit
+      - run: make test-unit-${{ matrix.part }}
+      # The packages part builds nearly all the runtime part does, so it
+      # saves for both.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push' && !cancelled() && matrix.part == 'packages'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
