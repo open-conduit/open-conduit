@@ -1,10 +1,12 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -22,7 +24,7 @@ func validateObservation(tx storage.Tx, r ingressRegistration, o extension.Obser
 	if err := validateEvent(r, o.Event, true); err != nil {
 		return err
 	}
-	if err := validateObservationEnvelope(tx, r, o.Event); err != nil {
+	if err := validateObservationEnvelope(tx, o.Event); err != nil {
 		return err
 	}
 	// Canonical payload is opaque. Hash its exact normalized envelope, excluding
@@ -53,6 +55,55 @@ func validateObservation(tx storage.Tx, r ingressRegistration, o extension.Obser
 	return nil
 }
 
+// workElsewhere is the Work a source's Event is for when that Work is in
+// another Scope than the source, else nil. Work stays in the Scope it was made
+// in and goes on owning its keys once finished, so a source moved to another
+// Scope reads items it can't give that Scope: the Event would act on Work
+// outside the source's authority, or make a second Work for its objective.
+func workElsewhere(tx storage.Tx, source extension.Source, event domain.Event) (*domain.Work, error) {
+	owner, err := resolveScope(tx, event, "")
+	if err != nil || owner == "" || owner == source.ScopeID {
+		return nil, err
+	}
+	w, err := routeOwner(tx, event)
+	if err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+// acceptSourceEventInTx accepts an Event into its source's Scope. revises,
+// which may be nil, says whether it revises an item, and is asked only for an
+// Event that can be accepted.
+//
+// An Event whose Work is in another Scope isn't accepted, and elsewhere is
+// that Work. One the host accepted into the Scope the source has since moved
+// from stays there, whoever its Work is, and is the duplicate it would be had
+// the source not moved.
+func acceptSourceEventInTx(tx storage.Tx, r ingressRegistration, event domain.Event, revises func() (bool, error)) (accepted domain.AcceptedEvent, added bool, elsewhere *domain.Work, err error) {
+	if elsewhere, err = workElsewhere(tx, r.source, event); err != nil {
+		return accepted, false, nil, err
+	}
+	if elsewhere != nil {
+		accepted, err = tx.EventByDelivery(event.Source, event.DeliveryID)
+		if errors.Is(err, storage.ErrNotFound) {
+			return domain.AcceptedEvent{}, false, elsewhere, nil
+		}
+		return accepted, false, nil, err
+	}
+	event.Revises = false
+	if revises != nil {
+		if event.Revises, err = revises(); err != nil {
+			return accepted, false, nil, err
+		}
+	}
+	accepted, added, err = acceptInTx(tx, r.source.ScopeID, event)
+	if errors.Is(err, errAcceptedElsewhere) {
+		err = nil
+	}
+	return accepted, added, nil, err
+}
+
 // firstVersion is the first version of an item the host accepted under one
 // correlation key, kept for good under "item/" in its source's namespace.
 type firstVersion struct{ ID, Version string }
@@ -62,13 +113,14 @@ type firstVersion struct{ ID, Version string }
 // correlation key. An item whose source moved it to another key is new to
 // whoever owns that one. What is kept is the first version, so a version gets
 // the same answer however often, and by whichever transport, it arrives.
-func acceptObservationInTx(tx storage.Tx, r ingressRegistration, o extension.Observation) (domain.AcceptedEvent, bool, error) {
-	first, err := firstVersionInTx(tx, sourceNamespace(r.source), o.ID, o.Version, o.Event.CorrelationKey)
-	if err != nil {
-		return domain.AcceptedEvent{}, false, err
-	}
-	o.Event.Revises = first != o.Version
-	return acceptInTx(tx, r.source.ScopeID, o.Event)
+//
+// Of an item whose Work is in another Scope nothing is accepted or kept, and
+// elsewhere is that Work (acceptSourceEventInTx).
+func acceptObservationInTx(tx storage.Tx, r ingressRegistration, o extension.Observation) (accepted domain.AcceptedEvent, added bool, elsewhere *domain.Work, err error) {
+	return acceptSourceEventInTx(tx, r, o.Event, func() (bool, error) {
+		first, err := firstVersionInTx(tx, sourceNamespace(r.source), o.ID, o.Version, o.Event.CorrelationKey)
+		return first != o.Version, err
+	})
 }
 
 // firstVersionInTx is the first version of an item accepted under a
@@ -102,7 +154,7 @@ func firstVersionInTx(tx storage.Tx, ns, item, version string, under *domain.Cor
 
 // Validate before assigning a canonical identity or persisting partial staging.
 // This mirrors the public B02 envelope preconditions without accepting an event.
-func validateObservationEnvelope(tx storage.Tx, r ingressRegistration, event domain.Event) error {
+func validateObservationEnvelope(tx storage.Tx, event domain.Event) error {
 	if event.OccurredAt.IsZero() || event.ReceivedAt.IsZero() {
 		return extension.ErrInvalid
 	}
@@ -113,14 +165,11 @@ func validateObservationEnvelope(tx storage.Tx, r ingressRegistration, event dom
 	if event.CorrelationKey != nil && (event.CorrelationKey.Source == "" || event.CorrelationKey.ExternalID == "") {
 		return extension.ErrInvalid
 	}
-	scope, err := resolveScope(tx, event, r.source.ScopeID)
-	if err != nil {
-		return err
-	}
-	if scope != r.source.ScopeID {
-		return extension.ErrInvalid
-	}
-	return nil
+	// What the Event names must agree. Whether its Work is in the source's
+	// Scope is settled for each item as it is accepted, so one whose Work is
+	// elsewhere doesn't refuse the others.
+	_, err := resolveScope(tx, event, "")
+	return err
 }
 
 // Staged records have already passed envelope validation. encoding/json writes
@@ -413,11 +462,11 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 		state.addUnread(page.Unread)
 		if page.Complete {
 			cause := state.inexhaustive()
-			events, e := i.publishGeneration(tx, r, page.ScanID, cause == nil)
+			events, left, e := i.publishGeneration(tx, r, page.ScanID, cause == nil)
 			if e != nil {
 				return e
 			}
-			result.Accepted = events
+			result.Accepted, state.LeftOut = events, left
 			state.Exceeded = nil
 			if cause != nil {
 				// An item that moved between pages can have pushed another,
@@ -603,25 +652,47 @@ type observationHead struct {
 	WorkID         domain.ID
 }
 
+// IngressScopeItems counts the changed items the last scan left out because
+// their Work is in ScopeID and not in the source's Scope. Unfinished is how
+// many are for Work that hasn't finished, which goes on without the news.
+type IngressScopeItems struct {
+	ScopeID           domain.ID
+	Items, Unfinished int
+}
+
+func countLeftOut(counts []IngressScopeItems, w domain.Work) []IngressScopeItems {
+	n, found := slices.BinarySearchFunc(counts, w.ScopeID, func(c IngressScopeItems, scope domain.ID) int { return cmp.Compare(c.ScopeID, scope) })
+	if !found {
+		counts = slices.Insert(counts, n, IngressScopeItems{ScopeID: w.ScopeID})
+	}
+	counts[n].Items++
+	if !w.State.Terminal() {
+		counts[n].Unfinished++
+	}
+	return counts
+}
+
 // publishGeneration accepts a generation's changes and drops its staging.
 // Only an exhaustive one says what is absent; after any other, an item it
-// didn't list keeps the head it had.
-func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string, exhaustive bool) ([]domain.AcceptedEvent, error) {
+// didn't list keeps the head it had. So does an item left out for its Work in
+// another Scope, which the second result counts: the source moved back to
+// that Scope then gives the Work what it missed.
+func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID string, exhaustive bool) ([]domain.AcceptedEvent, []IngressScopeItems, error) {
 	ns := sourceNamespace(r.source)
 	prefix := "stage/" + identity(scanID) + "/"
 	staged, err := tx.List(ns, prefix)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	current, err := tx.List(ns, "current/")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	old := map[string]observationHead{}
 	for _, entry := range current {
 		var head observationHead
 		if err = json.Unmarshal(entry.Value, &head); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		old[head.ID] = head
 	}
@@ -629,24 +700,29 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 	for _, entry := range staged {
 		var o extension.Observation
 		if err = decodeStagedObservation(entry.Value, &o); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		observations = append(observations, o)
 	}
 	sort.Slice(observations, func(a, b int) bool { return observations[a].ID < observations[b].ID })
 	events := []domain.AcceptedEvent{}
+	var left []IngressScopeItems
 	for _, o := range observations {
 		previous, exists := old[o.ID]
+		delete(old, o.ID)
 		if !exists || previous.Version != o.Version {
-			accepted, _, e := acceptObservationInTx(tx, r, o)
+			accepted, _, elsewhere, e := acceptObservationInTx(tx, r, o)
 			if e != nil {
-				return nil, e
+				return nil, nil, e
+			}
+			if elsewhere != nil {
+				left = countLeftOut(left, *elsewhere)
+				continue
 			}
 			events = append(events, accepted)
 		}
-		delete(old, o.ID)
 		if err = putJSON(tx, ns, "current/"+identity(o.ID), observationHead{ID: o.ID, Version: o.Version, CorrelationKey: o.Event.CorrelationKey, WorkID: o.Event.WorkID}); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if !exhaustive {
@@ -665,28 +741,40 @@ func (i *Ingress) publishGeneration(tx storage.Tx, r ingressRegistration, scanID
 			LastVersion string `json:"last_version"`
 		}{r.source.Namespace, id, head.Version})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		delivery := identity(r.source.Namespace, scanID, id)
 		event := domain.Event{ID: domain.ID("ingress-absent-" + delivery), Type: "core.ingress.absent", Source: "core.ingress", DeliveryID: "core.absent/" + delivery, CorrelationKey: head.CorrelationKey, WorkID: head.WorkID, OccurredAt: i.now(), ReceivedAt: i.now(), Data: domain.Payload{Schema: "core.ingress.absent.v1", Data: data}}
-		accepted, _, err := AcceptInTx(tx, r.source.ScopeID, event)
+		elsewhere, err := workElsewhere(tx, r.source, event)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		events = append(events, accepted)
+		if elsewhere != nil && !elsewhere.State.Terminal() {
+			left = countLeftOut(left, *elsewhere)
+			continue
+		}
+		// Finished Work in another Scope has no use for the news, and the
+		// head of an item that is gone would stay for good.
+		if elsewhere == nil {
+			accepted, _, err := AcceptInTx(tx, r.source.ScopeID, event)
+			if err != nil {
+				return nil, nil, err
+			}
+			events = append(events, accepted)
+		}
 		// Its head goes, so what the host accepted of it is kept as its
 		// first version: listed again, it is not new.
 		if _, err = firstVersionInTx(tx, ns, id, head.Version, head.CorrelationKey); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err = tx.Delete(ns, "current/"+identity(id)); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if err = deletePrefix(tx, ns, prefix); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return events, nil
+	return events, left, nil
 }
 
 // ReconcileDue performs at most limit external page calls in stable source-name

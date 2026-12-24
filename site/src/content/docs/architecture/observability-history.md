@@ -235,7 +235,7 @@ The core checks include:
 | `routing` | Events unrouted for over ten minutes ([route failures](../routing-lifecycle/#route-failures)). |
 | `waits` | Open Work that nothing can carry on ([timers and waits](../timers-waits/#resume-and-continuation)). |
 | `budgets` | Work held over its budget. |
-| `reconcile_lag` | Sources that fail to be read, or are overdue, and why. |
+| `reconcile_lag` | Sources that fail to be read, or are overdue, and why. Also changed items [left to Work in another scope](../event-ingress/#registration-canonical-identities-and-push). |
 | `non_rederivable` | Deliveries that can't be recovered if they are lost. |
 | `config` | Whether the file matches the active generation. |
 | `grants` | Bindings that lack operations their playbook uses ([toolsets](../toolbelt-management/#toolsets)). |

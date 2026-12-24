@@ -46,9 +46,21 @@ Its checkpoint and history belong to the namespace, not to the entry's name:
 - A name or a namespace that another active entry still declares is refused.
   Two entries that swap namespaces in one apply are therefore both refused: remove one, apply, then add it back.
 
+**An item stays with its Work.**
+Work never changes Scope, and it goes on owning its keys once it has finished.
+A source moved to another Scope therefore still reads items whose Work is in the old one.
+Each of those is left out of the new Scope, and the rest are accepted.
+
+- An item gets Work in the new Scope once its source starts a new generation of it, such as a reopened issue.
+- Unfinished Work in the old Scope stops hearing about its item, and doctor warns of it as `work_in_other_scope`.
+  Finish or cancel that Work, or move the entry back, which delivers what the Work missed.
+- A pushed Event that can't be read again is refused rather than left out, so its sender knows.
+- A [scheduled job](../schedule-extension/) has one Work for good.
+  Once it has run, it runs in another Scope only if its entry has a new `namespace` there.
+
 **Nothing is lost silently.**
 Every kind of Event a source declares is either recoverable by reading the provider again or states what can be lost.
-A pushed batch is accepted whole or not at all.
+A pushed batch is accepted whole or not at all, apart from items left to Work in another Scope.
 
 **One identity across push and reconcile.**
 Both must give a change the same identity, so a change seen twice is one Event.

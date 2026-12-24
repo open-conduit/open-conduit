@@ -807,7 +807,15 @@ func (r *recorder) ingressRecords(add func(observability.Record), before *ingres
 		if before.ScanID == "" {
 			record("ingress.scan_started", map[string]string{})
 		}
-		record("ingress.scan_completed", map[string]string{"ingress.checkpoint_advanced": strconv.FormatBool(after.Checkpoint != before.Checkpoint)})
+		attrs := map[string]string{"ingress.checkpoint_advanced": strconv.FormatBool(after.Checkpoint != before.Checkpoint)}
+		items, unfinished := 0, 0
+		for _, c := range after.LeftOut {
+			items, unfinished = items+c.Items, unfinished+c.Unfinished
+		}
+		if items > 0 {
+			attrs["ingress.left_out"], attrs["ingress.left_out_unfinished"] = strconv.Itoa(items), strconv.Itoa(unfinished)
+		}
+		record("ingress.scan_completed", attrs)
 	case after.LastError != "" && (after.LastError != before.LastError || after.Failures != before.Failures || !after.NextDue.Equal(before.NextDue)):
 		name := "ingress.scan_failed"
 		if after.LastError == "partial_snapshot" {

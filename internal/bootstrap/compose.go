@@ -416,6 +416,13 @@ func (d *daemon) sourceReassigned(r runtime.IngressReassignment) {
 	d.capture(d.lifetime(), "ingress.reassigned", map[string]any{"name": r.Name, "from": r.From.Namespace, "to": r.To.Namespace, "from_scope": string(r.From.ScopeID), "to_scope": string(r.To.ScopeID)})
 }
 
+// sourceLeftOut records an observation of a delivery that wasn't accepted,
+// because its Work is in another scope than its source.
+func (d *daemon) sourceLeftOut(l runtime.IngressLeftOut) {
+	d.log.Info("extension ingress left out an item whose work is in another scope", "name", l.Name, "scope", string(l.Source.ScopeID), "type", l.EventType, "delivery", l.DeliveryID, "work", string(l.WorkID), "work_scope", string(l.WorkScopeID))
+	d.capture(d.lifetime(), "ingress.left_out", map[string]any{"name": l.Name, "namespace": l.Source.Namespace, "scope": string(l.Source.ScopeID), "type": l.EventType, "delivery": l.DeliveryID, "work": string(l.WorkID), "work_scope": string(l.WorkScopeID)})
+}
+
 // ownFamilies reports whether an ingress produces only the package's own
 // Event families.
 func ownFamilies(x *installed, spec extension.IngressSpec) bool {
