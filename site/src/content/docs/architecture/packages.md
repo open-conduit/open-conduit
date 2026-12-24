@@ -5,7 +5,8 @@ description: "Decision B01: which side of a boundary each Go package is on, and 
 
 This page records decision B01: which side of a boundary each Go package is on, and what it may import.
 [The boundary checker](https://github.com/open-conduit/open-conduit/blob/main/scripts/check-boundaries/main.go) holds the rule for every package and enforces it as part of `make check` ([development checks](../contracts-gate/)).
-A new package needs a rule in the checker before it can import anything.
+A new package needs an explicit ownership entry here and in the checker before it can import anything.
+[B10](../package-ownership/) later replaced the entry here: the checker alone now holds each package's rule.
 
 ## The rules
 

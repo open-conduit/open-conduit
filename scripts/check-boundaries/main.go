@@ -64,7 +64,7 @@ func core(path string) bool {
 // standard library a core package may import, by the core package family
 // that may. It is empty: the core reaches a database, a service SDK or a
 // telemetry pipeline only through an implementation the composition root
-// injects. An entry is a change to decision B01, not a convenience.
+// injects. An entry needs an explicit ownership decision in B01.
 var thirdParty = map[string][]string{}
 
 // standard reports whether an import path is the standard library's: its
@@ -245,7 +245,7 @@ func allowed(owner, dependency string, test bool) bool {
 	case owner == "scripts/check-boundaries":
 		return false
 	default:
-		// A new package needs a rule here before it can import anything.
+		// A new package needs a rule here before it can import anything (B10).
 		return false
 	}
 }
