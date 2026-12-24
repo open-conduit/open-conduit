@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,12 +140,24 @@ func useHostBinary(t *testing.T) {
 }
 
 // hostPackageDir is hostPackage without touching extproc.HostExecutable.
+//
+// A package the binary bundles is already laid out beside it, by the same
+// three commands this would run (`extension-run --bundle`, in
+// buildDaemonDir), so its files are copied from there. Asking the binary
+// again was three starts of a race-built open-conduit for each package,
+// each a tenth of a second of processor time before main runs, and the
+// tests lay a package out some hundreds of times a run. A package the
+// binary serves without bundling (sentry, pagerduty) is asked for.
 func hostPackageDir(t *testing.T, root, name string) (string, protocol.Manifest) {
 	t.Helper()
 	bin := daemonBinary(t)
-	raw, err := exec.Command(bin, protocol.HostRun, name, "package-manifest").Output()
-	if err != nil {
-		t.Fatalf("%s package-manifest: %v", name, err)
+	bundled := filepath.Join(filepath.Dir(bin), "extensions", name)
+	raw, err := os.ReadFile(filepath.Join(bundled, protocol.ManifestFile))
+	laidOut := err == nil
+	if !laidOut {
+		if raw, err = exec.Command(bin, protocol.HostRun, name, "package-manifest").Output(); err != nil {
+			t.Fatalf("%s package-manifest: %v", name, err)
+		}
 	}
 	m, err := protocol.ParseManifest(raw)
 	if err != nil {
@@ -154,6 +167,12 @@ func hostPackageDir(t *testing.T, root, name string) (string, protocol.Manifest)
 		t.Fatalf("%s's command %v is not open-conduit's own", name, m.Command)
 	}
 	dir := filepath.Join(root, m.Name)
+	if laidOut {
+		if err := copyFiles(bundled, dir); err != nil {
+			t.Fatal(err)
+		}
+		return dir, m
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +190,29 @@ func hostPackageDir(t *testing.T, root, name string) (string, protocol.Manifest)
 		t.Fatalf("%s package-playbooks: %v: %s", name, err, out)
 	}
 	return dir, m
+}
+
+// copyFiles copies the regular files under from to the same paths under
+// to, over whatever is there.
+func copyFiles(from, to string) error {
+	return filepath.WalkDir(from, func(path string, e fs.DirEntry, err error) error {
+		if err != nil || !e.Type().IsRegular() {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		if err = os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(target, raw, 0o644)
+	})
 }
 
 func runCertify(t *testing.T, dir string) certify.Report {
