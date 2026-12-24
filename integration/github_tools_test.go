@@ -1503,6 +1503,62 @@ func TestGitHubPROperationsWithoutAnIssue(t *testing.T) {
 	}
 }
 
+// A label rule changed while a Work runs holds for its operations at once, as
+// it does for the routes, though the registered entry keeps the settings it
+// started with until the daemon restarts (#1255).
+func TestGitHubIssueOperationsFollowTheCurrentLabels(t *testing.T) {
+	e := newToolsEnv(t)
+	labelled := func(labels string) string {
+		return strings.TrimSuffix(ghExtensionConfig(), "}") + `,"labels":` + labels + `}`
+	}
+	was := labelled(`{"require":["start-now"]}`)
+	e.putScope(ghScope, was)
+	var err error
+	if e.settings, err = gh.ParseExtension([]byte(was), []string{"hook"}); err != nil {
+		t.Fatal(err)
+	}
+	_, w := e.claim("Orchestrate", "", "start-now")
+	a := e.start(w.ID)
+
+	// While the rule stands, it keeps a released issue back.
+	n := e.fake.OpenIssue("Wave one", "", ghAlice, "backlog")
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": n}); !strings.Contains(fmt.Sprint(r["kept_back"]), "start-now") {
+		t.Fatalf("release under the rule: %v", r)
+	}
+
+	// The rule is removed: nothing keeps the next one back, and it starts.
+	e.putScope(ghScope, ghExtensionConfig())
+	n = e.fake.OpenIssue("Wave two", "", ghAlice, "backlog")
+	if r := e.must(a, gh.OpIssueRelease, "", map[string]any{"number": n}); r["state"] != "released" || r["kept_back"] != nil {
+		t.Fatalf("release once the rule is gone: %v", r)
+	}
+	e.sync()
+	if _, ok := e.workFor(gh.IssueKey(n, "")); !ok {
+		t.Fatal("the released issue was not claimed")
+	}
+
+	// Renamed backlog and scheduled labels are the ones new issues get, and
+	// a hold under the new name is a hold.
+	e.putScope(ghScope, labelled(`{"skip":["later"],"scheduled":"held"}`))
+	r := e.must(a, gh.OpIssueCreate, "later", map[string]any{"title": "Someday", "body": "x", "backlog": true})
+	if got := e.fake.Labels(int(r["number"].(float64))); !equal(got, "later") {
+		t.Fatalf("backlogged with %v", got)
+	}
+	r = e.must(a, gh.OpIssueCreate, "held", map[string]any{"title": "In two hours", "body": "x", "until": e.clock.Now().Add(2 * time.Hour).UTC().Format("2006-01-02T15:04Z")})
+	n = int(r["number"].(float64))
+	if got := e.fake.Labels(n); !equal(got, "held") {
+		t.Fatalf("held with %v", got)
+	}
+	e.sync()
+	held, ok := e.workFor(gh.IssueKey(n, ""))
+	if !ok || held.Kind != gh.WorkKindHeld {
+		t.Fatalf("held issue's Work: %+v", held)
+	}
+	if why := e.runHold(held.ID); why != "" {
+		t.Fatalf("released before its time: %q", why)
+	}
+}
+
 // Work that owns no issue (a triage, a scheduled job, a Slack thread) files
 // and reads issues: in its own project's tracker, naming the issue to view
 // or comment on, and in another project through file_scopes, as an issue's

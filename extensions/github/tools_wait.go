@@ -693,7 +693,12 @@ func (t *Tools) keepHeld(ctx context.Context, b *bound, h *Hold, resolved []reso
 // comments of those who may set one (setsHold), in order. A cancel marker
 // drops the hold.
 // unscheduled reports that the issue no longer carries the scheduled label.
+// It leaves b.issue with the labels and authors the hold route goes by now
+// (asRouted), so the rest of the call reads the same ones.
 func (t *Tools) latestHold(ctx context.Context, b *bound) (h *Hold, cancelled, unscheduled bool, err error) {
+	if b.issue, err = t.asRouted(ctx, b.issue); err != nil {
+		return nil, false, false, err
+	}
 	repo := b.issue.Settings.TrackerRepo
 	i, err := b.issue.Client.Issue(ctx, repo, b.number)
 	if err != nil {

@@ -925,7 +925,10 @@ func (t *Tools) ownTracker(b *bound) (issue, code Source, err error) {
 func (t *Tools) issueProject(ctx context.Context, b *bound, project string, filing bool) (src Source, other bool, err error) {
 	project = strings.TrimSpace(project)
 	if project == "" || project == string(b.work.ScopeID) {
-		src, _, err = t.ownTracker(b)
+		if src, _, err = t.ownTracker(b); err != nil {
+			return Source{}, false, err
+		}
+		src, err = t.asRouted(ctx, src)
 		return src, false, err
 	}
 	scope, err := t.scopeNamed(ctx, project)
@@ -936,7 +939,10 @@ func (t *Tools) issueProject(ctx context.Context, b *bound, project string, fili
 		return Source{}, false, refuse("no_project", "no project here is called %s", project)
 	}
 	if scope == b.work.ScopeID {
-		src, _, err = t.ownTracker(b)
+		if src, _, err = t.ownTracker(b); err != nil {
+			return Source{}, false, err
+		}
+		src, err = t.asRouted(ctx, src)
 		return src, false, err
 	}
 	mayFile := t.o.MayFile != nil && t.o.MayFile(b.work.ScopeID, scope) == nil
@@ -951,7 +957,35 @@ func (t *Tools) issueProject(ctx context.Context, b *bound, project string, fili
 	if !found {
 		return Source{}, false, refuse("no_project", "project %s has no GitHub repository registered", project)
 	}
-	return issue, true, nil
+	src, err = t.asRouted(ctx, issue)
+	return src, true, err
+}
+
+// asRouted is src with the labels and admitted authors its scope's config has
+// now, read from the stored scope as the routes read them (settingsFor). A
+// registered entry keeps the settings it started with until the daemon
+// restarts, so an operation that answers for the routes, or writes a label
+// they act on, would otherwise follow rules they no longer do. The rest of
+// the settings stay the registration's, which its client and projector run
+// with. A source whose entry the scope no longer has (or never had: granted)
+// is returned as it is.
+func (t *Tools) asRouted(ctx context.Context, src Source) (Source, error) {
+	var scope domain.Scope
+	err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		var err error
+		scope, err = tx.Scope(domain.ID(src.Settings.Scope))
+		return err
+	})
+	if errors.Is(err, storage.ErrNotFound) {
+		return src, nil
+	}
+	if err != nil {
+		return Source{}, err
+	}
+	if now, ok := settingsFor(scope, src.Settings.Namespace); ok {
+		src.Settings.Labels, src.Settings.Authors = now.Labels, now.Authors
+	}
+	return src, nil
 }
 
 // holdFor reads conditions and a time into a hold, checking each names
