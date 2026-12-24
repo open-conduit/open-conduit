@@ -500,6 +500,7 @@ The extension never supplies that identity.
   Its own name, or `name/` + suffix.
 - **State reads.**
   Only scopes whose configuration uses the extension, and Work of its own declared kinds in any scope, so it can retire Work left where its entry was removed.
+  In any other scope, only the Work whose operation call it is serving, while it serves it (`operation.call`, below).
   A record outside them is `not_found`, so a read is never an existence oracle.
   Scope reads drop secret references.
   [State reads](#state-reads) has the shape of each.
@@ -528,6 +529,10 @@ The extension never supplies that identity.
 - **`operation.call`.**
   The extension receives the validated authority, never the bearer token.
   Only an executor receives the execution's toolbelt endpoint and token, in `executor.run`.
+  - A binding can be granted an operation in a scope that doesn't otherwise use the extension.
+    While the extension serves such a call (or an `operation.wait` or `operation.emit`), and no longer, it may read the calling Work: `state.work`, `.executions`, `.execution`, `.waits`, `.pending`, `.retry` and `.work_events` of it, and `.event` and `.delivery` of an Event of it.
+    It may also ask `scope.authorize` from that scope.
+    Every other request about the scope is refused: its other Work, emitting Events, timers, actions, secrets.
   - Its `connection` is the connection the calling Execution's binding names (empty when it names none), so an operation can act as it: its config arrives in `configure` and its secrets through `secret.resolve`.
   - Its `resource` is the workspace resource the binding declares (`provider` and `config`, absent for none), pinned with the attempt and passed on unread, so an extension that knows the provider can tell what the binding works on from config rather than from the prompt.
 - **Entry operations.**
@@ -570,7 +575,7 @@ The extension never supplies that identity.
   Only in the extension's own scopes.
   A resolved target's Event types must be the resolving package's own families.
 - **`scope.authorize`.**
-  Whether one of the extension's own scopes may read (`authorization.read_scopes`) or file in (`authorization.file_scopes`) another, answered `{allowed, reason}`.
+  Whether one of the extension's own scopes, or the scope of an operation call it is serving, may read (`authorization.read_scopes`) or file in (`authorization.file_scopes`) another, answered `{allowed, reason}`.
 - **`telemetry.capture`, `probe.*` and `config.*`.**
   Only with the [permission](#permissions) that gates them.
 

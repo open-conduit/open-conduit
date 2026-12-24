@@ -438,17 +438,18 @@ func bindingUses(b config.Binding, m protocol.Manifest, connTypes map[string]str
 	if b.Connection != "" && slices.ContainsFunc(p.Connections, func(c protocol.TypeDecl) bool { return c.Type == connTypes[b.Connection] }) {
 		return true
 	}
-	return grantsOperation(b, m)
-}
-
-// grantsOperation reports whether a binding, or one of its grants, is given
-// one of the package's toolbelt operations.
-func grantsOperation(b config.Binding, m protocol.Manifest) bool {
 	own := func(op string) bool {
-		return slices.ContainsFunc(m.Provides.Operations, func(o protocol.OperationDecl) bool { return o.Name == op })
+		return slices.ContainsFunc(p.Operations, func(o protocol.OperationDecl) bool { return o.Name == op })
 	}
-	return slices.ContainsFunc(b.Operations, own) ||
-		slices.ContainsFunc(b.Grants, func(g config.Grant) bool { return slices.ContainsFunc(g.Operations, own) })
+	if slices.ContainsFunc(b.Operations, own) {
+		return true
+	}
+	for _, g := range b.Grants {
+		if slices.ContainsFunc(g.Operations, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // liveHolds are, by package, the executions that may still need it under
