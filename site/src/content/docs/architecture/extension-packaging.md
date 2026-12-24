@@ -751,6 +751,7 @@ func TestForecast(t *testing.T) {
 - **`UseFakeClaude()`** runs a fake Claude Code on a `claude-code` binding instead, with the MCP toolbelt, inject and resume.
   Use it to keep a Work open without a wait, which fails a shell turn.
 - **`Webhooks(fields)`** starts the webhook listener, and `d.WebhookURL()` is where it listens.
+  Unless `fields` names an `addr`, the daemon picks the port each time it starts, so read the URL again after `d.Restart()`.
   A handler reads when the host received a request with `extension.WebhookReceivedAt`, and judges a sender's signed timestamp against that and not its own clock.
 - **`d.Client()`** is the operator's client, to assert what an operator sees.
   `d.Restart()` kills the daemon and starts it again on the same state.

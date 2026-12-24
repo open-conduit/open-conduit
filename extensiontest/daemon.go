@@ -34,10 +34,10 @@ package extensiontest
 import (
 	"context"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -93,8 +93,10 @@ type Instance struct {
 	// nil when the test gave its own config.
 	scope *scope
 	seq   int
-	// webhookAddr is the listener's address when Webhooks gave one.
+	// webhookAddr is the listener's address when Webhooks gave one. With
+	// webhookAsk the daemon picks its port, and start asks it which.
 	webhookAddr string
+	webhookAsk  bool
 }
 
 var (
@@ -233,8 +235,9 @@ func install(dir, extensions string) error {
 // Restart.
 func (d *Instance) Client() *client.Client { return d.c }
 
-// WebhookURL is the base URL of the daemon's webhook listener, which
-// Webhooks starts; "" without it.
+// WebhookURL is the base URL of the running daemon's webhook listener,
+// which Webhooks starts; "" without it. Unless Webhooks named an addr the
+// daemon picks its port, so the URL is a new one after a Restart.
 func (d *Instance) WebhookURL() string {
 	if d.webhookAddr == "" {
 		return ""
@@ -242,15 +245,8 @@ func (d *Instance) WebhookURL() string {
 	return "http://" + d.webhookAddr
 }
 
-// freeAddr is a local address no listener holds now.
-func freeAddr() (string, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
-	}
-	defer ln.Close()
-	return ln.Addr().String(), nil
-}
+// webhookListener is the listener's address in doctor's webhooks check.
+var webhookListener = regexp.MustCompile(`listener (\S+:[0-9]+) `)
 
 // Root is the daemon's directory.
 func (d *Instance) Root() string { return d.root }
@@ -316,6 +312,21 @@ func (d *Instance) start() {
 		_, err := d.c.Health(context.Background())
 		return err == nil
 	})
+	if d.webhookAsk {
+		d.Until("the daemon to say where its webhook listener is", 30*time.Second, func() bool {
+			r, err := d.c.Doctor(context.Background(), false)
+			if err != nil {
+				return false
+			}
+			for _, c := range r.Checks {
+				if m := webhookListener.FindStringSubmatch(c.Detail); c.Name == "webhooks" && m != nil {
+					d.webhookAddr = m[1]
+					return true
+				}
+			}
+			return false
+		})
+	}
 }
 
 // Until calls fn every 25ms until it reports true, failing the test with
