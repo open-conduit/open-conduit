@@ -80,6 +80,7 @@ var useCases = map[string][]string{
 	"provider.lookup":             {"git"},
 	"provider.reconcile":          {"git"},
 	"provider.owner_status":       {"git"},
+	"provider.step":               {"git"},
 	"provider.sweep":              {"git"},
 	"provider.unsaved":            {"git"},
 	"sandbox_provider.plan":       {"srt"},

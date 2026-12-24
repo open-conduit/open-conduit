@@ -85,6 +85,7 @@ import {
   PersistRecoveryParams,
   OwnerStatusParams,
   type Payload,
+  ProviderStepParams,
   ProviderUnsavedResult,
   type Resource,
   ResourceAcquireParams,
@@ -576,6 +577,8 @@ export class TestHost {
   readonly #reconciles = new Map<string, TestStatusFn>();
   /** The acquisitions in progress at a site, by call ID: where site.run quoting it runs. */
   readonly #siteCalls = new Map<string, { type: string; site: string }>();
+  /** The steps of the acquisitions in progress, by call ID: where provider.step quoting it goes. */
+  readonly #stepCalls = new Map<string, { type: string; steps: string[] }>();
   /** The tunnel runs the host holds open, by run ID: where tunnel.url quoting it goes. */
   readonly #tunnelRuns = new Map<
     string,
@@ -1455,6 +1458,9 @@ export class TestHost {
           siteCall = randomBytes(8).toString("hex");
           this.#siteCalls.set(siteCall, { type, site: r.site });
         }
+        const stepCall = randomBytes(8).toString("hex");
+        const steps: string[] = [];
+        this.#stepCalls.set(stepCall, { type, steps });
         try {
           const out = await call(ResourceResult, "provider.acquire", {
             owner,
@@ -1465,15 +1471,18 @@ export class TestHost {
               ? { host_env: r.hostEnv }
               : {}),
             ...(r.files?.length ? { files: r.files } : {}),
+            call: stepCall,
             ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
           });
           return {
             resource: out.resource,
             log: out.log ?? "",
+            steps,
             setupFailed: out.setup_failed === true,
           };
         } finally {
           if (siteCall) this.#siteCalls.delete(siteCall);
+          this.#stepCalls.delete(stepCall);
         }
       },
       lookup: async (owner, ref) =>
@@ -2698,6 +2707,17 @@ export class TestHost {
           ...(st.siteLeaving ? { site_leaving: true } : {}),
         };
       }
+      case "provider.step": {
+        const p = params(ProviderStepParams, raw);
+        const at = this.#stepCalls.get(p.call);
+        if (at === undefined || at.type !== p.type)
+          throw new ProtocolError(
+            Code.Conflict,
+            "no provider.acquire in progress under that call",
+          );
+        at.steps.push(p.step);
+        return {};
+      }
       case "site.run": {
         const p = params(SiteRunParams, raw);
         const declared = this.#ext.manifest.provides.resources?.some(
@@ -3424,10 +3444,11 @@ export type TestStatusFn = (
   owner: ResourceOwner,
 ) => Partial<ResourceOwnerStatus> | Promise<Partial<ResourceOwnerStatus>>;
 
-/** What an acquisition answered: the resource, the provider's log, and whether its setup failed. */
+/** What an acquisition answered: the resource, the provider's log, the steps it said it was on, and whether its setup failed. */
 export interface TestAcquired {
   resource: Resource;
   log: string;
+  steps: string[];
   setupFailed: boolean;
 }
 

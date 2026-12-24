@@ -103,3 +103,56 @@ func TestSitesOverTheWire(t *testing.T) {
 		}
 	}
 }
+
+// stepProvider says what it is doing, when it is asked to.
+type stepProvider struct{ extension.ResourceProvider }
+
+func (stepProvider) Acquire(_ context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	if a.Request.Step == nil {
+		return extension.Resource{Ref: "unasked"}, nil
+	}
+	a.Request.Step("cloning the repository")
+	a.Request.Step("running setup")
+	return extension.Resource{Ref: "asked"}, nil
+}
+
+// TestStepsOverTheWire: what a provider says it is doing crosses as
+// provider.step quoting the acquisition's call, in order, and a host that
+// refuses it fails nothing. A host that gives no call is told nothing.
+func TestStepsOverTheWire(t *testing.T) {
+	ext := &sdk.Extension{Manifest: manifest(), Providers: map[string]extension.ResourceProvider{"chat-ws": stepProvider{}}}
+	sr, hw := io.Pipe()
+	hr, sw := io.Pipe()
+	sdk.NewServer(ext, sr, sw)
+	var mu sync.Mutex
+	var steps []protocol.ProviderStepParams
+	host := jsonrpc.NewConn(hr, hw, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != "provider.step" {
+			return struct{}{}, nil
+		}
+		var p protocol.ProviderStepParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		steps = append(steps, p)
+		return nil, protocol.Errorf(protocol.CodeConflict, "no longer listening")
+	}, jsonrpc.Options{})
+	t.Cleanup(func() { _ = host.Close() })
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for call, want := range map[string]string{"c1": "asked", "": "unasked"} {
+		var out protocol.ResourceResult
+		if err := host.Call(ctx, "provider.acquire", protocol.ProviderAcquireParams{Type: "chat-ws", Call: call}, &out); err != nil || out.Resource.Ref != want {
+			t.Fatalf("call %q: %+v %v, want %s", call, out.Resource, err, want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(steps) != 2 || steps[0] != (protocol.ProviderStepParams{Type: "chat-ws", Call: "c1", Step: "cloning the repository"}) || steps[1].Step != "running setup" {
+		t.Fatalf("provider.step calls %+v", steps)
+	}
+}

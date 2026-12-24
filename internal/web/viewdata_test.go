@@ -130,7 +130,8 @@ func example(t *testing.T) (*fake, *Server) {
 	held.Hold = &client.Hold{EventID: "ev-hold", Reason: "Not before the sale ends", At: at(26 * h)}
 	f.work["w-held"] = held
 	work("w-launch", "running", "Cache the product images", "#223", 2*m)
-	launching := turn("w-launch", 1, "pending", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "workspace", StartedAt: at(m)}}})
+	launching := turn("w-launch", 1, "running", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "executor", StartedAt: at(m)}, {Name: "workspace", StartedAt: at(m)}, {Name: "workspace", Step: "cloning the repository", StartedAt: at(m - 2*time.Second)}}})
+	launching.LaunchState = "launching"
 	f.runs = append(f.runs, launching)
 	// Refused a runner twice, then started, each for the same Event.
 	work("w-refused", "running", "Compress the backup before it uploads", "#224", 9*m)

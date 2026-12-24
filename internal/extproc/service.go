@@ -164,6 +164,7 @@ type Service struct {
 	reconciles map[string]extension.ResourceStatusFunc
 	sweeps     map[string]extension.ExecutionKnownFunc
 	sites      map[string]acquireSite
+	steps      map[string]acquireStep
 	tunnels    map[string]func(string)
 	setups     map[string]extension.SetupHost
 	// probeGrants are the connections running probes read through, by
@@ -191,7 +192,7 @@ func NewService(m protocol.Manifest, deps Deps) (*Service, error) {
 	if deps.Scopes == nil {
 		deps.Scopes = func() []domain.ID { return nil }
 	}
-	s := &Service{name: m.Name, manifest: m, enabled: map[string]bool{}, deps: deps, hold: func(context.Context) error { return nil }, runs: map[string]*run{}, writers: map[string]storage.ArtifactWriter{}, sources: map[string]bool{}, reconciles: map[string]extension.ResourceStatusFunc{}, sweeps: map[string]extension.ExecutionKnownFunc{}, sites: map[string]acquireSite{}, tunnels: map[string]func(string){}, setups: map[string]extension.SetupHost{}}
+	s := &Service{name: m.Name, manifest: m, enabled: map[string]bool{}, deps: deps, hold: func(context.Context) error { return nil }, runs: map[string]*run{}, writers: map[string]storage.ArtifactWriter{}, sources: map[string]bool{}, reconciles: map[string]extension.ResourceStatusFunc{}, sweeps: map[string]extension.ExecutionKnownFunc{}, sites: map[string]acquireSite{}, steps: map[string]acquireStep{}, tunnels: map[string]func(string){}, setups: map[string]extension.SetupHost{}}
 	for _, method := range m.Enabled() {
 		s.enabled[method] = true
 	}
@@ -571,6 +572,19 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 			}
 		}
 		return out, nil
+	case "provider.step":
+		var p protocol.ProviderStepParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		at, ok := s.steps[p.Call]
+		s.mu.Unlock()
+		if !ok || at.typ != p.Type {
+			return nil, protocol.Errorf(protocol.CodeConflict, "no provider.acquire in progress under that call")
+		}
+		at.step(p.Step)
+		return struct{}{}, nil
 	case "site.run":
 		var p protocol.SiteRunParams
 		if err := jsonrpc.Params(raw, &p); err != nil {
@@ -1610,6 +1624,14 @@ func (k LocalKV) CommitBatch(ctx context.Context, b protocol.KVCommitParams) (pr
 type acquireSite struct {
 	typ  string
 	site extension.Site
+}
+
+// acquireStep is where one provider.acquire's steps go
+// (extension.ResourceRequest.Step), for provider.step quoting its call
+// while it runs.
+type acquireStep struct {
+	typ  string
+	step func(string)
 }
 
 // site is the site a site.run names: its acquisition's, while that runs,

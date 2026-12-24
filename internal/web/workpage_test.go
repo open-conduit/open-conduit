@@ -306,6 +306,41 @@ func TestRunShowsItsLaunchPhases(t *testing.T) {
 	}
 }
 
+// TestRunSaysWhatItsLaunchIsDoing (#1293): a run whose agent has yet to
+// start, or to start again after a wait, says so and what is being done
+// meanwhile. The controls: a run at work, and one being recovered, whose
+// agent may be, are not starting.
+func TestRunSaysWhatItsLaunchIsDoing(t *testing.T) {
+	const at = "2026-10-28T00:02:49Z"
+	workspace := client.LaunchPhase{Name: "workspace", StartedAt: at}
+	done := client.LaunchPhase{Name: "workspace", Step: "cloning the repository", StartedAt: at, EndedAt: at, Outcome: "ok"}
+	setup := client.LaunchPhase{Name: "workspace", Step: "running setup", StartedAt: at}
+	for name, tc := range map[string]struct {
+		state, launch string
+		phases        []client.LaunchPhase
+		starting      bool
+		doing         string
+	}{
+		"not claimed":      {"pending", "", nil, true, ""},
+		"no step":          {"running", "launching", []client.LaunchPhase{workspace}, true, ""},
+		"in a step":        {"running", "launching", []client.LaunchPhase{workspace, done, setup}, true, "running setup"},
+		"between steps":    {"running", "launching", []client.LaunchPhase{workspace, done}, true, ""},
+		"after a wait":     {"running", "resuming", []client.LaunchPhase{workspace, setup}, true, "running setup"},
+		"at work":          {"running", "running", []client.LaunchPhase{done}, false, ""},
+		"being recovered":  {"running", "recovering", []client.LaunchPhase{workspace, setup}, false, ""},
+		"cancelled launch": {"cancelled", "launching", []client.LaunchPhase{setup}, false, ""},
+	} {
+		r := client.Run{Execution: client.Execution{State: tc.state}, LaunchState: tc.launch, Segments: []client.RunSegment{{StartedAt: at, Launch: []client.LaunchPhase{{Name: "workspace", Step: "an earlier one", StartedAt: at}}}, {StartedAt: at, Launch: tc.phases}}}
+		if is, doing := starting(r); is != tc.starting || doing != tc.doing {
+			t.Errorf("%s: starting %v, doing %q", name, is, doing)
+		}
+	}
+	rows := launchesOf(client.Run{Segments: []client.RunSegment{{Launch: []client.LaunchPhase{workspace, setup}}}}, t0)[0].Phases
+	if len(rows) != 2 || rows[0].Name != "workspace" || rows[1].Name != "running setup" || !rows[1].Inside || !rows[1].Running {
+		t.Fatalf("phases %+v", rows)
+	}
+}
+
 // TestFailedRunSaysWhyAndWhatToDo (#1085): a failed run shows the
 // executor's summary with the detail and remedy its outcome carries, in the
 // history and in the repair, without the web view knowing its codes.

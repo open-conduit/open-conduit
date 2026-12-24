@@ -16,6 +16,7 @@ import {
   diagnose,
   isRecord,
   matches,
+  t,
 } from "./schema.ts";
 import {
   type FieldDecl,
@@ -98,6 +99,13 @@ export interface ResourceAcquisition<C> {
   site?: Site;
   /** Writes human-readable progress (setup output, how far a shared resource is behind), never a secret. */
   log(text: string): void;
+  /**
+   * Says what the acquisition is doing now, as it begins a part that can
+   * take long ("cloning the repository"): a few words for a person, on one
+   * line, never a secret. The host shows it while the part runs, which is
+   * until the next step or the end of the acquisition.
+   */
+  step(doing: string): void;
 }
 
 /** An acquired resource (extension.Resource). */
@@ -422,6 +430,8 @@ export function resourceHandler<S extends Type<unknown>>(
               `resource provider ${type} doesn't serve mode ${mode}`,
             );
           let log = "";
+          // One provider.step at a time, so the host sees them in order.
+          let steps: Promise<void> = Promise.resolve();
           const a: ResourceAcquisition<Infer<S>> = {
             type,
             owner: p.owner,
@@ -432,6 +442,22 @@ export function resourceHandler<S extends Type<unknown>>(
             hostEnv: { ...(p.host_env ?? {}) },
             log: (text) => {
               log += text;
+            },
+            step: (doing) => {
+              const call = p.call;
+              if (call === undefined) return;
+              steps = steps.then(async () => {
+                try {
+                  await ctx.host.call(
+                    "provider.step",
+                    { type, call, step: doing },
+                    t.any(),
+                    ctx.signal,
+                  );
+                } catch {
+                  // What the host shows meanwhile is no reason to fail.
+                }
+              });
             },
           };
           // Only a type declared with sites is given one, as the host gives it.
@@ -444,6 +470,7 @@ export function resourceHandler<S extends Type<unknown>>(
             if (!(err instanceof ResourceSetupError)) throw err;
             out = { resource: resourceOut(err.resource), setup_failed: true };
           }
+          await steps;
           if (log !== "") out.log = log;
           return out;
         }

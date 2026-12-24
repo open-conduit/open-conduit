@@ -63,12 +63,19 @@ type ResourceOwner struct {
 // that makes the resource at a site (Resource.Site) returns their contents
 // in Resource.Files, since the executor can't read them on the host; one
 // on the host's disk may leave them for the executor to read itself.
+//
+// Step, when set, is the host's: the provider calls it as it begins a part
+// of the acquisition that can take long ("cloning the repository"), in a few
+// words for a person, which the host shows while it runs and records with
+// how long it took. A step ends when the next begins or the acquisition
+// does. It is one line, cut at MaxLaunchStep, and never holds a secret.
 type ResourceRequest struct {
 	Mode      string
 	Params    domain.Payload
 	Log       io.Writer
 	Sandboxed bool
 	Files     []string
+	Step      func(string)
 }
 
 // Resource is an acquired, provider-defined resource. Ref is the opaque lease

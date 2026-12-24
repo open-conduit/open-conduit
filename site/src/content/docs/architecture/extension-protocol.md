@@ -58,7 +58,7 @@ The last column names fields of the manifest's `provides`.
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
-| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `site.run` | `resources`, with `sweep`, `unsaved` and `sites` for those methods |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `sweep`, `unsaved` and `sites` for those methods |
 | Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
 | Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
 | Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
@@ -888,6 +888,9 @@ An extension type declares this with `"operations": true`, and its entries' conf
 - **`host_env`.**
   `provider.acquire` carries the host's values of the variables the binding's resource names in its own `pass_env`: the only daemon variables a provider adds to its own sanitized environment.
   It is the provider's grant, apart from the binding's `pass_env`, which reaches the run.
+- **`call`.**
+  While a `provider.acquire` runs, the package may say what it is doing with `provider.step` quoting its `call`, in a few words for a person ("cloning the repository").
+  The Work's page shows it until the next step or the end of the acquisition, and the run's history keeps up to eight for each acquisition.
 - **`sweep`** marks a provider the host also asks, every 6 hours, to remove the spare resources no release covers, through `provider.sweep`, which quotes its ID in `provider.owner_status` as a reconcile does.
 - **`settings`** declares the resource config fields safe to show the operator, as an extension type's `settings` do.
 - **`created`, `remade` and `remade_note`.**

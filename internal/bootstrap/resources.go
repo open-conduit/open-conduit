@@ -138,7 +138,7 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
-	return phasedResources{d.rememberedResources(broker, state.WorkID), runtime.LaunchPhases(ctx)}, nil
+	return phasedResources{d.rememberedResources(broker, state.WorkID), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
 }
 
 // resourceEnv is the host's values of the variables a binding's resource
@@ -215,15 +215,58 @@ func (r rememberedResources) remember(ctx context.Context, res extension.Resourc
 
 // phasedResources records each acquisition of the attempt's resource (its
 // workspace, cloned or reused) as a launch phase named for the provider's
-// kind of resource.
+// kind of resource, and each step the provider says it is on
+// (extension.ResourceRequest.Step) as a part of that phase.
 type phasedResources struct {
 	extension.ResourceBroker
 	phase runtime.PhaseFunc
+	step  runtime.StepFunc
+}
+
+// maxAcquireSteps bounds the steps one acquisition records, so a provider
+// that reports many leaves room for the launch's other phases
+// (runtime.MaxLaunchPhases).
+const maxAcquireSteps = 8
+
+// acquireSteps records an acquisition's steps, one at a time: each ends the
+// one before, and the acquisition's end ends the last and takes no more.
+type acquireSteps struct {
+	begin runtime.StepFunc
+	mu    sync.Mutex
+	end   func(error)
+	n     int
+	done  bool
+}
+
+func (a *acquireSteps) next(step string) {
+	step = extension.Clip(step, extension.MaxLaunchStep)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if step == "" || a.done || a.n == maxAcquireSteps {
+		return
+	}
+	if a.end != nil {
+		a.end(nil)
+	}
+	a.n++
+	a.end = a.begin("workspace", step)
+}
+
+func (a *acquireSteps) finish(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.done = true
+	if a.end != nil {
+		a.end(err)
+	}
 }
 
 func (r phasedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
 	end := r.phase("workspace")
+	steps := &acquireSteps{begin: r.step}
+	req.Step = steps.next
 	res, err := r.ResourceBroker.Acquire(ctx, req)
+	steps.finish(err)
 	end(err)
 	return res, err
 }

@@ -16,13 +16,26 @@ type PhaseFunc func(name string) (end func(err error))
 
 type phaseKey struct{}
 
+// StepFunc begins a step of the launch phase named phase, in the words of
+// whoever runs it (LaunchPhase.Step), and returns what ends it.
+type StepFunc func(phase, step string) (end func(err error))
+
+// LaunchSteps is LaunchPhases for the steps a phase's own runner reports,
+// such as a resource provider's.
+func LaunchSteps(ctx context.Context) StepFunc {
+	if t, ok := ctx.Value(phaseKey{}).(*launchTrail); ok {
+		return t.beginStep
+	}
+	return func(string, string) func(error) { return func(error) {} }
+}
+
 // LaunchPhases is the launch-phase recorder of the launch ctx belongs to,
 // for the hooks a launch calls (Resources, Sandbox, Container) to record
 // the phases they run later, such as a container's plan and creation. A
 // context outside a launch gets one that records nothing.
 func LaunchPhases(ctx context.Context) PhaseFunc {
-	if f, ok := ctx.Value(phaseKey{}).(PhaseFunc); ok {
-		return f
+	if t, ok := ctx.Value(phaseKey{}).(*launchTrail); ok {
+		return t.begin
 	}
 	return func(string) func(error) { return func(error) {} }
 }
@@ -39,7 +52,9 @@ type launchTrail struct {
 	closed atomic.Bool
 }
 
-func (t *launchTrail) begin(name string) func(error) {
+func (t *launchTrail) begin(name string) func(error) { return t.beginStep(name, "") }
+
+func (t *launchTrail) beginStep(name, step string) func(error) {
 	if t.closed.Load() {
 		return func(error) {}
 	}
@@ -55,7 +70,7 @@ func (t *launchTrail) begin(name string) func(error) {
 			return nil
 		}
 		g := &state.Segments[n-1]
-		g.Launch = append(g.Launch, LaunchPhase{Name: name, StartedAt: t.s.now()})
+		g.Launch = append(g.Launch, LaunchPhase{Name: name, Step: step, StartedAt: t.s.now()})
 		index, segment = len(g.Launch)-1, state.SegmentNumber()
 		return putAttemptState(tx, state)
 	})
@@ -85,7 +100,7 @@ func (t *launchTrail) begin(name string) func(error) {
 					return nil
 				}
 				p := &state.Segments[n-1].Launch[index]
-				if p.Name != name || p.EndedAt != nil {
+				if p.Name != name || p.Step != step || p.EndedAt != nil {
 					return nil
 				}
 				end := t.s.now()

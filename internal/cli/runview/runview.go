@@ -308,7 +308,11 @@ func short(digest string) string {
 func LaunchPhases(phases []client.LaunchPhase, now time.Time) string {
 	parts := make([]string, 0, len(phases))
 	for _, p := range phases {
-		part := p.Name + " " + p.Took(now).Round(time.Millisecond).String()
+		name := p.Name
+		if p.Step != "" {
+			name += ": " + p.Step
+		}
+		part := name + " " + p.Took(now).Round(time.Millisecond).String()
 		switch {
 		case p.EndedAt == "":
 			part += " (running)"

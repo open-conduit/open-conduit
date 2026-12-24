@@ -32,7 +32,7 @@ import {
   MessageBox,
   Story,
 } from "./story.tsx";
-import { ago, clock, count, long, spell } from "./words.ts";
+import { ago, clock, count, long, spell, startingOn } from "./words.ts";
 
 // The server's label, but what a decision or repair asks is on the page and a
 // completed Work's list is Finished.
@@ -250,7 +250,10 @@ function Now({ work, now }: { work: Detail; now: number }) {
     // A panel that asks says it itself.
     title = "It needs an answer from you";
   } else if (work.group === "running") {
-    title = "An agent is working on it now";
+    const turn = work.turns.find((t) => t.n === last?.turn);
+    title = turn?.starting
+      ? `An agent is ${startingOn(turn)}`
+      : "An agent is working on it now";
     body = last && <p className="muted">Started {ago(last.a, now)}.</p>;
   } else if (work.wait) {
     const { said, types = [], due } = work.wait;

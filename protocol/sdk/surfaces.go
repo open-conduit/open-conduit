@@ -102,6 +102,12 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if p.Site != nil {
 			a.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call}
 		}
+		if p.Call != "" {
+			a.Request.Step = func(step string) {
+				// What the host shows meanwhile is no reason to fail.
+				_ = s.conn.Call(ctx, "provider.step", protocol.ProviderStepParams{Type: p.Type, Call: p.Call, Step: step}, nil)
+			}
+		}
 		res, err := prov.Acquire(ctx, a)
 		out := protocol.ResourceResult{Resource: protocol.FromResource(res), Log: log.String()}
 		if err != nil {

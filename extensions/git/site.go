@@ -338,6 +338,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
+		step(a.Request, "cloning the repository")
 		if err = p.createAtSite(ctx, cfg, site, &l, log); err != nil {
 			p.abandonAtSite(ctx, site, &l, log, err)
 			return extension.Resource{}, err
@@ -360,7 +361,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 	if w.Dirty > 0 && w.Reused {
 		logf(log, "the workspace has %d uncommitted path(s) from earlier runs; they were kept", w.Dirty)
 	}
-	ran, setupErr := p.setupAtSite(ctx, cfg, site, l.Path, log)
+	ran, setupErr := p.setupAtSite(ctx, cfg, site, l.Path, a.Request)
 	w.SetupRan = ran
 	if setupErr == nil {
 		if info, err := p.info(ctx, site, l.Path); err == nil && info.valid {
@@ -503,7 +504,8 @@ func (p *Provider) roomAtSite(ctx context.Context, cfg Config, site extension.Si
 // setupAtSite runs setup at the site when the command or a setup_when
 // file changed since it last succeeded there, as runSetup does on the
 // host. It runs where the agent runs, with the provider layer.
-func (p *Provider) setupAtSite(ctx context.Context, cfg Config, site extension.Site, path string, log io.Writer) (bool, error) {
+func (p *Provider) setupAtSite(ctx context.Context, cfg Config, site extension.Site, path string, r extension.ResourceRequest) (bool, error) {
+	log := r.Log
 	if cfg.Setup == "" {
 		return false, nil
 	}
@@ -533,6 +535,7 @@ func (p *Provider) setupAtSite(ctx context.Context, cfg Config, site extension.S
 		return false, nil
 	}
 	logf(log, "running setup at %s", site.ID())
+	step(r, "running setup")
 	var env []string
 	for k, v := range environment("", false, cfg.Sign) {
 		env = append(env, k+"="+v)

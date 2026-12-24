@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -436,7 +437,9 @@ func TestSetupAtSite(t *testing.T) {
 	runGit(t, f.root, "push", "-q", "origin", "main")
 	c := repoCfg(f.origin, map[string]any{"setup": `echo ran >> setup.log; test "$GIT_CONFIG_VALUE_0" = false`, "setup_when": []string{"deps.lock"}})
 	var log strings.Builder
-	r, err := f.acquireAt("ssh/one", owner("W2", "x1"), c, extension.ResourceRequest{Log: &log, Sandboxed: true})
+	var steps []string
+	said := func(step string) { steps = append(steps, step) }
+	r, err := f.acquireAt("ssh/one", owner("W2", "x1"), c, extension.ResourceRequest{Log: &log, Sandboxed: true, Step: said})
 	if err != nil {
 		t.Fatalf("%v\n%s", err, log.String())
 	}
@@ -446,9 +449,16 @@ func TestSetupAtSite(t *testing.T) {
 	if runGit(t, r.Dir, "config", "branch.agent/work-W2.merge") != "refs/heads/agent/work-W2" {
 		t.Fatal("a new branch has no upstream of its own name")
 	}
-	r2, err := f.acquireAt("ssh/one", owner("W2", "x2"), c, extension.ResourceRequest{Sandboxed: true})
+	if !slices.Equal(steps, []string{"cloning the repository", "running setup"}) {
+		t.Fatalf("steps %q", steps)
+	}
+	steps = nil
+	r2, err := f.acquireAt("ssh/one", owner("W2", "x2"), c, extension.ResourceRequest{Sandboxed: true, Step: said})
 	if err != nil || syncOf(t, r2).SetupRan {
 		t.Fatalf("setup ran again with nothing changed: %v", err)
+	}
+	if len(steps) != 0 {
+		t.Fatalf("a reused clone with nothing to set up said %q", steps)
 	}
 	write(t, r.Dir, "deps.lock", "v2")
 	r3, err := f.acquireAt("ssh/one", owner("W2", "x3"), c, extension.ResourceRequest{Sandboxed: true})

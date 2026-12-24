@@ -2399,9 +2399,12 @@ type RunSegment struct {
 // "container pin", or, for a recovered segment whose container outlived
 // its wrapper, "container reattach". A phase still
 // running has no EndedAt and a DurationMS of 0; Outcome is "ok", "failed"
-// or "cancelled" once it ends.
+// or "cancelled" once it ends. With Step, it is a part of the phase Name
+// that whatever ran it reported in its own words ("cloning the
+// repository").
 type LaunchPhase struct {
 	Name       string `json:"name"`
+	Step       string `json:"step,omitempty"`
 	StartedAt  string `json:"started_at"`
 	EndedAt    string `json:"ended_at,omitempty"`
 	DurationMS int64  `json:"duration_ms"`

@@ -242,6 +242,7 @@ var typescriptWire = map[string]any{
 	"AcquireSite":                           protocol.AcquireSite{},
 	"ProviderAcquireParams":                 protocol.ProviderAcquireParams{},
 	"ProviderLookupParams":                  protocol.ProviderLookupParams{},
+	"ProviderStepParams":                    protocol.ProviderStepParams{},
 	"SiteRunParams":                         protocol.SiteRunParams{},
 	"OwnerStatusParams":                     protocol.OwnerStatusParams{},
 	"OwnerStatus":                           protocol.OwnerStatus{},

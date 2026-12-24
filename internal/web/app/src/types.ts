@@ -199,6 +199,10 @@ export interface Turn {
   cost?: string;
   tokens?: string;
   deadline?: number;
+  /** The agent has yet to start, or to start again after a wait. */
+  starting?: boolean;
+  /** What is being done before it can, in the words of what does it. */
+  doing?: string;
   launches?: {
     label: string;
     took: number;

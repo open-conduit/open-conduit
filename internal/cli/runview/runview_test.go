@@ -40,6 +40,16 @@ func TestDetailSaysWhatWasLost(t *testing.T) {
 	}
 }
 
+// A launch's line names what a phase's own runner said it was doing.
+func TestLaunchLineNamesItsSteps(t *testing.T) {
+	now := time.Date(2026, 10, 28, 12, 0, 0, 0, time.UTC)
+	started := now.Add(-9 * time.Second).Format(time.RFC3339)
+	got := LaunchPhases([]client.LaunchPhase{{Name: "workspace", StartedAt: started}, {Name: "workspace", Step: "cloning the repository", StartedAt: started}}, now)
+	if got != "workspace 9s (running), workspace: cloning the repository 9s (running)" {
+		t.Fatal(got)
+	}
+}
+
 // Text from an agent or a service is printed as text: no escape sequence or
 // control character of it reaches the terminal, and it can't add a row.
 func TestAgentTextIsPlain(t *testing.T) {

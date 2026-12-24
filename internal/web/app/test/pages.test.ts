@@ -273,13 +273,19 @@ test("a turn that asked something of a person says who has to act", async () => 
   has(needs, 'href="/work?id=w-help"', 'href="/work?id=w-review"');
 });
 
-test("a launch under way shows its steps", async () => {
+test("a launch under way says what it is doing and shows its steps", async () => {
+  const html = await page("launching");
   has(
-    text(await page("launching")),
-    "The agent is starting.",
+    text(html),
+    "What happens next An agent is starting: cloning the repository Started 1m ago.",
+    "Issue assigned. The agent is starting: cloning the repository.",
     "workspace",
     "running",
   );
+  has(html, '<details class="launch" open=""');
+  assert.ok(!text(html).includes("working on it now"));
+  assert.ok(!text(html).includes("The agent has been working"));
+  assert.ok(!text(html).includes("View activity"));
 });
 
 test("a run no runner was free for says so, and is never what came of it", async () => {

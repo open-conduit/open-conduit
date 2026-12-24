@@ -50,7 +50,7 @@
       },
       {
         "label": "Interrupt this turn",
-        "note": "No turn is running"
+        "href": "/work/confirm?action=interrupt\u0026back=%2Fwork%3Fid%3Dw-launch\u0026id=w-launch"
       },
       {
         "label": "Cancel this turn",
@@ -111,19 +111,33 @@
       {
         "n": 1,
         "id": "w-launch/1",
-        "state": "pending",
+        "state": "running",
         "binding": "agent",
         "executor": "claude-code",
         "cost": "$1.84",
         "tokens": "9k out",
+        "starting": true,
+        "doing": "cloning the repository",
         "launches": [
           {
             "label": "Launch",
             "took": 60000,
             "phases": [
               {
-                "name": "workspace",
+                "name": "executor",
                 "took": 60000,
+                "running": true
+              },
+              {
+                "name": "workspace",
+                "inside": true,
+                "took": 60000,
+                "running": true
+              },
+              {
+                "name": "cloning the repository",
+                "inside": true,
+                "took": 58000,
                 "running": true
               }
             ]

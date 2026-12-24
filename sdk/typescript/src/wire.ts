@@ -2558,12 +2558,25 @@ export const ProviderAcquireParams = t.object(
     // The host's values of the variables the binding's resource names in its pass_env.
     host_env: t.optional(t.record(t.string())),
     files: t.optional(t.array(t.string())),
+    // Names this acquisition for provider.step, while it runs.
+    call: t.optional(t.string()),
     // Given only to a provider declared with sites.
     site: t.optional(AcquireSite),
   },
   open,
 );
 export type ProviderAcquireParams = Infer<typeof ProviderAcquireParams>;
+
+/** What the provider.acquire that gave call is doing now (provider.step). */
+export const ProviderStepParams = t.object(
+  {
+    type: t.string(),
+    call: t.string(),
+    step: t.string(),
+  },
+  open,
+);
+export type ProviderStepParams = Infer<typeof ProviderStepParams>;
 
 export const ProviderLookupParams = t.object(
   {
