@@ -972,7 +972,7 @@ func (rn *run) askReply() bool {
 
 // load restores a segment from its files: the daemon's process record, or the
 // PID the wrapper itself wrote, or a scan for the nonce when neither exists.
-func (rn *run) load() error {
+func (rn *run) load(procs processTable) error {
 	if rn.pid != 0 {
 		return nil
 	}
@@ -987,27 +987,15 @@ func (rn *run) load() error {
 			return nil
 		}
 	}
-	list, err := scanProcesses()
-	if err != nil {
-		return err
-	}
-	for _, p := range list {
-		if rn.matches(p) {
-			rn.pid = p.PID
-		}
-	}
-	return nil
+	pid, err := procs.find(rn.matches)
+	rn.pid = pid
+	return err
 }
 
 // matches confirms identity beyond PID: a session/group leader whose argument
 // vector carries this segment's nonce.
 func (rn *run) matches(p procInfo) bool {
 	return p.PID > 1 && p.PGID == p.PID && strings.Contains(p.Args, marker+rn.nonce)
-}
-
-type procInfo struct {
-	PID, PGID int
-	Args      string
 }
 
 func (e *Executor) leaderAlive(rn *run) (bool, error) {
@@ -1022,7 +1010,7 @@ func (e *Executor) leaderAlive(rn *run) (bool, error) {
 	if rn.pid <= 1 {
 		return false, nil
 	}
-	p, ok, err := inspectProcess(rn.pid)
+	p, ok, err := e.procs.inspect(rn.pid)
 	if err != nil {
 		return false, err
 	}
@@ -1052,7 +1040,7 @@ func (e *Executor) verified(rn *run) (int, bool, error) {
 	if rn.pid <= 1 {
 		return 0, false, nil
 	}
-	p, ok, err := inspectProcess(rn.pid)
+	p, ok, err := e.procs.inspect(rn.pid)
 	if err != nil || !ok || !rn.matches(p) {
 		return 0, false, err
 	}
@@ -1124,7 +1112,7 @@ func (e *Executor) drainGroup(ctx context.Context, rn *run) error {
 		return err
 	}
 	reused := func() (bool, error) {
-		p, ok, err := inspectProcess(rn.pid)
+		p, ok, err := e.procs.inspect(rn.pid)
 		return ok && !rn.matches(p), err
 	}
 	if r, err := reused(); err != nil || r {

@@ -3,11 +3,13 @@
 package claudecode
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // runWrapperStoppedAtPID runs wrapper as a task's wrapper does, with an mv
@@ -114,5 +116,35 @@ func TestTaskWrapperUnguardedCommandIsNegativeControl(t *testing.T) {
 	ran, _ := runWrapperStoppedBeforeCommand(t, strings.Replace(taskWrapper, taskCommandGuard, "\"$@\"\n", 1))
 	if !ran {
 		t.Fatal("the unguarded wrapper didn't run the command; the control doesn't reach the window")
+	}
+}
+
+// TestTaskNotYetIdentifiedIsNotLost (#1318): a sweep that finds a task's
+// process showing no command line leaves the task running for the next one,
+// and a stop says it couldn't be delivered.
+func TestTaskNotYetIdentifiedIsNotLost(t *testing.T) {
+	bare := func(pid int) (procInfo, bool, error) { return procInfo{PID: pid, PGID: pid, Bare: true}, true, nil }
+	now := time.Now()
+	e := &Executor{o: Options{StateDir: t.TempDir(), Now: func() time.Time { return now }}, procs: processTable{read: bare, pause: func(time.Duration) {}}}
+	task := taskRecord{ID: "t1", Nonce: "n", State: TaskRunning, Started: now.Add(-time.Hour), Deadline: now.Add(time.Hour)}
+	if err := os.MkdirAll(e.taskDir(task.ID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.taskDir(task.ID), "pid"), []byte("4242\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ended, signaled := e.observeTask(task, now, false); ended != nil || signaled {
+		t.Errorf("the sweep ended the task (%+v) or signaled it (%t)", ended, signaled)
+	}
+	if err := e.stopTask(task, TaskStopped); !errors.Is(err, errUnidentified) {
+		t.Errorf("stopTask: %v", err)
+	}
+	// Gone is still lost.
+	e.procs.read = func(int) (procInfo, bool, error) { return procInfo{}, false, nil }
+	if err := os.Remove(filepath.Join(e.taskDir(task.ID), "stop.json")); err != nil {
+		t.Fatal(err)
+	}
+	if ended, _ := e.observeTask(task, now, false); ended == nil || ended.State != TaskLost {
+		t.Errorf("a task whose process is gone: %+v", ended)
 	}
 }

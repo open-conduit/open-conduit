@@ -42,7 +42,7 @@ func TestSignalGroupWithOnlyAnExitedMember(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(15 * time.Second); ; {
-		_, running, err := inspectProcess(pid)
+		_, running, err := hostProcesses.inspect(pid)
 		if err != nil {
 			t.Fatal(err)
 		}
