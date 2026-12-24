@@ -129,7 +129,7 @@
           "minimum": 1,
           "maximum": 2147483647,
           "default": 900,
-          "description": "How often each source (a repository, a tracker, a Slack workspace, a schedule) is reconciled against its service, so missed webhooks cost only this much latency. Sources added by a later generation (open-conduit config apply) use the new value; bundled sources already running keep theirs until serve restarts on that generation."
+          "description": "How often each source (a repository, a tracker, a Slack workspace) is reconciled against its service, so missed webhooks cost only this much latency. Sources added by a later generation (open-conduit config apply) use the new value; bundled sources already running keep theirs until serve restarts on that generation."
         },
         "timeout_seconds": {
           "type": "integer",

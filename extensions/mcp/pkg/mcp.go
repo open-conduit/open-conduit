@@ -222,7 +222,7 @@ func Build(b *mcp.Bridge) *sdk.Extension {
 			// through.
 			ns := mcp.Namespace(domain.ID(e.ScopeID), e.Name)
 			next[ns] = true
-			out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, IntervalSeconds: 3600, Families: decl})
+			out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, Families: decl})
 			webhooks = webhooks || e.Type == mcp.HTTPType && len(cfg.Events) > 0
 		}
 		if webhooks {

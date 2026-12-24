@@ -163,6 +163,49 @@ func TestQuiescentUntilTheEarliestObligation(t *testing.T) {
 	}
 }
 
+// A source with no re-derivable family gives a stopped daemon no time to be
+// started by, whatever interval its package declares. Negative control: one
+// that can be read back is due.
+func TestPushOnlySourceIsNoObligation(t *testing.T) {
+	ctx := context.Background()
+	f := quietFixture(t)
+	d := quietDaemon(f)
+	var err error
+	if d.ingress, err = runtime.NewIngress(f.Store, f.Clock.Now, runtime.IngressOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, family := range map[string]extension.EventFamily{
+		"hook": {Type: "fixture.received", Loss: "one-shot"},
+		"read": {Type: "fixture.changed", ReDerivable: true},
+	} {
+		in := declaredIngress{spec: extension.IngressSpec{Families: []extension.EventFamily{family}}}
+		if err := d.registerSource("fixture", ingressSource{Name: name, Source: extension.Source{Namespace: "fixture/" + name, ScopeID: "routing-scope"}, Ingress: in, Interval: time.Hour}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q, err := d.quiescence(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var due []string
+	for _, o := range q.Obligations {
+		if strings.HasPrefix(o.Duty, "ingress:") {
+			due = append(due, o.Duty)
+		}
+	}
+	if !slices.Equal(due, []string{"ingress:read"}) {
+		t.Fatalf("obligations %v, want only the source that can be read back", due)
+	}
+}
+
+// declaredIngress is a source known only by what it declares.
+type declaredIngress struct {
+	extension.Ingress
+	spec extension.IngressSpec
+}
+
+func (i declaredIngress) Spec() extension.IngressSpec { return i.spec }
+
 // Each thing in flight is a reason, and clears once it is done.
 func TestNotQuiescentWhileAnEventIsUnrouted(t *testing.T) {
 	ctx := context.Background()

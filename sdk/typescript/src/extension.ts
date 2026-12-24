@@ -332,7 +332,7 @@ export interface SourceSpec<D = unknown> {
   /** Its correlation keys' source: the extension's name, or that and "/" and more. */
   namespace: string;
   scopeId: string;
-  /** How often the host reconciles it, in whole seconds (at least one). */
+  /** How often the host reconciles it, in whole seconds (at least one). A source with no re-derivable family is never reconciled. */
   intervalSeconds: number;
   /** Serve the type's webhook for it at /<name> (default: whenever the type has one). */
   webhook?: boolean;

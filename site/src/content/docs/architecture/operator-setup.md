@@ -136,7 +136,7 @@ Each control is a management call with an operator credential and an `Idempotenc
 | `work attach` | Holds the Work, runs the executor's own session command in your terminal, and releases the hold it placed (`--keep-held` keeps it). Your shell supplies the environment. Refused as `attach_unsupported` or `nothing_to_attach`, and as `attach_sandboxed` for Work that ran in a [process sandbox](../sandboxes/#attach), because the command would run outside it. Work that ran in a container is attached in [a new container](../sandboxes/#attach-in-a-container) under the binding's current policy (`not_contained`, `container_unavailable`). |
 | `work attach --stream`, or the web view's **Attach to session** | The same from any machine; see [terminals](#terminals). |
 | `work continuity`, with `--clear` | Shows what the executor keeps for the Work between attempts, or discards it so the next attempt starts as the first did (`continuity_unsupported`, `no_continuity`). Clearing is refused while an attempt is pending or running. |
-| `scopes reconcile` | Makes every source of the scope due now. A scan already under way finishes, and a fresh one always starts after the request. |
+| `scopes reconcile` | Makes every source of the scope due now, except those that can't be read back (a schedule's, a generic webhook's). A scan already under way finishes, and a fresh one always starts after the request. |
 
 The TUI and the web view offer the same controls; the [operating guide](../../guides/operating/) lists the keys.
 

@@ -275,7 +275,7 @@ func (st *state) configure(_ context.Context, h *sdk.Host, p protocol.ConfigureP
 		} else {
 			next[ns] = &entry{namespace: ns, scope: e.ScopeID, config: string(digest), settings: settings, ingress: &Ingress{Namespace: ns, Now: st.o.Now}}
 		}
-		out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, IntervalSeconds: 3600, Families: decl})
+		out.Sources = append(out.Sources, protocol.SourceDecl{Name: ns, Source: protocol.Source{Namespace: ns, ScopeID: e.ScopeID}, Families: decl})
 		out.WebhookPaths = append(out.WebhookPaths, "/"+ns)
 	}
 	st.mu.Lock()

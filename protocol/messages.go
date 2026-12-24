@@ -141,9 +141,12 @@ type ContainerUse struct {
 // ingress.reconcile and the extension uses in ingress.deliver; it must be
 // the extension name or begin with name + "/".
 type SourceDecl struct {
-	Name            string `json:"name"`
-	Source          Source `json:"source"`
-	IntervalSeconds int    `json:"interval_seconds"`
+	Name   string `json:"name"`
+	Source Source `json:"source"`
+	// IntervalSeconds is how often the host reconciles the source; zero
+	// leaves it to settings.reconcile_seconds. A source with no re-derivable
+	// family has nothing to read back, so the host never reconciles it.
+	IntervalSeconds int `json:"interval_seconds"`
 	// Families are the ingress families of this source (a subset of the
 	// manifest's families).
 	Families []EventFamily `json:"families"`

@@ -17,7 +17,7 @@ The OpenTelemetry mapping and export pipeline are described in [lifecycle teleme
 
 **Push and reconcile.**
 An ingress implements both `Push` and `Reconcile`, even if its only family can't be re-derived.
-In that case reconcile may return an empty complete snapshot.
+The runtime never reconciles a source with no recoverable family, so its `Reconcile` may return an empty complete snapshot.
 
 - Its registration declares each event family as recoverable or gives a concrete loss limitation, and every family it emits must be declared.
 - A one-shot POST with no readable history behind it is not recoverable.
