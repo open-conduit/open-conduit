@@ -235,8 +235,9 @@ func (f *eventFixture) stdio(t *testing.T, events ...Event) json.RawMessage {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(Config{Command: []string{self}, Env: map[string]string{fakeServerEnv: "1", fakeToolsEnv: f.tools, fakeCallsEnv: f.calls,
-		fakeEventsEnv: f.files.events, fakeQueueEnv: f.files.queue, fakePollErrEnv: f.files.pollErr, fakeTruncatedEnv: f.files.truncated}, Events: events})
+	env := fakeEnv(f.tools, f.calls)
+	env[fakeEventsEnv], env[fakeQueueEnv], env[fakePollErrEnv], env[fakeTruncatedEnv] = f.files.events, f.files.queue, f.files.pollErr, f.files.truncated
+	raw, _ := json.Marshal(Config{Command: []string{self}, Env: env, Events: events})
 	return raw
 }
 
