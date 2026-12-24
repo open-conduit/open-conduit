@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the gateway image for a release (linux/amd64 and linux/arm64, the
 # gateway and the Linux os at the release's version), pushes it, and prints
-# its reference pinned by digest. The release (.releaserc.json) passes that
+# its reference pinned by digest. The release (scripts/publish-release.sh) passes that
 # to GoReleaser as GATEWAY_IMAGE, which pins it in the open-conduit binary
 # (extensions/docker.GatewayImage). Needs docker buildx and a login to the
 # registry. Usage: scripts/publish-gateway.sh <version>

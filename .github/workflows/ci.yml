@@ -3,10 +3,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The release workflow runs all of this on the commit it is about to release.
+  workflow_call:
 permissions:
   contents: read
+# github.workflow is the caller's name under workflow_call, so a push to main
+# never cancels a release's checks while they queue.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # What a PR touches. Docs are site/, docs/**/*.md and the Markdown at the
@@ -214,7 +218,7 @@ jobs:
   # its needs, not in the ruleset: a skipped job reports no result under a
   # matrix name, so requiring jobs directly blocks PRs that skip them.
   check:
-    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, workflows]
+    needs: [changes, static, unit, rerun, replication, postgres, integration, certify, ts-node22, cross-build, sandbox, container, docs-check, release-snapshot, release-test, workflows]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-26.04
     steps:
@@ -346,6 +350,19 @@ jobs:
           version: "~> v2"
           install-only: true
       - run: make release-snapshot
+  # scripts/release.sh against a throwaway repository: what it releases once
+  # main has moved on, and when it fails.
+  release-test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make release-deps
+      - run: make release-test
   workflows:
     needs: changes
     if: needs.changes.outputs.workflows == 'true'

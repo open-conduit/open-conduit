@@ -1,18 +1,20 @@
-# Cuts a release by hand: Actions → release → Run workflow. semantic-release
-# reads the Conventional Commits since the last tag to pick the next version,
-# tags the released commit (main is protected, so nothing is committed back to
-# it; the GitHub release is the changelog), then hands the tag to
-# GoReleaser (.goreleaser.yaml), which builds every platform, publishes the
-# GitHub release with the generated notes and, when the HOMEBREW_TAP_TOKEN secret
-# is set, updates the open-conduit/homebrew-tap cask. Before GoReleaser, the
-# release pushes the container gateway image to GHCR
-# (scripts/publish-gateway.sh), and the binaries pin it by digest. After
-# GoReleaser, it pushes the daemon's image, built from the Linux archives
-# (scripts/publish-image.sh). With no feat, fix or breaking commit since the
-# last tag, it releases nothing. The full checks run first, in a job of their
-# own, on the exact commit being released. Releases are built with the current
-# stable Go, not the go.mod minimum, which no longer gets security fixes
-# (B06); CI still tests the minimum.
+# Cuts a release by hand: Actions → release → Run workflow. It releases the
+# commit main was at when the run started. The full checks run first on that
+# commit (ci.yml, the same jobs a push to main runs), and what merges in the
+# meantime waits for the next release. scripts/release.sh then has
+# semantic-release read the Conventional Commits since the last tag, pick the
+# next version and tag the commit (main is protected, so nothing is committed
+# back to it; the GitHub release is the changelog), and
+# scripts/publish-release.sh publishes it: the container gateway image to GHCR
+# (scripts/publish-gateway.sh), which the binaries pin by digest; the npm SDK
+# (scripts/publish-sdk.sh); with GoReleaser (.goreleaser.yaml) every
+# platform's binaries, the GitHub release with the generated notes and, when
+# the HOMEBREW_TAP_TOKEN secret is set, the open-conduit/homebrew-tap cask;
+# and the daemon's image, built from the Linux archives
+# (scripts/publish-image.sh). With no feat, fix, perf or breaking commit since
+# the last tag, it releases nothing and says so. A run that releases nothing
+# for any other reason fails. Releases are built with the current stable Go,
+# not the go.mod minimum, which no longer gets security fixes (B06).
 name: release
 on:
   workflow_dispatch:
@@ -26,31 +28,10 @@ permissions:
 concurrency: release
 jobs:
   verify:
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@v7
-        with:
-          go-version: stable
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - uses: goreleaser/goreleaser-action@v7
-        with:
-          version: "~> v2"
-          install-only: true
-      - uses: docker/setup-buildx-action@v3
-      - run: make config-deps
-      - run: make check
-      - run: make release-snapshot
+    uses: ./.github/workflows/ci.yml
   # Keep this job on a GitHub-hosted runner. npm refuses trusted publishing
-  # and provenance from any other, and it does so after semantic-release has
-  # pushed the tag (scripts/publish-sdk.sh).
+  # and provenance from any other, and it does so after the tag is
+  # pushed (scripts/publish-sdk.sh).
   release:
     needs: verify
     runs-on: ubuntu-latest
@@ -83,12 +64,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: >-
-          npm install --no-save --no-package-lock --no-audit --no-fund
-          semantic-release@25
-          @semantic-release/exec@7
-          conventional-changelog-conventionalcommits@9
-      - run: npx semantic-release ${{ inputs.dry_run && '--dry-run' || '' }}
+      - run: make release-deps
+      - run: scripts/release.sh ${{ inputs.dry_run && '--dry-run' || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
