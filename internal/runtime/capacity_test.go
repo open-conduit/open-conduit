@@ -184,6 +184,7 @@ func TestFullPoolPutsAResumeBackToParked(t *testing.T) {
 	}
 	registerWait(t, f, attempt.Lease, "pool-resume-wait", key, true, 1)
 	requireAccept(t, f, "pool-resume-wake", &key)
+	requireRoute(t, d, "pool-resume-wake")
 	if err = d.Wake("pool-resume-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -408,6 +409,7 @@ func TestRefusedResumeNamesWhatRefusedIt(t *testing.T) {
 			}
 			registerWait(t, f, attempt.Lease, "named-resume-wait", key, true, 1)
 			requireAccept(t, f, "named-resume-wake", &key)
+			requireRoute(t, d, "named-resume-wake")
 			if err = d.Wake("named-resume-wait"); err != nil {
 				t.Fatal(err)
 			}

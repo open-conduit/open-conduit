@@ -535,7 +535,7 @@ func (r *Router) subscriptionWakes(tx storage.Tx, scope domain.ID, a domain.Acce
 		key := sub.Request.TargetKey
 		alias := a
 		alias.Event.ID = domain.ID("alias/" + identity(sub.Request.Namespace, sub.Request.ID, string(a.Event.ID)))
-		alias.Event.Source, alias.Event.Type, alias.Event.WorkID, alias.Event.CorrelationKey = "core.subscription", sub.Request.AliasType, sub.WorkID, &key
+		alias.Event.Source, alias.Event.Type, alias.Event.WorkID, alias.Event.CorrelationKey = subscriptionSource, sub.Request.AliasType, sub.WorkID, &key
 		wait, err := r.waitOutcomeInTx(tx, w, alias)
 		if err != nil {
 			return nil, err

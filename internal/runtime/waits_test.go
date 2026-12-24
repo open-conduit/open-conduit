@@ -113,6 +113,7 @@ func TestProductionWaitPredicateFiltersAndObservationBoundary(t *testing.T) {
 	if err := f.Driver.Accept(matched); err != nil {
 		t.Fatal(err)
 	}
+	requireRoute(t, f.Driver, matched.ID)
 	if err := f.Driver.Wake(w.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,11 @@ func TestProductionWaitConcurrentWakeExactlyOnce(t *testing.T) {
 	results := make(chan error, 2)
 	for range 2 {
 		d := f.Restart()
-		go func() { <-gate; results <- d.Wake("race-wait") }()
+		go func() {
+			<-gate
+			// The router and the sweep race to wake it.
+			results <- errors.Join(d.Route("first"), d.Wake("race-wait"))
+		}()
 	}
 	close(gate)
 	for range 2 {
@@ -196,6 +201,7 @@ func TestProductionResumeRetainsCausalDepth(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		requireRoute(t, d, wake.ID)
 		if err = d.Wake(domain.ID(fmt.Sprintf("wait-%d", n))); err != nil {
 			t.Fatal(err)
 		}
@@ -538,6 +544,10 @@ func TestProductionWaitWakeCrashHelper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Routing the Event is what wakes the Wait.
+	if err = router.Route(context.Background(), "wake-before-crash"); err != nil {
+		t.Fatal(err)
+	}
 	if err = scheduler.Wake(context.Background(), "wake-crash-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -567,6 +577,7 @@ func TestProductionIndependentWakesDoNotDeepenTheChain(t *testing.T) {
 		registerWait(t, f, ref, id, key, true, boundary)
 		requireAccept(t, f, fmt.Sprintf("independent-wake-%d", n), &key)
 		d := f.Driver.(*waitDriver)
+		requireRoute(t, d, domain.ID(fmt.Sprintf("independent-wake-%d", n)))
 		if err := d.Wake(id); err != nil {
 			t.Fatal(err)
 		}
@@ -629,6 +640,7 @@ func waitLoopFixture(t *testing.T, name string, trace func(f conformance.Runtime
 		if trace != nil {
 			trace(f, key, n)
 		}
+		requireRoute(t, d, wake.ID)
 		if err = d.Wake(id); err != nil {
 			t.Fatal(err)
 		}
@@ -853,6 +865,7 @@ func TestProductionResumeCarriesOrderedContextAndRecoveryTrigger(t *testing.T) {
 	if err := d.Accept(winner); err != nil {
 		t.Fatal(err)
 	}
+	requireRoute(t, d, winner.ID)
 	if err := d.Wake("resume-context-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -936,6 +949,7 @@ func TestProductionEachTurnGetsTheFullTimeout(t *testing.T) {
 		}
 		requireAccept(t, f, string(wake), &key)
 		routingRead(t, f, func(tx storage.Tx) error { a, err := tx.Event(wake); observed = a.Sequence; return err })
+		requireRoute(t, d, wake)
 		if err = d.Wake(wait); err != nil {
 			t.Fatal(err)
 		}
@@ -1020,6 +1034,7 @@ func TestProductionRegisteredWaitOutcomeAcknowledgementRetainsHistory(t *testing
 		t.Fatalf("waiting metadata acknowledgement revived lease: %v", err)
 	}
 	requireAccept(t, f, "outcome-wake", &key)
+	requireRoute(t, d, "outcome-wake")
 	if err = d.Wake("outcome-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -1140,6 +1155,7 @@ func TestProductionResumedRunReportsActiveSegments(t *testing.T) {
 	}
 	f.Clock.Advance(72 * time.Hour)
 	requireAccept(t, f, "segments-wake", &key)
+	requireRoute(t, d, "segments-wake")
 	if err = d.Wake("segments-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -1212,6 +1228,7 @@ func TestProductionResumedRunSumsSegmentUsage(t *testing.T) {
 	}
 	check("parked", 100, 865, 0.25)
 	requireAccept(t, f, "segment-usage-wake", &key)
+	requireRoute(t, d, "segment-usage-wake")
 	if err = d.Wake("segment-usage-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -1324,6 +1341,7 @@ func TestProductionPreUpgradeParkedRunStaysSegmentless(t *testing.T) {
 	}
 	f.Clock.Advance(time.Hour)
 	requireAccept(t, f, "segments-upgrade-wake", &key)
+	requireRoute(t, d, "segments-upgrade-wake")
 	if err = d.Wake("segments-upgrade-wait"); err != nil {
 		t.Fatal(err)
 	}
@@ -1455,6 +1473,7 @@ func TestProductionWakeScanResumesWhereTheLastLeftOff(t *testing.T) {
 	if err := d.Accept(winner); err != nil {
 		t.Fatal(err)
 	}
+	requireRoute(t, d, winner.ID)
 	if err := d.Wake("scan-cursor-wait"); err != nil {
 		t.Fatal(err)
 	}

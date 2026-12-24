@@ -461,6 +461,21 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 	if err != nil {
 		return err
 	}
+	// Only routing says whether an Event is input or was merely attached, so
+	// the wake holds until the winner (unless it is the timeout, which no
+	// route decides) and the Work's earlier input are routed.
+	for _, e := range events {
+		if e.Routed || e.Sequence > a.Sequence || timer.ID != "" && e.Event.ID == timer.Event.ID {
+			continue
+		}
+		target, err := owner(tx, e.Event)
+		if err != nil && !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+		if err == nil && target.ID == w.WorkID {
+			return nil
+		}
+	}
 	if !a.Routed {
 		if err := tx.MarkRouted(winner, w.WorkID, "wake"); err != nil {
 			return err

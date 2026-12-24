@@ -199,9 +199,11 @@ Wake arbitration is serialisable per Wait and Work:
   A timeout accepted first wins even when the other Event happened earlier outside.
 - A timer is due at `Now == FireAt`.
   A match already accepted while the timeout is not wins even at the deadline.
-  Otherwise the due timeout is accepted and wakes the Work in one transaction.
+  Otherwise the due timeout is accepted and wakes the Work in one transaction, or in a later one if the Work's earlier input isn't routed yet.
   If a scheduler accepts the due timeout first, the durable sequence decides.
   A clock alone never wakes Work without an accepted Event.
+- A wake holds until the winner and the Work's earlier input are routed, because only a route says whether an Event is input or was merely attached.
+  No route decides a Wait's own timeout or a dependency's alias, so neither waits for its own routing, and an Event whose route has failed doesn't hold a wake.
 - One atomic change makes the Wait woken with the winner's ID, uses up or cancels the timeout, ends the subscription and moves the Work to ready.
   The wake input is queued once.
   Replaying the winner, a loser, an old timer or a scan can't wake it again.
