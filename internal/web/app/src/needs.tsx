@@ -1,5 +1,5 @@
 // Needs you: what is blocked on a person.
-import { RowText, StateTabs } from "./list.tsx";
+import { RowText, StartWork, StateTabs } from "./list.tsx";
 import { usePage } from "./page.ts";
 import {
   actionKey,
@@ -23,14 +23,9 @@ export function NeedsYou({ needs }: { needs: Needs }) {
     needs.decisions.length + needs.asks.length + needs.repairs.length;
   return (
     <div className="page">
-      <Head
-        title="Needs you"
-        sub={
-          blocked
-            ? "Blocked until you act. No agent is running."
-            : "Nothing is blocked on you."
-        }
-      />
+      {/* As a tab of the Work list, its head is the list's height, so the tabs
+          stay where they are. */}
+      <Head title="Needs you">{needs.start && <StartWork />}</Head>
       <Problems />
       {needs.tabs && (
         <div className="toolbar2">
@@ -105,9 +100,11 @@ export function NeedsYou({ needs }: { needs: Needs }) {
             <div className="empty-box">
               <Mark kind="completed" size={18} />
               <h2>All clear</h2>
-              <a className="btn" href="/">
-                View Work
-              </a>
+              {!needs.tabs && (
+                <a className="btn" href="/">
+                  View Work
+                </a>
+              )}
             </div>
           </Sheet>
         )}

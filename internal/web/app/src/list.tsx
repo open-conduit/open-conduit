@@ -29,13 +29,7 @@ export function WorkList({ list }: { list: List }) {
     });
   return (
     <div className="page">
-      <Head title="Work">
-        {list.start && (
-          <a className="btn btn-primary" href="/work/start">
-            Start Work
-          </a>
-        )}
-      </Head>
+      <Head title="Work">{list.start && <StartWork />}</Head>
       <Problems />
       <Toolbar list={list} />
       <div
@@ -84,6 +78,14 @@ export function WorkList({ list }: { list: List }) {
       )}
       <Bulk rows={chosen} onClear={() => setPicked(new Set())} />
     </div>
+  );
+}
+
+export function StartWork() {
+  return (
+    <a className="btn btn-primary" href="/work/start">
+      Start Work
+    </a>
   );
 }
 

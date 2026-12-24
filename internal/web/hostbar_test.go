@@ -122,6 +122,8 @@ func TestInternalsAreOneGroup(t *testing.T) {
 // which shows the same tabs.
 func TestNeedsYouIsATabOfWork(t *testing.T) {
 	s := hostBarView(t)
+	f := s.src.(*fake)
+	f.operable = f.scopes
 	h, n := s.Handler(addr), s.needsYou(context.Background())
 	find := func(tabs []tabView, label string) tabView {
 		for _, x := range tabs {
@@ -135,6 +137,9 @@ func TestNeedsYouIsATabOfWork(t *testing.T) {
 	list := viewAt(t, h, s, "/?").List.Tabs
 	if got := find(list, "Needs you"); got != (tabView{Label: "Needs you", Href: "/attention", N: n}) {
 		t.Errorf("on Work: %+v", got)
+	}
+	if l, v := viewAt(t, h, s, "/?").List, viewAt(t, h, s, "/attention").Needs; !l.Start || !v.Start {
+		t.Errorf("Start Work is offered on Work: %v, on Needs you: %v", l.Start, v.Start)
 	}
 	needs := viewAt(t, h, s, "/attention").Needs.Tabs
 	if got := find(needs, "Needs you"); got.Href != "/attention" || got.N != n || !got.On {

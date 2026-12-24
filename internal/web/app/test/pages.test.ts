@@ -91,6 +91,41 @@ test("Needs you shows the Work list's tabs when it is one of them", async () => 
   has(draw(view), 'aria-label="State"', 'href="/?g=closed"');
 });
 
+test("no tab of the Work list adds anything above the tabs", async () => {
+  const read = async (name: string) =>
+    JSON.parse(
+      await readFile(new URL(`data/${name}.json`, import.meta.url), "utf8"),
+    ) as View;
+  globalThis.location = new URL("http://127.0.0.1/") as unknown as Location;
+  // What is drawn above the tabs, whatever the title says.
+  const above = (view: View) => {
+    const [head, rest] = draw(view).split(
+      '<nav class="tabs2" aria-label="State"',
+    );
+    assert.ok(rest, "no tabs");
+    return head!.replace(/<h1>[^<]*<\/h1>/, "<h1></h1>");
+  };
+  const list = await read("list");
+  const full = await read("needs");
+  const clear = structuredClone(full);
+  Object.assign(clear.needs!, { decisions: [], asks: [], repairs: [] });
+  has(draw(clear), "All clear", "View Work");
+  for (const start of [true, false]) {
+    list.list!.start = start;
+    const want = above(list);
+    assert.equal(want.includes("Start Work"), start);
+    for (const view of [full, clear]) {
+      Object.assign(view.needs!, { tabs: list.list!.tabs, start });
+      assert.equal(above(view), want);
+    }
+    const waiting = await read("list");
+    Object.assign(waiting.list!, { start, waiting: list.list!.tabs });
+    assert.equal(above(waiting), want);
+  }
+  // The Open tab is already the way back to the list.
+  assert.ok(!draw(clear).includes("View Work"));
+});
+
 test("a Work's page leads with what was asked, what came of it and what is next", async () => {
   const seen = text(await page("waiting", "/work?id=w-wait"));
   const order = [

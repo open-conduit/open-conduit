@@ -102,6 +102,7 @@ func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
 		}
 		d := runsView(wd, cl, nil, s.opts.Now(), s.labeler(ctx))
 		needs.Tabs = needsTab(d.tabs(), s.needsYou(ctx), true)
+		needs.Start = s.mayStart(ctx)
 	}
 	s.showView(w, r, p, view{Needs: needs, Unread: len(wd.Errs) > 0 && len(wd.Works) == 0})
 }
