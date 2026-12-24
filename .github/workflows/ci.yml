@@ -189,7 +189,9 @@ jobs:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
   # The TypeScript SDK's checks on current Node, and the CLI's
-  # certification of the built packages.
+  # certification of the built packages. The certifier's own tests
+  # (TestCertification) run in the integration job with the rest of their
+  # package.
   certify:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -205,7 +207,7 @@ jobs:
           node-version: 24
       - run: make ts-deps
       - run: make ts-check
-      - run: make certify
+      - run: make certify-packages
       - uses: actions/cache/save@v6
         if: github.event_name == 'push' && !cancelled()
         with:
