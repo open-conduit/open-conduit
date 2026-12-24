@@ -403,6 +403,74 @@ func TestCloneConfigNeverRunsOnTheHost(t *testing.T) {
 	}
 }
 
+// oldGit is git as one from before GIT_NO_LAZY_FETCH, which it ignores.
+func oldGit(t *testing.T, dir string) string {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "git")
+	writeProgram(t, path, "#!/bin/sh\nexec env GIT_NO_LAZY_FETCH=0 "+git+" \"$@\"\n")
+	return path
+}
+
+// Nor does it fetch an object the clone lacks from the remote its config
+// says still has it, which would run what the config says serves it. That
+// holds for a git that knows no GIT_NO_LAZY_FETCH too, and for the one a
+// fetch from the clone starts there.
+func TestCloneNeverFetchesMissingObjectsOnTheHost(t *testing.T) {
+	f := newFixture(t)
+	r, err := f.acquire(owner("hostile", "x1"), cfg(map[string]any{"mode": "clone"}), "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Repeat("a line of the file\n", 50)
+	write(t, r.Dir, "notes.md", lines)
+	runGit(t, r.Dir, "add", ".")
+	runGit(t, r.Dir, "commit", "-qm", "notes")
+	// A rename with an edit, which status finds by reading the old contents.
+	blob := runGit(t, r.Dir, "rev-parse", "HEAD:notes.md")
+	runGit(t, r.Dir, "mv", "notes.md", "moved.md")
+	write(t, r.Dir, "moved.md", lines+"edited\n")
+	runGit(t, r.Dir, "add", ".")
+	if err := os.Remove(filepath.Join(r.Dir, ".git", "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	marker, serve := filepath.Join(f.dir, "ran"), filepath.Join(f.dir, "upload-pack")
+	writeProgram(t, serve, "#!/bin/sh\ntouch "+marker+"\nexit 1\n")
+	for _, kv := range [][2]string{{"remote.lost.url", "file://" + f.root}, {"remote.lost.promisor", "true"}, {"remote.lost.uploadpack", serve}, {"protocol.file.allow", "always"}} {
+		runGit(t, r.Dir, "config", kv[0], kv[1])
+	}
+	ran := func() bool {
+		err := os.Remove(marker)
+		return err == nil
+	}
+	l, ok, err := f.provider.load(r.Ref)
+	if err != nil || !ok {
+		t.Fatalf("lease: %v %v", ok, err)
+	}
+	old := oldGit(t, filepath.Join(f.dir, "old"))
+	for _, git := range []string{f.provider.o.Git, old} {
+		f.provider.o.Git = git
+		if _, err := f.provider.git(context.Background(), r.Dir, "status", "--porcelain"); err == nil || ran() {
+			t.Errorf("%s: the provider's status: %v; it must fail without running what the clone's config says serves its remote", git, err)
+		}
+		if err := f.provider.saveBranch(context.Background(), l); err == nil || ran() {
+			t.Errorf("%s: saving the clone's branch: %v; it must fail without running what the clone's config says serves its remote", git, err)
+		}
+	}
+	// The config is live: each runs it under a git that nothing holds back.
+	_ = exec.Command(old, "-C", r.Dir, "status", "--porcelain").Run()
+	if !ran() {
+		t.Error("fixture: the hostile config ran nothing under a plain status")
+	}
+	_ = exec.Command(old, "-C", f.root, "fetch", "-q", r.Dir, "refs/heads/"+l.Branch).Run()
+	if !ran() {
+		t.Error("fixture: the hostile config ran nothing under a plain fetch from the clone")
+	}
+}
+
 func TestValidateSandbox(t *testing.T) {
 	for _, tc := range []struct {
 		config, mode string

@@ -384,6 +384,7 @@ Resource `config`:
 | --- | --- | --- |
 | `checkout` |  | the main checkout; or name a repository |
 | `repository` |  | a repository URL cloned where the run executes, in place of a checkout |
+| `clone_filter` |  | what a repository's clone leaves out until a git command needs it, so a large one starts sooner: blob:none (old file contents) suits most agents, blob:limit=1m only those over a size, and tree:0 old directory listings too, which makes a path's history very slow to read; by default nothing |
 | `mode` | `shared` | the mode when an executor requests none One of shared, work, fresh, clone. |
 | `remote` | `origin` |  |
 | `base_branch` |  | where new branches and fresh checkouts start; the remote's HEAD by default |

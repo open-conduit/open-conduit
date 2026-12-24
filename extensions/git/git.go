@@ -79,7 +79,12 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", args[0], err)
 		}
-		pre, env = append(pre, over...), append(append(env, cloneDirs(dir)...), "GIT_OPTIONAL_LOCKS=0", "GIT_PROTOCOL_FROM_USER=0")
+		transports := noTransport
+		if args[0] == "fetch" {
+			// Into a clone the provider is making, from the checkout.
+			transports += "file"
+		}
+		pre, env = append(pre, over...), append(append(env, cloneDirs(dir)...), "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", transports)
 		if args[0] == "status" {
 			// A submodule has a config of its own, which distrust doesn't read.
 			args = append([]string{"status", "--ignore-submodules=all"}, args[1:]...)
@@ -180,12 +185,18 @@ func authHint(msg string, env []string) string {
 
 // distrusted pins off the config that makes the provider's own git commands
 // run a program: the fsmonitor, hooks (a reference-transaction or
-// post-index-change hook), automatic gc and maintenance, and every transport
-// but a local path, so an insteadOf can't route a fetch to core.sshCommand,
-// core.gitProxy or a remote helper. Filters are added per driver by
-// distrust.
-var distrusted = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false",
-	"-c", "protocol.allow=never", "-c", "protocol.file.allow=always"}
+// post-index-change hook), and automatic gc and maintenance. Filters are
+// added per driver by distrust, and transports are closed by noTransport.
+var distrusted = []string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false"}
+
+// noTransport closes every transport to git in a clone, whatever its config
+// allows, so nothing there reaches core.sshCommand, core.gitProxy, a remote
+// helper or the program remote.<name>.uploadpack says serves a remote. Any
+// command that reads an object the clone lacks would fetch it, and so run
+// one of those. GIT_NO_LAZY_FETCH stops that sooner, but a git from before
+// the 2024 security releases (2.45.1, 2.39.4) ignores it. An uploadpack can't
+// be overridden with -c: git keeps the first it reads, which is the clone's.
+const noTransport = "GIT_ALLOW_PROTOCOL="
 
 // cloneDirs pin a clone's git directory to its own .git, so neither a .git
 // file nor a commondir file the agent wrote can point the provider's git at

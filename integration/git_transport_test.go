@@ -269,6 +269,48 @@ func TestGitTransportSignsGitInOnTheHost(t *testing.T) {
 	}
 }
 
+// TestGitTransportFetchesWhatAPartialCloneLeftOut: a clone made with a
+// filter through the transport (the git resource's clone_filter) leaves out
+// what the checkout doesn't need, and git in the run fetches the rest
+// through the transport when a command needs it, each fetch signed in on
+// the host.
+func TestGitTransportFetchesWhatAPartialCloneLeftOut(t *testing.T) {
+	l := newGitTransportLab(t)
+	env := l.env()
+	bare, seed := filepath.Join(l.bare, "octo", "widgets.git"), filepath.Join(l.root, "seed")
+	l.git(nil, "-C", bare, "config", "uploadpack.allowFilter", "true")
+	for _, v := range []string{"one\n", "two\n", "three\n"} {
+		if err := os.WriteFile(filepath.Join(seed, "f"), []byte(v), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l.git(nil, "-C", seed, "add", "f")
+		l.git(nil, "-C", seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", v)
+	}
+	l.git(nil, "-C", seed, "push", "-q", bare, "main")
+	for _, filter := range []string{"blob:none", "tree:0"} {
+		ws := filepath.Join(l.root, strings.ReplaceAll(filter, ":", "-"))
+		l.git(env, "clone", "-q", "--no-checkout", "--filter="+filter, l.remote("octo/widgets.git"), ws)
+		l.git(env, "-C", ws, "checkout", "-q", "-B", "work", "origin/main")
+		missing := func() int {
+			return strings.Count("\n"+l.git(env, "-C", ws, "rev-list", "--objects", "--all", "--missing=print"), "\n?")
+		}
+		if got, err := os.ReadFile(filepath.Join(ws, "f")); err != nil || string(got) != "three\n" || missing() == 0 {
+			t.Fatalf("%s: checked out %q, %v, with %d objects left out", filter, got, err, missing())
+		}
+		if out := l.git(env, "-C", ws, "log", "-p", "--format=%s", "--", "f"); !strings.Contains(out, "-one\n+two") {
+			t.Fatalf("%s: log -p: %s", filter, out)
+		}
+		if n := missing(); n != 0 {
+			t.Fatalf("%s: %d objects still missing after a command that needed them", filter, n)
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.anon != 0 {
+		t.Fatalf("the repository saw %d anonymous requests", l.anon)
+	}
+}
+
 // TestGitTransportReachesOtherRepositoriesDirectly: a repository no
 // operation gives a credential for is reached by git's own https helper,
 // unsigned, as git would without the transport: the host forwards nothing

@@ -50,6 +50,15 @@ type Config struct {
 	// Nothing of it is on the host. Its mode is clone, and copy and dotenv,
 	// which read the checkout, can't be used.
 	Repository string `json:"repository,omitempty"`
+	// CloneFilter makes a Repository's clone a partial one: a git object
+	// filter (git clone --filter) naming what to leave out until a command
+	// needs it. Empty, the default, clones everything. It isn't the default
+	// because what is left out is fetched later, by git in the run, so a
+	// run that can't sign in to the remote itself would see git fail, as
+	// would an operator's attach, which has no toolbelt.
+	// tree:0 is for runs that never read a path's history, which would
+	// fetch the trees of almost every commit.
+	CloneFilter string `json:"clone_filter,omitempty"`
 	// Mode is the default when an executor requests none: shared (default),
 	// work, fresh or clone.
 	Mode string `json:"mode,omitempty"`
@@ -100,6 +109,10 @@ var (
 	remoteName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
 	refPart    = regexp.MustCompile(`^[A-Za-z0-9._/-]{1,200}$`)
 	unsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+	// cloneFilter is the git object filters that leave out whole kinds of
+	// object git can fetch again by itself. git's others (sparse:oid,
+	// combine, tree:1 and deeper) aren't for a clone to be worked in.
+	cloneFilter = regexp.MustCompile(`^(blob:none|blob:limit=[0-9]{1,12}[kmg]?|tree:0)$`)
 )
 
 // ParseConfig strictly decodes, validates and defaults a resource config.
@@ -128,6 +141,14 @@ func ParseConfig(data []byte) (Config, error) {
 		}
 	case c.Checkout == "" || strings.ContainsRune(c.Checkout, 0):
 		return Config{}, configError("checkout or repository is required")
+	}
+	if c.CloneFilter != "" {
+		if c.Repository == "" {
+			return Config{}, configError("clone_filter is for a repository's clone; a checkout is cloned from the disk")
+		}
+		if !cloneFilter.MatchString(c.CloneFilter) {
+			return Config{}, configError("clone_filter must be blob:none, blob:limit=<size> or tree:0")
+		}
 	}
 	switch c.Mode {
 	case "":
@@ -342,6 +363,7 @@ func Settings(raw json.RawMessage) []extension.Setting {
 	return []extension.Setting{
 		{Name: "checkout", Value: c.Checkout},
 		{Name: "repository", Value: c.Repository},
+		{Name: "clone_filter", Value: c.CloneFilter},
 		{Name: "mode", Value: c.Mode},
 		{Name: "remote", Value: c.Remote},
 		{Name: "base_branch", Value: c.BaseBranch},

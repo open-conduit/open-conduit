@@ -9,6 +9,7 @@ func ResourceFields() []protocol.FieldDecl {
 	return []protocol.FieldDecl{
 		{Name: "checkout", Help: "the main checkout; or name a repository"},
 		{Name: "repository", Help: "a repository URL cloned where the run executes, in place of a checkout"},
+		{Name: "clone_filter", Help: "what a repository's clone leaves out until a git command needs it, so a large one starts sooner: blob:none (old file contents) suits most agents, blob:limit=1m only those over a size, and tree:0 old directory listings too, which makes a path's history very slow to read; by default nothing"},
 		{Name: "mode", Help: "the mode when an executor requests none", Options: []string{"shared", "work", "fresh", "clone"}},
 		{Name: "remote"},
 		{Name: "base_branch", Help: "where new branches and fresh checkouts start; the remote's HEAD by default"},

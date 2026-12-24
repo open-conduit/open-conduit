@@ -193,10 +193,13 @@ func (p *Provider) saveBranch(ctx context.Context, l lease) error {
 		return nil
 	}
 	src := "refs/heads/" + l.Branch
-	if _, err := p.git(ctx, l.Checkout, "fetch", "-q", "--no-tags", l.Path, src+":"+src); err == nil || !answered(err) {
+	// This git trusts its config, the checkout's, but the upload-pack it
+	// starts reads the clone's.
+	fetch := []string{"fetch", "-q", "--no-tags", "--upload-pack", noTransport + " git-upload-pack", l.Path}
+	if _, err := p.git(ctx, l.Checkout, append(fetch, src+":"+src)...); err == nil || !answered(err) {
 		return err
 	}
-	_, err = p.git(ctx, l.Checkout, "fetch", "-q", "--no-tags", l.Path, "+"+src+":"+src+"-"+l.Ref)
+	_, err = p.git(ctx, l.Checkout, append(fetch, "+"+src+":"+src+"-"+l.Ref)...)
 	return err
 }
 

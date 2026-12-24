@@ -53,6 +53,7 @@ func Manifest() protocol.Manifest {
 			Settings: []protocol.SettingDecl{
 				setting("checkout", protocol.SettingString, ""),
 				setting("repository", protocol.SettingString, ""),
+				setting("clone_filter", protocol.SettingString, ""),
 				setting("mode", protocol.SettingString, `"shared"`),
 				setting("remote", protocol.SettingString, `"origin"`),
 				setting("base_branch", protocol.SettingString, ""),
