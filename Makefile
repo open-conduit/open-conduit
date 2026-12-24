@@ -224,10 +224,14 @@ smoke-run:
 	@$(SMOKE_BIN)/os emit >/dev/null 2>&1; result=$$?; test $$result -eq 2
 
 # Build evidence only; cross compilation is not runtime/platform verification.
+# ./... is built with -trimpath because the binaries are: the flag is part of
+# Go's build cache key, and without it every platform was compiled twice
+# here. GoReleaser builds with the same flags (.goreleaser.yaml), so `make
+# release-snapshot` after this compiles nothing a second time.
 cross-build:
 	@set -eu; for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64; do \
 		target_os=$${target%/*}; target_arch=$${target#*/}; \
-		CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build ./...; \
+		CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build -trimpath ./...; \
 		mkdir -p dist/$$target_os-$$target_arch; \
 		for binary in open-conduit os; do \
 			CGO_ENABLED=0 GOOS=$$target_os GOARCH=$$target_arch $(GO) build -trimpath -ldflags '$(LDFLAGS)' -o dist/$$target_os-$$target_arch/$$binary ./cmd/$$binary; \
