@@ -152,7 +152,7 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		found = nil
 		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
+			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -166,12 +166,9 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 			if _, spoke := replyDeclaration(f.x); spoke {
 				continue
 			}
-			channel, thread, ok, err := p.threadFor(tx, w, f.x)
+			channel, thread, _, err := p.threadFor(tx, w, f.x)
 			if err != nil {
 				return err
-			}
-			if !ok {
-				continue
 			}
 			message, err := p.failedMessage(tx, w, f.x, channel, thread)
 			if err != nil {

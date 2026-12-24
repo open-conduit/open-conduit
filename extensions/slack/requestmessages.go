@@ -221,11 +221,15 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 					return err
 				}
 				if ok {
-					ancX, err := latestAttempt(tx, anc.ID)
+					holder = anc
+				}
+				// Its attempts tell only which of several threads to use.
+				if len(heldThreads(holder, p.o.Settings.Namespace)) > 1 {
+					ancX, err := latestAttempt(tx, holder.ID)
 					if err != nil {
 						return err
 					}
-					holder, attempts = anc, append(attempts, ancX)
+					attempts = append(attempts, ancX)
 				}
 			}
 			if a.channel, a.thread, _, err = p.threadFor(tx, holder, attempts...); err != nil {
