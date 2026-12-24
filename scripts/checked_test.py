@@ -67,6 +67,38 @@ class Keys(unittest.TestCase):
         self.assertNotEqual(key, self.changed(2, "100644 blob cccc\tcmd/other.go"))
         self.assertNotEqual(key, checked.code_key(self.tree + ["100644 blob eeee\tcmd/new.go"]))
 
+    def test_the_image_key_follows_only_how_the_image_is_built(self):
+        tree = self.tree + [
+            "100644 blob 1111\timage/Dockerfile",
+            "100755 blob 2222\tscripts/publish-image.sh",
+            "100644 blob 3333\t.goreleaser.yaml",
+        ]
+        key = checked.image_key(tree)
+        for entry in [
+            "100644 blob ffff\tcmd/main.go",
+            "100644 blob ffff\tMakefile",
+            "100644 blob ffff\tREADME.md",
+            "100644 blob ffff\tscripts/publish-gateway.sh",
+            "100644 blob ffff\timages/logo.png",
+            "100644 blob ffff\tsite/image/Dockerfile",
+        ]:
+            self.assertEqual(key, checked.image_key(tree + [entry]), entry)
+        for entry in [
+            "100755 blob ffff\timage/entrypoint.sh",
+            "100644 blob ffff\timage/etc/extra.conf",
+            "100755 blob ffff\tscripts/check-image.sh",
+            "100755 blob ffff\tscripts/pull-image.sh",
+            "100755 blob ffff\tscripts/require-tool.sh",
+            "100755 blob ffff\tscripts/bundle-packages.sh",
+        ]:
+            self.assertNotEqual(key, checked.image_key(tree + [entry]), entry)
+        changed = list(tree)
+        changed[-1] = "100644 blob ffff\t.goreleaser.yaml"
+        self.assertNotEqual(key, checked.image_key(changed))
+        changed[-1] = tree[-1]
+        changed[-3] = "100644 blob ffff\timage/Dockerfile"
+        self.assertNotEqual(key, checked.image_key(changed))
+
 
 class Markers(unittest.TestCase):
     name = "checked-code-abc"
@@ -103,15 +135,22 @@ class Markers(unittest.TestCase):
 
 
 class Plan(unittest.TestCase):
+    @staticmethod
+    def todo(pull_request, changed, code, docs, image=lambda: True):
+        """The plan without its image, which has tests of its own below."""
+        got = checked.plan(pull_request, changed, code, docs, image)
+        del got["image"]
+        return got
+
     def test_a_push_checks_everything_that_has_not_passed(self):
         no, yes = (lambda: False), (lambda: True)
-        self.assertEqual(checked.plan(False, [], no, never), {"code": True, "docs": False, "workflows": True})
-        self.assertEqual(checked.plan(False, [], yes, no), {"code": False, "docs": True, "workflows": False})
-        self.assertEqual(checked.plan(False, [], yes, yes), {"code": False, "docs": False, "workflows": False})
+        self.assertEqual(self.todo(False, [], no, never), {"code": True, "docs": False, "workflows": True})
+        self.assertEqual(self.todo(False, [], yes, no), {"code": False, "docs": True, "workflows": False})
+        self.assertEqual(self.todo(False, [], yes, yes), {"code": False, "docs": False, "workflows": False})
 
     def test_a_pull_request_checks_the_parts_it_changes(self):
         no, yes = (lambda: False), (lambda: True)
-        todo = lambda changed, code, docs: checked.plan(True, changed, code, docs)
+        todo = lambda changed, code, docs: self.todo(True, changed, code, docs)
         self.assertEqual(todo(["README.md"], never, no), {"code": False, "docs": True, "workflows": False})
         self.assertEqual(todo(["README.md"], never, yes), {"code": False, "docs": False, "workflows": False})
         self.assertEqual(todo(["cmd/main.go"], no, never), {"code": True, "docs": False, "workflows": False})
@@ -121,6 +160,18 @@ class Plan(unittest.TestCase):
         self.assertEqual(todo(["cmd/main.go", "README.md"], yes, no), {"code": False, "docs": True, "workflows": False})
         self.assertEqual(todo([".github/workflows/ci.yml"], yes, never), {"code": False, "docs": False, "workflows": False})
         self.assertEqual(todo([], never, never), {"code": False, "docs": False, "workflows": False})
+
+    def test_both_platforms_of_the_image_are_built_with_the_code_until_that_has_passed(self):
+        no, yes = (lambda: False), (lambda: True)
+        image = lambda pull_request, changed, code, docs, passed: checked.plan(pull_request, changed, code, docs, passed)["image"]
+        self.assertTrue(image(False, [], no, never, no))
+        self.assertFalse(image(False, [], no, never, yes))
+        self.assertTrue(image(True, ["cmd/main.go"], no, never, no))
+        self.assertFalse(image(True, ["cmd/main.go"], no, never, yes))
+        # Never without the code's checks, which build what it is made from.
+        self.assertFalse(image(False, [], yes, no, never))
+        self.assertFalse(image(True, ["cmd/main.go"], yes, never, never))
+        self.assertFalse(image(True, ["README.md"], never, no, never))
 
 
 class Run(unittest.TestCase):
@@ -202,6 +253,24 @@ class Run(unittest.TestCase):
         self.assertEqual(self.run_main("workflow_dispatch", passed=[marker])["code"], "false")
         self.commit({"README.md": "three\n"})
         self.assertEqual(self.run_main("push", passed=[marker])["code"], "false")
+
+    def test_both_platforms_of_the_image_are_built_when_how_it_is_built_changes(self):
+        self.commit({"image/Dockerfile": "FROM scratch\n"})
+        first = self.run_main("push")
+        self.assertEqual(first["image"], "true")
+        self.assertTrue(first["image-marker"].startswith("checked-image-"))
+        # The code changes, and that build has passed for these files.
+        self.commit({"cmd/main.go": "package main // changed\n"})
+        out = self.run_main("push", passed=[first["image-marker"]])
+        self.assertEqual((out["code"], out["image"], out["image-marker"]), ("true", "false", ""))
+        # How the image is built changes.
+        self.commit({"image/Dockerfile": "FROM scratch\nUSER 1\n"})
+        out = self.run_main("push", passed=[first["image-marker"]])
+        self.assertEqual((out["code"], out["image"]), ("true", "true"))
+        self.assertNotEqual(out["image-marker"], first["image-marker"])
+        # With no code to check there is nothing to build it from.
+        out = self.run_main("push", passed=[out["code-marker"]])
+        self.assertEqual((out["code"], out["image"], out["image-marker"]), ("false", "false", ""))
 
     def test_a_pull_request_goes_by_what_it_changes(self):
         base = self.git("rev-parse", "HEAD")

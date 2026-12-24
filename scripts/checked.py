@@ -38,6 +38,17 @@ jobs save the module and build caches every later run restores
 The workflows job (actionlint) runs when a pull request changes a workflow,
 and on a push or a release unless the code has passed: a workflow is code,
 so a tree whose code has passed had its workflows linted when they changed.
+
+One of the code's checks has a key of its own: the build of the daemon's
+image for both platforms, as a release builds it (make image). It takes
+minutes, most of them one layer built under emulation, and it reads only
+how the image is built (IMAGE_FILES): the binaries are copied in, and the
+image that is loaded and checked on every run is built from them. So a run
+that checks the code builds both platforms only when that build has not
+passed for those files, and prints image for it. Its marker is kept a day,
+not a month, because the build also reads what no commit changes: the base
+image, Debian's packages and npm. A day is how long a break in those can go
+unseen before a release, which pushes the image after it has published.
 """
 import hashlib
 import json
@@ -64,16 +75,46 @@ def is_workflow(path):
     return path.startswith(".github/workflows/")
 
 
-def code_key(entries):
-    """The code's key: a hash of the code files' modes, content and paths.
+# How the daemon's image is built: its recipe, the scripts that build and
+# check it, and what lays out the archives it is built from. A name that
+# ends in a slash is a directory. The Makefile is not among them: make image
+# only runs scripts/check-image.sh.
+IMAGE_FILES = (
+    "image/",
+    "scripts/check-image.sh",
+    "scripts/publish-image.sh",
+    "scripts/pull-image.sh",
+    "scripts/require-tool.sh",
+    "scripts/bundle-packages.sh",
+    ".goreleaser.yaml",
+)
+
+
+def builds_image(path):
+    """Whether a file is part of how the daemon's image is built."""
+    return any(path.startswith(name) if name.endswith("/") else path == name for name in IMAGE_FILES)
+
+
+def key(entries, wanted):
+    """A hash of the modes, content and paths of the files wanted picks.
 
     entries are git ls-tree's lines for a whole tree, "<mode> <type> <object>\\t<path>".
     """
     h = hashlib.sha256()
     for entry in entries:
-        if entry and part_of(entry.split("\t", 1)[1]) == "code":
+        if entry and wanted(entry.split("\t", 1)[1]):
             h.update(entry.encode() + b"\0")
     return h.hexdigest()[:40]
+
+
+def code_key(entries):
+    """The code's key: every file that is code."""
+    return key(entries, lambda path: part_of(path) == "code")
+
+
+def image_key(entries):
+    """The key of the image's build for both platforms: the files that say how it is built."""
+    return key(entries, builds_image)
 
 
 def marker(part, key):
@@ -101,12 +142,12 @@ def passing_run(listing, name, repository_id):
     return None
 
 
-def plan(pull_request, changed, code_passed, docs_passed):
+def plan(pull_request, changed, code_passed, docs_passed, image_passed):
     """What has to run.
 
     changed are the files a pull request changes (unused otherwise), and
-    code_passed and docs_passed say whether each part's marker was found;
-    each is a function, called only when the answer matters.
+    code_passed, docs_passed and image_passed say whether each marker was
+    found; each is a function, called only when the answer matters.
     """
     touched = {"code": True, "docs": True, "workflows": True}
     if pull_request:
@@ -117,7 +158,13 @@ def plan(pull_request, changed, code_passed, docs_passed):
         }
     code = touched["code"] and not code_passed()
     docs = not code and touched["docs"] and not docs_passed()
-    return {"code": code, "docs": docs, "workflows": code and touched["workflows"]}
+    return {
+        "code": code,
+        "docs": docs,
+        "workflows": code and touched["workflows"],
+        # Part of the code's checks, so never without them.
+        "image": code and not image_passed(),
+    }
 
 
 def git(*args):
@@ -161,9 +208,11 @@ def main():
     changed = []
     if pull_request:
         changed = [f for f in git("diff", "--name-only", "-z", os.environ["BASE"] + "..." + os.environ["HEAD"]).split("\0") if f]
+    tree = git("ls-tree", "-r", "-z", "HEAD").split("\0")
     markers = {
-        "code": marker("code", code_key(git("ls-tree", "-r", "-z", "HEAD").split("\0"))),
+        "code": marker("code", code_key(tree)),
         "docs": marker("docs", git("rev-parse", "HEAD^{tree}").strip()),
+        "image": marker("image", image_key(tree)),
     }
     runs = "%s/%s/actions/runs/" % (os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ.get("GITHUB_REPOSITORY", ""))
 
@@ -176,12 +225,13 @@ def main():
             note("%s: passed on these files already, in %s%s" % (part, runs, run))
         return bool(run)
 
-    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"))
+    todo = plan(pull_request, changed, lambda: passed("code"), lambda: passed("docs"), lambda: passed("image"))
     out = {name: "true" if run else "false" for name, run in todo.items()}
     # What check uploads when the jobs pass: static runs docs-check too, so a
     # run that checks the code has checked the docs.
     out["code-marker"] = markers["code"] if todo["code"] else ""
     out["docs-marker"] = markers["docs"] if todo["code"] or todo["docs"] else ""
+    out["image-marker"] = markers["image"] if todo["image"] else ""
     for name, value in out.items():
         print("%s=%s" % (name, value))
         note("%s=%s" % (name, value))

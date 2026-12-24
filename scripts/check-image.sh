@@ -9,10 +9,24 @@
 # conduit user (uid 10001), and the entry point installs a mounted config
 # owner-only and removes it once it is no longer mounted.
 #
+# IMAGE_PLATFORMS=own leaves out the build of both platforms, which takes
+# minutes (one of them is emulated) and reads only how the image is built,
+# not what the binaries do. CI sets it when that build has passed for these
+# files already (scripts/checked.py).
+#
 # It is a script, not a recipe in the Makefile, so that what decides how the
 # image is built and checked is a short list of files: this one,
-# scripts/publish-image.sh and image/.
+# scripts/publish-image.sh and image/ among them (IMAGE_FILES in
+# scripts/checked.py).
 set -eu
+platforms=${IMAGE_PLATFORMS:-both}
+case $platforms in
+both | own) ;;
+*)
+	echo "image: IMAGE_PLATFORMS is both or own, not $platforms" >&2
+	exit 2
+	;;
+esac
 release=${RELEASE_DIR:-dist/release}
 archive=
 for file in "$release"/open-conduit_*_linux_amd64.tar.gz; do
@@ -25,7 +39,11 @@ test -n "$archive" || { echo "image: no release archive in $release; run make re
 version=$(basename "$archive" _linux_amd64.tar.gz)
 version=${version#open-conduit_}
 
-scripts/publish-image.sh --check "$version"
+built="Docker's own platform builds"
+if [ "$platforms" = both ]; then
+	scripts/publish-image.sh --check "$version"
+	built="both platforms build"
+fi
 scripts/publish-image.sh --load "$version"
 docker run --rm open-conduit:dev --version | grep -q "^open-conduit $version "
 docker run --rm --entrypoint /opt/open-conduit/os open-conduit:dev --version | grep -q "^os $version "
@@ -63,4 +81,4 @@ docker run --rm -v "$PWD/dist/image/mount:/mnt/oc:ro" --entrypoint sh open-condu
 	test ! -e $d/config.json
 	test -f $d/secrets.json
 '
-echo "image open-conduit:dev: both platforms build; open-conduit and os $version, claude, git, uid 10001, mounted config installed 0600 and removed once unmounted"
+echo "image open-conduit:dev: $built; open-conduit and os $version, claude, git, uid 10001, mounted config installed 0600 and removed once unmounted"

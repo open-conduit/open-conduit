@@ -167,6 +167,9 @@ gateway-image:
 # checks it (scripts/check-image.sh). CI runs it after make
 # release-snapshot, so the image is built before anything is tagged. A
 # release pushes both platforms (scripts/publish-image.sh).
+# IMAGE_PLATFORMS=own builds only Docker's own: the build of both takes
+# minutes, and CI leaves it out once it has passed for the files that say
+# how the image is built.
 image:
 	@scripts/require-tool.sh docker 'image needs Docker (OrbStack or Docker Desktop on macOS)'
 	@RELEASE_DIR=$(RELEASE_DIR) scripts/check-image.sh
