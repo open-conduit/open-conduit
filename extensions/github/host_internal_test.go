@@ -98,6 +98,42 @@ func TestProjectionFailureNamesItsCause(t *testing.T) {
 	}
 }
 
+// A pass the host's store refused leaves the store's own answer in doctor,
+// since the log of the extension's process may be out of the operator's reach;
+// the next good pass clears it (#1284).
+func TestDoctorSaysWhyTheStoreFailed(t *testing.T) {
+	settings, err := ParseExtension([]byte(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets"}`), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(ConnectionConfig{APIURL: "https://api.github.com"}, func(context.Context, string) (string, error) { return "", ErrCredential }, ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	x := New()
+	x.own.entries["github/w"] = &entry{name: "github/eng/a", client: client, ingress: NewIngress(settings, client, x.now, IngressOptions{})}
+	refusal := protocol.Errorf(protocol.CodeUnauthorized, "scope is not configured for this extension")
+	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, refusal }
+	_ = x.project(context.Background())
+	c := x.check(context.Background(), protocol.CheckConfig{})
+	if want := "projection store_failed (" + refusal.Error() + ")"; c.Code != "projection_failing" || !strings.Contains(strings.Join(c.Items, "\n"), want) {
+		t.Fatalf("doctor %+v, want %q", c, want)
+	}
+	// A failure that isn't the store's quotes nothing.
+	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) {
+		return ProjectionResult{}, &StatusError{Status: 502}
+	}
+	_ = x.project(context.Background())
+	if items := strings.Join(x.check(context.Background(), protocol.CheckConfig{}).Items, "\n"); !strings.Contains(items, "projection http_502;") {
+		t.Fatalf("doctor %s", items)
+	}
+	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, nil }
+	_ = x.project(context.Background())
+	if c := x.check(context.Background(), protocol.CheckConfig{}); c.Code != "ok" || strings.Contains(strings.Join(c.Items, "\n"), "projection") {
+		t.Fatalf("doctor after a good pass: %+v", c)
+	}
+}
+
 // emptyStore holds nothing.
 type emptyStore struct{ storage.Store }
 

@@ -51,6 +51,8 @@ type entry struct {
 	ingress    *Ingress
 	projector  *Projector
 	projection string // the last projection pass's code
+	// cause is the store's error behind a store_failed projection.
+	cause string
 	// shared is whether the entry's connection names a webhook_secret, so
 	// the connection's webhook route delivers its repository's deliveries.
 	shared bool
@@ -790,16 +792,18 @@ func (x *Extension) project(ctx context.Context) error {
 			converge = func(ctx context.Context, limit int) (ProjectionResult, error) { return x.own.converge(ctx, e, limit) }
 		}
 		res, err := converge(ctx, passLimit)
-		code := strings.Join(res.Codes, ",")
+		code, cause := strings.Join(res.Codes, ","), ""
 		if err != nil && code == "" && ctx.Err() == nil {
-			code = projectionCode(err)
+			if code = projectionCode(err); code == storeFailed {
+				cause = err.Error()
+			}
 			if h := x.svc(); h.Log != nil {
 				h.Log.Warn("github projection failed", "name", e.name, "code", code, "error", err.Error())
 			}
 		}
 		x.own.mu.Lock()
 		if ctx.Err() == nil {
-			e.projection = code
+			e.projection, e.cause = code, cause
 		}
 		x.own.projected = x.own.projected || res.Labeled+res.Posted+res.Recovered+res.Reacted > 0
 		x.own.next = k + 1
@@ -819,6 +823,9 @@ func (x *Extension) project(ctx context.Context) error {
 	return nil
 }
 
+// storeFailed is a projection pass the host's store failed or refused.
+const storeFailed = "store_failed"
+
 // projectionCode is the code of a projection pass that failed outside any
 // one GitHub write: every write's failure is a code of its own (stage:code),
 // so what is left is a GitHub read (CallCode's codes, http_<status> for
@@ -832,7 +839,7 @@ func projectionCode(err error) string {
 	case errors.As(err, &status):
 		return errorCode(err)
 	}
-	return "store_failed"
+	return storeFailed
 }
 
 // manageHooks keeps each manage_webhook entry's repository webhook pointed at
@@ -1051,7 +1058,7 @@ func (x *Extension) ownView() View {
 	r.mu.Unlock()
 	for _, e := range x.list() {
 		r.mu.Lock()
-		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection}
+		ve := ViewEntry{Name: e.name, Scope: e.scope, Connection: e.connection, Client: e.client, Settings: e.ingress.Settings(), Projection: e.projection, ProjectionCause: e.cause}
 		r.mu.Unlock()
 		if until, paused := e.client.PausedUntil(); paused {
 			ve.PausedUntil = until
