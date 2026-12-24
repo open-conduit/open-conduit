@@ -374,7 +374,8 @@ func (l *dockerLab) egress(t *testing.T, id domain.ID, subnet int) string {
 
 // upstream starts a stand-in for outside hosts on an egress network, the
 // gateway's only one out, answering as each of names, and returns its
-// address there.
+// address there. It reads each request to its blank line before it answers,
+// as a server does.
 func (l *dockerLab) upstream(t *testing.T, egress string, names ...string) string {
 	t.Helper()
 	args := []string{"run", "-d", "--rm", "--label", extension.ContainerLabelHost + "=" + l.host, "--network", egress}
@@ -382,7 +383,7 @@ func (l *dockerLab) upstream(t *testing.T, egress string, names ...string) strin
 		args = append(args, "--network-alias", n)
 	}
 	args = append(args, "--read-only", "--cap-drop", "ALL", "--user", "65534", "--entrypoint", "/bin/sh", dockerTestImage,
-		"-c", `while :; do printf 'HTTP/1.0 200 OK\r\nContent-Length: 8\r\n\r\nupstream' | nc -l -p 8080; done`)
+		"-c", `exec nc -lk -p 8080 -e /bin/sh -c 'while read -r h && [ "${#h}" -gt 1 ]; do :; done; printf "HTTP/1.0 200 OK\r\nContent-Length: 8\r\n\r\nupstream"'`)
 	id, err := l.docker(args...)
 	if err != nil {
 		t.Fatalf("stand-in upstream: %v %s", err, id)
