@@ -15,8 +15,13 @@ import (
 	"time"
 )
 
-// cacheSize bounds the GET answers kept for conditional requests.
-const cacheSize = 4096
+// cacheSize bounds the GET answers kept for conditional requests, and
+// cacheBytes what their bodies take: a listing of a repository's files is
+// up to 7 MB, and there is one for each commit read.
+const (
+	cacheSize  = 4096
+	cacheBytes = 128 << 20
+)
 
 // RateLimitError means GitHub rate limited the credential; calls made with it
 // are refused locally until Until, without reaching the network.
@@ -99,6 +104,7 @@ type transport struct {
 	mu    sync.Mutex
 	order *list.List
 	cache map[string]*list.Element
+	bytes int // of the bodies in cache
 	// used are the budgets this client has called on, for its doctor line.
 	used map[string]bool
 }
@@ -249,16 +255,24 @@ func (t *transport) store(c *cached) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if el, ok := t.cache[c.key]; ok {
-		el.Value = c
-		t.order.MoveToFront(el)
+		t.forget(el)
+	}
+	if len(c.body) > cacheBytes {
 		return
 	}
 	t.cache[c.key] = t.order.PushFront(c)
-	for t.order.Len() > cacheSize {
-		last := t.order.Back()
-		t.order.Remove(last)
-		delete(t.cache, last.Value.(*cached).key)
+	t.bytes += len(c.body)
+	for t.order.Len() > cacheSize || t.bytes > cacheBytes {
+		t.forget(t.order.Back())
 	}
+}
+
+// forget drops one kept answer. t.mu is held.
+func (t *transport) forget(el *list.Element) {
+	c := el.Value.(*cached)
+	t.order.Remove(el)
+	delete(t.cache, c.key)
+	t.bytes -= len(c.body)
 }
 
 func (t *transport) pausedFor(budget string) *RateLimitError {
