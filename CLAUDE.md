@@ -37,6 +37,10 @@ The litmus test: if a new capability needs the core to understand a particular d
 
 Tests never call real services, never wait on real time and never touch the operator's config or state; see "Tests" in CONTRIBUTING.md.
 
+# Other projects
+
+This repository is public. Some projects you can read through the toolbelt (`marketing`, for one) are private. Never put anything from their issues here that isn't already public: not in an issue, a comment, a commit or a pull request. File the detail in the private project and link to it.
+
 # UI
 
 - No eyebrows or sidebrows: never give an item a coloured border on one side only (a left or top accent stripe on a card, panel, row or message). Use even, neutral borders and let layout and type carry the structure.
