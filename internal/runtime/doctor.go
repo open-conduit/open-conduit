@@ -51,7 +51,7 @@ const doctorNamespace = "core.doctor"
 // one, is more than an interval past due).
 func SourceLag(s IngressStatus, now time.Time, factor int) (failing, lagging bool) {
 	switch {
-	case s.Inactive:
+	case s.Inactive || s.PushOnly:
 		return false, false
 	case s.LastError != "":
 		return true, false
@@ -188,11 +188,17 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 		return append(checks, Check{Name: "reconcile_lag", Status: CheckFail, Code: "storage_unavailable", Detail: "ingress state could not be read"})
 	}
 	var lagging, failing, stranded, limited, current []string
+	scanned := 0
 	for _, s := range statuses {
 		if s.Inactive {
 			continue
 		}
+		if !s.PushOnly {
+			scanned++
+		}
 		switch {
+		case s.PushOnly:
+			current = append(current, s.Name+": push only, so there is nothing to reconcile")
 		case s.LastError == "" && s.LastComplete.IsZero():
 			current = append(current, fmt.Sprintf("%s: first reconcile pending (every %s)%s", s.Name, s.Interval, paced(s, now)))
 		case s.LastError == "":
@@ -226,7 +232,7 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	case len(stranded) > 0:
 		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckWarn, Code: "work_in_other_scope", Detail: fmt.Sprintf("%d source(s) read changes for unfinished Work in another scope, which doesn't get them; finish or cancel that Work, or move the source's entry to its scope", len(stranded)), Items: limit(stranded)})
 	default:
-		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckOK, Code: "current", Detail: fmt.Sprintf("%d source(s) within their reconcile interval", len(statuses)), Items: limit(current)})
+		checks = append(checks, Check{Name: "reconcile_lag", Status: CheckOK, Code: "current", Detail: fmt.Sprintf("%d source(s) within their reconcile interval", scanned), Items: limit(current)})
 	}
 	if len(limited) > 0 {
 		checks = append(checks, Check{Name: "non_rederivable", Status: CheckInfo, Code: "declared", Detail: fmt.Sprintf("%d declared delivery famil(ies) cannot be recovered by reconcile if push is lost", len(limited)), Items: limit(limited)})

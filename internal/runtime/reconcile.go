@@ -289,6 +289,8 @@ func (s *ingressState) addRestart() {
 	}
 }
 
+// Reconcile makes one page call for a source, due or not. A push-only source
+// has nothing to scan and is refused as storage.ErrInvalid.
 func (i *Ingress) Reconcile(ctx context.Context, name string) (ReconcileResult, error) {
 	return i.reconcile(ctx, name, false)
 }
@@ -298,6 +300,12 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 	r, err := i.registration(name)
 	if err != nil {
 		return result, err
+	}
+	if r.pushOnly {
+		if onlyDue {
+			return result, ErrIngressBusy
+		}
+		return result, storage.ErrInvalid
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -833,7 +841,7 @@ func (i *Ingress) DueSources(ctx context.Context) ([]string, error) {
 	now := i.now()
 	names := []string{}
 	for _, status := range statuses {
-		if !status.Inactive && !now.Before(status.NextDue) {
+		if !status.Inactive && !status.PushOnly && !now.Before(status.NextDue) {
 			names = append(names, status.Name)
 		}
 	}
@@ -842,7 +850,8 @@ func (i *Ingress) DueSources(ctx context.Context) ([]string, error) {
 
 // ReconcileSource makes one page call for a source whose scan is due, under
 // the source's scan lease, and moves the ring past it. It returns
-// ErrIngressBusy when the source is not due or another scan holds its lease.
+// ErrIngressBusy when the source is not due, as a push-only one never is, or
+// another scan holds its lease.
 // A provider failure, an invalid or conflicting page, a lost lease or a
 // source that went away is the source's own outcome, reported in the
 // result's ErrorCode with a nil error; any other error (storage failing, the

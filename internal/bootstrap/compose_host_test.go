@@ -24,7 +24,7 @@ type ownFamilyIngress struct{ families []string }
 func (f ownFamilyIngress) Spec() extension.IngressSpec {
 	var spec extension.IngressSpec
 	for _, t := range f.families {
-		spec.Families = append(spec.Families, extension.EventFamily{Type: t, Loss: "one-shot"})
+		spec.Families = append(spec.Families, extension.EventFamily{Type: t, ReDerivable: true})
 	}
 	return spec
 }

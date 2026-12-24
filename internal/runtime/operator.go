@@ -427,7 +427,8 @@ func (c *Control) ReleaseWork(ctx context.Context, workID domain.ID, expected do
 }
 
 // RequestReconcile accepts an operator core.manual.reconcile Event in the
-// scope and makes every ingress source registered for that scope due now.
+// scope and makes every ingress source registered for that scope due now,
+// except one that takes only pushes and so has nothing to scan.
 // The scan itself is the normal asynchronous reconcile; the returned source
 // names are those made due. A generation already under way when the request
 // commits completes and leaves the source due, so a fresh generation always
@@ -480,6 +481,9 @@ func (c *Control) RequestReconcile(ctx context.Context, scopeID domain.ID, expec
 					continue
 				}
 				return e
+			}
+			if state.NextDue.IsZero() {
+				continue // push only
 			}
 			sources = append(sources, state.Name)
 			states = append(states, state)

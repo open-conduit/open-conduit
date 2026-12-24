@@ -109,6 +109,11 @@ type ingressRegistration struct {
 	adapter  extension.Ingress
 	interval time.Duration
 	families map[string]extension.EventFamily
+	// pushOnly is a source with no re-derivable family. A scan can't bring
+	// one anything, since an observation must be of a re-derivable family
+	// (validateObservation), so none is ever due: each would only wake a
+	// host that sleeps idle daemons.
+	pushOnly bool
 }
 type Ingress struct {
 	store         storage.Store
@@ -157,10 +162,11 @@ type ingressState struct {
 	Source                                     extension.Source
 	Checkpoint, ScanID, Cursor, PageCheckpoint string
 	SeenCursors                                []string
-	NextDue, LeaseUntil                        time.Time
-	LeaseToken                                 string
-	Failures                                   uint32
-	LastError                                  string
+	// NextDue is when the next scan is due; zero for a push-only source.
+	NextDue, LeaseUntil time.Time
+	LeaseToken          string
+	Failures            uint32
+	LastError           string
 	// Failure says more about LastError (IngressStatus.Failure); nil in
 	// state written before it.
 	Failure      *IngressFailure `json:",omitempty"`
@@ -202,6 +208,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		return storage.ErrInvalid
 	}
 	families := map[string]extension.EventFamily{}
+	pushOnly := true
 	for _, family := range adapter.Spec().Families {
 		if !validType(family.Type) || strings.HasPrefix(family.Type, "core.") || !family.ReDerivable && strings.TrimSpace(family.Loss) == "" {
 			return extension.ErrInvalid
@@ -210,6 +217,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			return extension.ErrConflict
 		}
 		families[family.Type] = family
+		pushOnly = pushOnly && !family.ReDerivable
 	}
 	if len(families) == 0 {
 		return extension.ErrInvalid
@@ -259,7 +267,11 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 		var state ingressState
 		err := getJSON(tx, sourceNamespace(source), "state", &state)
 		if errors.Is(err, storage.ErrNotFound) {
-			return putJSON(tx, sourceNamespace(source), "state", ingressState{Name: name, Source: source, NextDue: i.now()})
+			state = ingressState{Name: name, Source: source}
+			if !pushOnly {
+				state.NextDue = i.now()
+			}
+			return putJSON(tx, sourceNamespace(source), "state", state)
 		}
 		if err != nil {
 			return err
@@ -290,9 +302,20 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 			state.Name, state.Source = name, source
 			changed = true
 		}
-		// A shortened interval takes effect now, not after a wait the
-		// longer one scheduled.
-		if latest := i.now().Add(interval); state.ScanID == "" && state.NextDue.After(latest) {
+		latest := i.now().Add(interval)
+		switch {
+		case pushOnly && !state.NextDue.IsZero():
+			// Scheduled by a host that scanned every source, or before the
+			// source's package stopped declaring a re-derivable family.
+			state.NextDue = time.Time{}
+			state.clearFailures()
+			changed = true
+		case !pushOnly && state.NextDue.IsZero():
+			state.NextDue = i.now()
+			changed = true
+		case state.ScanID == "" && state.NextDue.After(latest):
+			// A shortened interval takes effect now, not after a wait the
+			// longer one scheduled.
 			state.NextDue = latest
 			changed = true
 		}
@@ -304,7 +327,7 @@ func (i *Ingress) Register(ctx context.Context, name string, source extension.So
 	if err != nil {
 		return err
 	}
-	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, interval: interval, families: families}
+	i.registrations[name] = ingressRegistration{name: name, source: source, adapter: adapter, interval: interval, families: families, pushOnly: pushOnly}
 	if move != nil && i.options.Moved != nil {
 		i.options.Moved(*move)
 	}
@@ -542,6 +565,9 @@ type IngressStatus struct {
 	// Inactive is a source whose scope the active generation has disabled or
 	// removed. It isn't scanned, so it is neither due nor behind.
 	Inactive bool
+	// PushOnly is a source with no re-derivable family. It is never scanned,
+	// so the status has nothing of a scan: no due time, result or failure.
+	PushOnly bool
 }
 
 func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
@@ -560,9 +586,12 @@ func (i *Ingress) Inspect(ctx context.Context) ([]IngressStatus, error) {
 			if err := getJSON(tx, sourceNamespace(r.source), "state", &state); err != nil {
 				return err
 			}
-			status := IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince, LeftOut: state.LeftOut}
-			if state.Exceeded != nil && status.LastError == "" {
-				status.LastError, status.Failure, status.Failures = errScanOverLimit, state.Exceeded, 1
+			status := IngressStatus{Name: r.name, Source: r.source, PushOnly: true}
+			if !r.pushOnly {
+				status = IngressStatus{Name: r.name, Source: r.source, Checkpoint: state.Checkpoint, ScanID: state.ScanID, Cursor: state.Cursor, NextDue: state.NextDue, LastError: state.LastError, Failure: state.Failure, LastComplete: state.LastComplete, Interval: r.interval, Failures: state.Failures, PacedSince: state.PacedSince, LeftOut: state.LeftOut}
+				if state.Exceeded != nil && status.LastError == "" {
+					status.LastError, status.Failure, status.Failures = errScanOverLimit, state.Exceeded, 1
+				}
 			}
 			scopeState, err := ScopeStateInTx(tx, r.source.ScopeID)
 			if err != nil {
