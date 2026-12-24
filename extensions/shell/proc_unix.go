@@ -17,7 +17,12 @@ func detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
 
-// signalGroup signals every member of a process group.
+// signalGroup signals every member of a process group. A group with nobody
+// left to signal is done, not a failure: one that is gone (ESRCH), or one
+// whose members have all exited and only wait to be reaped. Linux takes a
+// signal for those; macOS refuses it with EPERM, its answer for a group the
+// caller may not signal too, so that refusal stands only while a member is
+// still running.
 func signalGroup(pgid int, sig syscall.Signal) error {
 	if pgid <= 1 {
 		return errors.New("invalid process group")
@@ -26,7 +31,26 @@ func signalGroup(pgid int, sig syscall.Signal) error {
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
+	if errors.Is(err, syscall.EPERM) && !groupRuns(pgid) {
+		return nil
+	}
 	return err
+}
+
+// groupRuns reports whether a process that has not exited is in the group. A
+// process table that cannot be read says nothing, so the group counts as
+// running.
+func groupRuns(pgid int) bool {
+	list, err := scanProcesses()
+	if err != nil {
+		return true
+	}
+	for _, p := range list {
+		if p.PGID == pgid {
+			return true
+		}
+	}
+	return false
 }
 
 // groupAlive reports whether any process remains in the group. A process ID
