@@ -51,7 +51,7 @@ type entry struct {
 	ingress    *Ingress
 	projector  *Projector
 	projection string // the last projection pass's code
-	// cause is the store's error behind a store_failed projection.
+	// cause is why a projection is store_failed (storeAnswer).
 	cause string
 	// shared is whether the entry's connection names a webhook_secret, so
 	// the connection's webhook route delivers its repository's deliveries.
@@ -795,7 +795,7 @@ func (x *Extension) project(ctx context.Context) error {
 		code, cause := strings.Join(res.Codes, ","), ""
 		if err != nil && code == "" && ctx.Err() == nil {
 			if code = projectionCode(err); code == storeFailed {
-				cause = err.Error()
+				cause = storeAnswer(err)
 			}
 			if h := x.svc(); h.Log != nil {
 				h.Log.Warn("github projection failed", "name", e.name, "code", code, "error", err.Error())
@@ -825,6 +825,21 @@ func (x *Extension) project(ctx context.Context) error {
 
 // storeFailed is a projection pass the host's store failed or refused.
 const storeFailed = "store_failed"
+
+// storeAnswer is why the host's store failed or refused a pass, for doctor,
+// which shows no secret: the host's own authored answer, or the fixed text of
+// a transaction still aborted after its retries. projectionCode calls any
+// error it doesn't know store_failed, so any other text is left in the log.
+func storeAnswer(err error) string {
+	var answer *protocol.Error
+	switch {
+	case errors.As(err, &answer):
+		return answer.Error()
+	case errors.Is(err, storage.ErrTransient):
+		return storage.ErrTransient.Error()
+	}
+	return "the error is in this extension's own log"
+}
 
 // projectionCode is the code of a projection pass that failed outside any
 // one GitHub write: every write's failure is a code of its own (stage:code),

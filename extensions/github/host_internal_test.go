@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -100,7 +101,8 @@ func TestProjectionFailureNamesItsCause(t *testing.T) {
 
 // A pass the host's store refused leaves the store's own answer in doctor,
 // since the log of the extension's process may be out of the operator's reach;
-// the next good pass clears it (#1284).
+// the next good pass clears it (#1284). An error that isn't the store's own is
+// never quoted: nothing says it carries no secret.
 func TestDoctorSaysWhyTheStoreFailed(t *testing.T) {
 	settings, err := ParseExtension([]byte(`{"namespace":"github/w","scope":"eng","repo":"octo/widgets"}`), nil)
 	if err != nil {
@@ -113,19 +115,23 @@ func TestDoctorSaysWhyTheStoreFailed(t *testing.T) {
 	x := New()
 	x.own.entries["github/w"] = &entry{name: "github/eng/a", client: client, ingress: NewIngress(settings, client, x.now, IngressOptions{})}
 	refusal := protocol.Errorf(protocol.CodeUnauthorized, "scope is not configured for this extension")
-	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, refusal }
-	_ = x.project(context.Background())
-	c := x.check(context.Background(), protocol.CheckConfig{})
-	if want := "projection store_failed (" + refusal.Error() + ")"; c.Code != "projection_failing" || !strings.Contains(strings.Join(c.Items, "\n"), want) {
-		t.Fatalf("doctor %+v, want %q", c, want)
-	}
-	// A failure that isn't the store's quotes nothing.
-	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) {
-		return ProjectionResult{}, &StatusError{Status: 502}
-	}
-	_ = x.project(context.Background())
-	if items := strings.Join(x.check(context.Background(), protocol.CheckConfig{}).Items, "\n"); !strings.Contains(items, "projection http_502;") {
-		t.Fatalf("doctor %s", items)
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{refusal, "projection store_failed (protocol: unauthorized: scope is not configured for this extension);"},
+		{fmt.Errorf("reading Work for s3cret: %w", refusal), "projection store_failed (protocol: unauthorized: scope is not configured for this extension);"},
+		{fmt.Errorf("%w: s3cret changed", storage.ErrTransient), "projection store_failed (" + storage.ErrTransient.Error() + ");"},
+		{errors.New("GET https://u:s3cret@host/: transport failure"), "projection store_failed (the error is in this extension's own log);"},
+		{&StatusError{Status: 502}, "projection http_502;"},
+	} {
+		x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, tc.err }
+		_ = x.project(context.Background())
+		c := x.check(context.Background(), protocol.CheckConfig{})
+		items := strings.Join(c.Items, "\n")
+		if c.Code != "projection_failing" || !strings.Contains(items, tc.want) || strings.Contains(items, "s3cret") {
+			t.Errorf("%v: doctor %s %s, want %q", tc.err, c.Code, items, tc.want)
+		}
 	}
 	x.own.converge = func(context.Context, *entry, int) (ProjectionResult, error) { return ProjectionResult{}, nil }
 	_ = x.project(context.Background())

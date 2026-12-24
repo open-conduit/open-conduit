@@ -73,8 +73,7 @@ type ViewEntry struct {
 	// Scan is the entry's last reconcile, when the ingress reports one.
 	Scan *Scan
 	// Projection is the code of the entry's last failing projection pass,
-	// and ProjectionCause the store's error when that is store_failed: the
-	// host's own answer, which carries no secret (protocol.Error).
+	// and ProjectionCause why, when that is store_failed (storeAnswer).
 	Projection, ProjectionCause string
 }
 
