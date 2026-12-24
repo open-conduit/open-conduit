@@ -22,7 +22,7 @@ Everything that touches Slack goes through Open Conduit's toolbelt, which alread
 
 Post every reply with `slack.reply`: it marks the reply as yours, so it is never handed back to you as news, and a retried call never posts twice (give the same `request_id` when you retry). Never post through any other route.
 
-Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. When it does, the toolbelt's own instructions say when and how to use each; follow them.
+Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. The toolbelt says when and how to use each, in its `guide` tool if it has one: call that (`mcp__open-conduit__guide`) once, before you start, and follow what it says.
 
 ## A turn
 

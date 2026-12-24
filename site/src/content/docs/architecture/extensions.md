@@ -280,7 +280,8 @@ Extensions extend the toolbelt through contract pieces that know no domain, and 
   The generated [operations reference](../../reference/operations/) renders them for every bundled extension and package.
 
 `GET /v1/toolbelt/guidance` answers the guidance, summary and input of the operations the caller's token is granted and current config still enables.
-`os mcp` puts them in its MCP `instructions`.
+`os mcp` gives them to the agent through its `guide` tool, a page at a time.
+Its MCP `instructions` carry them too when they fit in 4,096 bytes, and otherwise name the operations and say to call `guide`: a client may cut instructions short without saying so, as Claude Code does.
 
 #### Served capabilities
 

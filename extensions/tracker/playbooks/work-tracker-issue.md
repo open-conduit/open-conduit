@@ -30,7 +30,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 
 Post every comment this way: it marks the comment as yours, so it is never handed back to you as news, and a retried call never posts twice (give the same `request_id` when you retry; a `pending` answer means call again later with the same input). Use `git` itself for commits and pushes. When your toolbelt lists no code host, the scope has none: do the work the issue asks and report on the issue.
 
-Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. When it does, the toolbelt's own instructions say when and how to use each; follow them.
+Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. The toolbelt says when and how to use each, in its `guide` tool if it has one: call that (`mcp__open-conduit__guide`) once, before you start, and follow what it says.
 
 Every turn runs in the issue's own workspace: a worktree of the project on the issue's branch (`agent/issue/<KEY>`), kept for the issue across turns. The project's own rules (`CLAUDE.md`, `AGENTS.md`) hold what is particular to it, such as what must pass before a PR and how to report; where they differ from this playbook, they win. A project can keep additions to this playbook in `.open-conduit/playbooks/work-tracker-issue.md`; Open Conduit hands them to you with each turn. Follow them as well as this playbook.
 

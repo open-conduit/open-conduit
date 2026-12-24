@@ -7,11 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
-	"strings"
-	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extension"
 )
 
 // mcpProtocolVersion is the newest MCP revision this server speaks. A client
@@ -46,10 +44,12 @@ var (
 	}, "required": []string{"source", "external_id"}}
 )
 
-// mcpTools are the builtin toolbelt operations plus `call` for operations
-// extensions register. Inputs are the toolbelt's own wire inputs, so MCP and
-// the `os` CLI present one surface with one authority path.
+// mcpTools are the builtin toolbelt operations, `call` for the operations
+// extensions register and `guide`, which says what those are. Inputs are the
+// toolbelt's own wire inputs, so MCP and the `os` CLI present one surface
+// with one authority path.
 var mcpTools = []mcpTool{
+	guideTool,
 	{Name: "read_context", Description: "Read this Work's accumulated context.", InputSchema: object(map[string]any{})},
 	{Name: "emit", Description: "Emit a declared event for this Work.", InputSchema: object(map[string]any{
 		"type":            map[string]any{"type": "string"},
@@ -82,7 +82,7 @@ var mcpTools = []mcpTool{
 		"summary": map[string]any{"type": "string"},
 		"data":    payloadSchema,
 	}, "kind")},
-	{Name: "call", Description: "Call an operation an extension registered on the toolbelt (for example github.issue.comment). A file_path in the input is sent to the host and named as the input's file; a downloaded file is written to the input's save_to.", InputSchema: object(map[string]any{
+	{Name: "call", Description: "Call an operation an extension registered on the toolbelt (for example github.issue.comment); `guide` lists yours and says how to use them. A file_path in the input is sent to the host and named as the input's file; a downloaded file is written to the input's save_to.", InputSchema: object(map[string]any{
 		"operation": map[string]any{"type": "string"},
 		"input":     map[string]any{"type": "object", "description": "The operation's input object, for example {\"body\": \"…\"}."},
 	}, "operation")},
@@ -180,87 +180,6 @@ func (t *toolbelt) mcpHandle(req rpcRequest) (any, *rpcError) {
 	return nil, &rpcError{Code: -32601, Message: "method not found"}
 }
 
-const mcpBaseInstructions = "The Open Conduit toolbelt for this execution: read this Work's context, emit events, create child Work, wait for events and declare the outcome."
-
-// mcpInstructions are the server's instructions: the base sentence, the
-// operations this execution may call through `call` with each one's
-// summary and input fields, then the guidance of each, which the extension
-// owning the operation supplies. Without them (an older daemon, an
-// unreachable endpoint) the base sentence still serves.
-func (t *toolbelt) mcpInstructions() string {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var guide client.ToolbeltGuide
-	err := t.withRecovery(ctx, func(c *client.Client) (e error) {
-		guide, e = c.ToolbeltGuide(ctx)
-		return e
-	})
-	if err != nil {
-		return mcpBaseInstructions
-	}
-	parts := []string{mcpBaseInstructions}
-	if ops := mcpOperations(guide.Operations); ops != "" {
-		parts = append(parts, ops)
-	}
-	parts = append(parts, guide.Guidance...)
-	return strings.Join(parts, "\n\n")
-}
-
-// mcpOperations lists the granted operations for the instructions, one line
-// each: its name, summary and input fields, an optional one marked with ?
-// (`body`, `number`?). The reference page has each field's meaning.
-func mcpOperations(ops []client.OperationDoc) string {
-	if len(ops) == 0 {
-		return ""
-	}
-	var b strings.Builder
-	b.WriteString("## Operations\n\nCall these with the `call` tool, giving the `operation` and its `input` object:\n")
-	for _, op := range ops {
-		fmt.Fprintf(&b, "\n- `%s`", op.Name)
-		if op.Summary != "" {
-			b.WriteString(": " + op.Summary)
-		}
-		if fields := inputFields(op.Input); fields != "" {
-			b.WriteString(" Input: " + fields + ".")
-		}
-	}
-	return b.String()
-}
-
-// inputFields are a JSON Schema object's properties in order, required ones
-// first, each optional one marked with ?; "" for none or a schema that
-// isn't an object.
-func inputFields(schema json.RawMessage) string {
-	var s struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-		Required   []string                   `json:"required"`
-	}
-	if json.Unmarshal(schema, &s) != nil || len(s.Properties) == 0 {
-		return ""
-	}
-	required := map[string]bool{}
-	for _, r := range s.Required {
-		required[r] = true
-	}
-	names := make([]string, 0, len(s.Properties))
-	for name := range s.Properties {
-		names = append(names, name)
-	}
-	sort.Slice(names, func(i, j int) bool {
-		if required[names[i]] != required[names[j]] {
-			return required[names[i]]
-		}
-		return names[i] < names[j]
-	})
-	for i, name := range names {
-		names[i] = "`" + name + "`"
-		if !required[name] {
-			names[i] += "?"
-		}
-	}
-	return strings.Join(names, ", ")
-}
-
 // mcpCall performs one tool call. Toolbelt refusals are tool results with
 // isError (safe error code only), not protocol errors, so the agent sees them.
 func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]any {
@@ -273,6 +192,13 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 	}
 	if !known {
 		return fail("unknown tool")
+	}
+	if name == guideTool.Name {
+		text, err := t.mcpGuide(arguments)
+		if err != nil {
+			return fail(err.Error())
+		}
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": false}
 	}
 	var args map[string]json.RawMessage
 	if len(arguments) > 0 && string(arguments) != "null" {
@@ -360,15 +286,10 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 // operation an extension registered.
 func builtinCall(args map[string]json.RawMessage) (string, bool) {
 	var op string
-	if json.Unmarshal(args["operation"], &op) != nil || op == "call" {
+	if json.Unmarshal(args["operation"], &op) != nil {
 		return op, false
 	}
-	for _, tool := range mcpTools {
-		if tool.Name == op {
-			return op, true
-		}
-	}
-	return op, false
+	return op, extension.BuiltinOperation(op)
 }
 
 // builtinArguments are a `call` tool call's arguments as the builtin tool it
@@ -420,12 +341,12 @@ type BuiltinOperation struct {
 	InputSchema       map[string]any
 }
 
-// BuiltinOperations are the core's toolbelt operations (every one but
-// `call`, which reaches the operations extensions register).
+// BuiltinOperations are the core's toolbelt operations: every tool but
+// `call` and `guide`, which reach and describe those extensions register.
 func BuiltinOperations() []BuiltinOperation {
 	var out []BuiltinOperation
 	for _, t := range mcpTools {
-		if t.Name != "call" {
+		if extension.BuiltinOperation(t.Name) {
 			out = append(out, BuiltinOperation{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema})
 		}
 	}

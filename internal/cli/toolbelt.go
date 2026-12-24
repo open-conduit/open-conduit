@@ -601,6 +601,10 @@ func gitTransportHint(request string) string {
 // connection.
 const callTimeout = 60 * time.Second
 
+// guideTimeout bounds reading the guide, which the host answers from what it
+// already holds. An MCP client waits for it before the agent starts.
+const guideTimeout = 10 * time.Second
+
 // callError says why a toolbelt call failed, with its cause, so an agent can
 // tell an operation the daemon refused from one that ran out of time and from
 // a daemon it could not reach. It names no argument or credential.

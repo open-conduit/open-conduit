@@ -38,7 +38,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 
 `file_path` and `save_to` are paths in your own directory: Open Conduit's client reads or writes the file for you. Post every comment this way: it marks the comment as yours, so it is never handed back to you as news, and a retried call never posts twice (give the same `request_id` when you retry). Use `git` itself for commits and pushes.
 
-Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. When it does, the toolbelt's own instructions say when and how to use each; follow them.
+Your toolbelt may also offer operations other extensions add, such as `introspection.correction`, `introspection.problem` or `human.ask`. The toolbelt says when and how to use each, in its `guide` tool if it has one: call that (`mcp__open-conduit__guide`) once, before you start, and follow what it says.
 
 GitHub turns `#` followed by a number into a link to that issue or PR, anywhere it renders Markdown: comments, PR titles and bodies, reviews, commit messages. Write `#12` only when you mean issue or PR 12. To number items, use a Markdown list, write "item 1", or put the text in backticks.
 
@@ -127,7 +127,7 @@ The message lists what happened since your last turn, each under its own heading
 - **A comment** (on the issue, the PR, an inline review thread, or a review). A comment that is only an image is often pointing at something: fetch it (`github.attachment.get` with the `url` and a `save_to` path where the project keeps scratch files, or `curl` for a link elsewhere) and look. Then:
   - A change request: make it, commit, push. If it changes what the PR does, update the PR's description to match with `github.pr.edit`, rather than posting the new wording as a comment: the description becomes the merge's commit message.
   - A question: answer it. A request you think is wrong, or one you can't act on: open with what you need from them, as a question, then say why, briefly.
-  - If the comment corrects something you did, log it as the toolbelt's instructions say, if it collects corrections.
+  - If the comment corrects something you did, log it as the toolbelt's guide says, if it collects corrections.
   - From another agent: act on it if it bears on your work, but don't reply unless you disagree outright (see Other agents).
   - Reply where the comment was made, with the operation its heading names. Say what changed, with the short commit SHA. One comment can answer several points from the same person in the same place.
   - Resolve a review thread with `github.pr.resolve` and a `comment_id` in it only if you opened the thread, once its point is addressed. Whoever raised a point resolves it, so leave another agent's or a person's thread for them.
