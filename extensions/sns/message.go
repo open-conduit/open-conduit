@@ -58,13 +58,15 @@ var (
 
 	messageIDPattern = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}$`)
 	topicPattern     = regexp.MustCompile(`^arn:aws[a-z0-9-]*:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_.-]{1,256}$`)
-	// hostPattern is SNS's own endpoint in a region: sns.<region> under the
-	// domain of a public AWS partition (the commercial and GovCloud
-	// regions, China, the European Sovereign Cloud). The label must have a
-	// region's shape, since other services' names have the same form: an S3
-	// bucket called "sns" is served at sns.s3.amazonaws.com and
-	// sns.s3-us-west-2.amazonaws.com, and holds what its owner likes.
-	hostPattern = regexp.MustCompile(`^sns\.[a-z]{2,}(-[a-z]+)+-[0-9]+\.amazonaws\.(com|com\.cn|eu)$`)
+	// urlPattern is an HTTPS URL at SNS's own endpoint in a region:
+	// sns.<region> under the domain of a public AWS partition (the
+	// commercial and GovCloud regions, China, the European Sovereign
+	// Cloud). The label must have a region's shape, since other services'
+	// names have the same form: an S3 bucket called "sns" is served at
+	// sns.s3.amazonaws.com and sns.s3-us-west-2.amazonaws.com, and holds
+	// what its owner likes. The slash right after the host leaves no room
+	// for a user, a port or a longer name.
+	urlPattern = regexp.MustCompile(`^https://sns\.[a-z]{2,}(-[a-z]+)+-[0-9]+\.amazonaws\.(com|com\.cn|eu)/`)
 )
 
 // ParseMessage reads a request's body as an SNS message. It has been
@@ -102,9 +104,13 @@ func (m Message) signed() string {
 // SNS itself. Both URLs a message names come from the request, so without
 // this a sender could have the daemon call any address it can reach.
 func snsURL(raw string) (*url.URL, error) {
+	refused := fmt.Errorf("%w: it names an address that isn't an SNS host", ErrSignature)
+	if !urlPattern.MatchString(raw) {
+		return nil, refused
+	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || !hostPattern.MatchString(u.Host) {
-		return nil, fmt.Errorf("%w: it names an address that isn't an SNS host", ErrSignature)
+	if err != nil {
+		return nil, refused
 	}
 	return u, nil
 }
