@@ -390,9 +390,10 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
+      # The version the release installs (release.yml); move the two together.
       - uses: goreleaser/goreleaser-action@v7
         with:
-          version: "~> v2"
+          version: v2.20.7
           install-only: true
       - run: make release-snapshot
   # scripts/release.sh against a throwaway repository: what it releases once
