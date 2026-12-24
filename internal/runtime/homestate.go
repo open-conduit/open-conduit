@@ -244,16 +244,10 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 		now.Remade = had.Remade || got.Created
 	}
 	if had.Of == now.Of && had.Snapshot != "" {
-		from := had.MovedFrom
-		if from == "" {
-			from = had.Snapshot
-		}
 		if now.Snapshot == "" {
 			now.Snapshot = had.Snapshot
 		}
-		if now.Snapshot != from {
-			now.MovedFrom = from
-		}
+		now.MovedFrom = had.movedFrom(now.Snapshot)
 	}
 	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom}
 	if got.Snapshot == "" {
@@ -266,15 +260,57 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 	return news, putJSON(tx, resourceNamespace, key, now)
 }
 
-// snapshotInTx is the version of the binding's resource the Work is at, ""
-// for none.
-func snapshotInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (string, error) {
+// movedFrom is the version the Work's turns are to be told of once it is at
+// snapshot: the one its last turn to end normally started with, "" when that
+// is snapshot itself.
+func (r workResource) movedFrom(snapshot string) string {
+	from := r.MovedFrom
+	if from == "" {
+		from = r.Snapshot
+	}
+	if from == snapshot {
+		return ""
+	}
+	return from
+}
+
+// WorkResourceInTx is the provider-scoped reference of the binding's resource
+// the Work last had and the version the Work is at, each "" for none.
+func WorkResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (ref, snapshot string, err error) {
 	var had workResource
-	err := getJSON(tx, resourceNamespace, identity(string(work)), &had)
+	err = getJSON(tx, resourceNamespace, identity(string(work)), &had)
 	if errors.Is(err, storage.ErrNotFound) || err == nil && had.Of != resourceIdentity(of) {
+		return "", "", nil
+	}
+	return had.Ref, had.Snapshot, err
+}
+
+// RefreshedResourceInTx moves the Work to the version of the binding's
+// resource a refresh found it to hold, and reports the one it was at when that
+// was another. The run that asked is told by the answer, so a turn that ends
+// normally leaves nothing to tell the next; one that doesn't leaves its move
+// to be told again (ResourceNews.MovedFrom). Work that has ended keeps no
+// record.
+func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource, snapshot string) (from string, err error) {
+	if w, err := tx.Work(work); err != nil || w.State.Terminal() {
+		return "", err
+	}
+	var had workResource
+	key := identity(string(work))
+	if err := getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return "", err
+	}
+	now := workResource{WorkID: work, Of: resourceIdentity(of), Snapshot: snapshot}
+	if had.Of == now.Of {
+		now.Ref, now.Remade, now.MovedFrom = had.Ref, had.Remade, had.movedFrom(snapshot)
+		if had.Snapshot != snapshot {
+			from = had.Snapshot
+		}
+	}
+	if now == had {
 		return "", nil
 	}
-	return had.Snapshot, err
+	return from, putJSON(tx, resourceNamespace, key, now)
 }
 
 // toldResource records that a turn of the attempt's Work ended normally, so

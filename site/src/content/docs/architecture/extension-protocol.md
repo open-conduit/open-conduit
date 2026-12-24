@@ -59,7 +59,7 @@ The last column names fields of the manifest's `provides`.
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
-| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `sweep`, `unsaved` and `sites` for those methods |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `sweep`, `unsaved` and `sites` for those methods |
 | Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
 | Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
 | Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
@@ -918,6 +918,19 @@ An extension type declares this with `"operations": true`, and its entries' conf
     It gives the executor `moved_from`, the version the Work's last turn started with, when that was another, so an agent can be told that what it read then may no longer hold.
     That stays set until a turn has ended normally, and what a provider says in `moved_from` is ignored.
   - `conformance.CheckResourceSnapshot` checks a provider in Go.
+- **`refresh`**: the provider finds out the newest version of a resource when an agent calls `resource.refresh` ([B12](../resource-access/#refresh)).
+  The host asks `provider.refresh` with the `ref` of the lease the owner holds, or none when it has no resource yet.
+  - The answer's `snapshot` is the version the resource holds now, and `latest` the newest upstream.
+    With no `ref` they are the same.
+    `latest` is absent when the provider couldn't look.
+  - `next` tells the agent, in Markdown, how to bring `latest` in, or how to look for it.
+    The host cuts it at 1,024 bytes.
+  - It may bring the new version to where the agent can take it from, but never into the resource, since a run is working there.
+    It never makes a resource.
+  - The host moves the Work to `snapshot`, so the version never gets ahead of the files.
+  - It refuses a `ref` the owner doesn't hold as `resource_not_found`, and a resource it can't refresh as `unsupported`.
+    A refusal with a code of the package's own reaches the agent as it is, and any other error is only logged.
+  - `conformance.CheckResourceRefresh` checks a provider in Go.
 - **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
   Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
   - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.

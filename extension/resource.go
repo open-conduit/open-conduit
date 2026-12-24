@@ -166,6 +166,54 @@ func (r Resource) MovedNote() string {
 	return "## Your workspace is at another version\n\nIt contains the upstream version `" + r.Snapshot + "`. When your last turn started, that was `" + r.MovedFrom + "`. If you didn't bring the new version in yourself, look at what changed between the two before you rely on what you read earlier."
 }
 
+// ResourceRefresher is optionally implemented by a ResourceProvider whose
+// resources have versions (Resource.Snapshot): it finds out the newest one
+// upstream when a run asks (RefreshResource), and reads again which one the
+// owner's resource holds.
+//
+// Refresh may bring the newest version to where the owner can take it from
+// (git's fetch), but never into the resource: its files, its branch and its
+// Snapshot stay as they are, since a run is working in it. The owner brings
+// the version in, and the next Refresh sees that it did. It never makes a
+// resource. It is given the lease of the owner's resource (Ref), which it
+// refuses with ErrResourceNotFound when the owner holds no such lease, or no
+// Ref when the owner has none yet.
+//
+// Resources that have no versions, or can't be brought up to date, are
+// refused with ErrUnsupported. An OperationError is a refusal the agent is
+// told as it is; any other error is only logged.
+type ResourceRefresher interface {
+	Refresh(context.Context, ResourceRefresh) (ResourceVersion, error)
+}
+
+// ResourceRefresh is the trusted request a ResourceRefresher receives: the
+// bound owner, the binding's opaque resource config and HostEnv, as an
+// acquisition has them, and the lease reference of the owner's resource, ""
+// while it has none.
+type ResourceRefresh struct {
+	Owner   ResourceOwner
+	Config  domain.Payload
+	HostEnv map[string]string
+	Ref     string
+}
+
+// ResourceVersion is what a Refresh found. Snapshot is the version the
+// resource holds now, as Resource.Snapshot names it, or Latest when the owner
+// has no resource yet; it is empty when the provider can't tell. Latest is the
+// newest version upstream as this call found it, empty when the provider
+// couldn't look. Both keep to CheckSnapshot.
+//
+// Next is the provider's word, in Markdown for the agent, on how to bring
+// Latest into the resource (the git commands, say), or, without a Latest, on
+// how to find it out. It is empty when there is nothing to do, and cut at
+// MaxResourceNext.
+type ResourceVersion struct {
+	Snapshot, Latest, Next string
+}
+
+// MaxResourceNext bounds a ResourceVersion's Next, in bytes.
+const MaxResourceNext = 1024
+
 // ResourceAcquisition is the trusted request a provider receives: the bound
 // owner, the binding's opaque resource config and the executor's request.
 type ResourceAcquisition struct {

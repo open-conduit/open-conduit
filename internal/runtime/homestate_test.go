@@ -250,6 +250,77 @@ func TestMovedSnapshotIsToldUntilATurnEnds(t *testing.T) {
 	acquire(repo("b"), "fresh-4", "w2", "w1")
 }
 
+// A refresh moves the Work to the version its resource holds, and tells the
+// run that asked where it was. A turn that then ends normally leaves nothing
+// to tell the next one; one that doesn't has its move told again. The Work
+// keeps the resource it had, and one with none made moves all the same.
+func TestRefreshMovesTheWork(t *testing.T) {
+	ctx := context.Background()
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return nil, nil })
+	work := seedSchedulerWork(t, f, "refreshed")
+	repo := extension.BindingResource{Provider: "git", Config: []byte(`{"checkout":"a"}`)}
+	in := func(fn func(storage.Tx) error) {
+		t.Helper()
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh := func(of extension.BindingResource, to, was string) {
+		t.Helper()
+		in(func(tx storage.Tx) error {
+			from, err := runtime.RefreshedResourceInTx(tx, work, of, to)
+			if from != was {
+				t.Errorf("refresh to %q moved from %q, want %q", to, from, was)
+			}
+			return err
+		})
+	}
+	at := func(of extension.BindingResource, ref, snapshot string) {
+		t.Helper()
+		in(func(tx storage.Tx) error {
+			r, v, err := runtime.WorkResourceInTx(tx, work, of)
+			if r != ref || v != snapshot {
+				t.Errorf("the Work has %q at %q, want %q at %q", r, v, ref, snapshot)
+			}
+			return err
+		})
+	}
+	acquire := func(ref, snapshot, moved string) {
+		t.Helper()
+		in(func(tx storage.Tx) error {
+			news, err := runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: repo, Ref: ref, Snapshot: snapshot})
+			if news.MovedFrom != moved {
+				t.Errorf("a turn at %q is told it moved from %q, want %q", snapshot, news.MovedFrom, moved)
+			}
+			return err
+		})
+	}
+	turn := func() {
+		t.Helper()
+		a, err := s.Start(ctx, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refresh(repo, "v1", "") // none made
+	at(repo, "", "v1")
+	acquire("work-1", "v1", "")
+	refresh(repo, "v1", "") // nothing new
+	refresh(repo, "v2", "v1")
+	at(repo, "work-1", "v2")
+	acquire("work-1", "v2", "v1") // the turn that was told never ended normally
+	refresh(repo, "v3", "v2")
+	turn()
+	acquire("work-1", "v3", "") // told by the refresh
+	other := extension.BindingResource{Provider: "git", Config: []byte(`{"checkout":"b"}`)}
+	refresh(other, "w1", "") // versions of different things aren't compared
+	at(other, "", "w1")
+	at(repo, "", "")
+}
+
 // The home holds every turn's session, so a save is scrubbed of what any of
 // the Work's executions was served, not only the one that ended.
 func TestHomeSaveIsScrubbedOfEveryTurnsSecrets(t *testing.T) {
@@ -338,6 +409,12 @@ func TestEndedWorkKeepsNoHomeOrResource(t *testing.T) {
 	}
 	if acquire() {
 		t.Fatal("an ended Work's resource is still remembered")
+	}
+	if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		_, err := runtime.RefreshedResourceInTx(tx, work, extension.BindingResource{Provider: "git"}, "v2")
+		return err
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if err = storage.View(ctx, f.Store, f.Clock.Now(), func(tx storage.Tx) error {
 		rows, err := tx.List("core.resource", "")

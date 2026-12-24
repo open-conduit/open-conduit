@@ -1143,7 +1143,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			}
 			var e error
 			if a.Resource != nil {
-				if snapshot, e = snapshotInTx(tx, a.WorkID, *a.Resource); e != nil {
+				if _, snapshot, e = WorkResourceInTx(tx, a.WorkID, *a.Resource); e != nil {
 					return e
 				}
 			}

@@ -102,6 +102,7 @@ export type {
   ResourceOut,
   ResourceOwnerStatus,
   ResourceProviderSpec,
+  ResourceRefresh,
   ResourceStatusFn,
   Site,
   SiteCommandInput,

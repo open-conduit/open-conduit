@@ -89,6 +89,16 @@ Declare how this attempt ends (completed, failed or handoff); it applies when yo
 | `request_id` | string |  | Optional idempotency key: retrying with the same ID never repeats the effect. |
 | `summary` | string |  |  |
 
+## Resource operations
+
+Served by the host itself, for a binding with a `resource`. A list grants them by name, and they are called through `call`.
+
+### `resource.refresh`
+
+Find the latest version of this Work's resource, such as its repository, and move to it once its files hold it.
+
+Takes no input.
+
 ## Toolsets
 
 The operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.

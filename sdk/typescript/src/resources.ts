@@ -25,6 +25,7 @@ import {
   ProviderAcquireParams,
   ProviderLookupParams,
   ProviderReconcileParams,
+  ProviderRefreshParams,
   type ResourceDecl,
   type ResourceOwner,
   type ResourceReport,
@@ -32,6 +33,7 @@ import {
   type ResourceSpare,
   type ResourceSweepReport,
   type ResourceUnsaved,
+  type ResourceVersion,
   type SandboxNeeds,
   type SettingDecl,
   SiteResult,
@@ -145,6 +147,19 @@ export interface ResourceOut {
    * backticks. The host keeps it with the Work and never reads it.
    */
   snapshot?: string;
+}
+
+/** The trusted request a refresh receives (extension.ResourceRefresh). */
+export interface ResourceRefresh<C> {
+  type: string;
+  /** The owner the host bound, never one an executor supplied. */
+  owner: ResourceOwner;
+  /** The binding's resource config, decoded by the provider's schema. */
+  config: C;
+  /** As an acquisition's. */
+  hostEnv: Record<string, string>;
+  /** The lease reference of the owner's resource, "" while it has none. */
+  ref: string;
 }
 
 /**
@@ -265,8 +280,8 @@ export interface ResourceContext extends Context {
  *
  * The optional capabilities are declared by being given: modeDefault and
  * sandboxWorkspace answer config check, sweep removes spare resources no
- * release covers, unsaved says which hold work a move would lose, and
- * needsSite declares sites.
+ * release covers, unsaved says which hold work a move would lose, refresh
+ * finds out the newest version, and needsSite declares sites.
  */
 export interface ResourceProviderSpec<S extends Type<unknown>> {
   /** The modes it serves; a request for another is refused as unsupported before acquire runs. */
@@ -317,6 +332,23 @@ export interface ResourceProviderSpec<S extends Type<unknown>> {
   unsaved?: (
     ctx: ResourceContext,
   ) => ResourceUnsaved[] | Promise<ResourceUnsaved[]>;
+  /**
+   * Finds out the newest version upstream when a run asks, for resources
+   * that have versions (manifest refresh). It answers with snapshot, the
+   * version the owner's resource holds now (latest itself when there is no
+   * ref), latest, absent when it couldn't look, and next, which tells the
+   * agent in Markdown how to bring latest in, or how to look.
+   *
+   * It may bring the version to where the owner can take it from, but never
+   * into the resource, since a run is working there, and it never makes one.
+   * Refuse a ref the owner doesn't hold with Code.ResourceNotFound, and a
+   * resource that can't be refreshed with Code.Unsupported. An
+   * OperationError is told to the agent as it is.
+   */
+  refresh?: (
+    r: ResourceRefresh<Infer<S>>,
+    ctx: ResourceContext,
+  ) => ResourceVersion | Promise<ResourceVersion>;
 }
 
 /** @internal */
@@ -373,6 +405,7 @@ export function resourceHandler<S extends Type<unknown>>(
       ...(spec.sandboxWorkspace ? { sandbox: true } : {}),
       ...(spec.sweep ? { sweep: true } : {}),
       ...(spec.unsaved ? { unsaved: true } : {}),
+      ...(spec.refresh ? { refresh: true } : {}),
       ...(spec.needsSite ? { sites: true } : {}),
       ...(spec.settings?.length ? { settings: spec.settings } : {}),
       ...(spec.fields?.length ? { fields: spec.fields } : {}),
@@ -487,6 +520,25 @@ export function resourceHandler<S extends Type<unknown>>(
           const p = params(ProviderLookupParams, raw);
           return {
             resource: resourceOut(await spec.lookup(p.owner, p.ref, ctx)),
+          };
+        }
+        case "provider.refresh": {
+          if (spec.refresh === undefined) break;
+          const p = params(ProviderRefreshParams, raw);
+          const v = await spec.refresh(
+            {
+              type,
+              owner: p.owner,
+              config: config(p.config.data),
+              hostEnv: { ...(p.host_env ?? {}) },
+              ref: p.ref ?? "",
+            },
+            ctx,
+          );
+          return {
+            ...(v.snapshot ? { snapshot: v.snapshot } : {}),
+            ...(v.latest ? { latest: v.latest } : {}),
+            ...(v.next ? { next: v.next } : {}),
           };
         }
         case "provider.reconcile": {

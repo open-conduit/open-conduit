@@ -42,14 +42,15 @@ func setting(field, typ, def string) protocol.SettingDecl {
 
 // Manifest declares the git resource type: its modes, that it names a
 // config's default mode and refuses a config a sandboxed binding can't use,
-// that it sweeps spare workspaces, and the settings safe to show.
+// that it sweeps spare workspaces and finds out the newest version of the
+// repository, and the settings safe to show.
 func Manifest() protocol.Manifest {
 	return protocol.Manifest{Protocol: []int{protocol.Version}, Name: Name, Version: Version, Title: "Git workspaces",
 		Summary: "Gives a binding's runs a git workspace: the checkout itself, a worktree per Work or per run, or a clone.",
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: git.Type,
 			Modes:       []string{extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh},
-			ModeDefault: true, Sandbox: true, Sweep: true, Unsaved: true, Sites: true,
+			ModeDefault: true, Sandbox: true, Sweep: true, Unsaved: true, Refresh: true, Sites: true,
 			Settings: []protocol.SettingDecl{
 				setting("checkout", protocol.SettingString, ""),
 				setting("repository", protocol.SettingString, ""),
@@ -110,6 +111,14 @@ func (x *provider) Lookup(ctx context.Context, owner extension.ResourceOwner, re
 	return p.Lookup(ctx, owner, ref)
 }
 
+func (x *provider) Refresh(ctx context.Context, r extension.ResourceRefresh) (extension.ResourceVersion, error) {
+	p, err := x.get(ctx)
+	if err != nil {
+		return extension.ResourceVersion{}, err
+	}
+	return p.Refresh(ctx, r)
+}
+
 func (x *provider) Reconcile(ctx context.Context, status extension.ResourceStatusFunc) (extension.ResourceReport, error) {
 	p, err := x.get(ctx)
 	if err != nil {
@@ -156,6 +165,7 @@ var _ interface {
 	extension.ResourceProvider
 	extension.ResourceSweeper
 	extension.ResourceUnsavedReporter
+	extension.ResourceRefresher
 	extension.ResourceModeDefaulter
 	extension.ResourceSandboxChecker
 	extension.ResourceSiteUser
