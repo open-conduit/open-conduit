@@ -331,8 +331,7 @@ That is then the entry's `webhook_secret` or `signing_secret`.
 
 `serve --dry-run` lets you watch what would happen:
 
-- GitHub gets no labels, comments, reactions, reviews, issues or PRs, which report `dry_run`, and managed hooks are only reported.
-  Merging a PR, updating its branch and starting a workflow [aren't covered](../engineering-tools/#tool-operations), so don't grant those operations while you are only watching.
+- GitHub gets no labels, comments, reactions, reviews, issues, PRs, merges, branch updates or workflow starts, which report `dry_run`, and managed hooks are only reported.
 - Claude Code turns run as stubs on a cheap model, told to do nothing and call no tools.
 - Shell executions still run, because they are your own commands.
   Jobs follow [their own rules](../schedule-extension/#dry-run).

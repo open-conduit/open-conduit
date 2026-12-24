@@ -32,6 +32,12 @@ type grantLab struct {
 
 func newGrantLab(t *testing.T, entries ...string) *grantLab {
 	t.Helper()
+	return newGrantLabWith(t, false, entries...)
+}
+
+// newGrantLabWith is newGrantLab under a daemon that may be a dry run.
+func newGrantLabWith(t *testing.T, dryRun bool, entries ...string) *grantLab {
+	t.Helper()
 	fake := githubtest.New(repo, "pat")
 	t.Cleanup(fake.Close)
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -72,7 +78,7 @@ func newGrantLab(t *testing.T, entries ...string) *grantLab {
 		sources = append(sources, gh.Source{Settings: s, Connection: "github", Client: client})
 	}
 	work := domain.Work{ID: "work/thread", Kind: "slack.conversation", ScopeID: "eng", CorrelationKeys: []domain.CorrelationKey{{Source: "slack/T1", ExternalID: "C1/1.0"}}}
-	tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{work}, Sources: func() []gh.Source { return sources }, Now: fake.Now, Writers: writers})
+	tools, err := gh.NewTools(gh.ToolsOptions{Store: workStore{work}, Sources: func() []gh.Source { return sources }, DryRun: dryRun, Now: fake.Now, Writers: writers})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,5 +216,22 @@ func TestBindingGrantBesideEntries(t *testing.T) {
 	// serves only octo/widgets, so GitHub, not the tools, refuses it).
 	if _, err := l.call(t, other, gh.OpPRCreate, `{"title":"x","body":"y","head":"b","repo":"octo/gadgets"}`); err == nil || refusedWith(err, "unregistered_repo") {
 		t.Errorf("the binding's repository by name: %v", err)
+	}
+}
+
+// TestBindingGrantDryRun: a daemon dry run reaches a repository that only
+// the binding grants, which has no entry to carry it: a write reports
+// dry_run and none reaches GitHub.
+func TestBindingGrantDryRun(t *testing.T) {
+	l := newGrantLabWith(t, true)
+	out, err := l.call(t, binding{"github", "https://github.com/octo/widgets.git"}, gh.OpPRCreate, `{"title":"Answer","body":"From Slack.","head":"answer"}`)
+	if err != nil || out["state"] != "dry_run" {
+		t.Fatalf("pr.create in a dry run: %v %v", out, err)
+	}
+	for _, w := range l.fake.Writes() {
+		// Signing in as the App is a POST too, and changes nothing.
+		if !strings.HasSuffix(w.Path, "/access_tokens") {
+			t.Errorf("a dry run wrote: %+v", w)
+		}
 	}
 }

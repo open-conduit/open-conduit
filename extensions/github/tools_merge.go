@@ -107,6 +107,9 @@ func (t *Tools) prMerge(ctx context.Context, b *bound, data json.RawMessage) (an
 	if err := mergeableNow(p, method); err != nil {
 		return nil, err
 	}
+	if src.Settings.Projection.DryRun {
+		return map[string]any{"state": "dry_run", "number": p.Number, "url": p.HTMLURL, "note": fmt.Sprintf("dry run: would merge PR #%d at %s by %s", p.Number, short(p.Head.SHA), method)}, nil
+	}
 	sha, err := c.MergePull(ctx, repo, p.Number, p.Head.SHA, method)
 	switch {
 	case IsStatus(err, http.StatusConflict):
@@ -153,6 +156,9 @@ func (t *Tools) prUpdateBranch(ctx context.Context, b *bound, data json.RawMessa
 	// The push goes to the branch an agent on the PR may be pushing to.
 	if err := t.nobodyWorking(ctx, b, src, p); err != nil {
 		return nil, err
+	}
+	if src.Settings.Projection.DryRun {
+		return map[string]any{"state": "dry_run", "number": p.Number, "behind": behind, "note": fmt.Sprintf("dry run: would merge %s into the branch of PR #%d", p.Base.Ref, p.Number)}, nil
 	}
 	switch err := c.UpdatePullBranch(ctx, repo, p.Number, p.Head.SHA); {
 	case IsStatus(err, http.StatusUnprocessableEntity):
@@ -551,7 +557,13 @@ func (t *Tools) workflowRun(ctx context.Context, b *bound, data json.RawMessage)
 			}
 			return out(rec, true), nil
 		}
-	} else {
+	}
+	// Before the record of a dispatch, so a later real run isn't taken for
+	// a retry of this one.
+	if src.Settings.Projection.DryRun {
+		return map[string]any{"state": "dry_run", "repo": repo, "workflow": in.Workflow, "ref": ref, "note": fmt.Sprintf("dry run: would start %s on %s", in.Workflow, ref)}, nil
+	}
+	if !found {
 		rec = dispatchRecord{State: "dispatching", Repo: repo, Workflow: in.Workflow, Ref: ref, At: t.o.Now().UTC().Add(-time.Minute)}
 		if err := t.putDispatch(ctx, key, rec); err != nil {
 			return nil, err
