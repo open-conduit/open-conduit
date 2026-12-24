@@ -40,22 +40,47 @@ type EnsureResult struct {
 
 // Ensure reconciles every schedule timer with the current generation, the
 // reload behavior of 05-01: a new timed job gets its timer, an
-// edited timing rearms (Desired), an unchanged one is left alone, and a timer
-// whose job or entry was removed is cancelled while a run already going
-// carries on. It is idempotent and restart-safe: timers are durable, so a
-// pass after a crash repeats only what did not commit.
+// edited timing rearms (Desired), an unchanged one is left alone, a moved
+// entry's timers fire in its new scope, and a timer whose job or entry was
+// removed is cancelled while a run already going carries on. A moved job
+// whose Work is still in another scope (workElsewhere) can't be triggered,
+// so it has no timer and its code says why. Ensure is idempotent and
+// restart-safe: timers are durable, so a pass after a crash repeats only what
+// did not commit.
 func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer, entries []Entry) (EnsureResult, error) {
 	var res EnsureResult
 	var current map[domain.ID]domain.Timer
+	var elsewhere map[domain.ID]bool // the timers of jobs whose Work is in another scope
 	err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		current = map[domain.ID]domain.Timer{}
+		current, elsewhere = map[domain.ID]domain.Timer{}, map[domain.ID]bool{}
 		all, err := tx.ListTimers()
+		if err != nil {
+			return err
+		}
 		for _, t := range all {
 			if strings.HasPrefix(string(t.ID), "schedule/") && t.Event.Type == TypeSlot {
 				current[t.ID] = t
 			}
 		}
-		return err
+		for _, e := range entries {
+			for _, j := range e.Settings.Jobs {
+				if !e.Enabled || !j.Recurring() {
+					continue
+				}
+				id := domain.ID(TimerID(e.Settings.Namespace, j.Name))
+				if t, ok := current[id]; ok {
+					if p, _ := Payload(t.Event); p.Scope == string(e.Scope) {
+						continue // the host armed it there, so no other scope has its Work
+					}
+				}
+				other, err := workElsewhere(tx, e.Scope, e.Settings.Namespace, j.Name)
+				if err != nil {
+					return err
+				}
+				elsewhere[id] = other != ""
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		return res, err
@@ -75,12 +100,16 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 				continue
 			}
 			id := domain.ID(TimerID(e.Settings.Namespace, j.Name))
+			if elsewhere[id] {
+				fail(codeWorkElsewhere)
+				continue // its old scope's timer is cancelled below
+			}
 			handled[id] = true
 			var cur *domain.Timer
 			if t, ok := current[id]; ok {
 				cur = &t
 			}
-			want, spec, changed := Desired(e.Settings.Namespace, j, now, cur)
+			want, spec, changed := Desired(string(e.Scope), e.Settings.Namespace, j, now, cur)
 			switch {
 			case !changed:
 				res.Kept++
@@ -128,6 +157,26 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 		res.Cancelled++
 	}
 	return res, nil
+}
+
+// codeWorkElsewhere is a job whose triggers the host refuses because the
+// job's Work is in another scope (workElsewhere).
+const codeWorkElsewhere = "job_work_in_other_scope"
+
+// workElsewhere is the scope that has a job's Work when that isn't scope,
+// else "". A job has one standing Work, which holds the job's key and stays
+// in the scope it was made in. So once a job has run, moving its entry to
+// another scope under the same namespace leaves its Work behind, and the host
+// accepts no trigger on the key in the new scope.
+func workElsewhere(tx storage.Tx, scope domain.ID, namespace, job string) (domain.ID, error) {
+	w, err := tx.WorkByCorrelation(domain.CorrelationKey{Source: namespace, ExternalID: JobKey(job)})
+	if errors.Is(err, storage.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil || w.ScopeID == scope {
+		return "", err
+	}
+	return w.ScopeID, nil
 }
 
 func code(err error) string {

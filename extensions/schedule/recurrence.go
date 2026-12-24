@@ -34,10 +34,12 @@ type TriggerPayload struct {
 	// Slot is a timed occurrence's wall-clock name and At its instant.
 	Slot string     `json:"slot,omitempty"`
 	At   *time.Time `json:"at,omitempty"`
-	// Spec is the timing hash the timer was armed with; Last is the name of
-	// the slot that ran before this one. Both are timer bookkeeping.
-	Spec string `json:"spec,omitempty"`
-	Last string `json:"last,omitempty"`
+	// Spec is the timing hash the timer was armed with and Scope the scope
+	// it was armed in; Last is the name of the slot that ran before this
+	// one. All three are timer bookkeeping.
+	Spec  string `json:"spec,omitempty"`
+	Scope string `json:"scope,omitempty"`
+	Last  string `json:"last,omitempty"`
 	// Code-host delivery fields (TypeEvent).
 	Event  string `json:"event,omitempty"`
 	Action string `json:"action,omitempty"`
@@ -64,9 +66,11 @@ func Payload(e domain.Event) (TriggerPayload, bool) {
 }
 
 // Spec is the opaque recurrence spec stored with a job's timer: its timing
-// only, so editing a job's other triggers never rearms it.
+// only, so editing a job's other triggers never rearms it, and the scope it
+// is armed in, which each firing's replacement keeps.
 type Spec struct {
 	Namespace string `json:"namespace"`
+	Scope     string `json:"scope,omitempty"`
 	Job       Job    `json:"job"`
 	Hash      string `json:"hash"`
 }
@@ -80,9 +84,9 @@ func TimingHash(namespace string, j Job) string {
 	return digest(namespace, j.Name, strconv.Itoa(j.EveryMinutes), strings.Join(j.At, ","), j.Cron, j.TimeZone)[:16]
 }
 
-// NewSpec is the recurrence spec of a timed job.
-func NewSpec(namespace string, j Job) Spec {
-	return Spec{Namespace: namespace, Job: timing(j), Hash: TimingHash(namespace, j)}
+// NewSpec is the recurrence spec of a timed job of scope's entry.
+func NewSpec(scope, namespace string, j Job) Spec {
+	return Spec{Namespace: namespace, Scope: scope, Job: timing(j), Hash: TimingHash(namespace, j)}
 }
 
 // SlotEvent is the trigger Event of one timed occurrence. Its identity is the
@@ -91,7 +95,7 @@ func NewSpec(namespace string, j Job) Spec {
 func (sp Spec) SlotEvent(s Slot, last string) domain.Event {
 	instant := s.At.UTC().Format(time.RFC3339)
 	at := s.At.UTC()
-	p := TriggerPayload{Job: sp.Job.Name, Kind: KindTimer, Trigger: sp.Job.Label(s), Slot: s.Name, At: &at, Spec: sp.Hash, Last: last}
+	p := TriggerPayload{Job: sp.Job.Name, Kind: KindTimer, Trigger: sp.Job.Label(s), Slot: s.Name, At: &at, Spec: sp.Hash, Scope: sp.Scope, Last: last}
 	data, _ := json.Marshal(p)
 	return domain.Event{ID: domain.ID("schedule-" + digest(sp.Namespace, sp.Job.Name, instant)[:40]), Type: TypeSlot, Source: sp.Namespace,
 		DeliveryID: "slot/" + sp.Job.Name + "/" + instant, OccurredAt: at, ReceivedAt: at,
@@ -168,17 +172,25 @@ func Recurrence(spec []byte, fired domain.Timer, now time.Time) (*domain.Event, 
 //   - An edited timing rearms: an interval job runs at once; a timed job runs
 //     its latest slot within six hours if that slot's name is not the one
 //     that ran last (the last slot is kept across a timer restart), else waits.
+//   - An entry moved to another scope takes its timers along: each keeps its
+//     next slot, and fires in the new scope.
 //
 // An unchanged timer is left alone across restarts, so a missed slot is
 // caught up by the timer's own firing.
-func Desired(namespace string, j Job, now time.Time, current *domain.Timer) (timer *domain.Timer, spec []byte, changed bool) {
-	sp := NewSpec(namespace, j)
+func Desired(scope, namespace string, j Job, now time.Time, current *domain.Timer) (timer *domain.Timer, spec []byte, changed bool) {
+	sp := NewSpec(scope, namespace, j)
 	spec, _ = json.Marshal(sp)
 	var last string
 	if current != nil {
 		p, _ := Payload(current.Event)
 		if p.Spec == sp.Hash {
-			return current, spec, false
+			if p.Scope == scope {
+				return current, spec, false
+			}
+			// A timer armed before timers named their scope is armed
+			// again as it stands too, once.
+			t := sp.Timer(Slot{At: current.FireAt, Name: p.Slot}, p.Last)
+			return &t, spec, true
 		}
 		last = p.Last
 	}
