@@ -29,14 +29,15 @@ const diagnosticsLimit = 20
 
 // holdCode reports whether code is an ordinary hold rather than a failure:
 // Work waiting its turn for capacity, started Work, a budget, a resource or the end of a
-// drain. Each has a check of its own (capacity, resource_holds, budgets),
-// so runtime_diagnostics leaves them out and the log keeps them at INFO.
+// drain, or Work held since the pass chose it. Each has a check of its own
+// (capacity, resource_holds, budgets) or shows on the Work (its hold), so
+// runtime_diagnostics leaves them out and the log keeps them at INFO.
 func holdCode(code string) bool {
 	if _, ok := poolOfCode(code); ok {
 		return true
 	}
 	switch code {
-	case "container_capacity", "executor_capacity", "over_budget", "resource_held", "draining", finishFirstCode:
+	case "container_capacity", "executor_capacity", "over_budget", "resource_held", "held", "draining", finishFirstCode:
 		return true
 	}
 	return false

@@ -24,7 +24,7 @@ const gatePassNamespace = "core.gate.pass"
 
 var (
 	// ErrGateHeld is a start refused because a start gate held the Work.
-	ErrGateHeld = fmt.Errorf("%w: held by a start gate", ErrNotEligible)
+	ErrGateHeld = fmt.Errorf("%w by a start gate", ErrWorkHeld)
 	// ErrStartGate is a start refused because a start gate could not
 	// decide; it is asked again on the next pass.
 	ErrStartGate = fmt.Errorf("%w: a start gate could not decide", ErrNotEligible)

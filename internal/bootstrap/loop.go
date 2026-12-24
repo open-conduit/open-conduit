@@ -562,9 +562,9 @@ func (d *daemon) startReady(ctx context.Context) {
 		return
 	}
 	d.clear("start", "")
-	// Idle Work is not waiting for a slot: drop any held-back marker its
-	// last start left, so capacity stops counting it.
-	for _, id := range order.Idle {
+	// Idle and held Work is not waiting for a slot: drop whatever its last
+	// start left, so capacity stops counting it and doctor stops listing it.
+	for _, id := range slices.Concat(order.Idle, order.Held) {
 		d.clear("start", id)
 	}
 	// The pass reads capacity once, so Work waiting for a slot is held
@@ -1048,6 +1048,8 @@ func errorCode(err error) string {
 		return "executor_capacity"
 	case errors.Is(err, runtime.ErrResourceHeld):
 		return "resource_held"
+	case errors.Is(err, runtime.ErrWorkHeld):
+		return "held"
 	case errors.Is(err, runtime.ErrNotEligible):
 		return "not_eligible"
 	case errors.Is(err, runtime.ErrSecretUnavailable):

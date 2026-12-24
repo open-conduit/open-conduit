@@ -14,7 +14,8 @@ import (
 
 // TestStartOrder: ready Work starts by its oldest unread input, after what
 // StartFirst names by scope (descendants included), binding or both. Idle
-// Work and Work that isn't ready are kept out.
+// Work and Work that isn't ready are kept out, as is held Work and Work with
+// an open terminal, though the oldest input of all is theirs.
 func TestStartOrder(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 23, 3, 0, 0, 0, time.UTC)
@@ -63,12 +64,20 @@ func TestStartOrder(t *testing.T) {
 			{"e-running", "app", "coder", domain.WorkRunning, []uint64{1}},
 			// Its newest input is the newest of all; its oldest decides.
 			{"z-old", "app", "coder", domain.WorkReady, []uint64{10, 2}},
+			{"f-held", "bot", "reviewer", domain.WorkReady, []uint64{1}},
+			{"g-terminal", "app", "coder", domain.WorkReady, []uint64{1}},
+			{"h-held-idle", "app", "coder", domain.WorkReady, nil},
 		} {
 			if err := put(tx, w.id, w.scope, w.binding, w.state, w.inputs...); err != nil {
 				return err
 			}
 		}
-		return nil
+		for _, id := range []string{"f-held", "h-held-idle"} {
+			if err := putJSON(tx, holdNamespace, identity(id), Hold{Reason: "held", Kind: HoldKindCapacity}); err != nil {
+				return err
+			}
+		}
+		return putJSON(tx, terminalNamespace, identity("g-terminal"), TerminalSession{})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +103,8 @@ func TestStartOrder(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle"}) {
-			t.Errorf("%s: ready %v, want %v; idle %v", name, order.Ready, c.want, order.Idle)
+		if !slices.Equal(order.Ready, c.want) || !slices.Equal(order.Idle, []domain.ID{"d-idle", "h-held-idle"}) || !slices.Equal(order.Held, []domain.ID{"f-held", "g-terminal"}) {
+			t.Errorf("%s: ready %v, want %v; idle %v; held %v", name, order.Ready, c.want, order.Idle, order.Held)
 		}
 	}
 }

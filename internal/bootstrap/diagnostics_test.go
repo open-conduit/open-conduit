@@ -15,6 +15,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -187,5 +188,77 @@ func TestDiagnosticsCheckClearsOnRecovery(t *testing.T) {
 	d.startReady(ctx)
 	if c := d.diagnosticsCheck(ctx); c.Status != runtime.CheckOK || len(c.Items) != 0 {
 		t.Fatalf("a recovered start pass should leave the check: %+v", c)
+	}
+}
+
+// TestHeldWorkIsNoDiagnostic: Work held because its launch was refused for
+// capacity isn't offered a start, so nothing is logged at WARN and doctor
+// lists nothing while it waits, and it starts once its hold ends. The
+// control: Work that failed, with input it can't start on until its retry, is
+// listed.
+func TestHeldWorkIsNoDiagnostic(t *testing.T) {
+	d, f, executor := startFixture(t, runtimetest.Store(t, "direct"), func(o *runtime.SchedulerOptions) {
+		o.Retry = runtime.RetryPolicy{Delays: []time.Duration{time.Hour}}
+	})
+	var log bytes.Buffer
+	d.log = slog.New(slog.NewTextHandler(&log, nil))
+	full, runs := true, 0
+	executor.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+		if full {
+			return nil, &extension.NoCapacityError{Reason: "one at a time", Executor: true}
+		}
+		runs++
+		if err := r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)}); err != nil {
+			return nil, err
+		}
+		return &runtimetest.Handle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed}}}, nil
+	}
+	pass := func() {
+		d.startReady(d.ctx)
+		d.wg.Wait()
+	}
+	work := arrive(t, f, "a")
+	for range 3 {
+		pass()
+		if c := d.diagnosticsCheck(d.ctx); c.Status != runtime.CheckOK || len(c.Items) != 0 {
+			t.Fatalf("held Work is a problem: %+v", c)
+		}
+	}
+	if got := log.String(); strings.Contains(got, "level=WARN") || strings.Count(got, "code=executor_capacity") != 1 {
+		t.Fatalf("one refusal logged:\n%s", got)
+	}
+	runtimetest.Read(t, f, func(tx storage.Tx) error {
+		if _, held, err := runtime.HoldInTx(tx, work); err != nil || !held {
+			t.Fatalf("control: the Work isn't held (%v)", err)
+		}
+		return nil
+	})
+
+	full = false
+	f.Clock.Advance(time.Hour)
+	c := d.current.Load()
+	if _, err := c.scheduler.Poll(d.ctx, c.timers, 10); err != nil {
+		t.Fatal(err)
+	}
+	pass()
+	if runs != 1 {
+		t.Fatalf("ran %d times once its hold ended, want once", runs)
+	}
+	runtimetest.RequireAccept(t, f, "reply/a", &domain.CorrelationKey{Source: "fixture/account", ExternalID: "a"})
+	runtimetest.RequireRoute(t, f.Driver, "reply/a")
+	pass()
+	if c := d.diagnosticsCheck(d.ctx); len(c.Items) != 1 || !strings.Contains(c.Items[0], "code=not_eligible") {
+		t.Fatalf("control: failed Work waiting to retry isn't listed: %+v", c)
+	}
+}
+
+// TestHeldCode: a hold placed as Work is claimed (by a start gate, or an
+// operator just before) is a hold too. The control: a start gate that
+// couldn't decide is a fault.
+func TestHeldCode(t *testing.T) {
+	for err, hold := range map[error]bool{runtime.ErrWorkHeld: true, runtime.ErrGateHeld: true, runtime.ErrStartGate: false, runtime.ErrNotEligible: false} {
+		if code := errorCode(err); holdCode(code) != hold {
+			t.Errorf("%v is reported as %s, a hold: %v", err, code, !hold)
+		}
 	}
 }
