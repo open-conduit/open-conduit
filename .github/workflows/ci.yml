@@ -288,6 +288,11 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: make ts-deps
       - run: make ts-check
+  # Every package, compiled for every platform a release ships. It compiles
+  # as the release does (CGO_ENABLED=0 and -trimpath, both part of how Go
+  # keys what it compiles), so it starts from the cache the release-snapshot
+  # job saves and compiles what that job doesn't build: the packages that
+  # are in no binary.
   cross-build:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -295,6 +300,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/go
+        with:
+          cache: release
       - run: make cross-build
   # Real isolation tests for process sandboxes (B09): srt from npm and, on
   # Linux, bubblewrap, socat and ripgrep, with Ubuntu 24.04's AppArmor
@@ -385,6 +392,13 @@ jobs:
   # image). A release pushes the image after GoReleaser has published, with
   # the script this runs, so this is where a break in it shows before anyone
   # tags.
+  #
+  # The snapshot is the release's build at another version, so the build
+  # cache this job saves on main is the one a release starts from
+  # (release.yml), and the cross-build job. It saves only once the snapshot
+  # has passed: a run that stopped before it built has used nothing of the
+  # cache it restored, and the next restore prunes a cache to what the run
+  # that saved it used.
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -394,12 +408,20 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/go
+        id: go
+        with:
+          cache: release
       # The version the release installs (release.yml); move the two together.
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: v2.20.7
           install-only: true
       - run: make release-snapshot
+      - uses: actions/cache/save@v6
+        if: github.event_name == 'push'
+        with:
+          path: ${{ steps.go.outputs.paths }}
+          key: ${{ steps.go.outputs.key }}
       - run: make image
   # scripts/release.sh against a throwaway repository: what it releases once
   # main has moved on, and when it fails.

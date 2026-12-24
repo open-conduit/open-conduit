@@ -1,21 +1,22 @@
 name: Go with a build cache
 description: >-
   Puts the temp directory in memory, sets up stable Go and restores the
-  module cache every job shares and the build and staticcheck caches this
-  job saved on its last run on main. Each
-  job keeps a build cache of its own (the name input), because the jobs
-  build different things (-race, cross targets, tags) and setup-go's one
-  shared key went to whichever job saved first, often one that built almost
-  nothing. Jobs save with actions/cache/save and the key and paths this
-  action outputs, on pushes to main only, so pull requests restore main's
-  caches and never evict them.
+  module cache every job shares and the build and staticcheck caches named
+  by the cache input, as a job saved them on its last run on main. The
+  jobs build different things (-race, tags, the release's flags), so there
+  are several caches, each saved by one job and restored by every job that
+  builds the same things: unit also serves the PostgreSQL store's and
+  daemon's tests, integration the PostgreSQL drills, and release (saved by
+  the release-snapshot job) the cross-build and the release itself.
+  setup-go's one shared key went to whichever job saved first, often one
+  that built almost nothing. Jobs save with actions/cache/save and the key
+  and paths this action outputs, on pushes to main only, so pull requests
+  restore main's caches and never evict them.
 
   GitHub keeps 10 GB of caches for the repository, and every push to main
-  saves a new set, so the set has to fit well inside that beside CodeQL's.
-  The modules are the same in every job, so they are saved once for each
-  go.sum, by the static job. The cross-build output is the largest (1.5 GB)
-  and its jobs finish long before the unit tests without it, so they leave
-  the name out and restore only the modules.
+  that checks the code saves a new set, so two sets have to fit inside
+  that beside CodeQL's and the modules. The modules are the same in every
+  job, so they are saved once for each go.sum, by the static job.
 
   After restoring, it prunes the build and staticcheck caches to what the
   run that saved them used. Each save starts from the last one and adds its
