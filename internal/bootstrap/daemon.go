@@ -91,7 +91,8 @@ type Options struct {
 	// ArtifactGrace is how old unreferenced artifact content must be before
 	// the retention pass collects it (default 24h).
 	ArtifactGrace time.Duration
-	// ResourceInterval paces resource lease reconciliation (default 5s).
+	// ResourceInterval paces the container and resource passes (default
+	// 5s), which a run that ends or parks also asks for.
 	ResourceInterval time.Duration
 	// CallTimeout bounds each call the host loop makes into an extension
 	// or tool it can't vouch for: a route's decision (route.match) and a

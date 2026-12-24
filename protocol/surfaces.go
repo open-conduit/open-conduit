@@ -372,8 +372,9 @@ type ProviderAcquireParams struct {
 	HostEnv map[string]string `json:"host_env,omitempty"`
 	// Files is extension.ResourceRequest.Files.
 	Files []string `json:"files,omitempty"`
-	// Call names this acquisition for provider.step, while it runs. A host
-	// that takes no steps gives none.
+	// Call names this acquisition for provider.step and
+	// provider.owner_status, while it runs. A host that takes neither gives
+	// none.
 	Call string `json:"call,omitempty"`
 	// Site is extension.ResourceAcquisition.Site, given only to a provider
 	// declared with sites: commands run there through site.run quoting
@@ -489,8 +490,9 @@ func (r ResourceReport) Extension() extension.ResourceReport {
 	return out
 }
 
-// OwnerStatusParams asks the host for a lease owner's durable status while
-// it serves provider.reconcile (the ResourceStatusFunc callback).
+// OwnerStatusParams asks the host for a lease owner's durable status (the
+// ResourceStatusFunc callback) while the call Reconcile names runs: the ID a
+// provider.reconcile or provider.sweep gave, or a provider.acquire's Call.
 type OwnerStatusParams struct {
 	Reconcile string        `json:"reconcile"`
 	Owner     ResourceOwner `json:"owner"`

@@ -974,14 +974,20 @@ func (p *remoteProvider) Acquire(ctx context.Context, a extension.ResourceAcquis
 		}()
 		params.Site = &protocol.AcquireSite{ID: a.Site.ID(), Call: id}
 	}
-	if a.Request.Step != nil {
+	if a.Request.Step != nil || a.Status != nil {
 		params.Call = newID()
 		p.r.s.mu.Lock()
-		p.r.s.steps[params.Call] = acquireStep{typ: p.typ, step: a.Request.Step}
+		if a.Request.Step != nil {
+			p.r.s.steps[params.Call] = acquireStep{typ: p.typ, step: a.Request.Step}
+		}
+		if a.Status != nil {
+			p.r.s.reconciles[params.Call] = a.Status
+		}
 		p.r.s.mu.Unlock()
 		defer func() {
 			p.r.s.mu.Lock()
 			delete(p.r.s.steps, params.Call)
+			delete(p.r.s.reconciles, params.Call)
 			p.r.s.mu.Unlock()
 		}()
 	}

@@ -36,6 +36,8 @@ type containerState struct {
 	last      time.Time
 	// reconciling is set while a reconcile pass runs off the loop.
 	reconciling atomic.Bool
+	// due asks for a pass now, not at the interval (releaseSoon).
+	due atomic.Bool
 	// hosts are this installation's container labels (containerHosts).
 	hosts atomic.Pointer[extension.ContainerHosts]
 	// instance is this host's identity (instanceOwner), which no other
@@ -465,21 +467,27 @@ func (d *daemon) stopContainer(ctx context.Context, state runtime.AttemptState) 
 
 // reconcileContainers removes this host's containers whose execution runs
 // no segment (parked, terminal or gone), with what each provider made for
-// them, and the homes of finished Work, at most once per resource
-// interval.
+// them, and the homes of finished Work, once per resource interval and when
+// releaseSoon asks.
 func (d *daemon) reconcileContainers(ctx context.Context) {
 	//duty:container_reconcile
-	if len(d.containers.providers.all()) == 0 || d.now().Sub(d.containers.last) < d.o.ResourceInterval {
+	if len(d.containers.providers.all()) == 0 || !d.containers.due.Load() && d.now().Sub(d.containers.last) < d.o.ResourceInterval {
 		return
 	}
 	if !d.containers.reconciling.CompareAndSwap(false, true) {
 		return
 	}
+	d.containers.due.Store(false)
 	d.containers.last = d.now()
 	// It runs off the loop, like the projections: a wedged container
 	// runtime must not hold routing, timers and starts.
 	d.goSafe("containers", func() {
-		defer d.containers.reconciling.Store(false)
+		defer func() {
+			d.containers.reconciling.Store(false)
+			if d.containers.due.Load() {
+				d.poke() // a run ended during the pass
+			}
+		}()
 		d.reconcileContainersPass(ctx)
 	})
 }

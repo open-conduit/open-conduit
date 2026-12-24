@@ -29,9 +29,11 @@ type resourceState struct {
 	pass    sync.Mutex
 	mu      sync.Mutex
 	running bool
-	last    time.Time
-	report  extension.ResourceReport
-	err     error
+	// due asks for a pass now, not at the interval (releaseSoon).
+	due    bool
+	last   time.Time
+	report extension.ResourceReport
+	err    error
 	// The spare-workspace sweep: when it last ran (or the daemon started),
 	// what it found and whether it failed.
 	sweeping  bool
@@ -137,8 +139,23 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		}
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
+	p = answeringProvider{p, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+		return d.ownerStatus(ctx, d.current.Load(), o)
+	}}
 	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
 	return phasedResources{d.rememberedResources(broker, state.WorkID, *desc.Declared()), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
+}
+
+// answeringProvider gives each acquisition the host's word on the other
+// owners the provider knows (extension.ResourceAcquisition.Status).
+type answeringProvider struct {
+	extension.ResourceProvider
+	status extension.ResourceStatusFunc
+}
+
+func (p answeringProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	a.Status = p.status
+	return p.ResourceProvider.Acquire(ctx, a)
 }
 
 // resourceEnv is the host's values of the variables a binding's resource
@@ -290,24 +307,39 @@ func (r phasedResources) Acquire(ctx context.Context, req extension.ResourceRequ
 	return res, err
 }
 
+// releaseSoon asks for a container and a resource pass now, not at the next
+// interval: a run has ended or parked, and another may be waiting for the
+// container or the room its workspace held. Nothing relies on when they run.
+func (d *daemon) releaseSoon() {
+	d.containers.due.Store(true)
+	d.resources.mu.Lock()
+	d.resources.due = true
+	d.resources.mu.Unlock()
+	d.poke()
+}
+
 // reconcileResources releases leases whose owners finished, applies retention
 // and retries failed cleanup, in the background (removal may wait for stray
-// processes) and at most once per interval.
+// processes), once per interval and when releaseSoon asks.
 func (d *daemon) reconcileResources(c *components) {
 	r := &d.resources
 	r.mu.Lock()
 	//duty:resource_reconcile
-	if r.running || len(r.providers.all()) == 0 || d.now().Sub(r.last) < d.o.ResourceInterval {
+	if r.running || len(r.providers.all()) == 0 || !r.due && d.now().Sub(r.last) < d.o.ResourceInterval {
 		r.mu.Unlock()
 		return
 	}
-	r.running = true
+	r.running, r.due = true, false
 	r.mu.Unlock()
 	d.goSafe("resources", func() {
 		defer func() {
 			r.mu.Lock()
 			r.running = false
+			due := r.due
 			r.mu.Unlock()
+			if due {
+				d.poke() // a run ended during the pass
+			}
 		}()
 		d.reconcileProviders(d.ctx, c, nil)
 	})

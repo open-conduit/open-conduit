@@ -108,6 +108,15 @@ export interface ResourceAcquisition<C> {
    * until the next step or the end of the acquisition.
    */
   step(doing: string): void;
+  /**
+   * Reads the status of an owner you hold something for, as reconcile does,
+   * while the acquisition runs. If you hand several runs one resource, ask
+   * it which of them still use it: your own record of a run that has
+   * finished stays until the next reconcile, and the next run may start
+   * before that. When it is absent or throws, the owner may still be
+   * running.
+   */
+  status?: ResourceStatusFn;
 }
 
 /** An acquired resource (extension.Resource). */
@@ -194,7 +203,7 @@ export interface ResourceOwnerStatus {
   siteLeaving: boolean;
 }
 
-/** Reads an owner's status from the host's durable state, while a reconcile or sweep runs. */
+/** Reads an owner's status from the host's durable state, while the reconcile, sweep or acquisition it was given to runs. */
 export type ResourceStatusFn = (
   owner: ResourceOwner,
 ) => Promise<ResourceOwnerStatus>;
@@ -502,6 +511,7 @@ export function resourceHandler<S extends Type<unknown>>(
               });
             },
           };
+          if (p.call !== undefined) a.status = ownerStatus(ctx, p.call);
           // Only a type declared with sites is given one, as the host gives it.
           if (p.site !== undefined && spec.needsSite !== undefined)
             a.site = site(ctx, type, p.site.id, p.site.call);

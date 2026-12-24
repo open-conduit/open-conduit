@@ -338,6 +338,50 @@ func TestSharedConcurrentUsersOnlyCompare(t *testing.T) {
 	}
 }
 
+// TestSharedAsksWhoStillUsesTheCheckout: a run that starts before a pass has
+// released the ones that finished catches the checkout up all the same. One
+// still running, or one the host can't answer for, keeps it where it is.
+func TestSharedAsksWhoStillUsesTheCheckout(t *testing.T) {
+	const inUse = "another execution is using the checkout"
+	for name, tc := range map[string]struct {
+		status  extension.ResourceStatusFunc
+		updated int
+		stale   string
+	}{
+		"finished":              {status: answer(succeeded, nil), updated: 1},
+		"failed":                {status: answer(failed, nil), updated: 1},
+		"unknown":               {status: answer(extension.ResourceOwnerStatus{}, nil), updated: 1},
+		"running":               {status: answer(running, nil), stale: inUse},
+		"no answer":             {status: answer(succeeded, errors.New("the container runtime is down")), stale: inUse},
+		"a host with no status": {stale: inUse},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			if _, err := f.acquire(owner("w1", "x1"), cfg(nil), "", nil); err != nil {
+				t.Fatal(err)
+			}
+			f.push("a.txt", "v2")
+			r, err := f.provider.Acquire(context.Background(), extension.ResourceAcquisition{Owner: owner("w2", "x2"), Config: cfg(nil), Status: tc.status})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if w := syncOf(t, r); w.Updated != tc.updated || w.Stale != tc.stale {
+				t.Fatalf("updated %d, stale %q; want %d, %q", w.Updated, w.Stale, tc.updated, tc.stale)
+			}
+		})
+	}
+}
+
+// answer is a host that says st, or fails with err, of the run x1.
+func answer(st extension.ResourceOwnerStatus, err error) extension.ResourceStatusFunc {
+	return func(_ context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
+		if o != owner("w1", "x1") {
+			return extension.ResourceOwnerStatus{}, fmt.Errorf("asked about %+v", o)
+		}
+		return st, err
+	}
+}
+
 func TestFreshAtRemoteHeadIsolatedAndCleanedUp(t *testing.T) {
 	f := newFixture(t)
 	f.push("a.txt", "v2") // the fresh checkout has it though the main checkout doesn't

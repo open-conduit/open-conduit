@@ -237,6 +237,13 @@ type ResourceAcquisition struct {
 	// on the host as before. Commands run through it reach the execution's
 	// toolbelt.
 	Site Site
+	// Status answers for an owner the provider holds something for, as in
+	// Reconcile, while the acquisition runs. A provider that hands several
+	// runs one resource asks it which of them still use it: its own record
+	// of a run that has finished stays until the next Reconcile, and the
+	// next run may start before that. Only the host sets it. When it is nil
+	// or fails, the owner may still be running.
+	Status ResourceStatusFunc
 }
 
 // ResourceOwnerStatus is durable runtime state reported by the host for a

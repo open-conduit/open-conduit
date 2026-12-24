@@ -536,7 +536,7 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		status := s.reconciles[p.Reconcile]
 		s.mu.Unlock()
 		if status == nil {
-			return nil, protocol.Errorf(protocol.CodeConflict, "no provider.reconcile in progress under that ID")
+			return nil, protocol.Errorf(protocol.CodeConflict, "no provider call in progress under that ID")
 		}
 		st, err := status(ctx, p.Owner.Extension())
 		if err != nil {

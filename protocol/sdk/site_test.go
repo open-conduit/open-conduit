@@ -156,3 +156,55 @@ func TestStepsOverTheWire(t *testing.T) {
 		t.Fatalf("provider.step calls %+v", steps)
 	}
 }
+
+// sharingProvider answers whether the run x1 has finished, as the host says.
+type sharingProvider struct{ extension.ResourceProvider }
+
+func (sharingProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	if a.Status == nil {
+		return extension.Resource{Ref: "no status"}, nil
+	}
+	st, err := a.Status(ctx, extension.ResourceOwner{ScopeID: "eng", WorkID: "w1", ExecutionID: "x1"})
+	switch {
+	case err != nil:
+		return extension.Resource{Ref: "no answer"}, nil
+	case st.ExecutionDone:
+		return extension.Resource{Ref: "finished"}, nil
+	}
+	return extension.Resource{Ref: "running"}, nil
+}
+
+// TestAcquisitionStatusOverTheWire: an acquisition asks about another owner
+// with provider.owner_status quoting its call. A host that gives no call
+// offers no status, and one that refuses the question is an error to the
+// provider, not an answer.
+func TestAcquisitionStatusOverTheWire(t *testing.T) {
+	ext := &sdk.Extension{Manifest: manifest(), Providers: map[string]extension.ResourceProvider{"chat-ws": sharingProvider{}}}
+	sr, hw := io.Pipe()
+	hr, sw := io.Pipe()
+	sdk.NewServer(ext, sr, sw)
+	host := jsonrpc.NewConn(hr, hw, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		if method != "provider.owner_status" {
+			return struct{}{}, nil
+		}
+		var p protocol.OwnerStatusParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		if p.Owner != (protocol.ResourceOwner{ScopeID: "eng", WorkID: "w1", ExecutionID: "x1"}) || p.Reconcile == "refused" {
+			return nil, protocol.Errorf(protocol.CodeConflict, "no such call")
+		}
+		return protocol.OwnerStatus{Known: true, ExecutionDone: p.Reconcile == "after"}, nil
+	}, jsonrpc.Options{})
+	t.Cleanup(func() { _ = host.Close() })
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for call, want := range map[string]string{"after": "finished", "before": "running", "refused": "no answer", "": "no status"} {
+		var out protocol.ResourceResult
+		if err := host.Call(ctx, "provider.acquire", protocol.ProviderAcquireParams{Type: "chat-ws", Call: call}, &out); err != nil || out.Resource.Ref != want {
+			t.Errorf("call %q: %+v %v, want %s", call, out.Resource, err, want)
+		}
+	}
+}

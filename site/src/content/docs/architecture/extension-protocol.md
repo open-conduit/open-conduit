@@ -901,6 +901,8 @@ An extension type declares this with `"operations": true`, and its entries' conf
 - **`call`.**
   While a `provider.acquire` runs, the package may say what it is doing with `provider.step` quoting its `call`, in a few words for a person ("cloning the repository").
   The Work's page shows it until the next step or the end of the acquisition, and the run's history keeps up to eight for each acquisition.
+  Quoted as the ID in `provider.owner_status`, it also asks whether another owner the provider holds something for has finished, as a reconcile does.
+  A resource several runs share needs that: a finished run is only released by the next reconcile, and another may start first.
 - **`sweep`** marks a provider the host also asks, every 6 hours, to remove the spare resources no release covers, through `provider.sweep`, which quotes its ID in `provider.owner_status` as a reconcile does.
 - **`settings`** declares the resource config fields safe to show the operator, as an extension type's `settings` do.
 - **`created`, `remade` and `remade_note`.**

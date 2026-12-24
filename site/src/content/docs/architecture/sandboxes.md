@@ -660,7 +660,7 @@ After the executor's `Stop`, the host stops the pinned container and confirms on
 Until then the attempt isn't confirmed stopped (`container_stop_unverified`) and replacement stays blocked.
 
 **Reconcile.**
-At start and each pass after (every resource interval), the daemon removes its labelled containers, with the provider's gateways and networks, whose execution runs no segment: parked, terminal or gone.
+At start, every resource interval and whenever a run ends or parks, the daemon removes its labelled containers, with the provider's gateways and networks, whose execution runs no segment: parked, terminal or gone.
 
 - A parked execution's segment is over and its result recorded, and its wake launches a new container, so a waiting conversation holds nothing a provider made for its last segment, such as Docker's networks, of which an engine has about 31.
 - A parked execution keeps its attach's container, gateway, volume and networks, since an operator may be launching one with nothing of it running yet.
