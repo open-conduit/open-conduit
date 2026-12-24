@@ -30,8 +30,9 @@ func refuse(t *testing.T, s *runtime.Scheduler, work domain.ID, r extension.NoCa
 // capacityNotices are the capacity Events in work's history, by type.
 func capacityNotices(t *testing.T, f conformance.RuntimeFixture, work domain.ID) map[string][]runtime.CapacityNotice {
 	t.Helper()
-	out := map[string][]runtime.CapacityNotice{}
+	var out map[string][]runtime.CapacityNotice
 	routingRead(t, f, func(tx storage.Tx) error {
+		out = map[string][]runtime.CapacityNotice{} // A rerun starts again.
 		events, err := tx.WorkEvents(work, 0, 0)
 		if err != nil {
 			return err
