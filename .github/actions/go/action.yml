@@ -12,7 +12,10 @@ description: >-
   setup-go's one shared key went to whichever job saved first, often one
   that built almost nothing. Jobs save with actions/cache/save and the key
   and paths this action outputs, on pushes to main only, so pull requests
-  restore main's caches and never evict them.
+  restore main's caches and never evict them. And only a job that passed
+  saves: one that failed before it built has used nothing of what it
+  restored, and the next restore (below) would prune what it saved to
+  nothing, where without it the next job restores the last good cache.
 
   GitHub keeps 10 GB of caches for the repository, and every push to main
   that checks the code saves a new set, so two sets have to fit inside

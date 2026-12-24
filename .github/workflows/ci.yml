@@ -75,7 +75,7 @@ jobs:
           path: ${{ steps.go.outputs.modules-path }}
           key: ${{ steps.go.outputs.modules-key }}
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -105,7 +105,7 @@ jobs:
       # The packages part builds nearly all the runtime part does, so it
       # saves for both.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled() && matrix.part == 'packages'
+        if: github.event_name == 'push' && matrix.part == 'packages'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -123,7 +123,7 @@ jobs:
           cache: rerun
       - run: make test-rerun
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -194,7 +194,7 @@ jobs:
       # Slice 1's run builds everything the others do (measured: each of
       # them added 2 MB to what it left), so it saves for all three.
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled() && matrix.slice == 1
+        if: github.event_name == 'push' && matrix.slice == 1
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -218,7 +218,7 @@ jobs:
       - run: make ts-deps
       - run: make certify-packages
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -348,7 +348,7 @@ jobs:
           fi
       - run: go test -count=1 -v -run 'TestSandbox|TestSweepFindsSandboxedChildren|TestHealth' ./integration/ ./extensions/git/ ./extensions/srt/ ./extension/
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -377,7 +377,7 @@ jobs:
         env:
           OPEN_CONDUIT_CONTAINER_FORWARD: tcp
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
@@ -409,10 +409,8 @@ jobs:
   #
   # The snapshot is the release's build at another version, so the build
   # cache this job saves on main is the one a release starts from
-  # (release.yml), and the cross-build job. It saves only once the snapshot
-  # has passed: a run that stopped before it built has used nothing of the
-  # cache it restored, and the next restore prunes a cache to what the run
-  # that saved it used.
+  # (release.yml), and the cross-build job. It saves before the image is
+  # built, which adds nothing to it.
   release-snapshot:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -463,7 +461,7 @@ jobs:
           cache: workflows
       - run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
       - uses: actions/cache/save@v6
-        if: github.event_name == 'push' && !cancelled()
+        if: github.event_name == 'push'
         with:
           path: ${{ steps.go.outputs.paths }}
           key: ${{ steps.go.outputs.key }}
