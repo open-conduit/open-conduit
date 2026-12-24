@@ -45,10 +45,12 @@ minutes, most of them one layer built under emulation, and it reads only
 how the image is built (IMAGE_FILES): the binaries are copied in, and the
 image that is loaded and checked on every run is built from them. So a run
 that checks the code builds both platforms only when that build has not
-passed for those files, and prints image for it. Its marker is kept a day,
+passed for those files, and prints image for it. Its marker is kept a week,
 not a month, because the build also reads what no commit changes: the base
-image, Debian's packages and npm. A day is how long a break in those can go
-unseen before a release, which pushes the image after it has published.
+image, Debian's packages and npm. The image built on every run reads them
+too, for the runner's platform, so what can go unseen for that week is a
+break in them for the other platform alone; a release pushes the image
+after it has published, so it should not go unseen for longer.
 """
 import hashlib
 import json

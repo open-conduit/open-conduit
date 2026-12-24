@@ -267,15 +267,17 @@ jobs:
           path: ${{ runner.temp }}/checked
           retention-days: 30
           overwrite: true
-      # Kept a day: the image's build for both platforms also reads what no
+      # Kept a week: the image's build for both platforms also reads what no
       # commit changes (the base image, Debian's packages, npm), so it is
-      # built again daily, by the first run to find no marker.
+      # built again weekly, by the first run to find no marker. A shorter
+      # time here finds a break in those for the emulated platform sooner,
+      # and makes one run in so many two and a half minutes longer.
       - if: needs.changes.outputs.image-marker != ''
         uses: actions/upload-artifact@v7
         with:
           name: ${{ needs.changes.outputs.image-marker }}
           path: ${{ runner.temp }}/checked
-          retention-days: 1
+          retention-days: 7
           overwrite: true
   # The TypeScript SDK's, web view's and example packages' format check,
   # typecheck and tests, on the oldest Node the SDK's package.json supports
@@ -402,7 +404,7 @@ jobs:
   # tags. The image for this runner is built and checked every time. Both
   # platforms, as a release builds them, are two and a half minutes more,
   # most of it one layer under emulation, and are built only when that has
-  # not passed in the last day for the files that say how the image is
+  # not passed in the last week for the files that say how the image is
   # built (scripts/checked.py).
   #
   # The snapshot is the release's build at another version, so the build
