@@ -615,6 +615,7 @@ GORELEASER ?= goreleaser
 RELEASE_DIR = dist/release
 release-snapshot:
 	@scripts/require-tool.sh $(GORELEASER) 'install GoReleaser v2 (https://goreleaser.com/install/), or set GORELEASER'
+	$(GO) mod tidy -diff
 	$(GORELEASER) release --snapshot --clean --skip=sign
 	@set -eu; host=$$($(GO) env GOOS)_$$($(GO) env GOARCH); \
 		test $$(ls $(RELEASE_DIR)/open-conduit_*.tar.gz | wc -l) -eq 4; \
