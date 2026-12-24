@@ -776,6 +776,7 @@ open-conduit dev ./weather --secret api_key=env:WEATHER_KEY --entry 'weather={"s
 `open-conduit dev [DIR]` builds and installs the package, and starts `serve` on the [generated Scope](#daemon-tests-extensiontest) with a `claude-code` binding running your own Claude Code.
 Its state is a new directory under `/tmp`, never your own config or state.
 It prints the web view's sign-in URL, the command that starts a Work, and where the state, config and log are.
+`dev` serves the web view itself, on one address it holds from start to exit, so the URL keeps working through every restart of the daemon.
 
 - **A config that `config check` would refuse** stops it from starting, with each refusal and the generated config.
 - **On a change** in `DIR` it rebuilds the package and restarts the daemon on the same state.
@@ -787,6 +788,7 @@ It prints the web view's sign-in URL, the command that starts a Work, and where 
 - **`--agent PATH`** is the Claude Code CLI to run, by default `claude` on `PATH`.
   It uses your own sign-in, and has only the toolbelt and no built-in tools.
 - **`--web-addr ADDR`** picks where the web view listens.
+  `dev` stops before it builds anything when it can't listen there.
 
 ## Certification
 

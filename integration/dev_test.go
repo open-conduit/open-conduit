@@ -24,8 +24,8 @@ import (
 // generated from the manifest and serves the web view. A Work run by a
 // scripted agent calls the package's operation; the package's page loads;
 // a change to its source rebuilds it and restarts the daemon on the same
-// state; and an interrupt stops everything, leaving no process or
-// directory behind.
+// state, with the view still served where it was; and an interrupt stops
+// everything, leaving no process or directory behind.
 func TestDev(t *testing.T) {
 	bin := daemonBinary(t)
 	dir := t.TempDir()
@@ -148,6 +148,13 @@ func TestDev(t *testing.T) {
 	if w, err := c.Work(ctx, out.Work.ID); err != nil || w.State != "completed" {
 		t.Fatalf("the Work after the restart: %+v %v", w, err)
 	}
+	// The view is dev's own, on the address it printed at the start: the
+	// browser is still signed in, and the page comes from the new daemon.
+	resp, err = browser.Get(page)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("the notes page after the restart: %v %v", resp, err)
+	}
+	resp.Body.Close()
 
 	// An interrupt stops the daemon and everything it started, and
 	// removes the directory.

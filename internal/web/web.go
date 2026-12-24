@@ -297,10 +297,22 @@ func (s *Server) LoginURLs(addr string) []string {
 	return SignInURLs(SignIn{Login: s.login}, addr, s.opts.Host)
 }
 
+// Listen binds addr for a view to be served on (Serve), refusing an address
+// that is not on this machine only. A caller that must know the view's
+// address before it can make the Server, or keep it across Servers, binds
+// it here and keeps the listener: a port found free and released can be
+// another process's by the time it is bound again.
+func Listen(addr string) (net.Listener, error) {
+	if err := checkLoopback(addr); err != nil {
+		return nil, err
+	}
+	return net.Listen("tcp", addr)
+}
+
 // Run listens on the configured address and serves until ctx ends. It
 // writes the login URLs to out once it is listening.
 func (s *Server) Run(ctx context.Context, out io.Writer) error {
-	l, err := net.Listen("tcp", s.opts.Addr)
+	l, err := Listen(s.opts.Addr)
 	if err != nil {
 		return err
 	}
