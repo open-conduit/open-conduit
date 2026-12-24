@@ -94,9 +94,12 @@ type failureCursor struct {
 	// Message is that message's Event, "" while nobody has written.
 	Message domain.ID `json:"message,omitempty"`
 	Seq     uint64    `json:"seq"`
+	// Thread is the thread it was read for: a run that failed for another
+	// of the Work's threads is read for from the start.
+	Thread string `json:"thread,omitempty"`
 }
 
-// failedMessage is the latest person's message in w's thread, whose latest
+// failedMessage is the latest person's message in thread, for w, whose latest
 // attempt x failed. Failed Work stays ready and is looked at every pass, so
 // the message is kept and only later Events are read again. With no message
 // yet, reading resumes from what x started on: the router takes a Work's
@@ -107,13 +110,17 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 	if _, err := p.get(tx, key, &cur); err != nil {
 		return "", err
 	}
+	read := cur
+	if cur.Thread != ThreadKey(channel, thread) {
+		cur = failureCursor{Thread: ThreadKey(channel, thread)}
+	}
 	next := cur
 	found, err := p.latestRun(tx, w, channel, thread, cur.Seq)
 	if err != nil {
 		return "", err
 	}
 	if found != nil {
-		next = failureCursor{Message: found.Event.ID, Seq: found.Sequence}
+		next.Message, next.Seq = found.Event.ID, found.Sequence
 	} else if cur.Message == "" && x.TriggerID != "" {
 		trigger, err := tx.Event(x.TriggerID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {
@@ -121,8 +128,8 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 		}
 		next.Seq = max(cur.Seq, trigger.Sequence)
 	}
-	if next == cur {
-		return cur.Message, nil
+	if next == read {
+		return next.Message, nil
 	}
 	return next.Message, p.put(tx, key, next)
 }
@@ -145,8 +152,7 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 	err := p.transact(ctx, func(tx storage.Tx) error {
 		found = nil
 		for _, w := range works {
-			channel, thread, ok := p.Thread(w)
-			if !ok || string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
+			if _, _, ok := p.Thread(w); !ok || string(w.ScopeID) != p.o.Settings.Scope || w.State != domain.WorkReady && w.State != domain.WorkFailed {
 				continue
 			}
 			xs, err := tx.ListExecutions(w.ID)
@@ -159,6 +165,10 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 			}
 			if _, spoke := replyDeclaration(f.x); spoke {
 				continue
+			}
+			channel, thread, _, err := p.threadFor(tx, w, f.x)
+			if err != nil {
+				return err
 			}
 			message, err := p.failedMessage(tx, w, f.x, channel, thread)
 			if err != nil {

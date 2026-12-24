@@ -22,11 +22,11 @@ import (
 // Registrar. An agent reaches them as `call {operation, input}` (MCP) or
 // `os call <operation> --data <json>` (CLI). Every handler receives validated
 // authority, reads the Work it serves from durable state, and acts only on
-// that Work's own thread, except slack.post, which opens one: it posts in a
-// channel the entry's post config lets the calling binding post in, and the
-// new thread becomes the Work's. Posts and replies are marked, intent-backed
-// and re-driven, so each is written once; uploads are intent-backed and
-// found again by their file's ID (upload.go).
+// a thread that Work holds (threads.go says which), except slack.post, which
+// opens one: it posts in a channel the entry's post config lets the calling
+// binding post in, and the new thread becomes the Work's. Posts and replies
+// are marked, intent-backed and re-driven, so each is written once; uploads
+// are intent-backed and found again by their file's ID (upload.go).
 
 // Operation names.
 const (
@@ -58,10 +58,10 @@ func Declared() []extension.Operation {
 }
 
 // uploadGuidance tells an agent granted slack.upload how to use it.
-const uploadGuidance = "Use `slack.upload` to put a file into this Work's Slack thread, such as a screenshot: `call slack.upload {\"file_path\": \"shot.png\", \"title\": \"…\"}` with a `request_id`, so a retried call uploads once. The client reads `file_path` for you. The Slack entry sets which media types and sizes are accepted; a refusal says what it allows. To say something about the file, reply in the thread as usual."
+const uploadGuidance = "Use `slack.upload` to put a file into this Work's Slack thread, such as a screenshot: `call slack.upload {\"file_path\": \"shot.png\", \"title\": \"…\"}` with a `request_id`, so a retried call uploads once. It takes `thread_ts` as `slack.reply` does. The client reads `file_path` for you. The Slack entry sets which media types and sizes are accepted; a refusal says what it allows. To say something about the file, reply in the thread as usual."
 
 // postGuidance tells an agent granted slack.post when to use it.
-const postGuidance = "Use `slack.post` to send what you have to say to a Slack channel when this Work did not start in Slack, for example a report at the end of a job: `call slack.post {\"channel\": \"C…\", \"text\": \"…\"}` with a `request_id`, so a retried call posts once. You may post only in the channels your binding is allowed; a refusal says which. The message's thread becomes this Work's: a person's reply there is your next input, and `slack.reply`, `slack.thread` and `slack.context` then act on that thread. Post once per thread you want; reply in it rather than posting again. A report that is a table or a chart can carry it as `blocks` after the text."
+const postGuidance = "Use `slack.post` to send what you have to say to a Slack channel when this Work did not start in Slack, for example a report at the end of a job: `call slack.post {\"channel\": \"C…\", \"text\": \"…\"}` with a `request_id`, so a retried call posts once. You may post only in the channels your binding is allowed; a refusal says which. The message's thread becomes this Work's: a person's reply there is your next input. `slack.reply` answers in the thread of the message that led to this turn, or in the latest thread you posted when none did; when you have more than one thread, pass the `thread_ts` that a message or a post's result gives you. Post once per thread you want; reply in it rather than posting again. A report that is a table or a chart can carry it as `blocks` after the text."
 
 // Source is one registered Slack extension entry the tools can act on.
 type Source struct {
@@ -181,59 +181,99 @@ func failed(what, binding string, st IntentState) error {
 	return refuse("slack_refused", "Slack refused the %s (%s)", what, st.Code)
 }
 
-// execution is the calling attempt's stored Execution, read within its own
-// Work's executions.
-func (t *Tools) execution(ctx context.Context, a extension.Authority) (domain.Execution, error) {
-	var x domain.Execution
-	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
-		xs, err := tx.ListExecutions(a.WorkID)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(xs, func(x domain.Execution) bool { return x.ID == a.ExecutionID })
-		if i < 0 {
-			return storage.ErrNotFound
-		}
-		x = xs[i]
-		return nil
-	}); err != nil {
-		return x, extension.ErrUnauthorized
+// caller is the calling attempt's Work and stored Execution. The Execution
+// is read within its own Work's: one read, where a lookup by execution alone
+// lists every Work's.
+func caller(tx storage.Tx, a extension.Authority) (domain.Work, domain.Execution, error) {
+	w, err := tx.Work(a.WorkID)
+	if err != nil || w.ScopeID != a.ScopeID {
+		return w, domain.Execution{}, extension.ErrUnauthorized
 	}
-	return x, nil
+	xs, err := tx.ListExecutions(a.WorkID)
+	if err != nil {
+		return w, domain.Execution{}, extension.ErrUnauthorized
+	}
+	i := slices.IndexFunc(xs, func(x domain.Execution) bool { return x.ID == a.ExecutionID })
+	if i < 0 {
+		return w, domain.Execution{}, extension.ErrUnauthorized
+	}
+	return w, xs[i], nil
 }
 
-// bound is the conversation a call serves, resolved from durable state.
+// bound is the thread a call acts in, resolved from durable state: at first
+// the one the calling turn acts in (actsIn), until the call names another.
 type bound struct {
-	a               extension.Authority
-	work            domain.Work
+	a    extension.Authority
+	work domain.Work
+	x    domain.Execution
+	// held are the threads the Work holds, in the entries of sources, by
+	// namespace.
+	held            []heldThread
+	sources         map[string]Source
 	src             Source
 	channel, thread string
 }
 
+func (b *bound) in(h heldThread) {
+	b.src, b.channel, b.thread = b.sources[h.namespace], h.channel, h.thread
+}
+
+// at moves b to the thread a call names by its first message's ts, which
+// must be one the Work holds; "" stays in the turn's.
+func (b *bound) at(ts string) error {
+	if ts == "" || ts == b.thread {
+		return nil
+	}
+	i := slices.IndexFunc(b.held, func(h heldThread) bool { return h.thread == ts })
+	if i < 0 {
+		return refuse("thread_not_held", "this Work holds no Slack thread %.40q: give the thread_ts of a message you were handed or of a post you made, or leave it out to act in the thread this turn is about", ts)
+	}
+	b.in(b.held[i])
+	return nil
+}
+
 func (t *Tools) bind(ctx context.Context, a extension.Authority) (*bound, error) {
-	var w domain.Work
+	var b *bound
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
+		b = &bound{a: a, sources: map[string]Source{}}
 		var err error
-		w, err = tx.Work(a.WorkID)
-		return err
-	}); err != nil {
-		return nil, extension.ErrUnauthorized
-	}
-	if w.ScopeID != a.ScopeID {
-		return nil, extension.ErrUnauthorized
-	}
-	for _, k := range w.CorrelationKeys {
-		channel, thread, ok := ParseOwnedKey(k.ExternalID)
-		if !ok {
-			continue
+		if b.work, b.x, err = caller(tx, a); err != nil {
+			return err
 		}
+		var namespaces []string
 		for _, s := range t.o.Sources() {
-			if s.Settings.Scope == string(w.ScopeID) && s.Settings.Namespace == k.Source {
-				return &bound{a: a, work: w, src: s, channel: channel, thread: thread}, nil
+			if ns := s.Settings.Namespace; s.Settings.Scope == string(b.work.ScopeID) && !slices.Contains(namespaces, ns) {
+				namespaces, b.sources[ns] = append(namespaces, ns), s
 			}
 		}
+		trigger := a.TriggerID
+		if trigger == "" {
+			trigger = b.x.TriggerID
+		}
+		b.held = heldThreads(b.work, namespaces...)
+		// A post this turn made may not be attached yet.
+		if e, err := tx.Event(trigger); err == nil {
+			opened, err := openedSince(tx, b.work, e.Sequence, namespaces...)
+			if err != nil {
+				return err
+			}
+			b.held = append(b.held, opened...)
+		} else if !errors.Is(err, storage.ErrNotFound) {
+			return err
+		}
+		if len(b.held) == 0 {
+			return nil
+		}
+		h, err := actsIn(tx, b.work, b.held, trigger, b.x.TriggerID)
+		b.in(h)
+		return err
+	}); err != nil {
+		return nil, err
 	}
-	return nil, refuse("no_thread", "this Work is not a conversation of a registered Slack entry")
+	if len(b.held) == 0 {
+		return nil, refuse("no_thread", "this Work is not a conversation of a registered Slack entry")
+	}
+	return b, nil
 }
 
 func decode(data json.RawMessage, v any) error {
@@ -248,13 +288,13 @@ func decode(data json.RawMessage, v any) error {
 }
 
 // intentID is a call's stable write identity: its request ID when the agent
-// supplied one, else the digest of the operation and input, so a retried
-// call never writes twice.
+// supplied one, else the digest of the operation, input and thread, so a
+// retried call never writes twice.
 func intentID(ctx context.Context, b *bound, op string, data json.RawMessage) string {
 	if id := extension.CallRequestID(ctx); id != "" {
 		return "call/" + string(b.a.ExecutionID) + "/" + id
 	}
-	return "call/" + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data))[:24]
+	return "call/" + string(b.a.ExecutionID) + "/" + op + "/" + digest(string(data), b.channel, b.thread)[:24]
 }
 
 // contextInput is slack.context's input: it takes none.
@@ -266,7 +306,7 @@ func (t *Tools) context(_ context.Context, b *bound, data json.RawMessage) (any,
 		return nil, err
 	}
 	return map[string]any{"team": b.src.Settings.Team, "channel": b.channel, "thread_ts": b.thread, "work": string(b.work.ID), "scope": string(b.work.ScopeID),
-		"reply": fmt.Sprintf("call %s {\"text\": …}", OpReply), "read": fmt.Sprintf("call %s {}", OpThread),
+		"reply": replyCall(b.thread), "read": fmt.Sprintf("call %s {}", OpThread),
 		// The builtin wait's input for "until a person writes in this
 		// thread": a type-only wait matches the Work's own thread key.
 		"wait": map[string]any{"match": map[string]any{"types": []string{TypeMessageHuman}}, "timeout_seconds": ThreadWaitSeconds}}, nil
@@ -286,12 +326,16 @@ type MessageView struct {
 
 // threadInput is slack.thread's input.
 type threadInput struct {
-	Limit int `json:"limit,omitempty" doc:"how many of the latest messages to return, 1 to 1000; default (and any value outside that range) 200"`
+	ThreadTS string `json:"thread_ts,omitempty" doc:"the thread to read, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did"`
+	Limit    int    `json:"limit,omitempty" doc:"how many of the latest messages to return, 1 to 1000; default (and any value outside that range) 200"`
 }
 
 func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in threadInput
 	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	if err := b.at(in.ThreadTS); err != nil {
 		return nil, err
 	}
 	if in.Limit <= 0 || in.Limit > 1000 {
@@ -330,7 +374,7 @@ func (t *Tools) thread(ctx context.Context, b *bound, data json.RawMessage) (any
 		views = views[len(views)-in.Limit:]
 	}
 	return map[string]any{"channel": b.channel, "thread_ts": b.thread, "messages": views,
-		"reply": fmt.Sprintf("call %s {\"text\": …}", OpReply)}, nil
+		"reply": replyCall(b.thread)}, nil
 }
 
 func author(p MessagePayload) string {
@@ -345,6 +389,7 @@ func author(p MessagePayload) string {
 
 // replyInput is slack.reply's input.
 type replyInput struct {
+	ThreadTS  string            `json:"thread_ts,omitempty" doc:"the thread to reply in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did"`
 	Text      string            `json:"text" doc:"the reply, not blank and at most 40000 bytes; written in markdown, unless the Slack entry is set to Slack's own mrkdwn"`
 	Blocks    []json.RawMessage `json:"blocks,omitempty" doc:"Block Kit blocks shown after the text: markdown, section, header, divider, context, image, rich_text, table, data_table, data_visualization or card, with no buttons, selects or other interactive elements"`
 	Broadcast bool              `json:"broadcast,omitempty" doc:"also post the reply to the channel, not only the thread; default false"`
@@ -370,18 +415,18 @@ func (t *Tools) reply(ctx context.Context, b *bound, data json.RawMessage) (any,
 	if err := decode(data, &in); err != nil {
 		return nil, err
 	}
+	if err := b.at(in.ThreadTS); err != nil {
+		return nil, err
+	}
 	if err := checkMessage(b.src.Settings, in.Text, in.Blocks); err != nil {
 		return nil, err
 	}
 	// The binding, and so the name the reply posts under, is the calling
 	// attempt's own, read from its stored Execution, never the input.
-	x, err := t.execution(ctx, b.a)
-	if err != nil {
-		return nil, err
-	}
+	binding := b.x.ExecutorBinding
 	intent := Intent{ID: intentID(ctx, b, OpReply, data), Work: b.work.ID, Execution: b.a.ExecutionID, Channel: b.channel, Thread: b.thread,
-		Text: in.Text, Content: in.Blocks, Broadcast: in.Broadcast, Durable: true, Binding: x.ExecutorBinding,
-		Feedback: b.src.Settings.AsksFeedback(x.ExecutorBinding) && (in.Feedback == nil || *in.Feedback)}
+		Text: in.Text, Content: in.Blocks, Broadcast: in.Broadcast, Durable: true, Binding: binding,
+		Feedback: b.src.Settings.AsksFeedback(binding) && (in.Feedback == nil || *in.Feedback)}
 	state, err := b.src.Projector.Deliver(ctx, intent)
 	if err != nil && state != IntentAttempted && state != IntentPending {
 		return nil, err
@@ -391,7 +436,7 @@ func (t *Tools) reply(ctx context.Context, b *bound, data json.RawMessage) (any,
 		return map[string]any{"state": IntentPosted, "ts": st.TS}, nil
 	}
 	if e == nil && st.State == IntentFailed {
-		return nil, failed("reply", x.ExecutorBinding, st)
+		return nil, failed("reply", binding, st)
 	}
 	if b.src.Settings.Projection.DryRun {
 		return map[string]any{"state": "dry_run", "note": "dry run: nothing was posted"}, nil
@@ -431,22 +476,9 @@ func (t *Tools) post(ctx context.Context, a extension.Authority, data json.RawMe
 	var x domain.Execution
 	if err := t.o.Store.Transact(ctx, storage.Guard{Now: t.o.Now()}, func(tx storage.Tx) error {
 		var err error
-		if w, err = tx.Work(a.WorkID); err != nil {
-			return err
-		}
-		// The caller's own Work's executions: one read, where a lookup by
-		// execution alone lists every Work's.
-		xs, err := tx.ListExecutions(a.WorkID)
-		if err != nil {
-			return err
-		}
-		i := slices.IndexFunc(xs, func(x domain.Execution) bool { return x.ID == a.ExecutionID })
-		if i < 0 {
-			return storage.ErrNotFound
-		}
-		x = xs[i]
-		return nil
-	}); err != nil || w.ScopeID != a.ScopeID {
+		w, x, err = caller(tx, a)
+		return err
+	}); err != nil {
 		return nil, extension.ErrUnauthorized
 	}
 	var src *Source
@@ -488,7 +520,7 @@ func (t *Tools) post(ctx context.Context, a extension.Authority, data json.RawMe
 	case e != nil:
 		return nil, e
 	case st.State == IntentPosted:
-		return map[string]any{"state": IntentPosted, "channel": in.Channel, "ts": st.TS, "reply": fmt.Sprintf("call %s {\"text\": …}", OpReply)}, nil
+		return map[string]any{"state": IntentPosted, "channel": in.Channel, "ts": st.TS, "reply": replyCall(st.TS)}, nil
 	case st.State == IntentFailed:
 		return nil, failed("post", x.ExecutorBinding, st)
 	case src.Settings.Projection.DryRun:
@@ -502,6 +534,7 @@ func (t *Tools) post(ctx context.Context, a extension.Authority, data json.RawMe
 
 // uploadInput is slack.upload's input.
 type uploadInput struct {
+	ThreadTS      string          `json:"thread_ts,omitempty" doc:"the thread to put the file in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did"`
 	Name          string          `json:"name,omitempty" doc:"the file's name in Slack; file_path's base name when the os client sends it"`
 	Title         string          `json:"title,omitempty" doc:"the title Slack shows for the file, at most 255 characters; default its name"`
 	File          *extension.File `json:"file,omitempty" doc:"the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in"`
@@ -514,6 +547,9 @@ const maxTitle = 255
 func (t *Tools) upload(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in uploadInput
 	if err := decode(data, &in); err != nil {
+		return nil, err
+	}
+	if err := b.at(in.ThreadTS); err != nil {
 		return nil, err
 	}
 	s := b.src.Settings

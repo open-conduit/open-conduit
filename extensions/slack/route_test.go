@@ -294,7 +294,8 @@ func TestRenderEvent(t *testing.T) {
 	at := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
 	e := event(t, slack.TypeMessageHuman, slack.MessagePayload{TS: slack.TS(at), User: alice, Text: "export fails", Files: []slack.File{{ID: "F1", Name: "log.txt"}}}, at)
 	text, ok := slack.RenderEvent(e.Event)
-	if !ok || !strings.Contains(text, "<@UALICE>") || !strings.Contains(text, "export fails") || !strings.Contains(text, slack.OpReply) || !strings.Contains(text, "log.txt") {
+	if !ok || !strings.Contains(text, "<@UALICE>") || !strings.Contains(text, "export fails") || !strings.Contains(text, "log.txt") ||
+		!strings.Contains(text, "call "+slack.OpReply+` {"thread_ts": "`+slack.TS(at)+`", "text": …}`) {
 		t.Fatalf("render: %q", text)
 	}
 	if _, ok := slack.RenderEvent(domain.Event{Type: "github.comment.human"}); ok {

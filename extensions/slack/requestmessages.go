@@ -209,17 +209,31 @@ func (p *Projector) wantedMessages(ctx context.Context) ([]wanted, error) {
 		}
 		f := newFamily(tx)
 		for _, w := range works {
-			binding, err := latestBinding(tx, w.ID)
+			x, err := latestAttempt(tx, w.ID)
 			if err != nil {
 				return err
 			}
-			a := asking{asker: asker{work: w, who: p.who(w, binding)}}
-			if c, t, ok := p.Thread(w); ok {
-				a.channel, a.thread = c, t
-			} else if anc, ok, err := p.conversationOf(w, f); err != nil {
+			a := asking{asker: asker{work: w, who: p.who(w, x.ExecutorBinding)}}
+			holder, attempts := w, []domain.Execution{x}
+			if _, _, own := p.Thread(w); !own {
+				anc, ok, err := p.conversationOf(w, f)
+				if err != nil {
+					return err
+				}
+				if ok {
+					holder = anc
+				}
+				// Its attempts tell only which of several threads to use.
+				if len(heldThreads(holder, p.o.Settings.Namespace)) > 1 {
+					ancX, err := latestAttempt(tx, holder.ID)
+					if err != nil {
+						return err
+					}
+					attempts = append(attempts, ancX)
+				}
+			}
+			if a.channel, a.thread, _, err = p.threadFor(tx, holder, attempts...); err != nil {
 				return err
-			} else if ok {
-				a.channel, a.thread, _ = p.Thread(anc)
 			}
 			as = append(as, a)
 		}

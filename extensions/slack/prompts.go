@@ -69,13 +69,18 @@ func (p *Projector) promptIntents(ctx context.Context) ([]Intent, error) {
 			if !ok {
 				continue
 			}
-			binding, err := latestBinding(tx, w.ID)
+			x, err := latestAttempt(tx, w.ID)
 			if err != nil {
 				return err
 			}
+			binding := x.ExecutorBinding
 			if w.State == domain.WorkReady {
 				ws = append(ws, waiting{w.ID, channel, thread, binding, p.who(w, binding)})
 				continue
+			}
+			// What an attempt asks, it asks where it was asked.
+			if channel, thread, _, err = p.threadFor(tx, w, x); err != nil {
+				return err
 			}
 			waits, err := tx.ListWaits(w.ID)
 			if err != nil {

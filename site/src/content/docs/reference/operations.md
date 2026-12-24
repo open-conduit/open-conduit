@@ -901,6 +901,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 | `broadcast` | boolean |  | also post the reply to the channel, not only the thread; default false |
 | `feedback` | boolean |  | false leaves the feedback buttons off this reply when the Slack entry puts them below your replies; default true |
 | `text` | string | yes | the reply, not blank and at most 40000 bytes; written in markdown, unless the Slack entry is set to Slack's own mrkdwn |
+| `thread_ts` | string |  | the thread to reply in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 
 #### `slack.thread`
 
@@ -909,6 +910,7 @@ Read the messages of this Work's Slack thread, oldest first.
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `limit` | integer |  | how many of the latest messages to return, 1 to 1000; default (and any value outside that range) 200 |
+| `thread_ts` | string |  | the thread to read, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 
 #### `slack.upload`
 
@@ -919,6 +921,7 @@ Put a file from your directory (a screenshot, a log) into this Work's Slack thre
 | `content_base64` | string |  | the file's content, base64, up to 10 MiB, instead of file |
 | `file` | object |  | the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in |
 | `name` | string |  | the file's name in Slack; file_path's base name when the os client sends it |
+| `thread_ts` | string |  | the thread to put the file in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 | `title` | string |  | the title Slack shows for the file, at most 255 characters; default its name |
 
 ### Webhook (`webhook`)
@@ -1005,6 +1008,7 @@ Post a reply in this Work's Slack thread; a retried call posts it once.
 | `broadcast` | boolean |  | also post the reply to the channel, not only the thread; default false |
 | `feedback` | boolean |  | false leaves the feedback buttons off this reply when the Slack entry puts them below your replies; default true |
 | `text` | string | yes | the reply, not blank and at most 40000 bytes; written in markdown, unless the Slack entry is set to Slack's own mrkdwn |
+| `thread_ts` | string |  | the thread to reply in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 
 #### `slack.thread`
 
@@ -1013,6 +1017,7 @@ Read the messages of this Work's Slack thread, oldest first.
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
 | `limit` | integer |  | how many of the latest messages to return, 1 to 1000; default (and any value outside that range) 200 |
+| `thread_ts` | string |  | the thread to read, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 
 #### `slack.upload`
 
@@ -1023,4 +1028,5 @@ Put a file from your directory (a screenshot, a log) into this Work's Slack thre
 | `content_base64` | string |  | the file's content, base64, up to 10 MiB, instead of file |
 | `file` | object |  | the file, as the host holds it; pass file_path instead and the os client sends the file and fills this in |
 | `name` | string |  | the file's name in Slack; file_path's base name when the os client sends it |
+| `thread_ts` | string |  | the thread to put the file in, of those this Work holds; default the thread of the message that led to this turn, or the latest this Work posted when none did |
 | `title` | string |  | the title Slack shows for the file, at most 255 characters; default its name |
