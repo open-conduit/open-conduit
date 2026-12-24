@@ -231,17 +231,32 @@ drill-replication:
 # (the latest release tag, PREVIOUS_RELEASE, built into bin/ with the
 # faultinject tag as the drills build this one) beside this binary, so it
 # fetches the history and tags it needs when the checkout is shallow.
-POSTGRES_IMAGE ?= postgres:17
-PGBOUNCER_IMAGE ?= edoburu/pgbouncer:v1.26.1-p0
+#
+# The server and the pooler are pinned by digest: PostgreSQL 17 (what
+# postgres:17 was on 24 December 2026) and PgBouncer 1.26.1
+# (edoburu/pgbouncer:v1.26.1-p0), so a run tests the same server until a
+# commit moves the pin. Each pin is the digest and then the registries that
+# serve it, Docker Hub's first; scripts/pull-image.sh uses the copy already
+# on this machine or pulls from the first registry that answers, so the
+# tests run through an outage of one of them. POSTGRES_IMAGE or
+# PGBOUNCER_IMAGE names another image instead, as docker run takes it
+# (POSTGRES_IMAGE=postgres:13 for the oldest server the store supports).
+POSTGRES_PIN = sha256:00bac32e99d4924150fa2a55aa5ae7ef0cea493b04f9484af55219ca20152a57 postgres public.ecr.aws/docker/library/postgres mirror.gcr.io/library/postgres
+PGBOUNCER_PIN = sha256:488422e38cff912895d0d65d8963fcd306e6ac589a724398b6eb8e294e94d624 edoburu/pgbouncer mirror.gcr.io/edoburu/pgbouncer
+POSTGRES_IMAGE ?=
+PGBOUNCER_IMAGE ?=
 PREVIOUS_RELEASE ?= $(shell git describe --tags --abbrev=0 --match 'v*' 2>/dev/null)
 test-postgres: previous-release
+	@scripts/require-tool.sh docker 'test-postgres needs Docker (OrbStack or Docker Desktop on macOS)'
 	@set -eu; \
+	postgres='$(POSTGRES_IMAGE)'; [ -n "$$postgres" ] || postgres=$$(scripts/pull-image.sh $(POSTGRES_PIN)); \
+	pgbouncer='$(PGBOUNCER_IMAGE)'; [ -n "$$pgbouncer" ] || pgbouncer=$$(scripts/pull-image.sh $(PGBOUNCER_PIN)); \
 	name="open-conduit-test-postgres-$$$$"; \
 	trap 'docker rm -fv "$$name" "$$name-pgbouncer" >/dev/null 2>&1 || true; docker network rm "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
 	docker network create "$$name" >/dev/null; \
-	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' >/dev/null; \
-	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 '$(PGBOUNCER_IMAGE)' >/dev/null; \
+	docker run -d --rm --name "$$name" --network "$$name" --network-alias postgres -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" >/dev/null; \
+	docker run -d --rm --name "$$name-pgbouncer" --network "$$name" -v '$(CURDIR)/internal/storage/postgres/testdata/pgbouncer:/etc/pgbouncer:ro' -p 127.0.0.1::6432 "$$pgbouncer" >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
 		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
@@ -328,10 +343,11 @@ load-soak:
 LOAD_POSTGRES_SCENARIOS ?= TestLoadIngress|TestLoadScheduler|TestLoadRecovery
 define load_postgres_run
 	@set -eu; \
+	postgres='$(POSTGRES_IMAGE)'; [ -n "$$postgres" ] || postgres=$$(scripts/pull-image.sh $(POSTGRES_PIN)); \
 	name="open-conduit-load-postgres-$$$$"; \
 	trap 'docker rm -fv "$$name" >/dev/null 2>&1 || true' EXIT; \
 	trap 'exit 130' INT TERM; \
-	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 '$(POSTGRES_IMAGE)' -c max_connections=500 >/dev/null; \
+	docker run -d --rm --name "$$name" -e POSTGRES_PASSWORD=test -e POSTGRES_DB=conduit -p 127.0.0.1::5432 "$$postgres" -c max_connections=500 >/dev/null; \
 	ready=0; \
 	for i in $$(seq 1 120); do \
 		if docker exec "$$name" pg_isready -q -h 127.0.0.1 -U postgres -d conduit; then ready=1; break; fi; \
