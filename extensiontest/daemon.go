@@ -242,7 +242,8 @@ func (d *Instance) Client() *client.Client { return d.c }
 
 // WebhookURL is the base URL of the running daemon's webhook listener,
 // which Webhooks starts; "" without it. Unless Webhooks named an addr the
-// daemon picks its port, so the URL is a new one after a Restart.
+// daemon picks its port, so the URL is a new one after a Restart, and ""
+// when the daemon starts no listener (serve's --no-tunnel in Options.Args).
 func (d *Instance) WebhookURL() string {
 	if d.webhookAddr == "" {
 		return ""
@@ -250,8 +251,12 @@ func (d *Instance) WebhookURL() string {
 	return "http://" + d.webhookAddr
 }
 
-// webhookListener is the listener's address in doctor's webhooks check.
+// webhookListener is the listener's address in doctor's webhooks check, and
+// noWebhookListener what the check says instead under serve's --no-tunnel,
+// which starts none whatever settings.webhooks holds.
 var webhookListener = regexp.MustCompile(`listener (\S+:[0-9]+) `)
+
+const noWebhookListener = "no webhook listener (serve --no-tunnel)"
 
 // Root is the daemon's directory.
 func (d *Instance) Root() string { return d.root }
@@ -324,8 +329,17 @@ func (d *Instance) start() {
 				return false
 			}
 			for _, c := range r.Checks {
-				if m := webhookListener.FindStringSubmatch(c.Detail); c.Name == "webhooks" && m != nil {
+				if c.Name != "webhooks" {
+					continue
+				}
+				if m := webhookListener.FindStringSubmatch(c.Detail); m != nil {
 					d.webhookAddr = m[1]
+					return true
+				}
+				// The daemon says it will never have one, which is as good
+				// an answer: there is nothing to wait for.
+				if strings.Contains(c.Detail, noWebhookListener) {
+					d.webhookAddr = ""
 					return true
 				}
 			}
