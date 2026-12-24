@@ -178,8 +178,10 @@ type workspace struct {
 	Reused   bool   `json:"reused,omitempty"`
 	Dirty    int    `json:"dirty,omitempty"`
 	SetupRan bool   `json:"setup_ran,omitempty"`
-	// created says this acquisition made it (extension.Resource.Created).
-	created bool
+	// created says this acquisition made it (extension.Resource.Created),
+	// and snapshot is the version it holds (Provider.snapshot).
+	created  bool
+	snapshot string
 	Sync
 }
 
@@ -397,7 +399,7 @@ const remadeNote = "Files you hadn't committed are gone, and so are commits you 
 func resource(l lease, w workspace) extension.Resource {
 	w.Mode, w.Dir, w.Remote, w.Base, w.Branch = l.Mode, l.Path, l.Remote, l.Base, l.Branch
 	data, _ := json.Marshal(w)
-	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
+	res := extension.Resource{Kind: "workspace", Created: w.created, RemadeNote: remadeNote, Snapshot: w.snapshot, Ref: l.Ref, Dir: l.Path, Env: environment(l.Checkout, l.DotEnv, l.Sign), Data: domain.Payload{Schema: WorkspaceSchema, Data: data}, Summary: summary(w)}
 	// The host-side needs make directories in the clone, which for one at
 	// a site would put them on the host.
 	if l.Site != "" {
@@ -511,7 +513,7 @@ func (p *Provider) shared(ctx context.Context, cfg Config, checkout string, a ex
 	} else {
 		w.Sync = p.catchUp(ctx, checkout, cfg.Remote, l.Base)
 	}
-	w.Head = p.head(ctx, checkout)
+	w.Head, w.snapshot = p.head(ctx, checkout), p.snapshot(ctx, checkout, cfg.Remote, l.Base)
 	if w.Dirty, err = p.dirty(ctx, checkout, nil); err != nil {
 		return extension.Resource{}, err
 	}
@@ -803,7 +805,7 @@ func (p *Provider) prepare(ctx context.Context, cfg Config, l *lease, w workspac
 	log := r.Log
 	copyFiles(log, l.Checkout, l.Path, cfg.Copy)
 	ran, err := p.runSetup(ctx, r, cfg, l.Path, environment(l.Checkout, l.DotEnv, l.Sign))
-	w.SetupRan, w.Head = ran, p.head(ctx, l.Path)
+	w.SetupRan, w.Head, w.snapshot = ran, p.head(ctx, l.Path), p.snapshot(ctx, l.Path, l.Remote, l.Base)
 	if git := (*gitError)(nil); errors.As(err, &git) {
 		// Setup didn't run, so it didn't fail: the next attempt runs it.
 		return extension.Resource{}, err
@@ -936,7 +938,9 @@ func (p *Provider) Lookup(ctx context.Context, o extension.ResourceOwner, ref st
 	}
 	w := workspace{Reused: true}
 	if l.Site == "" {
-		w.Head = p.head(ctx, l.Path)
+		w.Head, w.snapshot = p.head(ctx, l.Path), p.snapshot(ctx, l.Path, l.Remote, l.Base)
+	} else if info, ok := p.lookAtSite(ctx, l); ok {
+		w.Head, w.snapshot = info.head, info.snapshot
 	}
 	if perWork(l.Mode) && !slices.Contains(l.Holders, o.ExecutionID) {
 		l.Owner = o

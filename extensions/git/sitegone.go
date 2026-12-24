@@ -39,7 +39,7 @@ func (p *Provider) check(ctx context.Context, l *lease) error {
 	if err != nil {
 		return err
 	}
-	info, err := p.info(ctx, site, l.Path)
+	info, err := p.info(ctx, site, *l)
 	if err != nil {
 		return err
 	}

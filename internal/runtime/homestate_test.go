@@ -180,7 +180,8 @@ func TestRemadeResourceIsToldUntilATurnEnds(t *testing.T) {
 		t.Helper()
 		var got bool
 		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) (err error) {
-			got, err = runtime.AcquiredResourceInTx(tx, work, ref, created)
+			news, err := runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Ref: ref, Created: created})
+			got = news.Remade
 			return err
 		}); err != nil || got != want {
 			t.Fatalf("acquire %s created=%v: remade %v %v, want %v", ref, created, got, err, want)
@@ -199,6 +200,54 @@ func TestRemadeResourceIsToldUntilATurnEnds(t *testing.T) {
 	}
 	acquire("work-1", false, false) // told
 	acquire("fresh-2", true, false) // another resource, not one lost
+}
+
+// The version a Work is at is kept across its turns, whichever resource
+// holds it, and a turn that starts at another is told the one the last turn
+// started with until a turn ends normally. A provider that can't name the
+// version now leaves the Work where it was, and versions of different
+// things are never compared.
+func TestMovedSnapshotIsToldUntilATurnEnds(t *testing.T) {
+	ctx := context.Background()
+	f, s := homeScheduler(t, true, func(context.Context) (*domain.ArtifactRef, error) { return nil, nil })
+	work := seedSchedulerWork(t, f, "moved")
+	repo := func(name string) extension.BindingResource {
+		return extension.BindingResource{Provider: "git", Config: []byte(`{"checkout": "` + name + `", "mode": "fresh"}`)}
+	}
+	acquire := func(of extension.BindingResource, ref, snapshot, want string) {
+		t.Helper()
+		var news runtime.ResourceNews
+		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) (err error) {
+			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: ref, Snapshot: snapshot})
+			return err
+		}); err != nil || news.MovedFrom != want {
+			t.Fatalf("acquire %s at %q: moved from %q %v, want %q", ref, snapshot, news.MovedFrom, err, want)
+		}
+	}
+	turn := func() {
+		t.Helper()
+		a, err := s.Start(ctx, work)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "over"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a := repo("a")
+	acquire(a, "fresh-1", "v1", "")   // the first
+	acquire(a, "fresh-1", "v1", "")   // the same
+	acquire(a, "fresh-2", "v2", "v1") // another execution's, made at a newer version
+	acquire(a, "fresh-2", "", "")     // the provider can't say now
+	acquire(a, "fresh-2", "v3", "v1") // that turn never ran: still from where the last one started
+	acquire(a, "fresh-2", "v1", "")   // back where it was
+	acquire(a, "fresh-2", "v3", "v1")
+	turn()
+	acquire(a, "fresh-3", "v3", "") // told
+	// The same config, written as a stored token has it.
+	acquire(extension.BindingResource{Provider: "git", Config: []byte(`{"mode":"fresh","checkout":"a"}`)}, "fresh-3", "v4", "v3")
+	acquire(repo("b"), "fresh-4", "w1", "") // another repository
+	acquire(repo("b"), "fresh-4", "w2", "w1")
 }
 
 // The home holds every turn's session, so a save is scrubbed of what any of
@@ -267,7 +316,8 @@ func TestEndedWorkKeepsNoHomeOrResource(t *testing.T) {
 	acquire := func() (remade bool) {
 		t.Helper()
 		if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) (err error) {
-			remade, err = runtime.AcquiredResourceInTx(tx, work, "work-1", true)
+			news, err := runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Ref: "work-1", Created: true, Snapshot: "v1"})
+			remade = news.Remade
 			return err
 		}); err != nil {
 			t.Fatal(err)

@@ -62,6 +62,8 @@ type ResourceBreaks = {
   workWideFresh?: boolean;
   /** Releases every lease on reconcile, running owners' too. */
   releasesRunning?: boolean;
+  /** Names another version each time a resource is handed out. */
+  driftingSnapshot?: boolean;
 };
 
 interface Lease {
@@ -91,6 +93,7 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
     dir: `/ws/${l.ref}`,
     data: { schema: "mem.lease.v1", data: { mode: l.mode } },
     remadeNote: "Unsaved files are gone.",
+    snapshot: breaks.driftingSnapshot ? `v${++n}` : "v1",
     ...(l.site ? { site: l.site } : {}),
   });
   return {
@@ -278,6 +281,10 @@ test("providers that break the lease contract fail the check", async () => {
     [{ anyOwner: true }, /lookup of a lease by another Work: answered/],
     [{ lookupCreates: true }, /lookup of a reference no lease has: answered/],
     [{ releasesRunning: true }, /reconcile released a running owner's lease/],
+    [
+      { driftingSnapshot: true },
+      /acquiring again named the snapshot "v\d+" of a resource nothing changed/,
+    ],
   ];
   for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));

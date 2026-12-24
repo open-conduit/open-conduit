@@ -170,6 +170,14 @@ export interface AcquiredResource {
   remade: boolean;
   /** What the provider says went with it, for the agent to read; may be empty. */
   remadeNote: string;
+  /** The version of what the provider provides that this resource holds, by the provider's name for it; empty when it has none. */
+  snapshot: string;
+  /**
+   * The snapshot the Work's last turn started with, when this is another,
+   * or empty: tell an agent that carries on from earlier turns both, since
+   * what it read then may no longer hold.
+   */
+  movedFrom: string;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -686,6 +694,8 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     files: { ...(r.files ?? {}) },
     remade: r.remade === true,
     remadeNote: r.remade_note ?? "",
+    snapshot: r.snapshot ?? "",
+    movedFrom: r.moved_from ?? "",
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };

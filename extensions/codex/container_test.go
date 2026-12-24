@@ -272,6 +272,31 @@ func TestCodexToldItsWorkspaceWasMadeAgain(t *testing.T) {
 	}
 }
 
+// movedWorkspace is a workspace the host says holds another version than
+// the Work's last turn started with.
+type movedWorkspace struct{ remadeWorkspace }
+
+func (w movedWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Snapshot: "v2", MovedFrom: "v1"}, nil
+}
+
+// TestCodexToldItsWorkspaceMoved: a turn whose workspace holds another
+// version is told both.
+func TestCodexToldItsWorkspaceMoved(t *testing.T) {
+	f := newFixture(t)
+	r := request("work-m", "exec-m", f.config(nil, nil))
+	r.Context.Resources = movedWorkspace{remadeWorkspace{dir: t.TempDir()}}
+	if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+		t.Fatalf("%+v", res.Outcome)
+	}
+	p := f.read("stdin-1")
+	for _, want := range []string{"## Your workspace is at another version", "`v2`", "`v1`"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("the prompt has no %q:\n%s", want, p)
+		}
+	}
+}
+
 // TestCodexLaunchNeeds: every confined launch writes its working directory
 // and reaches the model's API, the provider's when the binding names one; a
 // refused config needs nothing.

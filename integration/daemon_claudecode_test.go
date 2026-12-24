@@ -371,3 +371,84 @@ func TestDaemonClaudeCodeContinuityKill(t *testing.T) {
 		})
 	}
 }
+
+// TestDaemonTellsAgentItsWorkspaceMoved: the version a workspace holds goes
+// from the git package through the host to the agent. A turn that starts at
+// another version than the last one is told both, and its run's history says
+// so; one that starts at the same version is told nothing.
+func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
+	d := newDrill(t)
+	checkout := workspaceRepo(t, d.root)
+	other := filepath.Join(d.root, "other")
+	binary := filepath.Join(d.root, "claude")
+	if err := os.WriteFile(binary, []byte(daemonClaude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(claudeDrillConfig(d.root, binary), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	binding := cfg["scopes"].([]any)[0].(map[string]any)["bindings"].([]any)[0].(map[string]any)
+	// Each turn gets a workspace of its own at the latest version, so what a
+	// turn starts with never waits for the last one's to be released.
+	binding["config"].(map[string]any)["workspace_mode"] = "fresh"
+	binding["resource"] = map[string]any{"provider": "git", "config": map[string]any{"checkout": checkout}}
+	raw, _ := json.Marshal(cfg)
+	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.start("")
+	// turn runs one turn and returns what the agent was told and the run's
+	// line on its workspace.
+	heard := 0
+	turn := func(n int) (prompt, summary string) {
+		t.Helper()
+		id := "turn-" + strconv.Itoa(n)
+		if _, err := d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: "agent.turn", DeliveryID: id, CorrelationKey: &client.Key{Source: "drill", ExternalID: "one"}}, "submit-"+id); err != nil {
+			t.Fatal(err)
+		}
+		var last client.Execution
+		d.until(id+" handed back", 30*time.Second, func() bool {
+			w, ok := d.work()
+			if !ok {
+				return false
+			}
+			x := d.executions(w.ID)
+			if len(x) != n || x[n-1].State != "handoff" {
+				return false
+			}
+			last = x[n-1]
+			return true
+		})
+		run, err := d.c.Run(context.Background(), last.ID)
+		if err != nil || run.Workspace == nil {
+			t.Fatalf("run %s: %+v %v", last.ID, run.Workspace, err)
+		}
+		said := readFile(t, filepath.Join(d.root, "stdin"))
+		prompt, heard = said[heard:], len(said)
+		return prompt, run.Workspace.Summary
+	}
+	const told = "Your workspace is at another version"
+	first := gitCmd(t, other, "rev-parse", "HEAD")
+	for n := 1; n <= 2; n++ {
+		if prompt, summary := turn(n); strings.Contains(prompt, told) || strings.Contains(summary, "upstream version") {
+			t.Fatalf("turn %d was told its workspace moved: %s\n%s", n, summary, prompt)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(other, "a.txt"), []byte("v3"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, other, "commit", "-qam", "three")
+	gitCmd(t, other, "push", "-q", "origin", "HEAD:main")
+	next := gitCmd(t, other, "rev-parse", "HEAD")
+	prompt, summary := turn(3)
+	if !strings.Contains(prompt, told) || !strings.Contains(prompt, "`"+next+"`") || !strings.Contains(prompt, "`"+first+"`") {
+		t.Fatalf("turn 3 wasn't told it moved from %s to %s (%s):\n%s", first, next, summary, prompt)
+	}
+	if !strings.Contains(summary, "at upstream version "+next+", was "+first) {
+		t.Fatalf("the run's history says %q", summary)
+	}
+	if prompt, _ := turn(4); strings.Contains(prompt, told) {
+		t.Fatalf("turn 4 was told again:\n%s", prompt)
+	}
+}

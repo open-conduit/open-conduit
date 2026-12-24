@@ -1,11 +1,14 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -172,34 +175,112 @@ type workResource struct {
 	// Remade says the provider made it again after the Work had it, and no
 	// turn has ended normally since: until one has, each is told.
 	Remade bool `json:",omitempty"`
+	// Of is what the resource is of (resourceIdentity): versions of
+	// different things are never compared.
+	Of string `json:",omitempty"`
+	// Snapshot is the version the Work is at (extension.Resource.Snapshot),
+	// whichever of its resources holds it: a mode that makes one for each
+	// execution still carries on from the last.
+	Snapshot string `json:",omitempty"`
+	// MovedFrom is the version the Work's last turn to end normally started
+	// with, when Snapshot is another: until one more has, each is told.
+	MovedFrom string `json:",omitempty"`
 }
 
-// AcquiredResourceInTx records that the Work acquired the resource ref,
-// created when the provider made it for this acquisition, and reports
-// whether it stands in for one the Work had and lost. Work that has ended
-// keeps no record.
-func AcquiredResourceInTx(tx storage.Tx, work domain.ID, ref string, created bool) (remade bool, err error) {
+// AcquiredResource is a resource a Work has just been handed.
+type AcquiredResource struct {
+	// Of is the binding's resource it was acquired under.
+	Of extension.BindingResource
+	// Ref is its provider-scoped reference, and Created that the provider
+	// made it for this acquisition (extension.Resource).
+	Ref     string
+	Created bool
+	// Snapshot is the version it holds, "" when the provider named none.
+	Snapshot string
+}
+
+// ResourceNews is what a turn is to be told of the resource it was handed:
+// that it stands in for one the Work had and lost, and the version the
+// Work's last turn started with when that was another.
+type ResourceNews struct {
+	Remade    bool
+	MovedFrom string
+}
+
+// resourceIdentity says what a binding's resource is of: its provider and
+// that provider's config. A changed config counts as another resource even
+// when it names the same one, which costs a Work one notice and never tells
+// it that one repository's version became another's. The config is compared
+// by value: a stored token's copy is written differently from the config
+// file's.
+func resourceIdentity(r extension.BindingResource) string {
+	config := []byte(r.Config)
+	var value any
+	d := json.NewDecoder(bytes.NewReader(config))
+	d.UseNumber()
+	if d.Decode(&value) == nil {
+		if canonical, err := json.Marshal(value); err == nil {
+			config = canonical
+		}
+	}
+	return identity(r.Provider, string(config))
+}
+
+// AcquiredResourceInTx records the resource the Work was handed, and
+// reports what its turn is to be told of it. A resource whose version the
+// provider couldn't name leaves the Work at the one it was at. Work that has
+// ended keeps no record.
+func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (ResourceNews, error) {
 	if w, err := tx.Work(work); err != nil || w.State.Terminal() {
-		return false, err
+		return ResourceNews{}, err
 	}
 	var had workResource
 	key := identity(string(work))
-	if err = getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
-		return false, err
+	if err := getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return ResourceNews{}, err
 	}
-	now := workResource{WorkID: work, Ref: ref}
-	if had.Ref == ref {
-		now.Remade = had.Remade || created
+	now := workResource{WorkID: work, Ref: got.Ref, Of: resourceIdentity(got.Of), Snapshot: got.Snapshot}
+	if had.Ref == got.Ref {
+		now.Remade = had.Remade || got.Created
+	}
+	if had.Of == now.Of && had.Snapshot != "" {
+		from := had.MovedFrom
+		if from == "" {
+			from = had.Snapshot
+		}
+		if now.Snapshot == "" {
+			now.Snapshot = had.Snapshot
+		}
+		if now.Snapshot != from {
+			now.MovedFrom = from
+		}
+	}
+	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom}
+	if got.Snapshot == "" {
+		// There is no version to say it moved to.
+		news.MovedFrom = ""
 	}
 	if now == had {
-		return now.Remade, nil
+		return news, nil
 	}
-	return now.Remade, putJSON(tx, resourceNamespace, key, now)
+	return news, putJSON(tx, resourceNamespace, key, now)
 }
 
-// toldRemade records that a turn of the attempt's Work ended normally, so
-// the Work's next one need not be told its resource was made again.
-func (s *Scheduler) toldRemade(ctx context.Context, execution domain.ID) error {
+// snapshotInTx is the version of the binding's resource the Work is at, ""
+// for none.
+func snapshotInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (string, error) {
+	var had workResource
+	err := getJSON(tx, resourceNamespace, identity(string(work)), &had)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && had.Of != resourceIdentity(of) {
+		return "", nil
+	}
+	return had.Snapshot, err
+}
+
+// toldResource records that a turn of the attempt's Work ended normally, so
+// the Work's next one need not be told again what this one was
+// (ResourceNews).
+func (s *Scheduler) toldResource(ctx context.Context, execution domain.ID) error {
 	read := func(tx storage.Tx) (r workResource, err error) {
 		x, err := tx.Execution(execution)
 		if err != nil {
@@ -215,18 +296,21 @@ func (s *Scheduler) toldRemade(ctx context.Context, execution domain.ID) error {
 	if err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) (err error) {
 		r, err = read(tx)
 		return err
-	}); err != nil || !r.Remade {
+	}); err != nil || !r.untold() {
 		return err
 	}
 	return s.transact(ctx, nil, func(tx storage.Tx) error {
 		r, err := read(tx)
-		if err != nil || !r.Remade {
+		if err != nil || !r.untold() {
 			return err
 		}
-		r.Remade = false
+		r.Remade, r.MovedFrom = false, ""
 		return putJSON(tx, resourceNamespace, identity(string(r.WorkID)), r)
 	})
 }
+
+// untold reports whether the Work's turns still have something to be told.
+func (r workResource) untold() bool { return r.Remade || r.MovedFrom != "" }
 
 // workEndedInTx is what the runtime does in the transition that ends a
 // Work: it runs no further turn, so its saved home and resource record go,

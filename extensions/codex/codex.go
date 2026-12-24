@@ -281,7 +281,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	var siteFiles map[string]string
 	var layer map[string]string
 	var remade bool
-	var lost string
+	var lost, moved string
 	if r.Context.Resources != nil {
 		if cfg.Dir != "" {
 			return e.preset(ctx, rn, "invalid_config", "codex dir conflicts with the binding's workspace")
@@ -312,7 +312,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		}
 		workdir, layer, remade = res.Dir, res.Env, res.Remade
 		site, siteFiles = res.Site, res.Files
-		lost = res.RemadeNote
+		lost, moved = res.RemadeNote, res.MovedNote()
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 			return e.preset(ctx, rn, "workspace_unavailable", "the binding's dir is not there")
@@ -416,6 +416,9 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
 	if remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
+	}
+	if moved != "" {
+		text = strings.TrimSpace(text + "\n\n" + moved)
 	}
 	additions := projectAdditions(workdir, cfg.Playbook)
 	if site != "" {

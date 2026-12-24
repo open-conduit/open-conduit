@@ -2402,7 +2402,7 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 	if result.Outcome.Kind != domain.OutcomeFailed {
 		// Best effort: a turn told again that its workspace was made again
 		// loses nothing, and the result is already recorded.
-		_ = s.toldRemade(ctx, ref.ExecutionID)
+		_ = s.toldResource(ctx, ref.ExecutionID)
 	}
 	return nil
 }

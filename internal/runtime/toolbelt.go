@@ -1136,11 +1136,17 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		// It only reads, and authorizedInTx checks the lease itself, so a
 		// call never waits for the writer to be allowed (#1191).
 		var replay *toolbeltReplay
+		var snapshot string
 		err = storage.View(ctx, t.store, now, func(tx storage.Tx) error {
 			if _, _, _, _, e := t.authorizedInTx(tx, digest); e != nil {
 				return e
 			}
 			var e error
+			if a.Resource != nil {
+				if snapshot, e = snapshotInTx(tx, a.WorkID, *a.Resource); e != nil {
+					return e
+				}
+			}
 			if replay, e = t.replayInTx(tx, replayKey, hash); e != nil || replay != nil {
 				return e
 			}
@@ -1164,6 +1170,13 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		handlerAuthority := a
 		handlerAuthority.Operations = append([]string(nil), a.Operations...)
 		handlerAuthority.EventTypes = append([]string(nil), a.EventTypes...)
+		if a.Resource != nil {
+			// The version is the Work's now, not when the token was issued,
+			// which is before the run has a workspace.
+			at := *a.Resource
+			at.Snapshot = snapshot
+			handlerAuthority.Resource = &at
+		}
 		hctx := extension.WithCallRequestID(ctx, requestID)
 		if hasFile {
 			// The handler sees the file as the host holds it (its size,

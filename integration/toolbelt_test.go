@@ -37,8 +37,10 @@ type toolbeltHarness struct {
 	deny      *bool
 	// served counts fixture.serve's runs.
 	served *int
-	// connection is the Authority.Connection the last fixture.echo saw.
+	// connection is the Authority.Connection the last fixture.echo saw,
+	// and resource its Authority.Resource.
 	connection *string
+	resource   *extension.BindingResource
 	mu         *sync.Mutex
 	// onEcho runs inside fixture.echo, after its effect, with the call's
 	// request ID.
@@ -132,6 +134,7 @@ func newToolbeltHarnessRouting(t *testing.T, mode string, handler extension.Rout
 		h.mu.Lock()
 		*h.echoes++
 		*h.connection = a.Connection
+		h.resource = a.Resource
 		onEcho := h.onEcho
 		h.mu.Unlock()
 		if onEcho != nil {
@@ -285,6 +288,58 @@ func TestProductionToolbeltAuthorityCarriesConnection(t *testing.T) {
 	}
 	if got := echo(bare); got != "" {
 		t.Fatalf("a token without a connection carries %q", got)
+	}
+}
+
+// TestProductionToolbeltAuthorityCarriesSnapshot: an operation handler's
+// authority says which version of the binding's resource the Work is at when
+// the call is made, though the token was issued before the run had a
+// workspace. A version of any other resource is never given as this one's.
+func TestProductionToolbeltAuthorityCarriesSnapshot(t *testing.T) {
+	h := newToolbeltHarness(t, "persistent")
+	ctx := context.Background()
+	// The config has characters a stored token writes differently.
+	repo := extension.BindingResource{Provider: "git", Config: json.RawMessage(`{"repository": "https://example.com/a?b=1&c=<d>", "mode": "clone"}`)}
+	issue := func(r *extension.BindingResource) string {
+		t.Helper()
+		_, token, err := h.belt.IssueWithID(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: "work/item", ExecutionID: h.attempt.Lease.ExecutionID, Lease: h.attempt.Lease, ExpiresAt: h.f.Clock.Now().Add(time.Minute), Operations: []string{"fixture.echo"}, Resource: r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	echo := func(token string) *extension.BindingResource {
+		t.Helper()
+		if _, err := h.belt.Call(ctx, token, extension.ToolCall{Operation: "fixture.echo", Input: domain.Payload{Schema: "fixture.echo.v1", Data: []byte(`{}`)}}); err != nil {
+			t.Fatal(err)
+		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return h.resource
+	}
+	acquired := func(snapshot string) {
+		t.Helper()
+		if err := h.f.Store.Transact(ctx, storage.Guard{Now: h.f.Clock.Now()}, func(tx storage.Tx) error {
+			_, err := runtime.AcquiredResourceInTx(tx, "work/item", runtime.AcquiredResource{Of: repo, Ref: "clone-1", Snapshot: snapshot})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	token := issue(&repo)
+	for _, want := range []string{"", "v1", "v2"} {
+		if want != "" {
+			acquired(want)
+		}
+		if got := echo(token); got == nil || got.Provider != "git" || got.Snapshot != want {
+			t.Fatalf("the authority's resource is %+v, want it at %q", got, want)
+		}
+	}
+	if got := echo(issue(&extension.BindingResource{Provider: "git", Config: json.RawMessage(`{"repository":"https://example.com/other"}`)})); got == nil || got.Snapshot != "" {
+		t.Fatalf("another repository's authority is %+v, want no version", got)
+	}
+	if got := echo(issue(nil)); got != nil {
+		t.Fatalf("a binding without a resource has %+v", got)
 	}
 }
 

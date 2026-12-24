@@ -84,9 +84,15 @@ type Authority struct {
 // extension that knows the provider may read from it what the binding
 // works on (a repository, say): the operator chose that in config, as much
 // as an entry's settings, and the prompt never does.
+//
+// Snapshot is the version of the resource the Work is at, as the provider
+// named it (Resource.Snapshot), when an operation is called: a read that
+// names no version of its own is of this one. It is empty while the Work
+// has none, and outside an operation's Authority.
 type BindingResource struct {
 	Provider string
 	Config   json.RawMessage `json:",omitempty"`
+	Snapshot string          `json:",omitempty"`
 }
 
 // WorkKind is one kind of child Work an execution may ask for, and the
