@@ -21,6 +21,9 @@ const (
 	QuiescentUnconfirmedStop = "unconfirmed_stop"
 	// QuiescentUnroutedEvent is an accepted Event not yet routed.
 	QuiescentUnroutedEvent = "unrouted_event"
+	// QuiescentUnansweredRoute is input waiting Work took in while its route
+	// was failing, whose route is still to be asked again (Router.Unanswered).
+	QuiescentUnansweredRoute = "unanswered_route"
 	// QuiescentUnreadInput is ready Work, not held, with input it hasn't read.
 	QuiescentUnreadInput = "unread_input"
 	// QuiescentUnsettledWork is Work whose attempt completed it ahead of
@@ -150,6 +153,11 @@ func QuiescenceInTx(tx storage.Tx) (reasons []QuiescenceReason, nextTimer time.T
 			break
 		}
 	}
+	unanswered, err := unansweredInTx(tx)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	counts[QuiescentUnansweredRoute] = len(unanswered)
 	works, err := tx.LiveWorks()
 	if err != nil {
 		return nil, time.Time{}, err

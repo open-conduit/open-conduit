@@ -462,7 +462,8 @@ const toolbeltGrace = 24 * time.Hour
 
 // routePending routes every accepted but unrouted Event in acceptance order,
 // including Events accepted by a timer fire or an execution's emission. The
-// scheduler's own Events are left for its Poll (runtime.SchedulerEvent).
+// scheduler's own Events are left for its Poll (runtime.SchedulerEvent). It
+// then asks again about input a Wait took in while its route was failing.
 func (d *daemon) routePending(ctx context.Context, c *components) {
 	var after uint64
 	for ctx.Err() == nil {
@@ -486,9 +487,19 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 			d.routeEvent(ctx, c, p.Event.Event.ID)
 		}
 		if !page.More {
-			return
+			break
 		}
 		after = page.NextSequence
+	}
+	unanswered, err := c.router.Unanswered(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.report("route", "", errorCode(err))
+		}
+		return
+	}
+	for _, id := range unanswered {
+		d.routeEvent(ctx, c, id)
 	}
 }
 
@@ -505,6 +516,11 @@ func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
 	case err == nil, errors.Is(err, runtime.ErrScopeInactive):
 		// A disabled scope's input waits until it is enabled again.
 		d.clear("route", id)
+	case errors.As(err, &re) && re.DeadLettered && re.TakenIn:
+		// Its Work has it as input already, but never heard from the route,
+		// which may have woken it.
+		d.log.Warn("route given up on for input its waiting work took in", "event", string(re.EventID), "work", string(re.WorkID), "route", re.Route, "code", re.Code, "attempts", re.Attempts, "error", re.Err)
+		d.clear("route", id)
 	case errors.As(err, &re) && re.DeadLettered:
 		// Routing gave up: the Event is routed as failed, in its Work's
 		// history, and holds nothing any more.
@@ -515,9 +531,9 @@ func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
 	}
 }
 
-// routeCause is why Event id isn't routed yet, for the log: the route that
-// failed, the Work its Event is for and the error (#1361). re is nil when no
-// route failed.
+// routeCause is why Event id's route hasn't answered, for the log: the route
+// that failed, the Work its Event is for and the error (#1361). re is nil when
+// no route failed.
 func routeCause(id domain.ID, re *runtime.RouteError) string {
 	if re == nil {
 		return ""

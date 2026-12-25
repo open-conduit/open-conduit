@@ -22,6 +22,7 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/internal/storage/sqlite"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -536,7 +537,8 @@ func TestProductionWaitWakeCrashHelper(t *testing.T) {
 	}
 	defer db.Close()
 	clock := conformance.NewClock()
-	router, err := runtime.NewRouter(db, clock.Now, runtime.RouterOptions{Generation: "fixture-generation"})
+	router, err := runtime.NewRouter(db, clock.Now, runtime.RouterOptions{Generation: "fixture-generation", Handlers: map[string]extension.RouteHandler{"handler-0": routingHandlerFunc(routingDecision)},
+		Bindings: map[string]runtime.RouteBinding{"fixture": {Executor: runtimetest.RouterExecutor{}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

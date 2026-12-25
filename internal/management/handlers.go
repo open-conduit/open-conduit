@@ -728,7 +728,8 @@ func routeOf(tx storage.Tx, a domain.AcceptedEvent, scope domain.ID) (wireEventR
 			out.RoutedWorkID = string(rec.WorkID)
 		}
 	}
-	if !a.Routed {
+	if !ok {
+		// Unrouted, or taken in by a Wait while its route was failing.
 		f, failing, err := runtime.RouteFailureInTx(tx, a.Event.ID)
 		if err != nil {
 			return wireEventRoute{}, err

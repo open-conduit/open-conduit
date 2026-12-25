@@ -37,9 +37,9 @@ func (r *Router) displayOnly(ctx context.Context, s routeSnapshot) *domain.WorkD
 
 // waitingDecision is what the routes' plan p (or their error) says about
 // s.event for its waiting Work: the display they give it, or nil, and the
-// record of their skipping it when no route matched, or nil. A handler error
-// is never surfaced and skips nothing, so the input is kept as the wait's
-// context as before.
+// record of their skipping it when no route matched, or nil. An error skips
+// nothing, so the input is the wait's to take in, and the routes are asked
+// again (askAgain).
 func (r *Router) waitingDecision(s routeSnapshot, p routePlan, err error) (*domain.WorkDisplay, *RouteRecord) {
 	if s.work == nil || s.work.State.Terminal() || err != nil {
 		return nil, nil

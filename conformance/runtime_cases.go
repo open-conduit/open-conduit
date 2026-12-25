@@ -90,6 +90,7 @@ func RuntimeCases() []RuntimeCase {
 		{"retry_cancel_orders", runtimeRetryCancel},
 		{"input_renews_spent_retries", runtimeRenew},
 		{"input_wakes_any_wait", runtimeWake},
+		{"failed_route_is_asked_again", runtimeLateAnswer},
 		{"attached_event_wakes_no_wait", runtimeAttachedWait},
 		{"unrouted_event_holds_wait", runtimeUnroutedWait},
 		{"causal_depth_rate_replay_and_clock", runtimeChains},
@@ -1249,6 +1250,70 @@ func runtimeWake(factory RuntimeFactory) error {
 		}
 		if _, err := f.Driver.Start(runtimeWork); err != nil {
 			return fmt.Errorf("woken work did not start: %w", err)
+		}
+	}
+	return nil
+}
+
+// runtimeLateAnswer: input for waiting Work whose route fails, for a reason
+// that passes, wakes the Work once the route says it does. Until then it
+// holds up neither other input nor input the Wait matches.
+func runtimeLateAnswer(factory RuntimeFactory) error {
+	for _, wake := range []domain.ID{"person", "matching"} {
+		routes := runtimeRoutes("queue")
+		base := routes[0].Handler
+		failed := false
+		routes[0].Handler = routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+			if in.Event.Event.ID == "person" && !failed {
+				failed = true
+				return extension.RouteDecision{}, errors.New("fixture: the route is restarting")
+			}
+			d, err := base.Match(context.Background(), in)
+			d.Wake = in.Event.Event.ID == "person"
+			return d, err
+		})
+		f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: routes})
+		if err != nil {
+			return err
+		}
+		if err := runtimeWait(f, ref, false, 1, false); err != nil {
+			return err
+		}
+		person, other := runtimeEvent(f, "person", &runtimeKey), runtimeEvent(f, "other", &runtimeKey)
+		person.Type, other.Type = "fixture.person", "fixture.news"
+		if err := f.Driver.Accept(person); err != nil {
+			return err
+		}
+		if err := f.Driver.Route("person"); err == nil {
+			return fmt.Errorf("a failed route was not reported")
+		}
+		if err := f.Driver.Accept(other); err != nil {
+			return err
+		}
+		if err := f.Driver.Route("other"); err != nil {
+			return fmt.Errorf("a failed route held later input: %w", err)
+		}
+		if wake == "matching" {
+			if err := f.Driver.Accept(runtimeEvent(f, "matching", &runtimeKey)); err != nil {
+				return err
+			}
+		} else {
+			f.Clock.Advance(time.Minute)
+		}
+		if err := f.Driver.Route(wake); err != nil {
+			return err
+		}
+		if err := f.Driver.Wake("wait"); err != nil {
+			return err
+		}
+		if err := RuntimeRead(f, func(tx storage.Tx) error {
+			w, err := tx.Wait("wait")
+			if err == nil && (w.State != domain.WaitWoken || w.WakeEventID != wake) {
+				err = fmt.Errorf("after a failed route the wait is %s by %q, want it woken by %q", w.State, w.WakeEventID, wake)
+			}
+			return err
+		}); err != nil {
+			return err
 		}
 	}
 	return nil

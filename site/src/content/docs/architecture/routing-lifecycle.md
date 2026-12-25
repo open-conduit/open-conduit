@@ -47,6 +47,11 @@ A new configuration is tried at once.
 An Event for a route whose package failed to start is kept until the package runs, however long that takes, and is then routed.
 
 An Event routing gives up on is recorded as `failed` in its Work's history, and the Work takes its later input.
+
+Waiting Work takes the input in at once instead, so a failing route never delays what its Wait is for.
+The route is still asked again on the terms above, and if it then says the input wakes the Work, the Work wakes.
+Input whose route is given up on stays the Work's context.
+
 `open-conduit doctor` warns about Events that stay unrouted.
 To act on one:
 
