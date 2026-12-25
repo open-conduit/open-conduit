@@ -109,6 +109,28 @@ export interface UsageRecord {
   attribution?: Record<string, string>;
 }
 
+/** How much of an account's plan is used, as a provider said on the way (extension.PlanUsage). */
+export interface PlanReading {
+  /** When the provider said it. A reading without it isn't kept. */
+  readAt: Date | string;
+  windows: PlanReadingWindow[];
+}
+
+/** One limit of a plan (extension.PlanWindow). Leave out what the provider didn't say. */
+export interface PlanReadingWindow {
+  /** The provider's own name for the limit, unique in the reading. */
+  id: string;
+  /** What a person calls it ("week"). Leave it out for a limit you don't know, rather than guess. */
+  name?: string;
+  /** The only use it counts (Account.class), when it is on part of the account's use. */
+  class?: string;
+  /** Percent used, which may pass 100. */
+  usedPercent?: number;
+  resetsAt?: Date | string;
+  /** How long the window is. */
+  lengthSeconds?: number;
+}
+
 /** An attempt's result (extension.Result). */
 export interface ExecutorResult {
   outcome: { kind: OutcomeKind; summary?: string; data?: Payload };
@@ -136,6 +158,13 @@ export interface ExecutorResult {
    * give `retry` too for a host that knows no limits.
    */
   limit?: { resetsAt?: Date | string; class?: string };
+  /**
+   * How much of its account's plan the turn was told is used, on any outcome.
+   * Open Conduit keeps the latest for each account (`account`) and shows it
+   * with its age. Leave it out when the provider said nothing: that is never
+   * 0%. What can't be shown is dropped, and never refuses the result.
+   */
+  plan?: PlanReading;
   /** A failed outcome trying again can't cure (the config is wrong). */
   permanent?: boolean;
   /**
@@ -706,6 +735,41 @@ export function invalidResult(r: ExecutorResult): string {
   return "";
 }
 
+/** A time as the wire takes it, undefined for one that is no time. */
+function wireTime(at: Date | string | undefined): string | undefined {
+  if (at === undefined) return undefined;
+  const d = new Date(at);
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString();
+}
+
+/**
+ * A reading as the wire takes it. A figure the host couldn't decode is left
+ * out here, so a provider's odd figure costs that figure and never the turn.
+ */
+function wirePlan(p: PlanReading): Result["plan"] {
+  const at = wireTime(p.readAt);
+  if (at === undefined) return undefined;
+  const windows = (p.windows ?? []).flatMap((w) => {
+    if (typeof w.id !== "string") return [];
+    const resets = wireTime(w.resetsAt);
+    return [
+      {
+        id: w.id,
+        ...(typeof w.name === "string" && w.name ? { name: w.name } : {}),
+        ...(typeof w.class === "string" && w.class ? { class: w.class } : {}),
+        ...(Number.isFinite(w.usedPercent)
+          ? { used_percent: w.usedPercent }
+          : {}),
+        ...(resets !== undefined ? { resets_at: resets } : {}),
+        ...(Number.isSafeInteger(w.lengthSeconds)
+          ? { length_seconds: w.lengthSeconds }
+          : {}),
+      },
+    ];
+  });
+  return { read_at: at, windows };
+}
+
 /** The result as executor.wait answers it (protocol.FromResult). */
 export function wireResult(r: ExecutorResult): Result {
   const u = r.usage ?? {};
@@ -743,6 +807,10 @@ export function wireResult(r: ExecutorResult): Result {
       ...(r.limit.class ? { class: r.limit.class } : {}),
     };
   }
+  if (r.plan !== undefined) {
+    const plan = wirePlan(r.plan);
+    if (plan) out.plan = plan;
+  }
   if (r.permanent) out.permanent = true;
   if (r.consumedInputs?.length) out.consumed_inputs = [...r.consumedInputs];
   if (r.workspace !== undefined) out.workspace = r.workspace;
@@ -778,6 +846,20 @@ export function fromWireResult(r: Result): ExecutorResult {
     out.limit = {
       ...(r.limit.resets_at ? { resetsAt: r.limit.resets_at } : {}),
       ...(r.limit.class ? { class: r.limit.class } : {}),
+    };
+  if (r.plan)
+    out.plan = {
+      readAt: r.plan.read_at,
+      windows: (r.plan.windows ?? []).map((w) => ({
+        id: w.id,
+        ...(w.name ? { name: w.name } : {}),
+        ...(w.class ? { class: w.class } : {}),
+        ...(w.used_percent !== undefined
+          ? { usedPercent: w.used_percent }
+          : {}),
+        ...(w.resets_at ? { resetsAt: w.resets_at } : {}),
+        ...(w.length_seconds ? { lengthSeconds: w.length_seconds } : {}),
+      })),
     };
   if (r.permanent) out.permanent = true;
   if (r.consumed_inputs?.length) out.consumedInputs = [...r.consumed_inputs];

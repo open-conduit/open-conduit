@@ -115,7 +115,7 @@ var Methods = []Method{
 
 	// Executors.
 	{Name: "executor.run", Direction: HostToExtension, Provides: "executors", Contract: []string{"extension.Executor.Run", "extension.RunRequest", "extension.ExecutionContext"}},
-	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.UsageLimit", "extension.RetryHintProvider"}},
+	{Name: "executor.wait", Direction: HostToExtension, Lane: LaneHeld, Provides: "executors", Contract: []string{"extension.RunHandle.Wait", "extension.Result", "extension.UsageLimit", "extension.PlanUsage", "extension.RetryHintProvider"}},
 	{Name: "executor.recover", Direction: HostToExtension, Lane: LaneControl, Provides: "executors", Contract: []string{"extension.Executor.Recover"}},
 	{Name: "executor.resume", Direction: HostToExtension, Provides: "executors.resume", Contract: []string{"extension.ResumeExecutor.Resume"}},
 	{Name: "executor.interrupt", Direction: HostToExtension, Lane: LaneControl, Provides: "executors.interrupt", Contract: []string{"extension.InterruptExecutor.Interrupt"}},

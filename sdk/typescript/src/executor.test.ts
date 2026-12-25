@@ -352,6 +352,51 @@ describe("executor", () => {
     await assert.rejects(x.account(work, {}), { code: Code.NoAccount });
   });
 
+  it("carries how much of a plan is used, less what the host couldn't read", () => {
+    const at = "2026-12-25T13:29:08.097Z";
+    const week = {
+      id: "seven_day",
+      name: "week",
+      usedPercent: 62,
+      resetsAt: "2026-12-26T09:00:00.000Z",
+      lengthSeconds: 604800,
+    };
+    const plan = { readAt: new Date(at), windows: [week] };
+    const told: ExecutorResult = { outcome: { kind: "completed" }, plan };
+    assert.equal(invalidResult(told), "");
+    const wire = wireResult(told);
+    assert.deepEqual(wire.plan, {
+      read_at: at,
+      windows: [
+        {
+          id: "seven_day",
+          name: "week",
+          used_percent: 62,
+          resets_at: "2026-12-26T09:00:00.000Z",
+          length_seconds: 604800,
+        },
+      ],
+    });
+    assert.deepEqual(fromWireResult(wire).plan, {
+      readAt: at,
+      windows: [week],
+    });
+    const odd = wireResult({
+      ...told,
+      plan: {
+        readAt: at,
+        windows: [
+          { id: "w", usedPercent: NaN, resetsAt: "soon", lengthSeconds: 1.5 },
+        ],
+      },
+    });
+    assert.deepEqual(odd.plan, { read_at: at, windows: [{ id: "w" }] });
+    assert.equal(
+      wireResult({ ...told, plan: { readAt: "once", windows: [week] } }).plan,
+      undefined,
+    );
+  });
+
   it("carries a usage limit on a failure only", () => {
     const at = "2026-12-25T05:46:00.000Z";
     const limited: ExecutorResult = {

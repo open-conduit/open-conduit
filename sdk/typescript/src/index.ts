@@ -227,6 +227,8 @@ export type {
   LaunchPlan,
   LiveOut,
   OutcomeKind,
+  PlanReading,
+  PlanReadingWindow,
   ResourceBroker,
   ResourceRequest,
   RunHandle,

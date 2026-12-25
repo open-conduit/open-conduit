@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -955,6 +956,7 @@ type Result struct {
 	RetryAfter     bool             `json:"retry_after,omitempty"`
 	RetryResetAt   *time.Time       `json:"retry_reset_at,omitempty"`
 	Limit          *UsageLimit      `json:"limit,omitempty"`
+	Plan           *PlanUsage       `json:"plan,omitempty"`
 	Permanent      bool             `json:"permanent,omitempty"`
 	ConsumedInputs []string         `json:"consumed_inputs,omitempty"`
 	Workspace      *WorkspaceRecord `json:"workspace,omitempty"`
@@ -967,6 +969,50 @@ type UsageLimit struct {
 	Class    string     `json:"class,omitempty"`
 }
 
+// PlanUsage is how much of its account's plan a turn was told is used
+// (extension.PlanUsage).
+type PlanUsage struct {
+	ReadAt  time.Time    `json:"read_at"`
+	Windows []PlanWindow `json:"windows,omitempty"`
+}
+
+// PlanWindow is one limit of a plan and how much of it is used
+// (extension.PlanWindow).
+type PlanWindow struct {
+	ID            string     `json:"id"`
+	Name          string     `json:"name,omitempty"`
+	Class         string     `json:"class,omitempty"`
+	UsedPercent   *float64   `json:"used_percent,omitempty"`
+	ResetsAt      *time.Time `json:"resets_at,omitempty"`
+	LengthSeconds int64      `json:"length_seconds,omitempty"`
+}
+
+func fromPlanUsage(p *extension.PlanUsage) *PlanUsage {
+	if p == nil {
+		return nil
+	}
+	out := &PlanUsage{ReadAt: p.ReadAt}
+	for _, w := range p.Windows {
+		out.Windows = append(out.Windows, PlanWindow{ID: w.ID, Name: w.Name, Class: w.Class, UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt, LengthSeconds: int64(w.Length / time.Second)})
+	}
+	return out
+}
+
+func (p *PlanUsage) extension() *extension.PlanUsage {
+	if p == nil {
+		return nil
+	}
+	out := &extension.PlanUsage{ReadAt: p.ReadAt}
+	for _, w := range p.Windows {
+		x := extension.PlanWindow{ID: w.ID, Name: w.Name, Class: w.Class, UsedPercent: w.UsedPercent, ResetsAt: w.ResetsAt}
+		if w.LengthSeconds > 0 && w.LengthSeconds <= math.MaxInt64/int64(time.Second) {
+			x.Length = time.Duration(w.LengthSeconds) * time.Second
+		}
+		out.Windows = append(out.Windows, x)
+	}
+	return out
+}
+
 func FromResult(r extension.Result) Result {
 	out := Result{Outcome: FromOutcome(r.Outcome), Usage: Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: fromArtifacts(r.Artifacts), OutputError: r.OutputError}
 	if r.RetryHint != nil {
@@ -975,6 +1021,7 @@ func FromResult(r extension.Result) Result {
 	if r.Limit != nil {
 		out.Limit = &UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
 	}
+	out.Plan = fromPlanUsage(r.Plan)
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
 		out.ConsumedInputs = append(out.ConsumedInputs, string(id))
@@ -992,6 +1039,7 @@ func (r Result) Extension() extension.Result {
 	if r.Limit != nil {
 		out.Limit = &extension.UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
 	}
+	out.Plan = r.Plan.extension()
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
 		out.ConsumedInputs = append(out.ConsumedInputs, domain.ID(id))

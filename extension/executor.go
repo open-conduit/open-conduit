@@ -211,6 +211,10 @@ type Result struct {
 	// the account too. A hint beside it is for a host that knows no limits;
 	// one that does ignores it. Only failed outcomes may carry it.
 	Limit *UsageLimit `json:",omitempty"`
+	// Plan is how much of its account's plan the turn was told is used, nil
+	// when it wasn't told. Any outcome may carry it, and nothing in it is a
+	// reason to refuse the result.
+	Plan *PlanUsage `json:",omitempty"`
 	// Permanent says a failed outcome is one trying again cannot cure: the
 	// binding, its resource or the executor's own config is wrong, and the
 	// next attempt would fail the same way. Core arms no retry and spends the
