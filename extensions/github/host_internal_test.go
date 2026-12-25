@@ -150,6 +150,7 @@ func (emptyStore) Transact(_ context.Context, _ storage.Guard, fn func(storage.T
 }
 func (emptyTx) Get(string, string) ([]byte, error)           { return nil, storage.ErrNotFound }
 func (emptyTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
+func (emptyTx) Put(string, string, []byte) error             { return nil }
 
 // Each configure leaves registered the entries it names, and no other: one
 // removed, moved to another scope or pointed at another namespace is let go,

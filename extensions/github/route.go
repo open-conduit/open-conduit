@@ -485,8 +485,11 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 	if e.Revises {
 		return extension.Skip("another version of a comment already seen is not news")
 	}
-	if p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
-		return extension.Skip("a review with no text")
+	if p.bareReview() {
+		// An approval (observedReview), which asks nothing of the Work, so it
+		// is history: no turn starts for it and no merge waits on one. A skip
+		// wouldn't do, since the Wait of Work that is parked would take it.
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "an approval with no text"}
 	}
 	if p.wroteBy(in.Work.ID) {
 		return ownHistory("the agent's own comment", p.Agent.Work != "")

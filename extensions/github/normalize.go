@@ -498,6 +498,9 @@ type normalizer struct {
 	// accepted is the first of some deliveries the host has accepted, ""
 	// for none; nil when that can't be told (acceptedStanding).
 	accepted func(ctx context.Context, deliveries []string) (string, error)
+	// approvalsSince is the earliest an approval with no text is observed
+	// from (approvalsSince), zero for any.
+	approvalsSince time.Time
 	// unread are the items a scan page came to and could not read (skip).
 	unread []extension.UnreadItem
 }
@@ -1053,6 +1056,11 @@ func (n *normalizer) commentObservation(ctx context.Context, kind string, number
 		created = firstTime(c.SubmittedAt, c.CreatedAt)
 		p.CreatedAt, p.UpdatedAt, p.Edited = created, created, false
 		updated = created
+		if strings.TrimSpace(c.Body) == "" {
+			// An approval with no text is an item of its own, so text its
+			// author adds later is still the review's first and is heard.
+			item += "/approval"
+		}
 	case KindReviewComment:
 		// An inline comment is observed where it was made: commit_id and
 		// line follow the PR's head, so a push that moves the anchor would
@@ -1300,13 +1308,18 @@ func (n *normalizer) noChecksObservation(ctx context.Context, p rawPull, from st
 
 // observedReview reports whether a review is observed. A pending review is a
 // private draft. A dismissed one is feedback that no longer stands, and
-// dismissing it is not new feedback. A review without a body carries nothing
-// to read (its inline comments are observed on their own): GitHub creates one
-// around every inline comment and reply, including the agent's own, so
-// observing it would wake waits with nothing. Webhooks write the state in
-// lower case and the API in upper case.
-func observedReview(r rawComment) bool {
-	return r.ID != 0 && !strings.EqualFold(r.State, "PENDING") && !strings.EqualFold(r.State, "DISMISSED") && strings.TrimSpace(r.Body) != ""
+// dismissing it is not new feedback. An approval says something without any
+// text, so it is observed with none, from approvalsSince on. Any other review
+// without a body carries nothing to read (its inline comments are observed on
+// their own): GitHub creates one around every inline comment and reply,
+// including the agent's own, so observing it would wake waits with nothing.
+// Webhooks write the state in lower case and the API in upper case.
+func (n *normalizer) observedReview(r rawComment) bool {
+	if r.ID == 0 || strings.EqualFold(r.State, "PENDING") || strings.EqualFold(r.State, "DISMISSED") {
+		return false
+	}
+	return strings.TrimSpace(r.Body) != "" ||
+		strings.EqualFold(r.State, "APPROVED") && !firstTime(r.SubmittedAt, r.CreatedAt).Before(n.approvalsSince)
 }
 
 // reviewObservations normalizes a PR's observed reviews (observedReview).
@@ -1321,7 +1334,7 @@ func (n *normalizer) reviewObservations(ctx context.Context, p rawPull) ([]exten
 	}
 	var out []extension.Observation
 	for _, r := range reviews {
-		if !observedReview(r) {
+		if !n.observedReview(r) {
 			continue
 		}
 		o, err := n.commentObservation(ctx, KindReview, p.Number, r, key)

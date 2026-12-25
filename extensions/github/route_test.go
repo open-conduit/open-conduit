@@ -208,8 +208,10 @@ func TestRouteInputSelection(t *testing.T) {
 	if !comment(gh.TypeCommentAgent, gh.CommentPayload{Author: "bot", Kind: gh.KindIssue, Body: "I'm doing the header", Agent: &gh.Agent{Work: "work/9"}}) {
 		t.Fatal("another agent's comment not delivered")
 	}
-	if comment(gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: "APPROVED"}) {
-		t.Fatal("empty review delivered (only reviews with a body are input)")
+	// An approval with no text is history too, never input: a skip would let
+	// a parked Work's wait take it.
+	if d := match(t, scope, event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: "APPROVED"}), work); !d.Match || d.Deliver != extension.DeliverNone {
+		t.Fatalf("an approval with no text: %+v", d)
 	}
 	if !comment(gh.TypeCommentHuman, gh.CommentPayload{Author: "alice", Kind: gh.KindReview, State: "CHANGES_REQUESTED", Body: "rename"}) {
 		t.Fatal("review with body not delivered")

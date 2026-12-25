@@ -317,7 +317,7 @@ func (h *HoldExecutorImpl) decide(ctx context.Context, tb ToolbeltClient, r exte
 	woken := r.Trigger.Type == TypeDependencyMet || r.Trigger.Type == "core.wait.timeout"
 	var why string
 	if woken && r.Trigger.Type == TypeDependencyMet {
-		why = heldWake(r.Trigger)
+		why = heldWake(r.Trigger, nil)
 	} else {
 		res, err := call(ctx, tb, OpHoldStatus, map[string]any{})
 		if err != nil {
@@ -378,8 +378,9 @@ func (h *HoldExecutorImpl) decide(ctx context.Context, tb ToolbeltClient, r exte
 // label off.
 const unscheduledWhy = "The scheduled label was taken off this issue, so it starts now."
 
-// heldWake is the wording for a held issue whose condition happened.
-func heldWake(alias domain.Event) string {
+// heldWake is the wording for a held issue whose condition happened. review is
+// the review that met it, nil for anything else.
+func heldWake(alias domain.Event, review *CommentPayload) string {
 	var p struct {
 		SourceType string `json:"source_type"`
 		Label      string `json:"label"`
@@ -389,7 +390,7 @@ func heldWake(alias domain.Event) string {
 		return unscheduledWhy
 	}
 	if c, err := ParseCond(p.Label); err == nil {
-		return fmt.Sprintf("This issue was held, waiting for %s. That has happened: %s.", c.Describe(), c.Happened(p.SourceType))
+		return fmt.Sprintf("This issue was held, waiting for %s. That has happened: %s.", c.Describe(), happened(c, p.SourceType, review))
 	}
 	return "This issue was held, and what it waited for has happened."
 }

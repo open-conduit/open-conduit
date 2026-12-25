@@ -1781,7 +1781,8 @@ func (s *Server) PullHook(action string, n int) []byte {
 	return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": pr, "number": n})
 }
 
-// ReviewHook is a `pull_request_review` delivery body (lowercase state, as sent).
+// ReviewHook is a `pull_request_review` delivery body (lowercase state, and
+// null for no text, as sent).
 func (s *Server) ReviewHook(action string, n int, id int64) []byte {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1789,6 +1790,9 @@ func (s *Server) ReviewHook(action string, n int, id int64) []byte {
 		if r.ID == id {
 			rj := reviewJSON(r, s.web(n))
 			rj["state"] = strings.ToLower(r.State)
+			if r.Body == "" {
+				rj["body"] = nil
+			}
 			return mustJSON(map[string]any{"action": action, "repository": s.repository(), "pull_request": s.pullJSON(n), "review": rj})
 		}
 	}

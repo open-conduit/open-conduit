@@ -86,27 +86,50 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		}
 		return fmt.Sprintf("### Claimed by hand\nYour operator claimed issue #%d for you, whatever its labels; `call %s` shows it.", n, OpContext), true
 	case TypeDependencyMet:
-		var p struct {
-			SourceType string `json:"source_type"`
-			Label      string `json:"label"`
-		}
-		_ = json.Unmarshal(e.Data.Data, &p)
-		if p.Label == peerLabel {
-			return "### What you were waiting for\nAnother agent commented while you waited; its comment is with this turn. What you were waiting for may not have happened yet.", true
-		}
-		c, err := ParseCond(p.Label)
-		if err != nil {
-			return "### What you were waiting for\nWhat you were waiting for has happened.", true
-		}
-		return fmt.Sprintf("### What you were waiting for\nYou were waiting for %s. That has happened: %s. Anything else you were waiting for may not have.", c.Describe(), c.Happened(p.SourceType)), true
+		return renderMet(e, nil), true
 	case "core.wait.timeout":
 		return "### What you were waiting for\nIt is now past the latest time you said to wait until, and none of what you waited for has happened.", true
 	case TypeHoldReleased:
 		var p ReleasedPayload
 		_ = json.Unmarshal(e.Data.Data, &p)
-		return "### What you were waiting for\n" + strings.TrimSpace(p.Why), true
+		return renderReleased(p.Why), true
 	}
 	return "", false
+}
+
+// renderMet renders a TypeDependencyMet Event, the end of a wait. review is
+// the review that met it, nil for anything else.
+func renderMet(e domain.Event, review *CommentPayload) string {
+	var p struct {
+		SourceType string `json:"source_type"`
+		Label      string `json:"label"`
+	}
+	_ = json.Unmarshal(e.Data.Data, &p)
+	if p.Label == peerLabel {
+		return "### What you were waiting for\nAnother agent commented while you waited; its comment is with this turn. What you were waiting for may not have happened yet."
+	}
+	c, err := ParseCond(p.Label)
+	if err != nil {
+		return "### What you were waiting for\nWhat you were waiting for has happened."
+	}
+	return fmt.Sprintf("### What you were waiting for\nYou were waiting for %s. That has happened: %s. Anything else you were waiting for may not have.", c.Describe(), happened(c, p.SourceType, review))
+}
+
+func renderReleased(why string) string {
+	return "### What you were waiting for\n" + strings.TrimSpace(why)
+}
+
+// happened is Cond.Happened, and for a condition a review met, who gave the
+// review and what they decided.
+func happened(c Cond, sourceType string, review *CommentPayload) string {
+	if review == nil {
+		return c.Happened(sourceType)
+	}
+	s := review.Author + " " + commented(*review)
+	if c.Project != "" {
+		s += " in " + c.Project
+	}
+	return s
 }
 
 // missingFact follows the required checks that never reported.

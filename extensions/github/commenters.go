@@ -58,6 +58,12 @@ func (p CommentPayload) wroteBy(work domain.ID) bool {
 	return p.Agent != nil && (p.Standing == StandingConnection || p.Standing == "") && (p.Agent.Work == "" || p.Agent.Work == string(work))
 }
 
+// bareReview reports whether the comment is a review nobody wrote anything
+// in. An agent's still carries its mark, which GitHub doesn't show.
+func (p CommentPayload) bareReview() bool {
+	return p.Kind == KindReview && shown(p.Body) == ""
+}
+
 // standing is what an account is to a repository, as admission reads it
 // (Settings.authorRefusal).
 type standing struct {

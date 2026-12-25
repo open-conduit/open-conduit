@@ -141,7 +141,10 @@ Push and reconcile normalize the same way, so a change seen by both is [one Even
   An inline comment is observed on the commit it was made on, and a review carries no commit, because GitHub moves both when the PR's head moves.
 - **A review is news once.**
   An edited review is marked as such and not delivered again, and a dismissed one isn't observed.
-  Nor is a review without a body, since GitHub wraps every inline comment in one.
+- **An approval counts without any text.**
+  It ends a wait on `pr:N:commented`.
+  For the Work that owns the PR or its issue it is history, not input, so it starts no turn and holds up no merge.
+  Any other review without text isn't observed, since GitHub wraps every inline comment in one.
 - **One conflicting head is one Event**, however often its base moves.
   A PR that is only behind its base isn't reported.
 

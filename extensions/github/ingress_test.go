@@ -259,27 +259,51 @@ func TestCheckNamingNoPullIsObservedForItsPull(t *testing.T) {
 	}
 }
 
-// A review with no body (GitHub wraps every inline comment and reply in one,
-// the agent's own replies included) is observed by neither push nor
-// reconcile: on the real sandbox (03-06) it was classified human and woke a
-// waiting agent after each of its own replies, a wake loop. Only reviews
-// with a body are observed.
-func TestEmptyReviewIsNotObserved(t *testing.T) {
+// Of the reviews with no body only an approval is observed, the same way by
+// push and reconcile (#1412). GitHub wraps every inline comment and reply in
+// one, the agent's own replies included: on the real sandbox (03-06) it was
+// classified human and woke a waiting agent after each of its own replies, a
+// wake loop.
+func TestOfBodilessReviewsOnlyAnApprovalIsObserved(t *testing.T) {
 	f := newFixture(t, "")
 	fk := f.fake
 	fk.OpenIssue("Header", "wobbles", alice, "bug")
 	pr := fk.OpenPull("Blue header", "Closes #1", "feature/blue", "sha1", alice)
-	empty := fk.AddReview(pr, alice, "COMMENTED", "")
-	approved := fk.AddReview(pr, alice, "APPROVED", "  ")
-	scanned := f.scan(t)
-	for _, id := range []int64{empty, approved} {
-		item := "pr/" + strconv.Itoa(pr) + "/review/" + strconv.FormatInt(id, 10)
-		if _, ok := scanned[item]; ok {
-			t.Fatalf("reconcile observed the bodiless review %s", item)
-		}
-		if res := f.push(t, "pull_request_review", "d-empty-"+strconv.FormatInt(id, 10), fk.ReviewHook("submitted", pr, id)); len(res.Observations) != 0 {
-			t.Fatalf("push observed the bodiless review %s: %+v", item, res.Observations)
-		}
+	dismissed := fk.AddReview(pr, alice, "APPROVED", "")
+	fk.DismissReview(pr, dismissed)
+	for name, tc := range map[string]struct {
+		id       int64
+		observed bool
+	}{
+		"approval":            {fk.AddReview(pr, alice, "APPROVED", ""), true},
+		"approval of spaces":  {fk.AddReview(pr, alice, "APPROVED", "  "), true},
+		"around a comment":    {fk.AddReview(pr, alice, "COMMENTED", ""), false},
+		"changes, no summary": {fk.AddReview(pr, alice, "CHANGES_REQUESTED", ""), false},
+		"pending":             {fk.AddReview(pr, alice, "PENDING", ""), false},
+		"dismissed approval":  {dismissed, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var scanned []extension.Observation
+			for _, o := range f.scan(t) {
+				if o.Event.Data.Schema == gh.SchemaComment && payload[gh.CommentPayload](t, o).ID == tc.id {
+					scanned = append(scanned, o)
+				}
+			}
+			pushed := f.push(t, "pull_request_review", "d-"+strconv.FormatInt(tc.id, 10), fk.ReviewHook("submitted", pr, tc.id)).Observations
+			if !tc.observed {
+				if len(scanned)+len(pushed) != 0 {
+					t.Fatalf("observed: scan %+v, push %+v", scanned, pushed)
+				}
+				return
+			}
+			if len(scanned) != 1 || len(pushed) != 1 {
+				t.Fatalf("scan observed %d and push %d, want 1 each", len(scanned), len(pushed))
+			}
+			sameIdentity(t, name, pushed[0], scanned[0])
+			if p := payload[gh.CommentPayload](t, pushed[0]); p.State != "APPROVED" || p.Author != "alice" {
+				t.Fatalf("payload %+v", p)
+			}
+		})
 	}
 }
 
