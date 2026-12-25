@@ -65,8 +65,8 @@ func unroutedFor(tx storage.Tx, w domain.Work) ([]domain.AcceptedEvent, error) {
 	}
 	var out []domain.AcceptedEvent
 	for _, a := range events {
-		owner, e := routeOwner(tx, a.Event)
-		if e != nil && !errors.Is(e, storage.ErrNotFound) {
+		owner, e := inputOwner(tx, a)
+		if e != nil && !routeIdentityConflict(e) && !errors.Is(e, storage.ErrNotFound) {
 			return nil, e
 		}
 		if owner.ID == w.ID {

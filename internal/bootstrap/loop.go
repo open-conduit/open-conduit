@@ -469,11 +469,14 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 		}
 		d.clear("route", "")
 		for _, p := range page.Items {
-			if p.Diagnostic != "" {
+			scheduled := runtime.SchedulerEvent(p.Event.Event)
+			// Routing settles an Event whose names disagree, so it doesn't
+			// hold the Work it names.
+			if p.Diagnostic != "" && (scheduled || p.Diagnostic != runtime.DiagnosticIdentityConflict) {
 				d.report("route", p.Event.Event.ID, p.Diagnostic)
 				continue
 			}
-			if runtime.SchedulerEvent(p.Event.Event) {
+			if scheduled {
 				continue
 			}
 			d.routeEvent(ctx, c, p.Event.Event.ID)

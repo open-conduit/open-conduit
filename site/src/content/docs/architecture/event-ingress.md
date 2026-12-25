@@ -18,8 +18,10 @@ Every push, reconcile page, timer firing and toolbelt emission is accepted the s
   Its identity is its source and delivery ID.
   The same identity with different content is refused.
 - **An Event's Scope is fixed at acceptance.**
-  The Work, Execution, correlation and Scope an Event names must agree.
-  One that belongs to no Scope, or whose identities conflict, stays visible for diagnosis and doesn't hold up other Events.
+  The Work, Execution, correlation and Scope an Event names must agree, and a key that no Work owns doesn't agree with a Work named beside it.
+  An Event whose names disagree is refused, and one already in the store is routed as `failed` with the reason.
+  One that belongs to no Scope stays visible for diagnosis.
+  Neither holds up other Events.
 
 **Webhook delivery IDs are not signed.**
 GitHub, Linear and Bitbucket send the delivery ID in a header their signature doesn't cover, so someone who captured a signed delivery can send it again under a fresh ID.

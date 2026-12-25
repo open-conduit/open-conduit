@@ -53,7 +53,25 @@ func (r *Runtime) tx(lease *domain.LeaseRef, fn func(storage.Tx) error) error {
 	return r.store.Transact(context.Background(), storage.Guard{Now: r.clock.Now(), Lease: lease}, fn)
 }
 func (r *Runtime) Accept(e domain.Event) error {
-	return r.tx(nil, func(tx storage.Tx) error { _, _, err := tx.AcceptEvent(e); return err })
+	return r.tx(nil, func(tx storage.Tx) error {
+		if err := agrees(tx, e); err != nil {
+			return err
+		}
+		_, _, err := tx.AcceptEvent(e)
+		return err
+	})
+}
+
+// agrees refuses an Event whose Work doesn't own its key.
+func agrees(tx storage.Tx, e domain.Event) error {
+	if e.WorkID == "" || e.CorrelationKey == nil {
+		return nil
+	}
+	w, err := tx.WorkByCorrelation(*e.CorrelationKey)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && w.ID != e.WorkID {
+		return storage.ErrConflict
+	}
+	return err
 }
 func owner(tx storage.Tx, e domain.Event) (domain.Work, error) {
 	if e.WorkID != "" {
@@ -83,6 +101,15 @@ func (r *Runtime) Route(id domain.ID) error {
 		a, err := tx.Event(id)
 		if err != nil {
 			return err
+		}
+		if !a.Routed {
+			if err = agrees(tx, a.Event); errors.Is(err, storage.ErrConflict) {
+				// It is input to no Work, so it must hold none up.
+				a.Routed, err = true, tx.MarkRouted(id, "", "failed")
+			}
+			if err != nil {
+				return err
+			}
 		}
 		input.Event = a
 		input.Scope, err = tx.Scope("scope")
@@ -150,12 +177,6 @@ func (r *Runtime) Route(id domain.ID) error {
 			}
 		} else if err != nil {
 			return err
-		}
-		if a.Event.WorkID != "" && a.Event.CorrelationKey != nil {
-			correlated, err := tx.WorkByCorrelation(*a.Event.CorrelationKey)
-			if err != nil || correlated.ID != w.ID {
-				return storage.ErrInvalid
-			}
 		}
 		if w.State.Terminal() {
 			if !decision.Successor || input.Work == nil || input.Work.ID != w.ID {
@@ -437,7 +458,8 @@ func (r *Runtime) wake(tx storage.Tx, id domain.ID) error {
 	}
 	for _, a := range events {
 		// A match that only attached the Event (DeliverNone) made it no input.
-		if a.Disposition == extension.DispositionAttach {
+		// Nor is one whose Work and key disagree (failed).
+		if a.Disposition == extension.DispositionAttach || a.Disposition == "failed" {
 			continue
 		}
 		if matches(w, a) || waking[a.Event.ID] && a.Sequence > w.AfterSequence || timer.ID != "" && a.Event.ID == timer.Event.ID {
