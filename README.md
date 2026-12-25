@@ -4,7 +4,7 @@
 
 ***Open Conduit builds itself.*** Its own issues are worked by Open Conduit agents: they post the start comment, open the pull request, fix the red checks and answer the reviews. Of the 508 pull requests merged into this repository by 29 November 2026, 489 came from an agent's `agent/issue-N` branch ([see them](https://github.com/open-conduit/open-conduit/pulls?q=is%3Apr+is%3Amerged+head%3Aagent%2F)).
 
-Most agent tools fire once per trigger: an issue is assigned, a job runs, and if the pull request goes red an hour later the next comment starts from scratch. Open Conduit keeps the work, not the run. Three things set it apart:
+An agent's run ends long before the work does: the pull request goes red an hour later, or a reviewer asks for a change the next day. Open Conduit keeps the work, not the run. Three things set it apart:
 
 - **Durable, not fire-and-forget.** Every event is recorded before anything acts on it. Work parks for hours or days and wakes on the merge, the CI result or the reply it is waiting for, even after a restart. A failed attempt is retried; it doesn't fail the Work.
 - **Any executor.** An Execution is one attempt to move Work forward, through whichever executor its binding names. Agents run on Claude Code or the Codex CLI (each a bundled package, like any you could write), with Anthropic's, OpenAI's or another provider's models, and Work that needs only the toolbelt runs on any OpenAI-compatible model; a shell command runs with the same history, retries and timeouts; a person can answer an agent's private question or take over its session. Extensions can add other executors.
@@ -16,7 +16,7 @@ And around those:
 - **It improves itself.** Agents report what trips them up and log the corrections they are given. A daily triage turns the reports into fixes, and a sweep folds the corrections into your project's rules.
 - **Runs where you want it.** Run it yourself, or use [Open Conduit Cloud](https://openconduit.net/deployment/cloud/). On your own machine it is one daemon that uses your CLI and keyring logins. For a team it runs on a server, with a credential and a role for each person and the web view behind your own sign-in ([Share it with a team](https://open-conduit.github.io/open-conduit/guides/team/)). Its image runs on Kubernetes, ECS or Nomad ([Run it on a cluster](https://open-conduit.github.io/open-conduit/guides/headless/)), and on PostgreSQL a standby on another host takes over when the active daemon goes ([Standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/)). No credential ever sits in the config.
 
-[How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Copilot's coding agent, Claude Code GitHub Actions, Devin, OpenHands, Temporal and n8n.
+[How it compares](https://open-conduit.github.io/open-conduit/start/compare/) sets it beside Copilot, Grok Build Cloud Agents, Codex Cloud, Claude Code in the cloud and in GitHub Actions, Devin, OpenHands, Temporal and n8n.
 
 ## Why it exists
 
