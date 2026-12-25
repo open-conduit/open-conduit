@@ -566,6 +566,21 @@ func TestWeakenedLifecycleIsRejected(t *testing.T) {
 		name: "integrity_check_passes_anything", failing: "integrity_check_finds_corruption", want: "passed damaged state",
 		backend: weakened{Backend: sqlite.Backend, wrap: func(db storage.Database) storage.Database { return unchecked{db} }},
 	}, {
+		// Restore drops the escapes it finds in a timer's payload.
+		name: "restore_drops_an_escaped_nul", failing: "escaped_payloads_pass_the_check_and_restore", want: "the restored timer's payload",
+		backend: weakened{Backend: sqlite.Backend, restore: func(ctx context.Context, snapshot, destination string, now time.Time) error {
+			if err := sqlite.Backend.Restore(ctx, snapshot, destination, now); err != nil {
+				return err
+			}
+			db, err := existing(destination)
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			_, err = db.Exec(`UPDATE timers SET record=CAST(replace(CAST(record AS TEXT),'\u0000','') AS BLOB)`)
+			return err
+		}},
+	}, {
 		// The backend says nothing about its recovery point.
 		name: "recovery_point_unstated", failing: "states_its_recovery_point", want: "doesn't state",
 		backend: silent{sqlite.Backend},

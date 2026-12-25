@@ -48,7 +48,7 @@ func fillExecutions(ctx context.Context, tx *sql.Tx) error {
 	for {
 		var ids, states []string
 		var created []int64
-		if err := eachExecution(ctx, tx, `SELECT id, record FROM executions WHERE id>$1 ORDER BY id LIMIT $2`, []any{after, executionsPerFill}, func(rows *sql.Rows) error {
+		if err := eachRow(ctx, tx, `SELECT id, record FROM executions WHERE id>$1 ORDER BY id LIMIT $2`, []any{after, executionsPerFill}, func(rows *sql.Rows) error {
 			var id string
 			var b []byte
 			if err := rows.Scan(&id, &b); err != nil {
@@ -84,7 +84,7 @@ func checkExecutions(ctx context.Context, tx *sql.Tx, schema string) error {
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=$1 AND table_name='executions' AND column_name='created_at')`, schema).Scan(&present); err != nil || !present {
 		return mapError(err)
 	}
-	return eachExecution(ctx, tx, `SELECT x.id, x.scope_id IS NOT DISTINCT FROM w.scope_id, x.state, x.created_at, x.record FROM executions x JOIN works w ON w.id=x.work_id`, nil, func(rows *sql.Rows) error {
+	return eachRow(ctx, tx, `SELECT x.id, x.scope_id IS NOT DISTINCT FROM w.scope_id, x.state, x.created_at, x.record FROM executions x JOIN works w ON w.id=x.work_id`, nil, func(rows *sql.Rows) error {
 		var id string
 		var scoped bool
 		var state sql.NullString
@@ -104,7 +104,8 @@ func checkExecutions(ctx context.Context, tx *sql.Tx, schema string) error {
 	})
 }
 
-func eachExecution(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(*sql.Rows) error) error {
+// eachRow runs query and hands fn each row as the server sends it.
+func eachRow(ctx context.Context, tx *sql.Tx, query string, args []any, fn func(*sql.Rows) error) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return mapError(err)

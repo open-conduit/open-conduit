@@ -96,6 +96,7 @@ func LifecycleCases() []LifecycleCase {
 		{"restore_fences_every_lease", restoreFences},
 		{"fence_ends_live_lease_authority", fenceInPlace},
 		{"integrity_check_finds_corruption", integrityCheck},
+		{"escaped_payloads_pass_the_check_and_restore", escapedPayloads},
 		{"states_its_recovery_point", statesRecoveryPoint},
 		{"instance_lease_admits_one_holder", instanceOneHolder},
 		{"instance_takeover_fences_the_old_holder", instanceTakeover},
@@ -1164,6 +1165,80 @@ func statesRecoveryPoint(t *testing.T, h LifecycleHarness) error {
 		return fmt.Errorf("the backend stated an invalid recovery point: %+v", point)
 	}
 	return nil
+}
+
+// escapedPayloads: a payload is any JSON, so it may escape a NUL byte or half
+// of a surrogate pair, which some servers' own JSON functions refuse. State a
+// backend took such payloads into passes its integrity check, and a snapshot
+// of it restores with them as they were (#1574).
+func escapedPayloads(t *testing.T, h LifecycleHarness) error {
+	ctx, c := context.Background(), NewClock()
+	location, err := openSeeded(t, h)
+	if err != nil {
+		return err
+	}
+	db, err := h.Backend.Open(ctx, location)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	payloads := map[domain.ID]domain.Payload{
+		"nul":  {Schema: "test.escaped.v1", Data: []byte(`{"text":"a\u0000b"}`)},
+		"half": {Schema: "test.escaped.v1", Data: []byte(`{"text":"a\ud800b"}`)},
+	}
+	if err := transact(db, c, func(tx storage.Tx) error {
+		for id, p := range payloads {
+			e := event(id, c.Now())
+			e.Data = p
+			if _, _, err := tx.AcceptEvent(e); err != nil {
+				return fmt.Errorf("an Event's payload %s: %w", p.Data, err)
+			}
+			if err := tx.PutWork(domain.Work{ID: id, Kind: "test.objective", ScopeID: "scope", State: domain.WorkReady, Context: p}, 0); err != nil {
+				return fmt.Errorf("a Work's payload %s: %w", p.Data, err)
+			}
+			fires := event(id+"-fires", c.Now())
+			fires.Data = p
+			if err := tx.PutTimer(domain.Timer{ID: id, FireAt: c.Now().Add(time.Hour), Event: fires}, 0); err != nil {
+				return fmt.Errorf("a timer's payload %s: %w", p.Data, err)
+			}
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := db.IntegrityCheck(ctx); err != nil {
+		return fmt.Errorf("state holding escaped payloads failed its integrity check: %w", err)
+	}
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	if err := db.Snapshot(ctx, snapshot, nil); err != nil {
+		return fmt.Errorf("snapshot of escaped payloads: %w", err)
+	}
+	destination := h.Location(t, t.TempDir())
+	if err := h.Backend.Restore(ctx, snapshot, destination, lifecycleNow); err != nil {
+		return fmt.Errorf("restore of escaped payloads: %w", err)
+	}
+	restored, err := h.Backend.Open(ctx, destination)
+	if err != nil {
+		return fmt.Errorf("open restored state: %w", err)
+	}
+	defer restored.Close()
+	if err := restored.IntegrityCheck(ctx); err != nil {
+		return fmt.Errorf("restored state holding escaped payloads failed its integrity check: %w", err)
+	}
+	return restored.View(ctx, func(tx storage.Tx) error {
+		for id, p := range payloads {
+			if a, err := tx.Event(id); err != nil || !bytes.Equal(a.Event.Data.Data, p.Data) {
+				return fmt.Errorf("the restored Event's payload is %s, %v; want %s", a.Event.Data.Data, err, p.Data)
+			}
+			if w, err := tx.Work(id); err != nil || !bytes.Equal(w.Context.Data, p.Data) {
+				return fmt.Errorf("the restored Work's payload is %s, %v; want %s", w.Context.Data, err, p.Data)
+			}
+			if tm, err := tx.Timer(id); err != nil || !bytes.Equal(tm.Event.Data.Data, p.Data) {
+				return fmt.Errorf("the restored timer's payload is %s, %v; want %s", tm.Event.Data.Data, err, p.Data)
+			}
+		}
+		return nil
+	})
 }
 
 // integrityCheck: healthy state passes, and once the state is damaged

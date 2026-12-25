@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -207,6 +208,33 @@ type unchecked struct{ storage.Database }
 
 func (unchecked) IntegrityCheck(context.Context) error { return nil }
 
+// serverParses has the server parse each timer's record as JSON in its
+// integrity check, as the store's own once did.
+type serverParses struct{ storage.Backend }
+
+func (b serverParses) Open(ctx context.Context, location string) (storage.Database, error) {
+	db, err := b.Backend.Open(ctx, location)
+	if err != nil {
+		return nil, err
+	}
+	return parsedByServer{db, location}, nil
+}
+
+type parsedByServer struct {
+	storage.Database
+	location string
+}
+
+func (p parsedByServer) IntegrityCheck(ctx context.Context) error {
+	db, err := sql.Open("pgx", p.location)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var n int
+	return errors.Join(p.Database.IntegrityCheck(ctx), db.QueryRowContext(ctx, "SELECT count(convert_from(record, 'UTF8')::jsonb->>'Revision') FROM timers").Scan(&n))
+}
+
 func store(db storage.Database) *postgres.Store { return db.(*postgres.Store) }
 
 func TestWeakenedPostgresLifecycleIsRejected(t *testing.T) {
@@ -234,6 +262,10 @@ func TestWeakenedPostgresLifecycleIsRejected(t *testing.T) {
 		// The integrity check trusts the rows it doesn't read.
 		name: "integrity_check_passes_anything", failing: "integrity_check_finds_corruption", want: "passed damaged state",
 		backend: weakened{Backend: postgres.Backend, wrap: func(db storage.Database) storage.Database { return unchecked{db} }},
+	}, {
+		// The integrity check has the server parse the records.
+		name: "integrity_check_parses_on_the_server", failing: "escaped_payloads_pass_the_check_and_restore", want: "holding escaped payloads failed its integrity check",
+		backend: serverParses{postgres.Backend},
 	}}
 	for _, control := range controls {
 		t.Run(control.name, func(t *testing.T) {

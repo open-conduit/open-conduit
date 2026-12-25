@@ -205,10 +205,11 @@ func identifierText(s storage.Store) error {
 	}
 
 	// Free text keeps every byte, a NUL and bytes that aren't UTF-8 among
-	// them where its encoding can carry them.
+	// them where its encoding can carry them. A payload is JSON, which can
+	// escape a NUL and half of a surrogate pair.
 	const name, title = "scope\x00name", "title\x00here"
 	key, value := "key\x00\xff", []byte("value\x00\xff")
-	data := []byte(`{"text":"a\u0000b"}`)
+	data := []byte(`{"text":"a\u0000b","half":"\ud800"}`)
 	if err := transact(s, c, func(tx storage.Tx) error {
 		if err := tx.PutScope(domain.Scope{ID: "free", Name: name}, 0); err != nil {
 			return fmt.Errorf("free text: a scope name with a NUL: %w", err)
@@ -220,6 +221,11 @@ func identifierText(s storage.Store) error {
 		e.Data = domain.Payload{Schema: "test.free.v1", Data: data}
 		if _, _, err := tx.AcceptEvent(e); err != nil {
 			return fmt.Errorf("free text: a payload with a NUL: %w", err)
+		}
+		fires := event("free-fires", c.Now())
+		fires.Data = e.Data
+		if err := tx.PutTimer(domain.Timer{ID: "free", FireAt: c.Now().Add(time.Hour), Event: fires}, 0); err != nil {
+			return fmt.Errorf("free text: a timer's payload with a NUL: %w", err)
 		}
 		if err := tx.Put("test.kv", key, value); err != nil {
 			return fmt.Errorf("free text: a KV key and value with a NUL and bytes that aren't UTF-8: %w", err)
@@ -237,6 +243,9 @@ func identifierText(s storage.Store) error {
 		}
 		if a, err := tx.Event("free"); err != nil || !bytes.Equal(a.Event.Data.Data, data) {
 			return fmt.Errorf("free text: payload %s, %v; want %s", a.Event.Data.Data, err, data)
+		}
+		if tm, err := tx.Timer("free"); err != nil || !bytes.Equal(tm.Event.Data.Data, data) {
+			return fmt.Errorf("free text: a timer's payload %s, %v; want %s", tm.Event.Data.Data, err, data)
 		}
 		if v, err := tx.Get("test.kv", key); err != nil || !bytes.Equal(v, value) {
 			return fmt.Errorf("free text: KV value %q, %v; want %q", v, err, value)
