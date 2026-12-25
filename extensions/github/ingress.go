@@ -87,10 +87,12 @@ type IngressOptions struct {
 	// delivers one delivery to every entry of its repository, and their
 	// read-backs are the same calls on the same connection.
 	Memo func(delivery string) *memo
-	// Commenters, when set, is told what the author of each new comment is
-	// to the repository, recorded in Store before the comment is returned.
-	Commenters *Commenters
-	Store      storage.Store
+	// Store, when set, is where the entry's current config, what the host
+	// has accepted and the Work a PR's issue has are read.
+	Store storage.Store
+	// Accounts tells the accounts of this daemon's connections (nil: the
+	// client's own is the only one).
+	Accounts AccountsFunc
 }
 
 // Ingress is one repository's (push, reconcile) pair.
@@ -201,16 +203,16 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 			m = shared
 		}
 	}
-	n := &normalizer{s: g.s, c: g.c, m: m, received: received}
+	n, err := g.normalizer(ctx, m, received)
+	if err != nil {
+		return out, err
+	}
 	obs, err := g.pushObservations(ctx, n, env.Event, p)
 	if err == nil {
 		obs, err = g.settleReviews(ctx, n, obs)
 	}
 	if err == nil {
 		obs, err = n.withCopies(obs)
-	}
-	if err == nil {
-		err = g.recordCommenters(ctx, n)
 	}
 	if err != nil {
 		return extension.PushResult{}, err
@@ -223,22 +225,42 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 	return out, nil
 }
 
-// learnCommenters looks at the authors of the comments n just observed,
-// within the page loop that counts the permission reads it makes.
-func (g *Ingress) learnCommenters(ctx context.Context, n *normalizer) error {
-	if g.o.Commenters == nil || g.o.Store == nil {
-		return nil
+// normalizer is one for a delivery or a page. Who is admitted follows the
+// config as it is now, as it does for the routes, and not as it was when the
+// entry was registered.
+func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (*normalizer, error) {
+	n := &normalizer{s: g.s, c: g.c, m: m, received: received, accounts: g.o.Accounts}
+	if g.o.Store == nil {
+		return n, nil
 	}
-	return g.o.Commenters.learn(ctx, g.o.Store, g.now(), n)
-}
-
-// recordCommenters records the authors of the comments n observed, before
-// the host can accept them (Commenters).
-func (g *Ingress) recordCommenters(ctx context.Context, n *normalizer) error {
-	if g.o.Commenters == nil || g.o.Store == nil {
-		return nil
+	current, ok, err := currentSettings(ctx, g.o.Store, g.now(), g.s)
+	if err != nil {
+		return nil, err
 	}
-	return g.o.Commenters.record(ctx, g.o.Store, g.now(), n)
+	if ok {
+		n.s = g.s.admittedBy(current)
+	}
+	n.named = func(ctx context.Context, key domain.CorrelationKey) ([]string, error) {
+		return authorsNamedFor(ctx, g.o.Store, g.now(), key)
+	}
+	n.accepted = func(ctx context.Context, deliveries []string) (found string, err error) {
+		err = storage.View(ctx, g.o.Store, g.now(), func(tx storage.Tx) error {
+			found = ""
+			for _, d := range deliveries {
+				_, err := tx.EventByDelivery(n.s.Namespace, d)
+				if err == nil {
+					found = d
+					return nil
+				}
+				if !errors.Is(err, storage.ErrNotFound) {
+					return err
+				}
+			}
+			return nil
+		})
+		return found, err
+	}
+	return n, nil
 }
 
 func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event string, p webhookPayload) ([]extension.Observation, error) {
@@ -295,7 +317,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		}
 		review := *p.Review
 		review.State = strings.ToUpper(review.State)
-		return one(n.commentObservation(KindReview, p.PullRequest.Number, review, key))
+		return one(n.commentObservation(ctx, KindReview, p.PullRequest.Number, review, key))
 	case "pull_request_review_comment":
 		if p.PullRequest == nil || p.Comment == nil || p.Action == "deleted" {
 			return nil, nil
@@ -600,11 +622,11 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		// An exhausted partial page discards staging; the next scan starts afresh.
 		return extension.Snapshot{ScanID: id}, nil
 	}
-	n := &normalizer{s: g.s, c: g.c, m: m, received: now}
-	snap, err := g.scanPage(ctx, n, c, horizon)
-	if err == nil {
-		err = g.recordCommenters(ctx, n)
+	n, err := g.normalizer(ctx, m, now)
+	if err != nil {
+		return extension.Snapshot{}, err
 	}
+	snap, err := g.scanPage(ctx, n, c, horizon)
 	if err != nil {
 		return extension.Snapshot{}, scanFailure(err)
 	}
@@ -802,9 +824,6 @@ func (g *Ingress) pullsPage(ctx context.Context, n *normalizer, c cursor, horizo
 		if err != nil && !n.skip(item+"/review", err) {
 			return nil, 0, false, 0, err
 		}
-		if err := g.learnCommenters(ctx, n); err != nil {
-			return nil, 0, false, 0, err
-		}
 		b.units += n.permissionReads() - reads
 		out = append(out, reviews...)
 		checks, ok, err := n.checksForPull(ctx, p)
@@ -865,6 +884,7 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 			break
 		}
 		cm := items[i]
+		reads := n.permissionReads()
 		var o extension.Observation
 		var item string
 		if c.phase == phaseReviewComments {
@@ -894,17 +914,13 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 				o, err = n.conversationComment(ctx, parent, cm)
 			}
 		}
+		b.units += n.permissionReads() - reads
 		if errors.Is(err, errGone) || err != nil && n.skip(item, err) {
 			continue
-		}
-		reads := n.permissionReads()
-		if err == nil {
-			err = g.learnCommenters(ctx, n)
 		}
 		if err != nil {
 			return nil, 0, false, 0, err
 		}
-		b.units += n.permissionReads() - reads
 		out = append(out, o)
 	}
 	return out, len(items), more, i, nil

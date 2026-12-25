@@ -13,7 +13,7 @@ import (
 )
 
 func testThread(body string, comments ...string) *thread {
-	t := &thread{op: OpIssueView, repo: "acme/web", number: 7, body: body,
+	t := &thread{op: OpIssueView, repo: "acme/web", number: 7, body: body, admits: func(commentView) bool { return true },
 		about: map[string]any{"number": 7, "title": "Header wobbles", "url": "https://github.com/acme/web/issues/7", "state": "open", "labels": []string{"bug"}}}
 	for i, c := range comments {
 		t.comments = append(t.comments, commentView{ID: int64(100 + i), Kind: KindIssue, Author: "alice", At: stamp(time.Unix(int64(1000+i), 0)), Body: c})

@@ -35,6 +35,8 @@ type ghShared struct {
 	// refuse, when set, fails the next delivery to that entry, once.
 	mu     sync.Mutex
 	refuse string
+	// entries are what the extension was configured with.
+	entries []protocol.ConfigEntry
 }
 
 func newGitHubShared(t *testing.T) *ghShared {
@@ -83,10 +85,10 @@ func newGitHubShared(t *testing.T) *ghShared {
 			return err
 		},
 		Secrets: func(_ context.Context, _ domain.ID, conn string, names []string) (map[string]string, error) {
-			values := map[string]string{gh.SecretToken: "tok", gh.SecretWebhook: ghSecret}
+			values := map[string]map[string]string{"app": {gh.SecretToken: "tok", gh.SecretWebhook: ghSecret}, "reviewer": {gh.SecretToken: "tok-reviewer"}}[conn]
 			out := map[string]string{}
 			for _, n := range names {
-				if conn != "app" || values[n] == "" {
+				if values[n] == "" {
 					return nil, extension.ErrUnauthorized
 				}
 				out[n] = values[n]
@@ -100,6 +102,7 @@ func newGitHubShared(t *testing.T) *ghShared {
 	for _, scope := range []string{"eng", "ops"} {
 		entries = append(entries, protocol.ConfigEntry{ScopeID: scope, Type: gh.Type, Name: "widgets", Config: json.RawMessage(entry(scope)), Connection: &conn})
 	}
+	s.entries = entries
 	s.x.Configure(ctx, protocol.ConfigureParams{Entries: entries})
 	sources := s.x.Sources()
 	if len(sources) != 2 {

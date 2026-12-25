@@ -70,7 +70,7 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 		return c, errors.New("github route: authors applies only to claim issues or pull_requests")
 	}
 	for _, a := range c.Authors {
-		if strings.TrimSpace(a) == "" || strings.ContainsAny(a, " \t\n/") {
+		if !validLogin(a) {
 			return c, errors.New("github route: authors are GitHub logins, such as dependabot[bot]")
 		}
 	}
@@ -80,7 +80,7 @@ func ParseRoute(data []byte) (RouteConfig, error) {
 // authorSkip says why a route that names authors leaves what author opened
 // to the next route ("" when it names them, or names no one).
 func (c RouteConfig) authorSkip(what, author string) string {
-	if len(c.Authors) == 0 || slices.ContainsFunc(c.Authors, func(a string) bool { return strings.EqualFold(a, author) }) {
+	if len(c.Authors) == 0 || namesLogin(c.Authors, author) {
 		return ""
 	}
 	if author == "" {
@@ -105,10 +105,8 @@ const TypeClaimRequested = "github.claim.requested"
 // Route is the deterministic `github` route handler: the adapter's opt-in/skip
 // claim policy and input selection. It reads only the detached Event, Scope
 // and Work snapshot. Labels inform the claim decision for an unowned issue and
-// nothing else; Work lifecycle never depends on them. Commenters is where it
-// reads whether a comment's author is admitted; nil admits nobody but
-// admit.authors "*".
-type Route struct{ Commenters *Commenters }
+// nothing else; Work lifecycle never depends on them.
+type Route struct{}
 
 var _ extension.RouteHandler = Route{}
 
@@ -259,15 +257,6 @@ func (s Settings) pullRefusal(p PullPayload) string {
 	return s.authorRefusal("PR", p.Author, p.AuthorAssociation, p.AuthorPermission, p.ByConnection)
 }
 
-// selfAuthored reports whether an agent comment was written for this Work
-// (its own note), which is never handed back to it.
-func selfAuthored(a *Agent, w *domain.Work) bool {
-	if a == nil {
-		return false
-	}
-	return a.Work == "" || a.Work == string(w.ID)
-}
-
 // Match selects input for existing Work and creates Work for admitted
 // issues, saying what the Work is when the input tells (display).
 func (r Route) Match(ctx context.Context, in extension.RouteInput) (extension.RouteDecision, error) {
@@ -397,8 +386,8 @@ func (r Route) matchIssue(in extension.RouteInput, rc RouteConfig) extension.Rou
 			return extension.Skip("released for other Work")
 		}
 		return extension.RouteDecision{Match: true, Reason: "the hold ended; the agent starts"}
-	case TypeCommentHuman, TypeCommentAgent:
-		return r.commentNews(e, s, in.Work)
+	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
+		return r.commentNews(in, s)
 	case TypePullOpen:
 		var p PullPayload
 		if e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil && openedBy(p, in.Work.ID) {
@@ -468,8 +457,8 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	switch e.Type {
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		d = extension.RouteDecision{Match: true, Reason: "news of a PR this Work opened"}
-	case TypeCommentHuman, TypeCommentAgent:
-		d = r.commentNews(e, s, in.Work)
+	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
+		d = r.commentNews(in, s)
 	default:
 		return extension.Skip(e.Type + " is not passed to the agent")
 	}
@@ -479,14 +468,16 @@ func (r Route) ownedNews(in extension.RouteInput) extension.RouteDecision {
 	return d
 }
 
-// commentNews selects a human or agent comment for existing Work: new, with
-// text, and not the Work's own. A comment is news once, in the first version
-// the host accepts, edited or not: any other version (domain.Event.Revises) is
-// not, whichever order they arrive in. A person's comment renews spent retries
+// commentNews selects a comment for existing Work: new, with text, not the
+// Work's own and by someone it hears (CommentPayload.heard). On a public repository
+// anyone may comment, so anyone else's stays in the Work's history without
+// being input. A comment is news once, in the first version the host accepts,
+// edited or not: any other version (domain.Event.Revises) is not, whichever
+// order they arrive in. A person's comment renews spent retries
 // (RouteDecision.Renew) when admit.authors admits them, the authority that
-// starts Work; on a public repository anyone may comment. An agent's never
-// does.
-func (r Route) commentNews(e domain.Event, s Settings, w *domain.Work) extension.RouteDecision {
+// starts Work. An agent's never does.
+func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteDecision {
+	e := in.Event.Event
 	var p CommentPayload
 	if json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the comment data is unreadable")
@@ -497,10 +488,30 @@ func (r Route) commentNews(e domain.Event, s Settings, w *domain.Work) extension
 	if p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
 		return extension.Skip("a review with no text")
 	}
-	if e.Type == TypeCommentAgent && selfAuthored(p.Agent, w) {
+	if p.wroteBy(in.Work.ID) {
 		return ownHistory("the agent's own comment", p.Agent.Work != "")
 	}
-	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && r.Commenters.admits(s, p.Author), Reason: "a comment for the agent"}
+	if !p.heard(e.Type, routeAuthors(in.Scope.Routes, *in.Work)) {
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: unheard(s, e.Type, p.Author)}
+	}
+	return extension.RouteDecision{Match: true, Renew: e.Type == TypeCommentHuman && p.Standing == StandingAuthor,
+		// A bot is heard only because the operator named it, so no wait
+		// needs to list its comments.
+		Wake: e.Type == TypeCommentBot, Reason: "a comment for the agent"}
+}
+
+// unheard says why a comment is not input, and the setting that would make
+// later ones so.
+func unheard(s Settings, typ, author string) string {
+	if author == "" {
+		author = "(unknown)"
+	}
+	why := "admit.authors (" + strings.Join(s.Authors, ", ") + ") doesn't admit " + author
+	more := " to hear them, or \"*\" to hear anyone"
+	if typ == TypeCommentBot {
+		why, more = author+" is a bot, and its comment carries no agent's mark", " to hear it"
+	}
+	return why + ", so the comment starts no turn and ends no wait; it stays in the Work's history. Add " + author + " to the entry's admit.commenters" + more
 }
 
 // ownHistory keeps what the Work itself did in its history without making it
@@ -566,8 +577,8 @@ func (r Route) matchPull(in extension.RouteInput, rc RouteConfig) extension.Rout
 		return extension.RouteDecision{Match: true, Reason: "the PR changed (a push, or its title, body or draft state)"}
 	case TypePullMerged, TypePullClosed, TypePullConflicts, TypeChecksPassed, TypeChecksFailed, TypeChecksNone, TypeChecksMissing:
 		return extension.RouteDecision{Match: true, Reason: "news for the PR's agent"}
-	case TypeCommentHuman, TypeCommentAgent:
-		return r.commentNews(e, s, in.Work)
+	case TypeCommentHuman, TypeCommentAgent, TypeCommentBot:
+		return r.commentNews(in, s)
 	}
 	return extension.Skip(e.Type + " is not passed to the agent")
 }

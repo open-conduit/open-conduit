@@ -22,6 +22,24 @@ type thread struct {
 	about    map[string]any
 	body     string
 	comments []commentView
+	// admits says whether a comment's author is admitted. It may ask
+	// GitHub, so only the comments a reply gives are asked about.
+	admits func(commentView) bool
+}
+
+// given is the comments a reply gives, each saying who is speaking. Until then
+// one carries both what an agent's says and what a stranger's does (view), so
+// it is measured at its longest.
+func (t *thread) given(cs []commentView) []commentView {
+	out := append([]commentView{}, cs...)
+	for i := range out {
+		if t.admits(out[i]) {
+			out[i].NotAdmitted = false
+		} else {
+			out[i].Agent = ""
+		}
+	}
+	return out
 }
 
 // threadKept is what each later part repeats of about.
@@ -112,6 +130,7 @@ func (t *thread) reply(next string) (map[string]any, error) {
 		out["body"], out["comments"] = t.body, t.comments
 		size := jsonSize(out, 1)
 		if size <= maxReply {
+			out["comments"] = t.given(t.comments)
 			return out, nil
 		}
 		if changes, ok := out["changes"].(map[string]any); ok {
@@ -198,7 +217,7 @@ func (t *thread) reply(next string) (map[string]any, error) {
 		}
 	}
 	shown := left[n:]
-	out["comments"], out["total_comments"] = shown, len(t.comments)
+	out["comments"], out["total_comments"] = t.given(shown), len(t.comments)
 
 	var rest []string
 	if m.body > 0 {

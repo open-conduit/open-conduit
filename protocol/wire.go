@@ -167,6 +167,8 @@ type Work struct {
 	ParentID        string   `json:"parent_id,omitempty"`
 	Display         *Display `json:"display,omitempty"`
 	Grants          []string `json:"grants,omitempty"`
+	// Route is the route that created the Work (domain.Work.Route).
+	Route string `json:"route,omitempty"`
 	// LatestExecutor is the executor of the Work's latest attempt
 	// (domain.Work.LatestExecutor), when recorded.
 	LatestExecutor string    `json:"latest_executor,omitempty"`
@@ -210,10 +212,10 @@ func (d *Display) Domain() *domain.WorkDisplay {
 }
 
 func FromWork(w domain.Work) Work {
-	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, LatestExecutor: w.LatestExecutor, Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return Work{ID: string(w.ID), Kind: w.Kind, ScopeID: string(w.ScopeID), State: string(w.State), CorrelationKeys: fromKeys(w.CorrelationKeys), Context: FromPayload(w.Context), ParentID: string(w.ParentID), Display: FromDisplay(w.Display), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Revision: uint64(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 func (w Work) Domain() domain.Work {
-	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, LatestExecutor: w.LatestExecutor, Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
+	return domain.Work{ID: domain.ID(w.ID), Kind: w.Kind, ScopeID: domain.ID(w.ScopeID), State: domain.WorkState(w.State), CorrelationKeys: toKeys(w.CorrelationKeys), Context: w.Context.Domain(), ParentID: domain.ID(w.ParentID), Display: w.Display.Domain(), Grants: w.Grants, Route: w.Route, LatestExecutor: w.LatestExecutor, Revision: domain.Revision(w.Revision), CreatedAt: w.CreatedAt, UpdatedAt: w.UpdatedAt}
 }
 
 type Lease struct {

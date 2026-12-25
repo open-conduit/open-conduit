@@ -99,6 +99,14 @@ func TestParseCondAndHoldMarkers(t *testing.T) {
 }
 
 func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
+	meets := gh.DependencyFilter
+	// "bot" is this daemon's own account, and anyone else an admitted author.
+	by := func(author string) gh.Standing {
+		if author == "bot" {
+			return gh.StandingConnection
+		}
+		return gh.StandingAuthor
+	}
 	filter := func(f map[string]any) domain.Payload {
 		data, _ := json.Marshal(f)
 		return domain.Payload{Schema: gh.SchemaFilter, Data: data}
@@ -108,17 +116,17 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 		return domain.Event{Data: domain.Payload{Schema: schema, Data: data}}
 	}
 	pr := filter(map[string]any{"kind": "pr", "repo": repo, "number": 8})
-	if !gh.DependencyFilter(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8})) {
+	if !meets(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8})) {
 		t.Fatal("named PR rejected")
 	}
-	if gh.DependencyFilter(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7})) || gh.DependencyFilter(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: "other/repo", Number: 8})) {
+	if meets(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7})) || meets(pr, ev(gh.SchemaPull, gh.PullPayload{Repo: "other/repo", Number: 8})) {
 		t.Fatal("another PR on the same key accepted")
 	}
 	checks := filter(map[string]any{"kind": "pr_checks", "repo": repo, "number": 8, "head": "aaa"})
-	if !gh.DependencyFilter(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 8, SHA: "aaa", Complete: true})) {
+	if !meets(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 8, SHA: "aaa", Complete: true})) {
 		t.Fatal("checks on the waited head rejected")
 	}
-	if gh.DependencyFilter(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 8, SHA: "bbb", Complete: true})) || gh.DependencyFilter(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 7, SHA: "aaa"})) {
+	if meets(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 8, SHA: "bbb", Complete: true})) || meets(checks, ev(gh.SchemaChecks, gh.ChecksPayload{Repo: repo, Number: 7, SHA: "aaa"})) {
 		t.Fatal("checks on another head or PR accepted")
 	}
 	turn := filter(map[string]any{"kind": "turn", "repo": repo, "number": 21, "state": "review"})
@@ -127,59 +135,90 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 		e.Type = domain.TypeTurnEnded
 		return e
 	}
-	if !gh.DependencyFilter(turn, ended("review")) || gh.DependencyFilter(turn, ended("building")) {
+	if !meets(turn, ended("review")) || meets(turn, ended("building")) {
 		t.Fatal("turn state filter")
 	}
 	// The waiting Work's own turn never meets its turn wait (a merge bot
 	// keyed to the PR whose agent it waits on).
 	self := filter(map[string]any{"kind": "turn", "repo": repo, "number": 21, "state": "review", "work": "work/21"})
 	other := filter(map[string]any{"kind": "turn", "repo": repo, "number": 21, "state": "review", "work": "work/9"})
-	if gh.DependencyFilter(self, ended("review")) || !gh.DependencyFilter(other, ended("review")) {
+	if meets(self, ended("review")) || !meets(other, ended("review")) {
 		t.Fatal("turn filter and the waiting Work's own turn")
 	}
 	peer := filter(map[string]any{"kind": "peer", "number": 5, "work": "work/1"})
 	for _, c := range []struct {
+		author  string
 		agent   *gh.Agent
 		revises bool
 		want    bool
 	}{
-		{&gh.Agent{Work: "work/9"}, false, true},
-		{&gh.Agent{Work: "work/1"}, false, false},
-		{&gh.Agent{}, false, false},
-		{nil, false, false},
-		{&gh.Agent{Work: "work/9"}, true, false},
+		{"bot", &gh.Agent{Work: "work/9"}, false, true},
+		{"bot", &gh.Agent{Work: "work/1"}, false, false},
+		{"bot", &gh.Agent{}, false, false},
+		{"bot", nil, false, false},
+		{"bot", &gh.Agent{Work: "work/9"}, true, false},
+		// The waiting Work's mark in a comment this daemon didn't post is
+		// a copy, so the comment isn't the Work's own.
+		{"alice", &gh.Agent{Work: "work/1"}, false, true},
 	} {
-		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Agent: c.agent})
+		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindIssue, Body: "x", Author: c.author, Standing: by(c.author), Agent: c.agent})
 		e.Revises = c.revises
-		if got := gh.DependencyFilter(peer, e); got != c.want {
-			t.Fatalf("peer filter on %+v (revises %v) = %v", c.agent, c.revises, got)
+		if got := meets(peer, e); got != c.want {
+			t.Fatalf("peer filter on %+v by %s (revises %v) = %v", c.agent, c.author, c.revises, got)
 		}
 	}
 	// A push is a new head; any other change to the PR (a title, a label) is not.
 	push := filter(map[string]any{"kind": "pr_push", "repo": repo, "number": 8, "head": "s1"})
-	if !gh.DependencyFilter(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s2"})) || gh.DependencyFilter(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s1", Title: "Renamed"})) || gh.DependencyFilter(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7, HeadSHA: "s2"})) {
+	if !meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s2"})) || meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8, HeadSHA: "s1", Title: "Renamed"})) || meets(push, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 7, HeadSHA: "s2"})) {
 		t.Fatal("push filter")
 	}
 	// A new comment, review or thread reply on the PR from anyone but the
 	// waiting Work; not another version of one already seen, nor a comment on an issue of the same number.
 	comment := filter(map[string]any{"kind": "pr_comment", "repo": repo, "number": 8, "work": "work/me"})
-	for _, c := range []gh.CommentPayload{{Kind: gh.KindPullRequest}, {Kind: gh.KindPullRequest, Edited: true}, {Kind: gh.KindReview}, {Kind: gh.KindReviewComment, InReplyTo: 4}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/author"}}} {
-		c.Repo, c.Number = repo, 8
-		if !gh.DependencyFilter(comment, ev(gh.SchemaComment, c)) {
+	for _, c := range []gh.CommentPayload{{Kind: gh.KindPullRequest}, {Kind: gh.KindPullRequest, Edited: true}, {Kind: gh.KindReview}, {Kind: gh.KindReviewComment, InReplyTo: 4}, {Kind: gh.KindPullRequest, Author: "bot", Agent: &gh.Agent{Work: "work/author"}}, {Kind: gh.KindPullRequest, Author: "alice", Agent: &gh.Agent{Work: "work/me"}}} {
+		c.Repo, c.Number, c.Standing = repo, 8, by(c.Author)
+		if !meets(comment, ev(gh.SchemaComment, c)) {
 			t.Fatalf("comment filter rejected %+v", c)
 		}
 	}
-	for _, c := range []gh.CommentPayload{{Kind: gh.KindIssue}, {Kind: gh.KindPullRequest, Agent: &gh.Agent{Work: "work/me"}}} {
-		c.Repo, c.Number = repo, 8
-		if gh.DependencyFilter(comment, ev(gh.SchemaComment, c)) {
+	for _, c := range []gh.CommentPayload{{Kind: gh.KindIssue}, {Kind: gh.KindPullRequest, Author: "bot", Agent: &gh.Agent{Work: "work/me"}}} {
+		c.Repo, c.Number, c.Standing = repo, 8, by(c.Author)
+		if meets(comment, ev(gh.SchemaComment, c)) {
 			t.Fatalf("comment filter accepted %+v", c)
 		}
 	}
 	for _, edited := range []bool{true, false} {
-		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindPullRequest, Repo: repo, Number: 8, Edited: edited})
+		e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindPullRequest, Repo: repo, Number: 8, Edited: edited, Standing: gh.StandingAuthor})
 		e.Revises = true
-		if gh.DependencyFilter(comment, e) {
+		if meets(comment, e) {
 			t.Fatalf("comment filter accepted another version of a comment (edited %v)", edited)
+		}
+	}
+	// Both waits go by who the comment says its author was, and by the logins
+	// the waiting Work's route names, and by nothing else.
+	for name, f := range map[string]domain.Payload{
+		"peer":       filter(map[string]any{"kind": "peer", "number": 5, "work": "work/1", "named": []string{"jane"}}),
+		"pr_comment": filter(map[string]any{"kind": "pr_comment", "repo": repo, "number": 8, "work": "work/me", "named": []string{"jane"}}),
+	} {
+		for _, c := range []struct {
+			author string
+			at     gh.Standing
+			typ    string
+			want   bool
+		}{
+			{"mallory", gh.StandingNone, gh.TypeCommentAgent, false},
+			{"Jane", gh.StandingNone, gh.TypeCommentAgent, true},
+			{"mallory", gh.StandingCommenter, gh.TypeCommentAgent, true},
+			// Accepted before standings were recorded.
+			{"mallory", "", gh.TypeCommentAgent, true},
+			{"jane", gh.StandingNone, gh.TypeCommentBot, false},
+			{"coverage[bot]", "", gh.TypeCommentBot, false},
+		} {
+			e := ev(gh.SchemaComment, gh.CommentPayload{Kind: gh.KindPullRequest, Repo: repo, Number: 8, Author: c.author, Body: "x", Agent: &gh.Agent{Work: "work/9"}, Standing: c.at})
+			e.Type = c.typ
+			if got := meets(f, e); got != c.want {
+				t.Fatalf("%s: met %v by %+v", name, got, c)
+			}
 		}
 	}
 	// The open issue seen without its scheduled label releases a hold; with
@@ -190,15 +229,15 @@ func TestDependencyFilterSelectsTheNamedItem(t *testing.T) {
 		e.Type = gh.TypeIssueOpen
 		return e
 	}
-	if !gh.DependencyFilter(unscheduled, issue(gh.IssuePayload{Repo: repo, Number: 3, State: "open", Labels: []string{"bug"}})) {
+	if !meets(unscheduled, issue(gh.IssuePayload{Repo: repo, Number: 3, State: "open", Labels: []string{"bug"}})) {
 		t.Fatal("unscheduled filter rejected the issue without its label")
 	}
 	for _, p := range []gh.IssuePayload{{Repo: repo, Number: 3, State: "open", Labels: []string{"Scheduled"}}, {Repo: repo, Number: 4, State: "open"}, {Repo: repo, Number: 3, State: "closed"}} {
-		if gh.DependencyFilter(unscheduled, issue(p)) {
+		if meets(unscheduled, issue(p)) {
 			t.Fatalf("unscheduled filter accepted %+v", p)
 		}
 	}
-	if gh.DependencyFilter(domain.Payload{Schema: "other"}, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8})) {
+	if meets(domain.Payload{Schema: "other"}, ev(gh.SchemaPull, gh.PullPayload{Repo: repo, Number: 8})) {
 		t.Fatal("foreign filter schema accepted")
 	}
 }
@@ -271,12 +310,12 @@ func TestRenderEventsWithReplyHints(t *testing.T) {
 		"### What you were waiting for\nIt is now past": {Type: "core.wait.timeout"},
 	}
 	for want, e := range cases {
-		got, ok := gh.RenderEvent(e)
+		got, ok := gh.RenderEvent(e, nil)
 		if !ok || !strings.HasPrefix(got, want) {
 			t.Errorf("render %s:\n got %q\nwant prefix %q", e.Type, got, want)
 		}
 	}
-	if _, ok := gh.RenderEvent(domain.Event{Type: "manual.note"}); ok {
+	if _, ok := gh.RenderEvent(domain.Event{Type: "manual.note"}, nil); ok {
 		t.Fatal("rendered an Event the extension does not own")
 	}
 }
@@ -291,7 +330,7 @@ func TestRenderStatesFactsNotInstructions(t *testing.T) {
 		return domain.Event{Type: typ, Data: domain.Payload{Schema: schema, Data: data}}
 	}
 	conflicts := ev(gh.TypePullConflicts, gh.SchemaConflict, gh.ConflictsPayload{Number: 4, HeadSHA: "abcdef1234", BaseRef: "main"})
-	if got, _ := gh.RenderEvent(conflicts); got != "### PR #4 has conflicts with main at abcdef1\nIt can't merge until they're resolved." {
+	if got, _ := gh.RenderEvent(conflicts, nil); got != "### PR #4 has conflicts with main at abcdef1\nIt can't merge until they're resolved." {
 		t.Fatalf("conflicts render %q", got)
 	}
 	issue := domain.CorrelationKey{Source: "github", ExternalID: gh.IssueKey(3, "")}
@@ -309,7 +348,7 @@ func TestRenderStatesFactsNotInstructions(t *testing.T) {
 	// What a render used to tell its reader to do.
 	instructions := []string{"rebase", "resolve them", "push", "wait again", "treat the PR", "find out", "start them", "read it", "act on it", "check where", "say so"}
 	for _, e := range events {
-		got, ok := gh.RenderEvent(e)
+		got, ok := gh.RenderEvent(e, nil)
 		if !ok {
 			t.Fatalf("%s: not rendered", e.Type)
 		}

@@ -145,7 +145,7 @@ A binding that names no `github` connection writes as the entry's.
 - **`github.attachment.get` fetches only what the Work may read.**
   That is a link under its own repositories, another its scope registers, or one registered by a scope in its `read_scopes` or `file_scopes`.
   Otherwise a link could reach any repository the connection's token happens to see.
-  Any other link on GitHub is refused `not_allowed`, and one on another host `foreign_link`.
+  Any other link on GitHub is refused `not_allowed`, one on another host `foreign_link`, and an `http` one `not_https` unless the connection's own `api_url` is `http`.
   A comment attachment's link doesn't name its repository, so name the `project` when it isn't the Work's own.
 - **`github.checks.log` reads only GitHub Actions logs**, on a PR's head or in a workflow run named by ID or link, in a repository the Work may use.
   It returns the failed step's part, at most 64 KiB, and `save_to` saves up to the last 10 MiB.
@@ -250,7 +250,7 @@ Waiting then uses no process ([waits](../timers-waits/#waits)).
 | Condition | Met by |
 | --- | --- |
 | `pr:N`, `pr:N:merged`, `pr:N:closed` | the PR merging or closing, whichever comes first |
-| `pr:N:commented` | the next new comment or review by anyone but the waiting Work |
+| `pr:N:commented` | the next new comment or review by someone the waiting Work [hears](../github-extension/#who-is-heard), other than itself |
 | `pr:N:pushed` | the next new head |
 | `pr:N:checks` | the current head's checks finishing, or a push, merge or close |
 | `issue:N`, `issue:N:closed` | the issue closing |

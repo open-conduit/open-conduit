@@ -385,6 +385,7 @@ The limits:
 ## Route handlers
 
 `RouteInput.Route` carries the route being evaluated, including its opaque handler config, so one handler can serve several routes, one per binding.
+`RouteInput.Scope` carries the effective routes, inherited ones included, and `Work.Route` names the one that created the Work, so a handler can tell whose Work it is handed.
 A registered handler can validate that config when it is loaded and applied (`config.Registry.HandlerConfig`).
 
 A handler can also check the binding each of its routes binds (its executor and the capabilities it declares, operations and executor config), so it can refuse an agent it must not run.

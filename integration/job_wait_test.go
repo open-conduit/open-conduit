@@ -153,7 +153,7 @@ func TestJobRunEndsAWait(t *testing.T) {
 			return err
 		}
 		wake, err := tx.Event(wt.WakeEventID)
-		said, _ = gh.RenderEvent(wake.Event)
+		said, _ = gh.RenderEvent(wake.Event, nil)
 		return err
 	})
 	if !strings.Contains(said, "You were waiting for the next run of the backup job to end. That has happened: a run of the backup job ended: failed.") {

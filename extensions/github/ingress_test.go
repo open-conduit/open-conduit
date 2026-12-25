@@ -42,6 +42,12 @@ type fixture struct {
 
 func newFixture(t *testing.T, extra string) *fixture {
 	t.Helper()
+	return newFixtureWith(t, extra, gh.IngressOptions{})
+}
+
+// newFixtureWith is newFixture with some of the ingress's options.
+func newFixtureWith(t *testing.T, extra string, o gh.IngressOptions) *fixture {
+	t.Helper()
 	fake := githubtest.New(repo, "tok")
 	t.Cleanup(fake.Close)
 	// Half an hour after the fake's clock starts, inside the default horizon.
@@ -58,7 +64,8 @@ func newFixture(t *testing.T, extra string) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.in = gh.NewIngress(s, client, func() time.Time { return f.now }, gh.IngressOptions{BatchUnits: 1000, PageBudget: time.Minute})
+	o.BatchUnits, o.PageBudget = 1000, time.Minute
+	f.in = gh.NewIngress(s, client, func() time.Time { return f.now }, o)
 	return f
 }
 

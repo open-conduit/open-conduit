@@ -18,7 +18,7 @@ import (
 )
 
 func TestProductionRoutingSharedCases(t *testing.T) {
-	selected := map[string]bool{"concurrent_correlations_and_attempts": true, "independent_work_progress": true, "first_match_replay_and_drop_audit": true, "multi_key_attachment_conflict_and_order": true, "uncorrelated_and_terminal_successor": true, "route_opened_successor": true, "scope_route_inheritance": true, "unsupported_policy_explicit_fallback": true, "completion_inject_orders": true, "unmatched_and_contradictory_target": true, "attach_without_input": true}
+	selected := map[string]bool{"concurrent_correlations_and_attempts": true, "independent_work_progress": true, "first_match_replay_and_drop_audit": true, "multi_key_attachment_conflict_and_order": true, "uncorrelated_and_terminal_successor": true, "route_opened_successor": true, "created_work_names_its_route": true, "scope_route_inheritance": true, "unsupported_policy_explicit_fallback": true, "completion_inject_orders": true, "unmatched_and_contradictory_target": true, "attach_without_input": true}
 	for _, mode := range []string{"persistent", "reopen"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, c := range conformance.RuntimeCases() {
@@ -298,10 +298,14 @@ func TestProductionRoutingRevalidatesAncestorScope(t *testing.T) {
 }
 
 func TestProductionRoutingInheritedOverrideSlots(t *testing.T) {
-	var called []string
+	var called, offered []string
 	makeHandler := func(name string, match bool) extension.RouteHandler {
 		return routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
 			called = append(called, name)
+			offered = nil
+			for _, r := range in.Scope.Routes {
+				offered = append(offered, r.Name+" "+r.Handler)
+			}
 			d, err := routingDecision(in)
 			d.Match = match
 			return d, err
@@ -325,6 +329,10 @@ func TestProductionRoutingInheritedOverrideSlots(t *testing.T) {
 	requireRoute(t, f.Driver, "inherited")
 	if !reflect.DeepEqual(called, []string{"first", "child-second"}) {
 		t.Fatalf("effective route order: %v", called)
+	}
+	// A handler sees the routes the Scope inherits as well as its own.
+	if !reflect.DeepEqual(offered, []string{"first handler-0", "second handler-2"}) {
+		t.Fatalf("a handler was shown the routes %v", offered)
 	}
 }
 

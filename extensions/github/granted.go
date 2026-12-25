@@ -96,7 +96,7 @@ func (t *Tools) granted(scope domain.ID, a extension.Authority) (Source, bool) {
 	if err != nil || !strings.EqualFold(client.Host(), host) {
 		return Source{}, false
 	}
-	s := Settings{Scope: string(scope), Repo: repo, TrackerRepo: repo, Labels: DefaultLabels()}
+	s := Settings{Scope: string(scope), Repo: repo, TrackerRepo: repo, Labels: DefaultLabels(), Authors: DefaultAdmitAuthors}
 	// No entry carries the daemon's dry run to this repository.
 	s.Projection.DryRun = t.o.DryRun
 	return Source{Settings: s, Connection: a.Connection, Client: client}, true

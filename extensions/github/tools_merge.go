@@ -258,7 +258,10 @@ func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) (
 		if !strings.EqualFold(s.Settings.Repo, src.Settings.Repo) {
 			continue
 		}
-		n := &normalizer{s: s.Settings, c: s.Client, m: m}
+		n, err := t.normalizer(ctx, s, m)
+		if err != nil {
+			return nil, err
+		}
 		n.remember(p)
 		key, ref, err := n.pullKey(ctx, p)
 		if err != nil {

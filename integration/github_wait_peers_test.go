@@ -39,7 +39,7 @@ func TestGitHubPeerCommentWakesAParkedAgent(t *testing.T) {
 	}
 	for _, ev := range e.events() {
 		if ev.Event.Type == gh.TypeDependencyMet && ev.Event.WorkID == w.ID {
-			if text, ok := gh.RenderEvent(ev.Event); !ok || !strings.Contains(text, "Another agent commented while you waited") {
+			if text, ok := gh.RenderEvent(ev.Event, nil); !ok || !strings.Contains(text, "Another agent commented while you waited") {
 				t.Fatalf("wake reads:\n%s", text)
 			}
 		}

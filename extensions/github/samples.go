@@ -53,7 +53,7 @@ func sampleID(all []Settings, s Settings, id string) string {
 
 // Samples offers a new issue, a comment, checks finishing on the issue's
 // pull request, and a merge.
-func (Route) Samples(_ context.Context, in extension.SampleInput) []extension.RouteSample {
+func (r Route) Samples(_ context.Context, in extension.SampleInput) []extension.RouteSample {
 	scope := in.Scope
 	var out []extension.RouteSample
 	all := scopeSettings(scope)
@@ -66,7 +66,7 @@ func (Route) Samples(_ context.Context, in extension.SampleInput) []extension.Ro
 		out = append(out,
 			extension.RouteSample{ID: sampleID(all, s, "issue-opened"), Title: "A new issue is opened", Event: sampleIssue(s, labels)},
 			extension.RouteSample{ID: sampleID(all, s, "comment"), Title: "Someone comments on an issue being worked", Event: sampleEvent(s.Namespace, TypeCommentHuman, issue, SchemaComment,
-				CommentPayload{Repo: s.Repo, ID: 1, Kind: KindIssue, Number: 1, Author: "octocat", Body: "Could you also cover the edge case?"})},
+				CommentPayload{Repo: s.Repo, ID: 1, Kind: KindIssue, Number: 1, Author: "octocat", Standing: StandingAuthor, Body: "Could you also cover the edge case?"})},
 			extension.RouteSample{ID: sampleID(all, s, "checks-passed"), Title: "Checks pass on a waiting pull request", Event: sampleEvent(s.Namespace, TypeChecksPassed, issue, SchemaChecks,
 				ChecksPayload{Repo: s.Repo, Number: 2, SHA: "0000000", Complete: true, Failed: []string{}, Runs: []CheckRun{}})},
 			extension.RouteSample{ID: sampleID(all, s, "pull-merged"), Title: "A pull request is merged", Event: sampleEvent(s.Namespace, TypePullMerged, domain.CorrelationKey{Source: s.Namespace, ExternalID: PullKey(2)}, SchemaPull,

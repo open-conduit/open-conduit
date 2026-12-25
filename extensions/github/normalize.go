@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -172,6 +173,10 @@ type CommentPayload struct {
 	InReplyTo  int64     `json:"in_reply_to,omitempty"`
 	CommitID   string    `json:"commit_id,omitempty"`
 	Agent      *Agent    `json:"agent,omitempty"`
+	// Standing is what the author was to the entry when it first observed
+	// the comment. It is absent from a comment accepted before it was
+	// recorded.
+	Standing Standing `json:"author_standing,omitempty"`
 }
 
 // CheckRun is one check run or commit status in a checks observation.
@@ -437,17 +442,33 @@ type memo struct {
 	writer     string
 	writerRead bool
 	// permissions are authors' repository permissions by lower-case
-	// login ("" for one that couldn't be read); permissionReads counts
-	// the reads made, which a scan spends from its page budget.
-	permissions     map[string]string
+	// login; permissionReads counts the reads made, which a scan spends
+	// from its page budget.
+	permissions     map[string]permissionRead
 	permissionReads int
 	// listedOpen is the issue and PR numbers a generation's open listings
 	// observed, which its closed listings then leave alone.
 	listedOpen map[int]bool
 }
 
+// permissionRead is a repository permission as read: "" for an account that has
+// none or whose permission GitHub won't say, or why the read failed when that
+// may pass.
+type permissionRead struct {
+	level string
+	err   error
+}
+
+// forgetFailedPermissions drops the permission reads that failed, for the next
+// one to be tried.
+func (m *memo) forgetFailedPermissions() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	maps.DeleteFunc(m.permissions, func(_ string, r permissionRead) bool { return r.err != nil })
+}
+
 func newMemo() *memo {
-	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, pullsAt: map[string][]int{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]string{}, listedOpen: map[int]bool{}}
+	return &memo{issues: map[string]rawIssue{}, pulls: map[int]rawPull{}, pullsAt: map[string][]int{}, reopens: map[string][]rawIssueEvent{}, notFound: map[string]bool{}, required: map[string]RequiredChecks{}, permissions: map[string]permissionRead{}, listedOpen: map[int]bool{}}
 }
 
 // listed records that the open listing observed number, or (open false)
@@ -468,11 +489,15 @@ type normalizer struct {
 	c        *Client
 	m        *memo
 	received time.Time
-	// commenters are the authors of the people's comments observed and not
-	// yet looked at (Commenters.learn), and standings what was learned of
-	// the others, by record key: nil for someone not admitted.
-	commenters []commenter
-	standings  map[string]*standing
+	// accounts tells this daemon's own accounts (ours), nil for the
+	// client's alone.
+	accounts AccountsFunc
+	// named is the logins the route that created the Work owning a key
+	// names (authorsNamedFor), nil for none.
+	named func(context.Context, domain.CorrelationKey) ([]string, error)
+	// accepted is the first of some deliveries the host has accepted, ""
+	// for none; nil when that can't be told (acceptedStanding).
+	accepted func(ctx context.Context, deliveries []string) (string, error)
 	// unread are the items a scan page came to and could not read (skip).
 	unread []extension.UnreadItem
 }
@@ -537,22 +562,32 @@ func (n *normalizer) permission(ctx context.Context, user rawUser, association, 
 	if !n.needsPermission(user.Type, user.Login, association, state) {
 		return ""
 	}
-	key := strings.ToLower(user.Login)
+	perm, _ := n.readPermission(ctx, user.Login)
+	return perm
+}
+
+// readPermission is login's permission on the repository, read once: "" when
+// GitHub won't say, and an error when it can't for now.
+func (n *normalizer) readPermission(ctx context.Context, login string) (string, error) {
+	key := strings.ToLower(login)
 	n.m.mu.Lock()
-	perm, read := n.m.permissions[key]
+	r, read := n.m.permissions[key]
 	n.m.mu.Unlock()
 	if read {
-		return perm
+		return r.level, r.err
 	}
-	perm, err := n.c.CollaboratorPermission(ctx, n.s.Repo, user.Login)
+	level, err := n.c.CollaboratorPermission(ctx, n.s.Repo, login)
 	if err != nil {
-		perm = ""
+		level = ""
+		if !passes(err) {
+			err = nil
+		}
 	}
 	n.m.mu.Lock()
-	n.m.permissions[key] = perm
+	n.m.permissions[key] = permissionRead{level, err}
 	n.m.permissionReads++
 	n.m.mu.Unlock()
-	return perm
+	return level, err
 }
 
 // needsPermission reports whether admission needs an author's repository
@@ -562,14 +597,6 @@ func (n *normalizer) needsPermission(userType, login, association, state string)
 	authors := n.s.Authors
 	return state == "open" && userType != "Bot" && login != "" && n.c != nil && !slices.Contains(authors, AnyAuthor) &&
 		slices.Contains(authors, CollaboratorAssociation) && !slices.Contains(authors, strings.ToUpper(association))
-}
-
-// permissionKnown reports whether login's permission was already read.
-func (n *normalizer) permissionKnown(login string) bool {
-	n.m.mu.Lock()
-	defer n.m.mu.Unlock()
-	_, ok := n.m.permissions[strings.ToLower(login)]
-	return ok
 }
 
 // permissionReads is how many permission reads the normalizer has made.
@@ -866,18 +893,52 @@ func rewriteLinks(s Settings, number int, body string, pattern *regexp.Regexp, w
 	})
 }
 
+// forked reports whether a PR's head is in another repository, or in a fork
+// since deleted.
+func (n *normalizer) forked(p rawPull) bool {
+	return p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, n.s.Repo)
+}
+
+// joins reports whether PR p is one of the PRs of the issue it names, whose
+// key is issue. Anyone can open a PR whose branch or body names an issue, so
+// its head is in the repository, which only someone who can push there makes,
+// or admit.forks is on, or its author is admitted.
+func (n *normalizer) joins(ctx context.Context, p rawPull, issue domain.CorrelationKey) (bool, error) {
+	if n.s.Forks || !n.forked(p) {
+		return true, nil
+	}
+	admitted, unread := n.admits(ctx, p.User, p.Association)
+	if admitted || n.named == nil {
+		return admitted, unread
+	}
+	named, err := n.named(ctx, issue)
+	if err != nil {
+		return false, err
+	}
+	if namesLogin(named, p.User.Login) {
+		return true, nil
+	}
+	return false, unread
+}
+
 // pullKey correlates a PR (and everything on it) with its tracker issue's
-// generation current when the PR was created, else with the PR itself. This
-// is the PR-to-issue attachment, derived identically by push and reconcile.
+// generation current when the PR was created, else, as for one that doesn't
+// join the issue (joins), with the PR itself. This is the PR-to-issue
+// attachment, derived identically by push and reconcile.
 func (n *normalizer) pullKey(ctx context.Context, p rawPull) (domain.CorrelationKey, *IssueRef, error) {
 	if number, ok := n.pullIssue(p); ok {
 		var gen string
 		issue, err := n.issue(ctx, n.s.TrackerRepo, number)
-		if err == nil && issue.PullRequest == nil {
+		joins := err == nil && issue.PullRequest == nil
+		if joins {
 			gen, _, _, err = n.generation(ctx, n.s.TrackerRepo, issue, p.CreatedAt)
 		}
-		if err == nil && issue.PullRequest == nil {
-			return domain.CorrelationKey{Source: n.s.TrackerNS, ExternalID: IssueKey(number, gen)}, &IssueRef{Repo: n.s.TrackerRepo, Number: number}, nil
+		key := domain.CorrelationKey{Source: n.s.TrackerNS, ExternalID: IssueKey(number, gen)}
+		if joins && err == nil {
+			joins, err = n.joins(ctx, p, key)
+		}
+		if joins && err == nil {
+			return key, &IssueRef{Repo: n.s.TrackerRepo, Number: number}, nil
 		}
 		if err != nil && !errors.Is(err, errGone) {
 			return domain.CorrelationKey{}, nil, err
@@ -895,7 +956,7 @@ func (n *normalizer) pullObservation(ctx context.Context, p rawPull) (extension.
 	payload := PullPayload{Repo: n.s.Repo, Number: p.Number, Title: p.Title, Body: p.Body, State: p.State, Merged: merged,
 		MergedAt: utcPtr(p.MergedAt), ClosedAt: utcPtr(p.ClosedAt), Draft: p.Draft, HeadRef: p.Head.Ref, HeadSHA: p.Head.SHA,
 		BaseRef: p.Base.Ref, Labels: n.labels(p.Labels), Author: p.User.Login,
-		AuthorType: p.User.Type, AuthorAssociation: p.Association, AuthorPermission: n.permission(ctx, p.User, p.Association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: p.Head.Repo == nil || !strings.EqualFold(p.Head.Repo.FullName, n.s.Repo),
+		AuthorType: p.User.Type, AuthorAssociation: p.Association, AuthorPermission: n.permission(ctx, p.User, p.Association, p.State), ByConnection: n.byConnection(ctx, p.User), Fork: n.forked(p),
 		URL: p.HTMLURL, CreatedAt: utc(p.CreatedAt), Issue: ref}
 	if p.State != "closed" {
 		payload.ClosedAt, payload.MergedAt, payload.Merged = nil, nil, false
@@ -974,7 +1035,7 @@ func commentItem(kind string, number int, id int64) string {
 	return parent + strconv.Itoa(number) + name + strconv.FormatInt(id, 10)
 }
 
-func (n *normalizer) commentObservation(kind string, number int, c rawComment, key domain.CorrelationKey) (extension.Observation, error) {
+func (n *normalizer) commentObservation(ctx context.Context, kind string, number int, c rawComment, key domain.CorrelationKey) (extension.Observation, error) {
 	typ, agent := commentType(c.Body, c.User)
 	created := firstTime(c.CreatedAt, c.SubmittedAt, c.UpdatedAt)
 	updated := firstTime(c.UpdatedAt, c.SubmittedAt, c.CreatedAt)
@@ -1010,11 +1071,19 @@ func (n *normalizer) commentObservation(kind string, number int, c rawComment, k
 	if updated.IsZero() {
 		return extension.Observation{}, fmt.Errorf("%w: comment without timestamps", errUnreadable)
 	}
-	o, err := n.observation(item, typ, key, updated, SchemaComment, p)
-	if err == nil && typ == TypeCommentHuman {
-		n.commenters = append(n.commenters, commenter{user: c.User, association: c.Association, delivery: o.Event.DeliveryID})
+	as := func(at Standing, edited bool) (extension.Observation, error) {
+		v := p
+		v.Standing, v.Edited = at, p.Edited || edited
+		return n.observation(item, typ, key, updated, SchemaComment, v)
 	}
-	return o, err
+	at, accepted, err := n.acceptedStanding(ctx, kind, as)
+	if err == nil && !accepted {
+		at, err = n.commentStanding(ctx, typ, c.User, c.Association)
+	}
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	return as(at, false)
 }
 
 // conversationComment normalizes an issue/PR conversation comment given its
@@ -1029,17 +1098,17 @@ func (n *normalizer) conversationComment(ctx context.Context, parent rawIssue, c
 		if err != nil {
 			return extension.Observation{}, err
 		}
-		return n.commentObservation(KindPullRequest, parent.Number, c, key)
+		return n.commentObservation(ctx, KindPullRequest, parent.Number, c, key)
 	}
 	if n.s.SharedTracker {
 		// A code repository's own issues are outside a shared tracker's claims.
-		return n.commentObservation(KindIssue, parent.Number, c, domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(parent.Number, "")})
+		return n.commentObservation(ctx, KindIssue, parent.Number, c, domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(parent.Number, "")})
 	}
 	gen, _, _, err := n.generation(ctx, n.s.Repo, parent, firstTime(c.CreatedAt, c.UpdatedAt))
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	return n.commentObservation(KindIssue, parent.Number, c, domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(parent.Number, gen)})
+	return n.commentObservation(ctx, KindIssue, parent.Number, c, domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(parent.Number, gen)})
 }
 
 func (n *normalizer) pullComment(ctx context.Context, kind string, number int, c rawComment) (extension.Observation, error) {
@@ -1051,7 +1120,7 @@ func (n *normalizer) pullComment(ctx context.Context, kind string, number int, c
 	if err != nil {
 		return extension.Observation{}, err
 	}
-	return n.commentObservation(kind, number, c, key)
+	return n.commentObservation(ctx, kind, number, c, key)
 }
 
 var badConclusions = map[string]bool{"failure": true, "timed_out": true, "cancelled": true, "action_required": true, "startup_failure": true}
@@ -1255,7 +1324,7 @@ func (n *normalizer) reviewObservations(ctx context.Context, p rawPull) ([]exten
 		if !observedReview(r) {
 			continue
 		}
-		o, err := n.commentObservation(KindReview, p.Number, r, key)
+		o, err := n.commentObservation(ctx, KindReview, p.Number, r, key)
 		if err != nil {
 			return nil, err
 		}

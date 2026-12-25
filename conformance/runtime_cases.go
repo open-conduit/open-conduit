@@ -75,6 +75,7 @@ func RuntimeCases() []RuntimeCase {
 		{"multi_key_attachment_conflict_and_order", runtimeKeys},
 		{"uncorrelated_and_terminal_successor", runtimeTerminal},
 		{"route_opened_successor", runtimeRouteSuccessor},
+		{"created_work_names_its_route", runtimeCreatingRoute},
 		{"scope_route_inheritance", runtimeScopes},
 		{"unsupported_policy_explicit_fallback", runtimeFallback},
 		{"wait_event_registration_orders", runtimeWaitOrders},
@@ -389,6 +390,75 @@ func runtimeTerminal(factory RuntimeFactory) error {
 		}
 		return nil
 	})
+}
+
+// runtimeCreatingRoute: Work a route created names that route for good,
+// whichever route takes its later input, and a successor names the route that
+// opened it, so a handler can tell whose Work it is handed.
+func runtimeCreatingRoute(factory RuntimeFactory) error {
+	next := runtimeWork + "/next"
+	seen := map[domain.ID]string{}
+	succeeds := routeFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+		if in.Work == nil {
+			return extension.Skip("no Work"), nil
+		}
+		seen[in.Event.Event.ID] = in.Work.Route
+		if in.Work.State.Terminal() {
+			return extension.RouteDecision{Match: true, Successor: true, CreateID: next, Kind: "fixture.work",
+				AttachKeys: []domain.CorrelationKey{{Source: runtimeKey.Source, ExternalID: string(next)}}}, nil
+		}
+		return extension.RouteDecision{Match: true}, nil
+	})
+	creates := routeFunc(func(extension.RouteInput) (extension.RouteDecision, error) {
+		return extension.RouteDecision{Match: true, CreateID: runtimeWork, Kind: "fixture.work"}, nil
+	})
+	f, ref, err := runtimeSeed(factory, RuntimeOptions{Routes: []RuntimeRoute{
+		{Route: domain.Route{Name: "succeeds", ActivePolicy: "queue"}, Handler: succeeds},
+		{Route: domain.Route{Name: "creates", ActivePolicy: "queue"}, Handler: creates}}})
+	if err != nil {
+		return err
+	}
+	named := func(id domain.ID, want string) error {
+		return RuntimeRead(f, func(tx storage.Tx) error {
+			w, err := tx.Work(id)
+			if err == nil && w.Route != want {
+				return fmt.Errorf("work %s names route %q as its creator, want %q", id, w.Route, want)
+			}
+			return err
+		})
+	}
+	if err := named(runtimeWork, "creates"); err != nil {
+		return err
+	}
+	if err := f.Store.Transact(context.Background(), storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+		w, err := tx.Work(runtimeWork)
+		if err != nil {
+			return err
+		}
+		w.Route = "succeeds"
+		if err := tx.PutWork(w, w.Revision); !errors.Is(err, storage.ErrInvalid) {
+			return fmt.Errorf("the route that created work was changed: %v", err)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
+	if err := f.Driver.Complete(ref); err != nil {
+		return err
+	}
+	if err := f.Driver.Accept(runtimeEvent(f, "reopened", &runtimeKey)); err != nil {
+		return err
+	}
+	if err := f.Driver.Route("reopened"); err != nil {
+		return err
+	}
+	if seen["reopened"] != "creates" {
+		return fmt.Errorf("a handler was handed work created by route %q, want \"creates\"", seen["reopened"])
+	}
+	if err := named(runtimeWork, "creates"); err != nil {
+		return err
+	}
+	return named(next, "succeeds")
 }
 
 // runtimeRouteSuccessor: a route may answer input for finished Work with

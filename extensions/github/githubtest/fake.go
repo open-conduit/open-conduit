@@ -404,6 +404,8 @@ type Review struct {
 	State     string
 	Submitted time.Time
 	CommitID  string
+	// Association is the author's author_association (default OWNER).
+	Association string
 }
 
 type Comment struct {
@@ -1322,6 +1324,11 @@ func (s *Server) DismissReview(n int, id int64) {
 	s.changeReview(n, id, func(r *Review) { r.State = "DISMISSED" })
 }
 
+// SetReviewAssociation sets a review's author_association.
+func (s *Server) SetReviewAssociation(n int, id int64, association string) {
+	s.changeReview(n, id, func(r *Review) { r.Association = association })
+}
+
 // EditReview changes a review's body. GitHub's REST API gives a review no
 // edit time, so nothing else changes.
 func (s *Server) EditReview(n int, id int64, body string) {
@@ -1965,7 +1972,7 @@ func (s *Server) commentJSON(c *Comment) map[string]any {
 }
 
 func reviewJSON(r Review, web string) map[string]any {
-	return map[string]any{"id": r.ID, "user": r.User, "author_association": association(""), "body": r.Body, "state": r.State, "submitted_at": ts(r.Submitted), "html_url": web + "#pullrequestreview-" + strconv.FormatInt(r.ID, 10), "commit_id": r.CommitID}
+	return map[string]any{"id": r.ID, "user": r.User, "author_association": association(r.Association), "body": r.Body, "state": r.State, "submitted_at": ts(r.Submitted), "html_url": web + "#pullrequestreview-" + strconv.FormatInt(r.ID, 10), "commit_id": r.CommitID}
 }
 
 // ---- HTTP ---------------------------------------------------------------------

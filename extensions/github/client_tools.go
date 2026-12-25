@@ -376,6 +376,13 @@ var ErrForeignLink = errors.New("github: link is not on this GitHub host")
 // outside /repos/), so no repository's grant covers it.
 var ErrNoRepoLink = errors.New("github: link is under no repository")
 
+// ErrPlainLink means a link Fetch would get is http, and the connection's
+// api_url is https.
+var ErrPlainLink = errors.New("github: link is not https")
+
+// plain reports whether the connection reaches its GitHub over http.
+func (c *Client) plain() bool { return strings.HasPrefix(strings.ToLower(c.api), "http://") }
+
 // FetchLink is a link Fetch may get: the URL it requests, the repository
 // the link is under ("" for a user attachment, which belongs to whatever
 // issue or PR it was posted on) and whether it is sent signed in.
@@ -407,8 +414,18 @@ var unsignedHosts = map[string]bool{
 //     are fetched without the token.
 //
 // Any other host is ErrForeignLink; anything else on this host is
-// ErrNoRepoLink.
+// ErrNoRepoLink. A link is https, so that neither the token nor the file goes
+// in the clear, unless the connection's own api_url is http: any other is
+// ErrPlainLink.
 func (c *Client) ParseFetchLink(link string) (FetchLink, error) {
+	l, err := c.parseFetchLink(link)
+	if err == nil && !c.plain() && !strings.HasPrefix(strings.ToLower(link), "https://") {
+		return FetchLink{}, ErrPlainLink
+	}
+	return l, err
+}
+
+func (c *Client) parseFetchLink(link string) (FetchLink, error) {
 	u, err := url.Parse(link)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return FetchLink{}, ErrForeignLink
@@ -558,6 +575,9 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 		if len(via) >= 10 {
 			return errors.New("github: fetch: too many redirects")
 		}
+		if next.URL.Scheme != "https" && !c.plain() {
+			return ErrPlainLink
+		}
 		// The sign-in token goes only to the host it was given for: never to
 		// the signed storage link (or any other host:port) a redirect names.
 		if next.URL.Host != via[0].URL.Host {
@@ -570,6 +590,9 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 		revoke()
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
+		}
+		if errors.Is(err, ErrPlainLink) {
+			return nil, nil, ErrPlainLink
 		}
 		return nil, nil, errors.New("github: fetch: transport failure")
 	}

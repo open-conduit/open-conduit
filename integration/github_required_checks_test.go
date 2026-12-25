@@ -35,7 +35,7 @@ func (e *toolsEnv) renderLast(typ string) string {
 	var text string
 	for _, ev := range e.events() {
 		if ev.Event.Type == typ {
-			text, _ = gh.RenderEvent(ev.Event)
+			text, _ = gh.RenderEvent(ev.Event, nil)
 		}
 	}
 	return text

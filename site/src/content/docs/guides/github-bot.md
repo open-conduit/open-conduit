@@ -255,5 +255,5 @@ The daemon asks the broker only what it would ask GitHub as the App, at the same
 - **You can approve agents' PRs.** The bot opened them, so a review from you counts towards branch protection.
 - **The bot can't approve its own PRs.** GitHub never lets an author approve their own PR. An agent whose binding has no GitHub connection of its own, asked to review a PR another agent opened, can only comment on it. Give the reviewing binding [a second App](#a-second-app-for-a-reviewing-agent) and it can approve and request changes too.
 - **A reviewer App's approval may not be enough.** It counts towards a required number of approvals when the App can write to the repository. An App can't be a code owner, though, so where branch protection requires a code owner's review, or a particular person's, you still have to approve.
-- **Agents still recognise each other.** Open Conduit marks each agent comment, so a comment from another agent wakes the agent it was meant for, whoever posted it.
+- **Agents still recognise each other.** Open Conduit marks each agent comment, so a comment from another agent wakes the agent it was meant for, whichever of your connections posted it.
 - **Comments from before stay yours.** Only writes made after the change come from the bot.

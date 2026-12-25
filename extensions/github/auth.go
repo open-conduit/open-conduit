@@ -350,24 +350,14 @@ func (a *appToken) identity(ctx context.Context, repo string) (GitIdentity, erro
 	if ident.Name != "" {
 		return ident, nil
 	}
-	jwt, err := a.jwt(ctx)
+	login, err := a.bot(ctx)
 	if err != nil {
 		return GitIdentity{}, err
-	}
-	var app struct {
-		Slug string `json:"slug"`
-	}
-	if err := a.appCall(ctx, jwt, http.MethodGet, "/app", nil, &app); err != nil {
-		return GitIdentity{}, fmt.Errorf("github app: %w", err)
-	}
-	if app.Slug == "" || strings.ContainsAny(app.Slug, "/?#%\n\x00<>") {
-		return GitIdentity{}, errors.New("github app: no slug")
 	}
 	tok, err := a.token(ctx, repo)
 	if err != nil {
 		return GitIdentity{}, err
 	}
-	login := app.Slug + "[bot]"
 	var user struct {
 		ID int64 `json:"id"`
 	}
@@ -382,4 +372,23 @@ func (a *appToken) identity(ctx context.Context, repo string) (GitIdentity, erro
 	a.ident = ident
 	a.mu.Unlock()
 	return ident, nil
+}
+
+// bot is the App's bot login, `<slug>[bot]`, which GitHub says without the
+// App being installed anywhere.
+func (a *appToken) bot(ctx context.Context) (string, error) {
+	jwt, err := a.jwt(ctx)
+	if err != nil {
+		return "", err
+	}
+	var app struct {
+		Slug string `json:"slug"`
+	}
+	if err := a.appCall(ctx, jwt, http.MethodGet, "/app", nil, &app); err != nil {
+		return "", fmt.Errorf("github app: %w", err)
+	}
+	if app.Slug == "" || strings.ContainsAny(app.Slug, "/?#%\n\x00<>") {
+		return "", fmt.Errorf("%w: the app has no slug", errUnreadable)
+	}
+	return app.Slug + "[bot]", nil
 }

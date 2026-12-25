@@ -524,7 +524,7 @@ func scopeSnapshot(tx storage.Tx, scopeID domain.ID, s *routeSnapshot) error {
 			effectiveBindings[b.Name] = b
 		}
 	}
-	s.scope.Bindings = nil
+	s.scope.Routes, s.scope.Bindings = s.routes, nil
 	for _, b := range effectiveBindings {
 		s.scope.Bindings = append(s.scope.Bindings, b)
 	}
@@ -959,7 +959,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		}
 		var projected *domain.Work
 		if predecessor != nil {
-			w, e := successorWork(id, *predecessor, p.decision)
+			w, e := successorWork(id, *predecessor, p.selected.Name, p.decision)
 			if e != nil {
 				return e
 			}
@@ -971,7 +971,7 @@ func (r *Router) route(ctx context.Context, id domain.ID, earlier bool) error {
 		} else if p.selected != nil && p.decision.Deliver != extension.DeliverNone && (s.event.Event.CorrelationKey != nil || p.decision.CreateID != "") {
 			// A match that only attaches needs Work to attach to; it
 			// creates none.
-			w := domain.Work{ID: p.decision.CreateID, Kind: p.decision.Kind, ScopeID: s.scope.ID, State: domain.WorkReady, Context: p.decision.Context, Grants: slices.Clone(p.decision.Grants)}
+			w := domain.Work{ID: p.decision.CreateID, Kind: p.decision.Kind, ScopeID: s.scope.ID, State: domain.WorkReady, Context: p.decision.Context, Grants: slices.Clone(p.decision.Grants), Route: p.selected.Name}
 			if w.ID == "" {
 				w.ID = domain.ID("work/" + identity(string(id)))
 			}
@@ -1189,15 +1189,15 @@ func (r *Router) routeEarlier(ctx context.Context, w domain.Work, before uint64)
 	return nil
 }
 
-// successorWork is the Work a route's Successor decision opens for the
+// successorWork is the Work route's Successor decision opens for the
 // Event id, whose owner, predecessor, has finished: new, ready Work in the
 // predecessor's scope with the decision's identity, kind and keys. The
 // Event's own key stays with the predecessor, which routes it on.
-func successorWork(id domain.ID, predecessor domain.Work, d extension.RouteDecision) (domain.Work, error) {
+func successorWork(id domain.ID, predecessor domain.Work, route string, d extension.RouteDecision) (domain.Work, error) {
 	if d.Kind == "" {
 		return domain.Work{}, extension.ErrInvalid
 	}
-	w := domain.Work{ID: d.CreateID, Kind: d.Kind, ScopeID: predecessor.ScopeID, State: domain.WorkReady, Context: d.Context, Grants: slices.Clone(d.Grants)}
+	w := domain.Work{ID: d.CreateID, Kind: d.Kind, ScopeID: predecessor.ScopeID, State: domain.WorkReady, Context: d.Context, Grants: slices.Clone(d.Grants), Route: route}
 	if w.ID == "" {
 		w.ID = domain.ID("work/" + identity(string(id)))
 	}
