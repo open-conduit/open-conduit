@@ -249,7 +249,7 @@ Without it, the thread is quiet between the agent's replies, while it hands work
 
 Each message a person writes then gets an `eyes` reaction, which becomes a check mark when the run hands back (`x` if it failed).
 
-A run that hands work on, or waits for an approval, an answer or something else it names, also gets a message in the thread: a plan with a task for each, ticked off as it finishes. So does any run still going after a minute. A quick answer gets only the reaction. To change the minute, set `after_seconds`: `0` posts the message at the start of every run.
+A run that hands work on, or waits for an approval, an answer or something else it names, also gets a message in the thread: a plan with a task for each, ticked off as it finishes. So does any run still going after a minute. The message ends on **Done**, or on **Waiting for your reply** when the agent [says it asked for something](../../architecture/slack-extension/#progress-messages). A quick answer gets only the reaction. To change the minute, set `after_seconds`: `0` posts the message at the start of every run.
 
 The people in `stop` see a **Stop** button on that message, which cancels the conversation; leave `stop` out for no button. The daemon keeps the message up to date from the run's own state, so the agent doesn't call anything and a run parked for hours still shows where it is. The app needs no new scope. See [progress messages](../../architecture/slack-extension/#progress-messages).
 

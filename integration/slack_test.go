@@ -392,17 +392,24 @@ func (e *slEnv) startAttemptOn(work domain.ID, binding string) (domain.ID, domai
 // Work to state.
 func (e *slEnv) finishAttempt(id domain.ID, state domain.WorkState, reply string) {
 	e.t.Helper()
+	o := domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "answered"}
+	if reply != "" {
+		data, _ := json.Marshal(sl.ReplyDeclaration{Text: reply})
+		o.Data = domain.Payload{Schema: sl.ReplySchema, Data: data}
+	}
+	e.endAttempt(id, domain.ExecutionCompleted, state, o)
+}
+
+// endAttempt ends the attempt in state ended with outcome o, everything it was
+// given taken in, and moves Work to state.
+func (e *slEnv) endAttempt(id domain.ID, ended domain.ExecutionState, state domain.WorkState, o domain.Outcome) {
+	e.t.Helper()
 	e.read(func(tx storage.Tx) error {
 		x, err := tx.Execution(id)
 		if err != nil {
 			return err
 		}
-		x.State = domain.ExecutionCompleted
-		x.Outcome = &domain.Outcome{Kind: domain.OutcomeCompleted, Summary: "answered"}
-		if reply != "" {
-			data, _ := json.Marshal(sl.ReplyDeclaration{Text: reply})
-			x.Outcome.Data = domain.Payload{Schema: sl.ReplySchema, Data: data}
-		}
+		x.State, x.Outcome = ended, &o
 		if err := tx.PutExecution(x, x.Revision); err != nil {
 			return err
 		}

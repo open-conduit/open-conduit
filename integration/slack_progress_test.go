@@ -154,7 +154,7 @@ func TestSlackProgressMessageFollowsTheRun(t *testing.T) {
 	})
 	e.converge()
 	title, tasks, stop := planOf(t, e.progress(root)[0])
-	if title != "Waiting for your reply" || stop || tasks[1].Status != "complete" {
+	if title != "Done" || stop || tasks[1].Status != "complete" {
 		t.Fatalf("plan once handed back: %q %+v stop %v", title, tasks, stop)
 	}
 	if got := e.fake.Reactions(slChannel, root); !slices.Equal(got, []string{"white_check_mark"}) {
@@ -562,7 +562,7 @@ func TestSlackProgressPostsForALongRun(t *testing.T) {
 	e.moveWork(work, domain.WorkWaiting)
 	e.converge()
 	shown := e.progress(root)
-	if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Waiting for your reply" {
+	if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Done" {
 		t.Fatalf("handed back: %q of %d", title, len(shown))
 	}
 	e.wantReaction(root, "white_check_mark")
@@ -893,4 +893,119 @@ func TestSlackProgressStopsAtARefusedChange(t *testing.T) {
 	if got := e.refusals(work); !slices.Equal(got, []string{"Slack refused a change to the progress message: invalid_blocks"}) {
 		t.Fatalf("history: %q", got)
 	}
+}
+
+// endTurn ends attempt as the runtime does for an agent that ended its turn
+// with outcome data turn ("" for none): parked on a Wait for the thread's next
+// message, or handed off with nothing to wake it.
+func (e *slEnv) endTurn(attempt domain.ID, turn string, waits bool) {
+	e.t.Helper()
+	o := domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "replied"}
+	if turn != "" {
+		o.Data = domain.Payload{Schema: domain.TurnSchema, Data: []byte(turn)}
+	}
+	if !waits {
+		e.endAttempt(attempt, domain.ExecutionHandoff, domain.WorkReady, o)
+		return
+	}
+	o.Kind = domain.OutcomeWaiting
+	e.endAttempt(attempt, domain.ExecutionParked, domain.WorkWaiting, o)
+	e.read(func(tx storage.Tx) error {
+		x, err := tx.Execution(attempt)
+		if err != nil {
+			return err
+		}
+		w, err := tx.Work(x.WorkID)
+		if err != nil {
+			return err
+		}
+		return tx.PutWait(domain.Wait{ID: "wait/" + attempt, WorkID: w.ID, ExecutionID: attempt, State: domain.WaitActive,
+			Match: domain.EventMatch{Keys: w.CorrelationKeys, Types: []string{sl.TypeMessageHuman}}, CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()}, 0)
+	})
+}
+
+// A run that has handed back reads Done, ticked off, unless its last turn
+// declared that it asks something of a person: then it waits for their reply.
+// Waiting for the thread's next message asks nothing by itself, and nor does
+// a status, whose meaning is for whoever declared it. The reaction is a tick
+// either way.
+func TestSlackProgressSaysDoneUnlessTheAgentAsked(t *testing.T) {
+	const done, waiting = "Done", "Waiting for your reply"
+	for name, c := range map[string]struct {
+		turn  string
+		waits bool
+		title string
+	}{
+		"replied, declared done":            {`{"status":"done"}`, false, done},
+		"replied, declared done and waits":  {`{"status":"done"}`, true, done},
+		"waits and declares nothing":        {"", true, done},
+		"hands off and declares nothing":    {"", false, done},
+		"a status that asks for nothing":    {`{"status":"help"}`, true, done},
+		"asked and waits":                   {`{"status":"help","asks":"an answer"}`, true, waiting},
+		"asked and handed off":              {`{"status":"help","asks":"an answer"}`, false, waiting},
+		"asked under a status of its own":   {`{"status":"needs-qa","asks":"a sign-off"}`, true, waiting},
+		"asked for something with no words": {`{"status":"help","asks":" \n"}`, true, done},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, "")
+			attempt := e.takeTurn(work)
+			e.converge()
+			e.clock.t = e.clock.t.Add(time.Minute)
+			e.converge()
+			e.endTurn(attempt, c.turn, c.waits)
+			for _, when := range []string{"once over", "after a restart"} {
+				e.converge()
+				shown := e.progress(root)
+				if len(shown) != 1 {
+					t.Fatalf("%s: progress messages: %+v", when, shown)
+				}
+				if title, tasks, stop := planOf(t, shown[0]); title != c.title || stop || !slices.Equal(tasks, []shownTask{{c.title, "complete"}}) {
+					t.Fatalf("%s: %q %+v stop %v, want %q", when, title, tasks, stop, c.title)
+				}
+				e.wantReaction(root, "white_check_mark")
+				e.reopen()
+			}
+
+			if c.waits {
+				// The runtime wakes the Wait with the next message
+				// (TestDaemonSlackSaysDoneUnlessTheAgentAsked).
+				return
+			}
+			// The person's next message begins the next run, so the one that
+			// asked waits for nothing.
+			next := e.write(root, "The one in Paris.")
+			e.converge()
+			if title, _, _ := planOf(t, e.progress(root)[0]); title != done {
+				t.Fatalf("once answered: %q", title)
+			}
+			e.wantReaction(next[0], "eyes")
+		})
+	}
+}
+
+// A conversation that hands its task to a coding agent waits for it, and
+// reads Done once that agent has finished and the conversation has said so.
+func TestSlackProgressSaysDoneAfterAHandOff(t *testing.T) {
+	e, root, work := startedThread(t, "")
+	first := e.takeTurn(work)
+	e.handOff("child/pr", work, "specialist", "Open the PR", domain.WorkRunning)
+	e.endTurn(first, `{"status":"done"}`, false)
+	want := func(when, title, task string) {
+		t.Helper()
+		e.converge()
+		shown := e.progress(root)
+		if len(shown) != 1 {
+			t.Fatalf("%s: progress messages: %+v", when, shown)
+		}
+		if got, tasks, _ := planOf(t, shown[0]); got != title || !slices.Equal(tasks, []shownTask{{"Open the PR", task}}) {
+			t.Fatalf("%s: %q %+v, want %q", when, got, tasks, title)
+		}
+	}
+	want("handed on", "Waiting for hand-offs", "in_progress")
+	e.moveWork("child/pr", domain.WorkCompleted)
+	e.moveWork(work, domain.WorkRunning)
+	want("told of the result", "Working", "complete")
+	e.moveWork(work, domain.WorkReady)
+	want("said so", "Done", "complete")
+	e.wantReaction(root, "white_check_mark")
 }

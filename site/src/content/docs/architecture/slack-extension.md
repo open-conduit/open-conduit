@@ -387,6 +387,25 @@ A message written while a run is going gets `eyes`, then goes with the run that 
 | `x` | failed, and isn't tried again within a minute |
 | `octagonal_sign` | was cancelled |
 
+The progress message's title says more:
+
+| Title | The run |
+| --- | --- |
+| Starting | is about to start |
+| Working | is working |
+| Waiting | waits for an approval, an answer from someone it named, a timer or another system |
+| Waiting for hand-offs | waits for child Work |
+| Waiting for a usage limit to lift | is held at a [usage limit](../execution-scheduling/#usage-limits) |
+| Waiting for your reply | has handed back, and its last turn asked a person for something |
+| Done | has handed back and asked for nothing, or is over |
+| Failed | failed, and isn't tried again within a minute |
+| Stopped | was cancelled |
+
+**Decision: an agent has asked when its turn declares it**, in the `asks` of its [turn status](../execution-scheduling/#turn-status).
+The model executors declare it for the statuses their binding's `asks` lists: `help` and `review` unless it says otherwise.
+The words of a reply are never read, and waiting for the thread's next message isn't asking.
+An agent that asks without declaring it reads as Done.
+
 - **The reaction comes first, on every message**, and doesn't depend on the progress message.
 - **The progress message appears once it says more than the reaction**: when the run hands work to child Work, waits on an approval or a question, or waits on something its wait describes.
   Any other run gets one after it has been going for `after_seconds`, a minute by default.

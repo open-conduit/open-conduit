@@ -75,7 +75,7 @@ func TestSlackProgressReactsToEveryMessageOfARun(t *testing.T) {
 		want string
 		plan string
 	}{
-		"handed back": {func(e *slEnv, _, attempt domain.ID) { e.finishAttempt(attempt, domain.WorkWaiting, "") }, "white_check_mark", "Waiting for your reply"},
+		"handed back": {func(e *slEnv, _, attempt domain.ID) { e.finishAttempt(attempt, domain.WorkWaiting, "") }, "white_check_mark", "Done"},
 		"completed":   {func(e *slEnv, _, attempt domain.ID) { e.finishAttempt(attempt, domain.WorkCompleted, "") }, "white_check_mark", "Done"},
 		"stopped":     {func(e *slEnv, work, _ domain.ID) { e.moveWork(work, domain.WorkCancelled) }, "octagonal_sign", "Stopped"},
 		"failed": {func(e *slEnv, _, attempt domain.ID) {
@@ -328,7 +328,7 @@ func TestSlackProgressSettlesAHandOffLeftByAnEarlierRelease(t *testing.T) {
 		e.converge()
 		e.wantEach("after the upgrade", map[string]string{root: "white_check_mark"})
 		shown := e.progress(root)
-		if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Waiting for your reply" {
+		if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Done" {
 			t.Fatalf("after the upgrade: %q of %d", title, len(shown))
 		}
 	}
