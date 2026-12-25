@@ -115,8 +115,11 @@ exec < "$R$1"; shift
 	// scriptStoreDone <nonce> <pipe> <days>: what the command had removed,
 	// with what an earlier one that was cut short left, and the keys nothing
 	// has used for a while. A pipe is held open at both ends as it goes, so
-	// that a command still waiting for the other end is let go.
+	// that a command still waiting for the other end is let go. Its directory
+	// is moved first: one that hasn't opened it yet then can't, where it would
+	// make a file in the place of a pipe that was only removed.
 	scriptStoreDone = storePrelude + `end() {
+  mv -- "$1" "$1.done" 2>/dev/null && set -- "$1.done"
   for p in "$1"/*; do
     if [ -p "$p" ]; then rm -rf -- "$1" 3<> "$p"; fi
   done
