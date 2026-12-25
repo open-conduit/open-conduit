@@ -138,7 +138,6 @@ func (e *toolsEnv) compose() {
 		return &schedulerHandle{Result: extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff}}}, nil
 	}
 	e.hold = gh.NewHoldExecutor()
-	e.hold.Now = e.clock.Now
 	executors := map[string]extension.Executor{"fixture": e.agent, gh.HoldExecutor: e.hold}
 	var err error
 	e.router, err = runtime.NewRouter(e.store, e.clock.Now, runtime.RouterOptions{Generation: "1",
@@ -787,6 +786,160 @@ func TestGitHubHeldOnAnUnreadableProject(t *testing.T) {
 	if got := e.work(tw.ID); got.State != domain.WorkWaiting {
 		t.Fatalf("held Work: %v", got.State)
 	}
+}
+
+// A read of GitHub that fails for now, while a hold is being set up, never
+// starts the issue or costs the hold a condition (#1410). The issue stays held
+// and GitHub is asked again, at a rate limit's own time, for as long as it
+// takes: no attempt fails, so no retry is spent.
+func TestGitHubHoldOutlastsAGitHubOutage(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		until bool
+		// unread is the path GitHub can't answer for: the PR's, or the held
+		// issue's own.
+		unread func(pull, issue int) string
+		// early merges the PR before GitHub answers for it.
+		early bool
+	}{
+		{name: "condition", unread: func(pull, _ int) string { return "pulls/" + itoa(pull) }},
+		{name: "condition and a time", until: true, unread: func(pull, _ int) string { return "pulls/" + itoa(pull) }},
+		{name: "merged during the outage", early: true, unread: func(pull, _ int) string { return "pulls/" + itoa(pull) }},
+		{name: "the held issue itself", until: true, unread: func(_, issue int) string { return "issues/" + itoa(issue) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newToolsEnv(t)
+			pull := e.fake.OpenPull("Groundwork", "", "elsewhere", "s12", ghAlice)
+			marker := "<!-- waitFor: pr:" + itoa(pull) + ":merged"
+			if c.until {
+				marker += "; until " + e.clock.Now().Add(72*time.Hour).UTC().Format("2006-01-02T15:04Z")
+			}
+			issue, w := e.heldClaim("After the groundwork", marker+" -->")
+			path := "/repos/" + ghRepo + "/" + c.unread(pull, issue)
+
+			// More failures than the retry policy allows attempts.
+			for i := range 5 {
+				e.fake.FailNext(path, 1)
+				if got := e.tryHold(w.ID); !strings.Contains(got, "GitHub couldn't be read, so it asks again at ") {
+					t.Fatalf("attempt %d while GitHub fails: %q", i, got)
+				}
+				if e.tick(4*time.Minute, w.ID) != domain.WorkWaiting || e.tick(2*time.Minute, w.ID) != domain.WorkReady {
+					t.Fatalf("attempt %d: GitHub isn't asked again after five minutes: %v", i, e.work(w.ID).State)
+				}
+			}
+			e.fake.RateLimitPath(path, e.clock.Now().Add(40*time.Minute))
+			if got := e.tryHold(w.ID); !strings.Contains(got, "GitHub's rate limit is in force, so it asks again at ") {
+				t.Fatalf("attempt under a rate limit: %q", got)
+			}
+			if e.tick(39*time.Minute, w.ID) != domain.WorkWaiting || e.tick(2*time.Minute, w.ID) != domain.WorkReady {
+				t.Fatalf("GitHub isn't asked again once its limit lifts: %v", e.work(w.ID).State)
+			}
+
+			if c.early {
+				e.fake.MergePull(pull)
+			}
+			if got := e.tryHold(w.ID); !strings.HasPrefix(got, "held: waiting for PR #"+itoa(pull)+" to merge") || strings.Contains(got, "asks again") {
+				t.Fatalf("attempt once GitHub answers: %q", got)
+			}
+			if !c.early {
+				if e.tick(time.Hour, w.ID) != domain.WorkWaiting {
+					t.Fatal("the registered hold ended with its PR still open")
+				}
+				e.fake.MergePull(pull)
+			}
+			e.sync()
+			if why := e.runHold(w.ID); !strings.Contains(why, "That has happened: PR #"+itoa(pull)+" was merged.") {
+				t.Fatalf("release: %q", why)
+			}
+			e.read(func(tx storage.Tx) error {
+				xs, err := tx.ListExecutions(w.ID)
+				for _, x := range xs {
+					if x.State == domain.ExecutionFailed {
+						t.Errorf("attempt %s failed: %+v", x.ID, x.Outcome)
+					}
+				}
+				return err
+			})
+		})
+	}
+}
+
+// A hold whose time comes before GitHub answers starts at that time.
+func TestGitHubHoldKeepsItsTimeThroughAnOutage(t *testing.T) {
+	e := newToolsEnv(t)
+	pull := e.fake.OpenPull("Groundwork", "", "elsewhere", "s12", ghAlice)
+	at := e.clock.Now().Add(3 * time.Minute).UTC().Truncate(time.Minute)
+	_, w := e.heldClaim("After the groundwork", "<!-- waitFor: pr:"+itoa(pull)+":merged; until "+at.Format("2006-01-02T15:04Z")+" -->")
+	e.fake.FailNext("/repos/"+ghRepo+"/pulls/"+itoa(pull), 1)
+	e.tryHold(w.ID)
+	if e.tick(3*time.Minute, w.ID) != domain.WorkReady {
+		t.Fatalf("the hold's time did not wake it: %v", e.work(w.ID).State)
+	}
+	if why := e.runHold(w.ID); !strings.Contains(why, "That time has come, and none of the rest was seen to happen.") {
+		t.Fatalf("release: %q", why)
+	}
+}
+
+// What GitHub does answer isn't an outage. A condition on something that isn't
+// there is left out, so a hold on it alone starts at once and says why. A read
+// the connection isn't allowed fails the attempt, for the operator to see, and
+// the issue stays held.
+func TestGitHubHoldOnWhatGitHubRefuses(t *testing.T) {
+	e := newToolsEnv(t)
+	e.jobs = func(context.Context, domain.ID, string) (domain.CorrelationKey, []string, bool) {
+		return domain.CorrelationKey{}, nil, false
+	}
+	e.compose()
+	moved := e.fake.OpenIssue("Elsewhere now", "", ghAlice)
+	e.fake.TransferIssue(moved)
+	for cond, says := range map[string]string{
+		"pr:999:merged":                    "PR #999 doesn't exist",
+		"job:backup":                       "there is no job called backup",
+		"issue:" + itoa(moved) + ":closed": "has moved to another repository",
+	} {
+		_, w := e.heldClaim("After "+cond, "<!-- waitFor: "+cond+" -->")
+		if why := e.runHold(w.ID); !strings.Contains(why, "which nothing here can tell has happened; it starts now.") || !strings.Contains(why, says) {
+			t.Errorf("%s: release %q, want it to say %q", cond, why, says)
+		}
+	}
+
+	pull := e.fake.OpenPull("Groundwork", "", "elsewhere", "s12", ghAlice)
+	_, w := e.heldClaim("After the groundwork", "<!-- waitFor: pr:"+itoa(pull)+":merged -->")
+	e.fake.Answer("/repos/"+ghRepo+"/pulls/"+itoa(pull), 403)
+	_, err := e.start(w.ID).Handle.Wait(context.Background())
+	refused(t, err, "github_forbidden")
+	if q := e.queued(w.ID); slices.Contains(q, gh.TypeHoldReleased) {
+		t.Fatalf("a forbidden read started the issue: %v", q)
+	}
+}
+
+// tryHold runs the held Work's next hold attempt without reading GitHub for
+// anything else, and returns the attempt's summary.
+func (e *toolsEnv) tryHold(work domain.ID) string {
+	e.t.Helper()
+	a := e.start(work)
+	res, err := a.Handle.Wait(context.Background())
+	if err != nil {
+		e.t.Fatalf("hold attempt: %v", err)
+	}
+	e.finish(a, &res)
+	if err := e.scheduler.ReconcileSubscriptions(context.Background(), 50); err != nil {
+		e.t.Fatal(err)
+	}
+	e.route()
+	return res.Outcome.Summary
+}
+
+// tick moves the clock on by d, fires the timers due by then and returns the
+// Work's state.
+func (e *toolsEnv) tick(d time.Duration, work domain.ID) domain.WorkState {
+	e.t.Helper()
+	e.clock.Add(d)
+	if _, err := e.scheduler.Poll(context.Background(), e.timers, 50); err != nil {
+		e.t.Fatal(err)
+	}
+	e.route()
+	return e.work(work).State
 }
 
 // heldClaim opens a scheduled issue and lets the hold route claim it.

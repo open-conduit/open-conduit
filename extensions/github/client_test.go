@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -141,6 +142,37 @@ func TestBareTooManyRequestsIsARateLimit(t *testing.T) {
 	}
 	if note := pendingNote("comment", err); !strings.Contains(note, "rate limit") || strings.Contains(note, "credential") {
 		t.Fatalf("note: %s", note)
+	}
+}
+
+// stalledBody is a response that never finishes: reading it runs out the
+// client's own time limit, as http.Client.Timeout reports it.
+type stalledBody struct{}
+
+func (stalledBody) Read([]byte) (int, error) {
+	return 0, fmt.Errorf("Client.Timeout while reading body: %w", context.DeadlineExceeded)
+}
+func (stalledBody) Close() error { return nil }
+
+type stalled struct{}
+
+func (stalled) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: stalledBody{}, Request: r}, nil
+}
+
+// A read that outlasts the client's own time limit is GitHub not answering,
+// and doesn't read as the caller's context having ended.
+func TestTheClientsOwnTimeoutIsNotTheCallers(t *testing.T) {
+	cfg, err := ParseConnection([]byte(`{"api_url":"https://github.invalid/api"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewClient(cfg, func(context.Context, string) (string, error) { return "tok", nil }, ClientOptions{HTTP: &http.Client{Transport: stalled{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Issue(context.Background(), "octo/widgets", 1); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a stalled answer: %v", err)
 	}
 }
 

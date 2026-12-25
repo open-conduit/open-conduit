@@ -692,6 +692,7 @@ func (s *Server) hookItem(item map[string]any) map[string]any {
 }
 
 type limit struct {
+	prefix     string // of the paths it answers, "" for any
 	status     int
 	retryAfter int
 	reset      time.Time
@@ -1614,6 +1615,14 @@ func (s *Server) RateLimitPrimary(reset time.Time) {
 	s.mu.Unlock()
 }
 
+// RateLimitPath makes the next request whose path has prefix answer a primary
+// limit until reset.
+func (s *Server) RateLimitPath(prefix string, reset time.Time) {
+	s.mu.Lock()
+	s.limitNext = append(s.limitNext, limit{prefix: prefix, status: http.StatusForbidden, reset: reset, message: "API rate limit exceeded"})
+	s.mu.Unlock()
+}
+
 // RateLimitSecondary makes the next request answer a secondary limit.
 func (s *Server) RateLimitSecondary(retryAfter int) {
 	s.mu.Lock()
@@ -2130,9 +2139,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.RequestURI())
-	if len(s.limitNext) > 0 {
-		l := s.limitNext[0]
-		s.limitNext = s.limitNext[1:]
+	if i := slices.IndexFunc(s.limitNext, func(l limit) bool { return strings.HasPrefix(r.URL.Path, l.prefix) }); i >= 0 {
+		l := s.limitNext[i]
+		s.limitNext = slices.Delete(s.limitNext, i, i+1)
 		if l.retryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(l.retryAfter))
 		}

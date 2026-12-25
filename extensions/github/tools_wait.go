@@ -356,7 +356,7 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 		repo := codeSrc.Settings.Repo
 		p, err := codeSrc.Client.Pull(ctx, repo, c.Number())
 		if err != nil {
-			if IsStatus(err, 404) {
+			if missing(err) {
 				return r, refuse("not_found", "%s: PR #%d doesn't exist", c, c.Number())
 			}
 			return r, err
@@ -435,8 +435,8 @@ func (t *Tools) resolveCond(ctx context.Context, b *bound, c Cond) (resolvedCond
 		repo := issueSrc.Settings.TrackerRepo
 		i, err := issueSrc.Client.Issue(ctx, repo, c.Number())
 		if err != nil {
-			if IsStatus(err, 404) {
-				return r, refuse("not_found", "%s: issue #%d doesn't exist", c, c.Number())
+			if missing(err) {
+				return r, refuse("not_found", "%s: issue #%d doesn't exist, or has moved to another repository", c, c.Number())
 			}
 			return r, err
 		}
@@ -495,6 +495,9 @@ func (t *Tools) waitPlan(hold bool) func(context.Context, extension.Authority, d
 		}
 		if err != nil {
 			return extension.WaitPlan{}, refusal(err)
+		}
+		if plan.Answered {
+			return plan, nil
 		}
 		if err = t.watchChecks(ctx, b.work.ID, plan); err != nil {
 			return extension.WaitPlan{}, err
@@ -817,7 +820,7 @@ type HoldStatus struct {
 	Held      bool       `json:"held"`
 	Spec      string     `json:"spec,omitempty"`
 	Describe  string     `json:"describe,omitempty"`
-	Reason    string     `json:"reason,omitempty"` // when not held: scheduled_now, cancelled, unscheduled or time_came
+	Reason    string     `json:"reason,omitempty"` // when not held: scheduled_now, cancelled, unscheduled, time_came or unmeetable
 	Until     *time.Time `json:"until,omitempty"`
 	Waits     []string   `json:"waits,omitempty"`
 	Unmatched []string   `json:"unmatched,omitempty"` // conditions nothing here can meet (unknown jobs or projects)
@@ -825,6 +828,51 @@ type HoldStatus struct {
 	// refusal reads (say, a project this one may not wait on, and how to
 	// allow it).
 	Refused []string `json:"refused,omitempty"`
+	// Unanswered says why GitHub couldn't be asked about part of the hold
+	// for now, and RetryAt when it is asked again.
+	Unanswered string     `json:"unanswered,omitempty"`
+	RetryAt    *time.Time `json:"retry_at,omitempty"`
+}
+
+// How long a hold waits to ask GitHub again: until a rate limit's own time,
+// else holdRetry. holdRetryMin is the least, so a limit whose time is past by
+// one clock and not by the other isn't asked about in a tight loop.
+const (
+	holdRetry    = 5 * time.Minute
+	holdRetryMin = time.Minute
+)
+
+// unanswered is a read GitHub couldn't answer for now: why, and when to ask
+// again.
+type unanswered struct {
+	why string
+	at  time.Time
+}
+
+// unansweredBy is the failed read err as one to make again later, or nil when
+// GitHub did answer (nothing is there, or the connection may not read it), or
+// the read was never made.
+func (t *Tools) unansweredBy(err error) *unanswered {
+	if err == nil {
+		return nil
+	}
+	var op *extension.OperationError
+	if !errors.As(refusal(err), &op) {
+		return nil
+	}
+	now := t.o.Now()
+	switch op.Code {
+	case codeRateLimited:
+		u := &unanswered{why: "GitHub's rate limit is in force", at: now.Add(holdRetryMin)}
+		var limit *RateLimitError
+		if errors.As(err, &limit) && limit.Until.After(u.at) {
+			u.at = limit.Until
+		}
+		return u
+	case codeUnavailable:
+		return &unanswered{why: "GitHub couldn't be read", at: now.Add(holdRetry)}
+	}
+	return nil
 }
 
 func (t *Tools) status(ctx context.Context, b *bound) (HoldStatus, *Hold, error) {
@@ -846,7 +894,9 @@ func (t *Tools) status(ctx context.Context, b *bound) (HoldStatus, *Hold, error)
 	for _, c := range h.Conds {
 		s.Waits = append(s.Waits, c.String())
 	}
-	if len(h.Conds) == 0 && (h.Until == nil || !h.Until.After(t.o.Now())) {
+	if h.Until == nil && len(h.Conds) == 0 || h.Until != nil && !h.Until.After(t.o.Now()) {
+		// Its time ends a hold whatever else it waited for, so one that
+		// couldn't be registered before then isn't held past it.
 		s.Reason = "time_came"
 		return s, h, nil
 	}
@@ -863,47 +913,62 @@ func (t *Tools) holdStatus(ctx context.Context, b *bound, data json.RawMessage) 
 	if err != nil {
 		return nil, err
 	}
-	raw, _ := json.Marshal(s)
-	return domain.Payload{Schema: SchemaHold, Data: raw}, nil
+	return holdPayload(s), nil
 }
 
+// holdPlan keeps a held issue waiting for what it was opened to wait for. A
+// hold with nothing left to wait for is answered instead, with why.
+//
+// GitHub failing for now never ends a hold or costs it a condition: the plan
+// waits for the rest, and until GitHub is to be asked again. That is a wait and
+// not a failed attempt, so an outage of any length spends no retry.
 func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (extension.WaitPlan, error) {
 	var in noInput
 	if err := decode(data, &in); err != nil {
 		return extension.WaitPlan{}, err
 	}
 	s, h, err := t.status(ctx, b)
-	if err != nil {
+	later := t.unansweredBy(err)
+	switch {
+	case later != nil:
+		s, h = HoldStatus{Held: true, Describe: "what it was opened to wait for"}, &Hold{}
+	case err != nil:
 		return extension.WaitPlan{}, err
+	case !s.Held:
+		return holdOver(s), nil
 	}
-	if !s.Held {
-		return extension.WaitPlan{}, refuse("not_held", "the issue has nothing left to wait for (%s)", s.Reason)
-	}
-	plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{TypeDependencyMet}}, Description: h.WaitDescription()}}
-	if h.Until != nil && h.Until.After(t.o.Now()) {
-		until := *h.Until
-		plan.Wait.Timeout = &until
-	}
+	plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{TypeDependencyMet}}, Timeout: h.Until, Description: h.WaitDescription()}}
 	for _, c := range h.Conds {
 		r, err := t.resolveCond(ctx, b, c)
-		if err != nil {
-			// Conditions nothing here can meet (an unknown job or project)
-			// leave only the time.
-			s.Unmatched = append(s.Unmatched, c.String())
-			var op *extension.OperationError
-			if errors.As(err, &op) {
-				s.Refused = append(s.Refused, op.Message)
+		if err == nil {
+			plan.Dependencies = append(plan.Dependencies, r.deps()...)
+			continue
+		}
+		if u := t.unansweredBy(err); u != nil {
+			if later == nil || u.at.Before(later.at) {
+				later = u
 			}
 			continue
 		}
-		plan.Dependencies = append(plan.Dependencies, r.deps()...)
+		var op *extension.OperationError
+		if !errors.As(err, &op) {
+			return extension.WaitPlan{}, err
+		}
+		// A condition nothing here can meet (an unknown job or project, a
+		// PR that doesn't exist) is left out, and the rest still count.
+		s.Unmatched, s.Refused = append(s.Unmatched, c.String()), append(s.Refused, op.Message)
+	}
+	if later != nil {
+		if plan.Wait.Timeout == nil || later.at.Before(*plan.Wait.Timeout) {
+			plan.Wait.Timeout = &later.at
+		}
+		s.Unanswered, s.RetryAt = later.why, plan.Wait.Timeout
+		note := fmt.Sprintf(" (%s; asking again at %s)", later.why, s.RetryAt.UTC().Format(extension.DueLayout))
+		plan.Wait.Description = extension.Clip(s.Describe, extension.MaxWaitDescription-len(note)) + note
 	}
 	if len(plan.Dependencies) == 0 && plan.Wait.Timeout == nil {
-		why := strings.Join(s.Unmatched, ", ")
-		if len(s.Refused) > 0 {
-			why = strings.Join(s.Refused, "; ")
-		}
-		return extension.WaitPlan{}, refuse("not_held", "none of the hold's conditions can be met here and it has no time: %s", why)
+		s.Held, s.Reason = false, "unmeetable"
+		return holdOver(s), nil
 	}
 	if l := b.issue.Settings.Labels.Scheduled; l != "" {
 		// The owner taking the scheduled label off starts the issue now.
@@ -911,9 +976,18 @@ func (t *Tools) holdPlan(ctx context.Context, b *bound, data json.RawMessage) (e
 			Types: []string{TypeIssueOpen}, AliasType: TypeDependencyMet, FromNow: true,
 			Filter: filterPayload(dependencyFilter{Kind: "unscheduled", Repo: b.issue.Settings.TrackerRepo, Number: b.number, Label: l})})
 	}
-	raw, _ := json.Marshal(s)
-	plan.Output = domain.Payload{Schema: SchemaHold, Data: raw}
+	plan.Output = holdPayload(s)
 	return plan, nil
+}
+
+// holdOver answers github.hold for an issue with nothing left to wait for.
+func holdOver(s HoldStatus) extension.WaitPlan {
+	return extension.WaitPlan{Answered: true, Output: holdPayload(s)}
+}
+
+func holdPayload(s HoldStatus) domain.Payload {
+	raw, _ := json.Marshal(s)
+	return domain.Payload{Schema: SchemaHold, Data: raw}
 }
 
 // checksResult is how a finished checks Event type reads.

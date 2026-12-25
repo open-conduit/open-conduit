@@ -388,6 +388,18 @@ func pendingNote(what string, err error) string {
 	return fmt.Sprintf("the %s is being confirmed and will appear once; do not send it again", what)
 }
 
+// The refusals of a call GitHub couldn't answer for now, which may work later.
+const (
+	codeRateLimited = "github_rate_limited"
+	codeUnavailable = "github_unavailable"
+)
+
+// missing reports that GitHub has no such item, or has moved it to another
+// repository.
+func missing(err error) bool {
+	return errors.Is(err, errGone) || IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone)
+}
+
 // refusal maps service failures onto safe refusals: the agent learns what to
 // do next, never a token, a reference or a raw service body.
 func refusal(err error) error {
@@ -399,12 +411,12 @@ func refusal(err error) error {
 	case errors.Is(err, extension.ErrUnauthorized), errors.Is(err, extension.ErrInvalid):
 		return err
 	case errors.As(err, &limit):
-		return refuse("github_rate_limited", "GitHub's rate limit is in force until %s; try again after that", limit.Until.UTC().Format(time.RFC3339))
+		return refuse(codeRateLimited, "GitHub's rate limit is in force until %s; try again after that", limit.Until.UTC().Format(time.RFC3339))
 	case errors.Is(err, ErrWriter):
 		return refuse("github_writer", "this binding's own GitHub connection can't be written as (removed, invalid, or another GitHub than the repository's); report it as a problem")
 	case errors.Is(err, ErrCredential), IsStatus(err, http.StatusUnauthorized):
 		return refuse("github_credential", "the GitHub connection's credential could not be used; report it as a problem")
-	case IsStatus(err, http.StatusNotFound), IsStatus(err, http.StatusGone):
+	case missing(err):
 		return refuse("not_found", "GitHub has no such item (or this connection cannot see it)")
 	case IsStatus(err, http.StatusForbidden):
 		var se *StatusError
@@ -421,7 +433,7 @@ func refusal(err error) error {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	}
-	return refuse("github_unavailable", "GitHub could not be reached or answered with an error; try again")
+	return refuse(codeUnavailable, "GitHub could not be reached or answered with an error; try again")
 }
 
 // bound is the Work a call serves, resolved from durable state.
