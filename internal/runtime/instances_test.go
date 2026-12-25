@@ -221,6 +221,84 @@ func TestAnInstanceKeepsItsIDUntilItsOutcomeIsKnown(t *testing.T) {
 	}
 }
 
+// ownerOnly refuses to list the attempts of every Work, or the live ones.
+type ownerOnly struct{ storage.Tx }
+
+func (t ownerOnly) ListExecutions(work domain.ID) ([]domain.Execution, error) {
+	if work == "" {
+		return nil, errors.New("listed the attempts of every Work")
+	}
+	return t.Tx.ListExecutions(work)
+}
+
+func (ownerOnly) LiveExecutions() ([]domain.Execution, error) {
+	return nil, errors.New("listed every live attempt")
+}
+
+// instanceEnd is how what at belongs to ended: "ended", "failed", or "" when it
+// hasn't. It is worked out for every instance on every pass, so it fails if that
+// reads any attempts but the owner's.
+func instanceEnd(tx storage.Tx, at runtime.Instance) (string, error) {
+	over, failed, err := runtime.InstanceEndedInTx(ownerOnly{tx}, at)
+	switch {
+	case err != nil:
+		return "", err
+	case failed:
+		return "failed", nil
+	case over:
+		return "ended", nil
+	}
+	return "", nil
+}
+
+// An instance outlives what it belongs to until the host has confirmed that the
+// process that could be using it has stopped.
+func TestAnInstanceIsKeptWhileAProcessMayUseIt(t *testing.T) {
+	i := newInstances(t)
+	made := map[string]runtime.Instance{}
+	for _, belongs := range []string{extension.BelongsToWork, extension.BelongsToExecution, extension.BelongsToFamily} {
+		var err error
+		if made[belongs], _, err = i.ask(i.run, belongs, "branch", "", 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	i.in(func(tx storage.Tx) error {
+		for _, kid := range i.kids {
+			w, err := tx.Work(kid)
+			if err != nil {
+				return err
+			}
+			w.State = domain.WorkCompleted
+			if err = tx.PutWork(w, w.Revision); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	ended := func(when, want string) {
+		t.Helper()
+		i.in(func(tx storage.Tx) error {
+			for belongs, at := range made {
+				if got, err := instanceEnd(tx, at); err != nil {
+					return err
+				} else if got != want {
+					t.Errorf("%s: the %s's is %q, want %q", when, belongs, got, want)
+				}
+			}
+			return nil
+		})
+	}
+	ctx := context.Background()
+	if err := i.s.Cancel(ctx, i.run.WorkID); err != nil {
+		t.Fatal(err)
+	}
+	ended("cancelled, and its process may still run", "")
+	if err := i.s.ConfirmStopped(ctx, i.held.ExecutionID, i.held.Epoch); err != nil {
+		t.Fatal(err)
+	}
+	ended("its process has stopped", "failed")
+}
+
 // An instance is let go once what it belongs to has ended, whether or not it is
 // known to have been made. A failure keeps it for a while first. Its record goes
 // only when its provider has removed it.
@@ -235,16 +313,9 @@ func TestAnInstanceIsReleasedWithWhatItBelongsTo(t *testing.T) {
 		t.Helper()
 		i.in(func(tx storage.Tx) error {
 			for name, at := range map[string]runtime.Instance{"mine": mine, "shared": shared, "attempt": attempt, "kid's": kids} {
-				over, failed, err := runtime.InstanceEndedInTx(tx, at)
+				got, err := instanceEnd(tx, at)
 				if err != nil {
 					return err
-				}
-				got := ""
-				if over {
-					got = "ended"
-				}
-				if failed {
-					got = "failed"
 				}
 				if got != want[name] {
 					t.Errorf("%s: %s is %q, want %q", when, name, got, want[name])

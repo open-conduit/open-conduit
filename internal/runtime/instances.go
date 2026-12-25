@@ -351,21 +351,22 @@ func RemovedInstanceInTx(tx storage.Tx, now time.Time, key, id, problem string) 
 }
 
 // InstanceEndedInTx reports whether what the instance belongs to has ended, with
-// none of its processes left that could still use it, and whether it failed.
+// none of its processes left that could still use it, and whether it failed. It
+// is asked of every instance on every pass, so it reads only that owner's own
+// records, never every attempt there is.
 func InstanceEndedInTx(tx storage.Tx, i Instance) (ended, failed bool, err error) {
-	held, err := HeldExecutionsInTx(tx)
-	if err != nil {
-		return false, false, err
-	}
 	if i.BelongsTo == extension.BelongsToExecution {
-		if slices.ContainsFunc(held, func(x domain.Execution) bool { return x.ID == i.Owner }) {
-			return false, false, nil
-		}
 		x, err := tx.Execution(i.Owner)
 		if errors.Is(err, storage.ErrNotFound) {
 			return true, false, nil
 		}
-		return err == nil, x.State == domain.ExecutionFailed || x.State == domain.ExecutionCancelled, err
+		if err != nil {
+			return false, false, err
+		}
+		if needs, err := needsExecutorInTx(tx, x); err != nil || needs {
+			return false, false, err
+		}
+		return true, x.State == domain.ExecutionFailed || x.State == domain.ExecutionCancelled, nil
 	}
 	for next := []domain.ID{i.Owner}; len(next) > 0; next = next[1:] {
 		w, err := tx.Work(next[0])
@@ -373,8 +374,17 @@ func InstanceEndedInTx(tx storage.Tx, i Instance) (ended, failed bool, err error
 			return false, false, err
 		}
 		if err == nil {
-			if !w.State.Terminal() || slices.ContainsFunc(held, func(x domain.Execution) bool { return x.WorkID == w.ID }) {
+			if !w.State.Terminal() {
 				return false, false, nil
+			}
+			attempts, err := tx.ListExecutions(w.ID)
+			if err != nil {
+				return false, false, err
+			}
+			for _, x := range attempts {
+				if needs, err := needsExecutorInTx(tx, x); err != nil || needs {
+					return false, false, err
+				}
 			}
 			failed = failed || w.ID == i.Owner && w.State != domain.WorkCompleted
 		}
