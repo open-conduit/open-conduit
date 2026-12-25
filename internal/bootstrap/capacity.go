@@ -212,8 +212,8 @@ func (d *daemon) capacityPools(ctx context.Context) ([]management.Pool, error) {
 }
 
 // capacityAnnotation says what ready Work waits for now: its scope to be
-// enabled or, when a limit or its scope's started Work held its last start
-// back, that.
+// enabled or, when a limit, its scope's started Work or a missing toolbelt held
+// its last start back, that.
 func (d *daemon) capacityAnnotation(ctx context.Context, w domain.Work) []management.Annotation {
 	if w.State != domain.WorkReady {
 		return nil
@@ -228,7 +228,11 @@ func (d *daemon) capacityAnnotation(ctx context.Context, w domain.Work) []manage
 	if n := d.waitingBehind()[w.ID]; n > 0 {
 		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: behindText(n)}}
 	}
-	pool, ok := poolOfCode(d.reportedCode("start", string(w.ID)))
+	code := d.reportedCode("start", string(w.ID))
+	if code == noToolbeltCode {
+		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: "its binding requires a toolbelt and the daemon has none to give: " + d.noOS}}
+	}
+	pool, ok := poolOfCode(code)
 	if !ok {
 		return nil
 	}
