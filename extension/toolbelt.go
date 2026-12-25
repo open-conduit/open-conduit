@@ -484,17 +484,10 @@ type Record struct {
 // WaitPlan is a translated wait. Wait matches the current Work's own keys
 // (empty keys mean every key the Work owns); a dependency's AliasType must
 // pass its type filter. Output is returned to the caller.
-//
-// Event is only for the host's own operation AcquireResource, whose wait is
-// over as soon as the run has parked: the launch that follows does what the
-// run asked for. The host accepts it as an Event of the Work's as it declares
-// the wait, which it wakes when Wait matches its type. Only its Type and Data
-// are read, and any type but domain.TypeResourceAsked is refused.
 type WaitPlan struct {
 	Wait         WaitRequest
 	Dependencies []Dependency
 	Output       domain.Payload
-	Event        *domain.Event
 }
 
 // Dependency is a B04 authorized dependency subscription: Events accepted on

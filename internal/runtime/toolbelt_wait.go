@@ -18,20 +18,23 @@ import (
 // authority immediately and registers only when the trusted host observes the
 // segment finish or suspend. Dependencies become subscription requests on the
 // planned Wait, installed after registration with their own backscan.
+//
+// The wait of a call to extension.AcquireResource is also the Work's ask for
+// its resource. It is the operation called, which the call was authorized for,
+// that says so, and nothing in the plan: no other operation, and no gate, can
+// have a resource made.
 func (t *Toolbelt) declareTranslatedWait(ctx context.Context, record tokenRecord, digest, owner string, op extension.Operation, a extension.Authority, input domain.Payload) (out extension.ToolResult, err error) {
 	plan, err := op.Wait(ctx, a, input)
 	if err != nil {
 		return out, err
 	}
-	return t.declarePlan(ctx, record, digest, owner, a, plan)
+	return t.declarePlan(ctx, record, digest, owner, a, plan, op.Name == extension.AcquireResource)
 }
 
 // declarePlan declares a wait plan owner made (a translated wait, or a
-// gate parking a call) under the fence.
-func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan) (out extension.ToolResult, err error) {
-	if plan.Event != nil && plan.Event.Type != domain.TypeResourceAsked {
-		return out, extension.ErrInvalid
-	}
+// gate parking a call) under the fence. asks says that it is also the Work's
+// ask for its resource, recorded with it.
+func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, asks bool) (out extension.ToolResult, err error) {
 	seen := map[string]bool{}
 	for _, d := range plan.Dependencies {
 		if d.ID == "" || len(d.ID) > 256 || seen[d.ID] || d.SourceKey.Source == "" || d.SourceKey.ExternalID == "" || !validType(d.AliasType) || strings.HasPrefix(d.AliasType, "core.") || len(d.Label) > 200 {
@@ -103,8 +106,8 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 			}
 			decl.Subscriptions = append(decl.Subscriptions, sub)
 		}
-		if plan.Event != nil {
-			if e = t.askedInTx(tx, w, decl.Wait, trigger, *plan.Event, now); errors.Is(e, ErrCausalRejected) {
+		if asks {
+			if e = t.askedInTx(tx, w, decl.Wait, trigger, now); errors.Is(e, ErrCausalRejected) {
 				// Nothing would wake the run, so it isn't parked.
 				refusal = e
 				return nil
@@ -133,11 +136,11 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 // declared with it once that registers. No route decides it, and it is never
 // input to the turn that asked. Should that turn end without parking, the ask
 // stands, and the Work's next launch settles it.
-func (t *Toolbelt) askedInTx(tx storage.Tx, w domain.Work, wait *domain.Wait, trigger domain.ID, e domain.Event, now time.Time) error {
+func (t *Toolbelt) askedInTx(tx storage.Tx, w domain.Work, wait *domain.Wait, trigger domain.ID, now time.Time) error {
 	key := wait.Match.Keys[0]
 	id := domain.ID("resource-asked/" + identity(string(wait.ID)))
-	accepted, _, err := AcceptDerivedInTx(tx, now, t.options.CausalLimits, w.ScopeID, trigger, domain.Event{ID: id, Type: e.Type, Source: "core.resource", DeliveryID: string(id),
-		CorrelationKey: &key, WorkID: w.ID, OccurredAt: now, ReceivedAt: now, Data: e.Data})
+	accepted, _, err := AcceptDerivedInTx(tx, now, t.options.CausalLimits, w.ScopeID, trigger, domain.Event{ID: id, Type: domain.TypeResourceAsked, Source: "core.resource", DeliveryID: string(id),
+		CorrelationKey: &key, WorkID: w.ID, OccurredAt: now, ReceivedAt: now})
 	if err != nil {
 		return err
 	}

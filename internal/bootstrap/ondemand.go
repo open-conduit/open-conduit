@@ -37,7 +37,8 @@ type acquired struct {
 }
 
 // acquireResource serves extension.AcquireResource (B12): the run parks, and
-// the launch that resumes it makes the resource (onDemandResources). What a
+// the launch that resumes it makes the resource (onDemandResources). The
+// runtime records the ask as it declares this wait, and wakes it. What a
 // resource brings, its paths, environment and rules, is fixed as a process
 // starts, so a running one is never given it.
 func (d *daemon) acquireResource(ctx context.Context, a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
@@ -87,7 +88,6 @@ func (d *daemon) acquireResource(ctx context.Context, a extension.Authority, in 
 	asked("parked")
 	return extension.WaitPlan{
 		Wait:   extension.WaitRequest{Match: domain.EventMatch{Types: []string{domain.TypeResourceAsked}}, Description: "its workspace, which is made as it starts again"},
-		Event:  &domain.Event{Type: domain.TypeResourceAsked},
 		Output: domain.Payload{Schema: acquireSchema, Data: out},
 	}, nil
 }

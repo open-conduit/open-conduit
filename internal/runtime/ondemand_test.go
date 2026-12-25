@@ -3,10 +3,12 @@ package runtime_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/runtime"
+	"github.com/open-conduit/open-conduit/internal/runtime/runtimetest"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -132,4 +134,91 @@ func TestResourceDemand(t *testing.T) {
 		f.acquired("work-1", "v1", false)
 		f.demand(true, false, "v1")
 	})
+}
+
+// Calling extension.AcquireResource, which a run must be granted, is the one
+// thing that asks for a Work's resource. A plan for the very same wait from
+// another operation, or from a gate, parks the run and has nothing made.
+func TestOnlyAcquireResourceAsks(t *testing.T) {
+	repo := extension.BindingResource{Provider: "git", Config: []byte(`{"checkout":"a"}`)}
+	plan := extension.WaitPlan{Wait: extension.WaitRequest{Match: domain.EventMatch{Types: []string{domain.TypeResourceAsked}}}}
+	waits := func(context.Context, extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+		return plan, nil
+	}
+	for name, tc := range map[string]struct {
+		call  string
+		gated bool
+		asks  bool
+	}{
+		"the operation":        {extension.AcquireResource, false, true},
+		"another one's wait":   {"fixture.wait", false, false},
+		"a gate that holds it": {extension.AcquireResource, true, false},
+		"a gate on another":    {"fixture.wait", true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f, e := schedulerFixture(t, "open", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+			belt, err := runtime.NewToolbelt(f.Store, f.Clock.Now, f.Driver.(*schedulerDriver).Router, runtime.ToolbeltOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			regs := []extension.Registration{
+				{Name: "resource", Operations: []extension.Operation{{Name: extension.AcquireResource, Wait: waits}}},
+				{Name: "fixture", Operations: []extension.Operation{{Name: "fixture.wait", Wait: waits}}},
+			}
+			if tc.gated {
+				regs = append(regs, extension.Registration{Name: "holds", Gate: func(context.Context, extension.Authority, extension.GateCall) (*extension.WaitPlan, error) {
+					return &plan, nil
+				}})
+			}
+			for _, r := range regs {
+				r.Version = extension.ContractVersion
+				if err = belt.Register(r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			e.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+				return &schedulerHandle{}, r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
+			}
+			s := runtimetest.NewScheduler(t, f, runtime.SchedulerOptions{Owner: "daemon", LeaseDuration: time.Hour, Timeout: time.Hour, Generation: "fixture-generation",
+				Executors: map[string]extension.Executor{"fixture": e}, Toolbelt: belt,
+				ToolbeltEndpoints: func(context.Context, domain.ID, string) (string, string, error) { return "", "", nil }})
+			work := seedSchedulerWork(t, f, "asks")
+			a, err := s.Start(ctx, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := belt.Issue(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: work, ExecutionID: a.Lease.ExecutionID, Lease: a.Lease, ExpiresAt: f.Clock.Now().Add(time.Hour), Operations: []string{tc.call}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := belt.Call(ctx, token, extension.ToolCall{Operation: tc.call})
+			if err != nil || out.Wait == nil {
+				t.Fatalf("the call: %+v %v", out, err)
+			}
+			if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Summary: "parked"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err = f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, func(tx storage.Tx) error {
+				demand, err := runtime.ResourceDemandInTx(tx, work, repo)
+				if err != nil {
+					return err
+				}
+				w, err := tx.Work(work)
+				if err != nil {
+					return err
+				}
+				want := domain.WorkWaiting
+				if tc.asks {
+					want = domain.WorkReady // to be launched, and its resource made
+				}
+				if demand.Wanted != tc.asks || w.State != want {
+					t.Errorf("its resource is wanted: %v, and its Work is %s, want %v and %s", demand.Wanted, w.State, tc.asks, want)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }

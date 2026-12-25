@@ -24,8 +24,7 @@ import (
 
 // notCarried are the fields the wire leaves out on purpose, each with why.
 var notCarried = map[string]string{
-	"domain.Scope.SecretRefs":  "secret references never cross to an extension",
-	"extension.WaitPlan.Event": "only the host's own resource.acquire plans one",
+	"domain.Scope.SecretRefs": "secret references never cross to an extension",
 }
 
 type carriedCase struct {
