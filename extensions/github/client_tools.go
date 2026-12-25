@@ -1,7 +1,6 @@
 package github
 
 import (
-	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -592,6 +591,7 @@ type ActionsJob struct {
 	Status     string        `json:"status"`
 	Conclusion string        `json:"conclusion"`
 	HTMLURL    string        `json:"html_url"`
+	StartedAt  *time.Time    `json:"started_at"`
 	Steps      []ActionsStep `json:"steps"`
 }
 
@@ -625,9 +625,8 @@ func (c *Client) HeadJobs(ctx context.Context, repo, sha string) ([]ActionsJob, 
 			all = append(all, runJob{j, r})
 		}
 	}
-	slices.SortFunc(all, func(a, b runJob) int { return cmp.Compare(a.ID, b.ID) })
 	var jobs []ActionsJob
-	for _, j := range newestRuns(all, func(j runJob) (checkKey, int64) { return j.run.key(j.Name), j.run.ID }) {
+	for _, j := range newestRuns(all, func(j runJob) ranRun { return j.run.job(j.Name, j.StartedAt) }) {
 		jobs = append(jobs, j.ActionsJob)
 	}
 	return jobs, nil

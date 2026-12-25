@@ -29,18 +29,30 @@ type checkKey struct {
 	suite int64
 }
 
-// newestRuns keeps the newest run of each check, given runs oldest first. by
-// is a run's check and the suite or workflow run it was part of. Two of one
-// name in the same one are two jobs, not two runs of one, so both are kept.
-func newestRuns[T any](runs []T, by func(T) (checkKey, int64)) []T {
-	last := map[checkKey]int64{}
+// ranRun is one run of a check: the suite or workflow run it was part of, when
+// that started (zero when not known), and the ID that orders two that started
+// together.
+type ranRun struct {
+	key  checkKey
+	part int64
+	at   time.Time
+	id   int64
+}
+
+// newestRuns keeps the newest run of each check: the one whose workflow run
+// started last. Two of one name in the same part are two jobs, not two runs
+// of one, so both are kept.
+func newestRuns[T any](runs []T, by func(T) ranRun) []T {
+	last := map[checkKey]ranRun{}
 	for _, r := range runs {
-		key, part := by(r)
-		last[key] = part
+		x := by(r)
+		if have, seen := last[x.key]; !seen || cmp.Or(x.at.Compare(have.at), cmp.Compare(x.id, have.id)) > 0 {
+			last[x.key] = x
+		}
 	}
-	return slices.DeleteFunc(runs, func(r T) bool {
-		key, part := by(r)
-		return last[key] != part
+	return slices.DeleteFunc(slices.Clone(runs), func(r T) bool {
+		x := by(r)
+		return last[x.key].part != x.part
 	})
 }
 
@@ -55,6 +67,7 @@ type workflowRun struct {
 	Status     string     `json:"status"`
 	Conclusion string     `json:"conclusion"`
 	HTMLURL    string     `json:"html_url"`
+	CreatedAt  time.Time  `json:"created_at"`
 	StartedAt  *time.Time `json:"run_started_at"`
 	UpdatedAt  *time.Time `json:"updated_at"`
 }
@@ -66,6 +79,20 @@ func (r workflowRun) key(name string) checkKey {
 		return checkKey{suite: r.ID, name: name}
 	}
 	return checkKey{workflow: r.WorkflowID, event: r.Event, name: name}
+}
+
+// job is a job of this workflow run, or its check run, as a run of its check.
+// It is as new as the attempt it ran in, whatever its own ID: a job is only made
+// once the jobs it needs are done, so an older run's can be made after a newer
+// run's. Re-running only some of a run's jobs copies the rest into the new
+// attempt under new IDs, and only their start, before the attempt's, tells
+// that they are results of an earlier one.
+func (r workflowRun) job(name string, started *time.Time) ranRun {
+	x := ranRun{key: r.key(name), part: r.ID, at: r.CreatedAt, id: r.ID}
+	if r.StartedAt != nil && (started == nil || !started.Before(*r.StartedAt)) {
+		x.at = *r.StartedAt
+	}
+	return x
 }
 
 // checkRun is the whole workflow run as one check run, for a connection that
@@ -81,18 +108,7 @@ func (r workflowRun) checkRun() rawCheckRun {
 // newestWorkflowRuns keeps the newest run of each workflow, for each event
 // that starts it.
 func newestWorkflowRuns(runs []workflowRun) []workflowRun {
-	runs = slices.Clone(runs)
-	slices.SortFunc(runs, func(a, b workflowRun) int {
-		var at, bt time.Time
-		if a.StartedAt != nil {
-			at = *a.StartedAt
-		}
-		if b.StartedAt != nil {
-			bt = *b.StartedAt
-		}
-		return cmp.Or(at.Compare(bt), cmp.Compare(a.ID, b.ID))
-	})
-	return newestRuns(runs, func(r workflowRun) (checkKey, int64) { return r.key(""), r.ID })
+	return newestRuns(runs, func(r workflowRun) ranRun { return r.job("", nil) })
 }
 
 // newestCheckRuns keeps the newest run of each check on a commit. A check run
@@ -113,16 +129,15 @@ func (c *Client) newestCheckRuns(ctx context.Context, repo, sha string, runs []r
 			newest[w.key("")] = w
 		}
 	}
-	slices.SortFunc(runs, func(a, b rawCheckRun) int { return cmp.Compare(a.ID, b.ID) })
-	runs = newestRuns(runs, func(r rawCheckRun) (checkKey, int64) {
+	runs = newestRuns(runs, func(r rawCheckRun) ranRun {
 		if w, ok := suites[r.Suite.ID]; ok {
-			return w.key(r.Name), r.Suite.ID
+			return w.job(r.Name, r.StartedAt)
 		}
 		key := checkKey{app: r.App.ID, name: r.Name}
 		if r.App.Slug == actionsApp {
 			key.suite = r.Suite.ID
 		}
-		return key, r.Suite.ID
+		return ranRun{key: key, part: r.Suite.ID, id: r.ID}
 	})
 	// GitHub makes a job's check run only once the job can start, so a newer
 	// run of the workflow may not have reached this check yet. Until that

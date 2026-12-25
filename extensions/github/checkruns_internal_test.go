@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,6 +34,7 @@ func checkStates(t *testing.T, checks, workflows string) string {
 	for _, r := range runs {
 		out = append(out, fmt.Sprintf("%d %s", r.ID, r.Status))
 	}
+	slices.Sort(out)
 	return strings.Join(out, ", ")
 }
 
@@ -55,7 +57,10 @@ func TestNewestCheckRunsOfOtherApps(t *testing.T) {
 
 func TestNewestCheckRunsOfActions(t *testing.T) {
 	run := func(id, suite int64, status, started string) string {
-		return fmt.Sprintf(`{"id":%d,"workflow_id":7,"check_suite_id":%d,"event":"pull_request","status":%q,"run_started_at":%q}`, id, suite, status, started)
+		return fmt.Sprintf(`{"id":%d,"workflow_id":7,"check_suite_id":%d,"event":"pull_request","status":%q,"created_at":"2026-12-25T00:00:0%dZ","run_started_at":%q}`, id, suite, status, suite, started)
+	}
+	at := func(check, started string) string {
+		return strings.TrimSuffix(check, "}") + fmt.Sprintf(`,"started_at":%q}`, started)
 	}
 	first := run(21, 1, "completed", "2026-12-25T00:00:01Z")
 	second := run(22, 2, "completed", "2026-12-25T00:00:02Z")
@@ -65,6 +70,13 @@ func TestNewestCheckRunsOfActions(t *testing.T) {
 			run(21, 1, "completed", "2026-12-25T00:00:03Z") + "," + second, "13 completed"},
 		{"the older run re-running, before its check is made", checkJSON(12, 2, actionsApp, "test", "failure"),
 			run(21, 1, "queued", "2026-12-25T00:00:03Z") + "," + second, "12 queued"},
+		{"two runs started in the same second", checkJSON(14, 1, actionsApp, "test", "success") + "," + checkJSON(13, 2, actionsApp, "test", "failure"),
+			run(21, 1, "completed", "2026-12-25T00:00:02Z") + "," + second, "13 completed"},
+		// GitHub copies a job it doesn't re-run into the new attempt, with a new
+		// ID and its old start.
+		{"a job the older run's re-run kept", at(checkJSON(14, 1, actionsApp, "lint", "success"), "2026-12-25T00:00:01Z") + "," + at(checkJSON(15, 1, actionsApp, "test", "success"), "2026-12-25T00:00:04Z") + "," +
+			at(checkJSON(12, 2, actionsApp, "lint", "failure"), "2026-12-25T00:00:02Z") + "," + at(checkJSON(13, 2, actionsApp, "test", "failure"), "2026-12-25T00:00:02Z"),
+			run(21, 1, "completed", "2026-12-25T00:00:03Z") + "," + second, "12 completed, 15 completed"},
 		{"a run missing from the workflow runs", checkJSON(11, 1, actionsApp, "test", "failure") + "," + checkJSON(12, 2, actionsApp, "test", "success"), second, "11 completed, 12 completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -82,6 +82,15 @@ func TestChecksCountOnlyTheNewestRun(t *testing.T) {
 			f.SetJob(old, "test", "completed", "failure")
 			f.FinishRun(old, "failure")
 		}, gh.TypeChecksPassed, "", 1},
+		// Its job waits for the jobs it needs, so its check is made last.
+		{"an older run's check made after the newer run's", func(f *githubtest.Server) {
+			old := f.StartRun("h1", "ci", pull)
+			f.SetJob(old, "build", "in_progress", "")
+			job(f, "ci", pull, "test", "failure")
+			f.SetJob(old, "build", "completed", "success")
+			f.SetJob(old, "test", "completed", "success")
+			f.FinishRun(old, "success")
+		}, gh.TypeChecksFailed, "test", 2},
 		// The controls: a name shared by different checks hides nothing.
 		{"two workflows with a job of one name", func(f *githubtest.Server) {
 			job(f, "api", pull, "test", "failure")
@@ -131,8 +140,10 @@ func TestWorkflowRunsCountOnlyTheNewest(t *testing.T) {
 // counts, so a superseded failure is never offered as one.
 func TestHeadJobsAreTheNewestRuns(t *testing.T) {
 	f := newFixture(t, "")
-	job(f.fake, "commitlint", "pull_request", "commitlint", "cancelled")
+	old := f.fake.StartRun("h1", "commitlint", "pull_request")
 	job(f.fake, "commitlint", "pull_request", "commitlint", "success")
+	f.fake.SetJob(old, "commitlint", "completed", "cancelled") // made last, but older
+	f.fake.FinishRun(old, "cancelled")
 	job(f.fake, "api", "pull_request", "test", "failure")
 	job(f.fake, "web", "pull_request", "test", "success")
 	cfg, err := gh.ParseConnection([]byte(`{"api_url":"` + f.fake.URL + `"}`))

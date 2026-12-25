@@ -1465,7 +1465,7 @@ func (s *Server) jobJSON(sha string, c CheckRun) map[string]any {
 		steps = append(steps, map[string]any{"number": i + 1, "name": x.Name, "status": "completed", "conclusion": x.Conclusion, "started_at": ts(x.Started), "completed_at": ts(x.Completed)})
 	}
 	return map[string]any{"id": c.ID, "run_id": c.run(), "run_attempt": c.Attempt + 1, "head_sha": sha, "name": c.Name, "status": c.Status, "conclusion": conclusion,
-		"html_url": s.URL + "/job/" + strconv.FormatInt(c.ID, 10), "steps": steps}
+		"html_url": s.URL + "/job/" + strconv.FormatInt(c.ID, 10), "started_at": ts(c.Started), "steps": steps}
 }
 
 // covers reports whether a token's level on a permission allows reading.
@@ -2931,7 +2931,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 			// A workflow keeps one ID for all its runs.
 			id := slices.IndexFunc(s.runs, func(x *WorkflowRun) bool { return x.Workflow == w.Workflow }) + 1
 			runs = append(runs, map[string]any{"id": w.ID, "name": w.Workflow, "workflow_id": id, "check_suite_id": w.ID, "event": w.Event, "status": status, "conclusion": conclusion,
-				"html_url": s.URL + "/actions/runs/" + strconv.FormatInt(w.ID, 10), "run_started_at": ts(w.Started), "updated_at": ts(w.Started)})
+				"html_url": s.URL + "/actions/runs/" + strconv.FormatInt(w.ID, 10), "created_at": ts(w.Started), "run_started_at": ts(w.Started), "updated_at": ts(w.Started)})
 		}
 		for _, c := range s.checks[sha] {
 			if seen[c.run()] {
@@ -2943,7 +2943,7 @@ func (s *Server) route(r *http.Request, token string, body json.RawMessage) (int
 				conclusion = c.Conclusion
 			}
 			runs = append(runs, map[string]any{"id": c.run(), "name": c.Name, "workflow_id": c.run(), "check_suite_id": c.run(), "event": "pull_request", "status": c.Status, "conclusion": conclusion, "html_url": s.URL + "/actions/runs/" + strconv.FormatInt(c.run(), 10),
-				"run_started_at": ts(c.Started), "updated_at": ts(c.Started)})
+				"created_at": ts(c.Started), "run_started_at": ts(c.Started), "updated_at": ts(c.Started)})
 		}
 		return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
 	}
