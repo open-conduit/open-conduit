@@ -53,6 +53,9 @@ type threadMark struct {
 	off int
 }
 
+// afterAll is after any comment's time: a mark there has every comment left.
+const afterAll = "~"
+
 // commentKinds orders comments made in the same second: a review comes
 // after its inline comments.
 var commentKinds = []string{KindIssue, KindPullRequest, KindReviewComment, KindReview}
@@ -116,7 +119,7 @@ func (t *thread) parseNext(s string) (threadMark, error) {
 func (t *thread) reply(next string) (map[string]any, error) {
 	slices.SortStableFunc(t.comments, func(a, b commentView) int { return markOf(a).compare(markOf(b)) })
 	out, left, bodyLeft := map[string]any{}, slices.Clone(t.comments), t.body
-	var m threadMark
+	m := threadMark{at: afterAll}
 	if next == "" {
 		maps.Copy(out, t.about)
 		out["body"], out["comments"] = t.body, t.comments
@@ -157,33 +160,34 @@ func (t *thread) reply(next string) (map[string]any, error) {
 			bodyLeft = t.body[m.body:]
 		}
 	}
-	room := maxThreadReply - threadNotes - jsonSize(out, 1)
+	roomLeft := func() int { return maxThreadReply - threadNotes - jsonSize(out, 1) }
 
 	// The body has the room the comments don't need, and at least half.
-	commentsSize := 0
-	for _, c := range left {
-		commentsSize += jsonSize(c, 3)
-	}
 	if next == "" || bodyLeft != "" {
-		start := m.body
-		end := start + fitText(bodyLeft, room-min(room/2, commentsSize))
-		out["body"] = t.body[start:end]
-		room -= jsonSize(out["body"], 2)
-		if start > 0 || end < len(t.body) {
-			out["body_part"] = partOf(start, end, len(t.body))
+		commentsSize := 0
+		for _, c := range left {
+			commentsSize += jsonSize(c, 3)
 		}
-		m.body = end
-		if end == len(t.body) {
+		start, whole := m.body, len(t.body)
+		out["body"], out["body_part"] = "", partOf(whole, whole, whole)
+		room := roomLeft()
+		end := start + fitText(bodyLeft, room-min(room/2, commentsSize))
+		out["body"], out["body_part"], m.body = t.body[start:end], partOf(start, end, whole), end
+		if end == whole {
 			m.body = 0
+			if start == 0 {
+				delete(out, "body_part")
+			}
 		}
 	}
 
-	// The comments, newest first until one doesn't fit. The newest left is
-	// always given, in part when it has to be, so each reply reads on.
-	n, off := len(left), 0
-	for n > 0 && off == 0 {
+	// The comments, newest first until one doesn't fit. The newest is given
+	// in part when it has to be, so a comment of any length can be read. One
+	// is given only with some of its text, or it would be passed over unread.
+	n, room := len(left), roomLeft()
+	for n > 0 {
 		c := left[n-1]
-		size := jsonSize(c, 3)
+		mark, size := markOf(c), jsonSize(c, 3)
 		if size > room {
 			if n < len(left) {
 				break
@@ -192,16 +196,21 @@ func (t *thread) reply(next string) (map[string]any, error) {
 			start := whole - len(c.Body)
 			bare := c
 			bare.Body, bare.BodyPart = "", partOf(whole, whole, whole)
-			off = start + fitText(c.Body, room-jsonSize(bare, 3))
-			left[n-1] = t.comments[n-1].part(start, off)
-			size = jsonSize(left[n-1], 3)
+			fits := fitText(c.Body, room-jsonSize(bare, 3))
+			if fits == 0 {
+				break
+			}
+			mark.off = start + fits
+			left[n-1] = t.comments[n-1].part(start, mark.off)
 		}
-		at := markOf(c)
-		m.at, m.kind, m.id = at.at, at.kind, at.id
+		mark.body = m.body
+		m = mark
 		room -= size
 		n--
+		if m.off > 0 {
+			break
+		}
 	}
-	m.off = off
 	shown := left[n:]
 	out["comments"], out["total_comments"] = shown, len(t.comments)
 
@@ -209,13 +218,17 @@ func (t *thread) reply(next string) (map[string]any, error) {
 	if m.body > 0 {
 		rest = append(rest, "the rest of the body")
 	}
+	whole := n // the comments none of which has been given
 	if m.off > 0 {
 		rest = append(rest, fmt.Sprintf("the rest of comment %d", m.id))
+		if len(shown) == 0 {
+			whole--
+		}
 	}
-	if n == 1 {
-		rest = append(rest, "the oldest comment")
-	} else if n > 1 {
-		rest = append(rest, fmt.Sprintf("the %d comments before these", n))
+	if whole == 1 {
+		rest = append(rest, "1 more comment")
+	} else if whole > 1 {
+		rest = append(rest, fmt.Sprintf("%d more comments", whole))
 	}
 	has := "part of its body and no comments"
 	if len(shown) > 0 {

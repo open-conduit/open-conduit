@@ -49,8 +49,11 @@ func readAll(t *testing.T, th *thread) (body string, comments map[int64]string, 
 			body += b
 		}
 		for _, c := range out["comments"].([]commentView) {
-			if c.BodyPart == "" && comments[c.ID] != "" {
+			if _, given := comments[c.ID]; given && c.BodyPart == "" {
 				t.Fatalf("comment %d was given twice", c.ID)
+			}
+			if c.BodyPart != "" && c.Body == "" {
+				t.Fatalf("comment %d was given with none of its text: %s", c.ID, c.BodyPart)
 			}
 			comments[c.ID] += c.Body
 		}
@@ -78,13 +81,16 @@ func TestThreadRepliesFitAndReachEveryComment(t *testing.T) {
 		return out
 	}
 	for name, th := range map[string]*thread{
-		"many short":        testThread("It wobbles.", many(2500, "Also here.")...),
-		"many medium":       testThread("It wobbles.", many(400, strings.Repeat("word ", 300))...),
-		"a long body alone": testThread(long),
-		"all long":          testThread(long, long, long, japanese),
-		"long then short":   testThread(long, append([]string{long}, many(50, "ok")...)...),
-		"newest long":       testThread("It wobbles.", append(many(50, "ok"), japanese)...),
-		"no body":           testThread("", many(100, strings.Repeat("word ", 200))...),
+		"many short":                    testThread("It wobbles.", many(2500, "Also here.")...),
+		"many medium":                   testThread("It wobbles.", many(400, strings.Repeat("word ", 300))...),
+		"a long body alone":             testThread(long),
+		"all long":                      testThread(long, long, long, japanese),
+		"long then short":               testThread(long, append([]string{long}, many(50, "ok")...)...),
+		"newest long":                   testThread("It wobbles.", append(many(50, "ok"), japanese)...),
+		"no body":                       testThread("", many(100, strings.Repeat("word ", 200))...),
+		"long body, one short comment":  testThread(strings.Repeat("It wobbles. ", 3400), "LGTM, thanks!"),
+		"long body, few short comments": testThread(long, "Hold on.", "Don't merge yet.", "", "OK now."),
+		"short comment after the rest of a long body": testThread(long, "Don't merge yet.", long),
 	} {
 		t.Run(name, func(t *testing.T) {
 			first := readPart(t, th, "")
@@ -110,6 +116,27 @@ func TestThreadRepliesFitAndReachEveryComment(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Whatever a body and a short comment leave of a reply between them, neither
+// loses any of its text.
+func TestThreadKeepsAShortCommentBesideALongBody(t *testing.T) {
+	for size := 33000; size < 37500; size += 53 {
+		for _, n := range []int{1, 13, 45, 60, 300} {
+			for _, given := range [][]string{{strings.Repeat("c", n)}, {"First.", strings.Repeat("c", n)}} {
+				th := testThread(strings.Repeat("b", size), given...)
+				body, comments, _ := readAll(t, th)
+				if body != th.body || len(comments) != len(given) {
+					t.Fatalf("a body of %d and a comment of %d: read %d and %d comments", size, n, len(body), len(comments))
+				}
+				for i, c := range given {
+					if comments[int64(100+i)] != c {
+						t.Fatalf("a body of %d: read %q of comment %q", size, comments[int64(100+i)], c)
+					}
+				}
+			}
+		}
 	}
 }
 
