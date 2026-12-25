@@ -27,7 +27,12 @@ func TestSocketsStartAfterRegistrationAndRefusalsShow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &source{name: "slack/eng/e", settings: Settings{Namespace: "slack/T1", Receiver: ReceiverSocket}, client: client, socket: NewSocket(client, SocketOptions{})}
+	settings := Settings{Namespace: "slack/T1", Receiver: ReceiverSocket}
+	projector, err := NewProjector(ProjectorOptions{Store: claimStore{&claimTx{}}, Client: client, Settings: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &source{name: "slack/eng/e", settings: settings, client: client, projector: projector, socket: NewSocket(client, SocketOptions{})}
 	x.sources[s.settings.Namespace] = s
 	if s.stop != nil {
 		t.Fatal("a receiver started before the sockets task")
@@ -62,7 +67,8 @@ func (t *claimTx) Get(ns, key string) ([]byte, error) {
 	}
 	return nil, storage.ErrNotFound
 }
-func (t *claimTx) Put(ns, key string, v []byte) error { t.kv[ns+"|"+key] = v; return nil }
+func (t *claimTx) Put(ns, key string, v []byte) error           { t.kv[ns+"|"+key] = v; return nil }
+func (t *claimTx) List(string, string) ([]storage.Entry, error) { return nil, nil }
 func (t *claimTx) Work(id domain.ID) (domain.Work, error) {
 	if t.works[id] {
 		return domain.Work{ID: id}, nil

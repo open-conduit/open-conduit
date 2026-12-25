@@ -47,21 +47,22 @@ func ContentUpload(in UploadIntent, content []byte) UploadIntent {
 }
 
 type uploadRecord struct {
-	ID          string    `json:"id"`
-	Work        domain.ID `json:"work"`
-	Execution   domain.ID `json:"execution,omitempty"`
-	Channel     string    `json:"channel"`
-	Thread      string    `json:"thread"`
-	Name        string    `json:"name"`
-	Title       string    `json:"title"`
-	Digest      string    `json:"digest"`
-	Size        int       `json:"size"`
-	State       string    `json:"state"`
-	File        string    `json:"file,omitempty"`
-	Code        string    `json:"code,omitempty"`
-	Attempts    int       `json:"attempts"`
-	CreatedAt   time.Time `json:"created_at"`
-	AttemptedAt time.Time `json:"attempted_at,omitempty"`
+	ID          string        `json:"id"`
+	Work        domain.ID     `json:"work"`
+	Execution   domain.ID     `json:"execution,omitempty"`
+	Channel     string        `json:"channel"`
+	Thread      string        `json:"thread"`
+	Name        string        `json:"name"`
+	Title       string        `json:"title"`
+	Digest      string        `json:"digest"`
+	Size        int           `json:"size"`
+	State       string        `json:"state"`
+	File        string        `json:"file,omitempty"`
+	Code        string        `json:"code,omitempty"`
+	Refused     *slackRefusal `json:"refused,omitempty"`
+	Attempts    int           `json:"attempts"`
+	CreatedAt   time.Time     `json:"created_at"`
+	AttemptedAt time.Time     `json:"attempted_at,omitempty"`
 }
 
 func uploadKey(id string) string { return "upload/" + digest(id)[:40] }
@@ -120,7 +121,7 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 	if rec.State == IntentAttempted {
 		// The content was sent and the share was asked for: finishing it
 		// needs only the file's ID.
-		return p.share(ctx, key, rec)
+		return p.share(ctx, key, rec, true)
 	}
 	if p.o.Settings.Projection.DryRun {
 		return rec.State, nil
@@ -163,13 +164,14 @@ func (p *Projector) Upload(ctx context.Context, in UploadIntent) (string, error)
 		return IntentPending, err
 	}
 	rec = attempted
-	return p.complete(ctx, key, rec, false)
+	return p.complete(ctx, key, rec, false, true)
 }
 
 // share finishes an attempted upload: within SearchDelay of the attempt it
 // waits; after it, the file found in the thread is posted, and a file not
-// there is shared again.
-func (p *Projector) share(ctx context.Context, key string, rec uploadRecord) (string, error) {
+// there is shared again. caller says a tool call waits for the answer
+// (Intent.Caller).
+func (p *Projector) share(ctx context.Context, key string, rec uploadRecord, caller bool) (string, error) {
 	if p.o.Now().Sub(rec.AttemptedAt) < p.o.SearchDelay {
 		return rec.State, nil
 	}
@@ -198,13 +200,13 @@ func (p *Projector) share(ctx context.Context, key string, rec uploadRecord) (st
 		return IntentAttempted, err
 	}
 	rec = attempted
-	return p.complete(ctx, key, rec, true)
+	return p.complete(ctx, key, rec, true, caller)
 }
 
 // complete asks Slack to share rec's file in its thread. again says an
 // earlier share's answer was lost, so a refusal may mean it was made after
 // all: the thread is read once more before the upload is called failed.
-func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, again bool) (string, error) {
+func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, again, caller bool) (string, error) {
 	err := p.o.Client.CompleteUpload(ctx, rec.File, rec.Title, rec.Channel, rec.Thread)
 	var limit *RateLimitError
 	refused, isRefused := refusedBy(err)
@@ -221,7 +223,10 @@ func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, 
 				return p.finishUpload(ctx, key, IntentPosted, rec.File, "", true)
 			}
 		}
-		return p.finishUpload(ctx, key, IntentFailed, rec.File, refused.Code, false)
+		if caller {
+			return p.finishUpload(ctx, key, IntentFailed, rec.File, refused.Code, false)
+		}
+		return p.refusedUpload(ctx, rec, refused)
 	case err != nil:
 		// Ambiguous (a lost answer, or a fault of Slack's own): the thread
 		// decides after SearchDelay.
@@ -231,6 +236,27 @@ func (p *Projector) complete(ctx context.Context, key string, rec uploadRecord, 
 		p.o.AfterPost(rec.ID)
 	}
 	return p.finishUpload(ctx, key, IntentPosted, rec.File, "", false)
+}
+
+// refusedUpload ends an upload Slack refused to share with no tool call to
+// tell, keeping why for doctor and the Work's history.
+func (p *Projector) refusedUpload(ctx context.Context, rec uploadRecord, refused *APIError) (string, error) {
+	key, r := uploadKey(rec.ID), p.refusalOf(RefusedUpload, refused)
+	err := p.recordRefusal(ctx, r, rec.Work, func(tx storage.Tx) error {
+		var cur uploadRecord
+		if _, err := p.get(tx, key, &cur); err != nil {
+			return err
+		}
+		cur.State, cur.Code, cur.Refused = IntentFailed, r.Code, &r
+		if err := p.tellRefused(tx, r, cur.ID, cur.Work, cur.Execution, "", cur.Channel, cur.Thread); err != nil {
+			return err
+		}
+		return p.put(tx, key, cur)
+	})
+	if err != nil {
+		return IntentAttempted, err
+	}
+	return IntentFailed, nil
 }
 
 // shared reports whether rec's file is in its thread.
@@ -290,7 +316,7 @@ func (p *Projector) convergeUploads(ctx context.Context, limit int, res *Project
 			break
 		}
 		done++
-		state, err := p.share(ctx, uploadKey(rec.ID), rec)
+		state, err := p.share(ctx, uploadKey(rec.ID), rec, false)
 		var rate *RateLimitError
 		switch {
 		case errors.As(err, &rate):
@@ -306,8 +332,7 @@ func (p *Projector) convergeUploads(ctx context.Context, limit int, res *Project
 		case state == IntentPosted:
 			res.Posted++
 		case state == IntentFailed:
-			res.Failed++
-			res.Codes = append(res.Codes, "upload:refused")
+			res.Failed++ // Slack refused it: refusedUpload keeps why
 		}
 	}
 	return done, nil

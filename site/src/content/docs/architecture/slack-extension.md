@@ -89,7 +89,7 @@ A thread is keyed `channel/<C>/thread/<ts>`, and every top-level message is a th
 | `slack.message.removed` | A message that is gone. Announced only by push, so one missed is lost |
 | `slack.thread.opened` | A Work [posted](#posting-from-other-work) and owns the thread |
 | `slack.feedback` | A press of a [feedback button](#feedback-buttons) |
-| `slack.refused` | Slack refused a run's [progress message](#progress-messages), with its error |
+| `slack.refused` | Slack [refused a message](#marked-replies) that no agent's call was waiting on, with its error |
 
 No executor can emit the last three, because they give a thread to Work, say who pressed and say what Slack answered.
 A new reply never changes its parent's Event.
@@ -260,7 +260,7 @@ Without it the message is still input, but waits for a manual retry.
   The binding comes from the stored attempt and never from the call.
 - **It is refused and never shown as the app.**
   Slack ignores the name when the token lacks `chat:write.customize`, so the scope is checked first.
-  Without it the call and doctor both fail with `identity_scope_missing`, and an outcome's reply or a prompt waits until the scope is granted.
+  Without it the call and doctor both fail with `identity_scope_missing`, and a message no call is waiting on, such as an outcome's reply, a failure reply or a prompt, waits until the scope is granted.
 - **The name is display only.**
   The marker says whose message it is.
 
@@ -272,6 +272,8 @@ Each is recorded before it is sent.
 If Slack's answer is lost, or Slack reports a fault of its own, the extension waits 30 seconds, looks for the marker in the thread, and posts again only if it isn't there.
 
 - **A refusal** is final: nothing was posted, and the tool reports `slack_refused` with Slack's reason.
+  When no call is waiting to be told, doctor warns `messages_refused` for a day with Slack's error, and the Work's history says so.
+  That covers a reply an outcome declares, a [failure reply](#replies-for-failed-runs), a [prompt](#prompts-and-button-answers), a [request message](#request-messages), and a tool's reply, post or upload that was left to a later pass.
 - **A rate limit or a refused credential** leaves the reply to a later pass.
 - **The same request with different content** is refused as `intent_conflict`.
 

@@ -1016,16 +1016,18 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 			}
 			notes = append(notes, note)
 		}
-		if set.Progress {
-			refused, err := s.projector.refusals(ctx)
-			switch {
-			case err != nil:
-				raise(inproc.CheckWarn, "state_unreadable")
-				notes = append(notes, "whether Slack refused progress messages couldn't be read ("+ErrorCode(err)+")")
-			case refused.runs > 0:
-				raise(inproc.CheckWarn, "progress_refused")
-				notes = append(notes, refused.note())
-			}
+		refused, err := s.projector.refusals(ctx)
+		if err != nil {
+			raise(inproc.CheckWarn, "state_unreadable")
+			notes = append(notes, "whether Slack refused messages couldn't be read ("+ErrorCode(err)+")")
+		}
+		if refused.others.n > 0 {
+			raise(inproc.CheckWarn, "messages_refused")
+			notes = append(notes, refused.othersNote())
+		}
+		if set.Progress && refused.progress.n > 0 {
+			raise(inproc.CheckWarn, "progress_refused")
+			notes = append(notes, refused.progressNote())
 		}
 		notes = append(notes, fmt.Sprintf("%d channels, start %s, receiver %s", len(set.Channels), set.Start, set.Receiver))
 		if set.DirectMessages {
