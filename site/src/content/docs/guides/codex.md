@@ -23,10 +23,12 @@ Codex asks you before each command that changes anything outside the checkout, t
 Or add a repository by hand:
 
 ```sh
-open-conduit init github --repo acme/web --checkout ~/Code/web --executor codex
+open-conduit init github --repo acme/web --checkout ~/Code/web --executor codex --require agent
 ```
 
-That writes the same scope as `init github` always does, with the agent binding on `codex`. For a scope you already have, change its agent binding's executor, then check the config:
+With `--require agent`, agents take only the issues labelled `agent`. Without it, they take every open issue the repository's owner, members and collaborators have opened, so a backlog starts all at once ([what gets picked up](/open-conduit/workflows/github/#what-gets-picked-up)).
+
+`--executor codex` puts the agent binding on `codex`. The rest of the scope is the same as `init github` writes without it. For a scope you already have, change its agent binding's executor, then check the config:
 
 ```sh
 open-conduit config set /scopes/web/bindings/agent/executor '"codex"'
