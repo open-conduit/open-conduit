@@ -1491,7 +1491,7 @@ func (t *Toolbelt) declareWaitInTx(tx storage.Tx, x domain.Execution, w domain.W
 	// that does not fit is cut to one line within the limit, never refused.
 	request.Description = extension.Clip(request.Description, extension.MaxWaitDescription)
 	if request.Description == "" && request.Timeout != nil {
-		request.Description = "until " + request.Timeout.UTC().Format(extension.DueLayout)
+		request.Description = extension.DueDescription(*request.Timeout)
 	}
 	after := request.AfterSequence
 	if after == 0 {

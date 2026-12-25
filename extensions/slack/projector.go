@@ -188,6 +188,9 @@ type Intent struct {
 	// It is not part of the intent's identity: the buttons are the host's
 	// layout, not what the agent said.
 	Feedback bool
+	// Find only settles a post whose answer was lost: it is looked for by
+	// its marker, and never posted if it isn't there.
+	Find bool
 	// Asks is the request a prompt asks, and Shown the prompt without its
 	// buttons: once the request settles, the prompt is changed to Shown
 	// and a line saying how it ended (issue #762). Nil for anything else.
@@ -368,6 +371,9 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 		if ts, ok := p.find(ctx, messages, marker, in.Text); ok {
 			return p.finish(ctx, key, IntentPosted, ts, "", true)
 		}
+	}
+	if in.Find {
+		return p.finish(ctx, key, IntentPending, "", "", false)
 	}
 	if p.o.Settings.Projection.DryRun {
 		return rec.State, nil

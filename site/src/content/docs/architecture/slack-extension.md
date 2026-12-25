@@ -65,7 +65,7 @@ These need more than a line, or have a default it leaves out:
 | `history_hours` | Default 336, at most 2160. How far back reconcile reads. |
 | `refresh_minutes` | Default 60. How long an unchanged thread isn't read again, and so how late reconcile may see an edited reply. |
 | `post` | Which bindings may [post](#posting-from-other-work), and where: `[{"binding": "nightly", "channels": ["C0123"], "follow_up": {"grants": ["…"]}}]`. Each channel must be one of the entry's `channels`. |
-| `progress` | `stop` lists who may press **Stop**, each as `slack:<user ID>`. |
+| `progress` | `after_seconds` (default 60, at most 86400) is how long a run with nothing to show goes on before it gets a [progress message](#progress-messages); 0 posts one for every run at once. `stop` lists who may press **Stop**, each as `slack:<user ID>`. |
 
 A route uses the handler `slack`.
 Its config may list `channels`, or set `direct_messages: true`, to claim only those, so one entry can serve several bindings.
@@ -344,7 +344,7 @@ Use it for Work with no thread, or for approvers who aren't in the conversation.
 
 ## Progress messages
 
-With `progress` enabled, each run gets one message in its thread that shows what it is doing, and a reaction on the message that started it.
+With `progress` enabled, the message that started a run gets a reaction, and a run with something to show gets one message in the thread that shows what it is doing.
 A run lasts from one person's message to the next.
 
 | Reaction | The run |
@@ -354,12 +354,19 @@ A run lasts from one person's message to the next.
 | `x` | failed, and isn't tried again within a minute |
 | `octagonal_sign` | was cancelled |
 
+- **The reaction comes first, on every message**, and doesn't depend on the progress message.
+- **The progress message appears once it says more than the reaction**: when the run hands work to child Work, waits on an approval or a question, or waits on something its wait describes.
+  Any other run gets one after it has been going for `after_seconds`, a minute by default.
+  A run that ends before then gets none, so a quick answer, people talking among themselves and a run that fails at once add no message to the thread.
 - **It shows a task for each child Work and each thing waited on**, and is changed in place.
+  A child is named by its title, which for Work a [`work` route](../../workflows/delegation/) takes is the title its context gives, else the kind's `description`.
+  A wait described only by when it ends adds no task.
 - **It costs the agent nothing and survives a restart**, because it is worked out from durable state.
 - **Stop is checked by the extension.**
+  The button is on the progress message, so a run without one has none.
   Only people in `stop` may press it, and only for a conversation of this entry in that channel.
   The history records who stopped it.
-- **Turning it on doesn't post into old threads**, except for a run that failed within the last day.
+- **Turning it on leaves runs that are already over alone**, except for an `x` on the message of one that failed within the last day.
 
 ## Replies for failed runs
 

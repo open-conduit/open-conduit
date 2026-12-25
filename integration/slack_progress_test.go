@@ -13,6 +13,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/extension/inproc"
 	sl "github.com/open-conduit/open-conduit/extensions/slack"
 	"github.com/open-conduit/open-conduit/storage"
 )
@@ -72,14 +73,14 @@ func planOf(t *testing.T, m sl.Message) (string, []shownTask, bool) {
 	return blocks[0].Title, blocks[0].Tasks, stop
 }
 
-// With progress on, a run a person's message starts gets one message in the
-// thread that follows the run from durable state: an eyes reaction on the
+// With progress on for every run at once (after_seconds 0), a run a person's
+// message starts gets one message in the thread that follows the run from durable state: an eyes reaction on the
 // message, a task per child Work and per approval it waits on, updated in
 // place only when something changes, and its last state with a done
 // reaction once it hands back. The next message starts the next run. Stop
 // cancels the Work for a person the entry lists, and nobody else.
 func TestSlackProgressMessageFollowsTheRun(t *testing.T) {
-	e := newSlackEnv(t, `,"progress":{"enabled":true,"stop":["slack:UALICE"]}`, sl.IngressOptions{})
+	e := newSlackEnv(t, `,"progress":{"enabled":true,"after_seconds":0,"stop":["slack:UALICE"]}`, sl.IngressOptions{})
 	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
 	e.sync()
 	e.reconcile()
@@ -298,7 +299,7 @@ func TestSlackProgressDryRunRetiresEndedRuns(t *testing.T) {
 // person's own message deleted too, there is nothing to react to.
 func TestSlackProgressSurvivesDeletedMessages(t *testing.T) {
 	for _, personToo := range []bool{false, true} {
-		e := newSlackEnv(t, `,"progress":{"enabled":true}`, sl.IngressOptions{})
+		e := newSlackEnv(t, `,"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
 		root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
 		e.sync()
 		e.reconcile()
@@ -356,4 +357,350 @@ func TestSlackProgressSurvivesDeletedMessages(t *testing.T) {
 func slProjectionNS() string {
 	h := sha256.Sum256([]byte(strconv.Itoa(len(slNS)) + ":" + slNS + "|"))
 	return hex.EncodeToString(h[:])[:16]
+}
+
+// say posts a person's reply in the thread, once the Work is ready for it,
+// and routes it, returning its ts.
+func (e *slEnv) say(work domain.ID, root, user, text string) string {
+	e.t.Helper()
+	e.moveWork(work, domain.WorkReady)
+	ts := e.fake.Reply(slChannel, root, user, text)
+	e.sync()
+	e.reconcile()
+	e.route()
+	return ts
+}
+
+// fromApp are the app's messages in the thread.
+func (e *slEnv) fromApp(root string) []string {
+	var out []string
+	for _, m := range e.fake.Thread(slChannel, root) {
+		if m.BotID != "" {
+			out = append(out, m.Text)
+		}
+	}
+	return out
+}
+
+// startedThread is a thread with progress on and nothing else set, whose Work a
+// person's message started.
+func startedThread(t *testing.T, extra string) (*slEnv, string, domain.ID) {
+	t.Helper()
+	e := newSlackEnv(t, `,"progress":{"enabled":true}`+extra, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	return e, root, w.ID
+}
+
+func (e *slEnv) wantReaction(ts, want string) {
+	e.t.Helper()
+	if got := e.fake.Reactions(slChannel, ts); !slices.Equal(got, []string{want}) {
+		e.t.Fatalf("reactions: %v, want %s", got, want)
+	}
+}
+
+// endWait cancels an active Wait.
+func (e *slEnv) endWait(id domain.ID) {
+	e.t.Helper()
+	e.read(func(tx storage.Tx) error {
+		wt, err := tx.Wait(id)
+		if err != nil {
+			return err
+		}
+		wt.State = domain.WaitCancelled
+		return tx.PutWait(wt, wt.Revision)
+	})
+}
+
+// waitOn parks work on a Wait ("wait/described") for a child's end that says
+// what it is for, as the toolbelt's wait does.
+func (e *slEnv) waitOn(work domain.ID, description string) {
+	e.t.Helper()
+	e.park(work, "wait/on")
+	e.endWait("wait/on")
+	e.read(func(tx storage.Tx) error {
+		w, err := tx.Work(work)
+		if err != nil {
+			return err
+		}
+		old, err := tx.Wait("wait/on")
+		if err != nil {
+			return err
+		}
+		return tx.PutWait(domain.Wait{ID: "wait/described", WorkID: work, ExecutionID: old.ExecutionID, State: domain.WaitActive, Description: description,
+			Match: domain.EventMatch{Keys: w.CorrelationKeys, Types: []string{"core.work.child.ended"}}, CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()}, 0)
+	})
+}
+
+// A person's message is reacted to on the first pass that sees its run live.
+// A question answered within a minute gets the reaction and the answer, and
+// people who go on talking while the agent stays silent get reactions only:
+// the app writes nothing else in the thread.
+func TestSlackProgressPostsNothingForAShortRun(t *testing.T) {
+	e, root, work := startedThread(t, "")
+	e.converge()
+	e.wantReaction(root, "eyes")
+	attempt := e.startAttempt(work)
+	e.moveWork(work, domain.WorkRunning)
+	e.clock.t = e.clock.t.Add(59 * time.Second)
+	e.converge()
+	e.finishAttempt(attempt, domain.WorkWaiting, "A slow query.")
+	e.converge()
+	e.wantReaction(root, "white_check_mark")
+
+	for _, user := range []string{slBob, slAlice} {
+		ts := e.say(work, root, user, "I'll look at the index.")
+		e.converge()
+		e.wantReaction(ts, "eyes")
+		attempt = e.startAttempt(work)
+		e.moveWork(work, domain.WorkRunning)
+		e.converge()
+		e.finishAttempt(attempt, domain.WorkWaiting, "")
+		e.converge()
+		e.wantReaction(ts, "white_check_mark")
+	}
+	e.clock.t = e.clock.t.Add(time.Hour)
+	e.converge()
+	if got := e.fromApp(root); !slices.Equal(got, []string{"A slow query."}) {
+		t.Fatalf("the app wrote %q", got)
+	}
+}
+
+// A run that has something to show gets its message on the next pass, well
+// within its first minute: it handed work on, or waits on an approval or on
+// something a Wait describes. A Wait nobody described is not something to
+// show, nor a line of the plan once the message is there.
+func TestSlackProgressPostsOnceThereIsSomethingToShow(t *testing.T) {
+	due := time.Date(2026, 12, 25, 3, 52, 0, 0, time.UTC)
+	for name, c := range map[string]struct {
+		do    func(*slEnv, domain.ID)
+		title string
+		tasks []shownTask
+	}{
+		"child Work": {func(e *slEnv, work domain.ID) {
+			e.moveWork(work, domain.WorkRunning)
+			e.handOff("child/1", work, "specialist", "Read the traces", domain.WorkRunning)
+		}, "Working", []shownTask{{"Read the traces", "in_progress"}}},
+		"an approval": {func(e *slEnv, work domain.ID) {
+			e.actions = func(context.Context, domain.ID, domain.ID) ([]extension.ActionOffer, error) {
+				return []extension.ActionOffer{{Provider: "decisions", Action: extension.Action{ID: "answer", Label: "Approve or refuse fixture.deploy", Choices: []string{"approve", "refuse"}, Awaited: true}}}, nil
+			}
+			e.park(work, "wait/approval")
+		}, "Waiting", []shownTask{{"Approve or refuse fixture.deploy", "in_progress"}}},
+		"a described wait": {func(e *slEnv, work domain.ID) { e.waitOn(work, "the checks on PR #137") },
+			"Waiting", []shownTask{{"Waiting for the checks on PR #137", "in_progress"}}},
+		"a wait described from until": {func(e *slEnv, work domain.ID) { e.waitOn(work, "until the deploy ends") },
+			"Waiting", []shownTask{{"Waiting until the deploy ends", "in_progress"}}},
+		"a hand-off waited on without a description": {func(e *slEnv, work domain.ID) {
+			e.handOff("child/1", work, "specialist", "Read the traces", domain.WorkRunning)
+			e.waitOn(work, extension.DueDescription(due))
+		}, "Waiting for hand-offs", []shownTask{{"Read the traces", "in_progress"}}},
+		"a wait nobody described": {func(e *slEnv, work domain.ID) { e.waitOn(work, extension.DueDescription(due)) }, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, "")
+			e.converge()
+			if got := e.progress(root); len(got) != 0 {
+				t.Fatalf("a message with nothing to show: %+v", got)
+			}
+			e.clock.t = e.clock.t.Add(5 * time.Second)
+			c.do(e, work)
+			e.converge()
+			e.wantReaction(root, "eyes")
+			shown := e.progress(root)
+			if c.title == "" {
+				if len(shown) != 0 {
+					t.Fatalf("shown: %+v", shown)
+				}
+				e.clock.t = e.clock.t.Add(time.Minute)
+				e.converge()
+				if title, tasks, _ := planOf(t, e.progress(root)[0]); title != "Waiting" || len(tasks) != 1 || strings.Contains(tasks[0].Title, "until") {
+					t.Fatalf("after a minute: %q %+v", title, tasks)
+				}
+				return
+			}
+			if len(shown) != 1 {
+				t.Fatalf("progress messages: %+v", shown)
+			}
+			if title, tasks, _ := planOf(t, shown[0]); title != c.title || !slices.Equal(tasks, c.tasks) {
+				t.Fatalf("plan: %q %+v", title, tasks)
+			}
+		})
+	}
+}
+
+// A run with nothing to show gets its message once it has been going for a
+// minute, and one that goes on after handing back has a minute of its own.
+func TestSlackProgressPostsForALongRun(t *testing.T) {
+	e, root, work := startedThread(t, "")
+	attempt := e.startAttempt(work)
+	e.moveWork(work, domain.WorkRunning)
+	e.converge()
+	e.finishAttempt(attempt, domain.WorkWaiting, "")
+	e.converge()
+	e.wantReaction(root, "white_check_mark")
+
+	e.clock.t = e.clock.t.Add(time.Hour)
+	e.moveWork(work, domain.WorkRunning)
+	e.converge()
+	e.wantReaction(root, "eyes")
+	e.clock.t = e.clock.t.Add(59 * time.Second)
+	e.converge()
+	if got := e.progress(root); len(got) != 0 {
+		t.Fatalf("within a minute of going on: %+v", got)
+	}
+	e.clock.t = e.clock.t.Add(time.Second)
+	e.converge()
+	if title, tasks, _ := planOf(t, e.progress(root)[0]); title != "Working" || !slices.Equal(tasks, []shownTask{{"Working", "in_progress"}}) {
+		t.Fatalf("after a minute: %q %+v", title, tasks)
+	}
+	e.moveWork(work, domain.WorkWaiting)
+	e.converge()
+	shown := e.progress(root)
+	if title, _, _ := planOf(t, shown[0]); len(shown) != 1 || title != "Waiting for your reply" {
+		t.Fatalf("handed back: %q of %d", title, len(shown))
+	}
+	e.wantReaction(root, "white_check_mark")
+}
+
+// A run that fails with no progress message gets the cross and the failure
+// reply, and no message that says it failed: whether a pass saw it live
+// first or not, and however long it stays failed.
+func TestSlackProgressPostsNoFailedMessage(t *testing.T) {
+	for _, seen := range []bool{true, false} {
+		e, root, work := startedThread(t, slFailureReplies)
+		if seen {
+			e.converge()
+			e.wantReaction(root, "eyes")
+		}
+		x := e.failRun(work, domain.FailedOutcome(domain.FailureSecret, "secret resolution failed"))
+		e.retry = func(context.Context, domain.ID) (inproc.RetryStatus, bool, error) {
+			return inproc.RetryStatus{Execution: x, Failures: 1, Blocked: true, Exhausted: true}, true, nil
+		}
+		for range 2 {
+			e.converge()
+			e.wantReaction(root, "x")
+			if got := e.fromApp(root); !slices.Equal(got, []string{"Connect a model: https://example.com/connect"}) {
+				t.Fatalf("seen live %v: the app wrote %q", seen, got)
+			}
+			e.clock.t = e.clock.t.Add(time.Hour)
+		}
+	}
+}
+
+// The reaction depends on nothing the progress message meets: Slack refusing
+// the post, or losing its answer, leaves it on time. A post whose answer was
+// lost is looked for once the run is over, changed to its last state when it
+// is there, and not made again when it isn't.
+func TestSlackProgressReactsWhateverBecomesOfTheMessage(t *testing.T) {
+	for name, c := range map[string]struct {
+		mode   string
+		gone   bool
+		titles []string
+	}{
+		"refused":           {"refuse:invalid_blocks", false, nil},
+		"lost, and posted":  {"lost", false, []string{"Done"}},
+		"lost, not posted":  {"lost", true, nil},
+		"posted (no fault)": {"", false, []string{"Done"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, root, work := startedThread(t, "")
+			e.moveWork(work, domain.WorkRunning)
+			e.handOff("child/1", work, "specialist", "Read the traces", domain.WorkRunning)
+			e.fake.FailNextPost(c.mode)
+			e.converge()
+			e.wantReaction(root, "eyes")
+			if c.gone {
+				e.fake.Delete(slChannel, e.progress(root)[0].TS)
+			}
+			e.moveWork("child/1", domain.WorkCompleted)
+			e.moveWork(work, domain.WorkCompleted)
+			e.converge()
+			e.wantReaction(root, "white_check_mark")
+			e.clock.t = e.clock.t.Add(time.Minute)
+			e.converge()
+			e.converge()
+			var titles []string
+			for _, m := range e.progress(root) {
+				title, _, _ := planOf(t, m)
+				titles = append(titles, title)
+			}
+			if !slices.Equal(titles, c.titles) {
+				t.Fatalf("progress messages: %q, want %q", titles, c.titles)
+			}
+			if rec := e.progressRecord(); rec["done"] != true {
+				t.Fatalf("the ended run was not retired: %v", rec)
+			}
+		})
+	}
+}
+
+// progressRecord is the one run's stored progress record.
+func (e *slEnv) progressRecord() map[string]any {
+	e.t.Helper()
+	var rec map[string]any
+	e.read(func(tx storage.Tx) error {
+		rows, err := tx.List("slack.projection."+slProjectionNS(), "progress/")
+		if err == nil && len(rows) != 1 {
+			e.t.Fatalf("progress records: %d", len(rows))
+		}
+		if err == nil {
+			err = json.Unmarshal(rows[0].Value, &rec)
+		}
+		return err
+	})
+	return rec
+}
+
+// A run whose message an earlier version posted at its start is followed by
+// the version that would have waited: the message is changed in place, with
+// the undescribed Wait it already lists open until that ends, to its last
+// state.
+func TestSlackProgressFollowsAMessagePostedBeforeAnUpgrade(t *testing.T) {
+	e := newSlackEnv(t, `,"progress":{"enabled":true,"after_seconds":0}`, sl.IngressOptions{})
+	root := e.fake.Post(slChannel, slAlice, "Why is checkout slow?")
+	e.sync()
+	e.reconcile()
+	e.route()
+	w, _ := e.workFor(root)
+	e.waitOn(w.ID, extension.DueDescription(time.Date(2026, 12, 25, 3, 52, 0, 0, time.UTC)))
+	e.converge()
+	// As an earlier version left it: no since, and the Wait as a step.
+	h := sha256.Sum256([]byte("4:wait|14:wait/described|"))
+	rec := e.progressRecord()
+	delete(rec, "since")
+	rec["steps"] = []any{map[string]any{"id": hex.EncodeToString(h[:])[:16], "title": "Waiting for until 25 Dec 2026 03:52 UTC", "open": true}}
+	e.read(func(tx storage.Tx) error {
+		ns := "slack.projection." + slProjectionNS()
+		rows, err := tx.List(ns, "progress/")
+		if err != nil {
+			return err
+		}
+		raw, _ := json.Marshal(rec)
+		return tx.Put(ns, rows[0].Key, raw)
+	})
+	e.extra = `,"progress":{"enabled":true}`
+	e.reopen()
+
+	plan := func(title, status, reaction string) {
+		t.Helper()
+		e.converge()
+		shown := e.progress(root)
+		if len(shown) != 1 {
+			t.Fatalf("progress messages: %+v", shown)
+		}
+		if got, tasks, _ := planOf(t, shown[0]); got != title || !slices.Equal(tasks, []shownTask{{"Waiting until 25 Dec 2026 03:52 UTC", status}}) {
+			t.Fatalf("plan: %q %+v, want %q %s", got, tasks, title, status)
+		}
+		e.wantReaction(root, reaction)
+	}
+	plan("Waiting", "in_progress", "eyes")
+	e.endWait("wait/described")
+	e.moveWork(w.ID, domain.WorkRunning)
+	plan("Working", "complete", "eyes")
+	e.moveWork(w.ID, domain.WorkCompleted)
+	plan("Done", "complete", "white_check_mark")
 }

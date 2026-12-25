@@ -3,11 +3,26 @@ package extension_test
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 )
+
+// Core's description of a Wait nobody described is told from one that says
+// what the Wait is for, whatever time zone the due time was in.
+func TestOnlyDue(t *testing.T) {
+	due := time.Date(2026, 12, 25, 4, 52, 30, 0, time.FixedZone("CET", 3600))
+	if d := extension.DueDescription(due); d != "until 25 Dec 2026 03:52 UTC" || !extension.OnlyDue(d) {
+		t.Fatalf("core's own description: %q", d)
+	}
+	for _, s := range []string{"", "until ", "until the deploy ends", "until 25 Dec 2026 03:52 UTC, or PR #1 to merge", "25 Dec 2026 03:52 UTC", "PR #1 to merge"} {
+		if extension.OnlyDue(s) {
+			t.Errorf("%q says more than when it ends, or nothing", s)
+		}
+	}
+}
 
 func TestValidateDisplay(t *testing.T) {
 	ok := func() *domain.WorkDisplay {
