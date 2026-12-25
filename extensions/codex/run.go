@@ -300,8 +300,10 @@ type resultFields struct {
 	// note ("size", "cold" or "missing"); empty otherwise.
 	HandoffReason string `json:"handoff_reason,omitempty"`
 	Limited       bool   `json:"limited,omitempty"`
-	ExitCode      *int   `json:"exit_code,omitempty"`
-	Signal        string `json:"signal,omitempty"`
+	// ResetsAt is when the usage limit lifts, when codex's session file says.
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	ExitCode *int       `json:"exit_code,omitempty"`
+	Signal   string     `json:"signal,omitempty"`
 	// Injected counts the events delivered to this segment and those a
 	// follow-up turn took in.
 	Injected       *injected `json:"injected,omitempty"`
@@ -499,13 +501,22 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 			if s := readStatus(filepath.Join(rn.dir, lastFile)); s != nil {
 				note = s.Handoff
 			}
-			f.Context, _ = threadUsage(turn.CodexHome, id)
+			usage := threadUsage(turn.CodexHome, id)
+			f.Context = usage.Context
+			if f.Limited {
+				f.ResetsAt = usage.resets(e.o.Now())
+			}
 			rn.mu.Lock()
 			by := writer{Attempt: turn.Attempt, Epoch: rn.epoch}
 			rn.mu.Unlock()
-			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Taken: consumedEvents(rn.dir), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
+			if err := e.saveThread(ctx, thread{Work: turn.Work, Scope: turn.Scope, Thread: id, Handoff: note, Context: f.Context, Filed: sessionFiled(turn.CodexHome, id), Total: &f.total, Limited: f.Limited, Taken: consumedEvents(rn.dir), By: by}, outcome.Kind == domain.OutcomeFailed); err != nil {
 				return extension.Result{}, err
 			}
+		}
+		if f.Limited {
+			// The hint is for a host that doesn't hold Work at its account's
+			// limit.
+			hint.ResetAt, result.Limit = f.ResetsAt, &extension.UsageLimit{ResetsAt: f.ResetsAt}
 		}
 		f.HandoffReason = turn.HandoffReason
 		u := extension.Usage{}

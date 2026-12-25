@@ -127,6 +127,9 @@ type parsed struct {
 	Subtype  string
 	Limited  bool
 	ResetsAt *time.Time
+	// LimitClass is the only model family the limit is on (Account's Class),
+	// "" for a limit on the whole account.
+	LimitClass string
 	// Refusal is why the model provider refused the turn (modelprovider's
 	// reasons), "" when it didn't, and Permanent whether only a person can
 	// fix it.
@@ -382,7 +385,7 @@ func parse(stdout, stderr string, code *int, structured bool, now time.Time) par
 	p.Final = finalText(stdout)
 	p.Tokens, p.Models = usage(models, nil)
 	if r.IsError || (code != nil && *code != 0) {
-		if p.Limited, p.ResetsAt = limitHit(r, stdout, now); !p.Limited && r.IsError {
+		if p.Limited, p.ResetsAt, p.LimitClass = limitHit(r, stdout, now); !p.Limited && r.IsError {
 			p.Refusal, p.Permanent = refusal(r, stdout)
 		}
 		text := truncate(p.Text, 300)
@@ -435,14 +438,16 @@ func truncate(s string, n int) string {
 }
 
 // limitHit reports whether a turn stopped on the subscription's usage limit,
-// and when the limit lifts if claude said. The API error on the result or the
+// when the limit lifts if claude said, and the model family it is on when it
+// is on one. The API error on the result or the
 // assistant's stand-in message says so first-hand; claude's wording ("You've
 // hit your session limit · resets 9:40am (Europe/London)") covers versions
 // that don't carry it.
-func limitHit(r *result, stdout string, now time.Time) (bool, *time.Time) {
+func limitHit(r *result, stdout string, now time.Time) (bool, *time.Time, string) {
 	text, _ := r.Result.(string)
 	hit := r.APIError == "usage_limit_reached" || limitText.MatchString(text)
 	var resets *time.Time
+	var class string
 	for _, line := range strings.Split(stdout, "\n") {
 		if !strings.Contains(line, `"resetsAt"`) || !strings.Contains(line, `"rejected"`) {
 			continue
@@ -465,17 +470,17 @@ func limitHit(r *result, stdout string, now time.Time) (bool, *time.Time) {
 		for _, rl := range []rateLimit{m.Params.RateLimit, m.RateLimit} {
 			if rl.Status == "rejected" && rl.ResetsAt > 0 {
 				t := time.Unix(rl.ResetsAt, 0).UTC()
-				resets = &t
+				resets, class = &t, limitClasses[rl.Type]
 			}
 		}
 	}
 	if !hit {
-		return false, nil
+		return false, nil, ""
 	}
 	if resets == nil {
-		resets = resetFromText(text, now)
+		resets, class = resetFromText(text, now), modelClass(limitText.FindString(text))
 	}
-	return true, resets
+	return true, resets, class
 }
 
 // refusal is why the model provider refused the turn, "" when it didn't,
@@ -526,6 +531,7 @@ func apiErrorName(stdout string) string {
 type rateLimit struct {
 	Status   string `json:"status"`
 	ResetsAt int64  `json:"resetsAt"`
+	Type     string `json:"rateLimitType"`
 }
 
 var (

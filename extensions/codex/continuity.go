@@ -41,6 +41,9 @@ type thread struct {
 	// the next is charged only what it adds. Nil in a record an earlier
 	// version wrote.
 	Total *Tokens `json:"total,omitempty"`
+	// Limited says the last turn stopped at a usage limit, partway through:
+	// the next one carries on in the same thread, however long that took.
+	Limited bool `json:"limited,omitempty"`
 	// Taken are the injected inputs turns took in and then failed, since the
 	// last turn that ended. The thread has them, and core presents them to
 	// no later attempt, so a new thread is shown them again.
@@ -65,7 +68,9 @@ func (w writer) before(o writer) bool {
 
 // next is how the Work's next turn continues: the thread to resume (empty
 // starts a new one), the turn's kind and, for a handoff turn, why. A
-// thread whose session is gone starts over when there is no note.
+// thread whose session is gone starts over when there is no note. One a usage
+// limit stopped partway through a turn is resumed however large or cold it is:
+// the note is from before that turn.
 func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string, turnKind, string) {
 	noted := strings.TrimSpace(t.Handoff) != ""
 	switch {
@@ -76,6 +81,7 @@ func (t thread) next(cfg Config, now time.Time, filed func(string) bool) (string
 			return "", kindStart, ""
 		}
 		return "", kindHandoff, handoffMissing
+	case t.Limited:
 	case noted && *cfg.HandoffTokens > 0 && t.Context > *cfg.HandoffTokens:
 		return "", kindHandoff, handoffSize
 	case noted && cfg.ColdTurns == ColdHandoff && !t.At.IsZero() && now.Sub(t.At) > time.Duration(*cfg.HandoffMinutes)*time.Minute:

@@ -72,7 +72,7 @@ var useCases = map[string][]string{
 	"executor.container_attach":    {"claude-code"},
 	"executor.live":                {"claude-code"},
 	"executor.taken_in":            {"shell", "claude-code", "codex", "chat-completions"},
-	"executor.account":             {"claude-code", "codex"},
+	"executor.account":             {"claude-code", "codex", "chat-completions"},
 	"executor.continuity":          {"chat-completions"},
 	"executor.clear_continuity":    {"chat-completions"},
 	"executor.interactive_launch":  {"claude-code", "codex"},

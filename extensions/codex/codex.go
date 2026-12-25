@@ -400,7 +400,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		// for the session may.
 		known := rec.Total
 		if known == nil {
-			_, known = threadUsage(home, thread)
+			known = threadUsage(home, thread).Total
 		}
 		if known != nil {
 			total = *known
@@ -635,22 +635,7 @@ func (e *Executor) register(rn *run) {
 // credential; only its MCP server does. A run layer gets the toolbelt
 // client (OS_ENDPOINT, OS_TOKEN_FILE, `os` on PATH) so it can call `os`.
 func (e *Executor) environment(cfg Config, r extension.RunRequest, dir string, layer map[string]string) ([]string, error) {
-	vars := map[string]string{}
-	for _, kv := range e.o.Environ() {
-		name, value, ok := strings.Cut(kv, "=")
-		if ok && (baseline(name) || contains(cfg.PassEnv, name)) && !reserved(name) {
-			vars[name] = value
-		}
-	}
-	// The host's values of the variables the binding's pass_env names
-	// (HostEnv, which the host authorized) win over this process's: out of
-	// process, its environment is sanitized, so the daemon's CODEX_HOME
-	// or proxy reaches a run only this way.
-	for name, value := range r.Context.HostEnv {
-		if !reserved(name) {
-			vars[name] = value
-		}
-	}
+	vars := e.hostVars(cfg, r.Context.HostEnv)
 	if vars["PATH"] == "" {
 		vars["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
 	}
@@ -685,10 +670,32 @@ func (e *Executor) environment(cfg Config, r extension.RunRequest, dir string, l
 	return out, nil
 }
 
+// hostVars are the host's own variables that reach codex: the sanitized
+// baseline and what the config's and the binding's pass_env name.
+func (e *Executor) hostVars(cfg Config, hostEnv map[string]string) map[string]string {
+	vars := map[string]string{}
+	for _, kv := range e.o.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && (baseline(name) || contains(cfg.PassEnv, name)) && !reserved(name) {
+			vars[name] = value
+		}
+	}
+	// The host's values of the variables the binding's pass_env names
+	// (HostEnv, which the host authorized) win over this process's: out of
+	// process, its environment is sanitized, so the daemon's CODEX_HOME
+	// or proxy reaches a run only this way.
+	for name, value := range hostEnv {
+		if !reserved(name) {
+			vars[name] = value
+		}
+	}
+	return vars
+}
+
 // bindingVars sets the binding's own layers in vars, over the earlier
 // ones: its env, then its selected secrets under their variables (the
 // provider's key under the provider's). They decide the credential codex
-// runs on, so doctor's credential check reads them the same way.
+// runs on, so doctor's credential check and Account read them the same way.
 func (c Config) bindingVars(vars, secrets map[string]string) error {
 	for name, value := range c.Env {
 		vars[name] = value
