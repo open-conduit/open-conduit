@@ -137,7 +137,7 @@ func slotOf(t *testing.T, e *domain.Event) string {
 
 func armed(t *testing.T, j sc.Job, now time.Time) ([]byte, domain.Timer) {
 	t.Helper()
-	timer, spec, changed := sc.Desired("demo", "schedule/demo", j, now, nil)
+	timer, spec, changed := sc.Desired("demo", "schedule/demo", j, now, nil, false)
 	if !changed || timer == nil {
 		t.Fatal("no timer")
 	}
@@ -242,22 +242,22 @@ func TestDesiredEdits(t *testing.T) {
 	ns := "schedule/demo"
 	j := sc.Job{Name: "report", Cron: "0 9 * * *"}
 	now := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
-	cur, _, _ := sc.Desired("demo", ns, j, now, nil)
+	cur, _, _ := sc.Desired("demo", ns, j, now, nil, false)
 	// New job at 10:00: today's 09:00 is treated as run; next is tomorrow.
 	if !cur.FireAt.Equal(time.Date(2026, 10, 22, 9, 0, 0, 0, time.UTC)) {
 		t.Fatalf("new %v", cur.FireAt)
 	}
-	if _, _, changed := sc.Desired("demo", ns, j, now.Add(time.Hour), cur); changed {
+	if _, _, changed := sc.Desired("demo", ns, j, now.Add(time.Hour), cur, false); changed {
 		t.Fatal("unchanged timing rearmed")
 	}
 	// Editing other triggers does not rearm.
-	if _, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 9 * * *", On: &sc.Trigger{Webhook: true}}, now, cur); changed {
+	if _, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 9 * * *", On: &sc.Trigger{Webhook: true}}, now, cur, false); changed {
 		t.Fatal("trigger edit rearmed")
 	}
 	// Edited to 08:00 at 10:00: today's 08:00 is within six hours and is not
 	// the slot that ran last, so it runs now.
 	edited := sc.Job{Name: "report", Cron: "0 8 * * *"}
-	next, spec, changed := sc.Desired("demo", ns, edited, now, cur)
+	next, spec, changed := sc.Desired("demo", ns, edited, now, cur, false)
 	if !changed || !next.FireAt.Equal(time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC)) {
 		t.Fatalf("edit %v", next)
 	}
@@ -266,7 +266,41 @@ func TestDesiredEdits(t *testing.T) {
 		t.Fatalf("spec %s", spec)
 	}
 	// A cron that never fires leaves no timer.
-	if gone, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 0 30 2 *"}, now, cur); gone != nil || !changed {
+	if gone, _, changed := sc.Desired("demo", ns, sc.Job{Name: "report", Cron: "0 0 30 2 *"}, now, cur, false); gone != nil || !changed {
 		t.Fatalf("never %v %v", gone, changed)
+	}
+}
+
+// TestDesiredAfterTheSlotRan: an edited job whose latest slot's instant has
+// run waits for the next slot, and takes that slot's new name as the one that
+// ran last, so a wall-clock time the clocks repeat still runs once.
+func TestDesiredAfterTheSlotRan(t *testing.T) {
+	ns := "schedule/demo"
+	hourly := sc.Job{Name: "report", Cron: "30 * * * *"}
+	for _, c := range []struct {
+		name      string
+		to        sc.Job
+		now, want time.Time
+		last      string
+	}{
+		{"several slots ago", sc.Job{Name: "report", Cron: "30 9 * * *"}, time.Date(2026, 10, 21, 11, 45, 0, 0, time.UTC),
+			time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC), "2026-10-21 09:30 UTC"},
+		{"rewritten as at", sc.Job{Name: "report", At: []string{"09:30"}}, time.Date(2026, 10, 21, 9, 45, 0, 0, time.UTC),
+			time.Date(2026, 10, 22, 9, 30, 0, 0, time.UTC), "2026-10-21 09:30"},
+		// 01:30 BST ran as 00:30 UTC; 01:30 GMT comes an hour later.
+		{"a repeated time", sc.Job{Name: "report", Cron: "30 1 * * *", TimeZone: "Europe/London"}, time.Date(2026, 10, 25, 0, 45, 0, 0, time.UTC),
+			time.Date(2026, 10, 26, 1, 30, 0, 0, time.UTC), "2026-10-25 01:30 Europe/London"},
+	} {
+		// The hourly job, new an hour ago, has run this half hour's slot.
+		spec, timer := armed(t, hourly, c.now.Add(-time.Hour))
+		_, cur := fire(t, spec, timer, timer.FireAt)
+		next, _, changed := sc.Desired("demo", ns, c.to, c.now, cur, true)
+		if !changed || next == nil || !next.FireAt.Equal(c.want) {
+			t.Errorf("%s: %+v, want %v", c.name, next, c.want)
+			continue
+		}
+		if p, _ := sc.Payload(next.Event); p.Last != c.last {
+			t.Errorf("%s: last %q, want %q", c.name, p.Last, c.last)
+		}
 	}
 }

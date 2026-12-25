@@ -51,8 +51,9 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 	var res EnsureResult
 	var current map[domain.ID]domain.Timer
 	var elsewhere map[domain.ID]bool // the timers of jobs whose Work is in another scope
+	var ran map[domain.ID]bool       // the timers of edited jobs whose latest slot has run
 	err := store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		current, elsewhere = map[domain.ID]domain.Timer{}, map[domain.ID]bool{}
+		current, elsewhere, ran = map[domain.ID]domain.Timer{}, map[domain.ID]bool{}, map[domain.ID]bool{}
 		all, err := tx.ListTimers()
 		if err != nil {
 			return err
@@ -69,6 +70,11 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 				}
 				id := domain.ID(TimerID(e.Settings.Namespace, j.Name))
 				if t, ok := current[id]; ok {
+					if retimed(e.Settings.Namespace, j, t) {
+						if ran[id], err = latestRan(tx, e.Settings.Namespace, j, now); err != nil {
+							return err
+						}
+					}
 					if p, _ := Payload(t.Event); p.Scope == string(e.Scope) {
 						continue // the host armed it there, so no other scope has its Work
 					}
@@ -109,7 +115,7 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 			if t, ok := current[id]; ok {
 				cur = &t
 			}
-			want, spec, changed := Desired(string(e.Scope), e.Settings.Namespace, j, now, cur)
+			want, spec, changed := Desired(string(e.Scope), e.Settings.Namespace, j, now, cur, ran[id])
 			switch {
 			case !changed:
 				res.Kept++
@@ -162,6 +168,29 @@ func Ensure(ctx context.Context, store storage.Store, now time.Time, armer Armer
 // codeWorkElsewhere is a job whose triggers the host refuses because the
 // job's Work is in another scope (workElsewhere).
 const codeWorkElsewhere = "job_work_in_other_scope"
+
+// retimed reports whether a job's timing was edited since its timer was armed.
+func retimed(namespace string, j Job, current domain.Timer) bool {
+	p, _ := Payload(current.Event)
+	return p.Spec != TimingHash(namespace, j)
+}
+
+// latestRan reports whether a timed job already ran at the instant of its
+// latest slot, under this timing or an earlier one. The slot's Event says so:
+// its identity is the instant, and it outlives any number of later slots and
+// edits. The store takes no timer for an instant whose Event exists, so arming
+// that slot again would only be refused.
+func latestRan(tx storage.Tx, namespace string, j Job, now time.Time) (bool, error) {
+	l, ok := Latest(j, now)
+	if !ok {
+		return false, nil
+	}
+	_, err := tx.EventByDelivery(namespace, slotDelivery(j.Name, l.At))
+	if errors.Is(err, storage.ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
 
 // workElsewhere is the scope that has a job's Work when that isn't scope,
 // else "". A job has one standing Work, which holds the job's key and stays
