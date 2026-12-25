@@ -43,6 +43,9 @@ const managementConfig = `{
   }]
 }`
 
+// harnessVersion is the release the harness's daemon says it is running.
+const harnessVersion = "0.9.0"
+
 type managementHarness struct {
 	t testing.TB
 	// releases is the daemon's release installer, a fake.
@@ -300,7 +303,7 @@ func newHarness(t testing.TB, cfg string, register func(*config.Registry), wrap 
 	if releasing {
 		releases = h.releases
 	}
-	server, err := management.NewServer(management.Options{Releases: releases, Store: served, Artifacts: h.artifacts, Now: h.clock.Now, Control: control, Toolbelt: h.belt, Config: h.configs, Version: "test", InstanceID: "instance-1",
+	server, err := management.NewServer(management.Options{Releases: releases, Store: served, Artifacts: h.artifacts, Now: h.clock.Now, Control: control, Toolbelt: h.belt, Config: h.configs, Version: harnessVersion, InstanceID: "instance-1",
 		Git: management.NewGitTransport(upstreamFunc(func(r *http.Request) (*http.Response, error) {
 			if h.gitUpstream == nil {
 				return nil, errors.New("no git upstream")

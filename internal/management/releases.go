@@ -12,6 +12,10 @@ type Releases interface {
 	// Install puts version in place of the daemon's binaries. It doesn't
 	// restart anything: the service manager or the operator does.
 	Install(ctx context.Context, version string) error
+	// Newer says whether latest is a later release than running, by the
+	// comparison `open-conduit upgrade` makes. A build that isn't a
+	// release is never behind one.
+	Newer(running, latest string) bool
 }
 
 // installTimeout bounds checking for, downloading and installing a release.
@@ -25,8 +29,9 @@ type wireInstallReleaseRequest struct {
 // installRelease is POST /releases/install: put the latest release in
 // place of the daemon's binaries. It needs admin, is refused over the
 // network, and installs only the version the caller names when it is
-// still the latest, so a stale page installs nothing. Each call is
-// recorded in the operator trail, refused or not.
+// still the latest, so a stale page installs nothing, and later than the
+// one running, so it never takes the daemon back. Each call is recorded in
+// the operator trail, refused or not.
 func (s *Server) installRelease(c *call, in *wireInstallReleaseRequest) (int, *wireInstalledRelease, error) {
 	var err error
 	defer func() { s.observeOperator(c, "operator.release_installed", in.Version, "", err) }()
@@ -51,6 +56,10 @@ func (s *Server) installRelease(c *call, in *wireInstallReleaseRequest) (int, *w
 	}
 	if latest != in.Version {
 		err = fail(409, "stale_release", "the latest release is now "+latest+"; check it and try again")
+		return 0, nil, err
+	}
+	if !s.o.Releases.Newer(s.o.Version, latest) {
+		err = fail(409, "not_newer", "the latest release, "+latest+", isn't newer than the "+s.o.Version+" this daemon is running")
 		return 0, nil, err
 	}
 	if ierr := s.o.Releases.Install(ctx, latest); ierr != nil {

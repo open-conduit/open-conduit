@@ -2693,8 +2693,9 @@ type ReleaseInstalled struct {
 // InstallRelease asks the daemon to install version, which must be the
 // latest release, in place of its binaries. It needs the admin role, is
 // refused over the network (local_only), answers updates_off when the
-// daemon doesn't install releases and stale_release when a newer one is
-// out. It restarts nothing.
+// daemon doesn't install releases, stale_release when a newer one is out
+// and not_newer when the daemon already runs it or a later one. It restarts
+// nothing.
 func (c *Client) InstallRelease(ctx context.Context, version, key string) (out ReleaseInstalled, err error) {
 	err = c.Do(ctx, "POST", "releases/install", nil, map[string]any{"version": version}, key, &out)
 	return

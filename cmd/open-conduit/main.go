@@ -74,6 +74,7 @@ func (r releases) Latest(ctx context.Context) (string, error) {
 func (r releases) Install(ctx context.Context, version string) error {
 	return r.u.Install(ctx, version)
 }
+func (r releases) Newer(running, latest string) bool { return upgrade.Newer(running, latest) }
 
 func main() {
 	// A first-party extension served as its own supervised process (#428).
