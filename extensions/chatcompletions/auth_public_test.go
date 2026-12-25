@@ -36,15 +36,7 @@ func TestAuthCheckPublicModelList(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[]}`))
 	}))
 	t.Cleanup(api.Close)
-	target, _ := url.Parse(api.URL)
-	// Every request reaches the fake whatever host it names, keeping the
-	// name it was sent to.
-	client := &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
-		r = r.Clone(r.Context())
-		r.Host = r.URL.Host
-		r.URL.Scheme, r.URL.Host = target.Scheme, target.Host
-		return http.DefaultTransport.RoundTrip(r)
-	})}
+	client := routed(api.URL)
 	keys := map[string]string{"good": "sk-good", "wrong": "sk-wrong", "other": "sk-any"}
 	b := func(name, base string) protocol.CheckBinding {
 		raw, _ := json.Marshal(map[string]any{"base_url": base, "model": "m", "api_key_secret": "key"})
@@ -60,7 +52,7 @@ func TestAuthCheckPublicModelList(t *testing.T) {
 		},
 	})
 	want := []string{
-		"eng/good: ok (openrouter.ai, api_key_secret)",
+		"eng/good: ok (openrouter.ai, api_key_secret, spending limit not known)",
 		"eng/wrong: unauthorised (OpenRouter.ai, api_key_secret)",
 		"eng/other: not_checked (models.example, api_key_secret, the model list takes any key)",
 	}
@@ -73,6 +65,18 @@ func TestAuthCheckPublicModelList(t *testing.T) {
 	}; !slices.Equal(sorted(lower(seen)), want) {
 		t.Errorf("requests %q, want %q", sorted(lower(seen)), want)
 	}
+}
+
+// routed is a client whose every request reaches the fake at base whatever
+// host it names, keeping the name it was sent to.
+func routed(base string) *http.Client {
+	target, _ := url.Parse(base)
+	return &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.Host = r.URL.Host
+		r.URL.Scheme, r.URL.Host = target.Scheme, target.Host
+		return http.DefaultTransport.RoundTrip(r)
+	})}
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)
