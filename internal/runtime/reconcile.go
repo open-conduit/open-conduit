@@ -347,7 +347,7 @@ func (i *Ingress) reconcile(ctx context.Context, name string, onlyDue bool) (res
 	cancel()
 	if providerErr != nil {
 		result.ErrorCode = "provider_failed"
-		result.Failure = classifyProviderFailure(ctx, callCtx, providerErr, i.options.PageTimeout)
+		result.Failure = classifyProviderFailure(ctx, errors.Is(callCtx.Err(), context.DeadlineExceeded), providerErr, i.options.PageTimeout)
 		return result, i.finishFailure(ctx, r, token, result.ErrorCode, result.Failure, ErrIngressProvider)
 	}
 	// Shape checks precede staging; semantic checks and checkpoints join acceptance.

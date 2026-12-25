@@ -868,6 +868,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if usage != nil {
 		usage.known = firstPartyTypes()
 	}
+	defer d.settleAtStop(settleTimeout)
 	// The spans come from the pipeline's records, so it is flushed first.
 	defer d.stopRunning(func(ctx context.Context) {
 		_ = d.pipeline.Flush(ctx)

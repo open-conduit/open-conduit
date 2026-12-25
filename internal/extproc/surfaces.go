@@ -402,12 +402,13 @@ const maxBindingReason = 300
 // Webhook returns the http.Handler of a webhook path the extension
 // registered at configure. The request crosses as webhook.handle; the
 // extension verifies it and pushes through ingress.deliver before it
-// answers, so a 2xx means durable acceptance. A failed call is logged and
-// answered 503, for a service that sends again (reconcile is the backstop).
+// answers, so a 2xx means durable acceptance.
 //
 // Requests beyond maxWebhooks wait their turn, in order, and one the
 // extension refuses as overloaded is asked again. Neither depends on the
-// sender still being there (webhookPatience).
+// sender still being there, nor on how long the database takes
+// (webhookPatience). One that isn't served all the same is dropped
+// (webhookDropped) and answered 503, for a service that sends again.
 //
 // The host reads at most the body limit the manifest declares
 // (WebhookBodyLimit). A larger request is answered 413 with the limit,
@@ -444,17 +445,17 @@ func (r *Remote) Webhook(path string, refused func(limit, length int64)) http.Ha
 			rc.ReceivedAt = time.Now()
 		}
 		p := protocol.WebhookHandleParams{Path: path, Method: req.Method, Query: req.URL.RawQuery, Header: req.Header, Body: body, ReceivedAt: rc.ReceivedAt.UTC(), ForwardID: rc.ForwardID}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), webhookPatience)
-		defer cancel()
 		asked := time.Now()
-		end, err := r.hooks.take(ctx, r.p.stop, int64(len(body)))
+		end, err := r.hooks.take(r.p.stop, int64(len(body)))
 		waited := time.Since(asked)
 		if err == nil {
-			err = r.p.CallAdmitted(ctx, "webhook.handle", p, &out)
+			ctx, release := r.s.own.limit(context.WithoutCancel(req.Context()), webhookPatience)
+			err = outOfTime(ctx, r.p.callUntilAdmitted(ctx, "webhook.handle", p, &out))
+			release()
 			end()
 		}
 		if err != nil {
-			r.p.o.Log.Warn("webhook request not served; its sender was answered 503", "extension", r.m.Name, "path", path, "waited", waited.Round(time.Millisecond), "took", time.Since(asked).Round(time.Millisecond), "error", err)
+			r.webhookDropped(p, waited, time.Since(asked), err)
 			http.Error(w, "extension unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -469,6 +470,61 @@ func (r *Remote) Webhook(path string, refused func(limit, length int64)) http.Ha
 		w.WriteHeader(out.Status)
 		_, _ = io.Copy(w, bytes.NewReader(out.Body))
 	})
+}
+
+// webhookDropped has the sources a webhook could have been for scanned, since
+// its sender may never send it again, and logs which one it was and whether
+// a scan will make up for it. The path logged is the one the extension
+// registered: what follows it may be a secret (extension.DeliveryAddress).
+func (r *Remote) webhookDropped(p protocol.WebhookHandleParams, waited, took time.Duration, err error) {
+	var scans []string
+	if r.s.deps.Missed != nil {
+		scans = r.s.deps.Missed(r.webhookSources(p.Path))
+	}
+	about := []any{"extension", r.m.Name, "path", r.webhookMount(p.Path), "received", p.ReceivedAt.Format(time.RFC3339Nano), "bytes", len(p.Body)}
+	if p.ForwardID != "" {
+		about = append(about, "forward_id", p.ForwardID)
+	}
+	about = append(about, "waited", waited.Round(time.Millisecond), "took", took.Round(time.Millisecond), "scans", len(scans), "error", err)
+	if len(scans) == 0 {
+		r.p.o.Log.Warn("webhook dropped and answered 503; no scan can make up for it", about...)
+		return
+	}
+	r.p.o.Log.Warn("webhook dropped and answered 503; a scan of its sources will make up for it", about...)
+}
+
+// webhookSources names the sources a request to path could have been for: the
+// one the path is named for (protocol.ConfigureResult.WebhookPaths), or any
+// of the extension's.
+func (r *Remote) webhookSources(path string) []string {
+	var all []string
+	own := ""
+	for _, s := range r.p.Configured().Sources {
+		all = append(all, s.Name)
+		if len(s.Name) > len(own) && beneath(path, "/"+s.Name) {
+			own = s.Name
+		}
+	}
+	if own != "" {
+		return []string{own}
+	}
+	return all
+}
+
+// webhookMount is the registered webhook path that covers path.
+func (r *Remote) webhookMount(path string) string {
+	mount := "/" + r.m.Name
+	for _, m := range r.p.Configured().WebhookPaths {
+		if len(m) > len(mount) && beneath(path, m) {
+			mount = m
+		}
+	}
+	return mount
+}
+
+// beneath reports whether path is mount or a path under it.
+func beneath(path, mount string) bool {
+	return path == mount || strings.HasPrefix(path, mount+"/")
 }
 
 // WebhookBodyLimit is the largest webhook request body the host reads for

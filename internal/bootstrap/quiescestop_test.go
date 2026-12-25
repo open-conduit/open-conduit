@@ -172,6 +172,7 @@ func TestStopWaitsOutTaskRunsAndDeliveries(t *testing.T) {
 		{"package_task_running", func(d *daemon) { d.external.running = map[string]bool{"github/reconcile": true} }},
 		{"ingress_reading", func(d *daemon) { d.workers.ingress = map[string]bool{"linear": true} }},
 		{"delivery_in_progress", func(d *daemon) { d.hooks.inflight.Add(1) }},
+		{"missed_scan_owed", func(d *daemon) { scannedSource(t, d); d.ingress.Missed("desk/main") }},
 	} {
 		t.Run(c.code, func(t *testing.T) {
 			f := quietFixture(t)

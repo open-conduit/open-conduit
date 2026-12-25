@@ -82,8 +82,10 @@ func (t TunnelOptions) set() bool {
 
 type webhookState struct {
 	// inflight counts the deliveries being served, which a stop while
-	// quiescent waits out.
+	// quiescent waits out, and serving is done once there are none, which
+	// any stop waits for (settleAtStop).
 	inflight  atomic.Int64
+	serving   sync.WaitGroup
 	mu        sync.Mutex
 	listening string // bound address, "" when reconcile-only
 	public    string // current public URL, "" while down or none
@@ -600,6 +602,8 @@ func (d *daemon) webhookHandler() http.Handler {
 		// sender's retry reaches it after its next start. The count comes
 		// first, so the stop either sees this delivery or it sees the stop.
 		d.hooks.inflight.Add(1)
+		d.hooks.serving.Add(1)
+		defer d.hooks.serving.Done()
 		defer d.hooks.inflight.Add(-1)
 		if d.health.stopped.Load() {
 			w.Header().Set("Retry-After", "5")

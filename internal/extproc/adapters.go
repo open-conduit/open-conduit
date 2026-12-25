@@ -118,8 +118,12 @@ func (i *remoteIngress) Spec() extension.IngressSpec { return i.spec }
 // protocol.ErrTransport: nothing was accepted, so the delivery is not
 // acknowledged (reconcile is the backstop).
 func (i *remoteIngress) Push(ctx context.Context, s extension.Source, d extension.Delivery) (extension.PushResult, error) {
+	return i.push(ctx, i.r.p.CallAdmitted, s, d)
+}
+
+func (i *remoteIngress) push(ctx context.Context, call func(context.Context, string, any, any) error, s extension.Source, d extension.Delivery) (extension.PushResult, error) {
 	var out protocol.PushResult
-	if err := i.r.p.CallAdmitted(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
+	if err := call(ctx, "ingress.push", protocol.IngressPushParams{Name: i.name, Source: protocol.FromSource(s), Delivery: protocol.FromDelivery(d)}, &out); err != nil {
 		return extension.PushResult{}, err
 	}
 	res := out.Extension()
@@ -134,6 +138,20 @@ func (i *remoteIngress) Push(ctx context.Context, s extension.Source, d extensio
 		}
 	}
 	return res, nil
+}
+
+// PushWithin is Push with a limit on the extension's own time
+// (runtime.TimedPusher): reading a delivery may itself write to the host's
+// database.
+func (i *remoteIngress) PushWithin(ctx context.Context, limit time.Duration, s extension.Source, d extension.Delivery) (extension.PushResult, error) {
+	defer i.r.s.own.asked(ctx)()
+	ctx, release := i.r.s.own.limit(ctx, limit)
+	defer release()
+	res, err := i.push(ctx, i.r.p.callUntilAdmitted, s, d)
+	if err = outOfTime(ctx, err); errors.Is(err, errOutOfTime) {
+		err = runtime.ErrPushTimeout
+	}
+	return res, err
 }
 
 // Reconcile carries one page. A crash mid-page is a failed page: no absence

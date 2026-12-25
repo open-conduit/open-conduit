@@ -62,11 +62,11 @@ func (f IngressFailure) String() string {
 }
 
 // classifyProviderFailure names the failure of one provider call. parent is
-// the scan's or delivery's own context and call the provider's, bounded by
+// the scan's or delivery's own context, and timedOut whether the call ran for
 // timeout.
-func classifyProviderFailure(parent, call context.Context, err error, timeout time.Duration) *IngressFailure {
+func classifyProviderFailure(parent context.Context, timedOut bool, err error, timeout time.Duration) *IngressFailure {
 	switch {
-	case parent.Err() == nil && errors.Is(call.Err(), context.DeadlineExceeded):
+	case parent.Err() == nil && timedOut:
 		return &IngressFailure{Class: IngressFailureTimeout, Code: IngressFailureTimeout, Message: "no answer within " + timeout.String()}
 	case parent.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded):
 		return &IngressFailure{Class: IngressFailureCancelled, Code: IngressFailureCancelled}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
 )
@@ -31,6 +32,12 @@ type hookFixture struct {
 	r *Remote
 	// gate, when set, holds every webhook.handle until it is closed.
 	gate chan struct{}
+	// writes has each ingress.push write to the host's store.
+	writes bool
+	// log is what the host logged, and missed the sources it was told a
+	// webhook dropped may have been for.
+	log    syncBuffer
+	missed [][]string
 	// refusals is how many ingress.push calls are refused as overloaded.
 	refusals atomic.Int32
 
@@ -39,22 +46,31 @@ type hookFixture struct {
 	accepted []string // bodies, as their deliveries were accepted
 }
 
-func newHookFixture(t *testing.T, gate chan struct{}) *hookFixture {
+func newHookFixture(t *testing.T, gate chan struct{}, with ...func(*Deps)) *hookFixture {
 	t.Helper()
 	const source = "tracker/one"
 	f := &hookFixture{gate: gate}
 	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "tracker", Version: "1.0.0", Command: []string{"./tracker"},
 		Provides: protocol.Provides{Webhooks: true, Families: []protocol.Family{{Type: "tracker.opened", ReDerivable: true}},
 			Extensions: []protocol.ExtensionDecl{{Type: "tracker", Ingress: true}}}}
-	s, err := NewService(m, Deps{Now: time.Now, Deliver: func(ctx context.Context, name string, d extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
-		if _, err := f.r.Ingress(protocol.SourceDecl{Name: name}).Push(ctx, extension.Source{Namespace: name}, d); err != nil {
+	deps := Deps{Now: time.Now, Missed: func(sources []string) []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.missed = append(f.missed, sources)
+		return sources
+	}, Deliver: func(ctx context.Context, name string, d extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
+		if _, err := f.r.Ingress(protocol.SourceDecl{Name: name}).(runtime.TimedPusher).PushWithin(ctx, 30*time.Second, extension.Source{Namespace: name}, d); err != nil {
 			return nil, nil, err
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.accepted = append(f.accepted, string(d.Body))
 		return []domain.AcceptedEvent{}, []bool{}, nil
-	}})
+	}}
+	for _, set := range with {
+		set(&deps)
+	}
+	s, err := NewService(m, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +87,11 @@ func newHookFixture(t *testing.T, gate chan struct{}) *hookFixture {
 			if f.refusals.Add(-1) >= 0 {
 				return nil, protocol.Errorf(protocol.CodeOverloaded, "too many requests in flight")
 			}
+			if f.writes {
+				if err := ext.Call(ctx, "kv.commit", protocol.KVCommitParams{Puts: []protocol.KVPut{{Namespace: "tracker", Key: "seen", Value: []byte(`1`)}}}, nil); err != nil {
+					return nil, err
+				}
+			}
 			return protocol.PushResult{}, nil
 		case "webhook.handle":
 			var p protocol.WebhookHandleParams
@@ -81,7 +102,11 @@ func newHookFixture(t *testing.T, gate chan struct{}) *hookFixture {
 			f.handled = append(f.handled, string(p.Body))
 			f.mu.Unlock()
 			if f.gate != nil {
-				<-f.gate
+				select {
+				case <-f.gate:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
 			}
 			status := http.StatusAccepted
 			if err := ext.Call(ctx, "ingress.deliver", protocol.IngressDeliverParams{Name: source, Delivery: protocol.Delivery{ID: string(p.Body), Body: p.Body}}, nil); err != nil {
@@ -95,7 +120,9 @@ func newHookFixture(t *testing.T, gate chan struct{}) *hookFixture {
 	t.Cleanup(func() { _ = host.Close(); _ = ext.Close() })
 	f.r = &Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}
 	f.r.p.o.MinBackoff = time.Microsecond
-	f.r.p.o.Log = slog.New(slog.DiscardHandler)
+	f.r.p.o.Log = slog.New(slog.NewTextHandler(&f.log, nil))
+	f.r.p.stop = make(chan struct{})
+	f.r.p.config = protocol.ConfigureResult{Sources: []protocol.SourceDecl{{Name: source}, {Name: "tracker/two"}}, WebhookPaths: []string{"/" + source, "/tracker/shared"}}
 	f.h = f.r.Webhook("/tracker/one", nil)
 	return f
 }
@@ -197,10 +224,9 @@ func TestADeliveryRefusedAsOverloadedArrives(t *testing.T) {
 }
 
 func TestWebhookTurnsAreInOrderAndBounded(t *testing.T) {
-	ctx := context.Background()
 	var q webhookTurns
 	for range maxWebhooks {
-		if _, err := q.take(ctx, nil, 1); err != nil {
+		if _, err := q.take(nil, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -209,15 +235,15 @@ func TestWebhookTurnsAreInOrderAndBounded(t *testing.T) {
 		until(t, strconv.Itoa(n)+" waiting", func() bool { q.mu.Lock(); defer q.mu.Unlock(); return len(q.waiting) == n })
 	}
 	turns := make(chan int, 3)
-	quit, giveUp := context.WithCancel(ctx)
+	quit := make(chan struct{})
 	gone := make(chan error, 1)
 	for i := range 3 {
-		mine := ctx
+		var mine chan struct{}
 		if i == 1 {
 			mine = quit
 		}
 		go func() {
-			if _, err := q.take(mine, nil, 1); err != nil {
+			if _, err := q.take(mine, 1); err != nil {
 				gone <- err
 				return
 			}
@@ -225,8 +251,8 @@ func TestWebhookTurnsAreInOrderAndBounded(t *testing.T) {
 		}()
 		waiting(i + 1)
 	}
-	giveUp()
-	if err := <-gone; !errors.Is(err, context.Canceled) {
+	close(quit)
+	if err := <-gone; !errors.Is(err, ErrStopped) {
 		t.Fatalf("gave up with %v", err)
 	}
 	for _, want := range []int{0, 2} {
@@ -238,9 +264,9 @@ func TestWebhookTurnsAreInOrderAndBounded(t *testing.T) {
 	// A body too many is refused at once, and an extension that stops lets
 	// go of those waiting.
 	stop := make(chan struct{})
-	go func() { _, err := q.take(ctx, stop, maxHeldWebhooks); gone <- err }()
+	go func() { _, err := q.take(stop, maxHeldWebhooks); gone <- err }()
 	waiting(1)
-	if _, err := q.take(ctx, stop, 1); !errors.Is(err, errWebhooksFull) {
+	if _, err := q.take(stop, 1); !errors.Is(err, errWebhooksFull) {
 		t.Fatalf("over the bound: %v", err)
 	}
 	close(stop)

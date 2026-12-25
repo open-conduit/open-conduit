@@ -289,6 +289,9 @@ In-transaction methods run under [their own deadline](#transactions-and-in-trans
   A larger request never reaches the package: the host answers 413 with the limit, logs a warning and records the telemetry event `webhooks.body_too_large` (extension, path, limit and, when the request said, its length).
   No package may declare more than 10 MiB (`MaxWebhookBodyBytes`), which is what fits one message once encoded as base64, less 2 MiB for the headers and envelope.
   The bundled GitHub package declares that bound; GitHub itself sends up to 25 MiB, and a delivery over 10 MiB is refused until the message bound rises.
+- **Webhooks the host drops.**
+  When the host can't serve a webhook (too many are waiting, or the package stops, crashes or never answers), it scans the sources the webhook could have been for.
+  A path named for a source (`/<source name>`), or beneath one, is taken to be for that source alone, so give a path that serves several sources another name.
 - **Operation inputs.**
   A toolbelt operation call's input reaches its extension in one message, so the host reads at most 14 MiB (`MaxOperationInputBytes`) of a `POST /v1/toolbelt/call` body to an extension operation.
   Every other management mutation, and a built-in operation (whose input becomes an Event or a Work's context), takes 1 MiB.
