@@ -268,3 +268,59 @@ func TestManagementViewerValidatesOnlyActiveIncludes(t *testing.T) {
 		t.Fatalf("a viewer's include: %v, and one that isn't there: %v", there, absent)
 	}
 }
+
+// TestManagementValidateReadsANewFolderForAdminOnly checks that validating a
+// config with a folder the active one doesn't have is for an admin, the only
+// role that can apply it. Anyone else is refused before the folder is read,
+// and can still validate the active config with its folders.
+func TestManagementValidateReadsANewFolderForAdminOnly(t *testing.T) {
+	root := t.TempDir()
+	folder := func(name, fragment string) string {
+		t.Helper()
+		path := filepath.Join(root, name)
+		file := filepath.Join(path, config.FragmentFile)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(fragment), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	including := func(folders ...string) string {
+		var includes []string
+		for _, f := range folders {
+			includes = append(includes, `{"path": "`+f+`", "parent": "teams"}`)
+		}
+		return `{"version": 1, "settings": {}, "connections": [], "includes": [` + strings.Join(includes, ", ") + `],
+  "scopes": [{"id": "teams", "name": "teams", "authorization": {"connections": [], "operations": ["emit", "read_context", "declare_outcome"], "read_scopes": []}}]}`
+	}
+	active := folder("active", string(teamFragment("web")))
+	added := folder("added", string(teamFragment("api")))
+	// Reading this one fails with a diagnostic of its own.
+	broken := folder("broken", `not a fragment`)
+
+	h := newManagementHarnessWith(t, including(active), nil)
+	ctx := context.Background()
+	for _, role := range []string{"view", "operate", "configure"} {
+		c := operatorWith(t, h, role)
+		if v, err := c.ValidateConfig(ctx, json.RawMessage(including(active))); err != nil || !v.Valid {
+			t.Errorf("%s validating the active config: %+v %v", role, v, err)
+		}
+		for _, f := range []string{added, broken, filepath.Join(root, "absent")} {
+			_, err := c.ValidateConfig(ctx, json.RawMessage(including(active, f)))
+			var api *client.Error
+			if !errors.As(err, &api) || len(api.Details) != 1 || api.Details[0].Path != "includes/1/path" || api.Details[0].Code != "forbidden" || !strings.Contains(api.Details[0].Message, "admin role") {
+				t.Errorf("%s validating a new folder %s: %v, want one forbidden naming the admin role", role, filepath.Base(f), err)
+			}
+		}
+	}
+	admin := operatorWith(t, h, "admin")
+	if v, err := admin.ValidateConfig(ctx, json.RawMessage(including(active, added))); err != nil || !v.Valid || !strings.Contains(string(v.Config), `"api"`) {
+		t.Errorf("admin validating a new folder: %+v %v", v, err)
+	}
+	// The negative control: this folder's own fault shows when it is read.
+	if _, err := admin.ValidateConfig(ctx, json.RawMessage(including(active, broken))); err == nil || strings.Contains(err.Error(), "forbidden") {
+		t.Errorf("admin validating a broken folder: %v", err)
+	}
+}

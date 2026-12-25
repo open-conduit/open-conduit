@@ -130,7 +130,7 @@ func compose(data []byte, reg Registry, inc Includes) (*Document, []string, erro
 			continue
 		}
 		if inc.CommittedOnly && !committed(previous, folder) {
-			c.fail(p+"/path", "forbidden", "this folder isn't in the active config; validating a new include needs the configure role")
+			c.fail(p+"/path", "forbidden", "this folder isn't in the active config; validating a new include needs the admin role")
 			continue
 		}
 		if seen[folder] {

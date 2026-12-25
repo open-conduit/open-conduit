@@ -1315,8 +1315,9 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
+	// Only a caller who could apply this config has a new folder read.
 	validate := s.o.Config.Validate
-	if !c.who.may(RoleConfigure) {
+	if !c.who.may(RoleAdmin) {
 		validate = s.o.Config.ValidateCommitted
 	}
 	snapshot, err := validate(in.Config)
