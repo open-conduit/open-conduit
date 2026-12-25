@@ -37,9 +37,11 @@ The litmus test: if a new capability needs the core to understand a particular d
 
 Tests never call real services, never wait on real time and never touch the operator's config or state; see "Tests" in CONTRIBUTING.md.
 
+Start a release (`release.yml`) only when the owner asks for one. A dry run (its `dry_run` input) is fine at any time.
+
 # Other projects
 
-This repository is public. Some projects you can read through the toolbelt (`marketing`, for one) are private. Never put anything from their issues here that isn't already public: not in an issue, a comment, a commit or a pull request. File the detail in the private project and link to it.
+This repository is public. Some projects you can read through the toolbelt (`marketing` and `cloud`, for example) are private. Never put anything from their issues here that isn't already public: not in an issue, a comment, a commit or a pull request. File the detail in the private project and link to it.
 
 # UI
 
