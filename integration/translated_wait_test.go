@@ -139,6 +139,69 @@ func TestTranslatedWaitFromNowIgnoresHistoryAndWakesOnTheNextOccurrence(t *testi
 	})
 }
 
+// TestTranslatedWaitFromNowCountsWhatLandsWhileItIsPlanned: a handler finds
+// something still pending and asks for the next result, which is accepted
+// before the handler has returned its plan (#1355). "From now" is from the
+// call, so that result wakes the wait, whichever extension planned it: the
+// operation's, or a gate that parked the call. What was accepted before the
+// call still doesn't count.
+func TestTranslatedWaitFromNowCountsWhatLandsWhileItIsPlanned(t *testing.T) {
+	cases := []struct {
+		name  string
+		lands bool
+		gated bool
+	}{
+		{"an operation's wait", true, false},
+		{"a gate's wait", true, true},
+		{"an operation's wait, with nothing landing", false, false},
+		{"a gate's wait, with nothing landing", false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newToolbeltHarness(t, "persistent")
+			acceptSource(t, h, "old-run", "fixture.merged", "")
+			plan := func(a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
+				if c.lands {
+					acceptSource(t, h, "landed", "fixture.merged", "")
+				}
+				return depPlan(true, "")(a, in)
+			}
+			h.plan = plan
+			if c.gated {
+				h.plan = func(extension.Authority, domain.Payload) (extension.WaitPlan, error) {
+					t.Error("the operation ran although a gate parked its call")
+					return extension.WaitPlan{}, extension.ErrInvalid
+				}
+				if err := h.belt.Register(extension.Registration{Version: extension.ContractVersion, Name: "approvals",
+					Gate: func(_ context.Context, a extension.Authority, call extension.GateCall) (*extension.WaitPlan, error) {
+						p, err := plan(a, call.Input)
+						return &p, err
+					}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out := declareAndFinish(t, h)
+			w, work := waitState(t, h, out.Wait.ID)
+			if !c.lands {
+				if w.State != domain.WaitActive {
+					t.Fatalf("an occurrence before the call counted: %v", w.State)
+				}
+				return
+			}
+			if w.State != domain.WaitWoken || work.State != domain.WorkReady {
+				t.Fatalf("slept through what landed while the wait was planned: %v %v", w.State, work.State)
+			}
+			routingRead(t, h.f, func(tx storage.Tx) error {
+				alias, err := tx.Event(w.WakeEventID)
+				if err == nil && alias.Event.CausationID != "landed" {
+					t.Fatalf("woken by %s, want the occurrence that landed", alias.Event.CausationID)
+				}
+				return err
+			})
+		})
+	}
+}
+
 func TestTranslatedWaitFilterSelectsTheNamedItem(t *testing.T) {
 	h := newToolbeltHarness(t, "persistent")
 	h.plan = depPlan(false, `{"number":8}`)

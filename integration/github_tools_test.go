@@ -2561,6 +2561,49 @@ func TestGitHubWaitOnPRChecks(t *testing.T) {
 		e.sync()
 		woke(t, e, w, out, "checks on PR #"+itoa(pr)+" finished: passed")
 	})
+	// The checks finish after the wait has read them as pending, while it
+	// posts its reason (#1355). GitHub's later reads of the same result are
+	// the same Event, so nothing would bring it again.
+	t.Run("a result that lands while the wait is set up", func(t *testing.T) {
+		e := newToolsEnv(t)
+		pr := e.fake.OpenPull("Feature", "", "feature", "c1", ghBob)
+		e.fake.SetCheck("c1", "test", "in_progress", "")
+		e.sync()
+		_, w := e.claim("Review", "", "bug")
+		a := e.start(w.ID)
+		landed := 0
+		serve := e.fake.Config.Handler
+		e.fake.Config.Handler = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") && landed == 0 {
+				landed++
+				e.fake.SetCheck("c1", "test", "completed", "success")
+				for range 200 { // a whole scan, as reconcile does
+					res, err := e.ingress.Reconcile(context.Background(), ghSource)
+					if err != nil {
+						t.Errorf("scan while the wait is set up: %v", err)
+					}
+					if err != nil || res.Complete {
+						break
+					}
+				}
+			}
+			serve.ServeHTTP(rw, r)
+		})
+		out, err := e.call(a, gh.OpWait, "w1", map[string]any{"conditions": []string{"pr:" + itoa(pr) + ":checks"}, "reason": "Waiting for CI."})
+		if err != nil || out.Wait == nil {
+			t.Fatalf("wait: %v", err)
+		}
+		if landed != 1 || e.countType(gh.TypeChecksPassed) != 1 {
+			t.Fatalf("the result didn't land while the wait was set up: %d posts, %d results", landed, e.countType(gh.TypeChecksPassed))
+		}
+		e.finish(a, &extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeHandoff, Data: statusData("done")}})
+		e.sync()
+		e.sync()
+		woke(t, e, w, out, "checks on PR #"+itoa(pr)+" finished: passed")
+		if n := e.countType(gh.TypeChecksPassed); n != 1 {
+			t.Fatalf("the result was recorded %d times", n)
+		}
+	})
 	t.Run("progress", func(t *testing.T) {
 		e := newToolsEnv(t)
 		pr := e.fake.OpenPull("Feature", "", "feature", "c1", ghBob)

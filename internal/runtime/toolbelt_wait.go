@@ -18,13 +18,16 @@ import (
 // segment finish or suspend. Dependencies become subscription requests on the
 // planned Wait, installed after registration with their own backscan.
 //
+// since is the latest Event accepted when the call was made, before the plan
+// was: a FromNow dependency judges everything after it.
+//
 // asks says that it is also the Work's ask for its resource, recorded with it:
 // the wait of a call to extension.AcquireResource. It is the operation called,
 // which the call was authorized for, that says so, and nothing in the plan: no
 // other operation, and no gate, can have a resource made.
 //
 // releasing is the call that is parked, whose answer is kept with the wait.
-func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, asks bool, releasing releasingToolCall) (out extension.ToolResult, err error) {
+func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan, since uint64, asks bool, releasing releasingToolCall) (out extension.ToolResult, err error) {
 	seen := map[string]bool{}
 	for _, d := range plan.Dependencies {
 		if d.ID == "" || len(d.ID) > 256 || seen[d.ID] || d.SourceKey.Source == "" || d.SourceKey.ExternalID == "" || !validType(d.AliasType) || strings.HasPrefix(d.AliasType, "core.") || len(d.Label) > 200 {
@@ -72,10 +75,6 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 		// The declaring operation's extension owns the Wait: it alone may
 		// say how the wait is going (SetWaitProgressInTx).
 		decl.Wait.Owner = owner
-		latest, er := tx.LatestSequence()
-		if er != nil {
-			return er
-		}
 		for _, d := range plan.Dependencies {
 			if len(decl.Wait.Match.Types) > 0 && !contains(decl.Wait.Match.Types, d.AliasType) {
 				return extension.ErrInvalid
@@ -92,7 +91,7 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 				sub.Filter = &filter
 			}
 			if d.FromNow {
-				sub.After = latest
+				sub.After = since
 			}
 			decl.Subscriptions = append(decl.Subscriptions, sub)
 		}
