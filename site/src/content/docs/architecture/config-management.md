@@ -336,12 +336,12 @@ No generation is split across scopes, bindings or ingress ownership.
   Active and parked attempts keep their pinned behaviour, but **authority only narrows**: each call checks the pinned grant intersected with the current scope and ancestor ceiling, enabled state and current token and lease validity.
   Revoked operations, connections and secrets are denied immediately, and new grants require a new attempt.
 
-**Disabling a scope** stops ingress delivery, new claims, timer scheduling and execution calls.
-Accepted history and timers stay durable, and due events resume through acceptance on re-enable.
+**Disabling a scope** stops ingress delivery, new attempts and execution calls.
+Its Work, history and timers are kept.
 
 - **Nothing new lands on the wrong side of an activation.**
   The transaction that activates a generation also records each stored scope's state: active, disabled, or removed once the generation no longer contains it.
-  Ingress, routing and Work creation read that state inside their own transactions, whichever packages are still running.
+  Ingress, routing, Work creation and the start of an attempt read that state inside their own transactions, whichever packages are still running.
 - **Ingress.**
   An inactive scope's source isn't scanned, its deliveries are answered without being accepted (the provider isn't asked), and it isn't counted as due or lagging.
 - **Routing** opens no new Work there.
@@ -349,6 +349,11 @@ Accepted history and timers stay durable, and due events resume through acceptan
 - **Operator Work creation** is refused with `409 scope_inactive`.
 - **Input to Work that already exists** is still routed, so that Work can be drained or cancelled.
   Read-only management history remains available.
+- **Starting Work.**
+  No attempt starts or resumes in a disabled scope, so none fails and no retry is spent.
+  A retry that comes due, or an event or time limit that ends a Wait, leaves the Work ready.
+  It starts when the scope is enabled, in its usual order and with the retries it had.
+  Until then its page and `open-conduit doctor` (`disabled_scopes`) say that its scope is disabled.
 - **Running processes.**
   Explicit cancellation is required to stop an existing process.
   Disabling fences its token but can't erase external credentials or actions already issued.

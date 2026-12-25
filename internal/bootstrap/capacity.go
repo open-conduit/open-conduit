@@ -11,6 +11,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/runtime"
 	"github.com/open-conduit/open-conduit/protocol"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // jobPool is the capacity pool of job executors (#13): settings.concurrency
@@ -210,11 +211,19 @@ func (d *daemon) capacityPools(ctx context.Context) ([]management.Pool, error) {
 	return out, nil
 }
 
-// capacityAnnotation says what ready Work whose last start a limit, or its
-// scope's started Work, held back is waiting for now.
+// capacityAnnotation says what ready Work waits for now: its scope to be
+// enabled or, when a limit or its scope's started Work held its last start
+// back, that.
 func (d *daemon) capacityAnnotation(ctx context.Context, w domain.Work) []management.Annotation {
 	if w.State != domain.WorkReady {
 		return nil
+	}
+	scope := runtime.ScopeActive
+	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (e error) { scope, e = runtime.ScopeHoldingInTx(tx, w); return e }); err != nil {
+		return nil
+	}
+	if scope != runtime.ScopeActive {
+		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: scope.Waiting()}}
 	}
 	if n := d.waitingBehind()[w.ID]; n > 0 {
 		return []management.Annotation{{Source: capacitySource, Name: "waiting", Value: behindText(n)}}

@@ -624,9 +624,10 @@ func (d *daemon) startReady(ctx context.Context) {
 	if live != nil {
 		d.clearFinished(live)
 	}
-	// Idle and held Work is not waiting for a slot: drop whatever its last
-	// start left, so capacity stops counting it and doctor stops listing it.
-	for _, id := range slices.Concat(order.Idle, order.Held) {
+	// Idle and held Work, and Work in a scope that isn't active, is not
+	// waiting for a slot: drop whatever its last start left, so capacity stops
+	// counting it and doctor stops listing it.
+	for _, id := range slices.Concat(order.Idle, order.Held, order.Inactive) {
 		d.clear("start", id)
 	}
 	// The pass reads capacity once, so Work waiting for a slot is held
@@ -1184,6 +1185,8 @@ func errorCode(err error) string {
 		return "capacity"
 	case errors.Is(err, runtime.ErrDraining):
 		return "draining"
+	case errors.Is(err, runtime.ErrScopeInactive):
+		return "scope_inactive"
 	case errors.Is(err, runtime.ErrNotAdmitted):
 		return "not_admitted"
 	case errors.Is(err, runtime.ErrBudgetHeld):

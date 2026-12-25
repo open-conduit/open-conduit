@@ -50,7 +50,7 @@ func TestFinishFirstCounts(t *testing.T) {
 	}
 	if err = db.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
 		bindings := []domain.Binding{{Name: "coder", Executor: "agent"}, {Name: "job", Executor: "shell"}}
-		for _, s := range []domain.Scope{{ID: "app", Name: "app", Bindings: bindings}, {ID: "app-a", Name: "a", ParentID: "app"}, {ID: "app-b", Name: "b", ParentID: "app"}, {ID: "other", Name: "other", Bindings: bindings}} {
+		for _, s := range []domain.Scope{{ID: "app", Name: "app", Bindings: bindings}, {ID: "app-a", Name: "a", ParentID: "app"}, {ID: "app-b", Name: "b", ParentID: "app"}, {ID: "app-off", Name: "off", ParentID: "app"}, {ID: "other", Name: "other", Bindings: bindings}} {
 			if err := tx.PutScope(s, 0); err != nil {
 				return err
 			}
@@ -78,10 +78,15 @@ func TestFinishFirstCounts(t *testing.T) {
 			{domain.Work{ID: "child", ScopeID: "app", ParentID: "started"}, "coder", nil},
 			{domain.Work{ID: "standing-child", ScopeID: "app", ParentID: "new-standing"}, "coder", nil},
 			{domain.Work{ID: "started-other", ScopeID: "other"}, "coder", []string{"agent"}},
+			// Its scope is disabled, so it can't catch up and holds nothing up.
+			{domain.Work{ID: "started-off", ScopeID: "app-off"}, "coder", []string{"agent"}},
 		} {
 			if err := put(tx, w.work, w.binding, w.ran...); err != nil {
 				return err
 			}
+		}
+		if err := SyncScopeStatesInTx(tx, map[domain.ID]bool{"app": true, "app-a": true, "app-b": true, "app-off": false, "other": true}); err != nil {
+			return err
 		}
 		return putJSON(tx, holdNamespace, identity("new-held"), Hold{Reason: "held"})
 	}); err != nil {
