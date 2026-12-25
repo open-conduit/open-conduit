@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -135,17 +136,23 @@ func (rn *run) given(stdout string) []domain.Event {
 // which is the prompt, or answered.
 func readPrompt(stdout string) bool {
 	for line := range strings.Lines(stdout) {
-		if !strings.Contains(line, `"user"`) && !strings.Contains(line, `"assistant"`) {
-			continue
-		}
-		var m struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal([]byte(line), &m) == nil && (m.Type == "user" || m.Type == "assistant") {
+		if isMessage([]byte(line)) {
 			return true
 		}
 	}
 	return false
+}
+
+// isMessage reports whether a line of claude's output, or of a session's
+// transcript, is a message to or from the model.
+func isMessage(line []byte) bool {
+	if !bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"assistant"`)) {
+		return false
+	}
+	var m struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(line, &m) == nil && (m.Type == "user" || m.Type == "assistant")
 }
 
 // taken are the consumed inputs.
@@ -325,7 +332,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 	}
 	e.adoptMovedSession(ctx, r, configDir, workdir, private, contained)
-	sessionExists := func(session string) bool { return transcriptExists(configDir, workdir, session) }
+	resumable := func(session string) bool { return hasConversation(configDir, workdir, session) }
 	attach := attachInfo{Dir: workdir, Binary: cfg.Binary, Model: cfg.model(r.Work), PermissionMode: cfg.PermissionMode, PluginDir: cfg.PluginDir, ExtraArgs: append(cfg.toolArgs(), cfg.ExtraArgs...), Container: contained}
 	if real, err := filepath.EvalSymlinks(workdir); err == nil {
 		attach.RealDir = real
@@ -340,7 +347,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		if rec, err = e.loadRecord(tx, r.Work); err != nil {
 			return err
 		}
-		d = e.decide(rec, cfg, now, sessionExists)
+		d = e.decide(rec, cfg, now, resumable)
+		if !d.Resume && transcriptExists(configDir, workdir, d.Session) {
+			// claude starts no session under an ID that has a transcript.
+			d.Session = newSession()
+		}
 		beginTurn(&rec, d, r.Execution.ID, nonce, now, attach)
 		rec.By = writer{Attempt: r.Execution.Attempt, Epoch: r.Execution.Lease.Epoch}
 		return putJSON(tx, e.o.Namespace, workKey(r.Work.ID), rec)
@@ -777,19 +788,51 @@ func TranscriptPath(configDir, cwd, session string) string {
 	return filepath.Join(configDir, "projects", nonAlnum.ReplaceAllString(cwd, "-"), session+".jsonl")
 }
 
-// transcriptExists reports whether the session has been written in this
-// working directory (by its literal or resolved path).
-func transcriptExists(configDir, cwd, session string) bool {
+// transcripts are the session's transcripts in this working directory (by its
+// literal or resolved path).
+func transcripts(configDir, cwd, session string) (files []string) {
 	paths := []string{cwd}
 	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
 		paths = append(paths, real)
 	}
 	for _, p := range paths {
-		if _, err := os.Stat(TranscriptPath(configDir, p, session)); err == nil {
-			return true
+		file := TranscriptPath(configDir, p, session)
+		if _, err := os.Stat(file); err == nil {
+			files = append(files, file)
 		}
 	}
-	return false
+	return files
+}
+
+// transcriptExists reports whether the session has been written in this
+// working directory.
+func transcriptExists(configDir, cwd, session string) bool {
+	return len(transcripts(configDir, cwd, session)) > 0
+}
+
+// hasConversation reports whether the session's transcript in this working
+// directory has a message in it. claude makes the file as it starts, before it
+// saves its prompt there, and doesn't resume one that got no further.
+func hasConversation(configDir, cwd, session string) bool {
+	return slices.ContainsFunc(transcripts(configDir, cwd, session), func(file string) bool {
+		if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
+		f, err := os.Open(file)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		for r := bufio.NewReader(f); ; {
+			line, err := r.ReadBytes('\n')
+			if isMessage(line) {
+				return true
+			}
+			if err != nil {
+				return false
+			}
+		}
+	})
 }
 
 // userMessage is a user message as claude reads it on stdin.

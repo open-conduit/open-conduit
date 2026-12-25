@@ -36,6 +36,20 @@ func TestRetryIsShownWhatAFailedTurnWasGiven(t *testing.T) {
 			}
 			return map[string]any{"binary": dies}
 		}},
+		{name: "claude dies once it has made its session", config: func(h *harness) map[string]any {
+			dies := filepath.Join(h.root, "dies")
+			if err := os.WriteFile(dies, []byte(`#!/bin/sh
+while [ "$1" != --session-id ]; do shift; done
+t="$CLAUDE_CONFIG_DIR/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
+mkdir -p "$t"
+echo '{"type":"session-owner","sessionId":"'"$2"'"}' > "$t/$2.jsonl"
+echo '{"type":"system","subtype":"init"}'
+exit 1
+`), 0o755); err != nil {
+				h.t.Fatal(err)
+			}
+			return map[string]any{"binary": dies}
+		}},
 		{name: "claude read it and failed", mode: "error", took: true},
 		{name: "claude read it and its session is gone", mode: "error", took: true, lost: true},
 	} {
