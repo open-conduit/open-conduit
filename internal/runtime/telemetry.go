@@ -513,6 +513,9 @@ func (r *recorder) resolve(diagnostic func(string)) []observability.Record {
 			}
 			add(observability.Record{Name: "execution.launched", Correlation: c, Attributes: map[string]string{"launch.mode": mode, "lease.epoch": epoch, "executor": after.Executor, "config.generation": after.Generation, "record_id": identity("execution.launched", string(x.ID), epoch)}})
 		}
+		if a := after.Adoption; a != nil && (before == nil || before.Adoption == nil || before.Adoption.Tries != a.Tries) {
+			add(observability.Record{Name: "execution.adoption_pending", Correlation: c, Attributes: map[string]string{"adoption.missing": a.Missing, "adoption.tries": strconv.Itoa(a.Tries), "adoption.since": timeAttr(a.Since), "lease.epoch": epoch, "record_id": identity("execution.adoption_pending", string(x.ID), epoch)}})
+		}
 		for _, p := range endedLaunchPhases(before, after) {
 			attrs := map[string]string{
 				"launch.phase": p.phase.Name, "launch.outcome": p.phase.Outcome, "launch.duration_ms": strconv.FormatInt(p.phase.Duration(p.phase.StartedAt).Milliseconds(), 10),

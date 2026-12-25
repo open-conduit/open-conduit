@@ -66,6 +66,7 @@ var hostDuties = []hostDuty{
 	{Name: "install_watch", Why: "watches the files this process runs from; a stopped daemon runs from none"},
 	{Name: "lease_renewal", Why: "only while an attempt runs, which is itself a reason not to stop"},
 	{Name: "turn_deadline", Why: "only while an attempt runs, which is itself a reason not to stop; its Timer is durable"},
+	{Name: "adoption_retry", Why: "only while an attempt runs, which is itself a reason not to stop; a new start tries again"},
 	{Name: "instance_renewal", Why: "only on shared state, where a stopped daemon's lease is meant to lapse so a standby can take over"},
 	{Name: "instance_standby", Why: "a standby asking for the lease; a stopped one asks again when it starts"},
 	{Name: "start_report", Why: "logs a start still under way; a stopped daemon isn't starting"},

@@ -1,0 +1,85 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/storage"
+)
+
+// Adopting a running attempt takes two steps. The host looks up what the
+// executor is handed (the toolbelt's token and endpoint, secrets, resources,
+// the sandbox, the container), then the executor finds the process. Only the
+// executor's answer says anything about the process, so a lookup that fails
+// ends nothing: the attempt stays running with what was missing recorded
+// (PendingAdoption), and recovery claims it again. The turn's deadline still
+// stands, which ends one that can never be looked up.
+
+// PendingAdoption is why a running attempt that is being recovered isn't
+// adopted yet.
+type PendingAdoption struct {
+	// Missing is what couldn't be looked up at the latest try, as the reason
+	// a launch without it fails for (domain.FailureSecret, say).
+	Missing string
+	// Since is when the first try failed, and Tries how many have.
+	Since time.Time
+	Tries int
+}
+
+// ErrAdoptionPending is a recovery that couldn't look up what adopting the
+// run takes. The attempt is still running, under the lease the recovery
+// claimed.
+var ErrAdoptionPending = errors.New("the run can't be adopted yet")
+
+// AdoptionPendingError is ErrAdoptionPending with what was missing. The host
+// keeps the lease for RetryAfter, so the run's toolbelt answers it if it can,
+// then releases it for recovery to claim again. A lease nobody keeps lapses,
+// to the same end.
+type AdoptionPendingError struct {
+	Missing    string
+	RetryAfter time.Duration
+	Err        error
+}
+
+func (e *AdoptionPendingError) Error() string {
+	return ErrAdoptionPending.Error() + ": " + e.Missing
+}
+func (e *AdoptionPendingError) Is(target error) bool { return target == ErrAdoptionPending }
+func (e *AdoptionPendingError) Unwrap() error        { return e.Err }
+
+// adoptionDelay is how long after the n-th failed try the next one comes: a
+// twelfth of a lease (five seconds of a minute's), doubled each time, and at
+// most a whole one, which is what a lost lease waits at worst.
+func adoptionDelay(n int, lease time.Duration) time.Duration {
+	d := lease / 12
+	for i := 1; i < n && d < lease; i++ {
+		d *= 2
+	}
+	return min(d, lease)
+}
+
+// deferAdoption records that the recovery holding ref couldn't look up
+// missing, and leaves the attempt running. A recovery that has lost its
+// lease, or whose host is stopping, records nothing.
+func (s *Scheduler) deferAdoption(ctx context.Context, ref domain.LeaseRef, missing string, cause error) error {
+	tries := 1
+	err := s.transact(ctx, &ref, func(tx storage.Tx) error {
+		state, err := attemptState(tx, ref.ExecutionID)
+		if err != nil {
+			return err
+		}
+		p := PendingAdoption{Missing: missing, Since: s.now(), Tries: 1}
+		if state.Adoption != nil {
+			p.Since, p.Tries = state.Adoption.Since, state.Adoption.Tries+1
+		}
+		state.Adoption, tries = &p, p.Tries
+		return putAttemptState(tx, state)
+	})
+	pending := &AdoptionPendingError{Missing: missing, RetryAfter: adoptionDelay(tries, s.options.LeaseDuration), Err: cause}
+	if err != nil {
+		return errors.Join(pending, err)
+	}
+	return pending
+}

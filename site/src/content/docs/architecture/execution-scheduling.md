@@ -49,6 +49,10 @@ The old holder's results, renewals and tool calls are refused from then on.
 - **A running process is adopted, never started again.**
   The executor must prove it has found the right process.
   If it can't, the attempt fails and the retry policy applies.
+- **A lookup that fails doesn't end a run.**
+  Adopting a process takes its toolbelt, secrets, resources and sandbox or container.
+  If one can't be looked up, the process is left running and recovery tries again, after five seconds at first and then up to a lease apart, until the turn's [deadline](#deadlines).
+  Doctor's `lease_recovery` names what is missing.
 - **A launch that had started nothing is launched again.**
   This needs proof: its executor was never called, or a sandbox or container was bound first and held every process.
   It uses no retry.
