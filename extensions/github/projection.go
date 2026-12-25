@@ -1022,7 +1022,7 @@ func (p *Projector) unfinished(tx storage.Tx) (due bool, next time.Time, err err
 // FinishedNotice is posted once on an issue that is still open when its
 // Work completes.
 const FinishedNotice = "The agent's work on this issue has finished, so nothing is listening here any more: " +
-	"a comment won't reach an agent. To have an agent pick the issue up again, close and reopen it."
+	"a comment won't reach an agent. To have an agent pick the issue up again, claim it by hand in Open Conduit, or close and reopen it."
 
 func finishedIntent(item projected) Intent {
 	return Intent{ID: "finished/" + string(item.work.ID), Work: item.work.ID, Number: item.number, Body: FinishedNotice, Durable: true, Derived: true}

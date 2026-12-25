@@ -286,7 +286,7 @@ func (t *Tools) agentsOn(ctx context.Context, b *bound, src Source, p rawPull) (
 				continue
 			}
 			for _, k := range w.CorrelationKeys {
-				if issue, ok := keys[k]; ok {
+				if issue, ok := keys[newsKey(k)]; ok {
 					out = append(out, agentOn{work: w, issue: issue})
 					break
 				}

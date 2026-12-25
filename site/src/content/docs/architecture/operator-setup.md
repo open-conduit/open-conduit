@@ -195,7 +195,8 @@ An extension can also list the requests Work is waiting on, with who may answer 
 **Claiming by hand.**
 `open-conduit claim [SCOPE#]N [--entry NAME]` starts Work for a GitHub issue whatever its labels.
 SCOPE may be left out when only one enabled scope the caller may operate offers a claim; with several, the error names them and nothing is claimed.
-Only an operator may, and an issue that already has Work is refused.
+Only an operator may, and an issue is refused while Work on it is still alive.
+Once that Work has ended, the issue can be claimed again.
 
 **Panels.**
 An action provider may also show a panel: a title and sections of text, fields, a table, links and buttons.

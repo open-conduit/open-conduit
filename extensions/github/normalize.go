@@ -265,9 +265,10 @@ func PullKey(number int) string { return "pr/" + strconv.Itoa(number) }
 // issue key (or `pr/N`) its originals carry, which an issue's Work may own.
 func PullRequestKey(number int) string { return "pull_request/" + strconv.Itoa(number) }
 
-var pullRequestKeyPattern = regexp.MustCompile(`^pull_request/([0-9]+)$`)
+var pullRequestKeyPattern = regexp.MustCompile(`^pull_request/([0-9]+)(?:/claim/[0-9]+)?$`)
 
-// ParsePullRequestKey extracts the PR number from a PullRequestKey.
+// ParsePullRequestKey extracts the PR number from a PullRequestKey, or from
+// the key of a later claim of the PR (claimKey).
 func ParsePullRequestKey(id string) (int, bool) {
 	m := pullRequestKeyPattern.FindStringSubmatch(id)
 	if m == nil {
@@ -399,9 +400,10 @@ func pullItem(item string) (int, string, bool) {
 	return n, m[2], ok
 }
 
-var issueKeyPattern = regexp.MustCompile(`^issue/([0-9]+)(?:/generation/(reopen-[0-9]+))?$`)
+var issueKeyPattern = regexp.MustCompile(`^issue/([0-9]+)(?:/generation/(reopen-[0-9]+))?(?:/claim/[0-9]+)?$`)
 
-// ParseIssueKey extracts the issue number and generation from an external ID.
+// ParseIssueKey extracts the issue number and generation from an external ID:
+// an IssueKey, or the key of a later claim of the issue (claimKey).
 func ParseIssueKey(id string) (int, string, bool) {
 	m := issueKeyPattern.FindStringSubmatch(id)
 	if m == nil {

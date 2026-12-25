@@ -21,8 +21,9 @@ const ActionClaim = "claim"
 
 // Actions is a GitHub entry's extension.ActionProvider. On the entry's
 // scope it offers "claim": the local operator names an issue or an open PR of
-// the entry's repository and, unless Work already owns it, the action produces
-// TypeClaimRequested on its key, which Route turns into Work. An issue is
+// the entry's repository and, unless Work that is still alive has it, the
+// action produces TypeClaimRequested on its key, which Route turns into Work.
+// Finished Work doesn't stand in the way: the new Work succeeds it. An issue is
 // claimed whatever its labels. A PR is claimed only where a pull_requests
 // route of the scope admits it, by that route's own rules, so its Work is the
 // one the route would have started.
@@ -62,7 +63,7 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 	if err != nil || n <= 0 {
 		return extension.ActionPlan{}, refuse("invalid_input", "give the number of an issue or PR, such as 12 or #12")
 	}
-	pull, err := a.Ingress.pullToClaim(ctx, n)
+	key, pull, err := a.Ingress.toClaim(ctx, n)
 	if errors.Is(err, errGone) {
 		return extension.ActionPlan{}, refuse("not_found", "%s has no issue or PR #%d that this connection can see", s.Repo, n)
 	}
@@ -70,9 +71,8 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 		return extension.ActionPlan{}, refusal(err)
 	}
 	if pull != nil {
-		key := domain.CorrelationKey{Source: s.Namespace, ExternalID: PullRequestKey(n)}
 		claim := domain.Event{Type: TypeClaimRequested, CorrelationKey: &key, Data: *pull}
-		if err := a.unowned(ctx, key, n); err != nil {
+		if err := a.free(ctx, key, n); err != nil {
 			return extension.ActionPlan{}, err
 		}
 		if err := a.pullAdmitted(ctx, claim, n); err != nil {
@@ -83,8 +83,7 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 	if !s.TrackIssues {
 		return extension.ActionPlan{}, refuse("not_claimable", "%s#%d is an issue, and this entry doesn't track issues (track_issues is off)", s.Repo, n)
 	}
-	key := domain.CorrelationKey{Source: s.Namespace, ExternalID: IssueKey(n, "")}
-	if err := a.unowned(ctx, key, n); err != nil {
+	if err := a.free(ctx, key, n); err != nil {
 		return extension.ActionPlan{}, err
 	}
 	data, _ := json.Marshal(map[string]int{"number": n})
@@ -94,24 +93,43 @@ func (a Actions) Invoke(ctx context.Context, c extension.ActionCall) (extension.
 	}, nil
 }
 
-// unowned refuses a claim of an issue or PR that has Work.
-func (a Actions) unowned(ctx context.Context, key domain.CorrelationKey, n int) error {
+// free refuses a claim of the issue or PR whose key is item while Work that is
+// still alive has it, and says which. Finished Work leaves the item free,
+// unless it was in another scope: it goes on owning the item's key, so the
+// item's news stays in that scope and would never reach Work here.
+func (a Actions) free(ctx context.Context, item domain.CorrelationKey, n int) error {
 	if a.Store == nil {
 		return nil
 	}
-	var owner domain.Work
-	err := storage.View(ctx, a.Store, a.Ingress.now(), func(tx storage.Tx) error {
-		var err error
-		owner, err = tx.WorkByCorrelation(key)
+	s := a.Ingress.Settings()
+	var live, last domain.Work
+	if err := storage.View(ctx, a.Store, a.Ingress.now(), func(tx storage.Tx) error {
+		live, last = domain.Work{}, domain.Work{}
+		works, err := tx.LiveWorks()
+		if err != nil {
+			return err
+		}
+		if i := slices.IndexFunc(works, func(w domain.Work) bool { return sameItem(w, item) }); i >= 0 {
+			live = works[i]
+			return nil
+		}
+		last, err = holderInTx(tx, item)
+		if errors.Is(err, storage.ErrNotFound) {
+			return nil
+		}
 		return err
-	})
-	if errors.Is(err, storage.ErrNotFound) {
-		return nil
-	}
-	if err != nil {
+	}); err != nil {
 		return err
 	}
-	return refuse("already_claimed", "%s#%d already has Work %s (%s)", a.Ingress.Settings().Repo, n, owner.ID, owner.State)
+	switch {
+	case live.ID != "":
+		return refuse("already_claimed", "%s#%d already has Work %s (%s): `open-conduit work get %s` shows it, and once `open-conduit work cancel %s` has ended it you can claim %s#%d again",
+			s.Repo, n, live.ID, live.State, live.ID, live.ID, s.Repo, n)
+	case last.ID != "" && string(last.ScopeID) != s.Scope:
+		return refuse("other_scope", "%s#%d belongs to scope %s, where Work %s on it is %s, so its news doesn't come to scope %s; close and reopen it to start Work here",
+			s.Repo, n, last.ScopeID, last.ID, last.State, s.Scope)
+	}
+	return nil
 }
 
 // pullAdmitted refuses a claim of a PR that none of the scope's pull_requests
@@ -167,32 +185,43 @@ func effectiveScope(ctx context.Context, store storage.Store, now time.Time, id 
 	return scope, err
 }
 
-// pullToClaim is the PR that number is in the entry's repository, as a scan
-// would observe it now, or nil when it is an issue. It is errGone when it is
-// neither.
-func (g *Ingress) pullToClaim(ctx context.Context, number int) (*domain.Payload, error) {
+// toClaim is the key that news of the issue or PR number in the entry's
+// repository carries: for an issue, its current generation's. With a PR it
+// gives the PR as a scan would observe it now, nil for an issue. It is errGone
+// when number is neither.
+func (g *Ingress) toClaim(ctx context.Context, number int) (key domain.CorrelationKey, pull *domain.Payload, err error) {
+	key.Source = g.s.Namespace
 	n, err := g.normalizer(ctx, newMemo(), g.now().UTC())
 	if err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	i, err := n.issue(ctx, g.s.Repo, number)
-	if err != nil || i.PullRequest == nil {
-		return nil, err
+	if err != nil {
+		return key, nil, err
 	}
+	if i.PullRequest == nil {
+		var generation string
+		if g.s.TrackIssues {
+			generation, _, _, err = n.generation(ctx, g.s.Repo, i, time.Time{})
+		}
+		key.ExternalID = IssueKey(number, generation)
+		return key, nil, err
+	}
+	key.ExternalID = PullRequestKey(number)
 	p, err := n.pull(ctx, number)
 	if err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	o, err := n.pullObservation(ctx, p)
 	if err != nil {
-		return nil, err
+		return key, nil, err
 	}
 	// A scan that can't read who the author is leaves them unadmitted until
 	// the next one reads it. Nothing asks again here, so say so instead.
 	if n.needsPermission(p.User.Type, p.User.Login, p.Association, p.State) {
 		if _, err := n.readPermission(ctx, p.User.Login); err != nil {
-			return nil, err
+			return key, nil, err
 		}
 	}
-	return &o.Event.Data, nil
+	return key, &o.Event.Data, nil
 }
