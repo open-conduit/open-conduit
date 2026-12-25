@@ -254,7 +254,7 @@ Waiting then uses no process ([waits](../timers-waits/#waits)).
 | --- | --- |
 | `pr:N`, `pr:N:merged`, `pr:N:closed` | the PR merging or closing, whichever comes first |
 | `pr:N:commented` | the next new comment or review by someone the waiting Work [hears](../github-extension/#who-is-heard), other than itself |
-| `pr:N:pushed` | the next new head |
+| `pr:N:pushed` | the next new head, or a merge or close |
 | `pr:N:checks` | the current head's checks finishing, or a push, merge or close |
 | `issue:N`, `issue:N:closed` | the issue closing |
 | `issue:N:<status>`, `pr:N:<status>` | the next turn of the issue's agent, or the PR's own, that ends in that status, such as `review`; the waiting Work's own turns don't count |
