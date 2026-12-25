@@ -659,7 +659,7 @@ The others come from install, start, `config check` or doctor.
 | `configure_refused` | Refused the config, or registered names outside its namespace | `config check` and the log |
 | `binding_refused` | A route handler refuses the binding its route binds | Change the binding's executor, operations, grants or config to what the message asks, or route to another handler |
 | `extension_failed` | Any other failure | Read `<state>/logs/extensions/<name>.log` |
-| `extension_restarted` (warn) | The process crashed and was restarted | The log |
+| `extension_restarted` (warn) | The process crashed and was restarted in the last hour, or is about to be. The check gives the time | Read `<state>/logs/extensions/<name>.log` |
 | `extension_check_failed` (warn) | A declared doctor check failed | The check's detail |
 
 ## Testing a package

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -209,5 +211,76 @@ func TestDaemonStartsAPackageThatFailedItsFirstStart(t *testing.T) {
 	}
 	if d.cmd.Process.Pid != pid || d.starts != 1 {
 		t.Fatal("the daemon restarted")
+	}
+}
+
+// TestDaemonSaysAPackageStoppedAndCannotStart (#1564): a running package is
+// killed and can't be started again. Until it can, doctor fails and says when
+// it stopped and why it isn't back, and neither the health endpoint nor the
+// extension list has it running. Once it is back, doctor says when.
+func TestDaemonSaysAPackageStoppedAndCannotStart(t *testing.T) {
+	if testing.Short() {
+		t.Skip("process drills")
+	}
+	ctx := context.Background()
+	bins := packageBinaries(t)
+	d := newDrill(t)
+	gates := []string{gatedPackage(t, d, bins["notes-extension"]), gatedPackage(t, d, bins["runner-extension"])}
+	service := filepath.Join(d.root, "service.json")
+	raw, _ := json.Marshal(notes.ServiceFile{})
+	for path, data := range map[string][]byte{gates[0]: nil, gates[1]: nil, service: raw, d.config: lateConfig(service, true)} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.start("")
+	// state is the packages component and whether notes is listed as running;
+	// doctor is the extensions check with its item for notes.
+	state := func() (component string, running bool) {
+		h, err := d.c.Health(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listed, err := d.c.Extensions(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h.Components["packages"], slices.ContainsFunc(listed, func(x client.ExtensionTitle) bool { return x.Name == "notes" && x.Running })
+	}
+	doctor := func() (c client.Check, item string) {
+		r, err := d.c.Doctor(ctx, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c = check(r, "extensions")
+		if i := slices.IndexFunc(c.Items, func(i string) bool { return strings.HasPrefix(i, "notes ") }); i >= 0 {
+			item = c.Items[i]
+		}
+		return c, item
+	}
+	if component, running := state(); component != "ready" || !running {
+		t.Fatalf("control: packages %q, notes running %t", component, running)
+	}
+	if c, item := doctor(); c.Status != "ok" || !strings.Contains(item, ": running, ") || !strings.Contains(item, ", 0 restart(s)") {
+		t.Fatalf("control: %q, %+v", item, c)
+	}
+
+	if err := os.Remove(gates[0]); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(d.cmd.Process.Pid), "-f", bins["notes-extension"]).CombinedOutput(); err != nil {
+		t.Fatalf("pkill: %v %s", err, out)
+	}
+	d.until("the package stopped", 20*time.Second, func() bool { component, running := state(); return component == "stopped" && !running })
+	if c, item := doctor(); c.Status != "fail" || c.Code != "handshake_failed" || !strings.Contains(item, ": stopped at ") || !strings.Contains(item, " time(s); trying again at ") {
+		t.Fatalf("stopped: %q, %+v", item, c)
+	}
+
+	if err := os.WriteFile(gates[0], nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.until("the package back", 60*time.Second, func() bool { component, running := state(); return component == "ready" && running })
+	if c, item := doctor(); c.Status != "warn" || c.Code != "extension_restarted" || !strings.Contains(item, ": running, ") || !strings.Contains(item, ", 1 restart(s), 1 in the last hour, last at ") {
+		t.Fatalf("back: %q, %+v", item, c)
 	}
 }

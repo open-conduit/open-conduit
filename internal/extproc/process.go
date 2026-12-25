@@ -101,6 +101,8 @@ type Options struct {
 	KV           KVMarker
 	// MinBackoff and MaxBackoff pace restarts (default 100ms and 30s).
 	MinBackoff, MaxBackoff time.Duration
+	// Now is the clock Health's times are read from (default time.Now).
+	Now func() time.Time
 	// HandshakeTimeout bounds initialize and configure (default 10s).
 	HandshakeTimeout time.Duration
 	// MaxLogBytes bounds the stderr log (default 1 MiB, then truncated).
@@ -129,8 +131,12 @@ type Process struct {
 	passed  []string
 	txs     txGate
 	restart int
-	stop    chan struct{}
-	exited  chan struct{}
+	// restarted and out are what Health reports of its restarts and of the
+	// time it has no process.
+	restarted []time.Time
+	out       outage
+	stop      chan struct{}
+	exited    chan struct{}
 }
 
 // newProcess is a Process that hasn't started.
@@ -165,6 +171,9 @@ func Start(ctx context.Context, o Options) (*Process, error) {
 	}
 	if o.MaxBackoff <= 0 {
 		o.MaxBackoff = 30 * time.Second
+	}
+	if o.Now == nil {
+		o.Now = time.Now
 	}
 	if o.HandshakeTimeout <= 0 {
 		o.HandshakeTimeout = 10 * time.Second
@@ -455,6 +464,9 @@ func (p *Process) launch(ctx context.Context) (chan struct{}, error) {
 	p.mu.Lock()
 	p.conn, p.cmd, p.passed = conn, cmd, passed
 	p.gen++
+	if p.gen > 1 {
+		p.cameBack()
+	}
 	p.notify()
 	p.mu.Unlock()
 	return exited, nil
@@ -621,6 +633,7 @@ func (p *Process) supervise(exited chan struct{}) {
 		}
 		p.mu.Lock()
 		p.conn, p.cmd = nil, nil
+		p.out = outage{since: p.o.Now()}
 		p.notify()
 		closed := p.closed
 		p.mu.Unlock()
@@ -634,6 +647,7 @@ func (p *Process) supervise(exited chan struct{}) {
 		}
 		p.o.Log.Warn("extension exited; restarting", "extension", p.name, "backoff", backoff)
 		for {
+			p.retryAt(p.o.Now().Add(backoff))
 			select {
 			case <-time.After(backoff):
 			case <-p.stop:
@@ -651,12 +665,10 @@ func (p *Process) supervise(exited chan struct{}) {
 			next, err := p.launch(ctx)
 			cancel()
 			if err == nil {
-				p.mu.Lock()
-				p.restart++
-				p.mu.Unlock()
 				exited = next
 				break
 			}
+			p.failedAgain(err)
 			if errors.Is(err, ErrRefused) {
 				p.o.Log.Error("extension refused; not restarting", "extension", p.name, "error", err)
 				return

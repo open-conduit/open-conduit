@@ -89,8 +89,8 @@ func (d *daemon) configState() string {
 
 // packageState is the packages component: ready while every package the
 // active generation uses is running, not_started when one of them failed
-// to start, and stopped when one has failed for good (its supervisor gave
-// up restarting it).
+// to start, and stopped when one has exited and couldn't be started again,
+// whether or not its supervisor is still trying.
 func (d *daemon) packageState() string {
 	if d.configs == nil {
 		return "starting"
@@ -105,7 +105,7 @@ func (d *daemon) packageState() string {
 		switch {
 		case r == nil:
 			return "not_started"
-		case r.Process().Err() != nil:
+		case r.Process().Health().Err != nil:
 			state = "stopped"
 		}
 	}
