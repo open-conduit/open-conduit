@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/internal/config"
 )
@@ -20,9 +21,10 @@ import (
 //		{"kind": "agent.task.engineer", "description": "The engineering agent: code, builds, deploys and incidents."}]}}
 //
 // The operator decides in config which kinds exist, which binding does
-// each and what each is for (the description an asking agent is shown);
-// who may ask for a kind is the asking binding's work_kinds, checked by the
-// host when it serves create_work.
+// each and what each is for (the description an asking agent is shown, and
+// what the child is called when its context gives no title); who may ask for
+// a kind is the asking binding's work_kinds, checked by the host when it
+// serves create_work.
 type workRoute struct{}
 
 // workRouteConfig is a work route's config.
@@ -113,8 +115,29 @@ func (workRoute) Match(_ context.Context, in extension.RouteInput) (extension.Ro
 	if err != nil {
 		return extension.Skip(err.Error()), nil
 	}
-	if _, ok := c.takes(in.Work.Kind); !ok {
+	k, ok := c.takes(in.Work.Kind)
+	if !ok {
 		return extension.Skip("child Work of kind " + in.Work.Kind + ", which this route does not take"), nil
 	}
-	return extension.RouteDecision{Match: true, Reason: "child Work of kind " + in.Work.Kind}, nil
+	return extension.RouteDecision{Match: true, Reason: "child Work of kind " + in.Work.Kind, Display: k.display(*in.Work)}, nil
+}
+
+// display is what w, child Work of the kind, is called: the title its
+// context gives, as operator views name Work without a display, else what
+// the operator says the kind is for. nil when neither says, or w has a
+// display already.
+func (k workRouteKind) display(w domain.Work) *domain.WorkDisplay {
+	if w.Display != nil {
+		return nil
+	}
+	var c struct {
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal(w.Context.Data, &c)
+	for _, s := range []string{c.Title, k.Description} {
+		if title := extension.Clip(s, extension.MaxDisplayTitle); title != "" {
+			return &domain.WorkDisplay{Title: title}
+		}
+	}
+	return nil
 }

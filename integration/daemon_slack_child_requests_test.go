@@ -23,6 +23,9 @@ os call slack.reply --data '{"text":"Steve is on it."}' --request-id ack > /dev/
 os outcome handoff --summary handed --request-id done > /dev/null
 `
 
+// childRequestsKind is what the operator says the specialist's kind is for.
+const childRequestsKind = "Steve, who looks into what went wrong."
+
 // childRequestsSpecialist makes a call the human entry gates for a Slack
 // person, and parks on its approval.
 const childRequestsSpecialist = `set -e
@@ -49,7 +52,7 @@ func childRequestsConfig(apiURL, dir string) []byte {
 			},
 			"routes": []any{
 				map[string]any{"name": "threads", "handler": "slack", "binding": "front", "active_policy": "queue", "config": map[string]any{}},
-				map[string]any{"name": "children", "handler": "work", "binding": "steve", "active_policy": "queue", "config": map[string]any{"kinds": []any{map[string]any{"kind": "support.task"}}}},
+				map[string]any{"name": "children", "handler": "work", "binding": "steve", "active_policy": "queue", "config": map[string]any{"kinds": []any{map[string]any{"kind": "support.task", "description": childRequestsKind}}}},
 			},
 			"extensions": []any{
 				map[string]any{"name": "helpdesk", "type": "slack", "connection": "slack", "secret_names": []any{},
@@ -69,8 +72,9 @@ func childRequestsConfig(apiURL, dir string) []byte {
 // TestDaemonSlackShowsAChildsGatedCall drives the composed daemon (issue
 // #759): a conversation hands its task to a specialist, whose gated call
 // parks on an approval a Slack person may give. The request shows in the
-// conversation's thread: as a task of the run's progress message and as a
-// prompt with its buttons.
+// conversation's thread: as a task of the run's progress message, below the
+// child's own, which the work route's description names, and as a prompt with
+// its buttons.
 func TestDaemonSlackShowsAChildsGatedCall(t *testing.T) {
 	if testing.Short() {
 		t.Skip("process drills")
@@ -129,7 +133,7 @@ func TestDaemonSlackShowsAChildsGatedCall(t *testing.T) {
 			for _, b := range m.Blocks {
 				raw, _ := json.Marshal(b)
 				switch {
-				case b["type"] == "plan" && strings.Contains(string(raw), "steve wants to call "+is.OpList):
+				case b["type"] == "plan" && strings.Contains(string(raw), "steve wants to call "+is.OpList) && strings.Contains(string(raw), childRequestsKind) && !strings.Contains(string(raw), "support.task"):
 					task = true
 				case b["type"] == "actions" && strings.HasPrefix(m.Text, "steve wants to call "+is.OpList):
 					prompt = true

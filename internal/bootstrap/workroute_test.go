@@ -43,6 +43,43 @@ func TestWorkRouteTakesChildWorkOfItsKinds(t *testing.T) {
 	}
 }
 
+// Child Work a work route takes is called what its context's title says, else
+// what the operator says its kind is for, within a display's limits. Work
+// with a display keeps it, and a kind nobody described gives none.
+func TestWorkRouteNamesChildWork(t *testing.T) {
+	const described = "The engineering agent: code, builds and deploys."
+	long := strings.Repeat("d", extension.MaxDisplayTitle+1)
+	for name, c := range map[string]struct {
+		config, context string
+		has             *domain.WorkDisplay
+		want            string
+	}{
+		"described":         {engineerRoute, `{"task":"Fix the build"}`, nil, described},
+		"no context":        {engineerRoute, ``, nil, described},
+		"titled":            {engineerRoute, `{"title":" Fix the build ","task":"…"}`, nil, "Fix the build"},
+		"a blank title":     {engineerRoute, `{"title":" "}`, nil, described},
+		"a title not text":  {engineerRoute, `{"title":7}`, nil, described},
+		"context not JSON":  {engineerRoute, `Fix the build`, nil, described},
+		"displayed already": {engineerRoute, `{}`, &domain.WorkDisplay{Title: "Its own"}, ""},
+		"not described":     {`{"kinds":[{"kind":"agent.task.engineer"}]}`, `{}`, nil, ""},
+		"a long one":        {`{"kinds":[{"kind":"agent.task.engineer","description":"` + long + `"}]}`, `{}`, nil, extension.Clip(long, extension.MaxDisplayTitle)},
+	} {
+		in := workRouteInput("core.work.created", "core.work", &domain.Work{ID: "child/1", Kind: "agent.task.engineer", ParentID: "front", Display: c.has, Context: domain.Payload{Data: []byte(c.context)}})
+		in.Route.Config.Data = []byte(c.config)
+		d, err := (workRoute{}).Match(context.Background(), in)
+		if err != nil || !d.Match || extension.ValidateDisplay(d.Display) != nil {
+			t.Fatalf("%s: %+v %v", name, d, err)
+		}
+		got := ""
+		if d.Display != nil {
+			got = d.Display.Title
+		}
+		if got != c.want {
+			t.Errorf("%s: called %q, want %q", name, got, c.want)
+		}
+	}
+}
+
 // A work route's config must list kinds, each a Work kind, once.
 func TestWorkRouteConfig(t *testing.T) {
 	if _, err := parseWorkRoute([]byte(engineerRoute)); err != nil {
