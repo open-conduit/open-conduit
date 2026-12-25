@@ -222,3 +222,135 @@ func TestOnlyAcquireResourceAsks(t *testing.T) {
 		})
 	}
 }
+
+// turnGap launches the Work's next turn the moment one's end has committed,
+// before Complete does anything else.
+type turnGap struct {
+	storage.Store
+	turn domain.ID // the execution whose end to wait for
+	next func()
+}
+
+func (g *turnGap) Transact(ctx context.Context, guard storage.Guard, fn func(storage.Tx) error) error {
+	over := false
+	err := g.Store.Transact(ctx, guard, func(tx storage.Tx) error {
+		if err := fn(tx); err != nil || g.next == nil {
+			return err
+		}
+		x, err := tx.Execution(g.turn)
+		over = err == nil && x.State != domain.ExecutionRunning
+		return err
+	})
+	if err == nil && over {
+		next := g.next
+		g.next = nil
+		next()
+	}
+	return err
+}
+
+// What a turn was told is settled as it ends, so that a next turn that starts
+// at once isn't told again, and what that turn's own launch has to tell is
+// still told to its retry. A turn that fails leaves its news to its retry,
+// whoever says that it failed.
+func TestTurnsNewsIsSettledAsItEnds(t *testing.T) {
+	repo := extension.BindingResource{Provider: "git", Config: []byte(`{"checkout":"a"}`)}
+	outcome := func(kind domain.OutcomeKind) *domain.Outcome { return &domain.Outcome{Kind: kind, Summary: "over"} }
+	for name, tc := range map[string]struct {
+		call  *extension.ToolCall // what the turn declares before it ends
+		ends  domain.OutcomeKind
+		state domain.ExecutionState
+		again bool
+	}{
+		"handed back": {ends: domain.OutcomeHandoff, state: domain.ExecutionHandoff},
+		"left waiting": {call: &extension.ToolCall{Operation: extension.Wait, Wait: &extension.WaitRequest{Match: domain.EventMatch{Types: []string{"fixture.changed"}}}},
+			ends: domain.OutcomeHandoff, state: domain.ExecutionWaiting},
+		"failed": {ends: domain.OutcomeFailed, state: domain.ExecutionFailed, again: true},
+		"declared failed": {call: &extension.ToolCall{Operation: extension.DeclareOutcome, Outcome: outcome(domain.OutcomeFailed)},
+			ends: domain.OutcomeHandoff, state: domain.ExecutionFailed, again: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f, e := schedulerFixture(t, "open", routingOptions(routingHandlerFunc(routingDecision), "queue"))
+			e.OnRun = func(_ context.Context, r extension.RunRequest) (extension.RunHandle, error) {
+				return &schedulerHandle{}, r.PersistRecovery(domain.Payload{Schema: "fixture.recovery.v1", Data: []byte(`{}`)})
+			}
+			belt, err := runtime.NewToolbelt(f.Store, f.Clock.Now, f.Driver.(*schedulerDriver).Router, runtime.ToolbeltOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := func(fn func(storage.Tx) error) {
+				t.Helper()
+				if err := f.Store.Transact(ctx, storage.Guard{Now: f.Clock.Now()}, fn); err != nil {
+					t.Fatal(err)
+				}
+			}
+			work := seedSchedulerWork(t, f, "gap")
+			unmade := func(problem string) (news runtime.ResourceNews) {
+				t.Helper()
+				in(func(tx storage.Tx) (err error) {
+					news, _, err = runtime.UnmadeResourceInTx(tx, work, runtime.UnmadeResource{Of: repo, Latest: "v1", Problem: problem})
+					return err
+				})
+				return news
+			}
+			moved := func() (news runtime.ResourceNews) {
+				t.Helper()
+				in(func(tx storage.Tx) (err error) {
+					news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: repo, Ref: "work-1", Snapshot: "v2"})
+					return err
+				})
+				return news
+			}
+
+			gap := &turnGap{Store: f.Store}
+			behind := f
+			behind.Store = gap
+			s := runtimetest.NewScheduler(t, behind, runtime.SchedulerOptions{Owner: "daemon", LeaseDuration: time.Hour, Timeout: time.Hour, Generation: "fixture-generation",
+				Executors: map[string]extension.Executor{"fixture": e}, Toolbelt: belt,
+				ToolbeltEndpoints: func(context.Context, domain.ID, string) (string, string, error) { return "", "", nil }})
+			a, err := s.Start(ctx, work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if news := unmade("no room"); !news.Asked || news.Problem != "no room" {
+				t.Fatalf("the turn was told %+v", news)
+			}
+			if tc.call != nil {
+				token, err := belt.Issue(ctx, extension.Authority{ScopeID: "routing-scope", WorkID: work, ExecutionID: a.Lease.ExecutionID, Lease: a.Lease, ExpiresAt: f.Clock.Now().Add(time.Hour), Operations: []string{tc.call.Operation}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = belt.Call(ctx, token, *tc.call); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var next runtime.ResourceNews
+			gap.turn, gap.next = a.Lease.ExecutionID, func() {
+				next = unmade("")
+				if news := moved(); news.MovedFrom != "v1" {
+					t.Errorf("the next turn, now at v2, was told %+v", news)
+				}
+			}
+			if err = s.Complete(ctx, a.Lease, extension.Result{Outcome: *outcome(tc.ends)}); err != nil {
+				t.Fatal(err)
+			}
+			if gap.next != nil {
+				t.Fatal("no next turn started")
+			}
+			in(func(tx storage.Tx) error {
+				x, err := tx.Execution(a.Lease.ExecutionID)
+				if x.State != tc.state {
+					t.Errorf("the turn ended %s, want %s", x.State, tc.state)
+				}
+				return err
+			})
+			if next.Asked != tc.again || (next.Problem != "") != tc.again {
+				t.Errorf("the next turn was told %+v, want the failed ask told again: %v", next, tc.again)
+			}
+			if news := moved(); news.MovedFrom != "v1" {
+				t.Errorf("the next turn's retry was told %+v, want its move from v1", news)
+			}
+		})
+	}
+}
