@@ -19,6 +19,7 @@ import (
 	"github.com/open-conduit/open-conduit/internal/cli"
 	"github.com/open-conduit/open-conduit/internal/management"
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
+	"github.com/open-conduit/open-conduit/internal/storage/postgres/postgrestest"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -285,31 +286,8 @@ func TestDaemonFollowsARotatedPostgresPassword(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to run the daemon against PostgreSQL (make test-postgres starts one)")
 	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	role := "oc_rotate_" + hex.EncodeToString(b)
-	var database string
-	if err := admin.QueryRow("SELECT current_database()").Scan(&database); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{"CREATE ROLE " + role + " LOGIN PASSWORD 'first-password'", "GRANT CREATE ON DATABASE " + database + " TO " + role} {
-		if _, err := admin.Exec(s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Registered before the schema's drop, so it runs after it.
-	t.Cleanup(func() {
-		defer admin.Close()
-		_, _ = admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role)
-		_, _ = admin.Exec("REVOKE CREATE ON DATABASE " + database + " FROM " + role)
-		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
-			t.Errorf("drop role %s: %v", role, err)
-		}
-	})
+	// Made first, so it is dropped after the schema.
+	role, admin := postgrestest.LoginRole(t, dsn, "first-password")
 	u, err := url.Parse(postgresLocation(t))
 	if err != nil {
 		t.Fatal(err)
@@ -408,31 +386,8 @@ func TestRestoreIntoAPostgresRoleThroughAPasswordSource(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set OPEN_CONDUIT_TEST_POSTGRES to a PostgreSQL URL to run the daemon against PostgreSQL (make test-postgres starts one)")
 	}
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	role := "oc_restore_" + hex.EncodeToString(b)
-	var database string
-	if err := admin.QueryRow("SELECT current_database()").Scan(&database); err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range []string{"CREATE ROLE " + role + " LOGIN PASSWORD 'restore-password'", "GRANT CREATE ON DATABASE " + database + " TO " + role} {
-		if _, err := admin.Exec(s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Registered before the schemas' drops, so it runs after them.
-	t.Cleanup(func() {
-		defer admin.Close()
-		_, _ = admin.Exec("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1", role)
-		_, _ = admin.Exec("REVOKE CREATE ON DATABASE " + database + " FROM " + role)
-		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
-			t.Errorf("drop role %s: %v", role, err)
-		}
-	})
+	// Made first, so it is dropped after the schemas.
+	role, _ := postgrestest.LoginRole(t, dsn, "restore-password")
 	asRole := func() string {
 		u, err := url.Parse(postgresLocation(t))
 		if err != nil {

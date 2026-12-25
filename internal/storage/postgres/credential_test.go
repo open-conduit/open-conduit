@@ -2,9 +2,7 @@ package postgres_test
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"net/url"
 	"strings"
@@ -12,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/open-conduit/open-conduit/internal/storage/postgres"
+	"github.com/open-conduit/open-conduit/internal/storage/postgres/postgrestest"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
@@ -20,32 +19,8 @@ import (
 // for a fresh schema reached as it, holding no password.
 func loginRole(t *testing.T, password string) (location string, admin *sql.DB) {
 	t.Helper()
-	dsn := testDSN(t)
-	admin, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := make([]byte, 6)
-	_, _ = rand.Read(b)
-	role := "oc_role_" + hex.EncodeToString(b)
-	var db string
-	if err := admin.QueryRow("SELECT current_database()").Scan(&db); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec("CREATE ROLE " + role + " LOGIN PASSWORD '" + password + "'"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := admin.Exec("GRANT CREATE ON DATABASE " + db + " TO " + role); err != nil {
-		t.Fatal(err)
-	}
-	// Registered first, so it runs after the schema's drop.
-	t.Cleanup(func() {
-		defer admin.Close()
-		_, _ = admin.Exec("REVOKE CREATE ON DATABASE " + db + " FROM " + role)
-		if _, err := admin.Exec("DROP ROLE IF EXISTS " + role); err != nil {
-			t.Errorf("drop role %s: %v", role, err)
-		}
-	})
+	// Made first, so it is dropped after the schema.
+	role, admin := postgrestest.LoginRole(t, testDSN(t), password)
 	u, err := url.Parse(freshLocation(t))
 	if err != nil {
 		t.Skipf("the role test needs %s as a URL", dsnEnv)
