@@ -270,7 +270,12 @@ A restore from the default file store keeps every artifact's ID.
 **Identity.**
 The provider signs with the [daemon's own identity](#the-daemons-own-identity).
 Other stores take their key pair in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`.
-On AWS it needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket`, `s3:ListBucketMultipartUploads` and `s3:AbortMultipartUpload` on the bucket and prefix.
+On AWS it needs `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject`, `s3:ListBucket` and `s3:AbortMultipartUpload` on the bucket and prefix.
+
+`s3:ListBucketMultipartUploads` is optional, and lets the store find the uploads a dead writer never finished.
+S3 can't limit it to a prefix, so on a bucket that several installations share it shows each one the keys of the others' uploads in progress.
+To avoid that, withhold it and give the bucket a lifecycle rule that aborts incomplete multipart uploads (`AbortIncompleteMultipartUpload`), after seven days for example.
+The store then logs at each start that it leaves them to the bucket's lifecycle rules.
 
 **Integrity.**
 An artifact appears whole or not at all.
@@ -287,7 +292,7 @@ A claim above the prefix that the identity may not read counts as none.
 Each S3 call, a backup's included, is tried up to four times in all, under a second apart.
 
 **Leftovers are cleared.**
-Uploads a dead writer never finished are removed in the background once they are seven days old.
+Uploads a dead writer never finished are removed in the background once they are seven days old, if the identity may list them.
 Younger ones may belong to another process that has the bucket open.
 
 **Limits.**
