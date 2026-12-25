@@ -5,10 +5,10 @@
 # checksum is verified against the release's checksums.txt before anything is
 # installed. With cosign on PATH, checksums.txt is first verified against its
 # signature (checksums.txt.sigstore.json), which only the release workflow on
-# main can make. A release from before signing began (below first_signed)
-# is installed with a warning; from first_signed on, a missing or failed
-# bundle download is refused, so leaving the bundle out of a release doesn't
-# skip the check.
+# main can make. A missing or failed bundle download is refused, so leaving
+# the bundle out of a release doesn't skip the check. The one exception is an
+# OPEN_CONDUIT_VERSION from before signing began (below first_signed), which is
+# installed with a warning; the version this script picks is always signed.
 #
 # open-conduit and its `os` toolbelt go together into INSTALL_DIR
 # (~/.local/lib/open-conduit), and only open-conduit is linked into BIN_DIR
@@ -31,6 +31,7 @@ arch=$(uname -m)
 case "$arch" in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; *) echo "unsupported architecture: $arch" >&2; exit 1 ;; esac
 
 version=${OPEN_CONDUIT_VERSION:-}
+named=$version
 if [ -z "$version" ]; then
   version=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest" | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)
 fi
@@ -39,14 +40,22 @@ number=${version#v}
 archive="open-conduit_${number}_${os}_${arch}.tar.gz"
 base="https://github.com/$repo/releases/download/$version"
 
-# signed_release says whether version $1 (x.y.z) is first_signed or later.
-signed_release() {
-  set -- "${1%%-*}" "$first_signed"
+# before_signing says whether version $1 is a plain x.y.z below first_signed.
+# Anything it can't read as one, a number too big to compare included, isn't.
+before_signing() {
+  case "$1" in
+    *[!0-9.]*|.*|*.|*..*|*.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  set -- "$1" "$first_signed"
   a1=${1%%.*} r=${1#*.}; a2=${r%%.*} a3=${r#*.}
   b1=${2%%.*} r=${2#*.}; b2=${r%%.*} b3=${r#*.}
-  [ "$a1" -ne "$b1" ] && { [ "$a1" -gt "$b1" ]; return; }
-  [ "$a2" -ne "$b2" ] && { [ "$a2" -gt "$b2" ]; return; }
-  [ "$a3" -ge "$b3" ]
+  [ "$a1" -lt "$b1" ] && return 0
+  [ "$a1" -eq "$b1" ] || return 1
+  [ "$a2" -lt "$b2" ] && return 0
+  [ "$a2" -eq "$b2" ] || return 1
+  [ "$a3" -lt "$b3" ]
 }
 
 tmp=$(mktemp -d)
@@ -61,12 +70,11 @@ if command -v cosign >/dev/null 2>&1; then
       --certificate-oidc-issuer https://token.actions.githubusercontent.com \
       "$tmp/checksums.txt" >/dev/null 2>&1 || { echo "checksums.txt for $version is not signed by the $repo release workflow" >&2; exit 1; }
     echo "verified the signature on checksums.txt"
-  else
-    if signed_release "$number"; then
-      echo "couldn't download the signature for $version (checksums.txt.sigstore.json); every release from v$first_signed on has one" >&2
-      exit 1
-    fi
+  elif [ -n "$named" ] && before_signing "$number"; then
     echo "warning: $version is from before releases were signed (v$first_signed), so there is no signature to check" >&2
+  else
+    echo "couldn't download the signature for $version (checksums.txt.sigstore.json), so nothing was installed: only a release from before v$first_signed, named in OPEN_CONDUIT_VERSION, installs without one" >&2
+    exit 1
   fi
 else
   echo "cosign isn't installed, so the release's signature isn't checked (see SECURITY.md)"
