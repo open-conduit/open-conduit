@@ -585,10 +585,19 @@ func (i *Ingress) ScansOwed() int {
 // isn't scanned without end.
 const scanMissedEvery = time.Minute
 
-// SettleMissed makes the scans owed (Missed) due, in one transaction, and
-// returns the sources they are of. Until it succeeds they stay owed. A source
-// already failing or paced by its provider keeps the time it was given, and a
-// scan under way is followed by another.
+// Scans brought forward together are due missedScanGap apart, so that those
+// of every source, as at a host's start, are no burst of requests to one
+// provider. The gap shrinks for more sources than fit in missedScansWithin.
+const (
+	missedScanGap     = 5 * time.Second
+	missedScansWithin = 2 * time.Minute
+)
+
+// SettleMissed makes the scans owed (Missed) due, one after another, and
+// returns the sources they are of. It does so in one transaction, and until
+// that succeeds they stay owed. A source already failing or paced by its
+// provider keeps the time it was given, and a scan under way is followed by
+// another.
 func (i *Ingress) SettleMissed(ctx context.Context) ([]string, error) {
 	i.mu.RLock()
 	sources, counts := i.owed()
@@ -597,9 +606,10 @@ func (i *Ingress) SettleMissed(ctx context.Context) ([]string, error) {
 		return nil, nil
 	}
 	names := slices.Sorted(maps.Keys(sources))
+	gap := min(missedScanGap, missedScansWithin/time.Duration(len(names)))
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
-		for _, name := range names {
-			if err := scanMissed(tx, sources[name], i.now()); err != nil {
+		for n, name := range names {
+			if err := scanMissed(tx, sources[name], i.now(), time.Duration(n)*gap); err != nil {
 				return err
 			}
 		}
@@ -619,7 +629,9 @@ func (i *Ingress) SettleMissed(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-func scanMissed(tx storage.Tx, source extension.Source, now time.Time) error {
+// scanMissed makes source's scan due after, or once scanMissedEvery has passed
+// since its last if that is later.
+func scanMissed(tx storage.Tx, source extension.Source, now time.Time, after time.Duration) error {
 	var state ingressState
 	err := getJSON(tx, sourceNamespace(source), "state", &state)
 	if errors.Is(err, storage.ErrNotFound) || err == nil && state.Missed {
@@ -633,6 +645,7 @@ func scanMissed(tx storage.Tx, source extension.Source, now time.Time) error {
 	if due.Before(now) {
 		due = now
 	}
+	due = due.Add(after)
 	if state.Failures == 0 && state.PacedSince.IsZero() && state.NextDue.After(due) {
 		state.NextDue = due
 	}

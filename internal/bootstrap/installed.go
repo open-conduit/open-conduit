@@ -470,6 +470,19 @@ func (x *installed) configured(res protocol.ConfigureResult) {
 	}
 }
 
+// takesWebhooks reports whether a webhook could be for source: one of the
+// paths the package serves is named for it, or for none of its sources.
+func (x *installed) takesWebhooks(source string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	for path := range x.hooks {
+		if slices.Contains(extproc.WebhookSources(x.sources, "/"+path), source) {
+			return true
+		}
+	}
+	return false
+}
+
 // wasConfigured reports whether a configure result of the package has been
 // recorded, so its webhook paths are known.
 func (x *installed) wasConfigured() bool {

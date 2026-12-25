@@ -108,8 +108,9 @@ func (d *daemon) reconcileIngress(ctx context.Context) {
 	}
 }
 
-// settleMissed makes the scans owed for lost deliveries due. One the store
-// can't take now is tried again on the next pass.
+// settleMissed makes the scans owed for lost deliveries due, those a start
+// owes included (losesWebhooks). One the store can't take now is tried again
+// on the next pass.
 func (d *daemon) settleMissed(ctx context.Context) {
 	names, err := d.ingress.SettleMissed(ctx)
 	if err != nil {
@@ -120,7 +121,7 @@ func (d *daemon) settleMissed(ctx context.Context) {
 	}
 	d.clear("ingress_missed", "")
 	if len(names) > 0 {
-		d.log.Info("scans brought forward to make up for deliveries that were lost", "sources", strings.Join(names, ","))
+		d.log.Info("scans brought forward to make up for webhooks that were lost, or may have been", "sources", strings.Join(names, ","))
 	}
 }
 

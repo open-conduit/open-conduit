@@ -206,6 +206,7 @@ The web view and the TUI draw the same document, so no extension code runs in th
 
 Webhooks only make things faster.
 Reconcile always runs, so with no listener the daemon is **reconcile-only** and loses only latency.
+A webhook sent while the daemon is down may never be sent again, so after a start each source with webhooks is read within about two minutes, unless a [forwarder](#behind-a-forwarder) held them.
 It then reads GitHub every minute and any other source every 15 minutes, unless `settings.reconcile_seconds` or an entry's own interval says otherwise.
 `serve --no-tunnel` forces this.
 

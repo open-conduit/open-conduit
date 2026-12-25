@@ -264,6 +264,17 @@ func (d *daemon) takesWebhooks() bool {
 	return addr != ""
 }
 
+// losesWebhooks reports whether a webhook sent while this daemon is down is
+// lost: it takes them, and no forwarder in front of it holds them until it is
+// back (forwarder.go). Like takesWebhooks, it answers from what the serve
+// started with.
+func (d *daemon) losesWebhooks() bool {
+	d.hooks.mu.Lock()
+	held := d.hooks.stored.Forwarder != nil
+	d.hooks.mu.Unlock()
+	return !held && d.takesWebhooks()
+}
+
 // startWebhooks binds the listener and starts the tunnel. It returns a stop
 // function; with no address in the flags or settings.webhooks, or with
 // --no-tunnel, nothing starts.

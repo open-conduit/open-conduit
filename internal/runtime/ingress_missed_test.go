@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -64,6 +65,40 @@ func TestIngressOwesAScanUntilTheStoreTakesIt(t *testing.T) {
 	}
 	if got, err := f.r.SettleMissed(ctx); err != nil || got != nil {
 		t.Fatalf("with none owed: %v, %v", got, err)
+	}
+}
+
+// TestIngressSpreadsTheScansItOwes: a start owes every source with a webhook
+// one, and all at once they would be a burst of requests to one provider.
+func TestIngressSpreadsTheScansItOwes(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		sources int
+		gap     time.Duration
+	}{{3, 5 * time.Second}, {60, 2 * time.Second}} {
+		f := newLateFixture(t)
+		f.r.Unregister("source_a")
+		var names []string
+		for n := range tc.sources {
+			name := fmt.Sprintf("source_%02d", n)
+			in := newFixtureIngress()
+			in.pages[""] = extension.Snapshot{ScanID: "first", Complete: true}
+			if err := f.r.Register(ctx, name, extension.Source{Namespace: "fixture/" + name, ScopeID: "scope_a"}, in, 15*time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			reconcilePage(t, f.r, name)
+			names = append(names, name)
+		}
+		f.clock.Set(f.clock.Now().Add(5 * time.Minute))
+		f.r.Missed(names...)
+		if got, err := f.r.SettleMissed(ctx); err != nil || !slices.Equal(got, names) {
+			t.Fatalf("settled %v, %v", got, err)
+		}
+		for n, name := range names {
+			if due := ingressStatus(t, f.r, name).NextDue.Sub(f.clock.Now()); due != time.Duration(n)*tc.gap {
+				t.Fatalf("scan %d of %d in %s, want %s", n, tc.sources, due, time.Duration(n)*tc.gap)
+			}
+		}
 	}
 }
 
