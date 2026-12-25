@@ -162,6 +162,9 @@ type runView struct {
 	// syncReaction, that it isn't tried again soon (Projector.stands).
 	failure *failedRun
 	failed  bool
+	// limited, set by syncReaction, is that the Work waits for a usage limit
+	// to lift (Projector.limited).
+	limited bool
 	// show is what the run shows now, set by syncReaction; nil when it
 	// shows nothing.
 	show *runPlan
@@ -413,6 +416,8 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title, pl.live, pl.reaction = "Stopped", false, reactStopped
 	case w.State == domain.WorkRunning:
 		pl.title = "Working"
+	case v.limited:
+		pl.title = "Waiting for a usage limit to lift"
 	case v.failed:
 		// Not over: a retry or the person's next message starts it again.
 		pl.title, pl.live, pl.reaction = "Failed", false, reactFailed
@@ -634,6 +639,11 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 		}
 		v.failed = failed && !v.work.State.Terminal()
 		rec.Failed = failed
+		hold, err := p.limited(ctx, v.work)
+		if err != nil {
+			p.hostRefused("hold", err)
+		}
+		v.limited = hold != nil
 	}
 	pl := v.plan(waits)
 	switch {

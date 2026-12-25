@@ -130,7 +130,7 @@ var useCases = map[string][]string{
 	"state.scopes":                 {"github", "introspection", "claude-code", "codex"},
 	"state.timers":                 {"schedule", "introspection"},
 	"state.waits":                  {"human"},
-	"state.pending":                {"github"},
+	"state.pending":                {"github", "slack"},
 	"state.retry":                  {"slack"},
 	"state.hold":                   {"slack"},
 	"state.sequence":               {"human"},

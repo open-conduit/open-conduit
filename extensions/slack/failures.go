@@ -3,6 +3,7 @@ package slack
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -139,7 +140,7 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 // answered for is not looked at again; one whose post is unfinished is
 // finished from its record (Durable), so a later failure for another reason
 // doesn't change it. A run that declared a reply of its own spoke for
-// itself.
+// itself. Work held at a usage limit is told the same way (limitIntents).
 func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]Intent, error) {
 	if !p.o.Settings.FailureReplies || p.o.Settings.Projection.DryRun {
 		return nil, nil
@@ -184,15 +185,21 @@ func (p *Projector) failureIntents(ctx context.Context, works []domain.Work) ([]
 				continue
 			}
 			found = append(found, told{f, Intent{ID: id, Work: w.ID, Execution: f.x.ID, Channel: channel, Thread: thread,
-				Text: p.o.Settings.FailureReply(domain.FailureReason(f.x.Outcome)), Durable: true, Binding: f.x.ExecutorBinding}})
+				Text: p.failureText(domain.FailureReason(f.x.Outcome), time.Time{}), Durable: true, Binding: f.x.ExecutorBinding}})
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	var out []Intent
+	out, err := p.limitIntents(ctx, works)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range found {
+		if slices.ContainsFunc(out, func(in Intent) bool { return in.ID == t.in.ID }) {
+			continue
+		}
 		stands, err := p.stands(ctx, t.run)
 		if err != nil {
 			p.hostRefused("retry", err)

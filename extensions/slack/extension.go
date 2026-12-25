@@ -339,7 +339,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		settings.Projection.DryRun = true
 	}
 	projector, err := NewProjector(ProjectorOptions{Store: x.h.Store, Client: client, Settings: settings, Now: x.now, Log: x.h.Log,
-		Actions: x.h.Actions, Act: x.h.Act, Requests: x.h.Requests, Accept: x.accept, Cancel: x.h.CancelWork, Retry: x.h.Retry,
+		Actions: x.h.Actions, Act: x.h.Act, Requests: x.h.Requests, Accept: x.accept, Cancel: x.h.CancelWork, Retry: x.h.Retry, Hold: x.h.Hold, Pending: x.h.Pending,
 		Wake: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
