@@ -25,6 +25,7 @@ import (
 // connection `github` its binding may act as.
 type grantLab struct {
 	fake  *githubtest.Server
+	kv    *kvStore
 	tools *gh.Tools
 	work  domain.Work
 	ops   map[string]extension.Operation
@@ -34,12 +35,16 @@ type grantLab struct {
 // as is the lab with another Work calling, its caches empty.
 func (l *grantLab) as(t *testing.T, work domain.Work) *grantLab {
 	t.Helper()
-	l.opts.Store = workStore{work}
+	if l.kv == nil {
+		l.kv = &kvStore{kv: map[string][]byte{}}
+	}
+	l.kv.work = work
+	l.opts.Store = l.kv
 	tools, err := gh.NewTools(l.opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := &grantLab{fake: l.fake, tools: tools, work: work, ops: map[string]extension.Operation{}, opts: l.opts}
+	out := &grantLab{fake: l.fake, kv: l.kv, tools: tools, work: work, ops: map[string]extension.Operation{}, opts: l.opts}
 	for _, o := range tools.Registration().Operations {
 		out.ops[o.Name] = o
 	}

@@ -74,7 +74,7 @@ func (p *Projector) createIssue(ctx context.Context, in IssueIntent) (PostedIssu
 			if p.o.Settings.Projection.DryRun {
 				return nil // as in deliver
 			}
-			return p.put(tx, key, rec)
+			return p.record(tx, key, rec)
 		}
 		if rec.Title != in.Title || rec.Body != in.Body || rec.Repo != repo {
 			return ErrIntentConflict

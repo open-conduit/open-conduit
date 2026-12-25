@@ -1,12 +1,15 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
+	"github.com/open-conduit/open-conduit/storage"
 )
 
 // Which repositories an execution may use is apart from which events start
@@ -74,6 +77,7 @@ func repositoryOf(raw string) (host, repo string, ok bool) {
 // may act as in the scope, no `git` resource repository, or one on another
 // host than the connection's. The Source registers nothing: it has no
 // namespace, so no event of the repository reaches the scope through it.
+// It has a Projector all the same, for what agents post there.
 func (t *Tools) granted(scope domain.ID, a extension.Authority) (Source, bool) {
 	if a.Resource == nil || a.Connection == "" {
 		return Source{}, false
@@ -82,25 +86,125 @@ func (t *Tools) granted(scope domain.ID, a extension.Authority) (Source, bool) {
 	if !ok {
 		return Source{}, false
 	}
+	return t.grantSource(grant{Scope: scope, Connection: a.Connection, Host: host, Repo: repo})
+}
+
+// grant is a repository only a binding grants, and the connection it is
+// acted on as.
+type grant struct {
+	Scope      domain.ID `json:"scope"`
+	Connection string    `json:"connection"`
+	Host       string    `json:"host"`
+	Repo       string    `json:"repo"`
+}
+
+// grantsNS keeps the grants under which a post may be unfinished, so that a
+// pass finishes it though no entry leads there and the execution that made
+// it is gone, in another process or this one.
+const grantsNS = "github.grants"
+
+// keptGrant is a grant's record. Post is the key of the newest post made
+// under it, so that each new post changes the record (Projector.release).
+type keptGrant struct {
+	grant
+	Post string `json:"post"`
+}
+
+func (g grant) digest() string {
+	return digest("grant", string(g.Scope), g.Connection, g.Host, g.Repo)
+}
+
+// name is g as the log and doctor name it.
+func (g grant) name() string {
+	return g.Repo + " (granted by a binding in " + string(g.Scope) + ", as " + g.Connection + ")"
+}
+
+func (g grant) key() string { return "grant/" + g.digest()[:40] }
+
+// keep records g with a new post's record, in the same transaction.
+func (g grant) keep(tx storage.Tx, post string) error {
+	data, err := json.Marshal(keptGrant{grant: g, Post: post})
+	if err != nil {
+		return err
+	}
+	return tx.Put(grantsNS, g.key(), data)
+}
+
+// grantsKept are the grants under which a post may be unfinished.
+func (t *Tools) grantsKept(ctx context.Context) ([]grant, error) {
+	var out []grant
+	err := storage.View(ctx, t.o.Store, t.o.Now(), func(tx storage.Tx) error {
+		out = nil
+		rows, err := tx.List(grantsNS, "grant/")
+		for _, row := range rows {
+			var k keptGrant
+			if json.Unmarshal(row.Value, &k) == nil {
+				out = append(out, k.grant)
+			}
+		}
+		return err
+	})
+	return out, err
+}
+
+// finishGrant makes one bounded pass over what agents posted under the
+// projector's grant, and lets the grant go once nothing there is unfinished.
+func (p *Projector) finishGrant(ctx context.Context, limit int) (ProjectionResult, error) {
+	var res ProjectionResult
+	if err := p.finishPosts(ctx, limit, 0, &res); err != nil {
+		return res, err
+	}
+	return res, p.release(ctx)
+}
+
+// release forgets the grant when no post under it is unfinished. A post made
+// meanwhile has changed the grant's record, which this read, so the grant
+// stays: the store runs this again rather than drop it.
+func (p *Projector) release(ctx context.Context) error {
+	return p.transact(ctx, func(tx storage.Tx) error {
+		if _, err := tx.Get(grantsNS, p.o.grant.key()); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				return nil
+			}
+			return err
+		}
+		if due, next, err := p.unfinished(tx); err != nil || due || !next.IsZero() {
+			return err
+		}
+		return tx.Delete(grantsNS, p.o.grant.key())
+	})
+}
+
+// grantSource is g as a Source, or ok false when the extension may not act
+// as g's connection in g's scope, or it reaches another host than g's.
+func (t *Tools) grantSource(g grant) (Source, bool) {
 	// Share an entry's client on the same GitHub, when the scope has one,
 	// so writes as the binding count against the same budgets they would
 	// for the entry's repository.
 	var entry *Client
 	for _, s := range t.o.Sources() {
-		if s.Settings.Scope == string(scope) && s.Client != nil && strings.EqualFold(s.Client.Host(), host) {
+		if s.Settings.Scope == string(g.Scope) && s.Client != nil && strings.EqualFold(s.Client.Host(), g.Host) {
 			entry = s.Client
 			break
 		}
 	}
-	client, err := t.o.Writers.Client(scope, a.Connection, entry)
-	if err != nil || !strings.EqualFold(client.Host(), host) {
+	client, err := t.o.Writers.Client(g.Scope, g.Connection, entry)
+	if err != nil || !strings.EqualFold(client.Host(), g.Host) {
 		return Source{}, false
 	}
-	s := Settings{Scope: string(scope), Repo: repo, TrackerRepo: repo, Labels: DefaultLabels(), Authors: DefaultAdmitAuthors}
+	s := Settings{Scope: string(g.Scope), Repo: g.Repo, TrackerRepo: g.Repo, Labels: DefaultLabels(), Authors: DefaultAdmitAuthors}
 	// No entry carries the daemon's dry run to this repository.
 	s.Projection.DryRun = t.o.DryRun
-	return Source{Settings: s, Connection: a.Connection, Client: client}, true
+	projector, err := NewProjector(ProjectorOptions{Store: t.o.Store, Client: client, Settings: s, Now: t.o.Now, Writers: t.o.Writers, Scope: g.Scope, Wake: t.o.WakePosts, grant: &g})
+	if err != nil {
+		return Source{}, false
+	}
+	return Source{Settings: s, Connection: g.Connection, Client: client, Projector: projector}, true
 }
+
+// grantedOnly reports whether src is a repository only a binding grants:
+// nothing in the project takes its events, so none of its issues is worked.
+func (src Source) grantedOnly() bool { return src.Settings.Namespace == "" }
 
 // scopeSources are the repositories the Work may use: its scope's entries,
 // then the one its binding grants when no entry registers it.

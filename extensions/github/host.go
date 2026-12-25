@@ -87,13 +87,28 @@ type hook struct {
 	failing  bool
 }
 
+// grantPass is what a projection pass keeps of a grant.
+type grantPass struct {
+	grant     grant
+	projector *Projector
+	// projection and cause are an entry's.
+	projection, cause string
+	// lapsed is that the config no longer lets the extension act as the
+	// grant's connection in its scope, so what is unfinished stays so until
+	// it does again.
+	lapsed bool
+}
+
 // registry is the entries the applied config names (register). A registration
 // is immutable, so a changed entry reports restart_required.
 type registry struct {
-	mu        sync.Mutex
-	entries   map[string]*entry // by namespace
-	failed    map[string]string // registration failure code by namespace
-	hooks     map[string]*hook  // by namespace
+	mu      sync.Mutex
+	entries map[string]*entry // by namespace
+	failed  map[string]string // registration failure code by namespace
+	hooks   map[string]*hook  // by namespace
+	// grants are the repositories only a binding grants where a post may be
+	// unfinished (Tools.grantsKept), as the last projection pass found them.
+	grants    map[grant]*grantPass
 	public    string
 	codes     map[string]string
 	next      int  // the entry the next projection pass starts at
@@ -113,7 +128,7 @@ type registry struct {
 // own entries.
 func New() *Extension {
 	x := NewExtension(nil)
-	x.own = &registry{entries: map[string]*entry{}, failed: map[string]string{}, hooks: map[string]*hook{}, codes: map[string]string{},
+	x.own = &registry{entries: map[string]*entry{}, failed: map[string]string{}, hooks: map[string]*hook{}, grants: map[grant]*grantPass{}, codes: map[string]string{},
 		unmatched: map[string]*unmatched{}, memos: map[string]*sharedMemo{}, budgets: NewBudgets()}
 	return x
 }
@@ -244,7 +259,7 @@ func (x *Extension) startTools(h inproc.Host) error {
 		})
 	}
 	tools, err := NewTools(ToolsOptions{Store: h.Store, Sources: x.toolSources, DryRun: h.DryRun, Now: x.now, Jobs: jobs, WaitProgress: h.WaitProgress, Pending: h.Pending, Writers: x.clients, MayRead: authorize("read"), MayFile: authorize("file"), Own: own, Artifacts: h.Artifacts, Accounts: x.holds,
-		WakeSweep: func() { x.wakeTask("git_credentials") }})
+		WakeSweep: func() { x.wakeTask("git_credentials") }, WakePosts: func() { x.wakeTask("projection") }})
 	if err != nil {
 		return err
 	}
@@ -772,7 +787,51 @@ func (x *Extension) planProjection(ctx context.Context) (inproc.TaskPlan, error)
 			next = at
 		}
 	}
+	x.own.mu.Lock()
+	defer x.own.mu.Unlock()
+	for _, g := range x.own.grants {
+		if !g.lapsed {
+			return inproc.TaskPlan{}, nil // a post there is still to finish
+		}
+	}
 	return inproc.TaskPlan{Next: next, Families: []string{TypeCommentHuman}, Work: true}, nil
+}
+
+// followGrants makes the registry's grants those where a post may be
+// unfinished, and returns the ones a pass can finish posts under.
+func (x *Extension) followGrants(ctx context.Context) ([]*grantPass, error) {
+	x.mu.Lock()
+	t := x.tools
+	x.mu.Unlock()
+	if t == nil {
+		return nil, nil
+	}
+	kept, err := t.grantsKept(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*grantPass
+	now := map[grant]*grantPass{}
+	for _, g := range kept {
+		src, ok := t.grantSource(g)
+		p := &grantPass{grant: g, projector: src.Projector, lapsed: !ok}
+		x.own.mu.Lock()
+		was := x.own.grants[g]
+		if was != nil && ok {
+			p.projection, p.cause = was.projection, was.cause
+		}
+		x.own.mu.Unlock()
+		now[g] = p
+		if ok {
+			out = append(out, p)
+		} else if h := x.svc(); h.Log != nil && (was == nil || !was.lapsed) {
+			h.Log.Warn("github post left unfinished: no binding in the scope may act as its connection any more", "scope", string(g.Scope), "connection", g.Connection, "repository", g.Repo)
+		}
+	}
+	x.own.mu.Lock()
+	x.own.grants = now
+	x.own.mu.Unlock()
+	return out, nil
 }
 
 // planHooks sleeps until a managed hook's retry or delivery read is due,
@@ -851,26 +910,43 @@ func (x *Extension) planHandBacks(ctx context.Context) (inproc.TaskPlan, error) 
 	return inproc.TaskPlan{Work: true}, nil
 }
 
-// project converges the entries in turn, starting after the one the last
+// projecting is one thing a projection pass covers: an entry, or a
+// repository only a binding grants. code and cause are its own, under the
+// registry's lock.
+type projecting struct {
+	name        string
+	code, cause *string
+	converge    func(ctx context.Context, limit int) (ProjectionResult, error)
+}
+
+// project converges the entries, and finishes what agents posted where only
+// a binding grants the repository, in turn: starting after the one the last
 // pass reached, so a pass its deadline cuts short never starves the later
-// entries; one the deadline interrupted keeps its last code.
+// ones; one the deadline interrupted keeps its last code.
 func (x *Extension) project(ctx context.Context) error {
-	entries := x.list()
-	x.own.mu.Lock()
-	start := x.own.next
-	x.own.projected = false
-	x.own.mu.Unlock()
-	for i := range entries {
-		k := (start + i) % len(entries)
-		e := entries[k]
-		if ctx.Err() != nil {
-			break
-		}
+	var all []projecting
+	for _, e := range x.list() {
 		converge := e.projector.Converge
 		if x.own.converge != nil {
 			converge = func(ctx context.Context, limit int) (ProjectionResult, error) { return x.own.converge(ctx, e, limit) }
 		}
-		res, err := converge(ctx, passLimit)
+		all = append(all, projecting{name: e.name, code: &e.projection, cause: &e.cause, converge: converge})
+	}
+	grants, unread := x.followGrants(ctx)
+	for _, g := range grants {
+		all = append(all, projecting{name: g.grant.name(), code: &g.projection, cause: &g.cause, converge: g.projector.finishGrant})
+	}
+	x.own.mu.Lock()
+	start := x.own.next
+	x.own.projected = false
+	x.own.mu.Unlock()
+	for i := range all {
+		k := (start + i) % len(all)
+		e := all[k]
+		if ctx.Err() != nil {
+			break
+		}
+		res, err := e.converge(ctx, passLimit)
 		code, cause := strings.Join(res.Codes, ","), ""
 		if err != nil && code == "" && ctx.Err() == nil {
 			if code = projectionCode(err); code == storeFailed {
@@ -884,14 +960,14 @@ func (x *Extension) project(ctx context.Context) error {
 		}
 		x.own.mu.Lock()
 		if ctx.Err() == nil {
-			e.projection, e.cause = code, cause
+			*e.code, *e.cause = code, cause
 		}
 		x.own.projected = x.own.projected || res.Labeled+res.Posted+res.Recovered+res.Reacted > 0
 		x.own.next = k + 1
 		x.own.mu.Unlock()
 	}
 	// An apply during the pass may have let go of an entry it covered.
-	entries = x.list()
+	entries := x.list()
 	var codes []string
 	x.own.mu.Lock()
 	for _, e := range entries {
@@ -899,9 +975,14 @@ func (x *Extension) project(ctx context.Context) error {
 			codes = append(codes, e.projection)
 		}
 	}
+	for _, g := range grants {
+		if g.projection != "" {
+			codes = append(codes, g.projection)
+		}
+	}
 	x.own.mu.Unlock()
 	x.report("projection", strings.Join(codes, ","))
-	return nil
+	return unread
 }
 
 // storeFailed is a projection pass the host's store failed or refused.
@@ -1145,6 +1226,13 @@ func (x *Extension) ownView() View {
 			ve.PausedUntil = until
 		}
 		v.Entries = append(v.Entries, ve)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for g, p := range r.grants {
+		if p.lapsed || p.projection != "" {
+			v.Unfinished = append(v.Unfinished, ViewUnfinished{Name: g.name(), Lapsed: p.lapsed, Projection: p.projection, ProjectionCause: p.cause})
+		}
 	}
 	return v
 }

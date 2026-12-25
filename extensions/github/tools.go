@@ -195,6 +195,9 @@ type ToolsOptions struct {
 	Artifacts storage.Artifacts
 	// WakeSweep asks for a token sweep soon, after minting a token.
 	WakeSweep func()
+	// WakePosts asks for a projection pass soon, after leaving a post in a
+	// repository only a binding grants for one to finish.
+	WakePosts func()
 	// Sources returns the registered sources (the host's live registry).
 	Sources func() []Source
 	// DryRun is the daemon's dry run, for the repositories only a binding
@@ -1092,6 +1095,12 @@ func (t *Tools) issueCreate(ctx context.Context, b *bound, data json.RawMessage)
 	}
 	if other && held {
 		return nil, refuse("hold_unsupported", "an issue in project %s can't be held: open it without wait or until, and that project's routes pick it up", in.Project)
+	}
+	if src.grantedOnly() && held {
+		return nil, refuse("hold_unsupported", "%s is a repository only this Work's binding grants, and nothing in this project works its issues, so one there can't be held: open it without wait or until", src.Settings.Repo)
+	}
+	if src.grantedOnly() && in.Backlog {
+		return nil, refuse("backlog_unsupported", "%s is a repository only this Work's binding grants, and nothing in this project works its issues, so it has no backlog here: open the issue without backlog", src.Settings.Repo)
 	}
 	if in.Backlog {
 		l := src.Settings.Labels.Backlog()

@@ -51,6 +51,19 @@ type ViewFunc func(context.Context) View
 type View struct {
 	Entries []ViewEntry
 	Failed  map[string]string
+	// Unfinished are the repositories only a binding grants where a post
+	// can't be finished for now.
+	Unfinished []ViewUnfinished
+}
+
+// ViewUnfinished is a repository only a binding grants where an agent's post
+// can't be finished: the last pass over it failed (Projection and
+// ProjectionCause, as an entry's), or Lapsed, no binding in the scope may act
+// as its connection any more.
+type ViewUnfinished struct {
+	Name                        string
+	Lapsed                      bool
+	Projection, ProjectionCause string
 }
 
 // ViewEntry is one registered entry as the doctor reports it.
@@ -246,7 +259,7 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 		}
 	}
 	v := x.registrations(ctx)
-	if len(v.Entries) == 0 && len(v.Failed) == 0 {
+	if len(v.Entries) == 0 && len(v.Failed) == 0 && len(v.Unfinished) == 0 {
 		check.Status, check.Code, check.Detail = inproc.CheckInfo, "not_configured", "no GitHub entries are configured"
 		return check
 	}
@@ -278,13 +291,7 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 		}
 		if e.Projection != "" {
 			raise(inproc.CheckWarn, "projection_failing")
-			note := "projection " + e.Projection
-			if e.ProjectionCause != "" {
-				// This process's own log isn't always within the operator's
-				// reach, so the check says why.
-				note += " (" + e.ProjectionCause + ")"
-			}
-			notes = append(notes, note)
+			notes = append(notes, projectionNote(e.Projection, e.ProjectionCause))
 		}
 		if item, ok := hooks[e.Settings.Namespace]; ok {
 			notes = append(notes, item)
@@ -294,9 +301,26 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 		}
 		check.Items = append(check.Items, e.Settings.Namespace+": "+strings.Join(notes, "; "))
 	}
+	for _, u := range v.Unfinished {
+		note := "a post is unfinished, and no binding in the scope may act as the connection any more"
+		if !u.Lapsed {
+			raise(inproc.CheckWarn, "projection_failing")
+			note = projectionNote(u.Projection, u.ProjectionCause)
+		}
+		check.Items = append(check.Items, u.Name+": "+note)
+	}
 	check.Items = append(check.Items, x.unmatchedItems()...)
 	sort.Strings(check.Items)
 	return check
+}
+
+// projectionNote says how a projection pass failed. This process's own log
+// isn't always within the operator's reach, so it says why too.
+func projectionNote(code, cause string) string {
+	if cause != "" {
+		return "projection " + code + " (" + cause + ")"
+	}
+	return "projection " + code
 }
 
 // CallCode is a safe diagnostic code for a failed GitHub call.
