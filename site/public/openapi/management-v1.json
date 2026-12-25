@@ -3099,6 +3099,21 @@
         },
         "type": "object"
       },
+      "RefreshedSecret": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "refreshed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "refreshed"
+        ],
+        "type": "object"
+      },
       "RemovedIssuer": {
         "properties": {
           "id": {
@@ -7986,6 +8001,73 @@
           }
         },
         "summary": "PUT /v1/secrets/{id}",
+        "tags": [
+          "secrets"
+        ],
+        "x-open-conduit-mutation": true,
+        "x-open-conduit-role": "admin",
+        "x-open-conduit-target": "daemon"
+      }
+    },
+    "/v1/secrets/{id}/refresh": {
+      "parameters": [
+        {
+          "description": "The record's ID, percent-encoded as one path segment.",
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "operationId": "refreshSecret",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Subject"
+          },
+          {
+            "$ref": "#/components/parameters/SubjectToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NoBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/RefreshedSecret"
+                    }
+                  },
+                  "required": [
+                    "data"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success: the data in its envelope."
+          },
+          "4XX": {
+            "$ref": "#/components/responses/Error"
+          },
+          "5XX": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "summary": "POST /v1/secrets/{id}/refresh",
         "tags": [
           "secrets"
         ],

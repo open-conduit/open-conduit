@@ -426,10 +426,17 @@ Connection credentials aren't automatically copied into an executor's environmen
 
 **Caching and revocation.**
 A value is cached only within one consumer acquisition or attempt epoch, never globally across generations.
-A provider's answers are the one exception, below.
+There are two exceptions: a provider's answers ([below](#provider-schemes)), and a secret that webhook deliveries are checked against.
+
+An extension checks a delivery's signature before it knows the delivery is genuine, so anyone who can reach the listener can cause a lookup.
+The host therefore holds what such a lookup resolved to, whatever the reference's scheme, as it holds a provider's answers: in memory only, for one minute, or ten seconds when it failed.
+A value changed through Open Conduit, or by a config apply, is used at once, and one changed elsewhere (in the keychain, say) within a minute.
+A forwarder's secret is held in the same way.
+Nothing a run is launched with is, so a `cmd:` reference that mints a short-lived token mints one for each run.
 An apply or rotation invalidates future resolution, while current processes may keep values already supplied until they are cancelled or restarted.
 Revocation prevents new resolution and use through core, but an external credential must also be revoked at its provider when it has to stop working at once.
-A secret write invalidates the relevant consumer caches, and a write to a provider reference drops what the host holds for it, for every consumer.
+A secret write drops what the host holds for that name and for the provider reference it went to, for every consumer.
+The CLI writes the keyring and the secrets file itself, then tells a running daemon (`POST /v1/secrets/{name}/refresh`).
 
 **Redaction.**
 Redacted config and history omit reference text, return secret names with `[redacted]`, and never return resolved values.
@@ -453,7 +460,7 @@ The bundled `aws` package serves `aws-sm:<secret>[#key]` from AWS Secrets Manage
   The package answers with the value or a safe refusal code (`not_found`, `denied`).
   Everything else stays the host's: it resolves lazily for that consumer alone, registers the value for redaction like any other, and fails closed with no fallback.
 - **Holding answers.**
-  Some consumers resolve on every request, such as an extension checking a webhook's signature before it knows the delivery is genuine.
+  Some consumers resolve on every request.
   So the host holds a provider's answers, in memory only, keyed by consumer and reference: a value for one minute, and a refusal or failure for ten seconds.
   Concurrent resolutions of one reference share one call, and every entry is dropped when a config generation is applied.
   A rotation in the secrets manager therefore reaches consumers within a minute.

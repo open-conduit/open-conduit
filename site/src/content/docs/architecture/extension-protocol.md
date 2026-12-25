@@ -577,6 +577,10 @@ The extension never supplies that identity.
 
   Any other connection is refused.
   Without a connection, only the names bound to the extension's entries resolve.
+- **`secret.resolve` with `delivery`** (and neither a `binding` nor a `probe_grant`).
+  The package sets it to look up the secret it checks a webhook delivery's signature or token against, and nothing else (`extension.WithDeliveryCheck` in the Go SDK, `deliverySecrets` in the TypeScript one).
+  The host may then answer with what it resolved [up to a minute ago](../config-management/#resolving), so a delivery costs no keychain lookup or command.
+  Refuse a request that carries no signature before looking anything up.
 - **`secret.resolve` with a `binding`** (and no `connection`).
   Only the names a binding in an enabled scope selects, and only when the binding's executor is one the extension declares: what each of its runs is given, for the executor's doctor check of the binding's credential ([doctor](../observability-history/#doctor)).
   Another executor's binding, an unselected name or a disabled scope is refused.

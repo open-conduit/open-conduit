@@ -243,7 +243,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	secret, err := h.Secret(r.Context())
+	secret, err := h.Secret(extension.WithDeliveryCheck(r.Context()))
 	if err != nil || secret == "" {
 		http.Error(w, "webhook secret unavailable", http.StatusServiceUnavailable)
 		return

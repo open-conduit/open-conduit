@@ -2115,6 +2115,13 @@ func (c *Client) DeleteSecret(ctx context.Context, name string) error {
 	return c.Do(ctx, "DELETE", "secrets/"+esc(name), nil, nil, "", nil)
 }
 
+// RefreshSecret tells the daemon that name was changed in the keyring or the
+// secrets file other than through it (admin), so that it reads the value
+// afresh instead of answering with one it holds.
+func (c *Client) RefreshSecret(ctx context.Context, name string) error {
+	return c.Do(ctx, "POST", "secrets/"+esc(name)+"/refresh", nil, struct{}{}, "", nil)
+}
+
 type Revocation struct {
 	TokenID   string `json:"token_id"`
 	RevokedAt string `json:"revoked_at"`

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/open-conduit/open-conduit/client"
@@ -771,8 +773,9 @@ func (o *operator) submittedInclude(args []string, usage string) int {
 // by its package, which only the running daemon runs, so that write goes to
 // the daemon (PUT /v1/secrets) and fails when it isn't running. The keyring
 // and the file are written here, under the daemon policy
-// OPEN_CONDUIT_POLICY names when the entrypoint supplies StoreSecret. The
-// value is never echoed or logged.
+// OPEN_CONDUIT_POLICY names when the entrypoint supplies StoreSecret, and a
+// running daemon is told, so the new value takes effect at once. The value is
+// never echoed or logged.
 func (o *operator) storeSecret(name, value, store, configFlag string) (string, error) {
 	if store == "" {
 		store = o.fileSecretStore(configFlag)
@@ -780,6 +783,35 @@ func (o *operator) storeSecret(name, value, store, configFlag string) (string, e
 	if store != "" && store != "keyring" && store != "file" {
 		return o.storeInDaemon(name, value, store)
 	}
+	ref, err := o.storeHere(name, value, store, configFlag)
+	if err == nil {
+		o.refreshInDaemon(name)
+	}
+	return ref, err
+}
+
+// refreshInDaemon has a running daemon read name afresh. The value is stored
+// by now, and a daemon that can't be told reads it within a minute, so a
+// failure is only said. A daemon still starting holds nothing yet, and one
+// too old to know the route never does.
+func (o *operator) refreshInDaemon(name string) {
+	c, _, err := o.client()
+	if err == nil {
+		cx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		err = c.RefreshSecret(cx, name)
+	}
+	var api *client.Error
+	_, down := daemonDown(err)
+	_, starting := client.Starting(err)
+	if err == nil || down || starting || errors.As(err, &api) && api.Status == http.StatusNotFound {
+		return
+	}
+	fmt.Fprintf(o.errOut, "open-conduit: stored, but the running daemon couldn't be told (%v); a webhook secret it already uses changes within a minute, or at the next config apply\n", err)
+}
+
+// storeHere is storeSecret's keyring and file write.
+func (o *operator) storeHere(name, value, store, configFlag string) (string, error) {
 	if o.env.StoreSecret != nil {
 		cx, cancel := ctx()
 		defer cancel()

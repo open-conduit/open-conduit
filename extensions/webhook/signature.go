@@ -188,11 +188,9 @@ func (s Signature) parse() (*verifier, error) {
 	return v, nil
 }
 
-// verify checks a delivery's signature and, when the hook reads one, its
-// signed timestamp against now.
-func (v *verifier) verify(h http.Header, body []byte, secret string, now time.Time) error {
-	var sigs []string
-	stamp := ""
+// signatures reads the signatures a request carries, and the timestamp among
+// them when the hook reads it there. It fails when there is no signature.
+func (v *verifier) signatures(h http.Header) (sigs []string, stamp string, err error) {
 	for _, item := range strings.FieldsFunc(strings.Join(h.Values(v.sig.Header), ","), func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
 		if v.inSig != "" && strings.HasPrefix(item, v.inSig) {
 			stamp = item[len(v.inSig):]
@@ -203,7 +201,17 @@ func (v *verifier) verify(h http.Header, body []byte, secret string, now time.Ti
 		}
 	}
 	if len(sigs) == 0 {
-		return errSignature("no signature in " + v.sig.Header)
+		return nil, "", errSignature("no signature in " + v.sig.Header)
+	}
+	return sigs, stamp, nil
+}
+
+// verify checks a delivery's signature and, when the hook reads one, its
+// signed timestamp against now.
+func (v *verifier) verify(h http.Header, body []byte, secret string, now time.Time) error {
+	sigs, stamp, err := v.signatures(h)
+	if err != nil {
+		return err
 	}
 	if v.sig.Timestamp != "" {
 		if v.timestamp != nil {

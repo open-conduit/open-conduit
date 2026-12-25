@@ -37,7 +37,11 @@ func WebhookHandler(typ string, svc Service, secret func(context.Context) (strin
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if r.Header.Get(svc.SignatureHeader()) == "" {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

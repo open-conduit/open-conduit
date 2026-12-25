@@ -702,6 +702,7 @@ var routes = []route{
 	{"GET", []string{"secrets"}, targetDaemon, false, false, respond((*Server).listSecrets)},
 	{"PUT", []string{"secrets", "*"}, targetDaemon, true, false, accept((*Server).putSecret)},
 	{"DELETE", []string{"secrets", "*"}, targetDaemon, true, false, accept((*Server).deleteSecret)},
+	{"POST", []string{"secrets", "*", "refresh"}, targetDaemon, true, false, accept((*Server).refreshSecret)},
 	{"POST", []string{"releases", "install"}, targetDaemon, true, false, accept((*Server).installRelease)},
 	{"POST", []string{"auth", "rotate"}, targetAny, true, false, accept((*Server).rotate)},
 	{"GET", []string{"auth", "operators"}, targetDaemon, false, false, respond((*Server).listOperators)},

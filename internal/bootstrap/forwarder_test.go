@@ -208,3 +208,43 @@ func TestForwarderRefusalsAreCoalescedAndNameNoCallerText(t *testing.T) {
 		t.Fatalf("log %q, %d refused", out, d.hooks.forwardRefused)
 	}
 }
+
+// countingKeyring counts the reads of the one value it holds.
+type countingKeyring struct{ gets int }
+
+func (k *countingKeyring) Get(string, string) (string, error) { k.gets++; return forwarderSecret, nil }
+
+// The forwarder's secret is looked up once for the requests of a minute, and
+// not for one that carries no MAC.
+func TestForwarderSecretIsLookedUpOnceAMinute(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	d, f := forwarderDaemon(now)
+	d.now = func() time.Time { return now }
+	k := &countingKeyring{}
+	d.resolver = &config.Resolver{Keyring: k, Cache: &config.SecretCache{Now: d.now}}
+	f.Secret = "keyring:forwarder"
+	const path = "/slack/acme/team"
+	receive := func(sig string) int {
+		w := httptest.NewRecorder()
+		if _, ok := d.receive(w, forwarded(path, "{}", now.Format(time.RFC3339), "m-1", sig), f); ok {
+			return http.StatusOK
+		}
+		return w.Code
+	}
+	if code := receive(""); code != http.StatusUnauthorized || k.gets != 0 {
+		t.Fatalf("unsigned: %d after %d lookups", code, k.gets)
+	}
+	for range 100 {
+		if code := receive(extension.ForwardSignature(forwarderSecret, http.MethodPost, path, now.Format(time.RFC3339), "m-1", []byte("{}"))); code != http.StatusOK {
+			t.Fatalf("signed: %d", code)
+		}
+	}
+	if k.gets != 1 {
+		t.Fatalf("%d lookups for 100 requests", k.gets)
+	}
+	now = now.Add(config.DefaultSecretTTL)
+	receive(extension.ForwardSignature(forwarderSecret, http.MethodPost, path, now.Format(time.RFC3339), "m-1", []byte("{}")))
+	if k.gets != 2 {
+		t.Fatalf("%d lookups a minute later, want 2", k.gets)
+	}
+}

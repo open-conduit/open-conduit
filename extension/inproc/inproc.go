@@ -154,7 +154,8 @@ type Host struct {
 	// names of a connection one of its entries or one of the scope's
 	// bindings names, of one of its connection types (B05, as for an
 	// installed package). An operation's Authority.Connection is the one
-	// the calling Execution's binding names.
+	// the calling Execution's binding names. To check a webhook delivery,
+	// call it with extension.WithDeliveryCheck(ctx).
 	Secrets func(ctx context.Context, scope domain.ID, connection string, names []string) (map[string]string, error)
 	// BindingSecrets resolves names a binding in scope selects, when the
 	// binding's executor is one of the extension's own: the values each of

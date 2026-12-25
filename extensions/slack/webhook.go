@@ -33,6 +33,12 @@ const MaxSkew = 5 * time.Minute
 
 var eventIDPattern = regexp.MustCompile(`^Ev[A-Za-z0-9]{1,64}$`)
 
+// The headers Slack signs a request in.
+const (
+	signatureHeader = "X-Slack-Signature"
+	timestampHeader = "X-Slack-Request-Timestamp"
+)
+
 // VerifySignature checks X-Slack-Signature: v0= HMAC-SHA256 of
 // "v0:<timestamp>:<body>" with the signing secret, in constant time. An empty
 // secret never verifies.
@@ -97,13 +103,19 @@ func VerifyDelivery(secret string, h http.Header, body []byte, received time.Tim
 	return Verified{}, nil
 }
 
+// signed reports whether a request carries a signature and the timestamp it
+// covers at all. One that doesn't is refused before its secret is looked up.
+func signed(h http.Header) bool {
+	return h.Get(signatureHeader) != "" && h.Get(timestampHeader) != ""
+}
+
 // VerifyRequest authenticates a raw request from Slack: the signature over
 // its body and a timestamp within MaxSkew of receipt. It is ErrSignature
 // otherwise.
 func VerifyRequest(secret string, h http.Header, body []byte, received time.Time) error {
-	ts := h.Get("X-Slack-Request-Timestamp")
+	ts := h.Get(timestampHeader)
 	secs, err := strconv.ParseInt(ts, 10, 64)
-	if err != nil || !VerifySignature(secret, ts, body, h.Get("X-Slack-Signature")) {
+	if err != nil || !VerifySignature(secret, ts, body, h.Get(signatureHeader)) {
 		return ErrSignature
 	}
 	if skew := received.Sub(time.Unix(secs, 0)); skew > MaxSkew || skew < -MaxSkew {
@@ -145,7 +157,11 @@ func InteractivityHandler(secret func(context.Context) (string, error), take fun
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if !signed(r.Header) {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return
@@ -220,7 +236,11 @@ func RoutedHandler(secret func(context.Context) (string, error), route func(cont
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if !signed(r.Header) {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

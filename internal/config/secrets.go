@@ -66,8 +66,9 @@ type Resolver struct {
 	// Observe, when set, is told of each provider-backed resolution, by
 	// reference and outcome, never value.
 	Observe func(context.Context, SecretResolution)
-	// Cache, when set, holds provider-served answers for a bounded
-	// lifetime, shared by every resolver For returns (SecretCache).
+	// Cache, when set, holds provider-served answers, and what a Held
+	// resolver resolved, for a bounded lifetime, shared by every resolver
+	// For returns (SecretCache).
 	Cache *SecretCache
 	// Policy, when set, refuses a scheme it doesn't allow (policy_denied),
 	// whichever generation the reference came from.
@@ -80,6 +81,7 @@ type Resolver struct {
 
 	consumer string
 	fresh    bool
+	held     bool
 }
 
 // SecretResolution is one provider-backed resolution as it is recorded:
@@ -110,6 +112,18 @@ func (r *Resolver) Fresh() *Resolver {
 	return &c
 }
 
+// Held returns a resolver that answers a reference of any scheme from Cache,
+// for a check of a webhook delivery: anyone can send one, so what each costs
+// can't be a process started or a keychain asked. A value changed where Open
+// Conduit doesn't see it is therefore seen up to SecretCache.TTL late, which
+// is why nothing else resolves this way: what a run or a process is started
+// with is resolved as it starts.
+func (r *Resolver) Held() *Resolver {
+	c := *r
+	c.held = true
+	return &c
+}
+
 func (r *Resolver) lookup(k string) (string, bool) {
 	if r.LookupEnv != nil {
 		return r.LookupEnv(k)
@@ -130,6 +144,21 @@ func (r *Resolver) ResolveNamed(ctx context.Context, name, ref string) (string, 
 	// A stored: reference is checked store by store as it is read.
 	if scheme != StoredScheme && !r.Policy.AllowsScheme(scheme) {
 		return "", &secretError{code: PolicyDenied}
+	}
+	if r.held && r.Cache != nil && !r.fresh {
+		// Resolved without the cache beneath, so a stored: reference that
+		// reads a provider's is never older than the one entry's lifetime.
+		v, code := r.Cache.do(ctx, r.consumer+"\x00"+ref, func(ctx context.Context) (string, string) {
+			v, err := r.Fresh().ResolveNamed(ctx, name, ref)
+			if err != nil {
+				return "", SecretCode(err)
+			}
+			return v, ""
+		})
+		if code != "" {
+			return "", &secretError{code: code}
+		}
+		return v, nil
 	}
 	var v string
 	switch scheme {

@@ -619,6 +619,8 @@ export const SecretResolveParams = t.object(
     binding: t.optional(t.string()),
     // The grant probe.serve carried, for the secrets of the connection that probe runs through.
     probe_grant: t.optional(t.string()),
+    // The values are what a webhook delivery is checked against, so the host may answer with what it resolved up to a minute ago.
+    delivery: t.optional(t.boolean()),
     names: t.array(t.string()),
   },
   open,

@@ -64,6 +64,13 @@ const MaxDeliveryBytes = 1 << 20
 // ErrSignature is a delivery whose signature doesn't verify.
 var ErrSignature = errors.New("pagerduty signature rejected")
 
+// signatureHeader is the header PagerDuty signs a delivery in.
+const signatureHeader = "X-PagerDuty-Signature"
+
+// signed reports whether a request carries a signature at all. One that
+// doesn't is refused before its secret is looked up.
+func signed(h http.Header) bool { return h.Get(signatureHeader) != "" }
+
 // Verify checks a V3 webhook's X-PagerDuty-Signature: one or more
 // comma-separated "v1=<hex HMAC-SHA256 of the body>" (several while a
 // secret rotates), any of which may match. An empty secret never verifies.
@@ -75,7 +82,7 @@ func Verify(secret string, h http.Header, body []byte, now time.Time) (extension
 	m.Write(body)
 	want := m.Sum(nil)
 	ok := false
-	for _, part := range strings.Split(h.Get("X-PagerDuty-Signature"), ",") {
+	for _, part := range strings.Split(h.Get(signatureHeader), ",") {
 		sig, found := strings.CutPrefix(strings.TrimSpace(part), "v1=")
 		got, err := hex.DecodeString(sig)
 		if found && err == nil && hmac.Equal(got, want) {
@@ -97,7 +104,7 @@ func Verify(secret string, h http.Header, body []byte, now time.Time) (extension
 }
 
 // WebhookHandler verifies and pushes PagerDuty's deliveries. It fails
-// closed: with no secret it answers 503, and a bad signature 401; 200 only
+// closed: with no secret it answers 503, and a missing or bad signature 401; 200 only
 // after the host has durably accepted the push.
 func WebhookHandler(secret func(context.Context) (string, error), push func(context.Context, extension.Delivery) error, now func() time.Time) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +118,11 @@ func WebhookHandler(secret func(context.Context) (string, error), push func(cont
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if !signed(r.Header) {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil || key == "" {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

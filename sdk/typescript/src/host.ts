@@ -495,7 +495,10 @@ export class Host {
     );
   }
 
-  /** Resolves secret names bound to the extension's entry in a scope. */
+  /**
+   * Resolves secret names bound to the extension's entry in a scope. To
+   * check a webhook delivery, use deliverySecrets.
+   */
   async secrets(
     scopeId: string,
     names: string[],
@@ -523,6 +526,34 @@ export class Host {
     const out = await this.call(
       "secret.resolve",
       { scope_id: scopeId, connection, names },
+      SecretResolveResult,
+      signal,
+    );
+    return out.values ?? {};
+  }
+
+  /**
+   * Resolves the secrets a webhook delivery's signature or token is checked
+   * against, by name: the entry's own in the scope, or with a connection
+   * that connection's. The host may answer with what it resolved up to a
+   * minute ago, since anyone can send a delivery and each would otherwise
+   * cost a keychain lookup or a command. A credential the handler goes on to
+   * use is resolved with secrets or connectionSecrets.
+   */
+  async deliverySecrets(
+    scopeId: string,
+    names: string[],
+    connection?: string,
+    signal?: AbortSignal,
+  ): Promise<Record<string, string>> {
+    const out = await this.call(
+      "secret.resolve",
+      {
+        scope_id: scopeId,
+        ...(connection ? { connection } : {}),
+        delivery: true,
+        names,
+      },
       SecretResolveResult,
       signal,
     );

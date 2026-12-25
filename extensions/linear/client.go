@@ -997,13 +997,16 @@ type delivery struct {
 
 var deliveryID = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
 
+// SignatureHeader is the header Linear signs a delivery in.
+func (c *Client) SignatureHeader() string { return "Linear-Signature" }
+
 // ParseHook checks Linear's signature (hex HMAC-SHA256 of the body, header
 // Linear-Signature) and the delivery's signed webhookTimestamp, which must
 // be within MaxAge of now (the delivery's receipt, which a forwarder can
 // attest), and says what it is about. Push
 // reads the issue or comment back so it is normalized as reconcile would.
 func (c *Client) ParseHook(h http.Header, body []byte, secret string, now time.Time) (tracker.Hook, error) {
-	if !tracker.VerifyHMAC(secret, body, h.Get("Linear-Signature")) {
+	if !tracker.VerifyHMAC(secret, body, h.Get(c.SignatureHeader())) {
 		return tracker.Hook{}, tracker.ErrSignature
 	}
 	var p delivery

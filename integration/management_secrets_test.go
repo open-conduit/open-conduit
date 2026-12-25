@@ -252,6 +252,15 @@ func TestManagementSecrets(t *testing.T) {
 	if _, err = operator.SetSecret(ctx, "x", "v", ""); !errors.As(err, &api) || api.Code != "forbidden_role" {
 		t.Fatalf("operate storing: %v", err)
 	}
+	if err = operator.RefreshSecret(ctx, "x"); !errors.As(err, &api) || api.Code != "forbidden_role" {
+		t.Fatalf("operate refreshing: %v", err)
+	}
+	if err = admin.RefreshSecret(ctx, "Bad Name"); !errors.As(err, &api) || api.Code != "invalid_secret_name" {
+		t.Fatalf("refreshing a bad name: %v", err)
+	}
+	if err = admin.RefreshSecret(ctx, "fallback"); err != nil {
+		t.Fatal(err)
+	}
 
 	// The trail names each call and its outcome, never a value.
 	records := h.observed.named("operator.")
@@ -267,7 +276,7 @@ func TestManagementSecrets(t *testing.T) {
 		}
 		outcomes[r.Name+" "+r.Attributes["operator.target"]+" "+r.Attributes["operator.outcome"]]++
 	}
-	for _, want := range []string{"operator.secret_stored slack-token ok", "operator.secret_stored kr keyring_refused", "operator.secret_removed slack-token secret_in_use", "operator.secret_removed slack-token ok", "operator.secrets_listed  ok"} {
+	for _, want := range []string{"operator.secret_stored slack-token ok", "operator.secret_stored kr keyring_refused", "operator.secret_removed slack-token secret_in_use", "operator.secret_removed slack-token ok", "operator.secrets_listed  ok", "operator.secret_refreshed fallback ok"} {
 		if outcomes[want] == 0 {
 			t.Fatalf("trail lacks %q: %v", want, outcomes)
 		}

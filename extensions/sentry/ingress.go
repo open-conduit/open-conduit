@@ -96,11 +96,18 @@ type envelope struct {
 // ErrSignature is a delivery whose signature doesn't verify.
 var ErrSignature = errors.New("sentry signature rejected")
 
+// signatureHeader is the header Sentry signs a delivery in.
+const signatureHeader = "Sentry-Hook-Signature"
+
+// signed reports whether a request carries a signature at all. One that
+// doesn't is refused before its secret is looked up.
+func signed(h http.Header) bool { return h.Get(signatureHeader) != "" }
+
 // Verify checks a delivery's Sentry-Hook-Signature (HMAC-SHA256 of the body
 // with the integration's client secret, hex) and returns the delivery to
 // push. An empty secret never verifies.
 func Verify(secret string, h http.Header, body []byte, now time.Time) (extension.Delivery, error) {
-	got, err := hex.DecodeString(h.Get("Sentry-Hook-Signature"))
+	got, err := hex.DecodeString(h.Get(signatureHeader))
 	if secret == "" || err != nil || len(got) == 0 {
 		return extension.Delivery{}, ErrSignature
 	}
@@ -123,7 +130,7 @@ func Verify(secret string, h http.Header, body []byte, now time.Time) (extension
 }
 
 // WebhookHandler verifies and pushes Sentry's deliveries. It fails closed:
-// with no secret it answers 503, and a bad signature 401, before reading
+// with no secret it answers 503, and a missing or bad signature 401, before reading
 // anything else; 200 only after the host has durably accepted the push.
 func WebhookHandler(secret func(context.Context) (string, error), push func(context.Context, extension.Delivery) error, now func() time.Time) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +144,11 @@ func WebhookHandler(secret func(context.Context) (string, error), push func(cont
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if !signed(r.Header) {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil || key == "" {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

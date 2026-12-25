@@ -67,6 +67,25 @@ func WebhookForwardID(r *http.Request) string {
 	return rc.ForwardID
 }
 
+type deliveryCheckKey struct{}
+
+// WithDeliveryCheck returns ctx marked as checking a webhook delivery. A
+// secret resolved with it (the SDK's Host.Secrets and ConnectionSecrets) is
+// one the delivery's signature or token is checked against, so the host may
+// answer with what it resolved up to a minute ago: anyone can send a
+// delivery, and each would otherwise cost a keychain lookup or a command.
+// Mark only that lookup. A credential the handler goes on to use is resolved
+// without it.
+func WithDeliveryCheck(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deliveryCheckKey{}, true)
+}
+
+// DeliveryCheck reports whether ctx is marked by WithDeliveryCheck.
+func DeliveryCheck(ctx context.Context) bool {
+	on, _ := ctx.Value(deliveryCheckKey{}).(bool)
+	return on
+}
+
 // The headers a forwarder in front of the webhook listener
 // (settings.webhooks.forwarder) sends with each request it forwards: when it
 // first received the delivery (RFC 3339), its own ID for the delivery (the

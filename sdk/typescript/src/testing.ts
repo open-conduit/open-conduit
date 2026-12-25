@@ -558,6 +558,7 @@ export class TestHost {
   readonly #reading = new Map<string, number>();
   readonly #progress = new Map<string, string>();
   readonly #captured: TelemetryEvent[] = [];
+  readonly #secretResolves: SecretResolveParams[] = [];
   readonly #config: TestConfigService;
   readonly #setups = new Map<string, TestSetupSession>();
   readonly #timers = new Map<string, TestTimer>();
@@ -2578,6 +2579,11 @@ export class TestHost {
     return this.#captured.map((e) => ({ ...e }));
   }
 
+  /** The secret.resolve calls the extension has made, in order: a webhook delivery's secret is resolved to check it (delivery). */
+  secretResolves(): SecretResolveParams[] {
+    return this.#secretResolves.map((p) => ({ ...p }));
+  }
+
   // Serving the extension's calls.
 
   #authority(a: Partial<Authority>): Authority {
@@ -2717,6 +2723,11 @@ export class TestHost {
         return this.#deliver(params(IngressDeliverParams, raw));
       case "secret.resolve": {
         const p = params(SecretResolveParams, raw);
+        if (p.delivery && (p.binding || p.probe_grant))
+          throw invalid(
+            "delivery goes with neither a binding nor a probe grant",
+          );
+        this.#secretResolves.push(p);
         if (p.probe_grant) {
           // A probe run's grant reads its one connection, until the run ends.
           const g = this.#probeGrants.get(p.probe_grant);
