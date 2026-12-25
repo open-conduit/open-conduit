@@ -128,7 +128,7 @@ func TestRunDirectoryHoldsNoRecords(t *testing.T) {
 	r.Context.ToolbeltEndpoint, r.Context.ToolbeltToken, r.Context.ToolbeltDir = "unix:///tmp/toolbelt.sock", "tok-1", "/opt/oc"
 	r.Context.Sandbox = &fakeSandbox{}
 	run(t, f.executor(), r)
-	if got := f.read("listing"); got != "inbox\nprompt.md\nstatus-schema.json\ntmp\ntoken\nturn.jsonl\n" {
+	if got := f.read("listing"); got != "inbox\nprompt.md\nstatus-schema.json\ntmp\ntoken\n" {
 		t.Fatalf("the run directory holds %q", got)
 	}
 }
