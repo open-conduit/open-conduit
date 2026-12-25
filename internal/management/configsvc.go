@@ -827,33 +827,56 @@ func (c *ConfigService) Grant(events func() []string, describe func(config.Effec
 // cached across attempts or persisted.
 func (c *ConfigService) Secrets(resolver *config.Resolver) func(context.Context, runtime.AttemptState) (map[string]string, error) {
 	return func(ctx context.Context, state runtime.AttemptState) (map[string]string, error) {
-		pinned := c.snapshotFor(state.Generation)
-		current, _ := c.Current()
-		if pinned == nil {
-			pinned = current
-		}
-		ps, ok := pinned.Scope(state.ScopeID)
-		cs, cok := current.Scope(state.ScopeID)
-		if !ok || !cok || !cs.Enabled {
-			return nil, config.ErrDenied
-		}
-		pb, ok := ps.Binding(state.Binding.Name)
-		cb, cok := cs.Binding(state.Binding.Name)
-		if !ok || !cok {
-			return nil, config.ErrDenied
-		}
-		var names []string
-		still := cb.SecretNamesWith(state.Grants)
-		for _, name := range pb.SecretNamesWith(state.Grants) {
-			if slices.Contains(still, name) {
-				names = append(names, name)
-			}
+		scope, names, err := c.attemptSecrets(state)
+		if err != nil {
+			return nil, err
 		}
 		if len(names) == 0 {
 			return map[string]string{}, nil
 		}
-		return resolver.ResolveNames(ctx, cs, names)
+		return resolver.ResolveNames(ctx, scope, names)
 	}
+}
+
+// SecretRefs are the references Secrets would resolve for the attempt.
+func (c *ConfigService) SecretRefs(state runtime.AttemptState) ([]string, error) {
+	scope, names, err := c.attemptSecrets(state)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]string, 0, len(names))
+	for _, name := range names {
+		refs = append(refs, scope.SecretRefs[name])
+	}
+	return refs, nil
+}
+
+// attemptSecrets are the names of the secrets the attempt is given (Secrets)
+// and the current scope whose references they resolve through.
+func (c *ConfigService) attemptSecrets(state runtime.AttemptState) (*config.EffectiveScope, []string, error) {
+	pinned := c.snapshotFor(state.Generation)
+	current, _ := c.Current()
+	if pinned == nil {
+		pinned = current
+	}
+	ps, ok := pinned.Scope(state.ScopeID)
+	cs, cok := current.Scope(state.ScopeID)
+	if !ok || !cok || !cs.Enabled {
+		return nil, nil, config.ErrDenied
+	}
+	pb, ok := ps.Binding(state.Binding.Name)
+	cb, cok := cs.Binding(state.Binding.Name)
+	if !ok || !cok {
+		return nil, nil, config.ErrDenied
+	}
+	var names []string
+	still := cb.SecretNamesWith(state.Grants)
+	for _, name := range pb.SecretNamesWith(state.Grants) {
+		if slices.Contains(still, name) {
+			names = append(names, name)
+		}
+	}
+	return cs, names, nil
 }
 
 // Resource returns the attempt's pinned binding resource descriptor (provider

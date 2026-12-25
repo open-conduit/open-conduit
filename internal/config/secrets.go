@@ -243,6 +243,32 @@ func (r *Resolver) stored(ctx context.Context, name string) (string, string) {
 	return v, ""
 }
 
+// ProviderOf is the scheme of the package ref's value is asked of, "" for a
+// value the host reads itself: a provider reference's own scheme, or that of
+// the reference a stored: name was written to, unless the secrets file has the
+// name (stored). It asks no package.
+func (r *Resolver) ProviderOf(ctx context.Context, ref string) string {
+	name, ok := strings.CutPrefix(ref, StoredScheme+":")
+	if !ok || !ValidSecretRef(ref) {
+		return ProviderScheme(ref)
+	}
+	if r.SecretsFile != "" && r.Policy.AllowsStoredFrom(StoreFile) {
+		if _, err := os.Lstat(r.SecretsFile); !errors.Is(err, fs.ErrNotExist) {
+			if _, code := r.fromFile(name); code != "file_missing" {
+				return ""
+			}
+		}
+	}
+	if r.Stored == nil {
+		return ""
+	}
+	written, err := r.Stored(ctx, name)
+	if err != nil {
+		return ""
+	}
+	return ProviderScheme(written)
+}
+
 // fromFile is the value the secrets file holds under name, or a safe code.
 func (r *Resolver) fromFile(name string) (string, string) {
 	data, err := ReadFile(r.SecretsFile)

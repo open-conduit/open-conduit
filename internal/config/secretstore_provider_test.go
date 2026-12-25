@@ -248,6 +248,35 @@ func TestStoredReadsAProviderStore(t *testing.T) {
 	}
 }
 
+// ProviderOf names the scheme whose package a reference's value would be asked
+// of, reading a stored: name's as Resolve does, and "" for one the host reads
+// itself. It asks no package.
+func TestProviderOf(t *testing.T) {
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "secrets.json")
+	if _, _, err := (&SecretStore{File: file}).Set(ctx, "both", "from-file", StoreFile); err != nil {
+		t.Fatal(err)
+	}
+	stored := map[string]string{"api": "vault:kv/api", "both": "vault:kv/both"}
+	r := &Resolver{SecretsFile: file, Providers: func(string) (extension.SecretProvider, string, bool) {
+		t.Fatal("asked for the provider")
+		return nil, "", false
+	}, Stored: func(_ context.Context, name string) (string, error) { return stored[name], nil }}
+	for ref, want := range map[string]string{
+		"vault:kv/x": "vault", "env:KEY": "", "keyring:api": "", "file:api": "", "": "", "not a reference": "",
+		"stored:api": "vault", "stored:both": "", "stored:other": "",
+	} {
+		if got := r.ProviderOf(ctx, ref); got != want {
+			t.Errorf("%q: %q, want %q", ref, got, want)
+		}
+	}
+	// Without a secrets file, only the store's record says.
+	r.SecretsFile = filepath.Join(t.TempDir(), "none.json")
+	if got := r.ProviderOf(ctx, "stored:both"); got != "vault" {
+		t.Errorf("with no secrets file: %q", got)
+	}
+}
+
 // stored: reads only the stores the policy allows: one allowing only a
 // provider reads neither the secrets file nor the keyring, whatever they
 // hold.

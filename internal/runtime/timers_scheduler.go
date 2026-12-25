@@ -387,6 +387,9 @@ func (s *Scheduler) expireInTx(tx storage.Tx, x domain.Execution, state AttemptS
 type PollDiagnostic struct {
 	ID   domain.ID
 	Code string
+	// Detail says more where the error does in words safe to show an operator
+	// (NotRunningError).
+	Detail string
 }
 type SchedulerPoll struct {
 	Timers []TimerFire
@@ -404,6 +407,20 @@ type SchedulerPoll struct {
 // RecoveryDiagnostic is the poll diagnostic code for a recovery's error
 // ("" when the error is not one a pass reports and carries on from).
 func RecoveryDiagnostic(err error) string { return pollDiagnostic(err) }
+
+// DiagnosticExtensionNotRunning is the code of ErrExtensionNotRunning: the one
+// a call to an extension that isn't running is refused with.
+const DiagnosticExtensionNotRunning = "extension_not_running"
+
+// WaitingFor is what a start refused with ErrExtensionNotRunning waits for, ""
+// for any other error.
+func WaitingFor(err error) string {
+	var down *NotRunningError
+	if errors.As(err, &down) {
+		return down.Waiting
+	}
+	return ""
+}
 
 func rotateIDs(ids []domain.ID, cursor string, limit int) []domain.ID {
 	sort.Slice(ids, func(i, j int) bool {
@@ -438,6 +455,8 @@ func pollDiagnostic(err error) string {
 		return "authority_unavailable"
 	case errors.Is(err, ErrNotEligible):
 		return "not_eligible"
+	case errors.Is(err, ErrExtensionNotRunning):
+		return DiagnosticExtensionNotRunning
 	case errors.Is(err, extension.ErrUnsupported):
 		return "executor_unavailable"
 	case errors.Is(err, ErrAdoptionPending):
@@ -563,7 +582,7 @@ func (s *Scheduler) poll(ctx context.Context, timers *Timers, limit int, launch 
 					}
 					return result, itemErr
 				}
-				result.Diagnostics = append(result.Diagnostics, PollDiagnostic{ID: id, Code: code})
+				result.Diagnostics = append(result.Diagnostics, PollDiagnostic{ID: id, Code: code, Detail: WaitingFor(itemErr)})
 			}
 			last = id
 		}

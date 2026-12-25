@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -149,7 +150,7 @@ func (d *daemon) pollPass(ctx context.Context, c *components) {
 		d.attend(c, a, "", "")
 	}
 	for _, diag := range poll.Diagnostics {
-		d.report("poll", diag.ID, diag.Code)
+		d.reportIn("poll", diag.ID, diagnosis{detail: diag.Detail}, diag.Code, diag.Detail)
 		if diag.Code == "executor_recovery_failed" {
 			d.confirmStopped(ctx, c, diag.ID, 0)
 		}
@@ -648,7 +649,8 @@ func (d *daemon) startReady(ctx context.Context) {
 		a, err := c.scheduler.ClaimWithin(ctx, id, plan)
 		order.Settle(id, err)
 		if err != nil {
-			d.report("start", id, errorCode(err), heldBy(err))
+			waiting := runtime.WaitingFor(err)
+			d.reportIn("start", id, diagnosis{detail: waiting}, errorCode(err), cmp.Or(waiting, heldBy(err)))
 			// With every slot taken no other Work could use a freed container
 			// either, so Work woken for one keeps its wake until it has a slot.
 			var full *runtime.CapacityError
@@ -1246,6 +1248,8 @@ func errorCode(err error) string {
 		return "secret_unavailable"
 	case errors.Is(err, runtime.ErrNoToolbelt):
 		return noToolbeltCode
+	case errors.Is(err, runtime.ErrExtensionNotRunning):
+		return runtime.DiagnosticExtensionNotRunning
 	case errors.Is(err, runtime.ErrCausalRejected):
 		return "causal_rejected"
 	case errors.Is(err, runtime.ErrDependencyFilterUnavailable):

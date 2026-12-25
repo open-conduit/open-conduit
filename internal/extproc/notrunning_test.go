@@ -32,6 +32,9 @@ func TestNotRunningDeclaresAndAnswersNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
+	if r.Process().Running() {
+		t.Error("the stand-in says it is running")
+	}
 	event := func(schema string) extension.RouteInput {
 		return extension.RouteInput{Event: domain.AcceptedEvent{Event: domain.Event{ID: "e", Data: domain.Payload{Schema: schema}}}}
 	}
