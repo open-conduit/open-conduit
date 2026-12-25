@@ -98,6 +98,10 @@ func (t *toolbelt) gitFailed(repo string, err error) int {
 		fmt.Fprintf(t.errOut, "os: no git sign-in yet: %s\n", oneLine(api.Message))
 		return 1
 	}
+	if refusedAs(err, "git_push_refused") && errors.As(err, &api) {
+		fmt.Fprintf(t.errOut, "os: the push was refused: %s\n", oneLine(api.Message))
+		return 1
+	}
 	fmt.Fprintf(t.errOut, "os: git can't reach %s: %s\n", oneLine(repo), oneLine(gitCallError(err)))
 	return 1
 }

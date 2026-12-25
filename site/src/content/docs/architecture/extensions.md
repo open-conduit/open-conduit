@@ -292,7 +292,8 @@ Its MCP `instructions` carry them too when they fit in 4,096 bytes, and otherwis
 #### Served capabilities
 
 An operation that serves a capability is routed by the capability's name and not by its extension.
-The one capability so far is `git.credential`: git's credential request `{protocol, host, path?}` in, and `{username, password, expires_at?}` out for a remote the extension owns, or `{}` for any other.
+The one capability so far is `git.credential`: git's credential request `{protocol, host, path?}` in, and `{username, password, expires_at?, push_refused?}` out for a remote the extension owns, or `{}` for any other.
+With `push_refused`, a reason in words, the host signs in fetches and refuses pushes, and git prints the reason.
 The host asks for it when a run's git opens a session for a remote, so GitHub, another code host or an installed package can each serve git for its own remotes.
 
 - **The host alone may call it.**

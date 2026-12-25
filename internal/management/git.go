@@ -114,7 +114,10 @@ type gitSession struct {
 	execution          domain.ID
 	repo               *url.URL
 	username, password string
-	opened, expires    time.Time
+	// pushRefused is why the repository's extension lets this execution
+	// fetch and not push ("" when it may do both).
+	pushRefused     string
+	opened, expires time.Time
 }
 
 // NewGitTransport makes the git transport. rt reaches the repositories
@@ -201,6 +204,7 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 		var cred struct {
 			Username, Password string
 			ExpiresAt          string `json:"expires_at"`
+			PushRefused        string `json:"push_refused"`
 		}
 		if len(result.Output.Data) > 0 {
 			_ = json.Unmarshal(result.Output.Data, &cred)
@@ -208,7 +212,7 @@ func (g *GitTransport) openSession(c *call, belt GitCredentials) (int, any, erro
 		if cred.Password == "" {
 			continue
 		}
-		id, expires, err := g.open(gitSession{execution: exec, repo: repo, username: cred.Username, password: cred.Password}, cred.ExpiresAt)
+		id, expires, err := g.open(gitSession{execution: exec, repo: repo, username: cred.Username, password: cred.Password, pushRefused: cred.PushRefused}, cred.ExpiresAt)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -325,6 +329,7 @@ func (g *GitTransport) endSession(c *call) (int, any, error) {
 // advertisement (info/refs), POST an exchange with the request's body. The
 // execution's token must still be live and granted an operation serving
 // git.credential: a run whose authority ended or narrowed reaches nothing.
+// A push the credential came with a refusal for is not forwarded.
 func (s *Server) gitRelay(c *call) (int, any, error) { return s.o.Git.relay(c, s.o.Toolbelt) }
 
 func (g *GitTransport) relay(c *call, belt GitCredentials) (int, any, error) {
@@ -343,6 +348,11 @@ func (g *GitTransport) relay(c *call, belt GitCredentials) (int, any, error) {
 	}
 	if len(ops) == 0 {
 		return 0, nil, fail(403, "forbidden", "execution authority rejected")
+	}
+	// Both of a push's requests, so one that skips the advertisement gets
+	// no further.
+	if service == "git-receive-pack" && sess.pushRefused != "" {
+		return 0, nil, fail(403, "git_push_refused", sess.pushRefused)
 	}
 	target := *sess.repo
 	var body io.Reader
