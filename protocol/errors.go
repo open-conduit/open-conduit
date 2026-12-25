@@ -54,6 +54,7 @@ var sentinels = []struct {
 	{CodeResourceSetup, extension.ErrResourceSetup},
 	{CodeResourceNotFound, extension.ErrResourceNotFound},
 	{CodeResourceExhausted, extension.ErrResourceExhausted},
+	{CodeResourceVersion, extension.ErrResourceVersion},
 	{CodeUnsupportedVersion, ErrIncompatible},
 	{CodeCancelled, context.Canceled},
 }
@@ -78,12 +79,7 @@ func (e *Error) Unwrap() error {
 	if e.Code == CodeInvalid && len(e.Diagnostics) > 0 {
 		return e.configError()
 	}
-	for _, s := range append(sentinels[:len(sentinels):len(sentinels)], confinement...) {
-		if s.code == e.Code {
-			return s.err
-		}
-	}
-	return nil
+	return sentinel(e.Code)
 }
 
 // configError is the extension.ConfigError the diagnostics carry.
@@ -212,10 +208,27 @@ func DecodeError(e Error) error {
 // Known reports whether code is one of the protocol's own codes.
 func Known(code string) bool {
 	switch code {
-	case CodeUnsupportedVersion, CodeMethodNotFound, CodeInvalid, CodeUnsupported, CodeUnauthorized, CodeUndeclared, CodeNotFound, CodeConflict, CodeLeaseLost, CodeCausalLimit, CodeNotAdoptable, CodeNotAccepting, CodeNothingToAttach, CodeNotLive, CodeNoContinuity, CodeResourceSetup, CodeResourceNotFound, CodeResourceExhausted, CodeSandboxDenied, CodeSandboxUnavailable, CodeContainerRunning, CodeContainerUnknown, CodeSiteUnavailable, CodeSiteGone, CodeNoCapacity, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeCancelled, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
+	case CodeMethodNotFound, CodeCausalLimit, CodeNoCapacity, CodeRetryAfter, CodeReentrant, CodeOverloaded, CodeShuttingDown, CodeInternal, CodeSchema, CodeKVDowngrade:
 		return true
 	}
-	return false
+	// A code that carries a public error is always the protocol's: read as an
+	// extension's own, it would come back as a different error.
+	return sentinel(code) != nil
+}
+
+// sentinel is the public error a protocol code carries, or nil.
+func sentinel(code string) error {
+	for _, s := range sentinels {
+		if s.code == code {
+			return s.err
+		}
+	}
+	for _, s := range confinement {
+		if s.code == code {
+			return s.err
+		}
+	}
+	return nil
 }
 
 // ErrorCode returns err's protocol code, or "" when err is not authored.

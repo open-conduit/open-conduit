@@ -811,6 +811,11 @@ type Capabilities struct {
 	// (domain.Capabilities.NoProcess): a scope that requires isolation
 	// accepts its bindings without a sandbox or container.
 	NoProcess bool `json:"no_process,omitempty"`
+	// OnDemand marks an executor that starts a run whose resource isn't made
+	// yet and carries its session into it later
+	// (domain.Capabilities.OnDemand). It needs resume, workspace and a
+	// toolbelt.
+	OnDemand bool `json:"on_demand,omitempty"`
 }
 
 // Controls are optional executor methods that are not capabilities: stop
@@ -1277,6 +1282,9 @@ func (m Manifest) Validate() error {
 		case extension.ToolbeltNone, extension.ToolbeltCLI, extension.ToolbeltMCP, extension.ToolbeltSDK:
 		default:
 			fail("executor %q toolbelt %q must be none, cli, mcp or sdk", x.Name, x.Capabilities.Toolbelt)
+		}
+		if c := x.Capabilities; c.OnDemand && (!c.Resume || !c.Workspace || c.Toolbelt == extension.ToolbeltNone) {
+			fail("executor %q on_demand needs resume, workspace and a toolbelt", x.Name)
 		}
 		if x.Pool != "" && x.Pool != PoolJobs {
 			fail("executor %q pool %q must be empty (agent turns) or jobs", x.Name, x.Pool)

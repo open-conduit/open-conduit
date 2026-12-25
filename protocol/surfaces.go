@@ -380,6 +380,10 @@ type ProviderAcquireParams struct {
 	// declared with sites: commands run there through site.run quoting
 	// Call, which the host answers while this provider.acquire runs.
 	Site *AcquireSite `json:"site,omitempty"`
+	// Version is extension.ResourceRequest.Version, given only while the
+	// Work has no resource and has been reading one version of it. A provider
+	// that can't make it at that version answers CodeResourceVersion.
+	Version string `json:"version,omitempty"`
 }
 
 // AcquireSite is the site of one acquisition or look (provider.refresh): its

@@ -75,6 +75,10 @@ type ResourceBreaks = {
   blindLook?: boolean;
   /** Refuses the host a look. */
   refusesLook?: boolean;
+  /** Makes the newest version, whatever version is asked for. */
+  ignoresVersion?: boolean;
+  /** Refuses a version that is gone, but keeps what it had begun. */
+  leavesRefused?: boolean;
 };
 
 interface Lease {
@@ -136,7 +140,12 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
       let l = leases.get(k);
       const created = l === undefined || breaks.alwaysCreated === true;
       if (l === undefined) {
-        l = { ref: `lease-${++n}`, owner: a.owner, mode, at: "v1" };
+        const gone = a.version !== "" && !/^v[12]/.test(a.version);
+        const refuse = gone && !breaks.ignoresVersion;
+        const at = breaks.ignoresVersion ? "v1" : a.version || "v1";
+        l = { ref: `lease-${++n}`, owner: a.owner, mode, at };
+        if (refuse && breaks.leavesRefused) leases.set(k, l);
+        if (refuse) throw new ProtocolError(Code.ResourceVersion);
         if (a.site) l.site = a.site.id;
         leases.set(k, l);
       }
@@ -305,6 +314,7 @@ test("the reference resource provider keeps the lease contract", async () => {
       provider: h.resourceProvider("mem"),
       config: {},
       mode,
+      ...(mode === "shared" ? {} : { goneVersion: "gone" }),
     });
 });
 
@@ -335,6 +345,11 @@ test("providers that break the lease contract fail the check", async () => {
       /refresh with look says the newest version is "v1", and without it "v2"/,
     ],
     [{ refusesLook: true }, /refresh with look: /],
+    [
+      { ignoresVersion: true },
+      /acquire at a version that no longer exists: answered/,
+    ],
+    [{ leavesRefused: true }, /refused a version and left a resource/],
   ];
   for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));
@@ -342,6 +357,7 @@ test("providers that break the lease contract fail the check", async () => {
       checkResourceProvider({
         provider: h.resourceProvider("mem"),
         config: {},
+        goneVersion: "gone",
         ...(mode ? { mode } : {}),
       }),
       want,

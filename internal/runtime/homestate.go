@@ -190,7 +190,30 @@ type workResource struct {
 	// turn that ended normally knew of it.
 	Latest     string `json:",omitempty"`
 	LatestTold bool   `json:",omitempty"`
+	// Ask is how the Work stands with a resource made on demand, and AskedAt
+	// when it last asked for one. Problem says why a failed ask was.
+	Ask     askState  `json:",omitempty"`
+	AskedAt time.Time `json:",omitzero"`
+	Problem string    `json:",omitempty"`
 }
+
+// askState is how a Work stands with a resource made on demand (B12).
+type askState string
+
+const (
+	// askNone: it has none and hasn't asked, or has been told that what it
+	// asked for couldn't be made.
+	askNone askState = ""
+	// askPending: it asked, and no launch has settled that yet.
+	askPending askState = "pending"
+	// askMade: it was made, and no turn has ended normally since.
+	askMade askState = "made"
+	// askFailed: it couldn't be made, and no turn has ended normally since.
+	askFailed askState = "failed"
+	// askHeld: it was made, and the Work's turns know. Every launch from here
+	// on has it, as one whose binding makes it at launch does.
+	askHeld askState = "held"
+)
 
 // AcquiredResource is a resource a Work has just been handed.
 type AcquiredResource struct {
@@ -203,6 +226,9 @@ type AcquiredResource struct {
 	// Snapshot is the version it holds, "" when the provider named none, and
 	// Latest the newest the provider knows of upstream, "" for none.
 	Snapshot, Latest string
+	// SetupFailed says it was made and can't be used, which answers no ask for
+	// it.
+	SetupFailed bool
 }
 
 // ResourceNews is what a turn is to be told of the resource it was handed:
@@ -214,6 +240,10 @@ type ResourceNews struct {
 	MovedFrom  string
 	Latest     string
 	LatestTold bool
+	// Asked says the Work asked for the resource and no turn that ended
+	// normally knows how that went, and Problem why it couldn't be made.
+	Asked   bool
+	Problem string
 }
 
 // resourceIdentity says what a binding's resource is of: its provider and
@@ -248,9 +278,12 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 	if err := getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return ResourceNews{}, err
 	}
-	now := workResource{WorkID: work, Ref: got.Ref, Of: resourceIdentity(got.Of), Snapshot: got.Snapshot}
+	now := workResource{WorkID: work, Ref: got.Ref, Of: resourceIdentity(got.Of), Snapshot: got.Snapshot, Ask: had.Ask, AskedAt: had.AskedAt}
 	if had.Ref == got.Ref {
 		now.Remade = had.Remade || got.Created
+	}
+	if had.Ask == askPending && !got.SetupFailed {
+		now.Ask = askMade
 	}
 	if had.Of == now.Of && had.Snapshot != "" {
 		if now.Snapshot == "" {
@@ -259,7 +292,7 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 		now.MovedFrom = had.movedFrom(now.Snapshot)
 	}
 	now.Latest, now.LatestTold = had.latest(now, got.Latest)
-	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom, Latest: now.Latest, LatestTold: now.LatestTold}
+	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom, Latest: now.Latest, LatestTold: now.LatestTold, Asked: now.Ask == askMade}
 	if got.Snapshot == "" {
 		// There is no version to say it moved to, or is behind from.
 		news.MovedFrom, news.Latest, news.LatestTold = "", "", false
@@ -325,7 +358,7 @@ func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingRe
 	if err := getJSON(tx, resourceNamespace, key, &had); err != nil && !errors.Is(err, storage.ErrNotFound) {
 		return "", err
 	}
-	now := workResource{WorkID: work, Of: resourceIdentity(of), Snapshot: snapshot}
+	now := workResource{WorkID: work, Of: resourceIdentity(of), Snapshot: snapshot, Ask: had.Ask, AskedAt: had.AskedAt, Problem: had.Problem}
 	if had.Of == now.Of {
 		now.Ref, now.Remade, now.MovedFrom = had.Ref, had.Remade, had.movedFrom(snapshot)
 		if had.Snapshot != snapshot {
@@ -367,13 +400,19 @@ func (s *Scheduler) toldResource(ctx context.Context, execution domain.ID) error
 			return err
 		}
 		r.Remade, r.MovedFrom, r.LatestTold = false, "", r.behind()
+		switch r.Ask {
+		case askMade:
+			r.Ask = askHeld
+		case askFailed:
+			r.Ask, r.Problem = askNone, ""
+		}
 		return putJSON(tx, resourceNamespace, identity(string(r.WorkID)), r)
 	})
 }
 
 // untold reports whether the Work's turns still have something to be told.
 func (r workResource) untold() bool {
-	return r.Remade || r.MovedFrom != "" || r.behind() && !r.LatestTold
+	return r.Remade || r.MovedFrom != "" || r.behind() && !r.LatestTold || r.Ask == askMade || r.Ask == askFailed
 }
 
 // behind reports whether a newer version than the Work's is known.

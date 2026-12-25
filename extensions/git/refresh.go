@@ -35,7 +35,7 @@ func (p *Provider) Refresh(ctx context.Context, r extension.ResourceRefresh) (ex
 		return extension.ResourceVersion{}, errors.Join(extension.ErrInvalid, err)
 	}
 	if r.Ref == "" {
-		return p.newest(ctx, cfg)
+		return p.newest(ctx, cfg, r)
 	}
 	l, err := p.heldLease(r.Owner, r.Ref)
 	if err != nil {
@@ -148,9 +148,20 @@ func (p *Provider) lookBase(ctx context.Context, checkout, remote, base string) 
 	return "", "", fmt.Errorf("the remote %s has no branch %s", remote, base)
 }
 
-// newest is Refresh for an owner with no workspace yet.
-func (p *Provider) newest(ctx context.Context, cfg Config) (extension.ResourceVersion, error) {
+// newest is Refresh for an owner with no workspace yet. A repository is asked
+// from the site of the launch that waits, as refreshAtSite says.
+func (p *Provider) newest(ctx context.Context, cfg Config, r extension.ResourceRefresh) (extension.ResourceVersion, error) {
 	if cfg.Repository != "" {
+		if r.Look && r.Site != nil {
+			ctx, cancel := p.boundLook(ctx)
+			defer cancel()
+			out, err := siteRun(ctx, r.Site, lookTimeout, nil, siteScriptNewest, cfg.Repository, cfg.BaseBranch)
+			if err != nil {
+				return extension.ResourceVersion{}, &extension.OperationError{Code: "look_failed", Message: "the newest version couldn't be looked up: " + firstLine(err.Error())}
+			}
+			latest := strings.TrimSpace(out)
+			return extension.ResourceVersion{Snapshot: latest, Latest: latest}, nil
+		}
 		return extension.ResourceVersion{}, &extension.OperationError{Code: "no_clone", Message: "the repository is cloned on the machine a run executes on, so its newest version can't be looked up while there is no clone"}
 	}
 	checkout, err := p.checkout(ctx, cfg)
@@ -161,7 +172,11 @@ func (p *Provider) newest(ctx context.Context, cfg Config) (extension.ResourceVe
 	if err != nil {
 		return extension.ResourceVersion{}, err
 	}
-	_, latest, err := p.fetchBase(ctx, checkout, cfg.Remote, base)
+	find := p.fetchBase
+	if r.Look {
+		find = p.lookBase
+	}
+	_, latest, err := find(ctx, checkout, cfg.Remote, base)
 	if err != nil {
 		return extension.ResourceVersion{}, &extension.OperationError{Code: "fetch_failed", Message: "the newest version couldn't be looked up: " + firstLine(err.Error())}
 	}

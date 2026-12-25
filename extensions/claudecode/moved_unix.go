@@ -13,14 +13,15 @@ import (
 // refileSession moves the session's transcript, and the directory of tool
 // results and subagents beside it, from the first of the old paths that holds
 // it to the key claude will look under in workdir. It reports whether it moved
-// one.
+// one. An old path that still exists is taken for another workspace, unless
+// own says that it is the Work's.
 //
 // The agent can write to this directory, so nothing here follows a link:
 // every step works from a descriptor opened without following one, and only a
 // regular file is moved. The transcript is linked into place, which never
 // replaces a file, and goes last, so a move that stops part way is finished by
 // the next turn.
-func refileSession(configDir string, from []string, workdir, session string) (bool, error) {
+func refileSession(configDir string, from []string, workdir, session string, own bool) (bool, error) {
 	if transcriptExists(configDir, workdir, session) {
 		return false, nil
 	}
@@ -41,7 +42,7 @@ func refileSession(configDir string, from []string, workdir, session string) (bo
 		if old == "" || old == workdir || old == to {
 			continue
 		}
-		if _, err := os.Lstat(old); !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(old); !own && !errors.Is(err, os.ErrNotExist) {
 			return false, nil // Still there, or unreadable: not known to have moved.
 		}
 		fromKey := nonAlnum.ReplaceAllString(old, "-")

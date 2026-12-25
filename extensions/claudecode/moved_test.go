@@ -34,7 +34,7 @@ func movedHome(t *testing.T) (config, old, now string) {
 
 func TestRefileSessionMovesTranscriptAndItsDirectory(t *testing.T) {
 	config, old, now := movedHome(t)
-	moved, err := refileSession(config, []string{"", old}, now, movedSession)
+	moved, err := refileSession(config, []string{"", old}, now, movedSession, false)
 	if err != nil || !moved {
 		t.Fatalf("refile = %v, %v", moved, err)
 	}
@@ -48,7 +48,7 @@ func TestRefileSessionMovesTranscriptAndItsDirectory(t *testing.T) {
 	if _, err := os.Lstat(TranscriptPath(config, old, movedSession)); !os.IsNotExist(err) {
 		t.Errorf("the old transcript is still there: %v", err)
 	}
-	if again, err := refileSession(config, []string{old}, now, movedSession); err != nil || again {
+	if again, err := refileSession(config, []string{old}, now, movedSession, false); err != nil || again {
 		t.Errorf("a second refile = %v, %v", again, err)
 	}
 }
@@ -59,7 +59,7 @@ func TestRefileSessionLeavesAPathThatStillExists(t *testing.T) {
 	if err := os.MkdirAll(old, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if moved, err := refileSession(config, []string{old}, now, movedSession); err != nil || moved {
+	if moved, err := refileSession(config, []string{old}, now, movedSession, false); err != nil || moved {
 		t.Fatalf("refile = %v, %v", moved, err)
 	}
 	if _, err := os.Stat(TranscriptPath(config, old, movedSession)); err != nil {
@@ -83,7 +83,7 @@ func TestRefileSessionFollowsNoLink(t *testing.T) {
 		if err := os.Symlink(outside, src); err != nil {
 			t.Fatal(err)
 		}
-		if moved, err := refileSession(config, []string{old}, now, movedSession); err == nil || moved {
+		if moved, err := refileSession(config, []string{old}, now, movedSession, false); err == nil || moved {
 			t.Fatalf("refile = %v, %v", moved, err)
 		}
 		if _, err := os.Lstat(TranscriptPath(config, now, movedSession)); !os.IsNotExist(err) {
@@ -99,7 +99,7 @@ func TestRefileSessionFollowsNoLink(t *testing.T) {
 		if err := os.Symlink(outside, filepath.Dir(TranscriptPath(config, now, movedSession))); err != nil {
 			t.Fatal(err)
 		}
-		if moved, err := refileSession(config, []string{old}, now, movedSession); err == nil || moved {
+		if moved, err := refileSession(config, []string{old}, now, movedSession, false); err == nil || moved {
 			t.Fatalf("refile = %v, %v", moved, err)
 		}
 		if left, _ := os.ReadDir(outside); len(left) != 0 {
@@ -116,11 +116,26 @@ func TestRefileSessionFollowsNoLink(t *testing.T) {
 		if err := os.Symlink(outside, key); err != nil {
 			t.Fatal(err)
 		}
-		if moved, err := refileSession(config, []string{old}, now, movedSession); err == nil || moved {
+		if moved, err := refileSession(config, []string{old}, now, movedSession, false); err == nil || moved {
 			t.Fatalf("refile = %v, %v", moved, err)
 		}
 		if _, err := os.Stat(filepath.Join(outside, movedSession+".jsonl")); err != nil {
 			t.Errorf("the file behind the link moved: %v", err)
 		}
 	})
+}
+
+// A Work whose workspace is made on demand leaves the directory it started in,
+// which stays there and is the Work's own, so its session goes along.
+func TestRefileSessionFollowsAWorkFromItsOwnDirectory(t *testing.T) {
+	config, old, now := movedHome(t)
+	if err := os.MkdirAll(old, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := refileSession(config, []string{old}, now, movedSession, true); err != nil || !moved {
+		t.Fatalf("refile = %v, %v", moved, err)
+	}
+	if _, err := os.Stat(TranscriptPath(config, now, movedSession)); err != nil {
+		t.Errorf("the transcript didn't move: %v", err)
+	}
 }

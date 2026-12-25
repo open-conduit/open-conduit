@@ -218,7 +218,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	// The workspace: the binding's resource (a work worktree the session's
 	// transcript is tied to), the configured dir used as-is, or a private
 	// directory stable for the Work.
-	workdir := filepath.Join(e.o.StateDir, "work", hashKey(string(r.Work.ID)))
+	private := filepath.Join(e.o.StateDir, "work", hashKey(string(r.Work.ID)))
+	workdir := private
 	var layer map[string]string
 	// A workspace at the launch's site isn't on the host: the provider
 	// reads the files the turn needs from it.
@@ -249,12 +250,19 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			// The binding's resource is misconfigured (a checkout that is
 			// not a work tree's root): every attempt would fail the same way.
 			return e.presetWith(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil, true)
-		case err != nil || res.Dir == "":
+		case err != nil || res.Dir == "" && !res.Unmade:
 			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil)
 		}
-		workdir, layer, site, siteFiles, held = res.Dir, res.Env, res.Site, res.Files, res
-	} else if err = os.MkdirAll(workdir, 0o700); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		// A workspace made on demand isn't there until the agent asks for it;
+		// until then it runs where one without a workspace does.
+		if held = res; !res.Unmade {
+			workdir, layer, site, siteFiles = res.Dir, res.Env, res.Site, res.Files
+		}
+	}
+	if workdir == private {
+		if err = os.MkdirAll(workdir, 0o700); err != nil {
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		}
 	}
 	env, err := e.environment(cfg, r, layer)
 	if err != nil {
@@ -285,9 +293,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			return e.preset(ctx, rn, cfg.StatusSchema, "sandbox_denied", err.Error(), nil)
 		}
 	}
-	if contained {
-		e.adoptMovedSession(ctx, r, configDir, workdir)
-	}
+	e.adoptMovedSession(ctx, r, configDir, workdir, private, contained)
 	sessionExists := func(session string) bool { return transcriptExists(configDir, workdir, session) }
 	attach := attachInfo{Dir: workdir, Binary: cfg.Binary, Model: cfg.model(r.Work), PermissionMode: cfg.PermissionMode, PluginDir: cfg.PluginDir, ExtraArgs: append(cfg.toolArgs(), cfg.ExtraArgs...), Container: contained}
 	if real, err := filepath.EvalSymlinks(workdir); err == nil {
@@ -324,6 +330,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if site != "" {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
+	text = strings.TrimSpace(text + "\n\n" + held.AskNote(d.Resume))
 	if held.Remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))
 	}

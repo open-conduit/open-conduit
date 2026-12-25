@@ -54,6 +54,12 @@ export interface ResourceFixture {
   config: unknown;
   /** The mode to acquire in (default: the config's own). Name fresh to check a lease is its execution's alone. */
   mode?: string;
+  /**
+   * A version by the provider's naming that no longer exists, for a provider
+   * whose resources have versions. Leave it out for a mode whose resource
+   * Works share: there, another Work gets the one already made.
+   */
+  goneVersion?: string;
 }
 
 /**
@@ -68,7 +74,9 @@ export interface ResourceFixture {
  * names the same one however an unchanged resource is handed out. One that
  * finds out the newest (refresh) says so of the owner's lease alone, says the
  * same when the host only looks, and leaves the version the resource holds as
- * it was.
+ * it was. Given a goneVersion, it refuses to make a resource at that with
+ * resource_version, leaving nothing, and makes one at the version another
+ * Work's holds.
  */
 export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
   const p = f.provider;
@@ -162,6 +170,23 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       p.refresh(other, f.config, { ref }),
       Code.ResourceNotFound,
     );
+  }
+  if (f.goneVersion !== undefined) {
+    await refused(
+      "acquire at a version that no longer exists",
+      p.acquire(other, f.config, { ...request, version: f.goneVersion }),
+      Code.ResourceVersion,
+    );
+    const version = first.resource.snapshot ?? "";
+    const made = await p
+      .acquire(other, f.config, { ...request, version })
+      .catch((err) => fail(`acquire at a version: ${String(err)}`));
+    if (!made.resource.created)
+      fail("acquire refused a version and left a resource at another");
+    if (made.resource.snapshot !== version)
+      fail(
+        `acquire at version ${show(version)} made ${show(made.resource.snapshot)}`,
+      );
   }
   const unknown = `conformance-unknown-${randomBytes(4).toString("hex")}`;
   await refused(

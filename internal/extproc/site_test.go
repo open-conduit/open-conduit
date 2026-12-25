@@ -12,6 +12,7 @@ import (
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/protocol/jsonrpc"
+	"github.com/open-conduit/open-conduit/protocol/sdk"
 )
 
 type recordingSite struct {
@@ -263,4 +264,46 @@ func TestRemovedContainersAreTold(t *testing.T) {
 	if len(told) != 1 || told[0] != "acme c1 x" {
 		t.Fatalf("told %q", told)
 	}
+}
+
+// The version to make a resource at crosses to the provider, and its refusal
+// of one that is gone comes back as itself, since the host answers the agent
+// that asked rather than failing its launch.
+func TestAcquisitionCarriesItsVersion(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
+		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: "acme", Modes: []string{"work"}}}}}
+	s, err := NewService(m, Deps{Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ew := io.Pipe()
+	er, hw := io.Pipe()
+	host := jsonrpc.NewConn(hr, hw, s.Handle, jsonrpc.Options{})
+	sdk.NewServer(&sdk.Extension{Manifest: m, Providers: map[string]extension.ResourceProvider{"acme": versionProvider{}}}, er, ew)
+
+	t.Cleanup(func() { _ = host.Close() })
+	ctx := context.Background()
+	if err := host.Call(ctx, "initialize", protocol.InitializeParams{ProtocolVersions: []int{protocol.Version}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	p, ok := (&Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}).Provider("acme")
+	if !ok {
+		t.Fatal("no such provider")
+	}
+	for version, want := range map[string]error{"": nil, "v1": nil, "gone": extension.ErrResourceVersion} {
+		res, err := p.Acquire(ctx, extension.ResourceAcquisition{Request: extension.ResourceRequest{Version: version}})
+		if !errors.Is(err, want) || err == nil && res.Snapshot != "at "+version {
+			t.Errorf("at %q: %+v %v, want %v", version, res, err, want)
+		}
+	}
+}
+
+// versionProvider makes a resource at any version but "gone".
+type versionProvider struct{ extension.ResourceProvider }
+
+func (versionProvider) Acquire(_ context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	if a.Request.Version == "gone" {
+		return extension.Resource{}, extension.ErrResourceVersion
+	}
+	return extension.Resource{Kind: "dir", Ref: "r", Dir: "/r", Snapshot: "at " + a.Request.Version}, nil
 }

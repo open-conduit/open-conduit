@@ -62,7 +62,10 @@ export type ToolbeltTransport = "none" | "cli" | "mcp" | "sdk";
  * container, through the run's brokers (AttemptRequest.sandbox and
  * container). noProcess says the executor runs no process the agent
  * controls, so a scope that requires isolation accepts its bindings
- * without a sandbox or container.
+ * without a sandbox or container. onDemand says the executor starts a run
+ * whose resource isn't made yet (AcquiredResource.unmade), and that when a
+ * later attempt or resume has it, the session goes on there: it needs resume,
+ * workspace and a toolbelt.
  */
 export interface ExecutorCapabilities {
   interrupt?: boolean;
@@ -73,6 +76,7 @@ export interface ExecutorCapabilities {
   sandbox?: boolean;
   container?: boolean;
   noProcess?: boolean;
+  onDemand?: boolean;
 }
 
 /** The kinds of outcome an attempt can end with (domain.Outcome*). */
@@ -187,6 +191,21 @@ export interface AcquiredResource {
   latest: string;
   /** The Work's earlier turns were told of latest. */
   latestTold: boolean;
+  /**
+   * There is no resource: the binding has it made on demand, and the Work has
+   * none now. kind, ref and dir are empty, and snapshot is the version the
+   * Work is at. Run it as you would one whose binding has no resource; only an
+   * executor that declares onDemand is given one.
+   */
+  unmade: boolean;
+  /**
+   * The Work's agent asked for the resource (`resource.acquire`) and hasn't
+   * been told how that went: it is this one, or with unmade it couldn't be
+   * made, and problem says why. Tell it.
+   */
+  asked: boolean;
+  /** Why the resource the agent asked for couldn't be made, for it to read; otherwise empty. */
+  problem: string;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -707,6 +726,9 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     movedFrom: r.moved_from ?? "",
     latest: r.latest ?? "",
     latestTold: r.latest_told === true,
+    unmade: r.unmade === true,
+    asked: r.asked === true,
+    problem: r.problem ?? "",
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };
@@ -874,6 +896,7 @@ export function executorHandler<S extends Type<unknown>>(
       ...(c.sandbox ? { sandbox: true } : {}),
       ...(c.container ? { container: true } : {}),
       ...(c.noProcess ? { no_process: true } : {}),
+      ...(c.onDemand ? { on_demand: true } : {}),
     },
   };
   const controls = {

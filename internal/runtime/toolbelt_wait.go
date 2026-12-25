@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -28,6 +29,9 @@ func (t *Toolbelt) declareTranslatedWait(ctx context.Context, record tokenRecord
 // declarePlan declares a wait plan owner made (a translated wait, or a
 // gate parking a call) under the fence.
 func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, owner string, a extension.Authority, plan extension.WaitPlan) (out extension.ToolResult, err error) {
+	if plan.Event != nil && plan.Event.Type != domain.TypeResourceAsked {
+		return out, extension.ErrInvalid
+	}
 	seen := map[string]bool{}
 	for _, d := range plan.Dependencies {
 		if d.ID == "" || len(d.ID) > 256 || seen[d.ID] || d.SourceKey.Source == "" || d.SourceKey.ExternalID == "" || !validType(d.AliasType) || strings.HasPrefix(d.AliasType, "core.") || len(d.Label) > 200 {
@@ -51,7 +55,9 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 	takenIn := t.takenIn(ctx, a.ExecutionID)
 	ref := a.Lease
 	now := t.now()
+	var refusal error
 	err = t.store.Transact(ctx, storage.Guard{Now: now, Lease: &ref}, func(tx storage.Tx) error {
+		refusal = nil
 		_, x, w, state, e := t.authorizedInTx(tx, digest)
 		if e != nil {
 			return e
@@ -97,6 +103,15 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 			}
 			decl.Subscriptions = append(decl.Subscriptions, sub)
 		}
+		if plan.Event != nil {
+			if e = t.askedInTx(tx, w, decl.Wait, trigger, *plan.Event, now); errors.Is(e, ErrCausalRejected) {
+				// Nothing would wake the run, so it isn't parked.
+				refusal = e
+				return nil
+			} else if e != nil {
+				return e
+			}
+		}
 		decl.TakenIn = takenIn
 		state.Declaration = decl
 		if e = putAttemptState(tx, state); e != nil {
@@ -106,11 +121,32 @@ func (t *Toolbelt) declarePlan(ctx context.Context, record tokenRecord, digest, 
 		out.Wait = &planned
 		return nil
 	})
-	if err != nil {
+	if err = errors.Join(err, refusal); err != nil {
 		return extension.ToolResult{}, err
 	}
 	out.Output = plan.Output
 	return out, nil
+}
+
+// askedInTx accepts the Event of a Work's asking for its resource and records
+// the ask. The Event is the Work's, not its execution's, so it wakes the wait
+// declared with it once that registers. No route decides it, and it is never
+// input to the turn that asked. Should that turn end without parking, the ask
+// stands, and the Work's next launch settles it.
+func (t *Toolbelt) askedInTx(tx storage.Tx, w domain.Work, wait *domain.Wait, trigger domain.ID, e domain.Event, now time.Time) error {
+	key := wait.Match.Keys[0]
+	id := domain.ID("resource-asked/" + identity(string(wait.ID)))
+	accepted, _, err := AcceptDerivedInTx(tx, now, t.options.CausalLimits, w.ScopeID, trigger, domain.Event{ID: id, Type: e.Type, Source: "core.resource", DeliveryID: string(id),
+		CorrelationKey: &key, WorkID: w.ID, OccurredAt: now, ReceivedAt: now, Data: e.Data})
+	if err != nil {
+		return err
+	}
+	if !accepted.Routed {
+		if err = tx.MarkRouted(accepted.Event.ID, w.ID, "asked"); err != nil {
+			return err
+		}
+	}
+	return AskResourceInTx(tx, w.ID, now)
 }
 
 // gate asks every registered gate but the operation owner's, in

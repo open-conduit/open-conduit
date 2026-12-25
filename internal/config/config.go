@@ -331,6 +331,9 @@ type Resource struct {
 	// HostEnv), apart from the binding's pass_env, which reaches the run:
 	// an ssh agent git fetches with need not reach the agent.
 	PassEnv []string `json:"pass_env,omitempty"`
+	// OnDemand has the resource made only once a run asks for it
+	// (extension.AcquireResource), not at each launch (B12).
+	OnDemand bool `json:"on_demand,omitempty"`
 }
 
 // Declared is the resource as an extension sees it on a call's authority
@@ -1228,7 +1231,7 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 	if pe := n.field("pass_env"); pe != nil {
 		b.PassEnv = c.list(pe, path+"/pass_env", envPattern)
 	}
-	var resourceOptional []string
+	resourceOptional := []string{"on_demand"}
 	if !c.fragment {
 		// As for the binding's own pass_env, a folder's resource passes
 		// no daemon variables.
@@ -1240,6 +1243,9 @@ func (c *checker) binding(n *node, path string) BindingEntry {
 		b.Resource.Config = c.opaque(r.field("config"), path+"/resource/config")
 		if pe := r.field("pass_env"); pe != nil {
 			b.Resource.PassEnv = c.list(pe, path+"/resource/pass_env", envPattern)
+		}
+		if od := r.field("on_demand"); od != nil {
+			b.Resource.OnDemand, _ = c.boolean(od, path+"/resource/on_demand")
 		}
 	}
 	if r := n.field("sandbox"); r != nil && c.object(r, path+"/sandbox", []string{"provider", "config"}) {

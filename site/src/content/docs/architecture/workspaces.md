@@ -467,7 +467,8 @@ The other reasons a shared checkout is behind are `on feature, not main`, `uncom
 ## Agents and workspaces
 
 Workspaces are made by executor acquisition and removed by host reconcile, so agents need no worktree commands.
-Turns run in the acquired workspace, and no workspace operation is registered ([engineering tools](../engineering-tools/)).
+Turns run in the acquired workspace.
+A binding can instead have it made [only when an agent asks](../../guides/configuration/#make-a-workspace-only-when-its-needed).
 
 ## Limitations
 

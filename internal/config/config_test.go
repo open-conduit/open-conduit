@@ -1644,3 +1644,74 @@ func TestArchiveHorizonSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestResourceOnDemand: a resource is made on demand only for an executor that
+// can start without it and a run that can ask for it. The setting reaches the
+// normalized config, and is off unless it is written.
+func TestResourceOnDemand(t *testing.T) {
+	check := func(onDemand, able bool, ops, granted []any) (*Snapshot, error) {
+		t.Helper()
+		m := generic(t, example(t, "git-scope"))
+		b := entry(m, 0, "bindings", 0)
+		if onDemand {
+			b["resource"].(map[string]any)["on_demand"] = true
+		}
+		b["operations"] = append(b["operations"].([]any), ops...)
+		if granted != nil {
+			b["grants"] = []any{map[string]any{"name": "more", "operations": granted}}
+		}
+		auth := m["scopes"].([]any)[0].(map[string]any)["authorization"].(map[string]any)
+		auth["operations"] = append(auth["operations"].([]any), "resource.acquire")
+		reg := registry()
+		reg.Executors[b["executor"].(string)] = demandExecutor{reg.Executors["coding_agent"].(interruptExecutor), able}
+		return Validate(encode(t, m), reg)
+	}
+	ask := []any{"resource.acquire"}
+	for name, granted := range map[string][]any{"the binding's": nil, "a grant's": ask} {
+		ops := ask
+		if granted != nil {
+			ops = nil
+		}
+		snap, err := check(true, true, ops, granted)
+		if err != nil {
+			t.Fatalf("asking with %s operation: %v", name, err)
+		}
+		if !strings.Contains(string(snap.Redacted()), `"on_demand":true`) {
+			t.Errorf("asking with %s operation: the normalized config dropped on_demand", name)
+		}
+	}
+	if snap, err := check(false, false, nil, nil); err != nil || strings.Contains(string(snap.Redacted()), "on_demand") {
+		t.Errorf("a resource made at launch: %v", err)
+	}
+	for name, tc := range map[string]struct {
+		able bool
+		ops  []any
+		path string
+		code string
+	}{
+		"an executor that can't": {false, ask, "scopes/0/bindings/0/resource/on_demand", "unsupported_capability"},
+		"a run that can't ask":   {true, nil, "scopes/0/bindings/0/operations", "on_demand_operation"},
+	} {
+		_, err := check(true, tc.able, tc.ops, nil)
+		if !slices.ContainsFunc(diagnostics(t, err), func(d Diagnostic) bool { return d.Path == tc.path && d.Code == tc.code }) {
+			t.Errorf("%s: diagnostics %+v, want %s at %s", name, diagnostics(t, err), tc.code, tc.path)
+		}
+	}
+}
+
+// demandExecutor is an executor that resumes, and says whether it can start
+// before its resource is made.
+type demandExecutor struct {
+	interruptExecutor
+	able bool
+}
+
+func (e demandExecutor) Capabilities() domain.Capabilities {
+	c := e.interruptExecutor.Capabilities()
+	c.Resume, c.OnDemand = true, e.able
+	return c
+}
+
+func (demandExecutor) Resume(context.Context, extension.RunRequest, domain.Payload) (extension.RunHandle, error) {
+	return nil, errors.New("unused")
+}

@@ -161,7 +161,7 @@ func New(o Options) (*Executor, error) {
 // binding's segments in its process sandbox and Container in its
 // container.
 func Capabilities() domain.Capabilities {
-	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, Sandbox: true, Container: true}
+	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, OnDemand: true, Sandbox: true, Container: true}
 }
 
 func (e *Executor) Capabilities() domain.Capabilities { return Capabilities() }
@@ -307,7 +307,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 			// The binding's resource is misconfigured (a checkout that is
 			// not a work tree's root): every attempt would fail the same way.
 			return e.presetWith(ctx, rn, "workspace_unavailable", unavailable(err), true)
-		case err != nil || res.Dir == "":
+		case err != nil || res.Dir == "" && !res.Unmade:
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
 		workdir, layer, held = res.Dir, res.Env, res
@@ -316,9 +316,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 			return e.preset(ctx, rn, "workspace_unavailable", "the binding's dir is not there")
 		}
-	} else {
-		// A workspace-free binding's sessions live in a folder that stays
-		// the same for the Work.
+	}
+	if workdir == "" {
+		// The sessions of a binding with no workspace, or of a run that
+		// hasn't asked for its own yet, live in a folder that stays the same
+		// for the Work.
 		workdir = filepath.Join(e.o.StateDir, "work", executionKey(r.Work.ID))
 		if err = os.MkdirAll(workdir, 0o700); err != nil {
 			return e.preset(ctx, rn, "start_failed", "could not prepare codex")
@@ -413,6 +415,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
+	text = strings.TrimSpace(text + "\n\n" + held.AskNote(thread != ""))
 	if held.Remade {
 		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))
 	}

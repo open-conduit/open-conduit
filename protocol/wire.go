@@ -388,11 +388,11 @@ func (w Wait) Domain() domain.Wait {
 // manifest's executor capability declaration, which is also its wire shape).
 // FromCapabilities is c on the wire.
 func FromCapabilities(c domain.Capabilities) Capabilities {
-	return Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess}
+	return Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess, OnDemand: c.OnDemand}
 }
 
 func (c Capabilities) Domain() domain.Capabilities {
-	return domain.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess}
+	return domain.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess, OnDemand: c.OnDemand}
 }
 
 type Binding struct {
@@ -997,10 +997,16 @@ type Resource struct {
 	// LatestTold).
 	Latest     string `json:"latest,omitempty"`
 	LatestTold bool   `json:"latest_told,omitempty"`
+	// Unmade, Asked and Problem are the host's: the Work has no resource now,
+	// its agent asked for one since a turn last ended normally, and why that
+	// couldn't be made (extension.Resource.Unmade, Asked and Problem).
+	Unmade  bool   `json:"unmade,omitempty"`
+	Asked   bool   `json:"asked,omitempty"`
+	Problem string `json:"problem,omitempty"`
 }
 
 func FromResource(r extension.Resource) Resource {
-	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold}
+	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem}
 	if r.Sandbox != nil {
 		n := FromSandboxNeeds(*r.Sandbox)
 		out.Sandbox = &n
@@ -1008,7 +1014,7 @@ func FromResource(r extension.Resource) Resource {
 	return out
 }
 func (r Resource) Extension() extension.Resource {
-	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold}
+	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem}
 	if r.Sandbox != nil {
 		n := r.Sandbox.Extension()
 		out.Sandbox = &n

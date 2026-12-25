@@ -158,8 +158,12 @@ func RenderEvents(events []domain.Event) string {
 }
 
 func renderEvent(e domain.Event) string {
-	if e.Type == domain.TypeExecutionTimeout {
+	switch e.Type {
+	case domain.TypeExecutionTimeout:
 		return renderTurnLimit(e)
+	case domain.TypeResourceAsked:
+		// How that went is told with the workspace (extension.Resource.AskNote).
+		return "### You asked for your workspace"
 	}
 	var m map[string]any
 	_ = json.Unmarshal(e.Data.Data, &m)

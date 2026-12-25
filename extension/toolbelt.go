@@ -52,6 +52,12 @@ const (
 // `call`, described to agents and open to a gate.
 const RefreshResource = "resource.refresh"
 
+// AcquireResource is the operation an execution asks for its binding's
+// resource with, when the binding has it made on demand (Resource.Unmade).
+// The host parks the run and starts it again with the resource made. It is
+// served as RefreshResource is.
+const AcquireResource = "resource.acquire"
+
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
 // operations, which no extension may declare and no gate decides on.
 func BuiltinOperation(name string) bool {
@@ -478,10 +484,17 @@ type Record struct {
 // WaitPlan is a translated wait. Wait matches the current Work's own keys
 // (empty keys mean every key the Work owns); a dependency's AliasType must
 // pass its type filter. Output is returned to the caller.
+//
+// Event is only for the host's own operation AcquireResource, whose wait is
+// over as soon as the run has parked: the launch that follows does what the
+// run asked for. The host accepts it as an Event of the Work's as it declares
+// the wait, which it wakes when Wait matches its type. Only its Type and Data
+// are read, and any type but domain.TypeResourceAsked is refused.
 type WaitPlan struct {
 	Wait         WaitRequest
 	Dependencies []Dependency
 	Output       domain.Payload
+	Event        *domain.Event
 }
 
 // Dependency is a B04 authorized dependency subscription: Events accepted on
