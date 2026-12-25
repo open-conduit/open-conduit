@@ -17,7 +17,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | Operation | Input | Does |
 | --- | --- | --- |
 | `github.context` | | the repository, issue, branch, base branch and where the rules are |
-| `github.issue.view` | `number`?, `project`? | the issue and every comment on it (another issue with `number`; one in another project with `project` and `number`) |
+| `github.issue.view` | `number`?, `project`?, `next`? | the issue and every comment on it (another issue with `number`; one in another project with `project` and `number`). A long thread comes in parts, newest comments first: while a reply has a `next`, call again with it to read on |
 | `github.issue.comment` | `body`, `number`?, `project`? | comment on the issue (`number` for another agent's issue; `project` and `number` for one in another project) |
 | `github.issue.list` | `project`? | the repository's open issues (another project's with `project`), to check for one before opening another |
 | `github.issue.create` | `title`, `body`, `wait`?, `until`?, `backlog`?, `project`? | open a new issue; with `wait` or `until`, it isn't worked until then (see Waiting); with `backlog: true`, it goes on the backlog and isn't worked until it is taken off (`github.issue.release`); with `project`, in that project instead |
@@ -25,7 +25,7 @@ Everything that touches the tracker or the code host goes through Open Conduit's
 | `github.pr.list` | | the issue's PRs, open or not |
 | `github.pr.create` | `title`, `body`, `base`?, `draft`?, `closes_issue`? | open a PR from the issue's branch; its merge closes the issue unless `closes_issue` is `false` |
 | `github.pr.edit` | `number`, `title`?, `body`?, `draft`?, `closes_issue`? | change the title or description of a PR you opened from the issue's branch, or its draft state (`draft: false` marks it ready for review). An edit keeps the line that closes the issue on merge unless `closes_issue` is `false`, which takes it out and keeps it out on later edits; `true` puts it back |
-| `github.pr.view` | `number` | a PR and every comment, inline comment and review on it, and the files it changes |
+| `github.pr.view` | `number`, `next`? | a PR and every comment, inline comment and review on it, and the files it changes; a long thread comes in parts, as an issue's does |
 | `github.pr.comment` | `number`, `body` | comment on a PR's conversation |
 | `github.pr.reply` | `number`, `comment_id`, `body` | reply in an inline review thread |
 | `github.pr.resolve` | `number`, `comment_id` | resolve the inline review thread that comment is in, once its point is addressed |

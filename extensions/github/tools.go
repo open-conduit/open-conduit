@@ -105,7 +105,7 @@ func Declared() []extension.Operation {
 	return []extension.Operation{
 		{Name: OpContext, Summary: "Show this Work's repository, issue or PR, branch, base branch and where the project's rules are.",
 			Input: extension.InputSchema[noInput]()},
-		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, with every comment on it.",
+		{Name: OpIssueView, Summary: "Read this Work's issue, or another by number, with every comment on it; a long thread comes in parts, its newest comments first.",
 			Input: extension.InputSchema[issueViewInput]()},
 		{Name: OpIssueComment, Summary: "Comment on this Work's issue, or another issue by number.",
 			Input: extension.InputSchema[issueCommentInput]()},
@@ -119,7 +119,7 @@ func Declared() []extension.Operation {
 			Input: extension.InputSchema[prListInput]()},
 		{Name: OpPRSearch, Summary: "Search the repository's PRs, whoever opened them, by state, author, head and base branch, newest first, without their bodies; github.issue.list lists its open issues.",
 			Input: extension.InputSchema[prSearchInput]()},
-		{Name: OpPRView, Summary: "Read a PR with every comment, inline review comment and review on it, and the names of the files it changes; github.pr.diff reads the changes.",
+		{Name: OpPRView, Summary: "Read a PR with every comment, inline review comment and review on it, a long thread in parts with the newest first, and the names of the files it changes; github.pr.diff reads the changes.",
 			Input: extension.InputSchema[prViewInput]()},
 		{Name: OpPRDiff, Summary: "Read what a PR changes, or what changed since a commit: each file's patch, its lines numbered as github.pr.review takes them, a page at a time.",
 			Input: extension.InputSchema[prDiffInput]()},
@@ -749,6 +749,8 @@ type commentView struct {
 	State  string `json:"state,omitempty"`
 	Reply  string `json:"reply,omitempty"`
 	Body   string `json:"body"`
+	// BodyPart says which of the body's bytes this is, when it isn't all.
+	BodyPart string `json:"body_part,omitempty"`
 }
 
 func view(kind string, c rawComment, reply string) commentView {
@@ -783,6 +785,7 @@ func (t *Tools) issueNumber(b *bound, n int) int {
 type issueViewInput struct {
 	Number  int    `json:"number,omitempty" doc:"the issue to read; defaults to this Work's issue, and is required with project"`
 	Project string `json:"project,omitempty" doc:"another project (its ID or name) whose issue to read; this Work's project if omitted"`
+	Next    string `json:"next,omitempty" doc:"the next value of the reply before, with the same number and project, to read on in a thread too long for one reply"`
 }
 
 func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -820,14 +823,13 @@ func (t *Tools) issueView(ctx context.Context, b *bound, data json.RawMessage) (
 	for _, l := range i.Labels {
 		labels = append(labels, l.Name)
 	}
-	out := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
-		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt), "body": strings.TrimSpace(i.Body)}
+	about := map[string]any{"number": n, "title": i.Title, "url": i.HTMLURL, "state": i.State, "author": i.User.Login, "labels": labels,
+		"created_at": stamp(i.CreatedAt), "updated_at": stamp(i.UpdatedAt)}
 	views := []commentView{}
 	for _, c := range comments {
 		views = append(views, view(KindIssue, c, fmt.Sprintf("call %s {%s\"body\": …}", OpIssueComment, reply)))
 	}
-	out["comments"] = views
-	return out, nil
+	return (&thread{op: OpIssueView, repo: repo, number: n, about: about, body: strings.TrimSpace(i.Body), comments: views}).reply(in.Next)
 }
 
 func (t *Tools) post(ctx context.Context, b *bound, src Source, intent Intent) (any, error) {
@@ -1270,6 +1272,7 @@ func (t *Tools) prList(ctx context.Context, b *bound, data json.RawMessage) (any
 type prViewInput struct {
 	Number int    `json:"number" doc:"the PR to read"`
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
+	Next   string `json:"next,omitempty" doc:"the next value of the reply before, with the same number and repo, to read on in a thread too long for one reply"`
 }
 
 func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
@@ -1301,9 +1304,12 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	changes, err := viewedFiles(ctx, c, repo, p, hint)
-	if err != nil {
-		return nil, err
+	about := map[string]any{"repo": repo, "number": p.Number, "title": p.Title, "url": p.HTMLURL, "state": pullState(p), "branch": p.Head.Ref, "base": p.Base.Ref,
+		"head": p.Head.SHA, "author": p.User.Login, "created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt)}
+	if in.Next == "" {
+		if about["changes"], err = viewedFiles(ctx, c, repo, p, hint); err != nil {
+			return nil, err
+		}
 	}
 	views := []commentView{}
 	for _, x := range conv {
@@ -1318,9 +1324,7 @@ func (t *Tools) prView(ctx context.Context, b *bound, data json.RawMessage) (any
 		}
 		views = append(views, view(KindReview, x, fmt.Sprintf("call %s {%s\"number\": %d, \"body\": …}", OpPRComment, hint, in.Number)))
 	}
-	sort.SliceStable(views, func(i, j int) bool { return views[i].At < views[j].At })
-	return map[string]any{"repo": repo, "number": p.Number, "title": p.Title, "url": p.HTMLURL, "state": pullState(p), "branch": p.Head.Ref, "base": p.Base.Ref,
-		"head": p.Head.SHA, "author": p.User.Login, "created_at": stamp(p.CreatedAt), "updated_at": stamp(p.UpdatedAt), "body": strings.TrimSpace(p.Body), "changes": changes, "comments": views}, nil
+	return (&thread{op: OpPRView, repo: repo, number: p.Number, about: about, body: strings.TrimSpace(p.Body), comments: views}).reply(in.Next)
 }
 
 type prCreateInput struct {
