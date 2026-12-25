@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -321,6 +322,20 @@ func (d *drill) until(what string, timeout time.Duration, fn func() bool) {
 	if !eventually(timeout, fn) {
 		d.t.Fatalf("timed out waiting for %s\n%s", what, d.describe())
 	}
+}
+
+// extensionLogged reports whether a line of the extension's own log matches
+// line. The daemon copies the log from the process's stderr as it runs, so
+// an answer can arrive before what was logged ahead of it: wait for a line
+// with until, never look once. The copy keeps the order, so to check that a
+// line isn't there, first wait for one logged after it would have been.
+func (d *drill) extensionLogged(name, line string) bool {
+	d.t.Helper()
+	b, err := os.ReadFile(filepath.Join(d.state, "logs", "extensions", name+".log"))
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	return regexp.MustCompile(line).Match(b)
 }
 
 // describe is what the daemon has on record, for a drill that timed out:

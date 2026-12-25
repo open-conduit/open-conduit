@@ -160,13 +160,7 @@ func TestDaemonSlackFollowsItsChannels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	reported := func() bool {
-		b, err := os.ReadFile(filepath.Join(d.state, "logs", "extensions", "slack.log"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return bytes.Contains(b, []byte("restart_required"))
-	}
+	reported := func() bool { return d.extensionLogged("slack", "restart_required") }
 	starts := func() []string {
 		_, items := doctor("slack")
 		for _, item := range strings.Split(items, "\n") {
@@ -297,14 +291,18 @@ func TestDaemonSlackFollowsItsChannels(t *testing.T) {
 			t.Errorf("start points %v after the apply, want %s and the refused message's %s", now, first[0], at.Format(time.RFC3339))
 		}
 	})
+	// A message refused in the removed channel is logged after anything the
+	// apply reported.
+	say("support", "C0GONE", "", "Anyone?", http.StatusMisdirectedRequest)
+	d.until("the refusal in the log", 30*time.Second, func() bool {
+		return d.extensionLogged("slack", `callback for no configured entry.*"C0GONE"`)
+	})
 	if c, items := doctor("slack"); c.Code != "ok" || reported() {
 		t.Errorf("doctor's slack check after the apply: %s, restart_required reported: %v\n%s", c.Code, reported(), items)
 	}
 	// The control: another setting still waits for a restart, and says so.
 	apply(config([]string{"C0NEW", "C0STAY"}, []string{"C0NEW"}, []string{"C0LATE", "C0OPS"}, map[string]any{"history_hours": 48}))
-	if !reported() {
-		t.Error("a changed history_hours didn't report restart_required")
-	}
+	d.until("a changed history_hours to report restart_required", 30*time.Second, reported)
 	kept := starts()
 	d.kill()
 	d.start("")
