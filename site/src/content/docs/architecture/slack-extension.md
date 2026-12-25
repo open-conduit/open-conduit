@@ -186,6 +186,10 @@ What it can't recover:
 - **History the workspace's retention or plan hides.**
 - **Reactions, topic changes and file contents**, which are never observed.
 
+**A channel or thread Slack won't return doesn't stop the others.**
+The scan accepts what it read, and doctor warns `channels_unread` with what to do about each, such as inviting the bot back.
+What was written there in the meantime is found once it can be read again, as far back as the window goes.
+
 **Rate limits pace a scan and don't fail it.**
 Slack limits a commercially distributed app outside its Marketplace to one request a minute for each method, and 15 messages a request.
 For such an app set `history_page_size` to 15, keep `history_hours` short and rely on push.

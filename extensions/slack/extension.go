@@ -1007,9 +1007,13 @@ func (x *Extension) Checks() []inproc.Check {
 
 var rank = map[string]int{inproc.CheckOK: 0, inproc.CheckInfo: 1, inproc.CheckWarn: 2, inproc.CheckFail: 3}
 
+// maxUnreadNotes bounds the channels and threads check names for one entry.
+const maxUnreadNotes = 10
+
 // check reports registration, rate-limit, reply, receiver and socket state
-// per entry. Reconcile health is the host's reconcile_lag check. It makes
-// no service calls; slack_auth tests credentials.
+// per entry. Reconcile health is the host's reconcile_lag check, which names
+// only the first channel or thread a scan couldn't read; this one names the
+// others. It makes no service calls; slack_auth tests credentials.
 func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.CheckResult {
 	check := inproc.CheckResult{Name: "slack", Status: inproc.CheckOK, Code: "ok"}
 	raise := func(status, code string) {
@@ -1076,6 +1080,15 @@ func (x *Extension) check(ctx context.Context, _ protocol.CheckConfig) inproc.Ch
 			notes = append(notes, "direct messages on")
 		}
 		notes = append(notes, x.startNote(set))
+		if unread := s.ingress.Unread(); len(unread) > 0 {
+			raise(inproc.CheckWarn, "channels_unread")
+			for _, u := range unread[:min(len(unread), maxUnreadNotes)] {
+				notes = append(notes, u.Message)
+			}
+			if n := len(unread) - maxUnreadNotes; n > 0 {
+				notes = append(notes, fmt.Sprintf("%d more channels or threads that couldn't be read", n))
+			}
+		}
 		unclaimed := s.ingress.Unclaimed()
 		chans := append([]string{}, set.Channels...)
 		for ch := range unclaimed {

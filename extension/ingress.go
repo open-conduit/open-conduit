@@ -55,6 +55,16 @@ type Scan struct {
 	// ScanID identifies a stable snapshot generation; Cursor is page continuation.
 	ScanID, Cursor, Checkpoint string
 }
+
+// MaxPageItems and MaxPageBytes bound a Snapshot: the Observations it holds,
+// and the whole of it as JSON. The host refuses a page over either, and asks
+// for the same one again, so a source with more to give ends its page before
+// that and goes on from NextCursor.
+const (
+	MaxPageItems = 1000
+	MaxPageBytes = 8 << 20
+)
+
 type Snapshot struct {
 	ScanID       string
 	Observations []Observation
