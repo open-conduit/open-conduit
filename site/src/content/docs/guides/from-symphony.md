@@ -40,7 +40,7 @@ Jira works the same way with `init jira` ([Linear and Jira](/open-conduit/workfl
 | --- | --- |
 | `tracker.kind: github` | `init github` |
 | `tracker.kind: linear` or `jira` | `init linear` or `init jira` |
-| `tracker.provider.project_slug` (Linear) | `init linear --teams` takes whole teams. To take one project, give the scope's route a `match` on `project` |
+| `tracker.provider.project_slug` (Linear) | `init linear --teams` takes whole teams. To take one project, give the scope's route a `match` on `project` with the project's name, not its slug |
 | `tracker.required_labels` | the entry's `labels.require`, which `init github --require` sets. An issue needs one of the labels you list, where Symphony wants all of them |
 | `tracker.active_states` | for Linear, `init linear --states`; for Jira, `init jira --jql`. A GitHub issue is open or closed |
 | `polling.interval_ms` | nothing with [webhooks](/open-conduit/guides/configuration/#webhooks). Without them, `settings.reconcile_seconds`, which is 15 minutes unless you change it |
