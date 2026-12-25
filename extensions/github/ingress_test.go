@@ -7,8 +7,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -785,25 +785,27 @@ func clientFor(t *testing.T, f *fixture) *gh.Client {
 	return c
 }
 
-func TestRateLimitedScanIsAnErrorAndResumes(t *testing.T) {
+// A page GitHub limits is put off until the limit lifts, which is no failure
+// of the source and completes nothing.
+func TestRateLimitedScanIsPutOffAndResumes(t *testing.T) {
 	f := newFixture(t, "")
 	f.fake.OpenIssue("One", "", alice)
 	page, err := f.in.Reconcile(context.Background(), extension.Scan{Source: src})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.fake.RateLimitPrimary(f.now.Add(time.Hour))
+	reset := f.now.Add(time.Hour)
+	f.fake.RateLimitPrimary(reset)
 	next := extension.Scan{Source: src, ScanID: page.ScanID, Cursor: page.NextCursor}
-	var limit *gh.RateLimitError
-	if _, err := f.in.Reconcile(context.Background(), next); !errors.As(err, &limit) {
-		t.Fatalf("rate limited page must fail, not complete: %v", err)
+	for range 2 { // the second is refused without asking GitHub
+		got, err := f.in.Reconcile(context.Background(), next)
+		if want := (extension.Snapshot{ScanID: page.ScanID, NextCursor: page.NextCursor, NotBefore: reset}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("rate limited page: %+v %v, want %+v", got, err, want)
+		}
 	}
-	if _, err := f.in.Reconcile(context.Background(), next); !errors.As(err, &limit) {
-		t.Fatalf("paused page must fail locally: %v", err)
-	}
-	f.now = f.now.Add(time.Hour)
-	if _, err := f.in.Reconcile(context.Background(), next); err != nil {
-		t.Fatalf("after reset: %v", err)
+	f.now = reset
+	if got, err := f.in.Reconcile(context.Background(), next); err != nil || !got.NotBefore.IsZero() || got.NextCursor == page.NextCursor {
+		t.Fatalf("after reset: %+v %v", got, err)
 	}
 }
 
@@ -1250,10 +1252,10 @@ func TestFailedScanAuthorsGitHubsAnswer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.fake.RateLimitPrimary(f.now.Add(time.Hour))
+	f.fake.Answer("/repos/"+repo, http.StatusUnauthorized)
 	_, err = f.in.Reconcile(context.Background(), extension.Scan{Source: src, ScanID: page.ScanID, Cursor: page.NextCursor})
-	if e := protocol.Encode(err); e.Code != "rate_limited" || !strings.Contains(e.Message, "primary rate limit until") {
-		t.Fatalf("rate limited page crossed as %+v (%v)", e, err)
+	if e := protocol.Encode(err); e.Code != "http_401" || !strings.Contains(e.Message, "Unauthorized") {
+		t.Fatalf("a refused page crossed as %+v (%v)", e, err)
 	}
 }
 

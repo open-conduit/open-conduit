@@ -54,7 +54,9 @@ const maxUsedBudgets = 256
 type Budgets struct {
 	mu     sync.Mutex
 	tokens map[string]budgetToken
-	paused map[string]*RateLimitError
+	// paused are the limits no counter's headers tell of (limited).
+	paused     map[string]*RateLimitError
+	allowances map[string]map[string]allowance // by budget and endpoint
 
 	kept    *answers
 	commits commits
@@ -67,7 +69,7 @@ type budgetToken struct {
 
 // NewBudgets returns an empty set of budgets.
 func NewBudgets() *Budgets {
-	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{},
+	return &Budgets{tokens: map[string]budgetToken{}, paused: map[string]*RateLimitError{}, allowances: map[string]map[string]allowance{},
 		kept: &answers{order: list.New(), cache: map[string]*list.Element{}}}
 }
 
@@ -102,7 +104,8 @@ func (b *Budgets) of(cred string) string {
 // transport sits under every call. GETs to the API are conditional, so an
 // unchanged poll returns 304 and does not count against the rate limit. Once a
 // budget is rate limited (primary reset or secondary Retry-After) calls on it
-// are refused until the limit lifts, whichever of its tokens they carry.
+// are refused until the limit lifts, whichever of its tokens they carry; a
+// primary limit is of one counter, and stops only what is counted there.
 type transport struct {
 	base    http.RoundTripper
 	apiHost string
@@ -212,7 +215,8 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	t.used[cred] = true
 	t.mu.Unlock()
-	if limit := t.pausedFor(cred); limit != nil && !revoking(req) {
+	to := endpoint(req.URL)
+	if limit := t.budgets.limited(cred, to, t.now()); limit != nil && !revoking(req) {
 		return nil, limit
 	}
 	key := cred + " " + req.URL.String()
@@ -229,9 +233,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	if a, ok := allowanceIn(res.Header); ok && req.URL.Host == t.apiHost {
+		t.budgets.note(cred, to, a, t.now())
+	}
 	if limit := t.rateLimited(res); limit != nil {
 		res.Body.Close()
-		t.pause(cred, limit)
+		if limit.Secondary || t.budgets.limited(cred, to, t.now()) == nil {
+			t.pause(cred, limit)
+		}
 		return nil, limit
 	}
 	if !conditional {
@@ -298,22 +307,6 @@ func (a *answers) forget(el *list.Element) {
 	a.bytes -= len(c.body)
 }
 
-func (t *transport) pausedFor(budget string) *RateLimitError {
-	b := t.budgets
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	limit, ok := b.paused[budget]
-	if !ok {
-		return nil
-	}
-	if !t.now().Before(limit.Until) {
-		delete(b.paused, budget)
-		return nil
-	}
-	out := *limit
-	return &out
-}
-
 func (t *transport) pause(budget string, limit *RateLimitError) {
 	b := t.budgets
 	b.mu.Lock()
@@ -336,7 +329,7 @@ func (t *transport) PausedUntil() (time.Time, bool) {
 	t.mu.Unlock()
 	var until time.Time
 	for _, k := range used {
-		if l := t.pausedFor(k); l != nil && l.Until.After(until) {
+		if l := t.budgets.limited(k, "", t.now()); l != nil && l.Until.After(until) {
 			until = l.Until
 		}
 	}

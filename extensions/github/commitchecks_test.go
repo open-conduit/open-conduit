@@ -2,6 +2,7 @@ package github_test
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -418,3 +419,90 @@ func TestProgressCountsChecksThatWereNotReadFor(t *testing.T) {
 	w.finish(run, "test", "success")
 	w.want("failed")
 }
+
+// scan asks entry i for one page of a scan.
+func (w *watched) scan(i int, scan extension.Scan) extension.Snapshot {
+	w.t.Helper()
+	scan.Source = w.sources[i]
+	page, err := w.entries[i].Reconcile(context.Background(), scan)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return page
+}
+
+// When little of the allowance is left the scans wait, and what is left goes
+// to webhooks (#1598).
+func TestScansLeaveTheLastOfTheAllowanceToWebhooks(t *testing.T) {
+	w := newWatched(t)
+	reset := w.clock().Add(30 * time.Minute).Truncate(time.Second)
+	counter := &githubtest.Counter{Limit: 5000, Used: 1000, Reset: reset}
+	w.fake.CountRequests(counter)
+	first := w.scan(0, extension.Scan{})
+	if !first.NotBefore.IsZero() {
+		t.Fatalf("a scan waited with 4,000 requests left: %+v", first)
+	}
+	counter.Used = 4750 // 250 left, which is what 15 minutes are left alone for
+	run := w.start("ci", "build")
+	w.finish(run, "build", "success")
+	w.want("passed")
+
+	made := len(w.fake.Requests())
+	next := extension.Scan{ScanID: first.ScanID, Cursor: first.NextCursor}
+	put := w.scan(0, next)
+	if wait := reset.Sub(put.NotBefore); wait < 14*time.Minute || wait > 15*time.Minute {
+		t.Fatalf("the scan waits until %s before the counter starts again", wait)
+	}
+	if put.ScanID != next.ScanID || put.NextCursor != next.Cursor || put.Complete || len(put.Observations) != 0 {
+		t.Fatalf("a page put off: %+v", put)
+	}
+	if fresh := w.scan(1, extension.Scan{}); fresh.NotBefore.IsZero() || fresh.ScanID == "" {
+		t.Fatalf("another entry on the token didn't wait: %+v", fresh)
+	}
+	if n := len(w.fake.Requests()) - made; n != 0 {
+		t.Fatalf("%d requests for scans that wait", n)
+	}
+	w.wait(put.NotBefore.Sub(w.clock()))
+	if page := w.scan(0, next); !page.NotBefore.IsZero() || page.NextCursor == next.Cursor {
+		t.Fatalf("the scan didn't go on when it said: %+v", page)
+	}
+}
+
+// With none of the allowance left, a webhook that needs no read is accepted.
+func TestWebhooksThatNeedNoReadAreAcceptedWithNoAllowance(t *testing.T) {
+	w := newWatched(t)
+	reset := w.clock().Add(30 * time.Minute).Truncate(time.Second)
+	counter := &githubtest.Counter{Limit: 5000, Used: 4000, Reset: reset}
+	w.fake.CountRequests(counter)
+	run := w.start("ci", "lint", "build", "test")
+	w.finish(run, "lint", "success")
+
+	counter.Used = 5000
+	_, _ = w.entries[0].Reconcile(context.Background(), extension.Scan{Source: w.sources[0]}) // meets the limit
+	made := len(w.fake.Requests())
+	w.hook("push", w.fake.PushHook("refs/heads/main", "a", "b", "README.md"))
+	w.wait(2 * goingFor)
+	w.finish(run, "build", "success") // while test is still going
+	if n := len(w.fake.Requests()) - made; n != 0 {
+		t.Fatalf("%d requests", n)
+	}
+	if got := w.going[len(w.going)-1]; got != "2 of 3 checks finished" {
+		t.Fatalf("progress %q", got)
+	}
+
+	// The last check's result needs a read, so its webhook is refused, and
+	// the host has the scan look for it.
+	w.fake.SetJob(run, "test", "completed", "success")
+	body := w.fake.FinishedCheckHook("h1", "test", w.pr)
+	d, err := gh.VerifyDelivery(secret, githubtest.Sign(secret, "check_run", "d-last", body), body, w.clock())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limit *gh.RateLimitError
+	if _, err := w.entries[0].Push(context.Background(), w.sources[0], d); !errors.As(err, &limit) || !limit.Until.Equal(reset) {
+		t.Fatalf("the last check, with nothing to read it with: %v", err)
+	}
+}
+
+// goingFor is longer than a commit goes without being read again.
+const goingFor = time.Minute

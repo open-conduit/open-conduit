@@ -1100,6 +1100,15 @@ func (x *Extension) manageHooks(ctx context.Context) error {
 		if !due && !check {
 			continue
 		}
+		if check {
+			// Whether the hook still stands can wait for the allowance.
+			if at := e.client.spareFrom(ctx, s.Repo); !at.IsZero() {
+				r.mu.Lock()
+				st.checked = at.Add(-hookCheckEvery)
+				r.mu.Unlock()
+				continue
+			}
+		}
 		// A standing hook is compared too: its secret may have been
 		// rotated, or the hook disabled or edited, since it was written.
 		next := &hook{url: target, id: was.id, written: was.written, code: "ok"}

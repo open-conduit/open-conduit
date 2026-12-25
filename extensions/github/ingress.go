@@ -598,9 +598,11 @@ func (g *Ingress) horizon(start time.Time, checkpoint string) time.Time {
 // repository's open items and recent activity, not its history. Older closed
 // items and comments age out as generic absence, which carries no meaning.
 // GitHub has no snapshot token: Complete certifies that every listing was
-// read to its end within this generation; rate limits and failed reads return
-// errors so no false absence is inferred. One item that can't be read is
-// named in the page's Unread instead, and the rest are observed.
+// read to its end within this generation; failed reads return errors so no
+// false absence is inferred. One item that can't be read is named in the
+// page's Unread instead, and the rest are observed. While GitHub limits the
+// connection, or little of its allowance is left (allowance.spare), the page
+// is put off until there is more.
 func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension.Snapshot, error) {
 	if err := g.checkSource(scan.Source); err != nil {
 		return extension.Snapshot{}, err
@@ -620,6 +622,12 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 		if c, ok = g.parseCursor(scan.Cursor); !ok {
 			return extension.Snapshot{ScanID: id}, nil
 		}
+	}
+	later := func(at time.Time) (extension.Snapshot, error) {
+		return extension.Snapshot{ScanID: id, NextCursor: scan.Cursor, NotBefore: at.UTC()}, nil
+	}
+	if at := g.c.spareFrom(ctx, g.s.Repo); !at.IsZero() {
+		return later(at)
 	}
 	g.mu.Lock()
 	if scan.ScanID == "" {
@@ -648,6 +656,10 @@ func (g *Ingress) Reconcile(ctx context.Context, scan extension.Scan) (extension
 	}
 	n.refused = g.refused
 	snap, err := g.scanPage(ctx, n, c, horizon)
+	var limit *RateLimitError
+	if errors.As(err, &limit) {
+		return later(limit.Until)
+	}
 	if err != nil {
 		return extension.Snapshot{}, scanFailure(err)
 	}
@@ -963,17 +975,13 @@ func (g *Ingress) commentsPage(ctx context.Context, n *normalizer, c cursor, hor
 }
 
 // scanFailure authors a failed page's cause, so the host records what GitHub
-// said (a rate limit, an HTTP status and GitHub's message) rather than an
-// unauthored failure. Both carry only GitHub's own message field, never the
-// request or credentials. The cause stays reachable with errors.As; other
-// errors stay unauthored and reach the extension's log.
+// said (an HTTP status and GitHub's message) rather than an unauthored
+// failure. It carries only GitHub's own message field, never the request or
+// credentials. The cause stays reachable with errors.As; other errors stay
+// unauthored and reach the extension's log.
 func scanFailure(err error) error {
-	var limit *RateLimitError
 	var status *StatusError
-	switch {
-	case errors.As(err, &limit):
-		return authoredScanError{&extension.OperationError{Code: "rate_limited", Message: limit.Error()}, err}
-	case errors.As(err, &status):
+	if errors.As(err, &status) {
 		return authoredScanError{&extension.OperationError{Code: "http_" + strconv.Itoa(status.Status), Message: status.Error()}, err}
 	}
 	return err

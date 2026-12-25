@@ -563,7 +563,7 @@ func (c *Client) openFetch(ctx context.Context, repos []string, link FetchLink, 
 		// A fetch skips the transport (its redirects leave GitHub), so an
 		// API link checks the budget it would spend here.
 		if link.URL.Host == c.tr.apiHost {
-			if limit := c.tr.pausedFor(c.tr.budgets.of(tokenDigest(tok))); limit != nil {
+			if limit := c.tr.budgets.limited(c.tr.budgets.of(tokenDigest(tok)), endpoint(link.URL), c.now()); limit != nil {
 				revoke()
 				return nil, nil, limit
 			}

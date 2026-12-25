@@ -541,6 +541,17 @@ func (c *Client) budget(ctx context.Context, repo string) (string, error) {
 	return c.tr.budgets.of(tokenDigest(tok)), nil
 }
 
+// spareFrom is when the daemon may next read repo for itself, zero for now: it
+// waits while GitHub limits the reader or little of its allowance is left. A
+// credential that can't be read is left for the read to report.
+func (c *Client) spareFrom(ctx context.Context, repo string) time.Time {
+	budget, err := c.budget(ctx, repo)
+	if err != nil {
+		return time.Time{}
+	}
+	return c.tr.budgets.spareFrom(budget, c.now())
+}
+
 // PausedUntil reports an active rate-limit pause.
 func (c *Client) PausedUntil() (time.Time, bool) { return c.tr.PausedUntil() }
 

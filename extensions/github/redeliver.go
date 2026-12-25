@@ -224,6 +224,12 @@ func (x *Extension) recoverDeliveries(ctx context.Context, public string) {
 			continue
 		}
 		if ctx.Err() == nil && len(rec.lost) == 0 && !x.now().Before(rec.next) {
+			if at := e.client.spareFrom(ctx, s.Repo); !at.IsZero() {
+				r.mu.Lock()
+				rec.next = at // GitHub keeps them for longer than any limit lasts
+				r.mu.Unlock()
+				continue
+			}
 			x.findLost(ctx, e, rec, public+"/"+e.name)
 		}
 	}
