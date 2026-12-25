@@ -70,7 +70,7 @@ func Schemas() []string {
 }
 
 // DeliveryLoss is the declared loss limitation of raw webhook deliveries.
-const DeliveryLoss = "Raw webhook deliveries (github.delivery, the trigger input for webhook jobs) are not replayed by reconcile: GitHub keeps no readable per-delivery history for them. The issue, pull request, comment, review and check state they carry is recovered by reconcile as canonical observations; a raw delivery missed while push is unavailable is lost."
+const DeliveryLoss = "Raw webhook deliveries (github.delivery, the trigger input for webhook jobs) are not replayed by reconcile. GitHub keeps the deliveries of a repository's own webhook for three days, and one that failed is sent again where the connection may administer the repository's webhooks; anywhere else, and to the webhook of an App or an organisation, a raw delivery missed while push is unavailable is lost. The issue, pull request, comment, review and check state deliveries carry is recovered by reconcile as canonical observations."
 
 // Families declares every emitted event family.
 func Families() []extension.EventFamily {
