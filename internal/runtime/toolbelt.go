@@ -1443,6 +1443,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			if ev.DeliveryID == "" || strings.HasPrefix(ev.Type, "core.") {
 				return extension.ErrInvalid
 			}
+			if er := checkPayload("data", ev.Data); er != nil {
+				return er
+			}
 			if ev.CorrelationKey != nil && !containsKey(w, *ev.CorrelationKey) {
 				return extension.ErrUnauthorized
 			}
@@ -1468,6 +1471,9 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 			child := *c.Child
 			if child.ScopeID != "" && child.ScopeID != w.ScopeID || child.ParentID != "" && child.ParentID != w.ID || child.State != "" && child.State != domain.WorkReady || child.Revision != 0 {
 				return extension.ErrUnauthorized
+			}
+			if er := checkPayload("context", child.Context); er != nil {
+				return er
 			}
 			if child.ID == "" {
 				seed := requestID

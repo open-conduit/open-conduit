@@ -2536,9 +2536,14 @@
             "description": "Any JSON value."
           },
           "schema": {
+            "description": "What the data is: a name with a namespace before a dot, such as operator.task.v1.",
             "type": "string"
           }
         },
+        "required": [
+          "data",
+          "schema"
+        ],
         "type": "object"
       },
       "PlanAccount": {
@@ -2855,6 +2860,7 @@
             "type": "array"
           },
           "kind": {
+            "description": "What kind of Work it is: a name with a namespace before a dot, such as manual.task.",
             "type": "string"
           },
           "parent_id": {

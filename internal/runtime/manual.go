@@ -119,8 +119,11 @@ func sameKey(a, b *domain.CorrelationKey) bool {
 // SubmitEvent accepts an operator event; duplicates return the original, and
 // a delivery ID reused for another scope, type, Work or key is ErrConflict.
 func (c *Control) SubmitEvent(ctx context.Context, m ManualEvent) (accepted domain.AcceptedEvent, added bool, err error) {
-	if m.ScopeID == "" || !validManualType(m.Type) || !validDelivery(m.DeliveryID) {
-		return accepted, false, storage.ErrInvalid
+	if m.ScopeID == "" {
+		return accepted, false, &InputError{"scope_id is required"}
+	}
+	if err = m.check(); err != nil {
+		return accepted, false, err
 	}
 	// Operator deliveries share core.manual with control actions; namespace them.
 	m.DeliveryID = "event/" + m.DeliveryID
@@ -189,8 +192,8 @@ type ManualWork struct {
 // CreateWork atomically creates ready Work, its accepted core.work.created
 // event and the explicitly bound queued input. It never launches directly.
 func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Work, created domain.AcceptedEvent, err error) {
-	if m.ScopeID == "" || m.Kind == "" || m.Binding == "" || !validDelivery(m.DeliveryID) {
-		return work, created, storage.ErrInvalid
+	if err = m.check(); err != nil {
+		return work, created, err
 	}
 	id := domain.ID("manual/" + identity("work", m.DeliveryID))
 	err = c.transact(ctx, func(tx storage.Tx) error {
@@ -212,7 +215,7 @@ func (c *Control) CreateWork(ctx context.Context, m ManualWork) (work domain.Wor
 			return e
 		}
 		if _, e := effectiveBinding(tx, m.ScopeID, m.Binding); e != nil {
-			return e
+			return boundInput(e)
 		}
 		if m.ParentID != "" {
 			parent, e := tx.Work(m.ParentID)
@@ -493,8 +496,11 @@ func (c *Control) RetryWork(ctx context.Context, workID domain.ID, expected doma
 // Wake accepts an ordinary declared event addressed to waiting Work. It reports
 // whether that event woke the active Wait; it never forces state.
 func (c *Control) Wake(ctx context.Context, workID domain.ID, expected domain.Revision, m ManualEvent) (accepted domain.AcceptedEvent, matched bool, err error) {
-	if !validManualType(m.Type) || !validDelivery(m.DeliveryID) || m.CorrelationKey == nil {
-		return accepted, false, storage.ErrInvalid
+	if err = m.check(); err != nil {
+		return accepted, false, err
+	}
+	if m.CorrelationKey == nil {
+		return accepted, false, &InputError{"correlation_key is required"}
 	}
 	m.DeliveryID = "event/" + m.DeliveryID
 	var waitID domain.ID
