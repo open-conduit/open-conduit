@@ -66,6 +66,10 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # Before GoReleaser: its action checks the signature on GoReleaser's own
+      # checksums only when cosign is already on PATH, and otherwise trusts the
+      # checksums as downloaded. The release signs its own with it later.
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
       # Pinned, and to the version ci.yml's release-snapshot job installs, so
       # that a release is built by the GoReleaser that last built this commit's
       # snapshot, not by one published since. Move the two together.
@@ -73,7 +77,20 @@ jobs:
         with:
           version: v2.20.7
           install-only: true
-      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      # The action fails on a wrong signature, but only warns when it can't
+      # download one, which is what someone who had replaced the archive and
+      # its checksums would leave. It names the directory it installs to for
+      # what it verified, so anything but goreleaser-cosign stops the release.
+      - name: Require GoReleaser's signature to have been verified
+        run: |
+          installed=$(command -v goreleaser)
+          case "$installed" in
+          "$RUNNER_TOOL_CACHE"/goreleaser-cosign/*) echo "Signature verified: $installed" ;;
+          *)
+            echo "::error::Not released: GoReleaser's signature was not verified ($installed). The GoReleaser step's log says why."
+            exit 1
+            ;;
+          esac
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
         with:
           cache-binary: false
