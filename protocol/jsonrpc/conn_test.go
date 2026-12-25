@@ -503,3 +503,69 @@ func TestAFullPipeDoesNotOutlastTheContext(t *testing.T) {
 		t.Fatal("a call withdrawn before it was written was served")
 	}
 }
+
+// TestAPanicFailsOnlyItsOwnCall: a handler that panics while it serves one
+// request answers that request with an error that says nothing of why, and
+// the connection serves the next. Whoever serves it is given the panic with
+// its stack, even when the caller has gone or, for a notification, never
+// asked for an answer.
+func TestAPanicFailsOnlyItsOwnCall(t *testing.T) {
+	started := make(chan struct{})
+	ext := func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "nil":
+			var none *jsonrpc.Options
+			return none.MaxInflight, nil
+		case "authored":
+			panic(&extension.OperationError{Code: "already_merged", Message: "password=hunter2"})
+		case "late":
+			close(started)
+			<-ctx.Done()
+			panic("too late")
+		case "note":
+			panic("unasked")
+		}
+		return "ok", nil
+	}
+	logged := make(chan string, 1)
+	host, _ := pair(t, none, ext, jsonrpc.Options{MaxInflight: 1, OnUnauthored: func(method string, err error) { logged <- method + ": " + err.Error() }})
+	ctx := context.Background()
+	said := func(method, why string) {
+		t.Helper()
+		select {
+		case got := <-logged:
+			if !strings.HasPrefix(got, method+": panic: ") || !strings.Contains(got, why) || !strings.Contains(got, "conn_test.go:") {
+				t.Fatalf("%s was logged as %q, want why and the stack", method, got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the panic serving %s was never logged", method)
+		}
+	}
+	serves := func(after string) {
+		t.Helper()
+		var out string
+		if err := host.Call(ctx, "quick", nil, &out); err != nil || out != "ok" {
+			t.Fatalf("the next call after %s: %q %v", after, out, err)
+		}
+	}
+	for method, why := range map[string]string{"nil": "nil pointer dereference", "authored": "hunter2"} {
+		if err := host.Call(ctx, method, nil, nil); protocol.ErrorCode(err) != protocol.CodeInternal || strings.Contains(err.Error(), "hunter2") {
+			t.Fatalf("%s: %v, want an internal error with no detail", method, err)
+		}
+		said(method, why)
+		serves(method)
+	}
+	if err := host.Notify("note", nil); err != nil {
+		t.Fatal(err)
+	}
+	said("note", "unasked")
+	serves("note")
+	// Last, because nothing tells the caller when a call it gave up on has
+	// let go of the one slot, so its next call could still be refused.
+	cx, cancel := context.WithCancel(ctx)
+	go func() { <-started; cancel() }()
+	if err := host.Call(cx, "late", nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled call: %v", err)
+	}
+	said("late", "too late")
+}

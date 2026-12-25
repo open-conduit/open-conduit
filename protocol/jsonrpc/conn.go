@@ -20,6 +20,8 @@
 //   - "$/cancel" cancels the peer's handler context, however closely it
 //     follows its request; the canceller returns context.Canceled at once
 //     and discards a late response;
+//   - a handler that panics fails only the message it was serving, as an
+//     unauthored error, and its stack is logged;
 //   - a peer that stops reading holds up no call past its context
 //     (protocol/pipe): a call not yet written is withdrawn, and one partly
 //     written is finished and cancelled when the peer reads again.
@@ -30,7 +32,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -90,7 +95,10 @@ type Options struct {
 	// closed the connection (for the side's own diagnostic log).
 	OnProtocolError func(error)
 	// OnUnauthored, when set, receives a handler's error that crosses as
-	// internal with no detail, so the side that failed can log why.
+	// internal with no detail, so the side that failed can log why. It also
+	// receives a handler's panic, with its stack, whether or not the peer
+	// is still there to be answered; unset, a panic goes to the standard
+	// logger, so none is ever lost.
 	OnUnauthored func(method string, err error)
 }
 
@@ -243,7 +251,7 @@ func (c *Conn) read(r io.Reader) {
 			go c.serve(ctx, cancel, m, release)
 		case m.Method != "":
 			// Other notifications are served without a reply.
-			go func() { _, _ = c.handler(context.Background(), m.Method, m.Params) }()
+			go func() { _, _ = c.handle(context.Background(), m) }()
 		case m.ID != nil:
 			c.mu.Lock()
 			ch := c.pending[string(*m.ID)]
@@ -291,6 +299,34 @@ func (c *Conn) admit(method string) (release func(), ok bool) {
 	}
 }
 
+// panicked is a handler's panic. It is unauthored and wraps nothing, so the
+// peer learns only that the call failed, even when the panic's value is an
+// error the handler could have returned.
+type panicked struct {
+	value any
+	stack []byte
+}
+
+func (p *panicked) Error() string { return fmt.Sprintf("panic: %v\n%s", p.value, p.stack) }
+
+// handle runs the handler on m. One that panics fails m alone: this process
+// serves other calls too, and theirs must not end with it.
+func (c *Conn) handle(ctx context.Context, m message) (result any, err error) {
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		result, err = nil, &panicked{value: v, stack: debug.Stack()}
+		if c.opts.OnUnauthored != nil {
+			c.opts.OnUnauthored(m.Method, err)
+		} else {
+			log.Printf("jsonrpc: %s failed: %v", m.Method, err)
+		}
+	}()
+	return c.handler(ctx, m.Method, m.Params)
+}
+
 // serve answers m. Its slot is free by the time the peer can have the answer,
 // so a peer at the bound may send its next request at once; until the
 // answer's turn to be written it keeps the slot, which is what limits the
@@ -299,7 +335,7 @@ func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, 
 	var result any
 	err := ctx.Err() // cancelled already: there is nothing to serve
 	if err == nil {
-		result, err = c.handler(ctx, m.Method, m.Params)
+		result, err = c.handle(ctx, m)
 	}
 	c.mu.Lock()
 	delete(c.cancels, string(*m.ID))
@@ -313,7 +349,8 @@ func (c *Conn) serve(ctx context.Context, cancel context.CancelFunc, m message, 
 		}
 	} else {
 		reply.Error = encodeError(err, cancelled)
-		if reply.Error.Data != nil && reply.Error.Data.Code == protocol.CodeInternal && c.opts.OnUnauthored != nil {
+		var p *panicked // logged already
+		if reply.Error.Data != nil && reply.Error.Data.Code == protocol.CodeInternal && c.opts.OnUnauthored != nil && !errors.As(err, &p) {
 			c.opts.OnUnauthored(m.Method, err)
 		}
 	}

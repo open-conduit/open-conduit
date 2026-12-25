@@ -23,7 +23,8 @@ One bad input can't stop the daemon:
 - **A slow launch** keeps its lease and holds up no other Work.
   One that does lose its lease before anything has started is launched again and uses no retry.
   Each launch step and its duration are on the run page.
-- **A panic in extension code** fails only that Event's route or that one pass, and is logged with its stack.
+- **A panic in extension code** fails only the call it was serving, such as an Event's route, an agent's operation or a background pass, and is logged with its stack.
+  One on a goroutine the extension started for itself ends that extension's process, and the daemon starts it again.
 
 ## Backup, restore and credential recovery
 
