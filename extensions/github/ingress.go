@@ -331,12 +331,15 @@ func (g *Ingress) pushChecks(ctx context.Context, n *normalizer, event string, p
 			return nil, nil
 		}
 		sha = p.SHA
-		pulls, err := g.c.pullsForCommit(ctx, g.s.Repo, sha)
-		if err != nil {
+	}
+	if len(numbers) == 0 {
+		// A status names no PR, and nor does a check whose suite isn't on the
+		// PR's own branch: CodeQL's default setup runs on refs/pull/<n>/head,
+		// and a fork's PR on the fork's branch. One of those can be the last
+		// check to finish, so the commit is asked for its PRs (#1361).
+		var err error
+		if numbers, err = n.pullsAt(ctx, sha); err != nil {
 			return nil, err
-		}
-		for _, pr := range pulls {
-			numbers = append(numbers, pr.Number)
 		}
 	}
 	sort.Ints(numbers)

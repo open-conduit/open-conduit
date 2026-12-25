@@ -218,6 +218,40 @@ func TestPushAndReconcileAgreeForEveryFamily(t *testing.T) {
 	sameIdentity(t, "status", o, scanned["pr/"+strconv.Itoa(pr)+"/checks"])
 }
 
+// GitHub names no PR on a check whose suite isn't on the PR's own branch:
+// CodeQL's default setup runs on refs/pull/<n>/head, and a fork's PR on the
+// fork's branch. When one finished last, its result reached the PR's Work only
+// with the next scan, up to reconcile_seconds later (#1361).
+func TestCheckNamingNoPullIsObservedForItsPull(t *testing.T) {
+	f := newFixture(t, "")
+	fk := f.fake
+	fk.OpenIssue("Header", "wobbles", alice, "bug")
+	pr := fk.OpenPull("Blue header", "Closes #1", "feature/blue", "sha1", alice)
+	fk.SetCheck("sha1", "Analyze (go)", "completed", "success")
+	want, ok := f.scan(t)["pr/"+strconv.Itoa(pr)+"/checks"]
+	if !ok || want.Event.Type != gh.TypeChecksPassed {
+		t.Fatalf("scan: %v %s", ok, want.Event.Type)
+	}
+	ref := "refs/pull/" + strconv.Itoa(pr) + "/head"
+	for label, d := range map[string]struct {
+		event string
+		body  []byte
+	}{
+		"suite": {"check_suite", fk.CheckSuiteHook(ref, "sha1", "success")},
+		"run":   {"check_run", fk.CheckRunHook("sha1")},
+	} {
+		sameIdentity(t, label, onlyObservation(t, f.push(t, d.event, "d-"+label, d.body)), want)
+	}
+	// The controls: a commit of no PR, and one the PR has moved on from.
+	if res := f.push(t, "check_suite", "d-main", fk.CheckSuiteHook("main", "abc123", "success")); len(res.Observations) != 0 {
+		t.Fatalf("a check of no PR's commit was observed: %+v", res.Observations)
+	}
+	fk.PushPull(pr, "sha2")
+	if res := f.push(t, "check_suite", "d-old", fk.CheckSuiteHook(ref, "sha1", "success")); len(res.Observations) != 0 {
+		t.Fatalf("a check of an old head was observed: %+v", res.Observations)
+	}
+}
+
 // A review with no body (GitHub wraps every inline comment and reply in one,
 // the agent's own replies included) is observed by neither push nor
 // reconcile: on the real sandbox (03-06) it was classified human and woke a
