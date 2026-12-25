@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var credentialURL = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/@\s]+@`)
@@ -73,6 +74,12 @@ func (p *Provider) gitEnv(ctx context.Context) []string {
 // output, never a configured credential. In a clone, whose config the agent
 // may have written, it runs distrusted.
 func (p *Provider) git(ctx context.Context, dir string, args ...string) (string, error) {
+	return p.gitBy(ctx, 0, dir, args...)
+}
+
+// gitBy is git that, with a grace, doesn't wait longer than that once ctx has
+// ended: a transport git started may outlive it and hold its output open.
+func (p *Provider) gitBy(ctx context.Context, grace time.Duration, dir string, args ...string) (string, error) {
 	pre, env := []string{"-C", dir}, p.gitEnv(ctx)
 	if p.inClone(dir) {
 		over, err := p.distrust(ctx, dir)
@@ -91,7 +98,7 @@ func (p *Provider) git(ctx context.Context, dir string, args ...string) (string,
 		}
 	}
 	cmd := exec.CommandContext(ctx, p.o.Git, append(pre, args...)...)
-	cmd.Env = env
+	cmd.Env, cmd.WaitDelay = env, grace
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", newGitError(ctx, args[0], string(out), err, env)
@@ -547,6 +554,21 @@ func (p *Provider) head(ctx context.Context, dir string) string {
 // repository without the remote branch is compared with its own base
 // branch. It is empty when git can't say.
 func (p *Provider) snapshot(ctx context.Context, dir, remote, base string) string {
+	ref := p.baseRef(ctx, dir, remote, base)
+	if ref == "" {
+		return ""
+	}
+	at, err := p.git(ctx, dir, "merge-base", "HEAD", ref)
+	if err != nil {
+		return ""
+	}
+	return at
+}
+
+// baseRef is the ref the work tree at dir has of the base branch: the
+// remote's as it was last fetched, or its own without one. It is empty when
+// there is neither or git can't say.
+func (p *Provider) baseRef(ctx context.Context, dir, remote, base string) string {
 	if base == "" {
 		return ""
 	}
@@ -554,14 +576,36 @@ func (p *Provider) snapshot(ctx context.Context, dir, remote, base string) strin
 		if has, err := p.refExists(ctx, dir, ref); err != nil {
 			return ""
 		} else if has {
-			at, err := p.git(ctx, dir, "merge-base", "HEAD", ref)
-			if err != nil {
-				return ""
-			}
-			return at
+			return ref
 		}
 	}
 	return ""
+}
+
+// latest is the newest version upstream for a work tree at dir that holds
+// snapshot (extension.Resource.Latest): the commit newest, or snapshot itself
+// when the work tree contains that. It is empty when git can't say.
+func (p *Provider) latest(ctx context.Context, dir, snapshot, newest string) string {
+	if snapshot == "" || newest == "" || newest == snapshot {
+		return newest
+	}
+	// A commit git doesn't have is one the work tree doesn't contain.
+	if _, err := p.git(ctx, dir, "merge-base", "--is-ancestor", newest, "HEAD"); err == nil {
+		return snapshot
+	} else if !answered(err) {
+		return ""
+	}
+	return newest
+}
+
+// fetched is latest for a base branch that has just been fetched.
+func (p *Provider) fetched(ctx context.Context, dir, remote, base, snapshot string) string {
+	ref := p.baseRef(ctx, dir, remote, base)
+	if ref == "" || snapshot == "" {
+		return ""
+	}
+	newest, _ := p.git(ctx, dir, "rev-parse", "--verify", "-q", ref+"^{commit}")
+	return p.latest(ctx, dir, snapshot, newest)
 }
 
 // gitDir is a work tree's own git directory, where the setup stamp lives out

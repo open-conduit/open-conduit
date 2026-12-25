@@ -991,10 +991,16 @@ type Resource struct {
 	// that was another (extension.Resource.Snapshot and MovedFrom).
 	Snapshot  string `json:"snapshot,omitempty"`
 	MovedFrom string `json:"moved_from,omitempty"`
+	// Latest is the newest version upstream, from a provider that has just
+	// been there or found out by the host; LatestTold the host's, that the
+	// Work's earlier turns were told of it (extension.Resource.Latest and
+	// LatestTold).
+	Latest     string `json:"latest,omitempty"`
+	LatestTold bool   `json:"latest_told,omitempty"`
 }
 
 func FromResource(r extension.Resource) Resource {
-	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom}
+	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold}
 	if r.Sandbox != nil {
 		n := FromSandboxNeeds(*r.Sandbox)
 		out.Sandbox = &n
@@ -1002,7 +1008,7 @@ func FromResource(r extension.Resource) Resource {
 	return out
 }
 func (r Resource) Extension() extension.Resource {
-	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom}
+	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold}
 	if r.Sandbox != nil {
 		n := r.Sandbox.Extension()
 		out.Sandbox = &n

@@ -281,8 +281,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 	var site string
 	var siteFiles map[string]string
 	var layer map[string]string
-	var remade bool
-	var lost, moved string
+	var held extension.Resource
 	if r.Context.Resources != nil {
 		if cfg.Dir != "" {
 			return e.preset(ctx, rn, "invalid_config", "codex dir conflicts with the binding's workspace")
@@ -311,9 +310,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		case err != nil || res.Dir == "":
 			return e.preset(ctx, rn, "workspace_unavailable", unavailable(err))
 		}
-		workdir, layer, remade = res.Dir, res.Env, res.Remade
+		workdir, layer, held = res.Dir, res.Env, res
 		site, siteFiles = res.Site, res.Files
-		lost, moved = res.RemadeNote, res.MovedNote()
 	} else if workdir != "" {
 		if info, err := os.Stat(workdir); err != nil || !info.IsDir() {
 			return e.preset(ctx, rn, "workspace_unavailable", "the binding's dir is not there")
@@ -415,11 +413,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest) (extensio
 		inputs = extension.MergeInputs(inputs, rec.Taken)
 	}
 	args, text := body(kind, expand(cfg.Args, r.Work), rec.Handoff, RenderEvents(inputs))
-	if remade {
-		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
+	if held.Remade {
+		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))
 	}
-	if moved != "" {
-		text = strings.TrimSpace(text + "\n\n" + moved)
+	for _, note := range []string{held.MovedNote(), held.LatestNote(thread != "")} {
+		text = strings.TrimSpace(text + "\n\n" + note)
 	}
 	additions := projectAdditions(workdir, cfg.Playbook)
 	if site != "" {

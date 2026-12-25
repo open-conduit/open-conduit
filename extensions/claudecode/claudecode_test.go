@@ -916,17 +916,19 @@ type fakeResources struct {
 	acquired []extension.ResourceRequest
 	looked   []string
 	remade   bool
-	// at and from are the Snapshot and MovedFrom the host gives.
-	at, from string
+	// at, from, latest and told are the Snapshot, MovedFrom, Latest and
+	// LatestTold the host gives.
+	at, from, latest string
+	told             bool
 }
 
 func (f *fakeResources) Acquire(_ context.Context, r extension.ResourceRequest) (extension.Resource, error) {
 	f.acquired = append(f.acquired, r)
-	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Remade: f.remade, RemadeNote: "Unsaved drafts are gone.", Snapshot: f.at, MovedFrom: f.from, Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
+	return extension.Resource{Kind: "git", Ref: "lease-1", Dir: f.dir, Remade: f.remade, RemadeNote: "Unsaved drafts are gone.", Snapshot: f.at, MovedFrom: f.from, Latest: f.latest, LatestTold: f.told, Env: map[string]string{"FROM_WORKSPACE": "1", "OS_TOKEN": "forged"}, Data: domain.Payload{Schema: "open-conduit.git.workspace.v1", Data: json.RawMessage(`{"branch":"agent/issue-12"}`)}}, nil
 }
 func (f *fakeResources) Lookup(_ context.Context, ref string) (extension.Resource, error) {
 	f.looked = append(f.looked, ref)
-	return extension.Resource{Kind: "git", Ref: ref, Dir: f.dir, Snapshot: f.at, MovedFrom: f.from}, nil
+	return extension.Resource{Kind: "git", Ref: ref, Dir: f.dir, Snapshot: f.at, MovedFrom: f.from, Latest: f.latest, LatestTold: f.told}, nil
 }
 
 // TestToldItsWorkspaceMoved: a turn whose workspace holds another version
@@ -966,6 +968,43 @@ func TestToldItsWorkspaceMoved(t *testing.T) {
 		told := strings.Contains(p[i], "## Your workspace is at another version") && strings.Contains(p[i], "`v2`") && strings.Contains(p[i], "`v1`")
 		if told != want {
 			t.Errorf("turn %d told %v, want %v:\n%s", i+1, told, want, p[i])
+		}
+	}
+}
+
+// TestToldOfANewerVersion: a turn is told there is a newer version upstream
+// than its workspace holds, once: a session that carries on isn't told again,
+// and one that starts afresh is, since it never heard. A workspace at the
+// newest version is told nothing.
+func TestToldOfANewerVersion(t *testing.T) {
+	h := newHarness(t)
+	h.mode("review")
+	e := h.executor()
+	res := &fakeResources{dir: filepath.Join(h.root, "worktree"), at: "v1", latest: "v1"}
+	if err := os.MkdirAll(res.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i, turn := range []struct {
+		work, latest string
+		told, want   bool
+	}{
+		{"work/w", "v1", false, false},
+		{"work/w", "v2", false, true},
+		{"work/w", "v2", true, false},
+		{"work/w", "v3", false, true},
+		{"work/other", "v3", true, true},
+	} {
+		res.latest, res.told = turn.latest, turn.told
+		r, _ := h.request(turn.work, "exec-"+strconv.Itoa(i), 1, nil)
+		r.Context.Resources = res
+		h.run(e, r)
+		p := h.prompts()
+		if len(p) != i+1 {
+			t.Fatalf("%d prompts after turn %d", len(p), i+1)
+		}
+		said := strings.Contains(p[i], "## There is a newer version upstream than in your workspace") && strings.Contains(p[i], "`"+turn.latest+"`") && strings.Contains(p[i], "`v1`")
+		if said != turn.want {
+			t.Errorf("turn %d told %v, want %v:\n%s", i+1, said, turn.want, p[i])
 		}
 	}
 }

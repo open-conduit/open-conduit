@@ -372,14 +372,14 @@ func TestDaemonClaudeCodeContinuityKill(t *testing.T) {
 	}
 }
 
-// TestDaemonTellsAgentItsWorkspaceMoved: the version a workspace holds goes
-// from the git package through the host to the agent. A turn that starts at
-// another version than the last one is told both, and its run's history says
-// so; one that starts at the same version is told nothing.
-func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
+// workspaceTurns starts a daemon whose Claude Code binding has the git package
+// give each turn a workspace in mode. turn runs the Work's nth turn, and
+// returns what the agent was told and the run's line on its workspace. other
+// is another clone of the repository, to push to it from.
+func workspaceTurns(t *testing.T, mode string) (turn func(n int) (prompt, summary string), other string) {
+	t.Helper()
 	d := newDrill(t)
 	checkout := workspaceRepo(t, d.root)
-	other := filepath.Join(d.root, "other")
 	binary := filepath.Join(d.root, "claude")
 	if err := os.WriteFile(binary, []byte(daemonClaude), 0o755); err != nil {
 		t.Fatal(err)
@@ -389,19 +389,15 @@ func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	binding := cfg["scopes"].([]any)[0].(map[string]any)["bindings"].([]any)[0].(map[string]any)
-	// Each turn gets a workspace of its own at the latest version, so what a
-	// turn starts with never waits for the last one's to be released.
-	binding["config"].(map[string]any)["workspace_mode"] = "fresh"
+	binding["config"].(map[string]any)["workspace_mode"] = mode
 	binding["resource"] = map[string]any{"provider": "git", "config": map[string]any{"checkout": checkout}}
 	raw, _ := json.Marshal(cfg)
 	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	d.start("")
-	// turn runs one turn and returns what the agent was told and the run's
-	// line on its workspace.
 	heard := 0
-	turn := func(n int) (prompt, summary string) {
+	return func(n int) (prompt, summary string) {
 		t.Helper()
 		id := "turn-" + strconv.Itoa(n)
 		if _, err := d.c.SubmitEvent(context.Background(), client.EventRequest{ScopeID: "drill", Type: "agent.turn", DeliveryID: id, CorrelationKey: &client.Key{Source: "drill", ExternalID: "one"}}, "submit-"+id); err != nil {
@@ -427,7 +423,29 @@ func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
 		said := readFile(t, filepath.Join(d.root, "stdin"))
 		prompt, heard = said[heard:], len(said)
 		return prompt, run.Workspace.Summary
+	}, filepath.Join(d.root, "other")
+}
+
+// push commits body to the repository's base branch from another clone of it,
+// and returns the commit.
+func push(t *testing.T, other, body string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(other, "a.txt"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
 	}
+	gitCmd(t, other, "commit", "-qam", body)
+	gitCmd(t, other, "push", "-q", "origin", "HEAD:main")
+	return gitCmd(t, other, "rev-parse", "HEAD")
+}
+
+// TestDaemonTellsAgentItsWorkspaceMoved: the version a workspace holds goes
+// from the git package through the host to the agent. A turn that starts at
+// another version than the last one is told both, and its run's history says
+// so; one that starts at the same version is told nothing.
+func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
+	// Each turn gets a workspace of its own at the latest version, so what a
+	// turn starts with never waits for the last one's to be released.
+	turn, other := workspaceTurns(t, "fresh")
 	const told = "Your workspace is at another version"
 	first := gitCmd(t, other, "rev-parse", "HEAD")
 	for n := 1; n <= 2; n++ {
@@ -435,12 +453,7 @@ func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
 			t.Fatalf("turn %d was told its workspace moved: %s\n%s", n, summary, prompt)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(other, "a.txt"), []byte("v3"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	gitCmd(t, other, "commit", "-qam", "three")
-	gitCmd(t, other, "push", "-q", "origin", "HEAD:main")
-	next := gitCmd(t, other, "rev-parse", "HEAD")
+	next := push(t, other, "v3")
 	prompt, summary := turn(3)
 	if !strings.Contains(prompt, told) || !strings.Contains(prompt, "`"+next+"`") || !strings.Contains(prompt, "`"+first+"`") {
 		t.Fatalf("turn 3 wasn't told it moved from %s to %s (%s):\n%s", first, next, summary, prompt)
@@ -450,5 +463,30 @@ func TestDaemonTellsAgentItsWorkspaceMoved(t *testing.T) {
 	}
 	if prompt, _ := turn(4); strings.Contains(prompt, told) {
 		t.Fatalf("turn 4 was told again:\n%s", prompt)
+	}
+}
+
+// TestDaemonTellsAgentOfANewerVersion: a turn in a workspace the Work keeps is
+// told once when the repository has moved on, though nothing fetched it, and
+// its run's history says so on every turn that starts behind.
+func TestDaemonTellsAgentOfANewerVersion(t *testing.T) {
+	turn, other := workspaceTurns(t, "work")
+	const told, noted = "There is a newer version upstream", "a newer upstream version is "
+	first := gitCmd(t, other, "rev-parse", "HEAD")
+	if prompt, summary := turn(1); strings.Contains(prompt, told) || strings.Contains(summary, noted) {
+		t.Fatalf("turn 1 was told of a newer version: %s\n%s", summary, prompt)
+	}
+	n := 1
+	for _, body := range []string{"v3", "v4"} {
+		next := push(t, other, body)
+		n++
+		prompt, summary := turn(n)
+		if !strings.Contains(prompt, told) || !strings.Contains(prompt, "`"+next+"`") || !strings.Contains(prompt, "`"+first+"`") || !strings.Contains(summary, noted+next) {
+			t.Fatalf("turn %d wasn't told of %s, newer than its %s (%s):\n%s", n, next, first, summary, prompt)
+		}
+		n++
+		if prompt, summary = turn(n); strings.Contains(prompt, told) || !strings.Contains(summary, noted+next) {
+			t.Fatalf("turn %d was told again, or its history (%s) doesn't say it was behind:\n%s", n, summary, prompt)
+		}
 	}
 }

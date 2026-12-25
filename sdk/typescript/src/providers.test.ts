@@ -71,6 +71,10 @@ type ResourceBreaks = {
   refreshesAnyones?: boolean;
   /** Says there is a newer version, and nothing of how to get it. */
   silentRefresh?: boolean;
+  /** Says the version it holds is the newest when the host only looks. */
+  blindLook?: boolean;
+  /** Refuses the host a look. */
+  refusesLook?: boolean;
 };
 
 interface Lease {
@@ -167,8 +171,13 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
       }
       throw new ProtocolError(Code.ResourceNotFound, "no such lease");
     },
-    refresh: (r) => {
+    refresh: async (r) => {
       const latest = `v2${r.hostEnv.CHANNEL ?? ""}`;
+      if (r.look) {
+        if (breaks.refusesLook) throw new Error("ask me properly");
+        if (r.site) await r.site.run({ argv: ["newest"] });
+        return { latest: breaks.blindLook ? "v1" : latest };
+      }
       if (r.config.remote)
         throw new OperationError("offline", "the archive is closed");
       if (r.ref === "") return { snapshot: latest, latest };
@@ -321,6 +330,11 @@ test("providers that break the lease contract fail the check", async () => {
       /refresh of a lease by another Work: answered/,
     ],
     [{ silentRefresh: true }, /doesn't say how to bring the newer version in/],
+    [
+      { blindLook: true },
+      /refresh with look says the newest version is "v1", and without it "v2"/,
+    ],
+    [{ refusesLook: true }, /refresh with look: /],
   ];
   for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));
@@ -446,6 +460,18 @@ test("an acquisition at a site runs its commands there, under its call", async (
   assert.deepEqual(ran, [
     { site: "m1", argv: ["mkdir", "-p", `/ws/${got.resource.ref}`] },
   ]);
+  // A look is given the launch's site too, under a call of its own.
+  assert.deepEqual(
+    await h
+      .resourceProvider("mem")
+      .refresh(
+        owner,
+        { remote: true },
+        { ref: got.resource.ref, look: true, site: "m2" },
+      ),
+    { latest: "v2" },
+  );
+  assert.deepEqual(ran.at(-1), { site: "m2", argv: ["newest"] });
   // Later, a site the host resolves for the type, with no call.
   let reached: Promise<unknown> | undefined;
   const resolving = await testHost(

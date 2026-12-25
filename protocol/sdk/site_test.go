@@ -52,6 +52,15 @@ func (p *siteProvider) Acquire(ctx context.Context, a extension.ResourceAcquisit
 	return extension.Resource{Ref: string(res.Stdout), Site: a.Site.ID()}, nil
 }
 
+// Refresh looks for the newest version at the site it is given.
+func (*siteProvider) Refresh(ctx context.Context, r extension.ResourceRefresh) (extension.ResourceVersion, error) {
+	if !r.Look || r.Site == nil {
+		return extension.ResourceVersion{Next: "ask as a run launches"}, nil
+	}
+	res, err := r.Site.Run(ctx, extension.SiteCommand{Argv: []string{"newest", r.Ref}})
+	return extension.ResourceVersion{Latest: string(res.Stdout) + " at " + r.Site.ID()}, err
+}
+
 // TestSitesOverTheWire: a provider declared with sites gets its
 // acquisition's site, whose commands cross as site.run quoting the
 // host's call, and resolves later sites through the host by ID; config
@@ -91,6 +100,17 @@ func TestSitesOverTheWire(t *testing.T) {
 	if len(runs) != 2 || runs[0].Call != "c1" || runs[0].Site != "pod/a" || runs[0].Type != "chat-ws" || runs[0].Command.Argv[0] != "make" ||
 		runs[1].Call != "" || runs[1].Site != "pod/b" || runs[1].Command.Argv[0] != "rm" {
 		t.Fatalf("site.run calls %+v", runs)
+	}
+	// A look at a site crosses the same way, under its own call.
+	var v protocol.ResourceVersion
+	if err := host.Call(ctx, "provider.refresh", protocol.ProviderRefreshParams{Type: "chat-ws", Ref: "r1", Look: true, Site: &protocol.AcquireSite{ID: "pod/a", Call: "c2"}}, &v); err != nil || v.Latest != "made at pod/a" {
+		t.Fatalf("a look at a site: %+v %v", v, err)
+	}
+	if len(runs) != 3 || runs[2].Call != "c2" || runs[2].Site != "pod/a" || strings.Join(runs[2].Command.Argv, " ") != "newest r1" {
+		t.Fatalf("site.run calls %+v", runs)
+	}
+	if err := host.Call(ctx, "provider.refresh", protocol.ProviderRefreshParams{Type: "chat-ws", Ref: "r1"}, &v); err != nil || v.Next != "ask as a run launches" {
+		t.Fatalf("a refresh an agent asked for: %+v %v", v, err)
 	}
 	// Without a site, the provider is given none.
 	if err := host.Call(ctx, "provider.acquire", protocol.ProviderAcquireParams{Type: "chat-ws"}, &out); err != nil || out.Resource.Ref != "on-host" {

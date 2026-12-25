@@ -224,8 +224,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	// reads the files the turn needs from it.
 	var site string
 	var siteFiles map[string]string
-	var remade bool
-	var lost, moved string
+	var held extension.Resource
 	if cfg.Dir != "" && r.Context.Resources != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "a binding with a resource cannot also set dir; remove one", nil)
 	}
@@ -253,8 +252,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		case err != nil || res.Dir == "":
 			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil)
 		}
-		workdir, layer, site, siteFiles, remade = res.Dir, res.Env, res.Site, res.Files, res.Remade
-		lost, moved = res.RemadeNote, res.MovedNote()
+		workdir, layer, site, siteFiles, held = res.Dir, res.Env, res.Site, res.Files, res
 	} else if err = os.MkdirAll(workdir, 0o700); err != nil {
 		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
 	}
@@ -326,11 +324,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if site != "" {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
-	if remade {
-		text = strings.TrimSpace(text + "\n\n" + remadeNote(lost))
+	if held.Remade {
+		text = strings.TrimSpace(text + "\n\n" + remadeNote(held.RemadeNote))
 	}
-	if moved != "" {
-		text = strings.TrimSpace(text + "\n\n" + moved)
+	for _, note := range []string{held.MovedNote(), held.LatestNote(d.Resume)} {
+		text = strings.TrimSpace(text + "\n\n" + note)
 	}
 	text = withAdditions(text, additions)
 	first := prompt(cfg.Playbook, args, text)

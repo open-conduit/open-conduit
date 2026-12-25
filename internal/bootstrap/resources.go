@@ -139,12 +139,35 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 		}
 	}
 	owner := extension.ResourceOwner{ScopeID: state.ScopeID, WorkID: state.WorkID, ExecutionID: state.ExecutionID}
+	hostEnv := resourceEnv(desc.PassEnv, os.LookupEnv)
+	refresher, _ := p.(extension.ResourceRefresher)
 	p = answeringProvider{p, func(ctx context.Context, o extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 		return d.ownerStatus(ctx, d.current.Load(), o)
 	}}
-	broker := extension.BindResourcesAt(p, owner, domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}, resourceEnv(desc.PassEnv, os.LookupEnv), site)
-	return phasedResources{d.rememberedResources(broker, state.WorkID, *desc.Declared()), runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
+	config := domain.Payload{Schema: ResourceConfigSchema, Data: append([]byte(nil), desc.Config...)}
+	remembered := d.rememberedResources(extension.BindResourcesAt(p, owner, config, hostEnv, site), state.WorkID, *desc.Declared())
+	if refresher != nil {
+		remembered.look = func(ctx context.Context, ref string) string {
+			ctx, cancel := context.WithTimeout(ctx, lookTimeout)
+			defer cancel()
+			v, err := refresher.Refresh(ctx, extension.ResourceRefresh{Owner: owner, Config: config, HostEnv: hostEnv, Ref: ref, Look: true, Site: site})
+			why := v.Next
+			if err != nil {
+				why = err.Error()
+			}
+			if v.Latest == "" && !errors.Is(err, extension.ErrUnsupported) {
+				d.log.Info("couldn't look for a newer version of a run's resource", "provider", desc.Provider, "work", state.WorkID, "error", why)
+			}
+			return v.Latest
+		}
+	}
+	return phasedResources{remembered, runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
 }
+
+// lookTimeout is how long a launch waits to hear whether its resource is at
+// the newest version (extension.ResourceRefresh.Look). It is longer than a
+// provider's own bound should be, so the provider can say why it couldn't.
+const lookTimeout = 10 * time.Second
 
 // answeringProvider gives each acquisition the host's word on the other
 // owners the provider knows (extension.ResourceAcquisition.Status).
@@ -183,18 +206,18 @@ func resourceEnv(names []string, lookup func(string) (string, bool)) map[string]
 const remadeSummary = "made again: the one earlier turns used was lost"
 
 // rememberedResources tells the executor when a resource the Work had
-// before was made again (extension.Resource.Remade), and when it holds
-// another version than the Work's last turn started with (MovedFrom). A
-// provider's own record is on the host, so only the shared store can say the
-// Work had one.
-func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID, of extension.BindingResource) extension.ResourceBroker {
-	return rememberedResources{b, func(ctx context.Context, res extension.Resource) (news runtime.ResourceNews, err error) {
+// before was made again (extension.Resource.Remade), when it holds another
+// version than the Work's last turn started with (MovedFrom), and whether the
+// Work was told of the newest version upstream (LatestTold). A provider's own
+// record is on the host, so only the shared store can say the Work had one.
+func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID, of extension.BindingResource) rememberedResources {
+	return rememberedResources{ResourceBroker: b, acquired: func(ctx context.Context, res extension.Resource) (news runtime.ResourceNews, err error) {
 		err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
-			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot})
+			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot, Latest: res.Latest})
 			return err
 		})
 		return news, err
-	}, func(err error) {
+	}, refused: func(err error) {
 		d.log.Warn("ignored the version a resource provider named", "provider", of.Provider, "work", work, "error", err.Error())
 	}}
 }
@@ -202,28 +225,44 @@ func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID,
 type rememberedResources struct {
 	extension.ResourceBroker
 	acquired func(context.Context, extension.Resource) (runtime.ResourceNews, error)
-	// refused hears of a Snapshot the host won't keep.
+	// refused hears of a Snapshot or Latest the host won't keep.
 	refused func(error)
+	// look asks the provider for the newest version upstream of the resource
+	// ref names, "" when it can't say. It is nil for a provider that has no
+	// way to look.
+	look func(ctx context.Context, ref string) string
 }
 
 func (r rememberedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
 	res, err := r.ResourceBroker.Acquire(ctx, req)
-	return r.remember(ctx, res, err)
+	return r.remember(ctx, res, err, req.Step)
 }
 
 func (r rememberedResources) Lookup(ctx context.Context, ref string) (extension.Resource, error) {
 	res, err := r.ResourceBroker.Lookup(ctx, ref)
 	res.Created = false
-	return r.remember(ctx, res, err)
+	return r.remember(ctx, res, err, nil)
 }
 
-func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error) (extension.Resource, error) {
-	res.Remade, res.MovedFrom = false, ""
+// remember is what both ways to a resource do with it. step, when it isn't
+// nil, says what the acquisition is on.
+func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error, step func(string)) (extension.Resource, error) {
+	res.Remade, res.MovedFrom, res.LatestTold = false, "", false
+	// A resource with no version has none newer, and a run whose resource
+	// can't be used isn't told of one.
+	if err == nil && res.Ref != "" && res.Snapshot != "" && res.Latest == "" && r.look != nil {
+		if step != nil {
+			step("looking for a newer version")
+		}
+		res.Latest = r.look(ctx, res.Ref)
+	}
 	// A version the host can't keep isn't worth the run: it goes on as if
 	// the provider had named none.
-	if e := extension.CheckSnapshot(res.Snapshot); e != nil {
-		r.refused(e)
-		res.Snapshot = ""
+	for _, version := range []*string{&res.Snapshot, &res.Latest} {
+		if e := extension.CheckSnapshot(*version); e != nil {
+			r.refused(e)
+			*version = ""
+		}
 	}
 	// A resource whose setup failed was made all the same.
 	if res.Ref == "" || err != nil && !errors.Is(err, extension.ErrResourceSetup) {
@@ -233,7 +272,7 @@ func (r rememberedResources) remember(ctx context.Context, res extension.Resourc
 	if e != nil {
 		return res, errors.Join(err, e)
 	}
-	res.Remade, res.MovedFrom = news.Remade, news.MovedFrom
+	res.Remade, res.MovedFrom, res.Latest, res.LatestTold = news.Remade, news.MovedFrom, news.Latest, news.LatestTold
 	say := func(what string) {
 		if res.Summary != "" {
 			res.Summary += "; "
@@ -245,6 +284,9 @@ func (r rememberedResources) remember(ctx context.Context, res extension.Resourc
 	}
 	if res.MovedFrom != "" {
 		say("at upstream version " + res.Snapshot + ", was " + res.MovedFrom)
+	}
+	if res.Latest != "" && res.Latest != res.Snapshot {
+		say("a newer upstream version is " + res.Latest)
 	}
 	return res, err
 }
@@ -303,6 +345,15 @@ func (r phasedResources) Acquire(ctx context.Context, req extension.ResourceRequ
 	req.Step = steps.next
 	res, err := r.ResourceBroker.Acquire(ctx, req)
 	steps.finish(err)
+	end(err)
+	return res, err
+}
+
+// Lookup is a phase too: a run that carries on in its workspace waits for what
+// is there to be read, and for the look upstream (rememberedResources).
+func (r phasedResources) Lookup(ctx context.Context, ref string) (extension.Resource, error) {
+	end := r.phase("workspace")
+	res, err := r.ResourceBroker.Lookup(ctx, ref)
 	end(err)
 	return res, err
 }

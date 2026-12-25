@@ -26,9 +26,11 @@ type ResourceRefreshFixture struct {
 // published and leaves the resource alone. With no resource made, it names the
 // newest version and makes nothing. With one, it goes on naming the version
 // the resource holds, says what the newest is and how to bring it in, and
-// names that one once the owner has. Another Work can't refresh by a lease
-// that isn't its own. A host relies on it to keep what a run reads elsewhere
-// at the version its files have.
+// names that one once the owner has. A look, which a host makes as it launches
+// a run, names the same versions and leaves the resource alone too. Another
+// Work can't refresh by a lease that isn't its own. A host relies on it to keep
+// what a run reads elsewhere at the version its files have, and to tell a run
+// that there is a newer one.
 func CheckResourceRefresh(f ResourceRefreshFixture) error {
 	ctx := context.Background()
 	provider, ok := f.Provider.(extension.ResourceRefresher)
@@ -37,8 +39,9 @@ func CheckResourceRefresh(f ResourceRefreshFixture) error {
 	}
 	owner := extension.ResourceOwner{ScopeID: "conformance-scope", WorkID: "conformance-refresh", ExecutionID: "conformance-refresh-1"}
 	broker := extension.BindResourcesAt(f.Provider, owner, f.Config, nil, f.Site)
-	refresh := func(ref string) (extension.ResourceVersion, error) {
-		v, err := provider.Refresh(ctx, extension.ResourceRefresh{Owner: owner, Config: f.Config, Ref: ref})
+	ask := func(r extension.ResourceRefresh) (extension.ResourceVersion, error) {
+		r.Owner, r.Config = owner, f.Config
+		v, err := provider.Refresh(ctx, r)
 		if err != nil {
 			return v, err
 		}
@@ -49,6 +52,10 @@ func CheckResourceRefresh(f ResourceRefreshFixture) error {
 			return v, fmt.Errorf("next is %d bytes, over %d", len(v.Next), extension.MaxResourceNext)
 		}
 		return v, nil
+	}
+
+	refresh := func(ref string) (extension.ResourceVersion, error) {
+		return ask(extension.ResourceRefresh{Ref: ref})
 	}
 
 	// Nothing made yet.
@@ -76,6 +83,14 @@ func CheckResourceRefresh(f ResourceRefreshFixture) error {
 		if err != nil {
 			return extension.ResourceVersion{}, err
 		}
+		// Before the refresh, which may make the newest version known where
+		// the look has to find it out.
+		looked, lookErr := ask(extension.ResourceRefresh{Ref: res.Ref, Look: true, Site: f.Site})
+		if now, err := f.State(res); err != nil {
+			return looked, err
+		} else if now != before {
+			return looked, fmt.Errorf("the look after %s changed the resource from %q to %q", after, before, now)
+		}
 		v, err := refresh(res.Ref)
 		if err != nil {
 			return v, fmt.Errorf("refresh after %s: %v", after, err)
@@ -84,6 +99,16 @@ func CheckResourceRefresh(f ResourceRefreshFixture) error {
 			return v, err
 		} else if now != before {
 			return v, fmt.Errorf("the refresh after %s changed the resource from %q to %q", after, before, now)
+		}
+		switch {
+		case lookErr != nil && !f.Blind:
+			return v, fmt.Errorf("a look after %s: %v", after, lookErr)
+		case lookErr == nil && looked.Snapshot != "" && looked.Snapshot != v.Snapshot:
+			return v, fmt.Errorf("after %s, a look says the resource holds %q and refresh %q", after, looked.Snapshot, v.Snapshot)
+		case !f.Blind && looked.Latest != v.Latest:
+			return v, fmt.Errorf("after %s, a look says the latest is %q and refresh %q", after, looked.Latest, v.Latest)
+		case looked.Latest != "" && behind != (looked.Latest != v.Snapshot):
+			return v, fmt.Errorf("after %s, the resource holds %q and a look says the latest is %q", after, v.Snapshot, looked.Latest)
 		}
 		found, err := broker.Lookup(ctx, res.Ref)
 		if err != nil {

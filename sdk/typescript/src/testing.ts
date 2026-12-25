@@ -1476,8 +1476,8 @@ export class TestHost {
    * The extension's resource provider of type as the host reaches it over
    * the wire (extproc's remoteProvider): each call one provider.* or
    * validate request. reconcile and sweep answer the provider's
-   * provider.owner_status from status while they run, and an acquisition
-   * given a site runs its site.run there, as the host does.
+   * provider.owner_status from status while they run, and an acquisition or
+   * refresh given a site runs its site.run there, as the host does.
    */
   resourceProvider(type: string): TestResourceProvider {
     const decl = this.#ext.manifest.provides.resources?.find(
@@ -1507,13 +1507,16 @@ export class TestHost {
         config: config ?? {},
         ...(mode ? { mode } : {}),
       });
+    // The call site.run quotes at a site, for a type declared with sites.
+    const placed = (id: string | undefined): string | undefined => {
+      if (id === undefined || !decl?.sites) return undefined;
+      const siteCall = randomBytes(8).toString("hex");
+      this.#siteCalls.set(siteCall, { type, site: id });
+      return siteCall;
+    };
     return {
       acquire: async (owner, config, r = {}) => {
-        let siteCall: string | undefined;
-        if (r.site !== undefined && decl?.sites) {
-          siteCall = randomBytes(8).toString("hex");
-          this.#siteCalls.set(siteCall, { type, site: r.site });
-        }
+        const siteCall = placed(r.site);
         const stepCall = randomBytes(8).toString("hex");
         const steps: string[] = [];
         this.#stepCalls.set(stepCall, { type, steps });
@@ -1546,15 +1549,23 @@ export class TestHost {
       lookup: async (owner, ref) =>
         (await call(ResourceResult, "provider.lookup", { owner, ref }))
           .resource,
-      refresh: async (owner, config, r = {}) =>
-        call(ResourceVersion, "provider.refresh", {
-          owner,
-          config: { schema: "core.config.resource.v1", data: config ?? {} },
-          ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
-            ? { host_env: r.hostEnv }
-            : {}),
-          ...(r.ref ? { ref: r.ref } : {}),
-        }),
+      refresh: async (owner, config, r = {}) => {
+        const siteCall = placed(r.site);
+        try {
+          return await call(ResourceVersion, "provider.refresh", {
+            owner,
+            config: { schema: "core.config.resource.v1", data: config ?? {} },
+            ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
+              ? { host_env: r.hostEnv }
+              : {}),
+            ...(r.ref ? { ref: r.ref } : {}),
+            ...(r.look ? { look: true } : {}),
+            ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
+          });
+        } finally {
+          if (siteCall) this.#siteCalls.delete(siteCall);
+        }
+      },
       reconcile: (status) =>
         passes(status, (id) =>
           call(ResourceReport, "provider.reconcile", { reconcile: id }),
@@ -2801,7 +2812,7 @@ export class TestHost {
           if (at === undefined || at.type !== p.type)
             throw new ProtocolError(
               Code.Conflict,
-              "no provider.acquire in progress under that call",
+              "no provider.acquire or provider.refresh in progress under that call",
             );
           if (id !== "" && id !== at.site)
             throw new ProtocolError(
@@ -3540,11 +3551,16 @@ export interface TestResourceProvider {
     },
   ): Promise<TestAcquired>;
   lookup(owner: ResourceOwner, ref: string): Promise<Resource>;
-  /** Asks a provider with refresh for the newest version: of the lease ref, or with none made yet. */
+  /** Asks a provider with refresh for the newest version: of the lease ref, or with none made yet; with look, as the host does while a launch waits, at site when it is placed at one. */
   refresh(
     owner: ResourceOwner,
     config: unknown,
-    request?: { ref?: string; hostEnv?: Record<string, string> },
+    request?: {
+      ref?: string;
+      hostEnv?: Record<string, string>;
+      look?: boolean;
+      site?: string;
+    },
   ): Promise<ResourceVersion>;
   reconcile(status: TestStatusFn): Promise<ResourceReport>;
   sweep(status: TestStatusFn): Promise<ResourceSweepReport>;

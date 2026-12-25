@@ -156,6 +156,12 @@ export interface ResourceOut {
    * backticks. The host keeps it with the Work and never reads it.
    */
   snapshot?: string;
+  /**
+   * The newest version upstream, when the acquisition has just been there (to
+   * make the resource, say): snapshot itself when the resource holds it.
+   * Leave it out otherwise, and the host asks refresh with look.
+   */
+  latest?: string;
 }
 
 /** The trusted request a refresh receives (extension.ResourceRefresh). */
@@ -169,6 +175,17 @@ export interface ResourceRefresh<C> {
   hostEnv: Record<string, string>;
   /** The lease reference of the owner's resource, "" while it has none. */
   ref: string;
+  /**
+   * The host is asking as it launches a run, which waits, and not the agent:
+   * only say what the newest version is, as quickly as you can, and bring
+   * nothing. The host carries on without an answer after a few seconds.
+   */
+  look: boolean;
+  /**
+   * Where that launch will run, as an acquisition's site: look from there with
+   * the launch's own sign-in. Absent on the host, and when an agent asks.
+   */
+  site?: Site;
 }
 
 /**
@@ -342,8 +359,9 @@ export interface ResourceProviderSpec<S extends Type<unknown>> {
     ctx: ResourceContext,
   ) => ResourceUnsaved[] | Promise<ResourceUnsaved[]>;
   /**
-   * Finds out the newest version upstream when a run asks, for resources
-   * that have versions (manifest refresh). It answers with snapshot, the
+   * Finds out the newest version upstream when a run asks, or when the host
+   * does as it launches one (look), for resources that have versions (manifest
+   * refresh). It answers with snapshot, the
    * version the owner's resource holds now (latest itself when there is no
    * ref), latest, absent when it couldn't look, and next, which tells the
    * agent in Markdown how to bring latest in, or how to look.
@@ -535,16 +553,17 @@ export function resourceHandler<S extends Type<unknown>>(
         case "provider.refresh": {
           if (spec.refresh === undefined) break;
           const p = params(ProviderRefreshParams, raw);
-          const v = await spec.refresh(
-            {
-              type,
-              owner: p.owner,
-              config: config(p.config.data),
-              hostEnv: { ...(p.host_env ?? {}) },
-              ref: p.ref ?? "",
-            },
-            ctx,
-          );
+          const r: ResourceRefresh<Infer<S>> = {
+            type,
+            owner: p.owner,
+            config: config(p.config.data),
+            hostEnv: { ...(p.host_env ?? {}) },
+            ref: p.ref ?? "",
+            look: p.look === true,
+          };
+          if (p.site !== undefined && spec.needsSite !== undefined)
+            r.site = site(ctx, type, p.site.id, p.site.call);
+          const v = await spec.refresh(r, ctx);
           return {
             ...(v.snapshot ? { snapshot: v.snapshot } : {}),
             ...(v.latest ? { latest: v.latest } : {}),
@@ -664,6 +683,7 @@ function resourceOut(r: ResourceOut): ResourceResult["resource"] {
     ...(r.created ? { created: true } : {}),
     ...(r.remadeNote ? { remade_note: r.remadeNote } : {}),
     ...(r.snapshot ? { snapshot: r.snapshot } : {}),
+    ...(r.latest ? { latest: r.latest } : {}),
   };
 }
 

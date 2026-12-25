@@ -112,6 +112,68 @@ func TestOwnerStatusDuringAnAcquisition(t *testing.T) {
 	}
 }
 
+// A look for a newer version is given the site of the launch that waits for
+// it, under a call site.run reaches that site by only while the look lasts. A
+// provider declared without sites is given none.
+func TestLookIsGivenItsLaunchsSite(t *testing.T) {
+	m := protocol.Manifest{Protocol: []int{protocol.Version}, Name: "acme", Version: "1.0.0", Command: []string{"acme"},
+		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: "acme", Modes: []string{"work"}, Sites: true, Refresh: true}, {Type: "acme-plain", Modes: []string{"work"}, Refresh: true}}}}
+	s, err := NewService(m, Deps{Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hr, ew := io.Pipe()
+	er, hw := io.Pipe()
+	host := jsonrpc.NewConn(hr, hw, s.Handle, jsonrpc.Options{})
+	var ext *jsonrpc.Conn
+	var asked []protocol.ProviderRefreshParams
+	run := func(ctx context.Context, p protocol.ProviderRefreshParams) (out protocol.SiteResult, err error) {
+		err = ext.Call(ctx, "site.run", protocol.SiteRunParams{Type: p.Type, Call: p.Site.Call, Command: protocol.SiteCommand{Argv: []string{"newest"}}}, &out)
+		return out, err
+	}
+	ready := make(chan struct{})
+	ext = jsonrpc.NewConn(er, ew, func(ctx context.Context, _ string, raw json.RawMessage) (any, error) {
+		<-ready
+		var p protocol.ProviderRefreshParams
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		asked = append(asked, p)
+		if p.Site == nil {
+			return protocol.ResourceVersion{Next: "nowhere"}, nil
+		}
+		out, err := run(ctx, p)
+		return protocol.ResourceVersion{Latest: string(out.Stdout)}, err
+	}, jsonrpc.Options{})
+	close(ready)
+	t.Cleanup(func() { _ = host.Close(); _ = ext.Close() })
+	remote := &Remote{m: m, s: s, p: &Process{enabled: s.enabled, conn: host}}
+	ctx, at := context.Background(), &recordingSite{id: "pod/a"}
+	for typ, want := range map[string]extension.ResourceVersion{"acme": {Latest: "ok"}, "acme-plain": {Next: "nowhere"}} {
+		p, ok := remote.Provider(typ)
+		if !ok {
+			t.Fatalf("no provider %s", typ)
+		}
+		v, err := p.(extension.ResourceRefresher).Refresh(ctx, extension.ResourceRefresh{Ref: "r1", Look: true, Site: at})
+		if err != nil || v != want {
+			t.Errorf("%s: %+v %v, want %+v", typ, v, err, want)
+		}
+		last := asked[len(asked)-1]
+		if !last.Look || last.Ref != "r1" {
+			t.Errorf("%s was asked %+v", typ, last)
+		}
+		if last.Site == nil {
+			continue
+		}
+		if _, err := run(ctx, last); protocol.ErrorCode(err) != protocol.CodeConflict {
+			t.Errorf("the site was reached once the look was over: %v, want conflict", err)
+		}
+	}
+	if len(at.ran) != 1 {
+		t.Errorf("%d commands ran at the site", len(at.ran))
+	}
+}
+
 // site.run reaches only a site the host gave: an acquisition's, under its
 // call while it runs, or one the host resolves for a resource type the
 // package declares with sites. Anything else is refused.

@@ -185,6 +185,11 @@ type workResource struct {
 	// MovedFrom is the version the Work's last turn to end normally started
 	// with, when Snapshot is another: until one more has, each is told.
 	MovedFrom string `json:",omitempty"`
+	// Latest is the newest version upstream the Work was handed a resource
+	// or a refresh with (extension.Resource.Latest), and LatestTold that a
+	// turn that ended normally knew of it.
+	Latest     string `json:",omitempty"`
+	LatestTold bool   `json:",omitempty"`
 }
 
 // AcquiredResource is a resource a Work has just been handed.
@@ -195,16 +200,20 @@ type AcquiredResource struct {
 	// made it for this acquisition (extension.Resource).
 	Ref     string
 	Created bool
-	// Snapshot is the version it holds, "" when the provider named none.
-	Snapshot string
+	// Snapshot is the version it holds, "" when the provider named none, and
+	// Latest the newest the provider knows of upstream, "" for none.
+	Snapshot, Latest string
 }
 
 // ResourceNews is what a turn is to be told of the resource it was handed:
-// that it stands in for one the Work had and lost, and the version the
-// Work's last turn started with when that was another.
+// that it stands in for one the Work had and lost, the version the Work's
+// last turn started with when that was another, and the newest version
+// upstream, with whether an earlier turn was told of it.
 type ResourceNews struct {
-	Remade    bool
-	MovedFrom string
+	Remade     bool
+	MovedFrom  string
+	Latest     string
+	LatestTold bool
 }
 
 // resourceIdentity says what a binding's resource is of: its provider and
@@ -249,10 +258,11 @@ func AcquiredResourceInTx(tx storage.Tx, work domain.ID, got AcquiredResource) (
 		}
 		now.MovedFrom = had.movedFrom(now.Snapshot)
 	}
-	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom}
+	now.Latest, now.LatestTold = had.latest(now, got.Latest)
+	news := ResourceNews{Remade: now.Remade, MovedFrom: now.MovedFrom, Latest: now.Latest, LatestTold: now.LatestTold}
 	if got.Snapshot == "" {
-		// There is no version to say it moved to.
-		news.MovedFrom = ""
+		// There is no version to say it moved to, or is behind from.
+		news.MovedFrom, news.Latest, news.LatestTold = "", "", false
 	}
 	if now == had {
 		return news, nil
@@ -274,6 +284,20 @@ func (r workResource) movedFrom(snapshot string) string {
 	return from
 }
 
+// latest is the newest version upstream to record for now, which follows r,
+// and whether a turn that ended normally was told of it. When the provider
+// named none, the last one it did name is still newer than what the Work
+// holds, unless the Work has moved since.
+func (r workResource) latest(now workResource, named string) (latest string, told bool) {
+	if r.Of != now.Of {
+		return named, false
+	}
+	if named == "" && r.Snapshot == now.Snapshot {
+		named = r.Latest
+	}
+	return named, r.LatestTold && named == r.Latest
+}
+
 // WorkResourceInTx is the provider-scoped reference of the binding's resource
 // the Work last had and the version the Work is at, each "" for none.
 func WorkResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource) (ref, snapshot string, err error) {
@@ -287,11 +311,12 @@ func WorkResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResourc
 
 // RefreshedResourceInTx moves the Work to the version of the binding's
 // resource a refresh found it to hold, and reports the one it was at when that
-// was another. The run that asked is told by the answer, so a turn that ends
-// normally leaves nothing to tell the next; one that doesn't leaves its move
-// to be told again (ResourceNews.MovedFrom). Work that has ended keeps no
+// was another. latest is the newest version the refresh found upstream, "" for
+// none. The run that asked is told by the answer, so a turn that ends normally
+// leaves nothing to tell the next; one that doesn't leaves its move and the
+// newer version to be told again (ResourceNews). Work that has ended keeps no
 // record.
-func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource, snapshot string) (from string, err error) {
+func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingResource, snapshot, latest string) (from string, err error) {
 	if w, err := tx.Work(work); err != nil || w.State.Terminal() {
 		return "", err
 	}
@@ -307,6 +332,7 @@ func RefreshedResourceInTx(tx storage.Tx, work domain.ID, of extension.BindingRe
 			from = had.Snapshot
 		}
 	}
+	now.Latest, now.LatestTold = had.latest(now, latest)
 	if now == had {
 		return "", nil
 	}
@@ -340,13 +366,18 @@ func (s *Scheduler) toldResource(ctx context.Context, execution domain.ID) error
 		if err != nil || !r.untold() {
 			return err
 		}
-		r.Remade, r.MovedFrom = false, ""
+		r.Remade, r.MovedFrom, r.LatestTold = false, "", r.behind()
 		return putJSON(tx, resourceNamespace, identity(string(r.WorkID)), r)
 	})
 }
 
 // untold reports whether the Work's turns still have something to be told.
-func (r workResource) untold() bool { return r.Remade || r.MovedFrom != "" }
+func (r workResource) untold() bool {
+	return r.Remade || r.MovedFrom != "" || r.behind() && !r.LatestTold
+}
+
+// behind reports whether a newer version than the Work's is known.
+func (r workResource) behind() bool { return r.Latest != "" && r.Latest != r.Snapshot }
 
 // workEndedInTx is what the runtime does in the transition that ends a
 // Work: it runs no further turn, so its saved home and resource record go,

@@ -19,6 +19,9 @@ type memVersioned struct {
 	edits, madeAtWhen int
 
 	namesNothing, namesEdits, namesLatest, namesWhenMade, lookupForgets bool
+
+	// looks names the newest edition too, and the rest break its rules.
+	looks, looksOnce, looksAhead, looksAtEdits bool
 }
 
 func (m *memVersioned) resource() extension.Resource {
@@ -33,6 +36,16 @@ func (m *memVersioned) resource() extension.Resource {
 	case m.namesWhenMade:
 		res.Snapshot = fmt.Sprintf("edition %d", m.madeAtWhen)
 	}
+	switch {
+	case m.looksOnce:
+		res.Latest = res.Snapshot
+	case m.looksAhead:
+		res.Latest = fmt.Sprintf("edition %d", m.published+1)
+	case m.looksAtEdits && m.published > m.holds:
+		res.Latest = fmt.Sprintf("edition %d with %d edits", m.published, m.edits)
+	case m.looks, m.looksAtEdits:
+		res.Latest = fmt.Sprintf("edition %d", m.published)
+	}
 	return res
 }
 
@@ -45,6 +58,7 @@ func (m *memVersioned) Acquire(context.Context, extension.ResourceAcquisition) (
 
 func (m *memVersioned) Lookup(context.Context, extension.ResourceOwner, string) (extension.Resource, error) {
 	res := m.resource()
+	res.Latest = ""
 	if m.lookupForgets {
 		res.Snapshot = ""
 	}
@@ -59,8 +73,10 @@ func TestCheckResourceSnapshot(t *testing.T) {
 			Publish: func() error { m.published++; return nil },
 			BringIn: func(extension.Resource) error { m.holds = m.published; return nil }})
 	}
-	if err := check(&memVersioned{}); err != nil {
-		t.Fatalf("a provider that keeps the contract fails: %v", err)
+	for _, looks := range []bool{false, true} {
+		if err := check(&memVersioned{looks: looks}); err != nil {
+			t.Fatalf("a provider that keeps the contract fails (looks %v): %v", looks, err)
+		}
 	}
 	// Negative controls: each breaks one rule and must fail.
 	for name, broken := range map[string]*memVersioned{
@@ -69,6 +85,9 @@ func TestCheckResourceSnapshot(t *testing.T) {
 		"a version the resource doesn't hold is named":    {namesLatest: true},
 		"the version stays the one it was made at":        {namesWhenMade: true},
 		"a resource that is looked up says nothing of it": {lookupForgets: true},
+		"a newer version isn't noticed":                   {looksOnce: true},
+		"a version is said to be newer than the newest":   {looksAhead: true},
+		"the newest version is named as something else":   {looksAtEdits: true},
 	} {
 		if err := check(broken); err == nil {
 			t.Errorf("%s: the suite passed a provider that breaks the contract", name)

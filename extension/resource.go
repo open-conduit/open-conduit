@@ -123,6 +123,17 @@ type ResourceRequest struct {
 // last turn started with, when this is another. It stays set until a turn
 // has ended normally. An executor whose process carries on from earlier
 // turns tells it, with MovedNote.
+//
+// Latest is the newest version upstream as the run launches, by the
+// provider's name for it: Snapshot itself when the resource holds that one,
+// and empty when it isn't known. A provider that has just been upstream, to
+// make the resource say, may name it. Otherwise the host asks one that can
+// look (ResourceRefresher), and failing that gives what the Work last heard
+// of while its resource is still at the same Snapshot.
+//
+// LatestTold is the host's, whatever a provider says: a turn of the Work that
+// ended normally already knew of this Latest. An executor tells its agent of
+// a newer version with LatestNote.
 type Resource struct {
 	Kind       string
 	Ref        string
@@ -138,6 +149,8 @@ type Resource struct {
 	RemadeNote string
 	Snapshot   string
 	MovedFrom  string
+	Latest     string
+	LatestTold bool
 }
 
 // MaxSnapshot bounds a Resource's Snapshot, in bytes.
@@ -166,10 +179,21 @@ func (r Resource) MovedNote() string {
 	return "## Your workspace is at another version\n\nIt contains the upstream version `" + r.Snapshot + "`. When your last turn started, that was `" + r.MovedFrom + "`. If you didn't bring the new version in yourself, look at what changed between the two before you rely on what you read earlier."
 }
 
+// LatestNote tells an agent, in Markdown, that there is a newer version
+// upstream than its workspace holds (Latest). It is empty when none is known,
+// and when the process carries on from earlier turns (resumed) that were told
+// of this one, so that a version is told once and not at every turn.
+func (r Resource) LatestNote(resumed bool) string {
+	if r.Snapshot == "" || r.Latest == "" || r.Latest == r.Snapshot || resumed && r.LatestTold {
+		return ""
+	}
+	return "## There is a newer version upstream than in your workspace\n\nThe latest upstream version is `" + r.Latest + "`, and your workspace contains `" + r.Snapshot + "`. What you read in your workspace still holds for your work there. Bring the newer version in only if your work needs it, and look upstream for anything you are asked about the latest version."
+}
+
 // ResourceRefresher is optionally implemented by a ResourceProvider whose
 // resources have versions (Resource.Snapshot): it finds out the newest one
-// upstream when a run asks (RefreshResource), and reads again which one the
-// owner's resource holds.
+// upstream when a run asks (RefreshResource), or when the host does as it
+// launches one (Look), and reads again which one the owner's resource holds.
 //
 // Refresh may bring the newest version to where the owner can take it from
 // (git's fetch), but never into the resource: its files, its branch and its
@@ -190,11 +214,23 @@ type ResourceRefresher interface {
 // bound owner, the binding's opaque resource config and HostEnv, as an
 // acquisition has them, and the lease reference of the owner's resource, ""
 // while it has none.
+//
+// Look says a launch is waiting for the answer, and the agent it is for hasn't
+// asked for anything: the provider only says what the newest version is, as
+// quickly as it can, and brings nothing. The host carries on without an answer
+// after a few seconds, and never fails the launch for want of one.
+//
+// Site is where that launch will run, as an acquisition has it
+// (ResourceAcquisition.Site), so a provider can look from there with the
+// launch's own sign-in. It is nil for a launch on the host, and when a run
+// asks: its own launch has the site's toolbelt by then.
 type ResourceRefresh struct {
 	Owner   ResourceOwner
 	Config  domain.Payload
 	HostEnv map[string]string
 	Ref     string
+	Look    bool
+	Site    Site
 }
 
 // ResourceVersion is what a Refresh found. Snapshot is the version the

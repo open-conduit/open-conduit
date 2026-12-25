@@ -66,8 +66,9 @@ export interface ResourceFixture {
  * owner still running, and runs again, once the owner is done, without
  * failing. A provider that names the version a resource holds (snapshot)
  * names the same one however an unchanged resource is handed out. One that
- * finds out the newest (refresh) says so of the owner's lease alone, and
- * leaves the version the resource holds as it was.
+ * finds out the newest (refresh) says so of the owner's lease alone, says the
+ * same when the host only looks, and leaves the version the resource holds as
+ * it was.
  */
 export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
   const p = f.provider;
@@ -125,6 +126,15 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       p.lookup({ ...owner, execution_id: "conformance-next-execution" }, ref),
       Code.ResourceNotFound,
     );
+  // Before the refresh, which may make the newest version known where the
+  // look has to find it out.
+  let lookRefused: unknown;
+  const looked = await p
+    .refresh(owner, f.config, { ref, look: true })
+    .catch((err: unknown) => {
+      lookRefused = err;
+      return undefined;
+    });
   const newest = await p.refresh(owner, f.config, { ref }).catch((err) => {
     if (code(err) === Code.MethodNotFound) return undefined;
     return fail(`refresh of the owner's lease: ${String(err)}`);
@@ -136,6 +146,12 @@ export async function checkResourceProvider(f: ResourceFixture): Promise<void> {
       );
     if (newest.latest !== newest.snapshot && !newest.next)
       fail("refresh doesn't say how to bring the newer version in");
+    if (lookRefused !== undefined)
+      fail(`refresh with look: ${String(lookRefused)}`);
+    if (newest.latest && looked?.latest !== newest.latest)
+      fail(
+        `refresh with look says the newest version is ${show(looked?.latest)}, and without it ${show(newest.latest)}`,
+      );
     const after = await p.lookup(owner, ref);
     if (after.snapshot !== first.resource.snapshot)
       fail(

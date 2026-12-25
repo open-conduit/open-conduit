@@ -163,7 +163,11 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 		if !ok {
 			return nil, notFound(method)
 		}
-		v, err := prov.Refresh(ctx, extension.ResourceRefresh{Owner: p.Owner.Extension(), Config: p.Config.Domain(), HostEnv: p.HostEnv, Ref: p.Ref})
+		r := extension.ResourceRefresh{Owner: p.Owner.Extension(), Config: p.Config.Domain(), HostEnv: p.HostEnv, Ref: p.Ref, Look: p.Look}
+		if p.Site != nil {
+			r.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call}
+		}
+		v, err := prov.Refresh(ctx, r)
 		if err != nil {
 			return nil, err
 		}
