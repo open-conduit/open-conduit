@@ -47,7 +47,7 @@ func Manifest() protocol.Manifest {
 		Summary: "Runs a container binding's launches on another machine over SSH, pinned by its host key, with the launch's granted paths copied there and back.",
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{
-			Containers: []protocol.ContainerDecl{{Type: ssh.Type, Place: true, Collect: true, Reattach: true}},
+			Containers: []protocol.ContainerDecl{{Type: ssh.Type, Place: true, Store: true, Collect: true, Reattach: true}},
 			Checks:     []protocol.CheckDecl{{Name: Name}},
 		}}
 }
@@ -201,9 +201,20 @@ func (x *provider) SiteRun(ctx context.Context, placement string, cmd extension.
 	return p.SiteRun(ctx, placement, cmd)
 }
 
+// StoreRun runs a command in the store of a remote whose binding names an
+// account for one (extension.ContainerStorer).
+func (x *provider) StoreRun(ctx context.Context, placement string, cmd extension.StoreCommand) (extension.StoreResult, error) {
+	p, err := x.get(ctx)
+	if err != nil {
+		return extension.StoreResult{}, fmt.Errorf("%w: %v", extension.ErrSiteUnavailable, err)
+	}
+	return p.StoreRun(ctx, placement, cmd)
+}
+
 var (
 	_ extension.ContainerProvider   = (*provider)(nil)
 	_ extension.ContainerPlacer     = (*provider)(nil)
+	_ extension.ContainerStorer     = (*provider)(nil)
 	_ extension.ContainerCollector  = (*provider)(nil)
 	_ extension.ContainerReattacher = (*provider)(nil)
 )

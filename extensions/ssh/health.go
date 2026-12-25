@@ -76,6 +76,12 @@ func (p *Provider) check(ctx context.Context, s Settings, dir string) Health {
 	if h.Status == "ok" && s.Network == NetworkGateway {
 		p.checkEgress(ctx, s, &h)
 	}
+	if h.Status == "ok" && s.StoreUser != "" {
+		// It only ever saves time, so runs go ahead without it.
+		if _, err := p.storeOf(ctx, s); err != nil {
+			h.Items = append(h.Items, fmt.Sprintf("nothing is kept between runs on %s: %v", s.Endpoint(), err))
+		}
+	}
 	return h
 }
 

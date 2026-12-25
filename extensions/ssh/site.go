@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -51,14 +49,21 @@ func (p *Provider) Place(ctx context.Context, _ extension.ResourceOwner, policy 
 	if err != nil {
 		return extension.Placement{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 	}
-	if _, err := p.remote(s.Endpoint()); err != nil {
+	remote, err := p.remote(s.Endpoint())
+	if err != nil {
 		// A placement must name one pin for its site commands to use.
 		return extension.Placement{}, fmt.Errorf("%w: %v", extension.ErrSandboxUnavailable, err)
 	}
 	if h := p.Health(ctx, s, "", true); h.Status == "fail" {
 		return extension.Placement{}, fmt.Errorf("%w: remote %s: %s", extension.ErrSandboxUnavailable, s.Endpoint(), h.Detail)
 	}
-	return extension.Placement{ID: s.Endpoint(), Daemon: s.Daemon(), Summary: "ssh " + s.Endpoint()}, nil
+	at := extension.Placement{ID: s.Endpoint(), Daemon: s.Daemon(), Summary: "ssh " + s.Endpoint()}
+	if remote.StoreUser == s.StoreUser {
+		if kept, err := p.storeOf(ctx, s); err == nil {
+			at.Store = kept.id()
+		}
+	}
+	return at, nil
 }
 
 // SiteRun runs a command on a remote a binding uses. With a toolbelt, the
@@ -70,55 +75,43 @@ func (p *Provider) SiteRun(ctx context.Context, placement string, cmd extension.
 	if err != nil {
 		return extension.SiteResult{}, err
 	}
-	if len(cmd.Argv) == 0 || strings.Contains(cmd.Argv[0], "=") {
-		return extension.SiteResult{}, errors.New("site command: an argv is needed, and its first word can't hold =")
+	if err := checkCommand(&cmd); err != nil {
+		return extension.SiteResult{}, err
 	}
-	if cmd.Dir != "" && !filepath.IsAbs(cmd.Dir) {
-		return extension.SiteResult{}, errors.New("site command: its directory must be absolute")
-	}
-	for _, kv := range cmd.Env {
-		k, _, ok := strings.Cut(kv, "=")
-		if !ok || !envKey.MatchString(k) || strings.ContainsRune(kv, 0) {
-			return extension.SiteResult{}, errors.New("site command: an environment entry can't be passed to a remote")
-		}
-	}
-	timeout := cmd.Timeout
-	if timeout <= 0 {
-		timeout = siteTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout(cmd))
 	defer cancel()
 	var forward []string
 	if cmd.Toolbelt != "" {
-		if cmd.TokenFile == "" {
-			return extension.SiteResult{}, errors.New("site command: a toolbelt needs its token file")
-		}
-		token, err := os.ReadFile(cmd.TokenFile)
+		token, err := toolbeltToken(cmd)
 		if err != nil {
-			return extension.SiteResult{}, fmt.Errorf("site command: the toolbelt's token: %v", err)
+			return extension.SiteResult{}, err
 		}
 		if _, err := p.ssh(ctx, s, bytes.NewReader(token), scriptSitePrepare, cmd.TokenFile, cmd.Toolbelt); err != nil {
 			return extension.SiteResult{}, fmt.Errorf("%w: %v", extension.ErrSiteUnavailable, err)
 		}
-		forward = []string{"-R", p.o.Root + cmd.Toolbelt + ":" + cmd.Toolbelt, "-o", "ExitOnForwardFailure=yes", "-o", "StreamLocalBindUnlink=yes"}
+		forward = forwardSocket(p.o.Root+cmd.Toolbelt, cmd.Toolbelt)
 	}
-	args := append(append([]string{cmd.Dir}, cmd.Env...), cmd.Argv...)
-	argv := append(append(p.sshArgv(s), forward...), "-T", s.Host, command(p.o.Root, scriptSiteRun, args...))
-	c := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	c.Env = p.cliEnv()
-	c.Stdin = bytes.NewReader(cmd.Stdin)
-	stdout, stderr := &bounded{max: siteOutput}, &bounded{max: siteOutput}
-	c.Stdout, c.Stderr = stdout, stderr
-	err = c.Run()
-	var exit *exec.ExitError
-	switch {
-	case err == nil:
-	case errors.As(err, &exit) && exit.ExitCode() != 255 && ctx.Err() == nil:
-		// The command ran and failed; ssh's own failures are 255.
-	default:
-		return extension.SiteResult{}, fmt.Errorf("%w: %v", extension.ErrSiteUnavailable, &sshError{endpoint: s.Endpoint(), stderr: stderr.String(), hint: authHint(stderr.String(), c.Env), err: err})
+	return p.run(ctx, s, forward, cmd.Stdin, scriptSiteRun, append(append([]string{cmd.Dir}, cmd.Env...), cmd.Argv...)...)
+}
+
+// checkCommand refuses a command that can't be passed to a remote as it is.
+func checkCommand(cmd *extension.SiteCommand) error {
+	if cmd == nil {
+		return nil
 	}
-	return extension.SiteResult{ExitCode: c.ProcessState.ExitCode(), Stdout: stdout.Bytes(), Stderr: stderr.Bytes(), Truncated: stdout.over || stderr.over}, nil
+	if len(cmd.Argv) == 0 || strings.Contains(cmd.Argv[0], "=") {
+		return errors.New("site command: an argv is needed, and its first word can't hold =")
+	}
+	if cmd.Dir != "" && !filepath.IsAbs(cmd.Dir) {
+		return errors.New("site command: its directory must be absolute")
+	}
+	for _, kv := range cmd.Env {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok || !envKey.MatchString(k) || strings.ContainsRune(kv, 0) {
+			return errors.New("site command: an environment entry can't be passed to a remote")
+		}
+	}
+	return nil
 }
 
 // remote is the settings of the remote a placement names, among those the
@@ -127,6 +120,7 @@ func (p *Provider) SiteRun(ctx context.Context, placement string, cmd extension.
 // refuses a run reference.
 func (p *Provider) remote(placement string) (Settings, error) {
 	var found *Settings
+	kept := map[string]bool{}
 	for _, s := range p.o.Remotes() {
 		if s.Endpoint() != placement {
 			continue
@@ -134,11 +128,22 @@ func (p *Provider) remote(placement string) (Settings, error) {
 		if found != nil && found.HostKey != s.HostKey {
 			return Settings{}, fmt.Errorf("%w: bindings pin %s to different host keys", extension.ErrSiteUnavailable, placement)
 		}
+		if s.StoreUser != "" {
+			kept[s.StoreUser] = true
+		}
 		s := s
 		found = &s
 	}
 	if found == nil {
 		return Settings{}, fmt.Errorf("%w: no binding runs on %s", extension.ErrSiteUnavailable, placement)
+	}
+	// Which of two store accounts a placement means can't be told, so it
+	// has none.
+	found.StoreUser = ""
+	if len(kept) == 1 {
+		for user := range kept {
+			found.StoreUser = user
+		}
 	}
 	return *found, nil
 }

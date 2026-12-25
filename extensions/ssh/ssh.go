@@ -106,6 +106,8 @@ type Provider struct {
 	o      Options
 	mu     sync.Mutex
 	health map[string]time.Time
+	// stores are the remotes' stores found fine lately (storeOf).
+	stores map[string]store
 }
 
 // hosts are the host labels this provider lists as the host's.
@@ -133,7 +135,7 @@ func New(o Options) *Provider {
 	if o.EgressProbe == nil {
 		o.EgressProbe = DefaultEgressProbe
 	}
-	return &Provider{o: o, health: map[string]time.Time{}}
+	return &Provider{o: o, health: map[string]time.Time{}, stores: map[string]store{}}
 }
 
 // Plan is the plan's Data: everything the run is made from, except the
