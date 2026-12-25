@@ -31,6 +31,8 @@ func TestMain(m *testing.M) {
 	switch os.Getenv(providerEnv) {
 	case "":
 		os.Exit(m.Run())
+	case "extension":
+		os.Exit(serveGatedExtension())
 	case "serve":
 		if err := artifactstore.Serve(context.Background(), os.Stdin, os.Stdout, artifacts.Backend); err != nil {
 			fmt.Fprintln(os.Stderr, err)

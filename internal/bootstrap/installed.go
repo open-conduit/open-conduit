@@ -797,6 +797,12 @@ func (x *installed) Checks() []packageCheck {
 			res := runtime.Check{Name: checkName(x.m.Name, name), Status: runtime.CheckOK, Code: "ok"}
 			var r protocol.CheckRunResult
 			remote, err := x.remote()
+			// A call would wait for the process to be started again, and take
+			// the time the rest of doctor's checks have.
+			if err == nil && !remote.Process().Health().Running {
+				res.Status, res.Code, res.Detail = runtime.CheckWarn, "extension_check_failed", "not checked: the extension isn't running; the extensions check says why"
+				return res
+			}
 			if err == nil {
 				cx, cancel := context.WithTimeout(ctx, 20*time.Second)
 				r, err = remote.Check(cx, name, deep, cfg)

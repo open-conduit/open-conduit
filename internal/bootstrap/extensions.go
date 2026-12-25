@@ -1085,6 +1085,7 @@ func (d *daemon) extensionOptions(f extproc.Found, paths extproc.Paths) extproc.
 			d.extensionConfigured(name, res)
 		},
 		KV:  extproc.StoreKV{Store: d.coord, Now: d.now},
+		Now: d.now,
 		Log: d.log,
 	}
 }
@@ -1241,6 +1242,54 @@ func (d *daemon) reconfigureOnURLChange(ctx context.Context) {
 	}
 }
 
+// restartedFor is how long a restart goes on warning in doctor.
+const restartedFor = time.Hour
+
+// processHealth says for doctor whether a package's process runs and, if not,
+// since when, why and what happens next; how often it was restarted and when
+// last; and the status and code the two call for. It fails once a start has
+// failed, as for a package that never started. Otherwise it warns while the
+// process is being started again and for restartedFor afterwards, so one that
+// keeps restarting goes on warning and one that recovered stops.
+func processHealth(name string, h extproc.Health, paths extproc.Paths, now time.Time) (state, restarts, status, code string) {
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	status, code = runtime.CheckOK, "ok"
+	recent := 0
+	for _, t := range h.Restarted {
+		if t.After(now.Add(-restartedFor)) {
+			recent++
+		}
+	}
+	restarts = fmt.Sprintf("%d restart(s)", h.Restarts)
+	if recent > 0 {
+		status, code = runtime.CheckWarn, "extension_restarted"
+		restarts += fmt.Sprintf(", %d in the last hour", recent)
+	}
+	if n := len(h.Restarted); n > 0 {
+		restarts += ", last at " + at(h.Restarted[n-1])
+	}
+	if h.Running {
+		return "running", restarts, status, code
+	}
+	state = "stopped"
+	if !h.Stopped.IsZero() {
+		state += " at " + at(h.Stopped)
+	}
+	again := "starting again"
+	if h.Err != nil {
+		diag := extproc.Diagnose(name, h.Err, paths)
+		status, code = runtime.CheckFail, diag.Code
+		state += ": " + diag.Summary + " (" + diag.Code + ")"
+		again = fmt.Sprintf("failed to start %d time(s); trying again", h.Tries)
+	} else if !h.Stopped.IsZero() {
+		status, code = runtime.CheckWarn, "extension_restarted"
+	}
+	if !h.Next.IsZero() {
+		state += ", " + again + " at " + at(h.Next)
+	}
+	return state, restarts, status, code
+}
+
 // extensionCheck reports each installed package's own health for doctor:
 // refused or failed packages, process state, version and restarts. Its
 // declared checks are listed under their own names (packageChecks).
@@ -1290,18 +1339,11 @@ func (d *daemon) extensionCheck(context.Context) runtime.Check {
 	}
 	for _, x := range packages {
 		p, m := x.r.Process(), x.m
-		state := "running"
-		if err := p.Err(); err != nil {
-			diag := extproc.Diagnose(m.Name, err, extproc.StatePaths(d.o.StateDir, m.Name))
-			raise(runtime.CheckFail, diag.Code)
-			state = "stopped: " + diag.Summary + " (" + diag.Code + ")"
-		}
-		item := fmt.Sprintf("%s %s: %s, protocol %d, %d restart(s)", m.Name, m.Version, state, protocol.Version, p.Restarts())
+		state, restarts, status, code := processHealth(m.Name, p.Health(), extproc.StatePaths(d.o.StateDir, m.Name), d.now())
+		raise(status, code)
+		item := fmt.Sprintf("%s %s: %s, protocol %d, %s", m.Name, m.Version, state, protocol.Version, restarts)
 		if n := x.r.SchemaSkips(); n > 0 {
 			item += fmt.Sprintf(", %d unreadable payload(s) skipped", n)
-		}
-		if p.Restarts() > 0 {
-			raise(runtime.CheckWarn, "extension_restarted")
 		}
 		env, pending := grantItem(p.PassedEnv(), d.packagePassEnv(m.Name), p.Options().Environ)
 		item += env

@@ -995,11 +995,13 @@ func (d *daemon) startOnDemand(ctx context.Context, name string) {
 }
 
 // installedExtensions lists every catalogued package for GET /extensions:
-// its name, title and version, and whether it runs.
+// its name, title and version, and whether it runs, which one that exited
+// and hasn't been started again doesn't.
 func (d *daemon) installedExtensions() []management.Extension {
 	var out []management.Extension
 	for _, c := range d.catalogued() {
-		out = append(out, management.Extension{Name: c.Name(), Title: c.Title(), Version: c.m.Version, Running: d.runningRemote(c.Name()) != nil})
+		r := d.runningRemote(c.Name())
+		out = append(out, management.Extension{Name: c.Name(), Title: c.Title(), Version: c.m.Version, Running: r != nil && r.Process().Health().Running})
 	}
 	return out
 }
