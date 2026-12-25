@@ -156,7 +156,7 @@ func WebhookHandler(namespace string, secret func(context.Context) (string, erro
 			http.NotFound(w, r)
 			return
 		}
-		key, err := secret(r.Context())
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil || key == "" {
 			http.Error(w, "webhook secret unavailable", http.StatusServiceUnavailable)
 			return

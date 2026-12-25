@@ -79,7 +79,7 @@ Each has a `record_id`, which is the same when a record is sent again.
 | `provider.timing_out`, `provider.answering` | An extension that views ask stopped answering in time, or answers again. |
 | `secret.resolved`, `secret.refused` | A secret asked of a package. It never holds the value, and the reference appears only as part of a digest. |
 | `auth.credential_verified`, `auth.credential_refused` | A trusted issuer's verifier was asked about a token, and why it refused. The token never appears. |
-| `operator.secret_stored`, `.secret_removed`, `.secrets_listed`, `.issuer_set`, `.issuer_removed`, `.include_applied`, `.release_installed` | A daemon-wide administrative call, refused or not. |
+| `operator.secret_stored`, `.secret_removed`, `.secret_refreshed`, `.secrets_listed`, `.issuer_set`, `.issuer_removed`, `.include_applied`, `.release_installed` | A daemon-wide administrative call, refused or not. |
 | `audit.recorded` | A new record in the [audit ledger](#audit-ledger). |
 
 A toolbelt call without a genuine token has nothing to correlate it with, so it makes no toolbelt record; the ledger has the refusal.

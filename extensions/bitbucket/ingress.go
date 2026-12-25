@@ -151,14 +151,22 @@ var (
 	shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 )
 
+// signature is the signature Bitbucket sent with a delivery, "" for none.
+func signature(h http.Header) string {
+	if sig := h.Get("X-Hub-Signature"); sig != "" {
+		return sig
+	}
+	return h.Get("X-Hub-Signature-256")
+}
+
+// signed reports whether a request carries a signature at all. One that
+// doesn't is refused before its secret is looked up.
+func signed(h http.Header) bool { return signature(h) != "" }
+
 // VerifyDelivery authenticates a raw webhook request (X-Hub-Signature,
 // HMAC-SHA256) and wraps what it reports into the Delivery Push accepts.
 func VerifyDelivery(s Settings, secret string, h http.Header, body []byte, received time.Time) (extension.Delivery, error) {
-	sig := h.Get("X-Hub-Signature")
-	if sig == "" {
-		sig = h.Get("X-Hub-Signature-256")
-	}
-	if !tracker.VerifyHMAC(secret, body, sig) {
+	if !tracker.VerifyHMAC(secret, body, signature(h)) {
 		return extension.Delivery{}, tracker.ErrSignature
 	}
 	var p struct {

@@ -518,13 +518,9 @@ func (x *installed) Webhook(path string) http.Handler {
 	if !ok || x.r == nil {
 		return nil
 	}
-	return x.r.Webhook("/"+full, func(limit, length int64) {
-		props := map[string]any{"extension": x.m.Name, "path": "/" + full, "limit": limit}
-		if length >= 0 {
-			props["length"] = length
-		}
+	return x.r.Webhook("/"+full, func(mount string, limit, length int64) {
 		if x.d != nil {
-			x.d.capture(context.Background(), "webhooks.body_too_large", props)
+			x.d.webhookOversized(x.m.Name, mount, limit, length)
 		}
 	})
 }

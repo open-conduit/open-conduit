@@ -163,6 +163,10 @@ type Service interface {
 	// RefFor is how a pull request body refers to the issue so the tracker
 	// links (and maybe closes) it.
 	RefFor(key string) string
+	// SignatureHeader is the header the service signs a webhook request in.
+	// A request without it is refused before the entry's secret is looked
+	// up.
+	SignatureHeader() string
 	// ParseHook authenticates a raw webhook request and says what it is
 	// about. ErrSignature for a bad or missing signature.
 	ParseHook(h http.Header, body []byte, secret string, now time.Time) (Hook, error)

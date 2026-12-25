@@ -98,7 +98,7 @@ func (d *daemon) receive(w http.ResponseWriter, r *http.Request, f *config.Forwa
 		return refuse(forwardTruncated, http.StatusBadRequest, "request body unreadable")
 	}
 	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
-	secret, err := d.resolver.ResolveNamed(r.Context(), "forwarder", f.Secret)
+	secret, err := d.resolver.Held().ResolveNamed(r.Context(), "forwarder", f.Secret)
 	if err != nil || secret == "" {
 		// The forwarder holds the delivery and retries.
 		return refuse(forwardNoSecret, http.StatusServiceUnavailable, "forwarder secret unavailable")

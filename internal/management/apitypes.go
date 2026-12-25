@@ -243,6 +243,12 @@ type wireRemovedSecret struct {
 	Removed bool   `json:"removed"`
 }
 
+// wireRefreshedSecret is a secret the daemon reads afresh at its next use.
+type wireRefreshedSecret struct {
+	Name      string `json:"name"`
+	Refreshed bool   `json:"refreshed"`
+}
+
 // wireInstalledRelease is the release installed.
 type wireInstalledRelease struct {
 	Version string `json:"version"`

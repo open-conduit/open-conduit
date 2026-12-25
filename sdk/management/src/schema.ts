@@ -954,6 +954,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/v1/secrets/{id}/refresh": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** POST /v1/secrets/{id}/refresh */
+    post: operations["refreshSecret"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/v1/waits": {
     parameters: {
       query?: never;
@@ -2201,6 +2221,10 @@ export interface components {
     };
     ReconcileScopeRequest: {
       expected_revision?: string;
+    };
+    RefreshedSecret: {
+      name: string;
+      refreshed: boolean;
     };
     RemovedIssuer: {
       id: string;
@@ -4553,6 +4577,42 @@ export interface operations {
         content: {
           "application/json": {
             data: components["schemas"]["RemovedSecret"];
+          };
+        };
+      };
+      "4XX": components["responses"]["Error"];
+      "5XX": components["responses"]["Error"];
+    };
+  };
+  refreshSecret: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description `KIND:ID`: the person this request is for, from a credential with `act_for` that kind (or `operator`). The host checks the credential may act for them and records them as the actor. */
+        "Open-Conduit-Subject"?: components["parameters"]["Subject"];
+        /** @description The signed-in operator's own credential, from a client trusted to act for operators, in place of naming them in `Open-Conduit-Subject`. */
+        "Open-Conduit-Subject-Token"?: components["parameters"]["SubjectToken"];
+      };
+      path: {
+        /** @description The record's ID, percent-encoded as one path segment. */
+        id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["NoBody"];
+      };
+    };
+    responses: {
+      /** @description Success: the data in its envelope. */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": {
+            data: components["schemas"]["RefreshedSecret"];
           };
         };
       };

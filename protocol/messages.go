@@ -898,8 +898,13 @@ type SecretResolveParams struct {
 	Binding    string `json:"binding,omitempty"`
 	// ProbeGrant is the grant probe.serve carried, for the secrets of the
 	// connection that probe runs through. It ends with the run.
-	ProbeGrant string   `json:"probe_grant,omitempty"`
-	Names      []string `json:"names"`
+	ProbeGrant string `json:"probe_grant,omitempty"`
+	// Delivery says the values are what a webhook delivery is checked
+	// against, so the host may answer with what it resolved up to a minute
+	// ago (extension.WithDeliveryCheck). Without it the host resolves them
+	// now. It goes with neither Binding nor ProbeGrant.
+	Delivery bool     `json:"delivery,omitempty"`
+	Names    []string `json:"names"`
 }
 type SecretResolveResult struct {
 	Values map[string]string `json:"values"`

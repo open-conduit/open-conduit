@@ -20,6 +20,10 @@ import (
 // each write's name, store and value and answers a provider reference.
 type secretDaemon struct {
 	writes []map[string]string
+	// refreshed are the names it was told were changed elsewhere, and
+	// refuse the status it answers that with (0 for success).
+	refreshed []string
+	refuse    int
 }
 
 func (d *secretDaemon) serve(t *testing.T) string {
@@ -34,6 +38,16 @@ func (d *secretDaemon) serve(t *testing.T) string {
 	}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, ok := strings.CutPrefix(r.URL.Path, "/v1/secrets/")
+		if changed, refresh := strings.CutSuffix(name, "/refresh"); refresh && ok && r.Method == http.MethodPost {
+			d.refreshed = append(d.refreshed, changed)
+			if d.refuse != 0 {
+				w.WriteHeader(d.refuse)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "forbidden_role", "message": "needs admin"}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"name": changed, "refreshed": true}})
+			return
+		}
 		if r.Method != http.MethodPut || !ok {
 			http.NotFound(w, r)
 			return
@@ -156,5 +170,38 @@ func TestSecretSetWritesALocalStoreLocally(t *testing.T) {
 		if out, errOut, code := run(endpoint, "secret", "set", "api"); code != 0 || len(d.writes) != 0 || len(*local) != 1 || (*local)[0] != want {
 			t.Fatalf("store %q: %d %s %s, daemon %v, local %v", store, code, out, errOut, d.writes, *local)
 		}
+	}
+}
+
+// A secret stored here tells the running daemon, which may hold the value it
+// replaces. One stored through the daemon needn't. With no daemon, or one too
+// old to hold anything, there is nothing to tell; one that refuses is said,
+// and the secret is stored all the same.
+func TestSecretSetTellsTheRunningDaemon(t *testing.T) {
+	run, local, _ := secretStoreEnv(t, "")
+	d := &secretDaemon{}
+	endpoint := d.serve(t)
+	if out, errOut, code := run(endpoint, "secret", "set", "hook"); code != 0 || !strings.Contains(out, "keyring:hook") || strings.Contains(errOut, "couldn't be told") {
+		t.Fatalf("secret set: %d %s %s", code, out, errOut)
+	}
+	if len(d.refreshed) != 1 || d.refreshed[0] != "hook" {
+		t.Fatalf("told of %v", d.refreshed)
+	}
+	for status, said := range map[int]bool{http.StatusNotFound: false, http.StatusForbidden: true} {
+		d.refuse = status
+		if _, errOut, code := run(endpoint, "secret", "set", "hook"); code != 0 || strings.Contains(errOut, "couldn't be told") != said {
+			t.Fatalf("a daemon answering %d: %d %s", status, code, errOut)
+		}
+	}
+	if _, errOut, code := run("", "secret", "set", "hook"); code != 0 || strings.Contains(errOut, "couldn't be told") {
+		t.Fatalf("no daemon: %d %s", code, errOut)
+	}
+	if len(*local) != 4 {
+		t.Fatalf("stored %v", *local)
+	}
+	provider, _, _ := secretStoreEnv(t, "vault")
+	d = &secretDaemon{}
+	if _, errOut, code := provider(d.serve(t), "secret", "set", "hook"); code != 0 || len(d.writes) != 1 || len(d.refreshed) != 0 {
+		t.Fatalf("a provider write: %d %s, told of %v", code, errOut, d.refreshed)
 	}
 }

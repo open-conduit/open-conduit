@@ -286,6 +286,9 @@ func TestManagementRequiredFields(t *testing.T) {
 			return requiredCase{op: "PUT /v1/secrets/{id}", path: "/v1/secrets/fixture-one", want: 200, sample: map[string]any{"value": "v", "store": "file"}}
 		},
 		func() requiredCase {
+			return requiredCase{op: "POST /v1/secrets/{id}/refresh", path: "/v1/secrets/fixture-one/refresh", want: 200, sample: map[string]any{}}
+		},
+		func() requiredCase {
 			return requiredCase{op: "DELETE /v1/secrets/{id}", path: "/v1/secrets/fixture-one", want: 200, sample: map[string]any{}}
 		},
 		func() requiredCase {

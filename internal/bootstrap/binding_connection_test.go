@@ -82,7 +82,7 @@ func bindingConnectionDaemon(t *testing.T) *daemon {
 // (#1101).
 func TestBindingConnectionSecrets(t *testing.T) {
 	d := bindingConnectionDaemon(t)
-	acme := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, true)
+	acme := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, true, false)
 	ctx := context.Background()
 	for conn, want := range map[string]string{"acme-main": "main-token", "acme-reviewer": "reviewer-token"} {
 		got, err := acme(ctx, "work", conn, []string{"token"})
@@ -110,7 +110,7 @@ func TestBindingConnectionSecrets(t *testing.T) {
 	if got, err := acme(ctx, "bare", "acme-reviewer", []string{"token"}); err != nil || got["token"] != "reviewer-token" {
 		t.Fatalf("named by a binding where the extension has no entry: %v %v", got, err)
 	}
-	quiet := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, false)
+	quiet := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"acme": true}, nil, false, false)
 	if got, err := quiet(ctx, "bare", "acme-reviewer", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
 		t.Errorf("no entry and no operations: %v %v", got, err)
 	}
@@ -118,7 +118,7 @@ func TestBindingConnectionSecrets(t *testing.T) {
 		t.Errorf("an entry and no operations: %v %v", got, err)
 	}
 	// The other type's owner gets its connection; acme's are refused to it.
-	other := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"other": true}, nil, true)
+	other := d.scopedSecrets("acme", map[string]bool{"acme": true}, map[string]bool{"other": true}, nil, true, false)
 	if got, err := other(ctx, "work", "other-bot", []string{"token"}); err != nil || got["token"] != "other-token" {
 		t.Fatalf("other-bot to its owner: %v %v", got, err)
 	}
@@ -240,7 +240,7 @@ func (containerTestExecutor) Capabilities() domain.Capabilities {
 // connection (that is the executor's).
 func TestContainerConnectionSecrets(t *testing.T) {
 	d := containerConnectionDaemon(t)
-	cloud := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, map[string]bool{"pod": true}, false)
+	cloud := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, map[string]bool{"pod": true}, false, false)
 	ctx := context.Background()
 	for conn, want := range map[string]string{"cloud-a": "account-a-token", "cloud-b": "account-b-token"} {
 		got, err := cloud(ctx, "pods", conn, []string{"token"})
@@ -255,7 +255,7 @@ func TestContainerConnectionSecrets(t *testing.T) {
 	}
 	// Negative control: without its container types the package is
 	// refused even where its containers name the connection, as before.
-	if _, err := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, nil, false)(ctx, "pods", "cloud-a", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
+	if _, err := d.scopedSecrets("cloud", nil, map[string]bool{"cloud": true}, nil, false, false)(ctx, "pods", "cloud-a", []string{"token"}); !errors.Is(err, extension.ErrUnauthorized) {
 		t.Fatalf("without container types: %v", err)
 	}
 }

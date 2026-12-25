@@ -717,7 +717,8 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 			return runtime.CausalLimits{}
 		},
 		Scopes:                   func() []domain.ID { return d.packageScopes(m) },
-		Secrets:                  d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes, len(m.Provides.Operations) > 0),
+		Secrets:                  d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes, len(m.Provides.Operations) > 0, false),
+		DeliverySecrets:          d.scopedSecrets(m.Name, extTypes, connTypes, containerTypes, len(m.Provides.Operations) > 0, true),
 		BindingSecrets:           d.bindingSecrets(m),
 		UnresolvedBindingSecrets: d.unresolvedBindingSecrets(m),
 		ProbeConnection:          d.probeConnection(m),
@@ -806,10 +807,15 @@ func (d *daemon) waitProgress(owner string) func(ctx context.Context, work domai
 // every package, and resolves for pkg, so a provider package is never
 // asked for a credential of its own through a scheme it serves. A
 // container's connection is also resolved at each launch, for the check
-// that the launch doesn't carry it (containerCredentials).
-func (d *daemon) scopedSecrets(pkg string, extTypes, connTypes, containerTypes map[string]bool, operations bool) func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
+// that the launch doesn't carry it (containerCredentials). delivery is for
+// checks of webhook deliveries, which the resolver's cache answers
+// (config.Resolver.Held).
+func (d *daemon) scopedSecrets(pkg string, extTypes, connTypes, containerTypes map[string]bool, operations, delivery bool) func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
 	return func(ctx context.Context, id domain.ID, connection string, names []string) (map[string]string, error) {
 		resolver := d.resolver.For(pkg)
+		if delivery {
+			resolver = resolver.Held()
+		}
 		s, _ := d.extensionSnapshot()
 		if s == nil || s.Scopes[id] == nil {
 			return nil, extension.ErrUnauthorized

@@ -28,6 +28,13 @@ var (
 	guid      = regexp.MustCompile(`^[A-Za-z0-9-]{1,128}$`)
 )
 
+// signatureHeader is the header GitHub signs a delivery in.
+const signatureHeader = "X-Hub-Signature-256"
+
+// signed reports whether a request carries a signature at all. One that
+// doesn't is refused before its secret is looked up.
+func signed(h http.Header) bool { return h.Get(signatureHeader) != "" }
+
 // VerifySignature checks X-Hub-Signature-256 (HMAC-SHA256 of the raw body) in
 // constant time. An empty secret never verifies.
 func VerifySignature(secret string, body []byte, header string) bool {
@@ -51,7 +58,7 @@ func VerifySignature(secret string, body []byte, header string) bool {
 // Delivery that Push accepts. This is the transport-authentication boundary;
 // Push itself trusts its caller.
 func VerifyDelivery(secret string, h http.Header, body []byte, received time.Time) (extension.Delivery, error) {
-	if !VerifySignature(secret, body, h.Get("X-Hub-Signature-256")) {
+	if !VerifySignature(secret, body, h.Get(signatureHeader)) {
 		return extension.Delivery{}, ErrSignature
 	}
 	event, id := h.Get("X-GitHub-Event"), h.Get("X-GitHub-Delivery")
@@ -118,7 +125,11 @@ func RoutedHandler(secret func(context.Context) (string, error), route func(cont
 			http.Error(w, "payload too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		key, err := secret(r.Context())
+		if !signed(r.Header) {
+			http.Error(w, "signature rejected", http.StatusUnauthorized)
+			return
+		}
+		key, err := secret(extension.WithDeliveryCheck(r.Context()))
 		if err != nil {
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 			return

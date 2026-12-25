@@ -441,3 +441,35 @@ func TestLeaseFencesTransactions(t *testing.T) {
 		t.Fatalf("a direct commit on a host that can't fence: %v, want ErrUnsupported", err)
 	}
 }
+
+// A lookup marked as a check of a webhook delivery says so to the host, an
+// entry's secret and a connection's alike, and no other does.
+func TestDeliveryChecksSaySo(t *testing.T) {
+	h := sdktest.New(t, task(func(ctx context.Context, h *sdk.Host) error {
+		check := extension.WithDeliveryCheck(ctx)
+		if _, err := h.Secrets(check, "s1", "hook"); err != nil {
+			return err
+		}
+		if _, err := h.ConnectionSecrets(check, "s1", "app", "hook"); err != nil {
+			return err
+		}
+		if _, err := h.Secrets(ctx, "s1", "token"); err != nil {
+			return err
+		}
+		_, err := h.ConnectionSecrets(ctx, "s1", "app", "token")
+		return err
+	}), sdktest.WithSecrets("s1", map[string]string{"hook": "h", "token": "t"}),
+		sdktest.WithConnectionSecrets("s1", "app", map[string]string{"hook": "h", "token": "t"}))
+	if err := h.RunTask(context.Background(), "acme-sync"); err != nil {
+		t.Fatal(err)
+	}
+	asked := h.SecretResolves()
+	if len(asked) != 4 {
+		t.Fatalf("asked %+v", asked)
+	}
+	for i, delivery := range []bool{true, true, false, false} {
+		if asked[i].Delivery != delivery {
+			t.Errorf("lookup %d: %+v, want delivery %v", i, asked[i], delivery)
+		}
+	}
+}

@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,14 +14,15 @@ const (
 	DefaultSecretFailureTTL = 10 * time.Second
 )
 
-// SecretCache holds what secret providers answered, in memory only, so a
-// consumer that resolves on demand (an extension checking each webhook
-// delivery's signature) asks the provider at most once per lifetime for a
-// reference, whoever reaches the host. An entry is keyed by the consumer
-// and the reference, lives TTL when the provider served a value and
-// FailureTTL when it refused or failed, and every entry goes at Reset (a
-// config apply). Concurrent resolutions of one key share one call to the
-// provider. The zero value is ready to use, with the default lifetimes.
+// SecretCache holds what secret references resolved to, in memory only, so
+// a consumer that resolves on demand asks at most once per lifetime for a
+// reference, whoever reaches the host. It holds what secret providers
+// answered, for every consumer, and what a reference of any scheme resolved
+// to for a check of a webhook delivery (Resolver.Held). An entry is keyed by
+// the consumer and the reference, lives TTL when it resolved and FailureTTL
+// when it was refused or failed, and every entry goes at Reset (a config
+// apply). Concurrent resolutions of one key share one call. The zero value
+// is ready to use, with the default lifetimes.
 type SecretCache struct {
 	TTL, FailureTTL time.Duration
 	Now             func() time.Time
@@ -48,27 +50,29 @@ func (c *SecretCache) now() time.Time {
 	return time.Now()
 }
 
-// Reset drops every entry, and keeps a call already in flight from storing
-// what it answers, so nothing resolved under an earlier config outlives it.
+// Reset drops every entry, so nothing resolved under an earlier config
+// outlives it. A call already in flight answers only those already waiting
+// for it: it may have read a value from before.
 func (c *SecretCache) Reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
-	c.entries = nil
+	c.entries, c.flight = nil, nil
 }
 
-// Forget drops what is held for the provider reference ref, for every
-// consumer, and keeps a call already in flight from storing what it
-// answers: a write to the reference has made it stale.
-func (c *SecretCache) Forget(ref string) {
+// Forget drops what is held for the references refs, for every consumer: a
+// write has made it stale. As at Reset, a call already in flight answers
+// only those already waiting for it.
+func (c *SecretCache) Forget(refs ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epoch++
 	for k := range c.entries {
-		if _, r, _ := strings.Cut(k, "\x00"); r == ref {
+		if _, r, _ := strings.Cut(k, "\x00"); slices.Contains(refs, r) {
 			delete(c.entries, k)
 		}
 	}
+	c.flight = nil
 }
 
 // do answers key from the cache, from a call in flight for it, or by
@@ -95,7 +99,9 @@ func (c *SecretCache) do(ctx context.Context, key string, call func(context.Cont
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			f.value, f.code = v, code
-			delete(c.flight, key)
+			if c.flight[key] == f {
+				delete(c.flight, key)
+			}
 			if epoch == c.epoch {
 				ttl := c.TTL
 				if ttl <= 0 {

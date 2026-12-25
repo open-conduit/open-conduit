@@ -383,7 +383,13 @@ func TestExternalSurfacesRoundTrip(t *testing.T) {
 		defer gh.Close()
 		large := paddedDelivery(t, gh.IssuesHook("opened", gh.OpenIssue("Large", "", githubtest.User{Login: "alice", Type: "User"})), 5<<20)
 		var refusals []int64
-		limited := r.Webhook(paths[0], func(limit, _ int64) { refusals = append(refusals, limit) })
+		// The host is told the registered path only: the rest may be a token.
+		limited := r.Webhook(paths[0]+"/token", func(mount string, limit, _ int64) {
+			if mount != paths[0] {
+				t.Errorf("a refusal names %q, want %q", mount, paths[0])
+			}
+			refusals = append(refusals, limit)
+		})
 		for _, big := range [][]byte{bytes.Repeat([]byte("x"), 2<<20), large} {
 			req := httptest.NewRequest(http.MethodPost, paths[0], bytes.NewReader(big))
 			req.Header.Set("X-Notes-Token", notes.WebhookToken)

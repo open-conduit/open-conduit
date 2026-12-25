@@ -239,6 +239,7 @@ type Host struct {
 	failCommits bool
 	commits     []protocol.KVCommitParams
 	secrets     map[secretKey]map[string]string
+	resolves    []protocol.SecretResolveParams
 	unresolved  map[secretKey][]extension.UnresolvedSecret
 	sources     map[string]protocol.SourceDecl
 	webhooks    []string
@@ -938,6 +939,15 @@ func (h *Host) Commits() []protocol.KVCommitParams {
 	return slices.Clone(h.commits)
 }
 
+// SecretResolves are the secret.resolve calls the extension has made, in
+// order, so a test can see that a webhook delivery's secret is resolved to
+// check it (Delivery) and not at all for a request with no signature.
+func (h *Host) SecretResolves() []protocol.SecretResolveParams {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]protocol.SecretResolveParams(nil), h.resolves...)
+}
+
 // Artifacts returns the committed artifacts in order.
 func (h *Host) Artifacts() []Artifact {
 	h.mu.Lock()
@@ -1144,6 +1154,10 @@ func (h *Host) handle(ctx context.Context, method string, raw json.RawMessage) (
 		if p.Connection != "" && p.Binding != "" {
 			return nil, invalid("connection and binding are exclusive")
 		}
+		if p.Delivery && p.Binding != "" {
+			return nil, invalid("delivery goes with neither a binding nor a probe grant")
+		}
+		h.resolves = append(h.resolves, p)
 		values, ok := h.secrets[secretKey{scope: domain.ID(p.ScopeID), connection: p.Connection, binding: p.Binding}]
 		if !ok && p.Connection != "" {
 			return nil, unauthorized("connection is not bound to the extension in the scope")

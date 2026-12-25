@@ -948,7 +948,7 @@ func Serve(ctx context.Context, o Options) (err error) {
 			return
 		}
 		d.current.Store(next)
-		// Nothing a provider served under the last generation outlives it.
+		// Nothing resolved under the last generation outlives it.
 		if d.resolver.Cache != nil {
 			d.resolver.Cache.Reset()
 		}
@@ -985,7 +985,10 @@ func Serve(ctx context.Context, o Options) (err error) {
 	if err != nil {
 		return err
 	}
-	defer stopWebhooks()
+	defer func() {
+		stopWebhooks()
+		d.reportOversized(ctx, d.takeOversized(true))
+	}()
 	d.serving.Store(true)
 	stopReporting()
 	stopNetwork, err := d.startNetwork(api)

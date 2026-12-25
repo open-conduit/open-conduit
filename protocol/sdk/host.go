@@ -394,10 +394,11 @@ func (h *Host) WaitProgress(ctx context.Context, work domain.ID, progress string
 	return h.conn.Call(ctx, "wait.progress", protocol.WaitProgressParams{WorkID: string(work), Progress: progress}, nil)
 }
 
-// Secrets resolves secret names bound to the extension's entry in scope.
+// Secrets resolves secret names bound to the extension's entry in scope. To
+// check a webhook delivery, call it with extension.WithDeliveryCheck(ctx).
 func (h *Host) Secrets(ctx context.Context, scope domain.ID, names ...string) (map[string]string, error) {
 	var out protocol.SecretResolveResult
-	err := h.conn.Call(ctx, "secret.resolve", protocol.SecretResolveParams{ScopeID: string(scope), Names: names}, &out)
+	err := h.conn.Call(ctx, "secret.resolve", protocol.SecretResolveParams{ScopeID: string(scope), Delivery: extension.DeliveryCheck(ctx), Names: names}, &out)
 	return out.Values, err
 }
 
@@ -420,10 +421,11 @@ func (h *Host) EntrySandbox(ctx context.Context, scope domain.ID, entry string, 
 // extension's entries in scope names (07-03), or one of the scope's
 // bindings names when it is of one of the extension's connection types
 // (an operation's Authority.Connection): the keys of the connection's
-// secret_refs, never the references.
+// secret_refs, never the references. To check a webhook delivery, call it
+// with extension.WithDeliveryCheck(ctx).
 func (h *Host) ConnectionSecrets(ctx context.Context, scope domain.ID, connection string, names ...string) (map[string]string, error) {
 	var out protocol.SecretResolveResult
-	err := h.conn.Call(ctx, "secret.resolve", protocol.SecretResolveParams{ScopeID: string(scope), Connection: connection, Names: names}, &out)
+	err := h.conn.Call(ctx, "secret.resolve", protocol.SecretResolveParams{ScopeID: string(scope), Connection: connection, Delivery: extension.DeliveryCheck(ctx), Names: names}, &out)
 	return out.Values, err
 }
 

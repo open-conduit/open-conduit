@@ -737,3 +737,46 @@ test("list reads every entry when they outgrow one message", async (ctx) => {
     bytes: 80 * (256 << 10),
   });
 });
+
+/** A mailbox whose sender signs, which also resolves a secret to use. */
+function signedMailbox(): Extension {
+  return extension("mail", { version: "0.1.0" }).ingressType("mail", {
+    config: t.object({}),
+    families: [{ type: "mail.received", re_derivable: true }],
+    sources: (entries) =>
+      entries.map((e) => ({
+        name: `mail/${e.scopeId}`,
+        namespace: "mail",
+        scopeId: e.scopeId,
+        intervalSeconds: 60,
+      })),
+    webhook: async (source, request, { host }) => {
+      if (!request.headers.get("x-signature")) return { status: 401 };
+      const own = await host.deliverySecrets(source.scopeId, ["hook"]);
+      const app = await host.deliverySecrets(source.scopeId, ["hook"], "app");
+      const used = await host.secrets(source.scopeId, ["token"]);
+      const ok = own.hook === "hush" && app.hook === "app" && used.token;
+      return { status: ok ? 202 : 503 };
+    },
+  });
+}
+
+test("a webhook handler resolves its secret as a check of a delivery", async (t) => {
+  const host = await testHost(signedMailbox(), {
+    secrets: { s1: { hook: "hush", token: "tok" } },
+    connectionSecrets: [
+      { scopeId: "s1", connection: "app", values: { hook: "app" } },
+    ],
+  });
+  t.after(() => host.close());
+  await host.configure([{ scope_id: "s1", type: "mail", config: {} }]);
+  assert.equal((await host.webhook("/mail/s1")).status, 401);
+  assert.deepEqual(host.secretResolves(), []);
+  const signed = { headers: { "X-Signature": "s" } };
+  assert.equal((await host.webhook("/mail/s1", signed)).status, 202);
+  assert.deepEqual(host.secretResolves(), [
+    { scope_id: "s1", delivery: true, names: ["hook"] },
+    { scope_id: "s1", connection: "app", delivery: true, names: ["hook"] },
+    { scope_id: "s1", names: ["token"] },
+  ]);
+});

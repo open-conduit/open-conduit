@@ -141,6 +141,8 @@ open-conduit secret set github-token
 open-conduit config set /connections/github/secret_refs/token '"keyring:github-token"'
 ```
 
+A secret you change with `secret set`, on the **Secrets** page or by applying a config takes effect at once. The daemon holds a secret that checks incoming webhooks for up to a minute, so one you change somewhere else, such as in Keychain Access, starts checking them within a minute. A run gets its secrets as they are when it starts.
+
 `secret set` reads a whole file piped into it, which is how a multi-line secret such as a GitHub App's private key goes in. In the browser, the web view's **Secrets** page (admin role) stores a value under a name for a `stored:` reference, typed or, for a multi-line value, chosen as a file of up to 64 KB. The value goes straight to the daemon's secret store and is never shown again. To have agents write to GitHub as a bot rather than as you, see [give agents their own GitHub account](../github-bot/).
 
 Secrets go to the macOS Keychain or, on Linux, the Secret Service through `secret-tool`. Without either, `secret set` falls back to an owner-only `secrets.json` beside the config and says so. When `settings.secret_store` names a secrets manager such as `aws-sm`, `secret set` and the Secrets page store there instead, through the running daemon.

@@ -380,7 +380,7 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 			http.NotFound(w, r)
 			return
 		}
-		key, err := secret(r.Context(), s.WebhookSecret)
+		key, err := secret(extension.WithDeliveryCheck(r.Context()), s.WebhookSecret)
 		if err != nil || key == "" {
 			http.Error(w, "webhook secret unavailable", http.StatusServiceUnavailable)
 			return
@@ -405,7 +405,12 @@ func WebhookHandler(namespace string, s Settings, secret func(context.Context, s
 				http.Error(w, "invalid signature check", http.StatusServiceUnavailable)
 				return
 			}
-			sk, err := secret(r.Context(), hook.Signature.Secret)
+			// One that isn't signed is refused before the secret is looked up.
+			if _, _, err := v.signatures(r.Header); err != nil {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
+				return
+			}
+			sk, err := secret(extension.WithDeliveryCheck(r.Context()), hook.Signature.Secret)
 			if err != nil || sk == "" {
 				http.Error(w, "signature secret unavailable", http.StatusServiceUnavailable)
 				return

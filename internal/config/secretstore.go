@@ -88,8 +88,8 @@ type SecretStore struct {
 	// Policy, when set, refuses a write to a store whose scheme it doesn't
 	// allow (ErrStorePolicy).
 	Policy *Policy
-	// Cache, when set, is the resolvers' cache of provider answers, which a
-	// write to a provider reference drops the reference from.
+	// Cache, when set, is the resolvers' cache, which a write drops what it
+	// made stale from (Forget).
 	Cache *SecretCache
 	// Timeout bounds one provider write (default 10s).
 	Timeout time.Duration
@@ -158,6 +158,7 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	}
 	if store != StoreFile && !held {
 		if err := s.keyring().Set(ctx, KeyringService, name, value); err == nil {
+			s.Forget(name)
 			return StoreKeyring + ":" + name, false, nil
 		} else if store == StoreKeyring {
 			return "", false, ErrKeyringRefused
@@ -168,6 +169,7 @@ func (s *SecretStore) Set(ctx context.Context, name, value, store string) (ref s
 	if err := s.writeFile(values); err != nil {
 		return "", false, err
 	}
+	s.Forget(name)
 	return StoreFile + ":" + name, fellBack, nil
 }
 
@@ -205,7 +207,7 @@ func (s *SecretStore) Provide(ctx context.Context, scheme, name, value string, c
 	if ProviderScheme(ref) != scheme {
 		return "", &StoreRefusal{Code: "invalid_reference"}
 	}
-	s.forget(ref)
+	s.Forget(name, ref)
 	return ref, nil
 }
 
@@ -232,7 +234,7 @@ func (s *SecretStore) Unprovide(ctx context.Context, ref string) error {
 	defer cancel()
 	_, rest, _ := strings.Cut(ref, ":")
 	err = writeRefusal(ctx, w.Delete(ctx, extension.SecretDelete{Scheme: scheme, Reference: rest, Owner: owner}))
-	s.forget(ref)
+	s.Forget("", ref)
 	return err
 }
 
@@ -247,10 +249,20 @@ func (s *SecretStore) owner(ctx context.Context) (string, error) {
 	return o, nil
 }
 
-func (s *SecretStore) forget(ref string) {
-	if s.Cache != nil {
-		s.Cache.Forget(ref)
+// Forget drops from Cache what every reference that reads the stored name
+// resolved to, and the provider references refs: whatever they hold may have
+// changed. Set, Provide, Unprovide and Remove do so themselves. A caller
+// that records where a provider keeps name, which a stored: reference reads,
+// does so again once the record is written; so does one told of a write made
+// in another process.
+func (s *SecretStore) Forget(name string, refs ...string) {
+	if s.Cache == nil {
+		return
 	}
+	if name != "" {
+		refs = append(refs, StoredScheme+":"+name, StoreKeyring+":"+name, StoreFile+":"+name)
+	}
+	s.Cache.Forget(refs...)
 }
 
 func (s *SecretStore) timeout() time.Duration {
@@ -305,6 +317,7 @@ func (s *SecretStore) Remove(ctx context.Context, name, store string) error {
 		if s.keyring().Remove(ctx, KeyringService, name) != nil {
 			return ErrKeyringRefused
 		}
+		s.Forget(name)
 		return nil
 	case StoreFile:
 		s.mu.Lock()
@@ -317,7 +330,11 @@ func (s *SecretStore) Remove(ctx context.Context, name, store string) error {
 			return nil
 		}
 		delete(values, name)
-		return s.writeFile(values)
+		if err := s.writeFile(values); err != nil {
+			return err
+		}
+		s.Forget(name)
+		return nil
 	}
 	return fmt.Errorf("store is %s or %s", StoreKeyring, StoreFile)
 }

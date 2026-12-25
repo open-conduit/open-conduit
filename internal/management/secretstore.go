@@ -290,12 +290,8 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 	var err error
 	defer func() {
 		s.observeOperator(c, "operator.secret_stored", name, storeOf(in.Store), err)
-		// Work held at the old value's usage limit may start on this one.
-		if err == nil && s.o.Scheduler != nil {
-			s.o.Scheduler.RecheckLimitsNow()
-			if s.o.Nudge != nil {
-				s.o.Nudge()
-			}
+		if err == nil {
+			s.recheckLimits()
 		}
 	}()
 	store, err := s.secretStore()
@@ -392,8 +388,11 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 	}); err != nil {
 		return 0, nil, err
 	}
-	if prior != nil && prior.Reference != ref && store.Cache != nil {
-		store.Cache.Forget(prior.Reference)
+	// stored:NAME reads the provider only from here on.
+	if prior != nil {
+		store.Forget(name, prior.Reference)
+	} else {
+		store.Forget(name)
 	}
 	return 200, &wireStoredSecret{Name: name, Store: target, Reference: ref}, nil
 }
@@ -463,19 +462,60 @@ func (s *Server) deleteSecret(c *call, in *noBody) (int, *wireRemovedSecret, err
 				return secretStoreError(e)
 			}
 		}
-		return s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
+		if e := s.o.Store.Transact(c.ctx, storage.Guard{Now: s.o.Now()}, func(tx storage.Tx) error {
 			for _, key := range []string{config.StoreKeyring + "/" + name, providerPrefix + name} {
 				if e := tx.Delete(secretsNamespace, key); e != nil && !errors.Is(e, storage.ErrNotFound) {
 					return e
 				}
 			}
 			return nil
-		})
+		}); e != nil {
+			return e
+		}
+		store.Forget(name)
+		return nil
 	})
 	if err != nil {
 		return 0, nil, err
 	}
 	return 200, &wireRemovedSecret{Name: name, Removed: true}, nil
+}
+
+// refreshSecret is POST /secrets/{name}/refresh: a value of name was changed
+// other than through this daemon, so drop what it holds for the references
+// that read it from the keyring or the secrets file. The CLI, which writes
+// both itself, calls it so that a webhook secret it changed is the one the
+// next delivery is checked against.
+func (s *Server) refreshSecret(c *call, in *noBody) (int, *wireRefreshedSecret, error) {
+	name := c.params[0]
+	var err error
+	defer func() { s.observeOperator(c, "operator.secret_refreshed", name, "", err) }()
+	store, err := s.secretStore()
+	if err != nil {
+		return 0, nil, err
+	}
+	if err = c.decode(); err != nil {
+		return 0, nil, err
+	}
+	if !config.ValidSecretName(name) {
+		err = secretStoreError(config.ErrSecretName)
+		return 0, nil, err
+	}
+	store.Forget(name)
+	s.recheckLimits()
+	return 200, &wireRefreshedSecret{Name: name, Refreshed: true}, nil
+}
+
+// recheckLimits has Work held at a usage limit looked at again now a secret
+// has changed: it may start on the new value.
+func (s *Server) recheckLimits() {
+	if s.o.Scheduler == nil {
+		return
+	}
+	s.o.Scheduler.RecheckLimitsNow()
+	if s.o.Nudge != nil {
+		s.o.Nudge()
+	}
 }
 
 func storeOf(store string) string {

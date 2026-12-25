@@ -54,6 +54,10 @@ type Deps struct {
 	// names, of one of its connection types. The host refuses any other
 	// name (B05 isolation).
 	Secrets func(ctx context.Context, scope domain.ID, connection string, names []string) (map[string]string, error)
+	// DeliverySecrets resolves as Secrets does, for a check of a webhook
+	// delivery (secret.resolve with delivery): it may answer with what it
+	// resolved up to a minute ago. Nil has Secrets answer those too.
+	DeliverySecrets func(ctx context.Context, scope domain.ID, connection string, names []string) (map[string]string, error)
 	// BindingSecrets resolves names a binding in scope selects, when the
 	// binding's executor is one of the extension's own (secret.resolve with
 	// a binding). The host refuses any other binding or name.
@@ -447,6 +451,9 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		}
 		// A probe's owner may have no entry in the scope it runs for, so
 		// its grant stands in for the configured-scope check.
+		if p.Delivery && (p.ProbeGrant != "" || p.Binding != "") {
+			return nil, invalid("delivery goes with neither a binding nor a probe grant")
+		}
 		if p.ProbeGrant != "" {
 			return s.probeSecrets(ctx, p)
 		}
@@ -469,7 +476,11 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		if s.deps.Secrets == nil {
 			return nil, protocol.Errorf(protocol.CodeUnsupported, "secrets")
 		}
-		values, err := s.deps.Secrets(ctx, domain.ID(p.ScopeID), p.Connection, p.Names)
+		resolve := s.deps.Secrets
+		if p.Delivery && s.deps.DeliverySecrets != nil {
+			resolve = s.deps.DeliverySecrets
+		}
+		values, err := resolve(ctx, domain.ID(p.ScopeID), p.Connection, p.Names)
 		if err != nil {
 			return nil, err
 		}
