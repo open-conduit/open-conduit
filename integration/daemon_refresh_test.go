@@ -125,6 +125,7 @@ func TestDaemonRefreshesAWork(t *testing.T) {
 			return strings.Contains(readFile(t, filepath.Join(d.root, id, "refused.err")), want)
 		})
 	}
+	d.handedBack(2)
 	var results []string
 	for _, r := range d.recordsNamed("resource.refreshed", "") {
 		results = append(results, r.Attributes["resource.result"])

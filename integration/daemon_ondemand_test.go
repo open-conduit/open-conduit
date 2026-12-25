@@ -126,8 +126,11 @@ func (d *onDemandDrill) ran() (out []ran) {
 	return out
 }
 
-// settled is how each ask for the workspace went, as the telemetry has it.
+// settled is how each ask for the workspace went in the turns so far, as the
+// telemetry has it.
 func (d *onDemandDrill) settled() string {
+	d.t.Helper()
+	d.handedBack(d.turns)
 	var out []string
 	for _, r := range d.recordsNamed("resource.settled", "") {
 		out = append(out, strings.TrimSpace(r.Attributes["resource.result"]+" "+r.Attributes["resource.code"]))
