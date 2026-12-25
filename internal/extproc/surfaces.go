@@ -983,7 +983,7 @@ func sandboxErr(err error) error {
 
 func (p *remoteProvider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
 	var out protocol.ResourceResult
-	params := protocol.ProviderAcquireParams{Type: p.typ, Owner: protocol.FromOwner(a.Owner), Config: protocol.FromPayload(a.Config), Mode: a.Request.Mode, Params: protocol.FromPayload(a.Request.Params), HostEnv: a.HostEnv, Files: a.Request.Files}
+	params := protocol.ProviderAcquireParams{Type: p.typ, Owner: protocol.FromOwner(a.Owner), Config: protocol.FromPayload(a.Config), Mode: a.Request.Mode, Params: protocol.FromPayload(a.Request.Params), HostEnv: a.HostEnv, Files: a.Request.Files, Version: a.Request.Version}
 	var done func()
 	params.Site, done = p.atSite(a.Site)
 	defer done()

@@ -16,8 +16,8 @@ import (
 var ErrDenied = errors.New("configuration authority denied")
 
 // Builtins are the operations the host itself always serves: the toolbelt's
-// builtins and extension.RefreshResource.
-var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context", extension.RefreshResource}
+// builtins, extension.RefreshResource and extension.AcquireResource.
+var Builtins = []string{"emit", "create_work", "cancel_work", "wait", "declare_outcome", "read_context", extension.RefreshResource, extension.AcquireResource}
 
 // Registry is supplied in-process by first-party registration.
 type Registry struct {
@@ -833,6 +833,18 @@ func (v *validator) registration(p string, b Binding) {
 	} {
 		if f.want && !f.have {
 			v.fail(p+"/requires/"+f.key, "unsupported_capability", fmt.Sprintf("executor %s has no %s; select %s %s executor or remove the requirement%s", b.Executor, f.key, f.article, f.key, f.tail))
+		}
+	}
+	if b.Resource != nil && b.Resource.OnDemand {
+		if !c.OnDemand {
+			v.fail(p+"/resource/on_demand", "unsupported_capability", fmt.Sprintf("executor %s can't start a run before its workspace is made; select an executor that can (claude-code, codex) or remove on_demand", b.Executor))
+		}
+		asks := slices.Contains(b.Operations, extension.AcquireResource)
+		for _, g := range b.Grants {
+			asks = asks || slices.Contains(g.Operations, extension.AcquireResource)
+		}
+		if !asks {
+			v.fail(p+"/operations", "on_demand_operation", "this binding's workspace is made only when a run asks for it with "+extension.AcquireResource+", which no run of it may call; add that to operations, or remove resource.on_demand")
 		}
 	}
 	if b.Sandbox != nil {

@@ -120,7 +120,7 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, notFound(method)
 		}
 		var log bytes.Buffer
-		a := extension.ResourceAcquisition{Owner: p.Owner.Extension(), Config: p.Config.Domain(), Request: extension.ResourceRequest{Mode: p.Mode, Params: p.Params.Domain(), Log: &log, Files: p.Files}, HostEnv: p.HostEnv}
+		a := extension.ResourceAcquisition{Owner: p.Owner.Extension(), Config: p.Config.Domain(), Request: extension.ResourceRequest{Mode: p.Mode, Params: p.Params.Domain(), Log: &log, Files: p.Files, Version: p.Version}, HostEnv: p.HostEnv}
 		if p.Site != nil {
 			a.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call}
 		}

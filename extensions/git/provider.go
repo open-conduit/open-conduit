@@ -83,6 +83,9 @@ type Provider struct {
 	stopWithin func(path string)
 }
 
+// commitID is a commit's full ID, which names a version (Provider.snapshot).
+var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
+
 var refName = regexp.MustCompile(`^(shared|work|fresh|clone)-[0-9a-f]{32}$`)
 
 // New validates options and creates the private state directories.
@@ -343,6 +346,29 @@ func (p *Provider) checkout(ctx context.Context, cfg Config) (string, error) {
 // Acquire returns the owner's lease for the requested mode, creating the
 // workspace only when none exists. See extension.ResourceProvider.
 func (p *Provider) Acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
+	res, err := p.acquire(ctx, a)
+	return res, authored(err)
+}
+
+// authored is err as an acquisition's caller is given it. What git said, its
+// credentials taken out, is the reason: unauthored it would cross from this
+// package as an internal error, and neither the run's history nor an agent that
+// asked for the workspace would know why it has none.
+func authored(err error) error {
+	var git *gitError
+	var site *siteError
+	if !errors.As(err, &git) && !errors.As(err, &site) {
+		return err
+	}
+	for _, known := range []error{extension.ErrResourceSetup, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrInvalid, extension.ErrUnsupported, extension.ErrSiteUnavailable, context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, known) {
+			return err
+		}
+	}
+	return &extension.OperationError{Code: "workspace_failed", Message: firstLine(redact(err.Error()))}
+}
+
+func (p *Provider) acquire(ctx context.Context, a extension.ResourceAcquisition) (extension.Resource, error) {
 	ctx = withHostEnv(ctx, a.HostEnv)
 	cfg, err := ParseConfig(a.Config.Data)
 	if err != nil {
@@ -351,6 +377,9 @@ func (p *Provider) Acquire(ctx context.Context, a extension.ResourceAcquisition)
 	mode := a.Request.Mode
 	if mode == "" {
 		mode = cfg.Mode
+	}
+	if v := a.Request.Version; v != "" && !commitID.MatchString(v) {
+		return extension.Resource{}, fmt.Errorf("%w: a version is a commit's full ID", extension.ErrInvalid)
 	}
 	o := a.Owner
 	if o.ScopeID == "" || o.WorkID == "" || o.ExecutionID == "" {
@@ -580,7 +609,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 		if err = p.save(&l); err != nil {
 			return extension.Resource{}, err
 		}
-		if err = p.createFresh(ctx, cfg, checkout, &l); err != nil {
+		if err = p.createFresh(ctx, cfg, checkout, a.Request.Version, &l); err != nil {
 			p.abandon(ctx, &l, log, err)
 			return extension.Resource{}, err
 		}
@@ -590,7 +619,7 @@ func (p *Provider) fresh(ctx context.Context, cfg Config, checkout string, a ext
 	return p.prepare(ctx, cfg, &l, w, a.Request)
 }
 
-func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout string, l *lease) error {
+func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout, version string, l *lease) error {
 	defer p.lock("repo:" + checkout)()
 	var err error
 	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
@@ -600,6 +629,12 @@ func (p *Provider) createFresh(ctx context.Context, cfg Config, checkout string,
 		return err
 	}
 	start := cfg.Remote + "/" + l.Base
+	if version != "" {
+		if err := p.hasVersion(ctx, checkout, cfg.Remote, version); err != nil {
+			return err
+		}
+		start = version
+	}
 	if err := p.roomFor(ctx, cfg, l, start); err != nil {
 		return err
 	}
@@ -657,9 +692,9 @@ func (p *Provider) work(ctx context.Context, cfg Config, checkout, mode string, 
 		}
 		if !took {
 			if mode == ModeClone {
-				err = p.createClone(ctx, cfg, checkout, &l, log)
+				err = p.createClone(ctx, cfg, checkout, a.Request.Version, &l, log)
 			} else {
-				err = p.createWork(ctx, cfg, checkout, &l, log)
+				err = p.createWork(ctx, cfg, checkout, a.Request.Version, &l, log)
 			}
 		}
 		if err != nil {
@@ -740,7 +775,7 @@ func (p *Provider) takeOverFrom(ctx context.Context, cfg Config, checkout, ref s
 	return true, nil
 }
 
-func (p *Provider) createWork(ctx context.Context, cfg Config, checkout string, l *lease, log io.Writer) error {
+func (p *Provider) createWork(ctx context.Context, cfg Config, checkout, version string, l *lease, log io.Writer) error {
 	defer p.lock("repo:" + checkout)()
 	var err error
 	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
@@ -777,6 +812,12 @@ func (p *Provider) createWork(ctx context.Context, cfg Config, checkout string, 
 		if !from.remoteBase {
 			start = l.Base
 		}
+		if version != "" {
+			if err := p.hasVersion(ctx, checkout, cfg.Remote, version); err != nil {
+				return err
+			}
+			start = version
+		}
 		args = []string{"--no-track", "-b", l.Branch, l.Path, start}
 		done = fmt.Sprintf("created %s from %s in %s", l.Branch, start, l.Path)
 	}
@@ -791,6 +832,25 @@ func (p *Provider) createWork(ctx context.Context, cfg Config, checkout string, 
 	}
 	logf(log, "%s", done)
 	return nil
+}
+
+// goneVersion is what git says when a remote no longer has a commit asked for
+// by its ID, or won't give one that no branch leads to.
+var goneVersion = regexp.MustCompile(`not our ref|unadvertised object|couldn't find remote ref`)
+
+// hasVersion makes sure dir's repository has the commit a workspace is to
+// start at (extension.ResourceRequest.Version). The base branch has just been
+// fetched, so one that is missing has been left behind by a force push, which
+// a server may still give when asked for it by name.
+func (p *Provider) hasVersion(ctx context.Context, dir, remote, version string) error {
+	_, err := p.git(ctx, dir, "cat-file", "-e", version+"^{commit}")
+	if err == nil || !answered(err) {
+		return err
+	}
+	if _, err = p.git(ctx, dir, "fetch", "-q", remote, version); err != nil && goneVersion.MatchString(err.Error()) {
+		return fmt.Errorf("%w: commit %s", extension.ErrResourceVersion, version)
+	}
+	return err
 }
 
 // starts says what the checkout has for a new workspace's branch to start

@@ -488,6 +488,9 @@ describe("executor", () => {
           res.movedFrom,
           res.latest,
           res.latestTold,
+          res.unmade,
+          res.asked,
+          res.problem,
         ];
         return {
           wait: async () => ({
@@ -516,6 +519,9 @@ describe("executor", () => {
             moved_from: "v1",
             latest: "v3",
             latest_told: true,
+            unmade: true,
+            asked: true,
+            problem: "No room.",
           };
         },
       },
@@ -537,6 +543,9 @@ describe("executor", () => {
       "v1",
       "v3",
       true,
+      true,
+      true,
+      "No room.",
     ]);
     assert.equal(res.workspace?.dir, "/w/r1");
   });

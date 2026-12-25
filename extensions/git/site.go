@@ -75,15 +75,16 @@ fi
 
 // Scripts run as `sh -c <script> open-conduit <args>`.
 const (
-	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>: a
-	// clone of url at dir on branch, which follows remote's branch of that
-	// name when it has one and otherwise starts at base (the remote's HEAD,
-	// else main, when empty). With filter, the clone leaves out what it
+	// siteScriptCreate <dir> <url> <remote> <branch> <base> <filter>
+	// <version>: a clone of url at dir on branch, which follows remote's branch
+	// of that name when it has one and otherwise starts at base (the remote's
+	// HEAD, else main, when empty), or at the commit version when that isn't
+	// empty (exit 6 when the remote no longer has it). With filter, the clone leaves out what it
 	// names (Config.CloneFilter), and the checkout fetches what it needs of
 	// that in one go; a server that can't filter sends everything. It
 	// prints the base it used.
 	siteScriptCreate = `set -eu
-dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6
+dir=$1 url=$2 remote=$3 branch=$4 base=$5 filter=$6 version=$7
 rm -rf -- "$dir"
 mkdir -p -- "${dir%/*}"
 git clone -q --no-checkout ${filter:+"--filter=$filter"} --origin "$remote" -- "$url" "$dir"
@@ -97,7 +98,15 @@ fi
 if git show-ref --verify -q "refs/remotes/$remote/$branch"; then
 	git checkout -q -B "$branch" --track "$remote/$branch"
 elif git show-ref --verify -q "refs/remotes/$remote/$base"; then
-	git checkout -q -B "$branch" --no-track "$remote/$base"
+	start=$remote/$base
+	if [ -n "$version" ]; then
+		git cat-file -e "$version^{commit}" 2>/dev/null || said=$(git fetch -q "$remote" "$version" 2>&1) || case $said in
+			*"not our ref"*|*"unadvertised object"*|*"couldn't find remote ref"*) exit 6;;
+			*) printf '%s\n' "$said" >&2; exit 4;;
+		esac
+		start=$version
+	fi
+	git checkout -q -B "$branch" --no-track "$start"
 	git config "branch.$branch.remote" "$remote"
 	git config "branch.$branch.merge" "refs/heads/$branch"
 else
@@ -141,6 +150,17 @@ latest=${latest%%[!0-9a-f]*}
 [ -n "$latest" ] || { echo "the repository has no branch $base" >&2; exit 4; }
 ` + siteDistrust + siteBaseline + `if g merge-base --is-ancestor "$latest" HEAD 2>/dev/null; then latest=$snapshot; fi
 printf 'snapshot=%s\nlatest=%s\n' "$snapshot" "$latest"
+`
+	// siteScriptNewest <url> <base>: the commit base (the remote's HEAD, when
+	// empty) is at, from the repository alone.
+	siteScriptNewest = `url=$1 base=$2
+cd / || exit 4
+ref=HEAD
+[ -z "$base" ] || ref=refs/heads/$base
+latest=$(git ls-remote -- "$url" "$ref") || exit 4
+latest=${latest%%[!0-9a-f]*}
+[ -n "$latest" ] || { echo "the repository has no ${base:-default} branch" >&2; exit 4; }
+printf '%s\n' "$latest"
 `
 	// siteScriptRepoint <dir> <remote> <old> <new>: remote's URL changed
 	// from old to new in the clone's own config, and nothing else. It
@@ -392,7 +412,7 @@ func (p *Provider) atSite(ctx context.Context, cfg Config, prm params, a extensi
 			return extension.Resource{}, err
 		}
 		step(a.Request, "cloning the repository")
-		if err = p.createAtSite(ctx, cfg, site, &l, log); err != nil {
+		if err = p.createAtSite(ctx, cfg, site, a.Request.Version, &l, log); err != nil {
 			p.abandonAtSite(ctx, site, &l, log, err)
 			return extension.Resource{}, err
 		}
@@ -504,11 +524,14 @@ func (p *Provider) setAsideAt(ctx context.Context, cfg Config, site extension.Si
 
 // createAtSite clones the repository at the site, after checking its disk
 // has room.
-func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.Site, l *lease, log io.Writer) error {
+func (p *Provider) createAtSite(ctx context.Context, cfg Config, site extension.Site, version string, l *lease, log io.Writer) error {
 	if err := p.roomAtSite(ctx, cfg, site, l); err != nil {
 		return err
 	}
-	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter)
+	out, err := siteRun(ctx, site, siteTimeout, nil, siteScriptCreate, l.Path, cfg.Repository, cfg.Remote, l.Branch, cfg.BaseBranch, cfg.CloneFilter, version)
+	if exitCode(err) == 6 {
+		return fmt.Errorf("%w: commit %s", extension.ErrResourceVersion, version)
+	}
 	if err != nil {
 		return fmt.Errorf("couldn't clone the repository at %s: %w", site.ID(), err)
 	}

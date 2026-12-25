@@ -3,8 +3,6 @@ package bootstrap
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -45,6 +43,13 @@ func (d *daemon) resourceOperations() []extension.Operation {
 		Wants:    "look for a newer version of its resource",
 		Guidance: refreshGuidance,
 		Handler:  d.refreshResource,
+	}, {
+		Name:     extension.AcquireResource,
+		Summary:  "Have this Work's workspace made, when its run started without one. The turn ends, and the run starts again in it.",
+		Input:    extension.InputSchema[struct{}](),
+		Wants:    "have its workspace made",
+		Guidance: acquireGuidance,
+		Wait:     d.acquireResource,
 	}}
 }
 
@@ -72,12 +77,8 @@ type refreshed struct {
 // ahead of the files the run is working from. A Work with no resource made has
 // no files to wait for, and moves to the newest at once.
 func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in domain.Payload) (domain.Payload, error) {
-	if data := bytes.TrimSpace(in.Data); len(data) > 0 && string(data) != "null" {
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&struct{}{}) != nil {
-			return domain.Payload{}, &extension.OperationError{Code: "invalid_input", Message: extension.RefreshResource + " takes no input"}
-		}
+	if err := noInput(extension.RefreshResource, in); err != nil {
+		return domain.Payload{}, err
 	}
 	unsupported := &extension.OperationError{Code: "refresh_unsupported", Message: "this run's resource has no versions that can be refreshed"}
 	if a.Resource == nil {
@@ -95,12 +96,15 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 	defer context.AfterFunc(d.ctx, cancel)()
 
 	var state runtime.AttemptState
-	var ref string
+	var ref, known string
 	if err := storage.View(ctx, d.coord, d.now(), func(tx storage.Tx) (err error) {
 		if state, err = runtime.AttemptStateInTx(tx, a.ExecutionID); err != nil {
 			return err
 		}
-		ref, _, err = runtime.WorkResourceInTx(tx, a.WorkID, of)
+		if ref, _, err = runtime.WorkResourceInTx(tx, a.WorkID, of); err != nil {
+			return err
+		}
+		known, err = runtime.KnownLatestInTx(tx, a.WorkID, of)
 		return err
 	}); err != nil {
 		return domain.Payload{}, err
@@ -124,6 +128,11 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 		err = errors.Join(extension.CheckSnapshot(v.Snapshot), extension.CheckSnapshot(v.Latest))
 	}
 	var refused *extension.OperationError
+	if errors.As(err, &refused) && ref == "" && known != "" {
+		// The provider can look only from where the run is, which it can do
+		// only as one starts. What it found then is the newest it knows.
+		v, err = extension.ResourceVersion{Snapshot: known, Latest: known}, nil
+	}
 	switch {
 	case errors.As(err, &refused):
 		return domain.Payload{}, refused
@@ -150,7 +159,7 @@ func (d *daemon) refreshResource(ctx context.Context, a extension.Authority, in 
 		}
 		out.Next += "Then call `" + extension.RefreshResource + "` again, so that your Work moves to it."
 	}
-	d.observeRefresh(ctx, a, state, out)
+	d.observeRefresh(ctx, a, out)
 	data, err := json.Marshal(out)
 	return domain.Payload{Schema: refreshSchema, Data: data}, err
 }
@@ -165,10 +174,7 @@ func clipText(s string, n int) string {
 
 // observeRefresh records what a refresh found: the Work moved, was already at
 // the latest version, is behind it, or the latest is unknown.
-func (d *daemon) observeRefresh(ctx context.Context, a extension.Authority, state runtime.AttemptState, out refreshed) {
-	if d.pipeline == nil {
-		return
-	}
+func (d *daemon) observeRefresh(ctx context.Context, a extension.Authority, out refreshed) {
 	result := "latest"
 	switch {
 	case out.Was != "":
@@ -178,17 +184,7 @@ func (d *daemon) observeRefresh(ctx context.Context, a extension.Authority, stat
 	case out.Latest != out.Version:
 		result = "behind"
 	}
-	at := d.now()
-	id := sha256.Sum256([]byte("resource.refreshed\x00" + string(a.ExecutionID) + "\x00" + at.UTC().Format(time.RFC3339Nano)))
-	rec := observability.Record{Name: "resource.refreshed", At: at, From: out.Was, To: out.Version,
-		Correlation: observability.Correlation{ScopeID: a.ScopeID, WorkID: a.WorkID, ExecutionID: a.ExecutionID, EventID: a.TriggerID, ExecutorBinding: state.Binding.Name},
-		Attributes:  map[string]string{"resource.provider": a.Resource.Provider, "resource.result": result, "record_id": hex.EncodeToString(id[:])}}
-	if err := storage.View(ctx, d.coord, at, func(tx storage.Tx) error {
-		x, err := tx.Execution(a.ExecutionID)
-		rec.Correlation.TraceID = x.TraceID
-		return err
-	}); err != nil || observability.Validate(rec) != nil {
-		return
-	}
-	_ = d.pipeline.Observe(ctx, rec)
+	d.observeResource(ctx, observability.Record{Name: "resource.refreshed", From: out.Was, To: out.Version,
+		Correlation: observability.Correlation{ScopeID: a.ScopeID, WorkID: a.WorkID, ExecutionID: a.ExecutionID, EventID: a.TriggerID},
+		Attributes:  map[string]string{"resource.provider": a.Resource.Provider, "resource.result": result}})
 }

@@ -52,6 +52,12 @@ const (
 // `call`, described to agents and open to a gate.
 const RefreshResource = "resource.refresh"
 
+// AcquireResource is the operation an execution asks for its binding's
+// resource with, when the binding has it made on demand (Resource.Unmade).
+// The host parks the run and starts it again with the resource made. It is
+// served as RefreshResource is.
+const AcquireResource = "resource.acquire"
+
 // BuiltinOperation reports whether name is one of the toolbelt's builtin
 // operations, which no extension may declare and no gate decides on.
 func BuiltinOperation(name string) bool {

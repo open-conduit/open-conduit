@@ -43,6 +43,10 @@ var (
 	// Nothing was created. Trying again is refused the same way until the
 	// capacity is freed, so the message says what to free.
 	ErrResourceExhausted = errors.New("resource capacity exhausted")
+	// ErrResourceVersion means the version a resource was to be made at
+	// (ResourceRequest.Version) no longer exists. Nothing was made, and
+	// the provider never puts another version in its place.
+	ErrResourceVersion = errors.New("resource version no longer exists")
 )
 
 // ResourceOwner is the trusted identity a lease is acquired for. It is bound by
@@ -73,6 +77,15 @@ type ResourceOwner struct {
 // words for a person, which the host shows while it runs and records with
 // how long it took. A step ends when the next begins or the acquisition
 // does. It is one line, cut at MaxLaunchStep, and never holds a secret.
+//
+// Version is the host's, whatever an executor says: the version to make the
+// resource at when the provider has to make it, as the provider named it
+// (Resource.Snapshot). It is the one the Work has been reading while it had
+// no resource, so that what its agent worked out still holds there. A provider
+// whose resources have versions makes it at that one, or refuses with
+// ErrResourceVersion when it no longer exists. It leaves alone a resource the
+// owner has or shares, and work of the owner's that the resource starts from
+// (a branch it pushed). Empty means the newest.
 type ResourceRequest struct {
 	Mode      string
 	Params    domain.Payload
@@ -80,6 +93,7 @@ type ResourceRequest struct {
 	Sandboxed bool
 	Files     []string
 	Step      func(string)
+	Version   string
 }
 
 // Resource is an acquired, provider-defined resource. Ref is the opaque lease
@@ -134,6 +148,17 @@ type ResourceRequest struct {
 // LatestTold is the host's, whatever a provider says: a turn of the Work that
 // ended normally already knew of this Latest. An executor tells its agent of
 // a newer version with LatestNote.
+//
+// Unmade is the host's: the binding has the resource made on demand, and the
+// Work has none now. Kind, Ref and Dir are empty, and Snapshot is the version
+// the Work is at. An executor that declares Capabilities.OnDemand runs such a
+// run where it would run one whose binding has no resource. When a later
+// launch of the Work has the resource, its session goes on there.
+//
+// Asked is the host's: the Work's agent asked for the resource
+// (AcquireResource), and no turn has ended normally since it was answered.
+// The answer is this resource, or with Unmade, that it couldn't be made, and
+// Problem says why. An executor tells its agent with AskNote.
 type Resource struct {
 	Kind       string
 	Ref        string
@@ -151,6 +176,36 @@ type Resource struct {
 	MovedFrom  string
 	Latest     string
 	LatestTold bool
+	Unmade     bool
+	Asked      bool
+	Problem    string
+}
+
+// MaxResourceProblem bounds a Resource's Problem, in bytes.
+const MaxResourceProblem = 1024
+
+// AskNote tells an agent, in Markdown, how it stands with a resource its
+// binding has made on demand: that there is none yet, unless the process
+// carries on from earlier turns (resumed), which know; or the answer to its
+// asking for one. It is empty for a resource made without being asked for.
+func (r Resource) AskNote(resumed bool) string {
+	switch {
+	case r.Unmade && r.Asked:
+		return "## Your workspace couldn't be made\n\n" + r.Problem + "\n\nYou are still in the directory you were in. Carry on without a workspace if you can, or call `" + AcquireResource + "` to try again."
+	case r.Unmade && !resumed:
+		note := "## You have no workspace yet\n\nYou are in a directory of your own, and the project's files aren't in it. Call `" + AcquireResource + "` if you need them on disk, to change, build or run them."
+		if r.Snapshot != "" {
+			note += " Your Work is at the upstream version `" + r.Snapshot + "`: what your toolbelt reads for you is of that version unless you name another, and your workspace will be too."
+		}
+		return note
+	case r.Asked && !r.Unmade:
+		note := "## Your workspace is ready\n\nYou asked for it, and you are in it now: `" + r.Dir + "`."
+		if r.Snapshot != "" {
+			note += " It contains the upstream version `" + r.Snapshot + "`."
+		}
+		return note + " If it holds instructions for working on the project that you haven't been given, read them first."
+	}
+	return ""
 }
 
 // MaxSnapshot bounds a Resource's Snapshot, in bytes.
@@ -176,6 +231,9 @@ func (r Resource) MovedNote() string {
 	if r.MovedFrom == "" {
 		return ""
 	}
+	if r.Unmade {
+		return "## Your Work is at another version\n\nIt is at the upstream version `" + r.Snapshot + "`. When your last turn started, that was `" + r.MovedFrom + "`. Look at what changed between the two before you rely on what you read earlier."
+	}
 	return "## Your workspace is at another version\n\nIt contains the upstream version `" + r.Snapshot + "`. When your last turn started, that was `" + r.MovedFrom + "`. If you didn't bring the new version in yourself, look at what changed between the two before you rely on what you read earlier."
 }
 
@@ -186,6 +244,9 @@ func (r Resource) MovedNote() string {
 func (r Resource) LatestNote(resumed bool) string {
 	if r.Snapshot == "" || r.Latest == "" || r.Latest == r.Snapshot || resumed && r.LatestTold {
 		return ""
+	}
+	if r.Unmade {
+		return "## There is a newer version upstream than your Work is at\n\nThe latest upstream version is `" + r.Latest + "`, and your Work is at `" + r.Snapshot + "`. What you have read still holds for that version. Look upstream for anything you are asked about the latest version. If your work needs the newer one, `" + RefreshResource + "` moves your Work to it, when your toolbelt has that operation."
 	}
 	return "## There is a newer version upstream than in your workspace\n\nThe latest upstream version is `" + r.Latest + "`, and your workspace contains `" + r.Snapshot + "`. What you read in your workspace still holds for your work there. Bring the newer version in only if your work needs it, and look upstream for anything you are asked about the latest version."
 }
@@ -219,6 +280,9 @@ type ResourceRefresher interface {
 // asked for anything: the provider only says what the newest version is, as
 // quickly as it can, and brings nothing. The host carries on without an answer
 // after a few seconds, and never fails the launch for want of one.
+//
+// A look with no Ref is for a Work whose resource isn't made yet, and finds
+// the version to make it at (ResourceRequest.Version).
 //
 // Site is where that launch will run, as an acquisition has it
 // (ResourceAcquisition.Site), so a provider can look from there with the

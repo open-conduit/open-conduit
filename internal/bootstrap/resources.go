@@ -161,7 +161,11 @@ func (d *daemon) bindResourcesAt(ctx context.Context, state runtime.AttemptState
 			return v.Latest
 		}
 	}
-	return phasedResources{remembered, runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}, nil
+	phased := phasedResources{remembered, runtime.LaunchPhases(ctx), runtime.LaunchSteps(ctx)}
+	if !desc.OnDemand {
+		return newest{phased}, nil
+	}
+	return d.onDemand(phased, remembered.look, state, *desc.Declared()), nil
 }
 
 // lookTimeout is how long a launch waits to hear whether its resource is at
@@ -211,9 +215,9 @@ const remadeSummary = "made again: the one earlier turns used was lost"
 // Work was told of the newest version upstream (LatestTold). A provider's own
 // record is on the host, so only the shared store can say the Work had one.
 func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID, of extension.BindingResource) rememberedResources {
-	return rememberedResources{ResourceBroker: b, acquired: func(ctx context.Context, res extension.Resource) (news runtime.ResourceNews, err error) {
+	return rememberedResources{ResourceBroker: b, acquired: func(ctx context.Context, res extension.Resource, setupFailed bool) (news runtime.ResourceNews, err error) {
 		err = d.coord.Transact(ctx, storage.Guard{Now: d.now()}, func(tx storage.Tx) error {
-			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot, Latest: res.Latest})
+			news, err = runtime.AcquiredResourceInTx(tx, work, runtime.AcquiredResource{Of: of, Ref: res.Ref, Created: res.Created, Snapshot: res.Snapshot, Latest: res.Latest, SetupFailed: setupFailed})
 			return err
 		})
 		return news, err
@@ -224,7 +228,7 @@ func (d *daemon) rememberedResources(b extension.ResourceBroker, work domain.ID,
 
 type rememberedResources struct {
 	extension.ResourceBroker
-	acquired func(context.Context, extension.Resource) (runtime.ResourceNews, error)
+	acquired func(ctx context.Context, res extension.Resource, setupFailed bool) (runtime.ResourceNews, error)
 	// refused hears of a Snapshot or Latest the host won't keep.
 	refused func(error)
 	// look asks the provider for the newest version upstream of the resource
@@ -247,7 +251,7 @@ func (r rememberedResources) Lookup(ctx context.Context, ref string) (extension.
 // remember is what both ways to a resource do with it. step, when it isn't
 // nil, says what the acquisition is on.
 func (r rememberedResources) remember(ctx context.Context, res extension.Resource, err error, step func(string)) (extension.Resource, error) {
-	res.Remade, res.MovedFrom, res.LatestTold = false, "", false
+	res.Remade, res.MovedFrom, res.LatestTold, res.Unmade, res.Asked, res.Problem = false, "", false, false, false, ""
 	// A resource with no version has none newer, and a run whose resource
 	// can't be used isn't told of one.
 	if err == nil && res.Ref != "" && res.Snapshot != "" && res.Latest == "" && r.look != nil {
@@ -268,11 +272,11 @@ func (r rememberedResources) remember(ctx context.Context, res extension.Resourc
 	if res.Ref == "" || err != nil && !errors.Is(err, extension.ErrResourceSetup) {
 		return res, err
 	}
-	news, e := r.acquired(ctx, res)
+	news, e := r.acquired(ctx, res, err != nil)
 	if e != nil {
 		return res, errors.Join(err, e)
 	}
-	res.Remade, res.MovedFrom, res.Latest, res.LatestTold = news.Remade, news.MovedFrom, news.Latest, news.LatestTold
+	res.Remade, res.MovedFrom, res.Latest, res.LatestTold, res.Asked = news.Remade, news.MovedFrom, news.Latest, news.LatestTold, news.Asked
 	say := func(what string) {
 		if res.Summary != "" {
 			res.Summary += "; "
@@ -339,14 +343,32 @@ func (a *acquireSteps) finish(err error) {
 	}
 }
 
-func (r phasedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
+func (r phasedResources) Acquire(ctx context.Context, req extension.ResourceRequest) (res extension.Resource, err error) {
+	r.during(func(step func(string)) error {
+		req.Step = step
+		res, err = r.ResourceBroker.Acquire(ctx, req)
+		return err
+	})
+	return res, err
+}
+
+// newest is the broker of a binding whose resource is made at launch, always at
+// the newest version (extension.ResourceRequest.Version is the host's).
+type newest struct{ phasedResources }
+
+func (r newest) Acquire(ctx context.Context, req extension.ResourceRequest) (extension.Resource, error) {
+	req.Version = ""
+	return r.phasedResources.Acquire(ctx, req)
+}
+
+// during records do as the launch's workspace phase, with the steps it says it
+// is on.
+func (r phasedResources) during(do func(step func(string)) error) {
 	end := r.phase("workspace")
 	steps := &acquireSteps{begin: r.step}
-	req.Step = steps.next
-	res, err := r.ResourceBroker.Acquire(ctx, req)
+	err := do(steps.next)
 	steps.finish(err)
 	end(err)
-	return res, err
 }
 
 // Lookup is a phase too: a run that carries on in its workspace waits for what

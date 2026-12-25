@@ -263,7 +263,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 				session = k.SessionPaths()
 			}
 			p.Executors = append(p.Executors, protocol.ExecutorDecl{Name: n, Pool: execs[n].Pool,
-				Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess},
+				Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess, OnDemand: c.OnDemand},
 				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive, Continuity: continuity, TakenIn: takenIn},
 				ResourceMode: moded, Playbook: playbook, VersionProbe: probe, LaunchNeeds: needs, SessionPaths: session, FolderConfig: folder, LaunchNames: launchNames, Fields: slices.Clone(execs[n].Fields)})
 		}

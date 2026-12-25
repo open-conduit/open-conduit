@@ -21,7 +21,7 @@ var identityKeys = []string{"user.name", "user.email", "user.signingkey", "gpg.f
 // the checkout. Its remote is the checkout's configured remote (pushes go there, with
 // the operator's own credential helpers), its remote-tracking branches are
 // the checkout's, and it is on the Work's branch.
-func (p *Provider) createClone(ctx context.Context, cfg Config, checkout string, l *lease, log io.Writer) error {
+func (p *Provider) createClone(ctx context.Context, cfg Config, checkout, version string, l *lease, log io.Writer) error {
 	defer p.lock("repo:" + checkout)()
 	var err error
 	if l.Base, err = p.base(ctx, cfg, checkout); err != nil {
@@ -69,6 +69,12 @@ func (p *Provider) createClone(ctx context.Context, cfg Config, checkout string,
 		start = cfg.Remote + "/" + l.Base
 		if !from.remoteBase {
 			start, local = l.Base, l.Base
+		}
+		if version != "" {
+			if err := p.hasVersion(ctx, checkout, cfg.Remote, version); err != nil {
+				return err
+			}
+			start = version
 		}
 		done = fmt.Sprintf("cloned the checkout and created %s from %s in %s", l.Branch, start, l.Path)
 	}

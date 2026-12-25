@@ -549,6 +549,11 @@ func ValidateBinding(b domain.Binding, e Executor) error {
 			return fmt.Errorf("%w: resume implementation", ErrInvalid)
 		}
 	}
+	if c.OnDemand && (!c.Resume || !c.Workspace || c.Toolbelt == "" || c.Toolbelt == ToolbeltNone) {
+		// Without a toolbelt a run can't ask, and without the others there is
+		// nothing to start again in what it asked for.
+		return fmt.Errorf("%w: on demand needs a toolbelt, resume and workspace", ErrInvalid)
+	}
 	if r.Interrupt && !c.Interrupt || r.Inject && !c.Inject || r.Resume && !c.Resume || r.Workspace && !c.Workspace || r.Toolbelt != "" && r.Toolbelt != c.Toolbelt {
 		return fmt.Errorf("%w: binding %s", ErrUnsupported, b.Name)
 	}

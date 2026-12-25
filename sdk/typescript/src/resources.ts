@@ -97,6 +97,15 @@ export interface ResourceAcquisition<C> {
   files: string[];
   /** The host's values of the variables the binding's resource names in its pass_env: the only host environment a provider adds to its own. */
   hostEnv: Record<string, string>;
+  /**
+   * The version to make the resource at when you have to make it, by your own
+   * naming (ResourceOut.snapshot), or "" for the newest: the Work has been
+   * reading that version, and what its agent worked out must still hold in the
+   * resource. If it no longer exists, refuse with Code.ResourceVersion and
+   * never put another in its place. Leave alone a resource the owner has or
+   * shares, whatever version is named.
+   */
+  version: string;
   /** Where the attempt's launch will run, for a provider declared with sites when the launch is placed off the host. */
   site?: Site;
   /** Writes human-readable progress (setup output, how far a shared resource is behind), never a secret. */
@@ -300,8 +309,8 @@ export interface ResourceContext extends Context {
  *
  * Refuse with a ProtocolError: Code.ResourceNotFound for a lease the
  * owner doesn't hold, Code.ResourceExhausted (saying what to free) when a
- * capacity the provider guards is too low, Code.Unsupported for a mode it
- * doesn't serve. Throw ResourceSetupError when the resource exists but its
+ * capacity the provider guards is too low, Code.ResourceVersion for a version
+ * that no longer exists, Code.Unsupported for a mode it doesn't serve. Throw ResourceSetupError when the resource exists but its
  * setup failed. Anything else crosses as internal.
  *
  * The optional capabilities are declared by being given: modeDefault and
@@ -509,6 +518,7 @@ export function resourceHandler<S extends Type<unknown>>(
             params: p.params,
             files: [...(p.files ?? [])],
             hostEnv: { ...(p.host_env ?? {}) },
+            version: p.version ?? "",
             log: (text) => {
               log += text;
             },

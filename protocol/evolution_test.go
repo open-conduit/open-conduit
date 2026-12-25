@@ -100,7 +100,7 @@ func TestKVLayoutTransitions(t *testing.T) {
 
 func TestErrorCodesRoundTrip(t *testing.T) {
 	reset := time.Date(2026, 10, 26, 0, 0, 0, 0, time.UTC)
-	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed} {
+	for _, err := range []error{extension.ErrInvalid, extension.ErrUnsupported, extension.ErrUnauthorized, extension.ErrUndeclared, storage.ErrNotFound, storage.ErrConflict, extension.ErrNotAdoptable, extension.ErrNotAccepting, extension.ErrNothingToAttach, extension.ErrNotLive, extension.ErrResourceSetup, extension.ErrResourceNotFound, extension.ErrResourceExhausted, extension.ErrResourceVersion, extension.ErrNoContinuity, extension.ErrSandboxDenied, extension.ErrSandboxUnavailable, extension.ErrContainerRunning, extension.ErrContainerUnconfirmed, extension.ErrSiteUnavailable, extension.ErrSiteGone} {
 		e := protocol.Encode(errors.Join(errors.New("context"), err))
 		if got := protocol.Decode(e.Code, e.Message, e.ResetAt); !errors.Is(got, err) {
 			t.Errorf("%v crossed as %v", err, got)

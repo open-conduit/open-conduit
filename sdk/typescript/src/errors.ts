@@ -23,6 +23,7 @@ export const Code = {
   ResourceSetup: "resource_setup_failed",
   ResourceNotFound: "resource_not_found",
   ResourceExhausted: "resource_exhausted",
+  ResourceVersion: "resource_version",
   SandboxDenied: "sandbox_denied",
   SandboxUnavailable: "sandbox_unavailable",
   ContainerRunning: "container_running",

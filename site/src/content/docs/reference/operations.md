@@ -99,6 +99,12 @@ Find the latest version of this Work's resource, such as its repository, and mov
 
 Takes no input.
 
+### `resource.acquire`
+
+Have this Work's workspace made, when its run started without one. The turn ends, and the run starts again in it.
+
+Takes no input.
+
 ## Toolsets
 
 The operations an extension's agents need for a role, granted together as `@<name>`. Each operation joined its toolset in the version shown; a toolset only gains operations. `open-conduit doctor` reports a list that names an earlier version's operations one by one, with the `config set` that grants the toolset instead.

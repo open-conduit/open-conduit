@@ -18,6 +18,12 @@ const (
 	// it cancelled it (cancel_work), and why.
 	TypeChildCancel   = "core.work.child.cancel"
 	SchemaChildCancel = "core.work.child.cancel.v1"
+	// TypeResourceAsked says the Work's agent asked for the resource its
+	// binding has made on demand (extension.AcquireResource). It wakes the
+	// run as soon as that has parked, and the launch that follows makes the
+	// resource.
+	TypeResourceAsked   = "core.resource.asked"
+	SchemaResourceAsked = "core.resource.asked.v1"
 	// LineageSource is the correlation source of a Work's lineage key.
 	LineageSource = "core.work"
 )

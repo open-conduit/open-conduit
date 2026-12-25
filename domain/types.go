@@ -286,6 +286,12 @@ type Capabilities struct {
 	// authorization requires isolation accepts it without a sandbox or
 	// container. Only the executor declares it; a binding never requires it.
 	NoProcess bool `json:",omitempty"`
+	// OnDemand: the executor can start a run whose resource isn't made yet
+	// (extension.Resource.Unmade), and carries its session into the resource
+	// once the run has asked for it. Config check asks it of the executor for
+	// a binding whose resource is made on demand. A binding never requires it
+	// and nothing reads it of an attempt, so no record stores it.
+	OnDemand bool `json:"-"`
 }
 type Binding struct {
 	Name, Executor string

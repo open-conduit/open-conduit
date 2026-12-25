@@ -16,17 +16,26 @@ import (
 // claude's config is the operator's and doesn't travel with the state. And
 // only when the old path is gone: a path that still exists is another
 // workspace, whose session this turn must not take.
-func (e *Executor) adoptMovedSession(ctx context.Context, r extension.RunRequest, configDir, workdir string) {
+//
+// A Work whose workspace is made on demand goes from the directory of its own
+// it started in (private) to the workspace, contained or not, and its session
+// goes with it. No other Work ever runs in private, so that it is still there
+// says nothing against the move.
+func (e *Executor) adoptMovedSession(ctx context.Context, r extension.RunRequest, configDir, workdir, private string, contained bool) {
 	var rec record
 	err := e.o.Store.Transact(ctx, e.guard(r.Execution.ID, r.Execution.Lease), func(tx storage.Tx) error {
 		var err error
 		rec, err = e.loadRecord(tx, r.Work)
 		return err
 	})
-	if err != nil || rec.Session == "" || rec.Attach == nil || !rec.Attach.Container {
+	if err != nil || rec.Session == "" || rec.Attach == nil {
 		return
 	}
-	moved, err := refileSession(configDir, []string{rec.Attach.RealDir, rec.Attach.Dir}, workdir, rec.Session)
+	own := rec.Attach.Dir != workdir && (rec.Attach.Dir == private || workdir == private)
+	if !own && !(contained && rec.Attach.Container) {
+		return
+	}
+	moved, err := refileSession(configDir, []string{rec.Attach.RealDir, rec.Attach.Dir}, workdir, rec.Session, own)
 	attrs := map[string]any{"work": string(r.Work.ID), "execution": string(r.Execution.ID), "session": rec.Session}
 	switch {
 	case err != nil:

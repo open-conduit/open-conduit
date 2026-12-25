@@ -109,6 +109,9 @@ func renderEvent(e domain.Event) string {
 	switch e.Type {
 	case domain.TypeExecutionTimeout:
 		return renderTurnLimit(e)
+	case domain.TypeResourceAsked:
+		// How that went is told with the workspace (extension.Resource.AskNote).
+		return "### You asked for your workspace"
 	case domain.TypeChildEnded:
 		return renderChildEnded(e)
 	case domain.TypeChildReported:

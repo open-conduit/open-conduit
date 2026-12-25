@@ -211,7 +211,7 @@ func (e *Executor) Open(o Options) error {
 // Capabilities advertises interrupt, inject, resume, a workspace, the MCP
 // toolbelt transport, a process sandbox and a container.
 func (e *Executor) Capabilities() domain.Capabilities {
-	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, Sandbox: true, Container: true}
+	return domain.Capabilities{Interrupt: true, Inject: true, Resume: true, Toolbelt: extension.ToolbeltMCP, Workspace: true, OnDemand: true, Sandbox: true, Container: true}
 }
 
 func hashKey(id string) string {

@@ -2551,6 +2551,10 @@ export const Resource = t.object(
     latest: t.optional(t.string()),
     // The host's: the Work's earlier turns were told of latest.
     latest_told: t.optional(t.boolean()),
+    // The host's: the Work has no resource now, its agent asked for one since a turn last ended normally, and why that couldn't be made.
+    unmade: t.optional(t.boolean()),
+    asked: t.optional(t.boolean()),
+    problem: t.optional(t.string()),
   },
   open,
 );
@@ -2620,6 +2624,8 @@ export const ProviderAcquireParams = t.object(
     call: t.optional(t.string()),
     // Given only to a provider declared with sites.
     site: t.optional(AcquireSite),
+    // The version to make the resource at, by the provider's own naming.
+    version: t.optional(t.string()),
   },
   open,
 );
@@ -3362,6 +3368,9 @@ export const Capabilities = t.object(
     // It runs no process the agent controls, so a scope that requires
     // isolation accepts its bindings without a sandbox or container.
     no_process: t.optional(t.boolean()),
+    // It starts a run whose resource isn't made yet, and carries its session
+    // into it later. It needs resume, workspace and a toolbelt.
+    on_demand: t.optional(t.boolean()),
   },
   open,
 );

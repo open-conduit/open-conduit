@@ -412,3 +412,55 @@ func TestCodexWorkspaceAtSite(t *testing.T) {
 		t.Errorf("prompt %q, want the site's additions without frontmatter", got)
 	}
 }
+
+// demandedWorkspace is a workspace made on demand: none until dir is set, and
+// then the one the agent asked for.
+type demandedWorkspace struct {
+	remadeWorkspace
+	problem string
+}
+
+func (w demandedWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+	if w.dir == "" {
+		return extension.Resource{Unmade: true, Snapshot: "v1", Asked: w.problem != "", Problem: w.problem}, nil
+	}
+	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Snapshot: "v1", Asked: true}, nil
+}
+
+// TestCodexStartsBeforeItsWorkspace: a run whose workspace isn't made yet runs
+// in the Work's own directory and is told so once. When what the agent asked
+// for couldn't be made it goes on there and is told why, and when it was, the
+// same session goes on in it.
+func TestCodexStartsBeforeItsWorkspace(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	const none, failed, ready = "## You have no workspace yet", "## Your workspace couldn't be made", "## Your workspace is ready"
+	for i, turn := range []struct {
+		w    demandedWorkspace
+		want string
+	}{
+		{demandedWorkspace{}, none},
+		{demandedWorkspace{}, ""},
+		{demandedWorkspace{problem: "There is no room for it."}, failed},
+		{demandedWorkspace{remadeWorkspace: remadeWorkspace{dir: dir}}, ready},
+	} {
+		r := request("work-d", "exec-d"+strconv.Itoa(i), f.config(nil, nil))
+		r.Context.Resources = turn.w
+		res := run(t, f.executor(), r)
+		if res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("turn %d: %+v", i+1, res.Outcome)
+		}
+		p := f.read("stdin-" + strconv.Itoa(i+1))
+		for _, note := range []string{none, failed, ready} {
+			if strings.Contains(p, note) != (note == turn.want) {
+				t.Errorf("turn %d, want %q:\n%s", i+1, turn.want, p)
+			}
+		}
+		if turn.want == failed && !strings.Contains(p, "There is no room for it.") {
+			t.Errorf("turn %d isn't told why:\n%s", i+1, p)
+		}
+		if made := turn.w.dir != ""; made != (res.Workspace != nil) {
+			t.Errorf("turn %d's history has the workspace %+v", i+1, res.Workspace)
+		}
+	}
+}

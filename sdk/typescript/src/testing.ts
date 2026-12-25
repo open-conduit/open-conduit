@@ -1531,6 +1531,7 @@ export class TestHost {
               ? { host_env: r.hostEnv }
               : {}),
             ...(r.files?.length ? { files: r.files } : {}),
+            ...(r.version ? { version: r.version } : {}),
             call: stepCall,
             ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
           });
@@ -3548,6 +3549,8 @@ export interface TestResourceProvider {
       site?: string;
       /** What the acquisition's status answers of another owner; without it, asking is refused. */
       status?: TestStatusFn;
+      /** The version to make the resource at, by the provider's naming. */
+      version?: string;
     },
   ): Promise<TestAcquired>;
   lookup(owner: ResourceOwner, ref: string): Promise<Resource>;

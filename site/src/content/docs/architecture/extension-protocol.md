@@ -21,7 +21,7 @@ Every extension, first-party or not, runs as a package over it.
 | Transport | JSON-RPC 2.0 over the extension process's stdin/stdout, one JSON object per line, standard library only, symmetric (both sides send requests). Not go-plugin/gRPC. |
 | Version | Integer protocol versions. `initialize` picks the highest common version. No common version is a deterministic refusal before any other call (`unsupported_protocol_version`). Version 1 is the first. A version changes only for a breaking change; additive methods and manifest fields ship in a release without one, and an older host refuses a manifest that uses them as needing a newer Open Conduit. |
 | Manifest | `open-conduit-extension.json` beside the binary: name, own version, command, and `provides` (mechanical declarations only). Validated offline. The handshake must return the same manifest. |
-| Capabilities | Executor labels are exactly the core's mechanical labels (`interrupt`, `inject`, `resume`, `workspace`, `toolbelt: none\|cli\|mcp\|sdk`, `sandbox`, `container`, and `no_process` for an executor that runs no process the agent controls, which a scope that [requires isolation](../sandboxes/#requiring-isolation) accepts unconfined), plus optional controls (`stop`, `forget`, `sweep`, `attach`, `container_attach`, `live`, `taken_in`, `interactive_launch`) that are methods, not suitability claims. Unknown fields are rejected, so a semantic label cannot be expressed. |
+| Capabilities | Executor labels are exactly the core's mechanical labels (`interrupt`, `inject`, `resume`, `workspace`, `toolbelt: none\|cli\|mcp\|sdk`, `sandbox`, `container`, `no_process` for an executor that runs no process the agent controls, which a scope that [requires isolation](../sandboxes/#requiring-isolation) accepts unconfined, and `on_demand` for one that can [start before its workspace is made](#resources-made-on-demand)), plus optional controls (`stop`, `forget`, `sweep`, `attach`, `container_attach`, `live`, `taken_in`, `interactive_launch`) that are methods, not suitability claims. Unknown fields are rejected, so a semantic label cannot be expressed. |
 | Storage | Mandatory namespaced KV under the extension's name, always available and never negotiated (a `storage` field is rejected). A store larger than coordination state is an `external_stores` entry naming a connection type, so it is explicit in config. |
 | Transactions | The host never holds a coordination transaction across an open-ended call. Four pure callbacks run inside a transaction (`recurrence.next`, `work_kind.trigger`, `dependency.filter`, `emit.commit`). They are bounded (250 ms) and may make no callback. KV writes from an extension are one atomic `kv.commit` with preconditions. |
 | Process model | Extension processes are disposable. Durable state lives in host KV, executor recovery metadata or the extension's own state directory, so a crash or host restart means restart plus recover. The host never reattaches to an old process. |
@@ -155,6 +155,7 @@ What would reverse the decision: a need for very high-throughput streaming, or a
 | `no_continuity` | `executor.continuity`: nothing is kept for the Work. |
 | `resource_setup_failed` | The resource exists and its setup failed. The resource is still returned. |
 | `resource_not_found` | The owner has no such lease. |
+| `resource_version` | The version to make a resource at no longer exists. Nothing was made. |
 | `resource_exhausted` | Too little capacity to create a resource. The provider's message, which says what to free, crosses with it. |
 | `sandbox_denied` | A launch needs something outside the policy. The message names the need. |
 | `sandbox_unavailable` | The sandbox or container can't run the launch, with the provider's reason. |
@@ -943,6 +944,11 @@ An extension type declares this with `"operations": true`, and its entries' conf
   - It refuses a `ref` the owner doesn't hold as `resource_not_found`, and a resource it can't refresh as `unsupported`.
     A refusal with a code of the package's own reaches the agent as it is, and any other error is only logged.
   - `conformance.CheckResourceRefresh` checks a provider in Go.
+- **`version`**: the version to make the resource at, by the provider's own naming, when the host has one the Work has been reading ([resources made on demand](#resources-made-on-demand)).
+  - A provider makes the resource at exactly that version, or refuses with `resource_version` and leaves nothing behind.
+    It never makes another in its place.
+  - It means nothing for a resource the owner already has, which is handed back as it is.
+  - `conformance.CheckResourceVersion` checks a provider in Go, and `checkResourceProvider` with a `goneVersion` in TypeScript.
 - **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
   Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
   - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.
@@ -954,6 +960,25 @@ An extension type declares this with `"operations": true`, and its entries' conf
     With either, a pass that failed for some leases answers them with `failed: true` rather than an error, since a loss is said only once.
     The host records a loss only from the provider it gave that run at that site.
   - Config check refuses (`site_required`) a binding whose resource can only be made at a site and whose container provider doesn't declare `containers[].place`.
+
+#### Resources made on demand
+
+A binding with `resource.on_demand` starts its runs before their resource is made ([B12](../resource-access/#provisioning)).
+The agent asks for it by calling the `resource.acquire` operation, which parks the run, and the launch that resumes it makes the resource.
+
+An executor supports this by declaring the capability `on_demand`, which needs `resume`, `workspace` and a toolbelt.
+Config check refuses `on_demand` with any other executor.
+What the host answers the executor's own `resource.acquire` call then carries:
+
+- **`unmade`**: there is no resource, so no `ref`, `dir` or `env`.
+  The run starts in a private directory of the executor's own, and `snapshot` is the version the Work is reading.
+- **`asked`**: the agent asked for it, and has not been told how that went.
+  With `unmade` it couldn't be made, and `problem` says why, in at most 1,024 bytes.
+  That is an answer for the agent and not a failure of the run.
+
+The executor keeps the agent's session when the directory it runs in changes.
+In Go, `extension.AskNote` is what to tell the agent in each case.
+A provider needs nothing for this beyond `version`, and what one says in these fields is ignored.
 
 ### Sandbox providers
 

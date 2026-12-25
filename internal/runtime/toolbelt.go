@@ -1206,7 +1206,7 @@ func (t *Toolbelt) CallRequest(ctx context.Context, token, requestID string, c e
 		if plan != nil {
 			// The gate parks the caller in place of the call: the operation
 			// does not run, and the gate's registration owns the Wait.
-			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan)
+			return t.declarePlan(hctx, record, digest, gate, handlerAuthority, *plan, false)
 		}
 		if op.Wait != nil {
 			return t.declareTranslatedWait(hctx, record, digest, owner, op, handlerAuthority, c.Input)

@@ -69,7 +69,7 @@ func TestOnlyTheHostSaysAWorkspaceMoved(t *testing.T) {
 			var kept, newest []string
 			refused := false
 			b := rememberedResources{ResourceBroker: handing{res: extension.Resource{Ref: "r1", Summary: "clone", Snapshot: tc.names, MovedFrom: "forged", Remade: true, Latest: tc.latest, LatestTold: true}},
-				acquired: func(_ context.Context, res extension.Resource) (runtime.ResourceNews, error) {
+				acquired: func(_ context.Context, res extension.Resource, _ bool) (runtime.ResourceNews, error) {
 					kept, newest = append(kept, res.Snapshot), append(newest, res.Latest)
 					return tc.news, nil
 				}, refused: func(error) { refused = true }}
@@ -116,7 +116,7 @@ func TestLaunchLooksForANewerVersion(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var asked, steps []string
 			b := rememberedResources{ResourceBroker: handing{tc.res, tc.err},
-				acquired: func(_ context.Context, res extension.Resource) (runtime.ResourceNews, error) {
+				acquired: func(_ context.Context, res extension.Resource, _ bool) (runtime.ResourceNews, error) {
 					return runtime.ResourceNews{Latest: res.Latest}, nil
 				},
 				refused: func(err error) { t.Error(err) },
