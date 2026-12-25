@@ -725,10 +725,15 @@ func (d *daemon) extensionDeps(m protocol.Manifest) extproc.Deps {
 				d.log.Info("delivery dropped: its scope is not active", "source", name, "delivery", delivery.ID)
 				return []domain.AcceptedEvent{}, []bool{}, nil
 			}
-			if err == nil {
+			if err == nil || d.ingress.ScansOwed() > 0 {
 				d.poke()
 			}
 			return accepted, added, err
+		},
+		Missed: func(sources []string) []string {
+			scans := d.ingress.Missed(sources...)
+			d.poke()
+			return scans
 		},
 		Artifacts: d.artifacts,
 		Timers:    currentTimers{d},

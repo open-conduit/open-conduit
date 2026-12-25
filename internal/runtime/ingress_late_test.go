@@ -92,8 +92,12 @@ func (f *lateFixture) push(id string) error {
 	return err
 }
 
+// dueIn is how long it is to the next scan, once the store has taken any owed.
 func (f *lateFixture) dueIn(t *testing.T) time.Duration {
 	t.Helper()
+	if _, err := f.r.SettleMissed(context.Background()); err != nil {
+		t.Fatal(err)
+	}
 	return ingressStatus(t, f.r, "source_a").NextDue.Sub(f.clock.Now())
 }
 

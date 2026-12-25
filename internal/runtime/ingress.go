@@ -7,6 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	mathrand "math/rand/v2"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -28,7 +32,18 @@ var (
 	// generation still declares. Both also match extension.ErrConflict.
 	ErrIngressNamespaceOwned = errors.New("ingress namespace belongs to another scope")
 	ErrIngressNameTaken      = errors.New("ingress name belongs to another source")
+	// ErrPushTimeout is a TimedPusher's push that reached its limit.
+	ErrPushTimeout = errors.New("the provider did not read the delivery in time")
 )
+
+// TimedPusher is optional: an extension.Ingress that applies a push's time
+// limit (IngressOptions.PageTimeout) itself, because it can tell the
+// provider's time from what the provider spends waiting for this host's own
+// store, which is no reason to give a delivery up. It returns ErrPushTimeout
+// once the provider has used up limit.
+type TimedPusher interface {
+	PushWithin(ctx context.Context, limit time.Duration, s extension.Source, d extension.Delivery) (extension.PushResult, error)
+}
 
 // IngressConflictError is a registration Register refused because what it
 // names is held by another source: Err is ErrIngressNamespaceOwned or
@@ -147,12 +162,25 @@ type ingressRegistration struct {
 	pushOnly bool
 }
 type Ingress struct {
-	store         storage.Store
+	store storage.Store
+	// patient is store, asking again until the caller's context ends when a
+	// transaction could not have its turn.
+	patient       storage.Store
 	now           func() time.Time
 	options       IngressOptions
 	mu            sync.RWMutex
 	registrations map[string]ingressRegistration
+	// missed counts, by source name, the deliveries lost since the store
+	// last took a scan for the source (Missed).
+	missed map[string]uint64
 }
+
+// patience is Ingress.patient's: a delivery's sender may never send it again,
+// so a store that is busy for minutes is waited for.
+var patience = storage.RetryPolicy{Attempts: math.MaxInt, Backoff: func(n int) time.Duration {
+	step := 10 * time.Millisecond << min(n-1, 7)
+	return step/2 + mathrand.N(step/2+1)
+}}
 
 func NewIngress(store storage.Store, now func() time.Time, options IngressOptions) (*Ingress, error) {
 	if store == nil || now == nil {
@@ -182,7 +210,7 @@ func NewIngress(store storage.Store, now func() time.Time, options IngressOption
 	if options.ScanLease <= 0 || options.PageTimeout <= 0 || options.PageTimeout >= options.ScanLease || options.MaxPageItems < 1 || options.MaxPageItems > 10000 || options.MaxScanItems < options.MaxPageItems || options.MaxScanItems > 1000000 || options.MaxScanPages < 1 || options.MaxScanPages > 10000 || options.MaxPageBytes < 1 || options.MaxPageBytes > 64<<20 || options.MaxScanBytes < options.MaxPageBytes || options.MaxScanBytes > 256<<20 {
 		return nil, storage.ErrInvalid
 	}
-	return &Ingress{store: store, now: now, options: options, registrations: map[string]ingressRegistration{}}, nil
+	return &Ingress{store: store, patient: storage.Retry(store, patience), now: now, options: options, registrations: map[string]ingressRegistration{}, missed: map[string]uint64{}}, nil
 }
 func sourceNamespace(source extension.Source) string {
 	return "core.ingress." + identity(source.Namespace)
@@ -215,7 +243,7 @@ type ingressState struct {
 	// way through its pages) may not be reflected in the generation, so its
 	// completion leaves the source due instead of waiting a full interval.
 	Requests, GenerationRequests uint64
-	// Missed is set when a delivery wasn't accepted, until the next
+	// Missed is set when a delivery was lost (SettleMissed), until the next
 	// generation's first page is claimed, which reads what it said.
 	Missed bool `json:",omitempty"`
 	// Overlapped is set once an item turned up on two pages of the current
@@ -487,8 +515,8 @@ func (i *Ingress) Push(ctx context.Context, name string, delivery extension.Deli
 //
 // The page timeout bounds the adapter's call, as it bounds a reconcile
 // page's, not the acceptance that follows: once the provider has answered,
-// the delivery is accepted under the caller's context, so a slow store
-// write of a large page is never cut off by the provider's budget.
+// the delivery is accepted under the caller's context, however long the
+// store takes, so a slow write is never cut off by the provider's budget.
 //
 // An observation whose Work is in another Scope is left out and the rest
 // accepted, as in a scan, which reads it again and reports it on the source's
@@ -496,8 +524,7 @@ func (i *Ingress) Push(ctx context.Context, name string, delivery extension.Deli
 // instead, so its sender knows it went nowhere.
 //
 // Many senders never send a delivery again, whatever they are answered, so
-// one that fails for a reason that may pass brings the source's next scan
-// forward (scanMissed).
+// one that fails for a reason that may pass is owed a scan (Missed).
 func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.Delivery) ([]domain.AcceptedEvent, []bool, error) {
 	r, err := i.registration(name)
 	if err != nil {
@@ -505,43 +532,111 @@ func (i *Ingress) Deliver(ctx context.Context, name string, delivery extension.D
 	}
 	accepted, added, unreadable, err := i.deliver(ctx, r, delivery)
 	if err != nil && !unreadable && !errors.Is(err, extension.ErrInvalid) && !errors.Is(err, storage.ErrConflict) && !errors.Is(err, ErrScopeInactive) {
-		// The delivery's own error is the one to report: a scan that can't
-		// be brought forward still comes at its interval.
-		_ = i.scanMissed(ctx, r)
+		i.Missed(name)
 	}
 	return accepted, added, err
 }
 
+// Missed notes that a delivery for each named source wasn't accepted, or that
+// one was lost that may have been for it, so the source is owed a scan, and
+// returns those a scan can read. It only remembers them: what lost a delivery
+// may be the store being busy, so the host has SettleMissed make the scans
+// due, as often as it takes. A source not registered now, as while its entry
+// is being replaced, is owed its scan once it is.
+func (i *Ingress) Missed(names ...string) (scans []string) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, name := range names {
+		r, ok := i.registrations[name]
+		if ok && r.pushOnly {
+			continue
+		}
+		i.missed[name]++
+		if ok {
+			scans = append(scans, name)
+		}
+	}
+	return scans
+}
+
+// owed are the registered sources owed a scan, each with its count in missed.
+// i.mu is held.
+func (i *Ingress) owed() (sources map[string]extension.Source, counts map[string]uint64) {
+	sources, counts = map[string]extension.Source{}, map[string]uint64{}
+	for name, count := range i.missed {
+		if r, ok := i.registrations[name]; ok {
+			sources[name], counts[name] = r.source, count
+		}
+	}
+	return sources, counts
+}
+
+// ScansOwed is how many sources are owed a scan the store hasn't taken yet
+// (Missed). A host that stops before SettleMissed forgets them.
+func (i *Ingress) ScansOwed() int {
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	sources, _ := i.owed()
+	return len(sources)
+}
+
 // scanMissedEvery is the least time between a source's last scan and one a
-// failed delivery brings forward, so a source whose deliveries keep failing
+// lost delivery brings forward, so a source whose deliveries keep failing
 // isn't scanned without end.
 const scanMissedEvery = time.Minute
 
-// scanMissed makes the source's next scan due soon after a delivery that
-// wasn't accepted. One already failing or paced by its provider keeps the
-// time it was given, and one under way is followed by another.
-func (i *Ingress) scanMissed(ctx context.Context, r ingressRegistration) error {
-	if r.pushOnly {
+// SettleMissed makes the scans owed (Missed) due, in one transaction, and
+// returns the sources they are of. Until it succeeds they stay owed. A source
+// already failing or paced by its provider keeps the time it was given, and a
+// scan under way is followed by another.
+func (i *Ingress) SettleMissed(ctx context.Context) ([]string, error) {
+	i.mu.RLock()
+	sources, counts := i.owed()
+	i.mu.RUnlock()
+	if len(sources) == 0 {
+		return nil, nil
+	}
+	names := slices.Sorted(maps.Keys(sources))
+	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+		for _, name := range names {
+			if err := scanMissed(tx, sources[name], i.now()); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for name, count := range counts {
+		// One lost since may be too late for the scan just made due.
+		if i.missed[name] == count {
+			delete(i.missed, name)
+		}
+	}
+	return names, nil
+}
+
+func scanMissed(tx storage.Tx, source extension.Source, now time.Time) error {
+	var state ingressState
+	err := getJSON(tx, sourceNamespace(source), "state", &state)
+	if errors.Is(err, storage.ErrNotFound) || err == nil && state.Missed {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), i.options.PageTimeout)
-	defer cancel()
-	return i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
-		var state ingressState
-		if err := getJSON(tx, sourceNamespace(r.source), "state", &state); err != nil || state.Missed {
-			return err
-		}
-		state.Missed = true
-		now := i.now()
-		due := state.LastComplete.Add(scanMissedEvery)
-		if due.Before(now) {
-			due = now
-		}
-		if state.Failures == 0 && state.PacedSince.IsZero() && state.NextDue.After(due) {
-			state.NextDue = due
-		}
-		return putJSON(tx, sourceNamespace(r.source), "state", state)
-	})
+	if err != nil {
+		return err
+	}
+	state.Missed = true
+	due := state.LastComplete.Add(scanMissedEvery)
+	if due.Before(now) {
+		due = now
+	}
+	if state.Failures == 0 && state.PacedSince.IsZero() && state.NextDue.After(due) {
+		state.NextDue = due
+	}
+	return putJSON(tx, sourceNamespace(source), "state", state)
 }
 
 // deliver is Deliver without what follows a failure. unreadable says the
@@ -550,20 +645,14 @@ func (i *Ingress) scanMissed(ctx context.Context, r ingressRegistration) error {
 func (i *Ingress) deliver(ctx context.Context, r ingressRegistration, delivery extension.Delivery) (accepted []domain.AcceptedEvent, added []bool, unreadable bool, err error) {
 	asked := i.now()
 	// An inactive scope's source takes nothing, so its provider isn't asked.
-	if err = storage.View(ctx, i.store, i.now(), func(tx storage.Tx) error { return requireScopeActive(tx, r.source.ScopeID) }); err != nil {
+	if err = storage.View(ctx, i.patient, i.now(), func(tx storage.Tx) error { return requireScopeActive(tx, r.source.ScopeID) }); err != nil {
 		return nil, nil, false, err
 	}
-	callCtx, cancel := context.WithTimeout(ctx, i.options.PageTimeout)
-	result, err := r.adapter.Push(callCtx, r.source, delivery)
+	result, timedOut, err := i.push(ctx, r, delivery)
 	if err != nil {
-		unreadable = errors.Is(err, extension.ErrInvalid)
 		// Said as a failed reconcile page says it: never an unauthored
 		// error's own text.
-		err = fmt.Errorf("%w: %s", ErrIngressProvider, classifyProviderFailure(ctx, callCtx, err, i.options.PageTimeout))
-	}
-	cancel()
-	if err != nil {
-		return nil, nil, unreadable, err
+		return nil, nil, errors.Is(err, extension.ErrInvalid), fmt.Errorf("%w: %s", ErrIngressProvider, classifyProviderFailure(ctx, timedOut, err, i.options.PageTimeout))
 	}
 	read := i.now()
 	if len(result.Observations)+len(result.Events) > i.options.MaxPageItems {
@@ -574,7 +663,7 @@ func (i *Ingress) deliver(ctx context.Context, r ingressRegistration, delivery e
 		return nil, nil, false, extension.ErrInvalid
 	}
 	var left []IngressLeftOut
-	err = i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
+	err = i.patient.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		accepted, added, left = []domain.AcceptedEvent{}, []bool{}, nil
 		// Checked again here: a generation may have dropped the scope while
 		// the provider was answering.
@@ -639,6 +728,18 @@ func (i *Ingress) deliver(ctx context.Context, r ingressRegistration, delivery e
 		})
 	}
 	return accepted, added, false, nil
+}
+
+// push has the source's provider read a delivery within the page timeout.
+func (i *Ingress) push(ctx context.Context, r ingressRegistration, delivery extension.Delivery) (result extension.PushResult, timedOut bool, err error) {
+	if timed, ok := r.adapter.(TimedPusher); ok {
+		result, err = timed.PushWithin(ctx, i.options.PageTimeout, r.source, delivery)
+		return result, errors.Is(err, ErrPushTimeout), err
+	}
+	callCtx, cancel := context.WithTimeout(ctx, i.options.PageTimeout)
+	defer cancel()
+	result, err = r.adapter.Push(callCtx, r.source, delivery)
+	return result, errors.Is(callCtx.Err(), context.DeadlineExceeded), err
 }
 
 // late tells the host of Events that were slow to be accepted, as why

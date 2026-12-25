@@ -155,7 +155,10 @@ type ConfigureResult struct {
 	Sources []SourceDecl `json:"sources,omitempty"`
 	// WebhookPaths are the webhook paths the extension serves, each under
 	// /<name>/; a path covers the paths beneath it (a schedule entry's
-	// /schedule/<scope>/<entry> serves .../<job>/<token>).
+	// /schedule/<scope>/<entry> serves .../<job>/<token>). A path named for
+	// a source (/<source name>), or beneath one, is for that source alone;
+	// any other may be for any of them. The host scans the sources a webhook
+	// it had to drop could have been for.
 	WebhookPaths []string `json:"webhook_paths,omitempty"`
 	// KVVersion is the KV layout the extension now holds; the host records
 	// it once configure succeeds.

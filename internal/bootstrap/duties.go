@@ -365,6 +365,9 @@ func (d *daemon) passesInProgress() []runtime.QuiescenceReason {
 		}
 	}
 	count("delivery_in_progress", int(d.hooks.inflight.Load()))
+	if d.ingress != nil {
+		count("missed_scan_owed", d.ingress.ScansOwed())
+	}
 	d.workers.mu.Lock()
 	count("ingress_reading", len(d.workers.ingress))
 	d.workers.mu.Unlock()

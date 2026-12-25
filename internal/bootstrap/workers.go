@@ -3,7 +3,9 @@ package bootstrap
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/internal/runtime"
@@ -66,6 +68,7 @@ func (d *daemon) reconcileIngress(ctx context.Context) {
 	if d.ingress == nil {
 		return
 	}
+	d.settleMissed(ctx)
 	names, err := d.ingress.DueSources(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -102,6 +105,47 @@ func (d *daemon) reconcileIngress(ctx context.Context) {
 				d.poke()
 			}
 		})
+	}
+}
+
+// settleMissed makes the scans owed for lost deliveries due. One the store
+// can't take now is tried again on the next pass.
+func (d *daemon) settleMissed(ctx context.Context) {
+	names, err := d.ingress.SettleMissed(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			d.report("ingress_missed", "", errorCode(err))
+		}
+		return
+	}
+	d.clear("ingress_missed", "")
+	if len(names) > 0 {
+		d.log.Info("scans brought forward to make up for deliveries that were lost", "sources", strings.Join(names, ","))
+	}
+}
+
+// settleTimeout bounds what a stopping daemon waits to have the store take
+// the scans it owes.
+const settleTimeout = 10 * time.Second
+
+// settleAtStop is the last chance to record the scans owed for lost
+// deliveries. The packages have stopped, which lets go of every webhook they
+// had in hand or waiting, so once those are answered no more are lost.
+func (d *daemon) settleAtStop(limit time.Duration) {
+	if d.ingress == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	answered := make(chan struct{})
+	go func() { d.hooks.serving.Wait(); close(answered) }()
+	select {
+	case <-answered:
+	case <-ctx.Done():
+	}
+	d.settleMissed(ctx)
+	if n := d.ingress.ScansOwed(); n > 0 {
+		d.log.Warn("stopping before the database took the scans owed for lost deliveries; those sources are next scanned at their interval", "sources", n)
 	}
 }
 

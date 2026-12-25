@@ -39,7 +39,10 @@ type Deps struct {
 	// archive; its zero value reads the live log.
 	History storage.EventHistory
 	Now     func() time.Time
-	Limits  runtime.CausalLimits
+	// AfterFunc runs a function once Now has moved on by a duration, for a
+	// host whose Now isn't real time; nil is time.AfterFunc.
+	AfterFunc func(time.Duration, func()) (stop func() bool)
+	Limits    runtime.CausalLimits
 	// Scopes returns the scopes whose current configuration uses the
 	// extension. State reads, event.accept, timers, secrets and work.cancel
 	// are limited to them, but for the lookups an operation call needs of
@@ -72,7 +75,11 @@ type Deps struct {
 	// Deliver is the runtime ingress push for one of the extension's own
 	// registered sources; it returns after durable acceptance, with whether
 	// the delivery added each Event (false for one already accepted).
-	Deliver    func(ctx context.Context, name string, d extension.Delivery) ([]domain.AcceptedEvent, []bool, error)
+	Deliver func(ctx context.Context, name string, d extension.Delivery) ([]domain.AcceptedEvent, []bool, error)
+	// Missed has the named sources scanned soon, because a webhook that could
+	// have been for them was dropped, and returns those a scan can read
+	// (runtime.Ingress.Missed). It must not wait for the store.
+	Missed     func(sources []string) (scans []string)
 	Artifacts  storage.Artifacts
 	Timers     Armer
 	CancelWork func(ctx context.Context, work domain.ID, expected domain.Revision, reason, key string) (domain.ID, error)
@@ -156,6 +163,9 @@ type Service struct {
 	// is waiting on, and refuses a callback that method may be stuck on
 	// (reentrant_call); see txGate.
 	hold func(context.Context) error
+	// own is the extension's own time, which its calls that wait for the
+	// store don't use.
+	own ownTime
 
 	mu         sync.Mutex
 	runs       map[string]*run
@@ -193,6 +203,7 @@ func NewService(m protocol.Manifest, deps Deps) (*Service, error) {
 		deps.Scopes = func() []domain.ID { return nil }
 	}
 	s := &Service{name: m.Name, manifest: m, enabled: map[string]bool{}, deps: deps, hold: func(context.Context) error { return nil }, runs: map[string]*run{}, writers: map[string]storage.ArtifactWriter{}, sources: map[string]bool{}, reconciles: map[string]extension.ResourceStatusFunc{}, sweeps: map[string]extension.ExecutionKnownFunc{}, sites: map[string]acquireSite{}, steps: map[string]acquireStep{}, tunnels: map[string]func(string){}, setups: map[string]extension.SetupHost{}}
+	s.own.now, s.own.after = deps.Now, deps.AfterFunc
 	for _, method := range m.Enabled() {
 		s.enabled[method] = true
 	}
@@ -261,6 +272,9 @@ func (s *Service) Refused() int64 {
 
 // Handle serves one extension-to-host request.
 func (s *Service) Handle(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if waitsForStore(method) {
+		defer s.own.wait()()
+	}
 	out, err := s.handle(ctx, method, raw)
 	if protocol.ErrorCode(err) == protocol.CodeUnauthorized {
 		s.mu.Lock()
@@ -490,7 +504,7 @@ func (s *Service) handle(ctx context.Context, method string, raw json.RawMessage
 		if !own || s.deps.Deliver == nil {
 			return nil, unauthorized("not a source this extension registered")
 		}
-		accepted, added, err := s.deps.Deliver(ctx, p.Name, p.Delivery.Extension())
+		accepted, added, err := s.deps.Deliver(delivering(ctx), p.Name, p.Delivery.Extension())
 		if err != nil {
 			return nil, err
 		}

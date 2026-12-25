@@ -1,7 +1,6 @@
 package extproc
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -24,9 +23,10 @@ const (
 	// extension can tell whether it is signed.
 	maxHeldWebhooks = 64 << 20
 	minHeldWebhook  = 4 << 10
-	// webhookPatience bounds a webhook request, its wait included. Its
-	// sender may have hung up long before (GitHub does after 10 s) and may
-	// never send it again, so it is served all the same.
+	// webhookPatience is how much of its own time (ownTime) an extension may
+	// take over a webhook request once its turn has come. The wait for a turn
+	// has no limit: the sender may have hung up long before (GitHub does
+	// after 10 s) and may never send it again.
 	webhookPatience = 2 * time.Minute
 )
 
@@ -46,9 +46,9 @@ type webhookTurn struct {
 	size  int64
 }
 
-// take waits for a turn and returns how to end it. It fails once ctx ends or
-// stop is closed, or at once when too much is waiting already.
-func (q *webhookTurns) take(ctx context.Context, stop <-chan struct{}, size int64) (end func(), err error) {
+// take waits for a turn and returns how to end it. It fails once stop is
+// closed, or at once when too much is waiting already.
+func (q *webhookTurns) take(stop <-chan struct{}, size int64) (end func(), err error) {
 	q.mu.Lock()
 	if q.serving < maxWebhooks {
 		q.serving++
@@ -65,10 +65,7 @@ func (q *webhookTurns) take(ctx context.Context, stop <-chan struct{}, size int6
 	select {
 	case <-t.ready:
 		return q.end, nil
-	case <-ctx.Done():
-		err = ctx.Err()
 	case <-stop:
-		err = ErrStopped
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -77,7 +74,7 @@ func (q *webhookTurns) take(ctx context.Context, stop <-chan struct{}, size int6
 		return q.end, nil // its turn came as it gave up
 	}
 	q.waiting, q.held = slices.Delete(q.waiting, i, i+1), q.held-t.size
-	return nil, err
+	return nil, ErrStopped
 }
 
 // end passes the turn to the request that has waited longest.

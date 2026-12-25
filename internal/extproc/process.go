@@ -722,10 +722,23 @@ const overloadWindow = 10 * time.Second
 // backs off for up to overloadWindow, or until ctx's deadline would come
 // first, then returns the refusal, which says more than the deadline would.
 func (p *Process) CallAdmitted(ctx context.Context, method string, params, out any) error {
-	backoff, deadline := p.o.MinBackoff, time.Now().Add(overloadWindow)
+	return p.callAdmitted(ctx, time.Now().Add(overloadWindow), method, params, out)
+}
+
+// callUntilAdmitted is CallAdmitted that asks until ctx ends, and then
+// returns the refusal, for a caller that limits the extension's own time
+// (ownTime). An extension whose calls all wait for the host's database
+// refuses others for as long as that takes.
+func (p *Process) callUntilAdmitted(ctx context.Context, method string, params, out any) error {
+	return p.callAdmitted(ctx, time.Time{}, method, params, out)
+}
+
+// callAdmitted asks again until until, or until ctx ends when that is zero.
+func (p *Process) callAdmitted(ctx context.Context, until time.Time, method string, params, out any) error {
+	backoff := p.o.MinBackoff
 	for {
 		err := p.Call(ctx, method, params, out)
-		if protocol.ErrorCode(err) != protocol.CodeOverloaded || !time.Now().Before(deadline) {
+		if protocol.ErrorCode(err) != protocol.CodeOverloaded || !until.IsZero() && !time.Now().Before(until) {
 			return err
 		}
 		if ends, ok := ctx.Deadline(); ok && time.Until(ends) <= backoff {
@@ -734,6 +747,9 @@ func (p *Process) CallAdmitted(ctx context.Context, method string, params, out a
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
+			if until.IsZero() {
+				return err
+			}
 			return ctx.Err()
 		}
 		backoff = min(backoff*2, 2*time.Second)
