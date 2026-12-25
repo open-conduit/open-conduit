@@ -456,8 +456,8 @@ func TestCloneNeverFetchesMissingObjectsOnTheHost(t *testing.T) {
 		if _, err := f.provider.git(context.Background(), r.Dir, "status", "--porcelain"); err == nil || ran() {
 			t.Errorf("%s: the provider's status: %v; it must fail without running what the clone's config says serves its remote", git, err)
 		}
-		if err := f.provider.saveBranch(context.Background(), l); err == nil || ran() {
-			t.Errorf("%s: saving the clone's branch: %v; it must fail without running what the clone's config says serves its remote", git, err)
+		if err := f.provider.saveClone(context.Background(), l); err == nil || ran() {
+			t.Errorf("%s: saving the clone's commits: %v; it must fail without running what the clone's config says serves its remote", git, err)
 		}
 	}
 	// The config is live: each runs it under a git that nothing holds back.

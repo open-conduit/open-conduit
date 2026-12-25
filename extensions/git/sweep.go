@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -38,8 +37,8 @@ const spareIdle = 24 * time.Hour
 // lease holds at all. The last two must have been idle for a day. It never
 // removes a workspace with uncommitted changes (copied files aside), with
 // commits no remote has, that git can't read, or that a running process
-// uses; those are reported as kept. Branches are always kept. Shared leases
-// (the main checkout) are never touched.
+// uses; those are reported as kept. A clone's commits count on every branch it
+// has. Shared leases (the main checkout) are never touched.
 func (p *Provider) Sweep(ctx context.Context, status extension.ResourceStatusFunc) (extension.ResourceSweepReport, error) {
 	var report extension.ResourceSweepReport
 	all, err := p.leases()
@@ -153,7 +152,7 @@ func (p *Provider) sweepLease(ctx context.Context, ref string, status extension.
 		report.Kept = append(report.Kept, item)
 		return nil
 	}
-	if err := p.removeWorkspace(ctx, l); err != nil {
+	if err := p.removeWorkspace(ctx, l, true); err != nil {
 		l.State, l.Code = stateCleanupFailed, "cleanup_failed"
 		l.Attempts++
 		item.Kept = keptFailed
@@ -193,7 +192,7 @@ func (p *Provider) sweepOrphan(ctx context.Context, ref string, report *extensio
 		report.Kept = append(report.Kept, item)
 		return nil
 	}
-	if err := p.removeWorkspace(ctx, lease{Ref: ref, Mode: mode, Path: path, Checkout: checkout}); err != nil {
+	if err := p.removeWorkspace(ctx, lease{Ref: ref, Mode: mode, Path: path, Checkout: checkout}, true); err != nil {
 		item.Kept = keptFailed
 		report.Kept = append(report.Kept, item)
 		return err
@@ -221,10 +220,14 @@ func (p *Provider) keep(ctx context.Context, path string, copied, mounts []strin
 	case out != "":
 		return keptUncommitted
 	}
-	// Commits on HEAD that no remote-tracking branch has (with no remote at
-	// all, every commit counts, so nothing is lost).
-	count, err := p.git(ctx, path, "rev-list", "--count", "HEAD", "--not", "--remotes")
-	if n, cerr := strconv.Atoi(count); err != nil || cerr != nil {
+	// Commits that no remote-tracking branch has (with no remote at all, every
+	// commit counts, so nothing is lost): on HEAD, and on any branch of a
+	// clone, which go with it. A worktree's other branches are the checkout's.
+	revs := []string{"HEAD", "--not", "--remotes"}
+	if p.inClone(path) {
+		revs = append([]string{"--branches"}, revs...)
+	}
+	if n, err := p.countCommits(ctx, path, revs...); err != nil {
 		return keptUnreadable
 	} else if n > 0 {
 		return keptUnpushed

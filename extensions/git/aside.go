@@ -137,6 +137,23 @@ func (p *Provider) setAside(ctx context.Context, checkout string, l lease, log i
 // nothing any more. Commits only its detached HEAD had are first given a ref,
 // so git doesn't collect them.
 func (p *Provider) forget(ctx context.Context, checkout, path string) error {
+	known, head, err := p.worktreeAt(ctx, checkout, path)
+	if err != nil || !known {
+		return err
+	}
+	if head != "" {
+		if err := p.keepCommits(ctx, checkout, head, filepath.Base(path)); err != nil {
+			return err
+		}
+	}
+	_, err = p.git(ctx, checkout, "worktree", "remove", "--force", path)
+	return err
+}
+
+// worktreeAt is a checkout's record of the worktree at path: whether it has
+// one, and the commit its HEAD is detached at, "" when it is on a branch. The
+// worktree itself needn't be whole, or there.
+func (p *Provider) worktreeAt(ctx context.Context, checkout, path string) (known bool, detached string, err error) {
 	// git lists the path it resolved when it made the worktree.
 	listed := path
 	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
@@ -144,7 +161,7 @@ func (p *Provider) forget(ctx context.Context, checkout, path string) error {
 	}
 	out, err := p.git(ctx, checkout, "worktree", "list", "--porcelain")
 	if err != nil {
-		return err
+		return false, "", err
 	}
 	for _, record := range strings.Split(out, "\n\n") {
 		lines := strings.Split(record, "\n")
@@ -154,29 +171,46 @@ func (p *Provider) forget(ctx context.Context, checkout, path string) error {
 		if slices.Contains(lines, "detached") {
 			for _, line := range lines {
 				if head, ok := strings.CutPrefix(line, "HEAD "); ok {
-					if err := p.keepCommits(ctx, checkout, head, filepath.Base(path)); err != nil {
-						return err
-					}
+					detached = head
 				}
 			}
 		}
-		_, err := p.git(ctx, checkout, "worktree", "remove", "--force", path)
-		return err
+		return true, detached, nil
 	}
-	return nil
+	return false, "", nil
 }
 
 // keepCommits gives head a ref in the checkout, refs/open-conduit/kept/<ref>-
 // <time>, when it has commits no branch or tag has.
 func (p *Provider) keepCommits(ctx context.Context, checkout, head, ref string) error {
-	count, err := p.git(ctx, checkout, "rev-list", "--count", head, "--not", "--branches", "--tags", "--remotes")
-	if err != nil {
+	if lost, err := p.lacks(ctx, checkout, head); err != nil || !lost {
 		return err
 	}
-	if count == "0" {
-		return nil
+	_, err := p.git(ctx, checkout, "update-ref", fmt.Sprintf("refs/open-conduit/kept/%s-%d", ref, p.o.Now().UnixNano()), head)
+	return err
+}
+
+// detachedBranch is the checkout's branch for commits a detached HEAD had in
+// the workspace ref.
+func detachedBranch(ref string) string { return "detached-" + ref }
+
+// saveDetached keeps the commits only a worktree's detached HEAD has when the
+// worktree goes, on the checkout's detached-<ref>. Its branches are the
+// checkout's and stay. An error means git couldn't say or the commits couldn't
+// be kept, so the worktree must stay.
+func (p *Provider) saveDetached(ctx context.Context, l lease) error {
+	// The commits are the checkout's own, so they went if it did.
+	if has, err := present(l.Checkout); err != nil || !has {
+		return err
 	}
-	_, err = p.git(ctx, checkout, "update-ref", fmt.Sprintf("refs/open-conduit/kept/%s-%d", ref, p.o.Now().UnixNano()), head)
+	_, head, err := p.worktreeAt(ctx, l.Checkout, l.Path)
+	if err != nil || head == "" {
+		return unlessNotRepository(err)
+	}
+	if lost, err := p.lacks(ctx, l.Checkout, head); err != nil || !lost {
+		return err
+	}
+	_, err = p.git(ctx, l.Checkout, "branch", "--no-track", detachedBranch(l.Ref), head)
 	return err
 }
 

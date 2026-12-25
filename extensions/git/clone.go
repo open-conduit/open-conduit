@@ -172,40 +172,97 @@ func isClone(l lease) bool {
 	return l.Mode == ModeClone || strings.HasPrefix(l.Ref, ModeClone+"-")
 }
 
-// saveBranch keeps a clone's branch when the clone goes, as a worktree's
-// branch is kept: when it has commits no remote-tracking branch has, they
-// are fetched into the checkout's branch of that name, or, when that can't
-// take them (it has moved on, or is checked out), into <branch>-<ref>. Nil
-// means nothing is lost by removing the clone: an error, that git couldn't
-// say or the commits couldn't be kept, so the clone must stay.
-func (p *Provider) saveBranch(ctx context.Context, l lease) error {
-	if l.Branch == "" || l.Checkout == "" {
+// saveClone keeps what was committed in a clone when the clone goes: the
+// commits no remote-tracking branch has, on any of its branches or on a
+// detached HEAD, are fetched into the checkout. Nil means nothing is lost by
+// removing the clone: an error, that git couldn't say or the commits couldn't
+// be kept, so the clone must stay.
+func (p *Provider) saveClone(ctx context.Context, l lease) error {
+	if l.Checkout == "" {
 		return nil
 	}
 	// Without a git directory there are no commits to keep.
 	if has, err := present(filepath.Join(l.Path, ".git")); err != nil || !has {
 		return err
 	}
-	if has, err := p.refExists(ctx, l.Path, "refs/heads/"+l.Branch); err != nil || !has {
+	if err := p.saveBranch(ctx, l); err != nil {
 		return err
 	}
-	count, err := p.git(ctx, l.Path, "rev-list", "--count", "refs/heads/"+l.Branch, "--not", "--remotes")
+	// The checkout's branch with the name of any other is someone else's, so
+	// each goes to <branch>-<ref>, and a detached HEAD to detached-<ref>. No
+	// refspec forces: what an earlier removal saved there isn't replaced.
+	var refspecs []string
+	out, err := p.git(ctx, l.Path, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
 	if err != nil {
 		return err
 	}
-	if n, err := strconv.Atoi(count); err != nil {
-		return fmt.Errorf("git rev-list: unexpected count %q", firstLine(count))
-	} else if n == 0 {
-		return nil
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		commit, ref, _ := strings.Cut(line, " ")
+		if !strings.HasPrefix(ref, "refs/heads/") {
+			// A warning, of a branch git can't read.
+			return fmt.Errorf("git for-each-ref: %s", firstLine(line))
+		}
+		if ref == "refs/heads/"+l.Branch {
+			continue
+		}
+		if lost, err := p.onlyInClone(ctx, l, commit); err != nil {
+			return err
+		} else if lost {
+			refspecs = append(refspecs, ref+":"+ref+"-"+l.Ref)
+		}
 	}
-	src := "refs/heads/" + l.Branch
-	// This git trusts its config, the checkout's, but the upload-pack it
-	// starts reads the clone's.
-	fetch := []string{"fetch", "-q", "--no-tags", "--upload-pack", noTransport + " git-upload-pack", l.Path}
-	if _, err := p.git(ctx, l.Checkout, append(fetch, src+":"+src)...); err == nil || !answered(err) {
+	// HEAD has commits of its own only when it is on no branch.
+	head, err := p.git(ctx, l.Path, "rev-parse", "-q", "--verify", "HEAD")
+	if err == nil {
+		var lost bool
+		if lost, err = p.onlyInClone(ctx, l, head, "--branches"); lost {
+			refspecs = append(refspecs, "HEAD:refs/heads/"+detachedBranch(l.Ref))
+		}
+	} else if saysNo(err, 1) {
+		err = nil // It has no commit yet.
+	}
+	if err != nil || len(refspecs) == 0 {
 		return err
 	}
-	_, err = p.git(ctx, l.Checkout, append(fetch, "+"+src+":"+src+"-"+l.Ref)...)
+	return p.fetchFromClone(ctx, l, refspecs...)
+}
+
+// saveBranch keeps the Work's own branch, as a worktree's is kept: in the
+// checkout's branch of that name, or, when that can't take it (it has moved
+// on, or is checked out), in <branch>-<ref>.
+func (p *Provider) saveBranch(ctx context.Context, l lease) error {
+	src := "refs/heads/" + l.Branch
+	if has, err := p.refExists(ctx, l.Path, src); err != nil || !has {
+		return err
+	}
+	if n, err := p.countCommits(ctx, l.Path, src, "--not", "--remotes"); err != nil || n == 0 {
+		return err
+	}
+	if err := p.fetchFromClone(ctx, l, src+":"+src); err == nil || !answered(err) {
+		return err
+	}
+	return p.fetchFromClone(ctx, l, "+"+src+":"+src+"-"+l.Ref)
+}
+
+// onlyInClone reports whether commit, or one it descends from, would go with
+// the clone: no remote-tracking branch there has it, nor does what but selects
+// (such as --branches), nor the checkout.
+func (p *Provider) onlyInClone(ctx context.Context, l lease, commit string, but ...string) (bool, error) {
+	n, err := p.countCommits(ctx, l.Path, append([]string{commit, "--not", "--remotes"}, but...)...)
+	if err != nil || n == 0 {
+		return false, err
+	}
+	return p.lacks(ctx, l.Checkout, commit)
+}
+
+// fetchFromClone fetches refspecs from a clone into its checkout. This git
+// trusts its config, the checkout's, but the upload-pack it starts reads the
+// clone's.
+func (p *Provider) fetchFromClone(ctx context.Context, l lease, refspecs ...string) error {
+	_, err := p.git(ctx, l.Checkout, append([]string{"fetch", "-q", "--no-tags", "--upload-pack", noTransport + " git-upload-pack", l.Path}, refspecs...)...)
 	return err
 }
 

@@ -270,6 +270,29 @@ func (p *Provider) refExists(ctx context.Context, dir, ref string) (bool, error)
 	return err == nil, err
 }
 
+// countCommits counts the commits revs select in dir's repository.
+func (p *Provider) countCommits(ctx context.Context, dir string, revs ...string) (int, error) {
+	out, err := p.git(ctx, dir, append([]string{"rev-list", "--count"}, revs...)...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(out)
+	if err != nil {
+		return 0, fmt.Errorf("git rev-list: unexpected count %q", firstLine(out))
+	}
+	return n, nil
+}
+
+// lacks reports whether commit, or one it descends from, is on no branch or
+// tag the checkout has, a remote's branches included.
+func (p *Provider) lacks(ctx context.Context, checkout, commit string) (bool, error) {
+	n, err := p.countCommits(ctx, checkout, commit, "--not", "--branches", "--tags", "--remotes")
+	if answered(err) {
+		return true, nil // Git fails on a commit it doesn't have.
+	}
+	return n > 0, err
+}
+
 // hasRemote reports whether dir's repository has remote. An error means git
 // couldn't say.
 func (p *Provider) hasRemote(ctx context.Context, dir, remote string) (bool, error) {

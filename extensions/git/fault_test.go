@@ -206,22 +206,30 @@ func TestReuseSurvivesGitNotAnswering(t *testing.T) {
 	}
 }
 
-// Whatever git command of a cleanup gives no answer, the branch's commits are
-// kept: in the checkout, or in the workspace, which is cleaned up later.
+// Whatever git command of a cleanup gives no answer, the commits of the Work's
+// branch, of another and of a detached HEAD are kept: in the checkout, or in
+// the workspace, which is cleaned up later.
 func TestCleanupSurvivesGitNotAnswering(t *testing.T) {
 	eachFault(t, faults, []string{extension.ResourceWork, ModeClone}, func(t *testing.T, f *faulty, mode string) {
 		status := func(context.Context, extension.ResourceOwner) (extension.ResourceOwnerStatus, error) {
 			return extension.ResourceOwnerStatus{Known: true, ExecutionDone: true, ExecutionSucceeded: true, WorkDone: true, WorkSucceeded: true}, nil
 		}
 		var r extension.Resource
-		var name, commit string
+		var commit string
+		var commits []string
 		kept := 0
 		eachStep(t, func(n int) bool {
 			// One a failed cleanup kept is cleaned up again at the next step.
 			if r.Dir == "" || !exists(r.Dir) {
-				name = fmt.Sprintf("w%d", n)
+				name := fmt.Sprintf("w%d", n)
 				r = f.must(owner(name, "x-"+name), mode, "agent/"+name)
-				commit = unsaved(t, r.Dir)
+				own := unsaved(t, r.Dir)
+				side := runGit(t, r.Dir, "commit-tree", "HEAD^{tree}", "-p", "origin/main", "-m", "side "+name)
+				runGit(t, r.Dir, "branch", "side-"+name, side)
+				runGit(t, r.Dir, "switch", "-q", "--detach")
+				runGit(t, r.Dir, "commit", "-q", "--allow-empty", "-m", "detached "+name)
+				commit = runGit(t, r.Dir, "rev-parse", "HEAD")
+				commits = []string{own, side, commit}
 			}
 			hit := f.at(n, func(ctx context.Context) { _, _ = f.provider.Reconcile(ctx, status) })
 			if exists(r.Dir) {
@@ -229,16 +237,20 @@ func TestCleanupSurvivesGitNotAnswering(t *testing.T) {
 				if !holds(t, r.Dir, commit) {
 					t.Fatalf("step %d: the kept workspace lost its work", n)
 				}
-			} else if runGit(t, f.root, "rev-parse", "agent/"+name) != commit {
-				t.Fatalf("step %d: the workspace went without its commit", n)
+			} else {
+				for i, c := range commits {
+					if !hasCommit(f.root, c) || runGit(t, f.root, "branch", "--contains", c) == "" {
+						t.Fatalf("step %d: the workspace went without commit %d", n, i)
+					}
+				}
 			}
 			return hit
 		})
 		if exists(r.Dir) || f.leaseFiles() != 0 {
 			t.Fatal("cleaning up again left the workspace or its lease")
 		}
-		if mode == ModeClone && kept == 0 {
-			t.Fatal("no step kept the clone")
+		if kept == 0 {
+			t.Fatal("no step kept the workspace")
 		}
 	})
 }

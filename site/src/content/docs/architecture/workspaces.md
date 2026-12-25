@@ -107,11 +107,17 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   The checkout's other local branches are not copied.
 - **A reused clone must still be a repository of its own**, with its git directory in its `.git` and no alternates.
 - **Copy, setup, `.env`, signing, retention and the sweep** behave as for `work`.
-- **Removal keeps the branch.**
-  A clone's branch lives only in the clone.
-  Before a clone is removed, commits no remote-tracking branch has are fetched into the checkout's branch of that name, or into `<branch>-<ref>` when that can't take them (it has moved on, or is checked out).
-  If that fails, or git can't say whether there are such commits, the removal fails and is retried as `cleanup_failed`.
-  The sweep removes an orphaned clone (no lease) only when it has nothing unpushed.
+- **Removal keeps the commits.**
+  A clone's branches live only in the clone.
+  Before a clone is removed, commits no remote-tracking branch has are fetched into the checkout, from every local branch and from a detached `HEAD`:
+  - The Work's own branch goes to the checkout's branch of that name, or to `<branch>-<ref>` when that can't take it (it has moved on, or is checked out).
+  - Any other branch goes to `<branch>-<ref>`, so a clone's `main` never moves the checkout's.
+  - A detached `HEAD` goes to `detached-<ref>`.
+
+  A branch or `HEAD` whose commits the checkout already has adds nothing.
+  Commits that only a tag, a stash or the reflog has are not saved.
+  If saving fails, or git can't say whether there are such commits, the removal fails and is retried as `cleanup_failed`.
+  The sweep removes an orphaned clone (no lease) only when it has nothing unpushed on any branch.
 - **Host-side git never runs the clone's config.**
   A sandboxed agent can write its clone's config, so every git command the provider runs in a clone turns off everything in it that starts a program: the fsmonitor, hooks, automatic gc and maintenance, filter drivers (included files' too), and every transport, so git never fetches objects the clone lacks.
   Only making a clone opens one, a local path, to fetch from the checkout.
@@ -119,7 +125,7 @@ A `clone` workspace is a repository of its own, so a sandbox can be given the wh
   The git directory is pinned to the clone's own `.git`, so a file the agent wrote can't point git at another repository's config.
   Its `status` ignores submodules.
   A filter driver that can't be turned off makes the command fail, which leaves the clone unreadable, and so kept.
-  Saving the branch fetches *from* the clone into the checkout, so the clone's side is `upload-pack`, which ignores repository-level hook config.
+  Saving the commits fetches *from* the clone into the checkout, so the clone's side is `upload-pack`, which ignores repository-level hook config.
 - **Disk.**
   The [full-disk refusal](#disk-safety-and-the-spare-workspace-sweep) counts the checkout's whole object store as well as its files.
 
@@ -262,8 +268,8 @@ With a `checkout`, the provider ignores the site and makes the workspace on the 
   The full-disk refusal measures the site's disk.
   With no checkout to measure, it refuses only a disk already past its share.
 - **Cleanup.**
-  When the Work completes, the clone is removed unless it has uncommitted paths or commits no remote has.
-  Then it is retained for `retain_failed_seconds`, coded `uncommitted` or `unpushed`, and removed when that is over, since no checkout is there to take the branch.
+  When the Work completes, the clone is removed unless it has uncommitted paths or commits no remote has, on `HEAD` or any local branch.
+  Then it is retained for `retain_failed_seconds`, coded `uncommitted` or `unpushed`, and removed when that is over, since no checkout is there to take the commits.
   A failed Work's clone is retained, then removed, as on the host.
   A site that can't be reached leaves the lease `cleanup_failed`, retried with the same check, or, once retention is over, without it.
   A retry waits a minute after the first failure, doubling to an hour, and each site command of a reconcile is bounded to a minute, so a site that is down or hangs doesn't hold up other leases.
@@ -301,8 +307,8 @@ Per-lease and per-repository locks serialise concurrent users and git's worktree
   Removal first stops stray processes whose command line names the workspace or whose working directory is inside it, with their descendants.
   It spares the daemon and its ancestors, and is the backstop for anything that escaped the execution's process group.
   It deletes only inside the provider's root.
-  A clone is deleted once its branch is saved.
-  Branches are always kept.
+  A clone is deleted once its [commits are saved](#clone-workspaces).
+  A worktree's branches are the checkout's and stay, and commits only its detached `HEAD` has are first kept on the checkout's branch `detached-<ref>`.
 - **Failed cleanup.**
   A failed removal becomes `cleanup_failed`, is reported by doctor's `resources` check (`warn`), and is retried on every pass, including after a restart.
 
@@ -377,9 +383,8 @@ It removes:
 - workspaces whose owner no record holds, once idle for a day (by the directory's modification time);
 - directories under its workspace root that no lease holds, once idle for a day in the same way.
 
-The sweep never removes a workspace that has uncommitted changes (copied files aside), that has commits on `HEAD` no remote-tracking branch has (with no remote, every commit counts), that git can't read, or that a running process uses (by command line or working directory).
+The sweep never removes a workspace that has uncommitted changes (copied files aside), that has commits no remote-tracking branch has on `HEAD` or, in a clone, on any branch (with no remote, every commit counts), that git can't read, or that a running process uses (by command line or working directory).
 It reports each of these as kept, with `uncommitted`, `unpushed`, `unreadable` or `in_use`.
-Branches are always kept.
 Leases that are acquiring or failed cleanup, and shared checkouts, are left to `Reconcile`.
 
 Doctor's `resources` check gives the last sweep's time and counts, with an item for each workspace removed (`swept <mode> <ref> <reason>`) or kept (`kept <mode> <ref> <reason>: <why>`).
