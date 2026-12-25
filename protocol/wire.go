@@ -1003,10 +1003,13 @@ type Resource struct {
 	Unmade  bool   `json:"unmade,omitempty"`
 	Asked   bool   `json:"asked,omitempty"`
 	Problem string `json:"problem,omitempty"`
+	// Unread is the host's too: the files asked for couldn't be read
+	// (extension.Resource.Unread).
+	Unread bool `json:"unread,omitempty"`
 }
 
 func FromResource(r extension.Resource) Resource {
-	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem}
+	out := Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: FromPayload(r.Data), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
 	if r.Sandbox != nil {
 		n := FromSandboxNeeds(*r.Sandbox)
 		out.Sandbox = &n
@@ -1014,7 +1017,7 @@ func FromResource(r extension.Resource) Resource {
 	return out
 }
 func (r Resource) Extension() extension.Resource {
-	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem}
+	out := extension.Resource{Kind: r.Kind, Ref: r.Ref, Dir: r.Dir, Env: r.Env, Data: r.Data.Domain(), Summary: r.Summary, Site: r.Site, Files: r.Files, Created: r.Created, Remade: r.Remade, RemadeNote: r.RemadeNote, Snapshot: r.Snapshot, MovedFrom: r.MovedFrom, Latest: r.Latest, LatestTold: r.LatestTold, Unmade: r.Unmade, Asked: r.Asked, Problem: r.Problem, Unread: r.Unread}
 	if r.Sandbox != nil {
 		n := r.Sandbox.Extension()
 		out.Sandbox = &n

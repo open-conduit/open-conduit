@@ -221,8 +221,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	private := filepath.Join(e.o.StateDir, "work", hashKey(string(r.Work.ID)))
 	workdir := private
 	var layer map[string]string
-	// A workspace at the launch's site isn't on the host: the provider
-	// reads the files the turn needs from it.
+	// A workspace at the launch's site isn't on the host, and one the agent
+	// hasn't asked for is nowhere: the provider reads the files the turn needs.
 	var site string
 	var siteFiles map[string]string
 	var held extension.Resource
@@ -253,10 +253,21 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		case err != nil || res.Dir == "" && !res.Unmade:
 			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil)
 		}
-		// A workspace made on demand isn't there until the agent asks for it;
-		// until then it runs where one without a workspace does.
-		if held = res; !res.Unmade {
-			workdir, layer, site, siteFiles = res.Dir, res.Env, res.Site, res.Files
+		held, siteFiles = res, res.Files
+		if res.Unmade {
+			// A workspace made on demand isn't there until the agent asks for
+			// it. Until then it runs where one without a workspace does, with
+			// the project's instructions.
+			if held.Files = nil; !held.Unread {
+				if err = os.MkdirAll(private, 0o700); err == nil {
+					held.Files, held.Unread, err = bringInstructions(ctx, r.Context.Resources, private)
+				}
+				if err != nil {
+					return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+				}
+			}
+		} else {
+			workdir, layer, site = res.Dir, res.Env, res.Site
 		}
 	}
 	if workdir == private {
@@ -327,7 +338,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	args, text := body(d.Kind, expand(cfg.Args, r.Work), rec.Handoff, e.o.Render(inputs))
 	additions := projectAdditions(workdir, cfg.Playbook)
-	if site != "" {
+	if site != "" || held.Unmade {
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	text = strings.TrimSpace(text + "\n\n" + held.AskNote(d.Resume))

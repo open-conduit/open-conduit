@@ -162,6 +162,36 @@ latest=${latest%%[!0-9a-f]*}
 [ -n "$latest" ] || { echo "the repository has no ${base:-default} branch" >&2; exit 4; }
 printf '%s\n' "$latest"
 `
+	// siteScriptFiles <url> <commit> <files>...: files of the commit, from
+	// the repository alone. It fetches the commit without what its files
+	// hold, then what the files asked for hold, into a repository of its own
+	// that goes with the script. Git asks for each file it still lacks, one a
+	// link leads to, by itself. It prints the name of each file, those beneath
+	// a name that ends in / among them, a blank line, and what cat-file says
+	// of each. A repository that isn't there or won't give the commit is git's
+	// own message, with exit code 4.
+	siteScriptFiles = `url=$1 version=$2; shift 2
+cd / && d=$(mktemp -d) || exit 4
+trap 'rm -rf -- "$d"' EXIT
+g() { git -C "$d/r" -c core.quotePath=false "$@"; }
+if [ ${#version} -eq 64 ]; then git init -q --bare --object-format=sha256 "$d/r"; else git init -q --bare "$d/r"; fi || exit 4
+g remote add origin "$url" && g fetch -q --no-tags --depth 1 --filter=blob:none origin "$version" || exit 4
+g ls-tree -r "$version" -- "$@" | while read -r mode type id name; do [ "$type" != blob ] || printf '%s\n' "$id"; done > "$d/ids"
+[ ! -s "$d/ids" ] || g -c fetch.negotiationAlgorithm=noop fetch -q --no-tags --no-write-fetch-head --filter=blob:none --stdin origin < "$d/ids" 2>/dev/null || :
+for f; do
+	case $f in
+	*/) tree=$(printf '%s\n' "$version:${f%/}" | g cat-file --batch-check='%(objecttype) %(objectname)' --follow-symlinks) || exit 4
+		case $tree in
+		"tree "*) g ls-tree -r --name-only "${tree#tree }" | while IFS= read -r n; do printf '%s%s\n' "$f" "$n"; done ;;
+		esac ;;
+	*) printf '%s\n' "$f" ;;
+	esac
+done > "$d/names"
+[ -s "$d/names" ] || exit 0
+cat "$d/names"
+echo
+sed "s/^/$version:/" "$d/names" | g cat-file --batch --follow-symlinks || exit 4
+`
 	// siteScriptRepoint <dir> <remote> <old> <new>: remote's URL changed
 	// from old to new in the clone's own config, and nothing else. It
 	// prints moved, same when it is new already, or left when the remote
@@ -237,19 +267,25 @@ func (p *Provider) resolve(ctx context.Context, id string) (extension.Site, erro
 // siteRun runs one script at a site and returns its output. A script that
 // ran and failed is an error carrying the redacted first line it wrote.
 func siteRun(ctx context.Context, site extension.Site, timeout time.Duration, env []string, script string, args ...string) (string, error) {
+	res, err := siteResult(ctx, site, timeout, env, script, args...)
+	return string(res.Stdout), err
+}
+
+// siteResult is siteRun for output that may be cut short.
+func siteResult(ctx context.Context, site extension.Site, timeout time.Duration, env []string, script string, args ...string) (extension.SiteResult, error) {
 	cmd := extension.SiteCommand{Argv: append([]string{"/bin/sh", "-c", script, "open-conduit"}, args...), Env: append([]string{"GIT_TERMINAL_PROMPT=0", "LC_ALL=C"}, env...), Timeout: timeout}
 	res, err := site.Run(ctx, cmd)
 	if err != nil {
-		return "", err
+		return extension.SiteResult{}, err
 	}
 	if res.ExitCode != 0 {
 		msg := firstLine(redact(string(res.Stderr)))
 		if msg == "" {
 			msg = "exit status " + strconv.Itoa(res.ExitCode)
 		}
-		return "", &siteError{code: res.ExitCode, msg: msg}
+		return extension.SiteResult{}, &siteError{code: res.ExitCode, msg: msg}
 	}
-	return string(res.Stdout), nil
+	return res, nil
 }
 
 // siteError is a script that ran at a site and failed.

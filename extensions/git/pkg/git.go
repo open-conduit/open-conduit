@@ -50,7 +50,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Resources: []protocol.ResourceDecl{{Type: git.Type,
 			Modes:       []string{extension.ResourceShared, extension.ResourceWork, extension.ResourceFresh},
-			ModeDefault: true, Sandbox: true, Sweep: true, Unsaved: true, Refresh: true, Sites: true,
+			ModeDefault: true, Sandbox: true, Sweep: true, Unsaved: true, Refresh: true, Read: true, Sites: true,
 			Settings: []protocol.SettingDecl{
 				setting("checkout", protocol.SettingString, ""),
 				setting("repository", protocol.SettingString, ""),
@@ -119,6 +119,14 @@ func (x *provider) Refresh(ctx context.Context, r extension.ResourceRefresh) (ex
 	return p.Refresh(ctx, r)
 }
 
+func (x *provider) ReadResource(ctx context.Context, r extension.ResourceRead) (map[string]string, error) {
+	p, err := x.get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return p.ReadResource(ctx, r)
+}
+
 func (x *provider) Reconcile(ctx context.Context, status extension.ResourceStatusFunc) (extension.ResourceReport, error) {
 	p, err := x.get(ctx)
 	if err != nil {
@@ -166,6 +174,7 @@ var _ interface {
 	extension.ResourceSweeper
 	extension.ResourceUnsavedReporter
 	extension.ResourceRefresher
+	extension.ResourceReader
 	extension.ResourceModeDefaulter
 	extension.ResourceSandboxChecker
 	extension.ResourceSiteUser

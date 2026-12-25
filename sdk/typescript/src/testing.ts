@@ -86,6 +86,7 @@ import {
   OwnerStatusParams,
   type Payload,
   ProviderStepParams,
+  ProviderReadResult,
   ProviderUnsavedResult,
   type Resource,
   ResourceAcquireParams,
@@ -1476,8 +1477,8 @@ export class TestHost {
    * The extension's resource provider of type as the host reaches it over
    * the wire (extproc's remoteProvider): each call one provider.* or
    * validate request. reconcile and sweep answer the provider's
-   * provider.owner_status from status while they run, and an acquisition or
-   * refresh given a site runs its site.run there, as the host does.
+   * provider.owner_status from status while they run, and an acquisition,
+   * refresh or read given a site runs its site.run there, as the host does.
    */
   resourceProvider(type: string): TestResourceProvider {
     const decl = this.#ext.manifest.provides.resources?.find(
@@ -1563,6 +1564,24 @@ export class TestHost {
             ...(r.look ? { look: true } : {}),
             ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
           });
+        } finally {
+          if (siteCall) this.#siteCalls.delete(siteCall);
+        }
+      },
+      read: async (owner, config, r) => {
+        const siteCall = placed(r.site);
+        try {
+          const got = await call(ProviderReadResult, "provider.read", {
+            owner,
+            config: { schema: "core.config.resource.v1", data: config ?? {} },
+            ...(r.hostEnv && Object.keys(r.hostEnv).length > 0
+              ? { host_env: r.hostEnv }
+              : {}),
+            version: r.version,
+            files: r.files,
+            ...(siteCall ? { site: { id: r.site, call: siteCall } } : {}),
+          });
+          return got.files ?? {};
         } finally {
           if (siteCall) this.#siteCalls.delete(siteCall);
         }
@@ -2813,7 +2832,7 @@ export class TestHost {
           if (at === undefined || at.type !== p.type)
             throw new ProtocolError(
               Code.Conflict,
-              "no provider.acquire or provider.refresh in progress under that call",
+              "no provider.acquire, provider.refresh or provider.read in progress under that call",
             );
           if (id !== "" && id !== at.site)
             throw new ProtocolError(
@@ -3565,6 +3584,17 @@ export interface TestResourceProvider {
       site?: string;
     },
   ): Promise<ResourceVersion>;
+  /** Asks a provider with read for files at a version, with nothing made, as the host does while a launch waits, at site when it is placed at one. */
+  read(
+    owner: ResourceOwner,
+    config: unknown,
+    request: {
+      version: string;
+      files: string[];
+      hostEnv?: Record<string, string>;
+      site?: string;
+    },
+  ): Promise<Record<string, string>>;
   reconcile(status: TestStatusFn): Promise<ResourceReport>;
   sweep(status: TestStatusFn): Promise<ResourceSweepReport>;
   unsaved(): Promise<ResourceUnsaved[]>;

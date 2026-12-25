@@ -59,7 +59,7 @@ The last column names fields of the manifest's `provides`.
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
-| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `sweep`, `unsaved` and `sites` for those methods |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.read`, `provider.sweep`, `provider.unsaved` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `read`, `sweep`, `unsaved` and `sites` for those methods |
 | Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
 | Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
 | Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
@@ -949,6 +949,17 @@ An extension type declares this with `"operations": true`, and its entries' conf
     It never makes another in its place.
   - It means nothing for a resource the owner already has, which is handed back as it is.
   - `conformance.CheckResourceVersion` checks a provider in Go, and `checkResourceProvider` with a `goneVersion` in TypeScript.
+- **`read`**: the provider can read files of its resource with none made.
+  When a run starts [before its resource is made](#resources-made-on-demand), the host asks `provider.read` for the `files` its executor named, at the `version` the Work is reading.
+  - A file is a slash-separated path within the resource, and one that ends in `/` is every file beneath that directory.
+    The answer's `files` has the contents of each that is there, by path.
+  - What isn't there or isn't text is left out, which is no error.
+    A link is followed while it stays within the resource.
+  - It refuses a version that no longer exists with `resource_version`, and never reads another.
+    It answers with at most 1 MiB in all, or refuses.
+  - `site` comes as with a `look`.
+    The host carries on without an answer after 30 seconds.
+  - `conformance.CheckResourceRead` checks a provider in Go, and `checkResourceProvider` with `files` in TypeScript.
 - **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
   Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
   - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.
@@ -975,10 +986,14 @@ What the host answers the executor's own `resource.acquire` call then carries:
 - **`asked`**: the agent asked for it, and has not been told how that went.
   With `unmade` it couldn't be made, and `problem` says why, in at most 1,024 bytes.
   That is an answer for the agent and not a failure of the run.
+- **`files`**: the files the call named, such as the project's instructions, from a provider that declares `read`.
+  With `unread` they couldn't be read, and the agent should be told so.
+  The executor may call again in the same run for more, such as what one file imports: that makes nothing and only `files` differs.
 
 The executor keeps the agent's session when the directory it runs in changes.
 In Go, `extension.AskNote` is what to tell the agent in each case.
-A provider needs nothing for this beyond `version`, and what one says in these fields is ignored.
+A provider needs nothing for this beyond `version`, and `read` for the files.
+What one says in the other fields is ignored.
 
 ### Sandbox providers
 

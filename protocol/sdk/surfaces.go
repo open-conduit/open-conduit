@@ -172,6 +172,24 @@ func (s *Server) surface(ctx context.Context, method string, raw json.RawMessage
 			return nil, err
 		}
 		return protocol.ResourceVersion(v), nil
+	case "provider.read":
+		var p protocol.ProviderReadParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		prov, ok := s.ext.Providers[p.Type].(extension.ResourceReader)
+		if !ok {
+			return nil, notFound(method)
+		}
+		r := extension.ResourceRead{Owner: p.Owner.Extension(), Config: p.Config.Domain(), HostEnv: p.HostEnv, Version: p.Version, Files: p.Files}
+		if p.Site != nil {
+			r.Site = &site{conn: s.conn, typ: p.Type, id: p.Site.ID, call: p.Site.Call}
+		}
+		files, err := prov.ReadResource(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return protocol.ProviderReadResult{Files: files}, nil
 	case "provider.reconcile":
 		var p protocol.ProviderReconcileParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

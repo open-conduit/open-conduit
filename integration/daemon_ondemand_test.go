@@ -73,6 +73,7 @@ func newOnDemandDrill(t *testing.T, extra map[string]any) *onDemandDrill {
 		git[k] = v
 	}
 	binding["resource"] = map[string]any{"provider": "git", "on_demand": true, "config": git}
+	binding["config"].(map[string]any)["playbook"] = "work-issue"
 	raw, _ := json.Marshal(cfg)
 	if err := os.WriteFile(d.config, raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -192,6 +193,54 @@ func TestDaemonMakesAWorkspaceOnDemand(t *testing.T) {
 	}
 	if got := d.settled(); got != "made" {
 		t.Errorf("the asks were settled as %q", got)
+	}
+}
+
+// TestDaemonGivesInstructionsBeforeAWorkspace: a turn with no workspace starts
+// among the project's instructions, and is given its additions to the playbook,
+// as they are at the version its Work is reading, though both have changed
+// since. In the workspace it has the project's own.
+func TestDaemonGivesInstructionsBeforeAWorkspace(t *testing.T) {
+	d := newOnDemandDrill(t, nil)
+	commit := func(say string) {
+		t.Helper()
+		for name, text := range map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": say, ".claude/rules/go.md": say, ".open-conduit/playbooks/work-issue.md": "Additions, " + say} {
+			path := filepath.Join(d.other, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitCmd(t, d.other, "add", ".")
+		gitCmd(t, d.other, "commit", "-qm", say)
+		gitCmd(t, d.other, "push", "-q", "origin", "HEAD:main")
+	}
+	commit("as they were")
+	d.mode("review")
+	for turn := 1; turn <= 2; turn++ {
+		runs, told := d.turn()
+		if len(runs) != 1 || runs[0].file != "none" || !strings.Contains(told, "Additions, as they were") {
+			t.Fatalf("turn %d ran as %+v and was told:\n%s", turn, runs, told)
+		}
+		if first := strings.Contains(told, "You have been given the project's own instructions"); first != (turn == 1) {
+			t.Errorf("turn %d was told:\n%s", turn, told)
+		}
+		for name, want := range map[string]string{"CLAUDE.md": "@AGENTS.md\n", "AGENTS.md": "as they were", ".claude/rules/go.md": "as they were"} {
+			if got := readFile(t, filepath.Join(runs[0].dir, name)); got != want {
+				t.Errorf("turn %d started with %q in %s, want %q", turn, got, name, want)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(runs[0].dir, "b.txt")); err == nil {
+			t.Errorf("turn %d was given the project's other files", turn)
+		}
+		commit("changed since turn " + strconv.Itoa(turn))
+	}
+	d.mode("ask")
+	runs, told := d.turn()
+	if len(runs) != 2 || runs[1].file != "v2" || strings.Contains(told, "changed since") || readFile(t, filepath.Join(runs[1].dir, "AGENTS.md")) != "as they were" {
+		t.Fatalf("the turn that asked ran as %+v and was told:\n%s", runs, told)
 	}
 }
 

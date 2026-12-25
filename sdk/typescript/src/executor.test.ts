@@ -491,6 +491,7 @@ describe("executor", () => {
           res.unmade,
           res.asked,
           res.problem,
+          res.unread,
         ];
         return {
           wait: async () => ({
@@ -522,6 +523,7 @@ describe("executor", () => {
             unmade: true,
             asked: true,
             problem: "No room.",
+            unread: true,
           };
         },
       },
@@ -546,6 +548,7 @@ describe("executor", () => {
       true,
       true,
       "No room.",
+      true,
     ]);
     assert.equal(res.workspace?.dir, "/w/r1");
   });

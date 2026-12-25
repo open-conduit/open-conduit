@@ -74,7 +74,7 @@ func TestOnDemandAnswersAnAsk(t *testing.T) {
 				settled: func(_ context.Context, _ time.Time, code string, _ time.Duration, _ error) {
 					settled = append(settled, code)
 				},
-				now: time.Now,
+				without: &withoutResource{}, now: time.Now,
 			}
 			// Whatever version an executor names is the host's to say.
 			res, err := b.Acquire(context.Background(), extension.ResourceRequest{Version: "forged"})
@@ -90,6 +90,58 @@ func TestOnDemandAnswersAnAsk(t *testing.T) {
 			}
 			if !strings.Contains(told, tc.problem) || (tc.problem == "") != (told == "") || len(told) > extension.MaxResourceProblem {
 				t.Errorf("it was told %q, want %q", told, tc.problem)
+			}
+		})
+	}
+}
+
+// A launch without its resource is given the files its executor names, as they
+// are at the version its Work is at. Asked again it answers with the files named
+// then, and settles nothing twice. What can't be read is said to be unread, and
+// never fails the launch.
+func TestOnDemandReadsFiles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		snapshot string
+		err      error
+		unread   bool
+	}{
+		"read":                       {snapshot: "v1"},
+		"a provider that can't":      {snapshot: "v1", err: extension.ErrUnsupported, unread: true},
+		"one that failed":            {snapshot: "v1", err: errors.New("no answer"), unread: true},
+		"no version is known at all": {unread: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var read []string
+			launches := 0
+			b := onDemandResources{
+				phasedResources: phasedResources{nil, runtime.LaunchPhases(context.Background()), runtime.LaunchSteps(context.Background())},
+				without:         &withoutResource{}, now: time.Now,
+				demand: func(context.Context) (runtime.ResourceDemand, error) { return runtime.ResourceDemand{}, nil },
+				unmade: func(context.Context, string, string) (runtime.ResourceNews, string, error) {
+					launches++
+					return runtime.ResourceNews{}, tc.snapshot, nil
+				},
+				read: func(_ context.Context, version string, files []string) (map[string]string, error) {
+					read = append(read, version+":"+strings.Join(files, ","))
+					return map[string]string{files[0]: "text"}, tc.err
+				},
+			}
+			for _, files := range [][]string{{"RULES.md", "../out"}, {"more.md"}, {"../out"}, nil} {
+				res, err := b.Acquire(context.Background(), extension.ResourceRequest{Files: files})
+				if err != nil || !res.Unmade || res.Snapshot != tc.snapshot {
+					t.Fatalf("asked for %q: %+v %v", files, res, err)
+				}
+				named := len(extension.ResourceFileNames(files)) > 0
+				if res.Unread != (named && tc.unread) || (len(res.Files) == 1) != (named && !tc.unread) {
+					t.Errorf("asked for %q it gave %q, unread %v", files, res.Files, res.Unread)
+				}
+			}
+			want := []string{"v1:RULES.md", "v1:more.md"}
+			if tc.snapshot == "" {
+				want = nil
+			}
+			if !slices.Equal(read, want) || launches != 1 {
+				t.Errorf("read %q over %d launches recorded, want %q and 1", read, launches, want)
 			}
 		})
 	}

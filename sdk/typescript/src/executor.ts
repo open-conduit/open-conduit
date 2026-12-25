@@ -153,6 +153,13 @@ export interface ResourceRequest {
   /** shared, work or fresh; "" for the resource config's default. */
   mode?: string;
   params?: Payload;
+  /**
+   * Paths within the resource to read (AcquiredResource.files), such as a
+   * project's instructions to an agent. A resource on the host may leave them
+   * for the run to read itself. With none made yet (AcquiredResource.unmade),
+   * a path that ends in / is every file beneath that directory, and acquiring
+   * again in the same run reads more and makes nothing.
+   */
   files?: string[];
 }
 
@@ -206,6 +213,11 @@ export interface AcquiredResource {
   asked: boolean;
   /** Why the resource the agent asked for couldn't be made, for it to read; otherwise empty. */
   problem: string;
+  /**
+   * With unmade: the files the acquisition named couldn't be read, so files
+   * doesn't say which of them there are.
+   */
+  unread: boolean;
   /** The provider's progress for this acquisition. */
   log: string;
   /** The resource exists, returned for inspection, but its setup failed. */
@@ -729,6 +741,7 @@ function resource(out: Infer<typeof ResourceResult>): AcquiredResource {
     unmade: r.unmade === true,
     asked: r.asked === true,
     problem: r.problem ?? "",
+    unread: r.unread === true,
     log: out.log ?? "",
     setupFailed: out.setup_failed === true,
   };

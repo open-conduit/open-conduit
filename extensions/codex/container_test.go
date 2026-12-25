@@ -385,12 +385,10 @@ func (w siteWorkspace) Lookup(ctx context.Context, _ string) (extension.Resource
 	return w.Acquire(ctx, extension.ResourceRequest{})
 }
 
-// TestCodexWorkspaceAtSite (#1180): the host can't read a workspace at the
-// container's site, so the turn asks the provider for the playbook's
-// additions and takes them from what it read there.
-func TestCodexWorkspaceAtSite(t *testing.T) {
-	f := newFixture(t)
-	home, plugins := t.TempDir(), t.TempDir()
+// playbookPlugin is a plugin directory with a work-issue playbook.
+func playbookPlugin(t *testing.T) string {
+	t.Helper()
+	plugins := t.TempDir()
 	skill := filepath.Join(plugins, "skills", "work-issue")
 	if err := os.MkdirAll(skill, 0o700); err != nil {
 		t.Fatal(err)
@@ -398,6 +396,15 @@ func TestCodexWorkspaceAtSite(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Work the issue."), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return plugins
+}
+
+// TestCodexWorkspaceAtSite (#1180): the host can't read a workspace at the
+// container's site, so the turn asks the provider for the playbook's
+// additions and takes them from what it read there.
+func TestCodexWorkspaceAtSite(t *testing.T) {
+	f := newFixture(t)
+	home, plugins := t.TempDir(), playbookPlugin(t)
 	var asked []string
 	r := request("work-s", "exec-s", f.config(map[string]any{"playbook": "work-issue", "plugin_dir": plugins}, nil))
 	r.Context.Container, r.Context.ContainerHome = &siteBroker{}, home
@@ -415,14 +422,24 @@ func TestCodexWorkspaceAtSite(t *testing.T) {
 
 // demandedWorkspace is a workspace made on demand: none until dir is set, and
 // then the one the agent asked for.
+//
+// Until then files are what the project holds, or can't be read at all when
+// they are nil.
 type demandedWorkspace struct {
 	remadeWorkspace
 	problem string
+	files   map[string]string
 }
 
-func (w demandedWorkspace) Acquire(context.Context, extension.ResourceRequest) (extension.Resource, error) {
+func (w demandedWorkspace) Acquire(_ context.Context, r extension.ResourceRequest) (extension.Resource, error) {
 	if w.dir == "" {
-		return extension.Resource{Unmade: true, Snapshot: "v1", Asked: w.problem != "", Problem: w.problem}, nil
+		res := extension.Resource{Unmade: true, Snapshot: "v1", Asked: w.problem != "", Problem: w.problem, Unread: len(r.Files) > 0 && w.files == nil, Files: map[string]string{}}
+		for _, name := range r.Files {
+			if text, ok := w.files[name]; ok {
+				res.Files[name] = text
+			}
+		}
+		return res, nil
 	}
 	return extension.Resource{Kind: "workspace", Ref: "work-1", Dir: w.dir, Snapshot: "v1", Asked: true}, nil
 }
@@ -462,5 +479,59 @@ func TestCodexStartsBeforeItsWorkspace(t *testing.T) {
 		if made := turn.w.dir != ""; made != (res.Workspace != nil) {
 			t.Errorf("turn %d's history has the workspace %+v", i+1, res.Workspace)
 		}
+	}
+}
+
+// Before it has a workspace, a run starts among the project's instructions as
+// they are at its Work's version, and is given its playbook's additions. What
+// can't be read is said to be missing, and leaves what an earlier run was given.
+func TestCodexHasTheProjectsInstructionsBeforeItsWorkspace(t *testing.T) {
+	f := newFixture(t)
+	config := map[string]any{"playbook": "work-issue", "plugin_dir": playbookPlugin(t)}
+	const additions = ".open-conduit/playbooks/work-issue.md"
+	const given, unread = "You have been given the project's own instructions", "instructions couldn't be read"
+	for i, turn := range []struct {
+		files  map[string]string
+		has    string
+		prompt []string
+		not    string
+	}{
+		{map[string]string{"AGENTS.md": "one", "README.md": "no instructions", additions: "- An addition."}, "one", []string{"- An addition.", given}, unread},
+		{map[string]string{"AGENTS.md": "two"}, "two", nil, "- An addition."},
+		{nil, "two", nil, given},
+		{map[string]string{}, "", nil, given},
+	} {
+		r := request("work-r", "exec-r"+strconv.Itoa(i), f.config(config, nil))
+		r.Context.Resources = demandedWorkspace{files: turn.files}
+		if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+			t.Fatalf("turn %d: %+v", i+1, res.Outcome)
+		}
+		dirs, _ := filepath.Glob(filepath.Join(f.state, "work", "*"))
+		if len(dirs) != 1 {
+			t.Fatalf("turn %d ran in one of %q", i+1, dirs)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dirs[0], "AGENTS.md")); string(got) != turn.has {
+			t.Errorf("turn %d started among the instructions %q, want %q", i+1, got, turn.has)
+		}
+		if _, err := os.Stat(filepath.Join(dirs[0], "README.md")); err == nil {
+			t.Errorf("turn %d was given another file of the project", i+1)
+		}
+		p := f.read("stdin-" + strconv.Itoa(i+1))
+		for _, want := range turn.prompt {
+			if !strings.Contains(p, want) {
+				t.Errorf("turn %d wasn't told %q:\n%s", i+1, want, p)
+			}
+		}
+		if strings.Contains(p, turn.not) {
+			t.Errorf("turn %d was told %q:\n%s", i+1, turn.not, p)
+		}
+	}
+	r := request("work-u", "exec-u", f.config(config, nil))
+	r.Context.Resources = demandedWorkspace{}
+	if res := run(t, f.executor(), r); res.Outcome.Kind == domain.OutcomeFailed {
+		t.Fatalf("%+v", res.Outcome)
+	}
+	if p := f.read("stdin-5"); !strings.Contains(p, unread) {
+		t.Errorf("a first turn whose project can't be read was told:\n%s", p)
 	}
 }

@@ -2780,6 +2780,7 @@ export class Server {
       case "provider.acquire":
       case "provider.lookup":
       case "provider.refresh":
+      case "provider.read":
       case "provider.reconcile":
       case "provider.sweep":
       case "provider.unsaved": {

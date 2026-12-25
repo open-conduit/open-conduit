@@ -79,7 +79,24 @@ type ResourceBreaks = {
   ignoresVersion?: boolean;
   /** Refuses a version that is gone, but keeps what it had begun. */
   leavesRefused?: boolean;
+  /** Reads the newest version, whatever version is asked for. */
+  readsNewest?: boolean;
+  /** Refuses a read that names a file that isn't there. */
+  readsAllOrNone?: boolean;
+  /** Reads nothing of a directory. */
+  readsNoDirectory?: boolean;
+  /** Reads another version for one that is gone. */
+  readsGone?: boolean;
+  /** Makes the resource as it reads it. */
+  readMakes?: boolean;
 };
+
+/** The files the reference provider's resource holds at a version. */
+const resourceFiles = (version: string): Record<string, string> => ({
+  "RULES.md": `the rules at ${version}`,
+  "rules/a.md": `a at ${version}`,
+  "rules/b/c.md": `c at ${version}`,
+});
 
 interface Lease {
   ref: string;
@@ -205,6 +222,29 @@ function referenceResources(breaks: ResourceBreaks = {}): ResourceProviderSpec<
         next: breaks.silentRefresh ? "" : "Copy it in.",
       };
     },
+    read: async (r) => {
+      if (r.site) await r.site.run({ argv: ["cat", ...r.files] });
+      if (!/^v[12]/.test(r.version) && !breaks.readsGone)
+        throw new ProtocolError(Code.ResourceVersion);
+      if (breaks.readMakes) {
+        const l = { ref: `lease-${++n}`, owner: r.owner, mode: "work" };
+        for (const mode of ["work", "fresh"])
+          leases.set(key(r.owner, mode), { ...l, at: r.version });
+      }
+      const all = resourceFiles(breaks.readsNewest ? "v2" : r.version);
+      const out: Record<string, string> = {};
+      for (const f of r.files) {
+        const found = Object.entries(all).filter(([name]) =>
+          f.endsWith("/")
+            ? name.startsWith(f) && !breaks.readsNoDirectory
+            : name === f,
+        );
+        if (found.length === 0 && breaks.readsAllOrNone)
+          throw new Error(`no ${f}`);
+        for (const [name, text] of found) out[name] = text;
+      }
+      return out;
+    },
     reconcile: async (status) => {
       const report = { active: 0, released: 0, removed: 0, retained: 0 };
       for (const [k, l] of leases) {
@@ -272,6 +312,7 @@ test("the manifest declares each provider type with what its spec gives", () => 
       sweep: true,
       unsaved: true,
       refresh: true,
+      read: true,
       sites: true,
     },
     {
@@ -314,6 +355,7 @@ test("the reference resource provider keeps the lease contract", async () => {
       provider: h.resourceProvider("mem"),
       config: {},
       mode,
+      files: resourceFiles("v1"),
       ...(mode === "shared" ? {} : { goneVersion: "gone" }),
     });
 });
@@ -350,6 +392,11 @@ test("providers that break the lease contract fail the check", async () => {
       /acquire at a version that no longer exists: answered/,
     ],
     [{ leavesRefused: true }, /refused a version and left a resource/],
+    [{ readsNewest: true }, /read answered .*at v2/],
+    [{ readsAllOrNone: true }, /read of files: /],
+    [{ readsNoDirectory: true }, /read of "rules\/" has undefined/],
+    [{ readsGone: true }, /read of a version that no longer exists: answered/],
+    [{ readMakes: true }, /acquire at a version that no longer exists: ans/],
   ];
   for (const [breaks, want, mode] of cases) {
     const h = await testHost(resourceExtension(referenceResources(breaks)));
@@ -357,6 +404,7 @@ test("providers that break the lease contract fail the check", async () => {
       checkResourceProvider({
         provider: h.resourceProvider("mem"),
         config: {},
+        files: resourceFiles("v1"),
         goneVersion: "gone",
         ...(mode ? { mode } : {}),
       }),
@@ -488,6 +536,18 @@ test("an acquisition at a site runs its commands there, under its call", async (
     { latest: "v2" },
   );
   assert.deepEqual(ran.at(-1), { site: "m2", argv: ["newest"] });
+  // So is a read for a run that has nothing made.
+  assert.deepEqual(
+    await h
+      .resourceProvider("mem")
+      .read(
+        owner,
+        { remote: true },
+        { version: "v1", files: ["RULES.md"], site: "m2" },
+      ),
+    { "RULES.md": "the rules at v1" },
+  );
+  assert.deepEqual(ran.at(-1), { site: "m2", argv: ["cat", "RULES.md"] });
   // Later, a site the host resolves for the type, with no call.
   let reached: Promise<unknown> | undefined;
   const resolving = await testHost(

@@ -38,8 +38,10 @@ When much of that work only answers a question or triages an issue, set `on_dema
 - **The agent asks for a workspace with `resource.acquire`.**
   Its turn ends, and it starts again in the workspace with the same conversation.
   The workspace is at the version of the project it has been reading, and is kept as any other is.
-- **Until then it has no files of the project**, so give it operations to read them, such as `github.file.view`.
-  It doesn't get the project's own rules (`CLAUDE.md`, `AGENTS.md`) until the workspace is made either.
+- **Until then it has the project's instructions and no other file.**
+  It is given what it would read in a workspace as it starts: `CLAUDE.md`, `.claude/rules` and what they import for Claude Code, `AGENTS.md` for either, and the additions to its playbook.
+  Skills, hooks and settings come with the workspace.
+  Give it operations to read other files, such as `github.file.view`.
 - **If the workspace can't be made**, the agent is told why and carries on without it, or asks again.
 - **It needs `claude-code` or `codex`**, or an installed executor that supports it.
   Add `resource.acquire` to the scope's `authorization.operations` as well as the binding's `operations`.
