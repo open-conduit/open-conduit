@@ -202,6 +202,89 @@ func TestTranslatedWaitFromNowCountsWhatLandsWhileItIsPlanned(t *testing.T) {
 	}
 }
 
+// TestTranslatedWaitFromNowCountsTheWorksUnreadInput: a dependency may be on
+// the Work's own key, for input its wait's types leave out. Such input that
+// reached the Work too late for the turn is still unread when it parks, and
+// nothing brings it again, so "from now" counts it (#1520). What the Work
+// has no unread input for is history, as on any other key.
+func TestTranslatedWaitFromNowCountsTheWorksUnreadInput(t *testing.T) {
+	const named, other = `{"number":8}`, `{"number":7}`
+	type input struct {
+		id, data string
+		attached bool // its route makes it no input
+		unrouted bool // the router hasn't come to it when the turn ends
+	}
+	cases := []struct {
+		name   string
+		inputs []input
+		wokeBy domain.ID
+	}{
+		{"input the turn never had", []input{{id: "late", data: named}}, "late"},
+		{"input still to be routed", []input{{id: "late", data: named, unrouted: true}}, "late"},
+		{"input the dependency isn't about", []input{{id: "late", data: other}}, ""},
+		{"an Event that was only attached", []input{{id: "attached", data: named, attached: true}}, ""},
+		{"an attached Event after unread input", []input{{id: "late", data: other}, {id: "attached", data: named, attached: true}}, ""},
+		{"unread input after an attached Event", []input{{id: "attached", data: named, attached: true}, {id: "late", data: named}}, "late"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newToolbeltHarnessRouting(t, "persistent", routingHandlerFunc(func(in extension.RouteInput) (extension.RouteDecision, error) {
+				d, err := routingDecision(in)
+				if in.Event.Event.ID == "attached" {
+					d.Deliver = extension.DeliverNone
+				}
+				return d, err
+			}))
+			h.plan = func(a extension.Authority, in domain.Payload) (extension.WaitPlan, error) {
+				p, err := depPlan(true, named)(a, in)
+				p.Dependencies[0].SourceKey, p.Dependencies[0].Types = toolbeltKey, []string{"fixture.peer"}
+				return p, err
+			}
+			key := toolbeltKey
+			for _, in := range c.inputs {
+				if err := h.f.Driver.Accept(domain.Event{ID: domain.ID(in.id), Type: "fixture.peer", Source: "fixture", DeliveryID: in.id, OccurredAt: h.f.Clock.Now(), ReceivedAt: h.f.Clock.Now(), CorrelationKey: &key,
+					Data: domain.Payload{Schema: "fixture.dep.v1", Data: json.RawMessage(in.data)}}); err != nil {
+					t.Fatal(err)
+				}
+				if !in.unrouted {
+					requireRoute(t, h.f.Driver, domain.ID(in.id))
+				}
+			}
+			out := declareAndFinish(t, h)
+			if err := h.scheduler.ReconcileSubscriptions(context.Background(), 10); err != nil {
+				t.Fatal(err)
+			}
+			for _, in := range c.inputs {
+				if in.unrouted {
+					// A wake holds until earlier input is routed; the
+					// scheduler's next pass over the waits finds it.
+					requireRoute(t, h.f.Driver, domain.ID(in.id))
+					if err := h.scheduler.Wake(context.Background(), out.Wait.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			w, work := waitState(t, h, out.Wait.ID)
+			if c.wokeBy == "" {
+				if w.State != domain.WaitActive || work.State != domain.WorkWaiting {
+					t.Fatalf("woken by %s: %v %v", w.WakeEventID, w.State, work.State)
+				}
+				return
+			}
+			if w.State != domain.WaitWoken || work.State != domain.WorkReady {
+				t.Fatalf("slept on its own unread input: %v %v", w.State, work.State)
+			}
+			routingRead(t, h.f, func(tx storage.Tx) error {
+				alias, err := tx.Event(w.WakeEventID)
+				if err == nil && alias.Event.CausationID != c.wokeBy {
+					t.Fatalf("woken by %s, want %s", alias.Event.CausationID, c.wokeBy)
+				}
+				return err
+			})
+		})
+	}
+}
+
 func TestTranslatedWaitFilterSelectsTheNamedItem(t *testing.T) {
 	h := newToolbeltHarness(t, "persistent")
 	h.plan = depPlan(false, `{"number":8}`)

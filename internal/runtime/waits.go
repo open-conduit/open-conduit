@@ -199,11 +199,55 @@ func (s *Scheduler) registerDeclaredWait(ctx context.Context, ref domain.LeaseRe
 		if len(declared.Subscriptions) == 0 {
 			return nil
 		}
-		if current, err := tx.Wait(declared.Wait.ID); err != nil || current.State != domain.WaitActive {
+		current, err := tx.Wait(declared.Wait.ID)
+		if err != nil || current.State != domain.WaitActive {
 			return err // an own-key match already woke it: nothing to install
 		}
-		return putJSON(tx, pendingSubscriptionNamespace, identity(string(declared.Wait.ID)), pendingSubscriptions{WaitID: declared.Wait.ID, Requests: declared.Subscriptions})
+		requests, err := withUnreadInTx(tx, current, declared.Subscriptions)
+		if err != nil {
+			return err
+		}
+		return putJSON(tx, pendingSubscriptionNamespace, identity(string(declared.Wait.ID)), pendingSubscriptions{WaitID: declared.Wait.ID, Requests: requests})
 	})
+}
+
+// withUnreadInTx is wait's dependencies, each that counts only "from now"
+// (SubscriptionRequest.After) also given the Work's own unread input it is
+// about. Such input was accepted before the wait was asked for, but it came
+// too late for the turn: after its prompt was made, or to a process that
+// wasn't shown to have taken it in. To the Work it is as new as whatever
+// comes next, and nothing brings it again, so a dependency that passed it by
+// would leave it unread for as long as the Work waits (#1520). It is read
+// once what the turn did take in is consumed.
+func withUnreadInTx(tx storage.Tx, wait domain.Wait, requests []SubscriptionRequest) ([]SubscriptionRequest, error) {
+	if !slices.ContainsFunc(requests, func(r SubscriptionRequest) bool { return r.After > wait.AfterSequence }) {
+		return requests, nil
+	}
+	inputs, err := UnreadInputsInTx(tx, wait.WorkID)
+	if err != nil || len(inputs) == 0 {
+		return requests, err
+	}
+	requests = slices.Clone(requests)
+	for _, in := range inputs {
+		if in.Sequence <= wait.AfterSequence {
+			continue // what the turn already had
+		}
+		a, err := tx.Event(in.EventID)
+		if errors.Is(err, storage.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for i := range requests {
+			r := &requests[i]
+			if in.Sequence > r.After || a.Event.CorrelationKey == nil || *a.Event.CorrelationKey != r.SourceKey || len(r.Types) > 0 && !slices.Contains(r.Types, a.Event.Type) {
+				continue
+			}
+			r.Unread = append(r.Unread, in.Sequence)
+		}
+	}
+	return requests, nil
 }
 
 // installPendingSubscriptions installs registered Waits' translated
@@ -1188,11 +1232,32 @@ type SubscriptionRequest struct {
 	// After is the exclusive acceptance sequence the source scan starts
 	// from: zero scans all accepted history (an already-met state counts).
 	After uint64 `json:",omitempty"`
+	// Unread are the sequences at or before After that count all the same:
+	// the waiting Work's own input that no turn of it had read when it
+	// parked (withUnreadInTx).
+	Unread []uint64 `json:",omitempty"`
 	// Filter is opaque; SchedulerOptions.AliasFilter evaluates it for the
 	// namespace. Label is a short secret-free description for the alias.
 	Filter *domain.Payload `json:",omitempty"`
 	Label  string          `json:",omitempty"`
 }
+
+// checkpoint is where the source scan starts: After, or before the earliest
+// Unread.
+func (r SubscriptionRequest) checkpoint() uint64 {
+	from := r.After
+	for _, seq := range r.Unread {
+		from = min(from, seq-1)
+	}
+	return from
+}
+
+// counts reports whether the Event at sequence seq is one the dependency is
+// about at all: accepted after After, or Unread.
+func (r SubscriptionRequest) counts(seq uint64) bool {
+	return seq > r.After || slices.Contains(r.Unread, seq)
+}
+
 type subscription struct {
 	Request               SubscriptionRequest
 	WorkID, TargetScopeID domain.ID
@@ -1344,7 +1409,7 @@ func (s *Scheduler) Subscribe(ctx context.Context, request SubscriptionRequest) 
 		if er != nil {
 			return er
 		}
-		sub = subscription{Request: request, WorkID: work.ID, TargetScopeID: work.ScopeID, Checkpoint: request.After, Active: true}
+		sub = subscription{Request: request, WorkID: work.ID, TargetScopeID: work.ScopeID, Checkpoint: request.checkpoint(), Active: true}
 		return nil
 	})
 	if err != nil {
@@ -1542,7 +1607,7 @@ func (s *Scheduler) scanSource(ctx context.Context, key string) (sourceStep, err
 		if source.Sequence > step.through {
 			break
 		}
-		if len(sub.Request.Types) > 0 && !slices.Contains(sub.Request.Types, source.Event.Type) {
+		if !sub.Request.counts(source.Sequence) || len(sub.Request.Types) > 0 && !slices.Contains(sub.Request.Types, source.Event.Type) {
 			continue
 		}
 		if sub.Request.Filter != nil {
