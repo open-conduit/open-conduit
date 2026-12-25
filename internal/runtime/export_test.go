@@ -130,3 +130,15 @@ func LimitWork(s *Scheduler, work domain.ID, resets *time.Time) error {
 		return placeLimitHoldInTx(tx, s.now(), w, "", l, &a)
 	})
 }
+
+// LinkSuccessor stores w as the Work a route opened to succeed the finished
+// Work predecessor.
+func LinkSuccessor(tx storage.Tx, predecessor domain.ID, w domain.Work) error {
+	if err := tx.PutWork(w, 0); err != nil {
+		return err
+	}
+	if err := putJSON(tx, successorNamespace, identity(string(predecessor)), w.ID); err != nil {
+		return err
+	}
+	return putJSON(tx, predecessorNamespace, identity(string(w.ID)), predecessor)
+}

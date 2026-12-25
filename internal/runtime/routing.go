@@ -322,9 +322,16 @@ func snapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, err error) {
 	return
 }
 
+// inheritedKeysAtOnce bounds the inherited keys one storage read asks for: a
+// read searches for each of its keys, and SQLite takes 500 searches in one
+// statement.
+const inheritedKeysAtOnce = 100
+
 // unroutedInputTo is the unrouted Events accepted after sequence after and
 // before sequence before (zero for no bound) that could be input to w: those
-// naming it or one of its attempts, or carrying one of its keys. Storage
+// naming it or one of its attempts, or carrying one of its keys. An Event that
+// names no Work and carries a key of the Work w succeeds is one too, since
+// that key leads to w (routeOwner). Storage
 // reads them from its index, so the cost follows w's own input, not the
 // unrouted backlog (#705). The scheduler's own Events are left out: they are
 // controls Poll settles, so no batch may route one and an attempt's result
@@ -332,7 +339,30 @@ func snapshot(tx storage.Tx, id domain.ID) (s routeSnapshot, err error) {
 // to the Work conflicts until an earlier one is settled.
 func unroutedInputTo(tx storage.Tx, w domain.Work, after, before uint64) ([]domain.AcceptedEvent, error) {
 	events, err := tx.UnroutedInput(storage.InputTarget{Work: w.ID, Keys: w.CorrelationKeys}, after, before)
-	return slices.DeleteFunc(events, func(a domain.AcceptedEvent) bool { return SchedulerEvent(a.Event) }), err
+	if err != nil {
+		return nil, err
+	}
+	inherited, err := inheritedKeysInTx(tx, w)
+	if err != nil {
+		return nil, err
+	}
+	for keys := range slices.Chunk(inherited, inheritedKeysAtOnce) {
+		more, err := tx.UnroutedInput(storage.InputTarget{Keys: keys}, after, before)
+		if err != nil {
+			return nil, err
+		}
+		for _, a := range more {
+			// One that names w is among its own already, and one that
+			// names other Work is never led on to w.
+			if a.Event.WorkID == "" && a.Event.ExecutionID == "" {
+				events = append(events, a)
+			}
+		}
+	}
+	if len(inherited) > 0 {
+		slices.SortFunc(events, func(a, b domain.AcceptedEvent) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	}
+	return slices.DeleteFunc(events, func(a domain.AcceptedEvent) bool { return SchedulerEvent(a.Event) }), nil
 }
 
 // addressedEvent reports whether e is input for the Work it names without
