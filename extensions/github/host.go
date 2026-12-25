@@ -176,8 +176,11 @@ func (x *Extension) Routes() map[string]extension.RouteHandler {
 }
 
 // Render renders an Event for an agent, saying of a comment when its author
-// isn't admitted.
+// isn't admitted, and of a wait that a review ended whose review it was.
 func (x *Extension) Render(ctx context.Context, e domain.Event) (string, bool) {
+	if text, ok := x.renderReviewed(ctx, e); ok {
+		return text, true
+	}
 	return RenderEvent(e, func(login string) bool {
 		h := x.svc()
 		if h.Store == nil || e.CorrelationKey == nil {
@@ -186,6 +189,39 @@ func (x *Extension) Render(ctx context.Context, e domain.Event) (string, bool) {
 		named, err := authorsNamedFor(ctx, h.Store, x.now(), *e.CorrelationKey)
 		return err == nil && namesLogin(named, login)
 	})
+}
+
+// renderReviewed renders the end of a wait or a hold that a review met. The
+// Event that ends one names the review's, which alone says who gave it. false
+// is for any other Event, and for a review that can't be read, which
+// RenderEvent words without its author.
+func (x *Extension) renderReviewed(ctx context.Context, e domain.Event) (string, bool) {
+	h := x.svc()
+	if h.Store == nil || e.Type != TypeDependencyMet && e.Type != TypeHoldReleased {
+		return "", false
+	}
+	var met domain.Event
+	var review *CommentPayload
+	if err := storage.View(ctx, h.Store, x.now(), func(tx storage.Tx) error {
+		met = e
+		if e.Type == TypeHoldReleased {
+			// The hold's own wait ended, which caused its release.
+			cause, err := tx.Event(e.CausationID)
+			if err != nil {
+				return err
+			}
+			met = cause.Event
+		}
+		var err error
+		review, err = reviewThatMet(tx, met)
+		return err
+	}); err != nil || review == nil {
+		return "", false
+	}
+	if e.Type == TypeHoldReleased {
+		return renderReleased(heldWake(met, review)), true
+	}
+	return renderMet(met, review), true
 }
 
 // holds is the AccountsFunc of every `github` connection the config gives this
@@ -433,7 +469,11 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 		// writes report dry_run.
 		settings.Projection.DryRun = true
 	}
-	in := NewIngress(settings, client, x.now, IngressOptions{Observed: func(ctx context.Context, obs []extension.Observation) {
+	since, err := approvalsSince(ctx, h.Store, x.now(), settings.Namespace)
+	if err != nil {
+		return codeError("github_state_unavailable")
+	}
+	in := NewIngress(settings, client, x.now, IngressOptions{ApprovalsSince: since, Observed: func(ctx context.Context, obs []extension.Observation) {
 		x.mu.Lock()
 		t := x.tools
 		x.mu.Unlock()

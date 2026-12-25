@@ -121,7 +121,7 @@ func DependencyFilter(filter domain.Payload, e domain.Event) bool {
 	case "peer":
 		// A new comment by an agent on another Work.
 		var p CommentPayload
-		if e.Data.Schema != SchemaComment || e.Revises || json.Unmarshal(e.Data.Data, &p) != nil || p.Agent == nil || p.Kind == KindReview && strings.TrimSpace(p.Body) == "" {
+		if e.Data.Schema != SchemaComment || e.Revises || json.Unmarshal(e.Data.Data, &p) != nil || p.Agent == nil || p.bareReview() {
 			return false
 		}
 		return p.heard(e.Type, f.Named) && !p.wroteBy(domain.ID(f.Work))

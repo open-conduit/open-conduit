@@ -93,6 +93,9 @@ type IngressOptions struct {
 	// Accounts tells the accounts of this daemon's connections (nil: the
 	// client's own is the only one).
 	Accounts AccountsFunc
+	// ApprovalsSince is the earliest an approval with no text is observed
+	// from (approvalsSince), zero for any.
+	ApprovalsSince time.Time
 }
 
 // Ingress is one repository's (push, reconcile) pair.
@@ -229,7 +232,7 @@ func (g *Ingress) Push(ctx context.Context, src extension.Source, d extension.De
 // config as it is now, as it does for the routes, and not as it was when the
 // entry was registered.
 func (g *Ingress) normalizer(ctx context.Context, m *memo, received time.Time) (*normalizer, error) {
-	n := &normalizer{s: g.s, c: g.c, m: m, received: received, accounts: g.o.Accounts}
+	n := &normalizer{s: g.s, c: g.c, m: m, received: received, accounts: g.o.Accounts, approvalsSince: g.o.ApprovalsSince}
 	if g.o.Store == nil {
 		return n, nil
 	}
@@ -307,7 +310,7 @@ func (g *Ingress) pushObservations(ctx context.Context, n *normalizer, event str
 		}
 		return obs, nil
 	case "pull_request_review":
-		if p.PullRequest == nil || p.Review == nil || !observedReview(*p.Review) {
+		if p.PullRequest == nil || p.Review == nil || !n.observedReview(*p.Review) {
 			return nil, nil
 		}
 		n.remember(*p.PullRequest)

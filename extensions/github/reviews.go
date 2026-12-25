@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -22,6 +23,56 @@ const reviewNamespace = "github.reviews"
 type firstReview struct {
 	Payload  string `json:"payload"`
 	Delivery string `json:"delivery"`
+}
+
+// approvalNamespace is the durable KV namespace of approvalsSince.
+const approvalNamespace = "github.approvals"
+
+// approvalsSince is when an entry began to observe approvals with no text:
+// now, the first time it is asked. Earlier versions dropped them, so without
+// it the first scan after an upgrade would take every one still listed for
+// news and wake whoever waits on its PR. GitHub gives a review's time in whole
+// seconds.
+func approvalsSince(ctx context.Context, store storage.Store, now time.Time, namespace string) (since time.Time, err error) {
+	key := url.PathEscape(namespace)
+	err = store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
+		since = now.UTC().Truncate(time.Second)
+		data, err := tx.Get(approvalNamespace, key)
+		if errors.Is(err, storage.ErrNotFound) {
+			if data, err = json.Marshal(since); err != nil {
+				return err
+			}
+			return tx.Put(approvalNamespace, key, data)
+		}
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(data, &since) != nil {
+			return storage.ErrInvalid
+		}
+		return nil
+	})
+	return since, err
+}
+
+// reviewThatMet is the review that met a wait, from the TypeDependencyMet
+// Event that ended it, or nil when something else did.
+func reviewThatMet(tx storage.Tx, met domain.Event) (*CommentPayload, error) {
+	var alias struct {
+		Event domain.ID `json:"event"`
+	}
+	if met.Type != TypeDependencyMet || json.Unmarshal(met.Data.Data, &alias) != nil || alias.Event == "" {
+		return nil, nil
+	}
+	source, err := tx.Event(alias.Event)
+	if err != nil {
+		return nil, err
+	}
+	var p CommentPayload
+	if source.Event.Data.Schema != SchemaComment || json.Unmarshal(source.Event.Data.Data, &p) != nil || p.Kind != KindReview {
+		return nil, nil
+	}
+	return &p, nil
 }
 
 func reviewKey(namespace, item string) string {
