@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -24,6 +25,10 @@ import (
 // reports acknowledged events, and only those core put in the inbox, as
 // Result.ConsumedInputs. The inbox lives on disk, so an adopted process keeps
 // receiving input; once the result is recorded nothing more is accepted.
+//
+// The inbox is the run's to change, so the host keeps its own copy in the
+// segment's records: what it delivered, which it alone goes by, and each
+// acknowledgement as it sees it, so one the run removes later still counts.
 
 const inboxDir = "inbox"
 
@@ -48,31 +53,51 @@ func (e *Executor) Inject(ctx context.Context, id domain.ID, ev domain.Event) er
 		return extension.ErrNotAccepting
 	}
 	// The finalize lock orders every delivery before or after the result.
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	if _, ok, err := readResult(rn.dir); err != nil {
+	if _, ok, err := readResult(rn.records); err != nil {
 		return err
 	} else if ok {
 		return extension.ErrNotAccepting
 	}
-	dir := filepath.Join(rn.dir, inboxDir)
-	if err := os.MkdirAll(filepath.Join(dir, "consumed"), 0o700); err != nil {
-		return err
-	}
-	digest := eventDigest(ev.ID)
-	entries, err := inboxEntries(dir)
+	kept := filepath.Join(rn.records, inboxDir)
+	entries, err := inboxEntries(kept)
 	if err != nil {
 		return err
 	}
-	for _, name := range entries {
-		if strings.HasSuffix(strings.TrimSuffix(name, ".json"), "-"+digest) {
-			return nil // a retried dispatch of the same Event
+	digest := eventDigest(ev.ID)
+	name := fmt.Sprintf("%06d-%s.json", len(entries)+1, digest)
+	for _, entry := range entries {
+		if entryDigest(entry) != digest {
+			continue
+		}
+		// A retried dispatch of the same Event. It is delivered again only
+		// where the first may not have been.
+		if rn.acknowledged(digest) || exists(filepath.Join(rn.dir, inboxDir, entry)) {
+			return nil
+		}
+		name = entry
+	}
+	data, err := json.Marshal(toInput(ev))
+	if err != nil {
+		return err
+	}
+	if rn.records != rn.dir {
+		if err := writeFile(filepath.Join(kept, name), data); err != nil {
+			return err
 		}
 	}
-	return writeJSON(filepath.Join(dir, fmt.Sprintf("%06d-%s.json", len(entries)+1, digest)), toInput(ev))
+	if err := deliver(rn.dir, inboxDir+"/"+name, data); err != nil {
+		return err
+	}
+	select {
+	case rn.injected <- struct{}{}:
+	default:
+	}
+	return nil
 }
 
 // TakenIn implements extension.IntakeExecutor: the delivered
@@ -87,7 +112,8 @@ func (e *Executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	if rn == nil {
 		return nil, nil
 	}
-	return consumedInputs(rn.dir), nil
+	taken, _ := rn.inbox()
+	return taken, nil
 }
 
 // inboxEntries lists delivered event files in delivery order.
@@ -108,26 +134,50 @@ func inboxEntries(dir string) ([]string, error) {
 	return names, nil
 }
 
-// consumedInputs is the proof for a finishing segment: the delivered events
-// the process acknowledged, in delivery order. An acknowledgement for anything
-// not delivered is ignored.
-func consumedInputs(runDir string) []domain.ID {
-	dir := filepath.Join(runDir, inboxDir)
-	names, err := inboxEntries(dir)
+// entryDigest is the digest of the Event an entry is of.
+func entryDigest(name string) string {
+	return name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
+}
+
+// inbox is what the process has done with the events delivered to it: those it
+// acknowledged, in delivery order, which are the proof for a finishing
+// segment, and how many it hasn't. An acknowledgement for anything not
+// delivered is ignored.
+func (rn *run) inbox() (taken []domain.ID, waiting int) {
+	kept := filepath.Join(rn.records, inboxDir)
+	names, err := inboxEntries(kept)
 	if err != nil {
-		return nil
+		return nil, 0
 	}
-	var out []domain.ID
 	for _, name := range names {
-		digest := name[strings.LastIndex(name, "-")+1 : len(name)-len(".json")]
-		if _, err := os.Stat(filepath.Join(dir, "consumed", digest)); err != nil {
-			continue
-		}
+		digest := entryDigest(name)
 		var ev inputEvent
-		if readJSON(filepath.Join(dir, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
+		if readJSON(filepath.Join(kept, name), &ev) != nil || ev.ID == "" || eventDigest(domain.ID(ev.ID)) != digest {
 			continue
 		}
-		out = append(out, domain.ID(ev.ID))
+		if rn.acknowledged(digest) {
+			taken = append(taken, domain.ID(ev.ID))
+		} else {
+			waiting++
+		}
 	}
-	return out
+	return taken, waiting
+}
+
+// acknowledged reports whether the process has acknowledged the delivered
+// Event with digest, recording it the first time it is seen.
+func (rn *run) acknowledged(digest string) bool {
+	noted := filepath.Join(rn.records, inboxDir, "consumed", digest)
+	if rn.records != rn.dir && exists(noted) {
+		return true
+	}
+	f, err := extension.OpenWorkspaceFile(beneath(rn.dir, inboxDir+"/consumed/"+digest))
+	if err != nil {
+		return false
+	}
+	f.Close()
+	if rn.records != rn.dir {
+		_ = writeFile(noted, nil)
+	}
+	return true
 }

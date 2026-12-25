@@ -214,7 +214,7 @@ exit 0`
 	}
 	r = b.Settle(r)
 	logs := ""
-	if raw, err := os.ReadFile(filepath.Join(pin.Run, "output.log")); err == nil {
+	if raw, err := os.ReadFile(filepath.Join(pin.Run+".records", "output.log")); err == nil {
 		logs = string(raw)
 	}
 	if r.Outcome.Kind != domain.OutcomeCompleted {

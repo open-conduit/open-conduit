@@ -146,7 +146,8 @@ func TestSegmentNotYetIdentifiedIsNotGone(t *testing.T) {
 			if err := e.Stop(ctx, id, 1); !errors.Is(err, errUnidentified) {
 				t.Errorf("Stop: %v", err)
 			}
-			rn := &run{id: id, dir: dir, nonce: nonce, epoch: 1, pid: pid}
+			rn := e.segment(id, nonce)
+			rn.epoch, rn.pid = 1, pid
 			if err := e.requestStop(rn, "interrupted"); !errors.Is(err, errUnidentified) {
 				t.Errorf("requestStop: %v", err)
 			}

@@ -118,7 +118,7 @@ Anything else that ends the command fails the turn, and the result's `reason` sa
   An interrupt only delivers the request.
   The host counts a command as stopped once its process group is seen to be gone, never because the command declared an outcome.
 - **The log and output files are kept with the run.**
-  Standard output and error form one log, and up to 64 ordinary files from the top of `OS_OUTPUT_DIR` become artifacts.
+  Standard output and error form one log, and up to 64 ordinary files of at most 1 GiB each from the top of `OS_OUTPUT_DIR` become artifacts.
   The log can be read once the run ends, but not while it runs.
 
 ### Output the store won't take
@@ -129,11 +129,11 @@ The Claude Code and Codex executors publish their output in the same way.
   A refusal, such as a host with no artifact store, isn't.
 - **A store that stays down doesn't cost the run its outcome.**
   The result is recorded, and `artifact_error` names what is missing.
-  The files stay in the run directory until [retention](../observability-history/#retention) releases it, and a later recovery of the run tries them again.
+  The files stay on the host until [retention](../observability-history/#retention) releases it, and a later recovery of the run tries them again.
 - **A daemon that stops first records nothing.**
   The next one publishes the output and records the result.
 
-Retention never releases the directory of a command that is still running.
+Retention never releases the files of a command that is still running.
 
 ## Inject inbox
 

@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,16 +24,21 @@ import (
 // run is one launched segment. done/state exist only in the instance that
 // started the process (it reaps it); adopted segments are observed by polling.
 type run struct {
-	id       domain.ID
-	dir      string
-	nonce    string
-	mu       sync.Mutex
-	epoch    uint64
-	deadline time.Time
-	timeout  int64
-	pid      int
-	done     chan struct{}
-	state    *os.ProcessState
+	id domain.ID
+	// dir is the run's own directory and records the host's records of it
+	// (segmentRecords).
+	dir, records string
+	nonce        string
+	mu           sync.Mutex
+	epoch        uint64
+	deadline     time.Time
+	timeout      int64
+	pid          int
+	done         chan struct{}
+	state        *os.ProcessState
+	// injected says an Event has been put in the inbox, so Wait looks for its
+	// acknowledgement.
+	injected chan struct{}
 }
 
 type intent struct {
@@ -59,7 +63,7 @@ type stopRecord struct {
 // PID the wrapper itself wrote, or a scan for the nonce when neither exists.
 func (rn *run) load(procs processTable) error {
 	var in intent
-	if err := readJSON(filepath.Join(rn.dir, "intent.json"), &in); err == nil {
+	if err := readJSON(filepath.Join(rn.records, "intent.json"), &in); err == nil {
 		rn.timeout = in.TimeoutSeconds
 		if in.Deadline != nil {
 			rn.deadline = *in.Deadline
@@ -71,11 +75,11 @@ func (rn *run) load(procs processTable) error {
 		return nil
 	}
 	var p processRecord
-	if err := readJSON(filepath.Join(rn.dir, "process.json"), &p); err == nil && p.PID > 1 {
+	if err := readJSON(filepath.Join(rn.records, "process.json"), &p); err == nil && p.PID > 1 {
 		rn.pid = p.PID
 		return nil
 	}
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "pid")); err == nil {
+	if b, err := os.ReadFile(filepath.Join(rn.records, "pid")); err == nil {
 		if pid, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && pid > 1 {
 			rn.pid = pid
 			return nil
@@ -113,7 +117,7 @@ func (e *Executor) leaderAlive(rn *run) (bool, error) {
 
 // owner refuses process control once a newer epoch has adopted the segment.
 func (e *Executor) owner(rn *run) error {
-	current, err := readLease(rn.dir)
+	current, err := readLease(rn.records)
 	if err != nil {
 		return err
 	}
@@ -148,7 +152,7 @@ func (e *Executor) requestStop(rn *run, reason string) error {
 	if err != nil || !ok {
 		return err
 	}
-	path := filepath.Join(rn.dir, "stop.json")
+	path := filepath.Join(rn.records, "stop.json")
 	if !exists(path) {
 		if err = writeJSON(path, stopRecord{Reason: reason, At: e.o.Now().UTC()}); err != nil {
 			return err
@@ -219,7 +223,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 	ticker := time.NewTicker(e.o.PollInterval)
 	defer ticker.Stop()
 	for {
-		if result, ok, err := readResult(rn.dir); err != nil {
+		if result, ok, err := readResult(rn.records); err != nil {
 			return result, err
 		} else if ok {
 			return e.republish(ctx, rn, result)
@@ -235,7 +239,12 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 			return extension.Result{}, err
 		}
 		wake := e.o.PollInterval
-		if rn.done == nil || !rn.deadline.IsZero() || exists(filepath.Join(rn.dir, "stop.json")) {
+		if _, waiting := rn.inbox(); waiting > 0 {
+			// Its acknowledgements are in the run's own directory, so each is
+			// recorded soon after it is made.
+			wake = min(wake, 50*time.Millisecond)
+		}
+		if rn.done == nil || !rn.deadline.IsZero() || exists(filepath.Join(rn.records, "stop.json")) {
 			wake = min(wake, 50*time.Millisecond)
 		}
 		timer := time.NewTimer(wake)
@@ -244,6 +253,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 			timer.Stop()
 			return extension.Result{}, ctx.Err()
 		case <-rn.done:
+		case <-rn.injected:
 		case <-timer.C:
 		}
 		timer.Stop()
@@ -258,7 +268,7 @@ func (h *handle) Wait(ctx context.Context) (extension.Result, error) {
 // across daemon restart.
 func (e *Executor) enforce(rn *run) error {
 	var stop stopRecord
-	err := readJSON(filepath.Join(rn.dir, "stop.json"), &stop)
+	err := readJSON(filepath.Join(rn.records, "stop.json"), &stop)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		if !rn.deadline.IsZero() && !e.o.Now().Before(rn.deadline) {
@@ -297,8 +307,8 @@ func resultData(f resultFields) domain.Payload {
 func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, error) {
 	var f resultFields
 	var stop stopRecord
-	stopped := readJSON(filepath.Join(rn.dir, "stop.json"), &stop) == nil
-	if b, err := os.ReadFile(filepath.Join(rn.dir, "exit")); err == nil {
+	stopped := readJSON(filepath.Join(rn.records, "stop.json"), &stop) == nil
+	if b, err := os.ReadFile(filepath.Join(rn.records, "exit")); err == nil {
 		if code, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil {
 			f.ExitCode = &code
 		}
@@ -321,7 +331,7 @@ func (e *Executor) outcome(rn *run) (domain.Outcome, resultFields, error) {
 	case stopped:
 		f.Reason = "interrupted"
 		var proc processRecord
-		_ = readJSON(filepath.Join(rn.dir, "process.json"), &proc)
+		_ = readJSON(filepath.Join(rn.records, "process.json"), &proc)
 		if f.Interrupt = proc.Signals; f.Interrupt == extension.SandboxKill {
 			return domain.Outcome{Kind: domain.OutcomeFailed, Summary: "shell command interrupted (killed: its sandbox delivers no TERM)"}, f, nil
 		}
@@ -355,11 +365,11 @@ const presetFile = "preset.json"
 // result, unless output it lost can be published by then (republish). When
 // ctx ends first nothing is recorded, so a later Recover finalizes it.
 func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, error) {
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var preset presetRecord
-	err := readJSON(filepath.Join(rn.dir, presetFile), &preset)
+	err := readJSON(filepath.Join(rn.records, presetFile), &preset)
 	outcome := preset.Outcome
 	var f resultFields
 	switch {
@@ -382,36 +392,36 @@ func (e *Executor) finalize(ctx context.Context, rn *run) (extension.Result, err
 		}
 		result.OutputError = f.ArtifactError
 	}
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	if result, ok, err := readResult(rn.dir); err != nil || ok {
+	if result, ok, err := readResult(rn.records); err != nil || ok {
 		return result, err
 	}
 	var ws workspaceRecord
-	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
+	if readJSON(filepath.Join(rn.records, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		f.Workspace = &ws
 		result.Workspace = &extension.WorkspaceRecord{Kind: ws.Kind, Ref: ws.Ref, Dir: ws.Dir, Summary: ws.Summary, Data: domain.Payload{Schema: ws.Schema, Data: ws.Data}}
 	}
 	outcome.Data = resultData(f)
 	result.Outcome = outcome
 	result.Permanent = preset.Permanent
-	result.ConsumedInputs = consumedInputs(rn.dir)
+	result.ConsumedInputs, _ = rn.inbox()
 	// The segment's wall time is what a shell command costs: budgets can
 	// limit it in minutes (#361).
 	var in intent
-	if readJSON(filepath.Join(rn.dir, "intent.json"), &in) == nil && !in.StartedAt.IsZero() {
+	if readJSON(filepath.Join(rn.records, "intent.json"), &in) == nil && !in.StartedAt.IsZero() {
 		if d := ended.Sub(in.StartedAt); d > 0 {
 			result.Usage.Units = map[string]float64{"minutes": d.Minutes()}
 		}
 	}
-	if err = writeJSON(filepath.Join(rn.dir, "result.json"), result); err != nil {
+	if err = writeJSON(filepath.Join(rn.records, "result.json"), result); err != nil {
 		return extension.Result{}, err
 	}
-	_ = os.Remove(filepath.Join(rn.dir, "token"))
-	result, _, err = readResult(rn.dir)
+	_ = dropToken(rn.dir)
+	result, _, err = readResult(rn.records)
 	return result, err
 }
 
@@ -434,9 +444,8 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 		out = append(out, ref)
 		return ref.ID
 	}
-	f.Log = publish("the log", f.Log, LogMediaType, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.dir, "output.log")) })
-	outputs := filepath.Join(rn.dir, "outputs")
-	names, err := outputNames(outputs)
+	f.Log = publish("the log", f.Log, LogMediaType, func() (io.ReadCloser, error) { return openRegular(filepath.Join(rn.records, "output.log")) })
+	names, err := outputNames(rn.dir)
 	if err != nil {
 		publish("the output files", "", "", func() (io.ReadCloser, error) { return nil, err })
 	}
@@ -446,7 +455,7 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 		if media == "" {
 			media = "application/octet-stream"
 		}
-		if id := publish(name, f.Outputs[name], media, func() (io.ReadCloser, error) { return openRegular(filepath.Join(outputs, name)) }); id != "" {
+		if id := publish(name, f.Outputs[name], media, func() (io.ReadCloser, error) { return openOutput(rn.dir, name) }); id != "" {
 			published[name] = id
 		}
 	}
@@ -458,8 +467,8 @@ func (e *Executor) publishOutput(ctx context.Context, rn *run, f *resultFields, 
 }
 
 // republish gives a recorded result, first trying again to publish what the
-// artifact store would not take when it was recorded: the files are still in
-// the run directory. A result that lost nothing is given as it is.
+// artifact store would not take when it was recorded: the files are still
+// there. A result that lost nothing is given as it is.
 func (e *Executor) republish(ctx context.Context, rn *run, result extension.Result) (extension.Result, error) {
 	var f resultFields
 	if result.OutputError == "" || e.o.Artifacts == nil || json.Unmarshal(result.Outcome.Data.Data, &f) != nil {
@@ -474,12 +483,12 @@ func (e *Executor) republish(ctx context.Context, rn *run, result extension.Resu
 	}
 	result.Artifacts, result.OutputError = artifacts, f.ArtifactError
 	result.Outcome.Data = resultData(f)
-	unlock, err := lockFile(filepath.Join(rn.dir, "finalize.lock"))
+	unlock, err := lockFile(filepath.Join(rn.records, "finalize.lock"))
 	if err != nil {
 		return extension.Result{}, err
 	}
 	defer unlock()
-	return result, writeJSON(filepath.Join(rn.dir, "result.json"), result)
+	return result, writeJSON(filepath.Join(rn.records, "result.json"), result)
 }
 
 // refOf is the ref of had with id, if any.
@@ -491,9 +500,18 @@ func refOf(had []domain.ArtifactRef, id string) (domain.ArtifactRef, bool) {
 	return had[i], true
 }
 
-// outputNames lists regular files only (no symlinks or directories), bounded.
+// maxOutput is the most of one output file the host keeps, and maxOutputNames
+// how many names of a run's outputs directory it reads to find them.
+const (
+	maxOutput      = 1 << 30
+	maxOutputNames = 10000
+)
+
+// outputNames lists the regular files in a run's outputs directory (no
+// symlinks or directories), bounded.
 func outputNames(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+	root, outputs := beneath(dir, "outputs")
+	entries, err := extension.ReadWorkspaceDir(root, outputs, maxOutputNames)
 	if err != nil {
 		return nil, err
 	}
@@ -503,12 +521,29 @@ func outputNames(dir string) ([]string, error) {
 			names = append(names, entry.Name())
 		}
 	}
-	sort.Strings(names)
 	return names, nil
 }
 
-// openRegular opens a regular file of the run directory; anything else there
-// is no output (fs.ErrNotExist).
+// openOutput opens one of a run's output files, refusing one over maxOutput.
+func openOutput(dir, name string) (io.ReadCloser, error) {
+	f, err := extension.OpenWorkspaceFile(beneath(dir, "outputs/"+name))
+	if errors.Is(err, extension.ErrNotRegular) {
+		return nil, os.ErrNotExist
+	} else if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || info.Size() > maxOutput {
+		f.Close()
+		return nil, errors.Join(err, extension.ErrFileTooLarge)
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(f, maxOutput), f}, nil
+}
+
+// openRegular opens a regular file of the segment's records; anything else
+// there is no output (fs.ErrNotExist).
 func openRegular(path string) (io.ReadCloser, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
