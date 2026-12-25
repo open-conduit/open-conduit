@@ -166,6 +166,9 @@ func TestStoreGivesAsItGoes(t *testing.T) {
 // TestStoreEndsTogether: when either end of the pipe never opens it, the other
 // is let go, and nothing is left waiting on the remote.
 func TestStoreEndsTogether(t *testing.T) {
+	// unminding is a store command that exits with 0 though nobody read what
+	// it wrote, as some do.
+	const unminding = -1
 	for _, tc := range []struct {
 		name, refuse, says string
 		to                 extension.SiteCommand
@@ -174,6 +177,7 @@ func TestStoreEndsTogether(t *testing.T) {
 		{"the store can't be reached", "exec > ", "connection refused", extension.SiteCommand{}, 0, 0},
 		{"the site can't be reached", "exec < ", "connection refused", extension.SiteCommand{}, 0, 0},
 		{"the site has no such directory", "", "nowhere", extension.SiteCommand{Dir: "/nowhere"}, 0, 0},
+		{"nor does the store's command mind", "", "nowhere", extension.SiteCommand{Dir: "/nowhere"}, unminding, 0},
 		{"the store's command fails", "", "", extension.SiteCommand{}, 9, 0},
 		{"the site's command fails", "", "", extension.SiteCommand{Argv: []string{"/bin/sh", "-c", "cat >/dev/null; exit 9"}}, 0, 9},
 	} {
@@ -186,7 +190,11 @@ func TestStoreEndsTogether(t *testing.T) {
 			if tc.to.Argv == nil {
 				tc.to.Argv = []string{"wc", "-c"}
 			}
-			from := extension.SiteCommand{Argv: []string{"/bin/sh", "-c", fmt.Sprintf("head -c 1000000 /dev/zero || exit; exit %d", tc.from)}}
+			script := fmt.Sprintf("head -c 1000000 /dev/zero || exit; exit %d", tc.from)
+			if tc.from == unminding {
+				script = "head -c 1000000 /dev/zero; exit 0"
+			}
+			from := extension.SiteCommand{Argv: []string{"/bin/sh", "-c", script}}
 			start := time.Now()
 			res, err := f.p.StoreRun(context.Background(), at.ID, extension.StoreCommand{Key: extension.StoreKey("s", "git", "k"), From: from, To: &tc.to})
 			if took := time.Since(start); took > siteTimeout/2 {

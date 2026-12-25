@@ -306,8 +306,9 @@ func (p *Provider) StoreRun(ctx context.Context, placement string, cmd extension
 		return extension.StoreResult{}, from.err
 	case to.err != nil:
 		return extension.StoreResult{}, to.err
-	case to.unstarted() && from.res.ExitCode != 0:
-		// The store's command failed only for want of anyone to read it.
+	case to.unstarted():
+		// However the store's command ended: it had nobody to read it, which
+		// fails some commands and not others.
 		return extension.StoreResult{}, fmt.Errorf("%w: %s", extension.ErrSiteUnavailable, bytes.TrimSpace(to.res.Stderr))
 	}
 	return extension.StoreResult{From: from.res, To: &to.res}, nil
