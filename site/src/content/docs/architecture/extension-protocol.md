@@ -59,10 +59,10 @@ The last column names fields of the manifest's `provides`.
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
-| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.read`, `provider.sweep`, `provider.unsaved`, `provider.make`, `provider.reach`, `provider.remove` | `provider.owner_status`, `provider.step`, `site.run` | `resources`, with `refresh`, `read`, `sweep`, `unsaved` and `sites` for those methods, and `accesses` for the last three |
+| Resource providers | `provider.acquire`, `provider.lookup`, `provider.reconcile`, `provider.refresh`, `provider.read`, `provider.sweep`, `provider.unsaved`, `provider.make`, `provider.reach`, `provider.remove` | `provider.owner_status`, `provider.step`, `site.run`, `site.store_run` | `resources`, with `refresh`, `read`, `sweep`, `unsaved` and `sites` for those methods, and `accesses` for the last three |
 | Sandbox providers | `sandbox_provider.plan`, `sandbox_provider.adopt` | | `sandboxes` |
 | Container providers | `container_provider.plan`, `.create`, `.signal`, `.stop`, `.inspect`, `.list`, `.remove` | | `containers` |
-| Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `collect`, `reattach` |
+| Container provider options | `container_provider.forward`, `.deliver_forward`, `.place`, `.site_run`, `.store_run`, `.collect`, `.reattach` | | `containers[]` fields `forward`, `deliver_forward`, `place` (also `.site_run`), `store`, `collect`, `reattach` |
 | Tunnels | `tunnel.run` | `tunnel.url` | `tunnels` |
 | Backup destinations | `backup_destination.write`, `.abort`, `.list`, `.files`, `.read`; `.stored`, `.delete` | | `backup_destinations`; `prune` for the last two |
 | Credential verifiers | `credential.verify` | | `verifiers` |
@@ -963,6 +963,10 @@ An extension type declares this with `"operations": true`, and its entries' conf
 - **`sites`**: the provider makes resources at the site a launch is placed at ([workspaces at the launch's site](../workspaces/#workspaces-at-the-launchs-site)).
   Only such a provider gets an acquisition's site: `provider.acquire` carries `site`, its `id` and a `call` ID.
   - The package runs a command there with `site.run` quoting that `call`, which the host answers only while that `provider.acquire` runs, at that site, with the execution's toolbelt and the run's environment layer.
+  - When the site has a [store](../site-stores/), `site` names it in `store`, and the package runs a command there with `site.store_run`, quoting the same `call`.
+    Its `command` has a `key`, the command `from` that runs in the store and, when its output is to reach the site, the command `to` that takes it as input.
+    The answer has what each did.
+    Without a store it is refused as `site_unavailable`, and with no `call` as `invalid`.
   - Later, a reconcile reaching a resource it made, `site.run` names the `site` with no `call`.
     The host runs it only at a site it gave that resource type in an acquisition, when a binding of an enabled scope still pairs the type with the site's container provider and that provider places launches, with no toolbelt.
   - A `type` the package doesn't declare with `sites` is refused as `unauthorized`, a `call` no acquisition holds as `conflict`, a site the host can't run at as `site_unavailable`, and one gone for good as `site_gone`.
@@ -1075,6 +1079,10 @@ For a type not declared with it the host calls nothing.
   Before anything is acquired for an execution, the host asks `container_provider.place` with the binding's container config and the Work's last placement (`prefer`), and plans at the placement it gives (`container_provider.plan`'s `placement`).
   It runs a resource provider's commands at the placement through `container_provider.site_run`, whose command carries the execution's toolbelt socket and token file during an acquisition.
   A place refusal crosses as `sandbox_unavailable`, or `no_capacity` when the pool is full, a command that couldn't run as `site_unavailable`, and one at a machine that was destroyed as `site_gone`.
+- **`store`**, which needs `place`: the provider keeps storage no run can reach, and a placement names the one it reaches in `store` ([what it must hold](../site-stores/#the-store)).
+  The host calls `container_provider.store_run` with the `placement` and a `command`: a `key` of 64 hex digits, `from`, which runs in the directory kept for the key, and an optional `to`, which runs at the placement with what `from` wrote as its input.
+  It answers with what each did, leaving out `to` when `from` failed first and `from`'s output when there is a `to`.
+  Refusals are `site_run`'s.
 - **`collect`**: containers write somewhere other than the host, so a run whose wrapper died, with the daemon that ran it, would otherwise leave its work there.
   - The host calls `container_provider.collect` with an exited container's `ref` before an adoption returns its exit and before it removes it (a launch removing what an earlier one left, a removal of the execution's containers, reconcile, or an attach's detach).
     Reconcile stops a running container of an execution that is over before it collects it.

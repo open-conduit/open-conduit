@@ -7,6 +7,7 @@ This page records decision B07: the workspace provider contract, and how workspa
 A Scope may bind a resource provider.
 An executor acquires a workspace from it for each attempt, and the host reconciles and removes workspaces once their owners finish.
 [B12](../resource-access/) later separated being granted a resource from having it made.
+[B13](../site-stores/) later let a clone at a site start from a copy kept there.
 The contract is [`extension/resource.go`](https://github.com/open-conduit/open-conduit/blob/main/extension/resource.go), whose comments define each type, and the Git provider is [`extensions/git`](https://github.com/open-conduit/open-conduit/tree/main/extensions/git).
 
 A resource provider is an extension like any other.

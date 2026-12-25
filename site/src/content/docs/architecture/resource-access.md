@@ -276,3 +276,4 @@ The shared conformance suite covers what a provider and a host must keep to, eac
 - The names of the operations, config fields, records and metrics.
 - Whether a cost a provider reports counts towards a Work's budget.
 - Whether clones share a [cache of the repository](https://github.com/open-conduit/open-conduit/issues/1299), which would be the Git provider's own business.
+  [B13](../site-stores/) later decided it.
