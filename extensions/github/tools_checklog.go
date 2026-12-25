@@ -75,6 +75,9 @@ func (t *Tools) checksLog(ctx context.Context, b *bound, data json.RawMessage) (
 		return nil, refuse("job_running", "%q is still %s, and GitHub has no log for it until it finishes", job.Name, job.Status)
 	}
 	log, size, err := c.JobLog(ctx, repo, job.ID)
+	if IsStatus(err, http.StatusNotFound) || IsStatus(err, http.StatusGone) {
+		return nil, noLog(job)
+	}
 	if err != nil {
 		return nil, actionsRefusal(repo, err)
 	}
@@ -231,6 +234,21 @@ func actionsRefusal(repo string, err error) error {
 		return refuse("github_forbidden", "this connection can't read GitHub Actions logs on %s: it needs Actions read; ask the owner to grant it to the connection", repo)
 	}
 	return err
+}
+
+// noLog says why a finished job has no log. The connection has just read the
+// job itself, so a missing log is the job's doing and not a permission's: one
+// that never ran a step wrote none.
+func noLog(j ActionsJob) error {
+	switch {
+	case len(j.Steps) > 0:
+		return refuse("no_log", "GitHub has no log for %q, which concluded %s; its page is %s", j.Name, j.Conclusion, j.HTMLURL)
+	case j.Conclusion == "skipped":
+		return refuse("no_log", "%q was skipped, so GitHub has no log for it", j.Name)
+	case j.Conclusion == "cancelled":
+		return refuse("no_log", "%q was cancelled before it ran, so GitHub has no log for it", j.Name)
+	}
+	return refuse("no_log", "%q concluded %s without running a step, so GitHub has no log for it; its page may say why: %s", j.Name, j.Conclusion, j.HTMLURL)
 }
 
 // failedJob reports whether github.checks counts a job's conclusion as a

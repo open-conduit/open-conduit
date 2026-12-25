@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -1361,6 +1362,53 @@ func TestGitHubChecksLog(t *testing.T) {
 	e.fake.RefuseCheckRuns(false)
 	if _, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": "test"}); err == nil || !strings.Contains(err.Error(), "Actions read") {
 		t.Fatalf("refused: %v", err)
+	}
+	e.finish(a, nil)
+}
+
+// A cancelled check counts as a failure and a skipped one as a pass, so
+// github.checks also gives GitHub's own conclusion, and github.checks.log says
+// that a job which never ran has no log rather than that it can't be seen.
+func TestGitHubChecksTellCancelledFromFailedAndSkippedFromPassed(t *testing.T) {
+	e := newToolsEnv(t)
+	_, w := e.claim("Cancelled CI", "", "bug")
+	pr := e.fake.OpenPull("Change", "", "agent/issue-1", "h1", ghAlice)
+	at := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
+	for name, conclusion := range map[string]string{"build": "success", "commitlint": "cancelled", "deploy": "skipped", "never-started": "failure", "test": "failure"} {
+		e.fake.SetCheck("h1", name, "completed", conclusion)
+	}
+	e.fake.SetCheck("h1", "slow", "in_progress", "")
+	e.fake.SetJobSteps("h1", "test", githubtest.Step{Name: "Test", Conclusion: "failure", Started: at, Completed: at.Add(time.Second)})
+	e.fake.SetStatus("h1", "external", "success", "")
+	a := e.start(w.ID)
+	out := e.must(a, gh.OpChecks, "", map[string]any{"number": pr})
+	got := map[string]string{}
+	for _, r := range out["runs"].([]any) {
+		r := r.(map[string]any)
+		got[fmt.Sprint(r["name"])] = fmt.Sprint(r["state"], " ", r["conclusion"])
+	}
+	// What hasn't finished, and a commit status, have no conclusion.
+	want := map[string]string{"build": "success success", "commitlint": "failure cancelled", "deploy": "success skipped", "never-started": "failure failure",
+		"test": "failure failure", "slow": "pending <nil>", "external": "success <nil>"}
+	if !maps.Equal(got, want) {
+		t.Fatalf("checks %v, want %v", got, want)
+	}
+	for name, says := range map[string]string{
+		"commitlint":    `"commitlint" was cancelled before it ran, so GitHub has no log for it`,
+		"deploy":        `"deploy" was skipped, so GitHub has no log for it`,
+		"never-started": `"never-started" concluded failure without running a step`,
+		"test":          `GitHub has no log for "test", which concluded failure`,
+	} {
+		_, err := e.call(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": name})
+		var refused *extension.OperationError
+		if !errors.As(err, &refused) || refused.Code != "no_log" || !strings.Contains(refused.Message, says) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// Negative control: a cancelled job that did write a log still gives it.
+	e.fake.SetJobLog("h1", "commitlint", []byte("2026-11-21T10:00:00.000Z ##[error]The operation was canceled.\n"))
+	if out := e.must(a, gh.OpChecksLog, "", map[string]any{"number": pr, "check": "commitlint"}); out["conclusion"] != "cancelled" || !strings.Contains(fmt.Sprint(out["log"]), "was canceled") {
+		t.Fatalf("a cancelled job's log: %v", out)
 	}
 	e.finish(a, nil)
 }
