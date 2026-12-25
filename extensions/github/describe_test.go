@@ -60,3 +60,30 @@ func TestDescribeEvent(t *testing.T) {
 		}
 	}
 }
+
+// An edit of what is already in the history reads as an edit, not as a second
+// review or comment. One edited before it was first seen is new there.
+func TestDescribeEditOfACommentAlreadySeen(t *testing.T) {
+	work := domain.Work{ID: "work/1", Kind: gh.WorkKind}
+	for name, c := range map[string]struct {
+		p                gh.CommentPayload
+		revised, unknown string
+	}{
+		"comment": {gh.CommentPayload{Kind: gh.KindIssue, Number: 12}, "edited a comment on the issue", "edited a comment on the issue"},
+		"inline":  {gh.CommentPayload{Kind: gh.KindReviewComment, Number: 13, Path: "header.go"}, "edited a comment on PR #13", "commented on header.go in PR #13"},
+		"review":  {gh.CommentPayload{Kind: gh.KindReview, Number: 13, State: "CHANGES_REQUESTED"}, "edited a review of PR #13", "asked for changes to PR #13"},
+	} {
+		c.p.Author, c.p.Body, c.p.Edited = "bea", "Rename it, please.", true
+		data, err := json.Marshal(c.p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for revises, want := range map[bool]string{true: c.revised, false: c.unknown} {
+			e := domain.Event{ID: "e", Type: gh.TypeCommentHuman, Revises: revises, Data: domain.Payload{Schema: gh.SchemaComment, Data: data}}
+			d, ok := gh.DescribeEvent(work, e, func(*gh.Agent, int64) domain.ID { return "" })
+			if !ok || d.Validate() != nil || d.Summary != want || d.Text != c.p.Body {
+				t.Errorf("%s, revises %v: %+v, want %q", name, revises, d, want)
+			}
+		}
+	}
+}

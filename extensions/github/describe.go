@@ -139,6 +139,10 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 			d.Speaker, d.Author = extension.SpeakerOther, "Another agent"
 		}
 		d.Summary, d.Text = commented(p), shown(p.Body)
+		if e.Revises && p.Edited {
+			// Its first version is in the history too, as what it did.
+			d.Summary = revised(p)
+		}
 		d.Links = linkTo("Comment", p.URL)
 		if p.Kind == KindReview {
 			d.Links = linkTo("Review", p.URL)
@@ -180,6 +184,17 @@ func DescribeEvent(work domain.Work, e domain.Event, postedBy func(a *Agent, com
 		return d, false
 	}
 	return d, true
+}
+
+// revised is what an edit of a comment or review already seen did.
+func revised(p CommentPayload) string {
+	switch p.Kind {
+	case KindIssue:
+		return "edited a comment on the issue"
+	case KindReview:
+		return fmt.Sprintf("edited a review of PR #%d", p.Number)
+	}
+	return fmt.Sprintf("edited a comment on PR #%d", p.Number)
 }
 
 // commented is what a comment or review did.

@@ -517,13 +517,14 @@ func (r Route) commentNews(in extension.RouteInput, s Settings) extension.RouteD
 	if json.Unmarshal(e.Data.Data, &p) != nil {
 		return extension.Skip("the comment data is unreadable")
 	}
+	// What isn't news is history: no turn starts for it and no merge waits on
+	// one. A skip wouldn't do, since the Wait of Work that is parked would
+	// take it (extension.Skip).
 	if e.Revises {
-		return extension.Skip("another version of a comment already seen is not news")
+		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "another version of a comment already seen is not news"}
 	}
 	if p.bareReview() {
-		// An approval (observedReview), which asks nothing of the Work, so it
-		// is history: no turn starts for it and no merge waits on one. A skip
-		// wouldn't do, since the Wait of Work that is parked would take it.
+		// An approval (observedReview), which asks nothing of the Work.
 		return extension.RouteDecision{Match: true, Deliver: extension.DeliverNone, Reason: "an approval with no text"}
 	}
 	if p.wroteBy(in.Work.ID) {

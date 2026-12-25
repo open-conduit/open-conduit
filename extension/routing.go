@@ -152,7 +152,12 @@ type RouteHandler interface {
 	Match(context.Context, RouteInput) (RouteDecision, error)
 }
 
-// Skip is a non-matching decision with its reason.
+// Skip is a non-matching decision with its reason. It says only that this
+// route doesn't take the Event, so a later route may, and so may the Wait of
+// Work that is parked: an Event no route takes is often just what a Wait is
+// for (a dependency met, an answer). For an Event that is the Work's own but
+// not news to it (an edit of a comment it has read), match with DeliverNone
+// instead, which keeps it in the Work's history and wakes nothing.
 func Skip(reason string) RouteDecision { return RouteDecision{Reason: reason} }
 
 // RouteSample is a named hypothetical Event a view offers for a route trace

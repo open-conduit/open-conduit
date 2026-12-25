@@ -164,14 +164,16 @@ func TestRouteInputSelection(t *testing.T) {
 	if !match(t, scope, early, work).Match {
 		t.Fatal("a comment edited before it was first seen not delivered")
 	}
+	// An edit is history, never input: a skip would let a parked Work's wait
+	// take it.
 	early.Event.Revises = true
-	if match(t, scope, early, work).Match {
-		t.Fatal("edit delivered as new input")
+	if d := match(t, scope, early, work); !d.Match || d.Deliver != extension.DeliverNone {
+		t.Fatalf("an edit of a comment already seen: %+v", d)
 	}
 	late := event(gh.TypeCommentHuman, "issue/5", gh.SchemaComment, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "x"})
 	late.Event.Revises = true
-	if match(t, scope, late, work).Match {
-		t.Fatal("an original accepted after its edit delivered as new input")
+	if d := match(t, scope, late, work); !d.Match || d.Deliver != extension.DeliverNone {
+		t.Fatalf("an original accepted after its edit: %+v", d)
 	}
 	if comment(gh.TypeCommentBot, gh.CommentPayload{Author: "alice", Kind: gh.KindIssue, Body: "beep"}) {
 		t.Fatal("unmarked bot comment delivered")
