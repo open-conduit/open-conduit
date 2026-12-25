@@ -467,12 +467,34 @@ func (g *Gateway) serveForward(l net.Listener) {
 			up, err := g.dialToolbelt()
 			if err != nil {
 				fmt.Fprintf(g.o.Log, "gateway: toolbelt forward: %v\n", err)
-				c.Close()
+				refuseForward(c)
 				return
 			}
 			pipe(c, nil, up)
 		}()
 	}
+}
+
+// refuseForwardTimeout bounds answering a request the forward can't carry.
+const refuseForwardTimeout = 10 * time.Second
+
+// refuseForward answers the request on c that the host can't be reached. A
+// connection only closed looks to the run like one that broke with its call
+// under way, and a call that may have been carried out isn't made again by
+// itself; this one went nowhere, so it can be, once the host is back.
+func refuseForward(c net.Conn) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(refuseForwardTimeout))
+	r, err := http.ReadRequest(bufio.NewReader(c))
+	if err != nil {
+		return
+	}
+	body := fmt.Sprintf(`{"error":{"code":%q,"message":"the sandbox's gateway can't reach the host"}}`, extension.CodeToolbeltUnreachable)
+	_, _ = fmt.Fprintf(c, "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
+	closeWrite(c)
+	// A caller still sending its body would find the connection reset, and
+	// lose the answer with it.
+	_, _ = io.Copy(io.Discard, r.Body)
 }
 
 // dialToolbelt reaches the execution's toolbelt on the host: its socket,

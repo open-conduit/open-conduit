@@ -294,12 +294,14 @@ func call(t *testing.T, socket string) string {
 	return got
 }
 
-func tryCall(socket string) (string, error) {
+func tryCall(socket string) (string, error) { return tryCallWith(socket, "{}") }
+
+func tryCallWith(socket, body string) (string, error) {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "unix", socket)
 	}}}
-	resp, err := client.Post("http://localhost/v1/toolbelt/call", "application/json", strings.NewReader("{}"))
+	resp, err := client.Post("http://localhost/v1/toolbelt/call", "application/json", strings.NewReader(body))
 	if err != nil {
 		return "", err
 	}
@@ -330,8 +332,20 @@ func TestForward(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		toolbelt(t, ln)
 		g := start(t, Options{Socket: filepath.Join(dir, "fwd.sock"), Forward: "unix:" + filepath.Join(dir, "toolbelt.sock")})
+		// With no daemon behind it, it says so, however big the request, and
+		// the run's client waits for the next one.
+		ln.Close()
+		for _, size := range []int{2, 8 << 20} {
+			got, err := tryCallWith(g.o.Socket, strings.Repeat("a", size))
+			if err != nil || !strings.Contains(got, `"code":"`+extension.CodeToolbeltUnreachable+`"`) {
+				t.Errorf("%d bytes with no daemon: %q %v", size, got, err)
+			}
+		}
+		if ln, err = net.Listen("unix", filepath.Join(dir, "toolbelt.sock")); err != nil {
+			t.Fatal(err)
+		}
+		toolbelt(t, ln)
 		if got := call(t, g.o.Socket); got != "toolbelt POST /v1/toolbelt/call" {
 			t.Errorf("through the forward: %q", got)
 		}
