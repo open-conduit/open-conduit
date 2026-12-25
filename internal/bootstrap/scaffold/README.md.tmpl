@@ -44,4 +44,8 @@ An operator who trusts you adds your workflow to their `settings.extension_trust
 
 Replace `OWNER/REPO` with this repository. A release signed by any other workflow, repository or ref is refused.
 
-Install the built package with `open-conduit extension install dist/{{NAME}}`; it takes effect at the next `open-conduit serve`. Upgrade Open Conduit with `go get github.com/open-conduit/open-conduit@VERSION && go mod tidy`.
+Install the built package with `open-conduit extension install dist/{{NAME}}`; it takes effect at the next `open-conduit serve`.
+
+## Upgrading Open Conduit
+
+`go.mod` names the Open Conduit release this package builds against by its commit, because Go doesn't accept that module's release tags from v2 on (and takes `@latest` for v1.14.0). To move to another release, run `go get github.com/open-conduit/open-conduit@COMMIT && go mod tidy`, with the commit that release's `open-conduit version` prints in brackets.
