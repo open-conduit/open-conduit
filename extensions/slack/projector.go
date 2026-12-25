@@ -91,11 +91,14 @@ type ProjectorOptions struct {
 	// neither.
 	Retry RetryFunc
 	// Hold is what keeps a conversation's Work from starting
-	// (inproc.Host.Hold) and Pending the input it hasn't read
-	// (inproc.Host.Pending), so Work waiting for a usage limit to lift is
-	// shown so and, with failure_replies, told in its thread; nil tells
-	// neither.
-	Hold    HoldFunc
+	// (inproc.Host.Hold), so Work waiting for a usage limit to lift is
+	// shown so and, with failure_replies and Pending, told in its thread;
+	// nil tells neither.
+	Hold HoldFunc
+	// Pending is a conversation's input that no attempt has read
+	// (inproc.Host.Pending), which says whether the run going on took a
+	// person's message in, and whether one waits for a usage limit; nil
+	// takes it that the run did, and tells nobody they wait.
 	Pending PendingFunc
 }
 
@@ -112,6 +115,8 @@ type Projector struct {
 	refused map[string]bool
 	// holds is each live Work's usage-limit hold, as limited last read it.
 	holds map[domain.ID]heldAt
+	// offNoted: progress is off, and nothing says since when it was on.
+	offNoted bool
 }
 
 // hostRefused notes that the host refused to list what (actions or
@@ -828,7 +833,7 @@ func (p *Projector) converge(ctx context.Context, limit int) (ProjectionResult, 
 			return res, err
 		}
 	}
-	n, codes, err := p.Progress(ctx, limit)
+	n, codes, err := p.Progress(ctx, read.works, limit)
 	res.Progress = n
 	res.Codes = append(res.Codes, codes...)
 	return res, err

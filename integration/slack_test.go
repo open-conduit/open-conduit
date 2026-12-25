@@ -199,18 +199,11 @@ func (e *slEnv) open() {
 			}
 			return e.hold(ctx, work)
 		},
-		Pending: func(_ context.Context, work domain.ID) (out []inproc.PendingInput, err error) {
+		Pending: func(ctx context.Context, work domain.ID) ([]inproc.PendingInput, error) {
 			if e.inputsRead {
 				return nil, nil
 			}
-			e.read(func(tx storage.Tx) error {
-				pending, err := runtime.PendingInputsInTx(tx, work)
-				for _, in := range pending {
-					out = append(out, inproc.PendingInput{EventID: in.EventID})
-				}
-				return err
-			})
-			return out, nil
+			return hostPending(store, e.clock.Now)(ctx, work)
 		},
 		// As the host accepts an extension's own Event in its transaction.
 		Accept: func(tx storage.Tx, scope, parent domain.ID, ev domain.Event) error {

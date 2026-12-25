@@ -23,7 +23,12 @@ import (
 // ready as the scheduler does, its input kept for the next attempt; what follows is e.retry's to say.
 func (e *slEnv) failRun(work domain.ID, o domain.Outcome) domain.ID {
 	e.t.Helper()
-	attempt := e.startAttempt(work)
+	return e.failAttempt(e.startAttempt(work), o)
+}
+
+// failAttempt fails a started attempt with o, leaving its Work ready.
+func (e *slEnv) failAttempt(attempt domain.ID, o domain.Outcome) domain.ID {
+	e.t.Helper()
 	e.read(func(tx storage.Tx) error {
 		for _, st := range []domain.ExecutionState{domain.ExecutionRunning, domain.ExecutionFailed} {
 			x, err := tx.Execution(attempt)
@@ -41,7 +46,11 @@ func (e *slEnv) failRun(work domain.ID, o domain.Outcome) domain.ID {
 				return err
 			}
 		}
-		w, err := tx.Work(work)
+		x, err := tx.Execution(attempt)
+		if err != nil {
+			return err
+		}
+		w, err := tx.Work(x.WorkID)
 		if err != nil || w.State == domain.WorkReady {
 			return err
 		}

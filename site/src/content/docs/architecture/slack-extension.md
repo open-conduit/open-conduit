@@ -345,8 +345,9 @@ Use it for Work with no thread, or for approvers who aren't in the conversation.
 
 ## Progress messages
 
-With `progress` enabled, the message that started a run gets a reaction, and a run with something to show gets one message in the thread that shows what it is doing.
-A run lasts from one person's message to the next.
+With `progress` enabled, each message a person writes gets a reaction, and a run with something to show gets one message in the thread that shows what it is doing.
+A run starts with a person's message and takes in any others waiting with it, so messages sent close together share a run and change reaction together.
+A message written while a run is going gets `eyes`, then goes with the run that takes it in: that one, if the executor takes messages mid-turn, or the next.
 
 | Reaction | The run |
 | --- | --- |
@@ -369,7 +370,7 @@ A run lasts from one person's message to the next.
   The history records who stopped it.
 - **If Slack refuses the message or a change to it**, doctor warns `progress_refused` for a day with Slack's error, and the Work's history says so.
   The reaction and the replies aren't affected.
-- **Turning it on leaves runs that are already over alone**, except for an `x` on the message of one that failed within the last day.
+- **Turning it on leaves runs that are already over alone**, except for an `x` on the messages of one that failed within the last day.
 
 ## Replies for failed runs
 

@@ -116,12 +116,13 @@ func (p *Projector) failedMessage(tx storage.Tx, w domain.Work, x domain.Executi
 		cur = failureCursor{Thread: ThreadKey(channel, thread)}
 	}
 	next := cur
-	found, err := p.latestRun(tx, w, channel, thread, cur.Seq)
+	found, err := p.messagesSince(tx, w, channel, thread, cur.Seq)
 	if err != nil {
 		return "", err
 	}
-	if found != nil {
-		next.Message, next.Seq = found.Event.ID, found.Sequence
+	if len(found) > 0 {
+		latest := found[len(found)-1]
+		next.Message, next.Seq = latest.event, latest.seq
 	} else if cur.Message == "" && x.TriggerID != "" {
 		trigger, err := tx.Event(x.TriggerID)
 		if err != nil && !errors.Is(err, storage.ErrNotFound) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,16 +15,18 @@ import (
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
 	"github.com/open-conduit/open-conduit/extension/inproc"
+	"github.com/open-conduit/open-conduit/protocol"
 	"github.com/open-conduit/open-conduit/storage"
 )
 
-// Progress messages (issue #673). With progress enabled, the person's
-// message each run of a conversation began with carries a reaction that says
-// how the run is going, and a run with something to show gets one message in
-// its thread that shows it: a Slack plan block with a task per child Work it
-// handed to and per approval it waits on, and a Stop button for the people
-// the entry lists. A run is what one person's message starts or wakes: it
-// begins with that message and lasts until the next one.
+// Progress messages (issue #673). With progress enabled, each message a
+// person writes in a conversation carries a reaction that says how the run
+// that took it in is going, and a run with something to show gets one message
+// in its thread that shows it: a Slack plan block with a task per child Work
+// it handed to and per approval it waits on, and a Stop button for the people
+// the entry lists. A run is what a person's message starts or wakes: it
+// begins with that message, takes in those that were waiting with it or reach
+// it on the way (issue #1400), and lasts until a later one begins the next.
 //
 // The reaction suits every message, so it comes first and depends on nothing
 // else. The message notifies the thread, so it waits until it says more than
@@ -65,15 +68,25 @@ const (
 // maxTasks is Slack's limit on a plan's tasks.
 const maxTasks = 50
 
-// progressRecord is one run's progress message: what it is for, and what
-// was last shown, so a pass changes Slack only when the plan changes.
+// progressRecord is one person's message and what was last shown for it, so
+// a pass changes Slack only when that changes. The record of the message a
+// run began with is the run's, and carries its progress message; those of the
+// others it took in name it (With) and have only their reaction.
 type progressRecord struct {
 	Work domain.ID `json:"work"`
-	// Run is the person's message Event the run began with; Seq its
-	// sequence, from which a pass looks for the next one.
-	Run     domain.ID `json:"run"`
-	Seq     uint64    `json:"seq"`
+	// Run is the person's message Event; Seq its sequence, from which a
+	// pass looks for the next one.
+	Run domain.ID `json:"run"`
+	Seq uint64    `json:"seq"`
+	// Queued: no run has taken the message in yet, since the one before it
+	// is still going. With is the Run of the run that took it in, "" when
+	// this message began one itself.
+	Queued bool      `json:"queued,omitempty"`
+	With   domain.ID `json:"with,omitempty"`
+	// At is when the run began, and Until when the next one did: the child
+	// Work made between them is the run's.
 	At      time.Time `json:"at"`
+	Until   time.Time `json:"until,omitzero"`
 	Channel string    `json:"channel"`
 	Thread  string    `json:"thread"`
 	// Message is the person's message's ts, which carries the reaction.
@@ -94,9 +107,9 @@ type progressRecord struct {
 	// Shown: the run has been live in a pass, so its reaction follows it.
 	// Whether it has a progress message is that message's intent to say.
 	Shown bool `json:"shown,omitempty"`
-	// Since is when the run last went live: when its message arrived, or
-	// the pass that saw it go on after it had handed back or failed. Zero
-	// while it isn't live.
+	// Since is when the run last went live: when it began, or the pass that
+	// saw it go on after it had handed back or failed. Zero while it isn't
+	// live.
 	Since time.Time `json:"since,omitzero"`
 	// Failed: the run last showed as failed, which stays its last state
 	// once a later message begins the next one.
@@ -146,18 +159,20 @@ func progressIntent(work, run domain.ID) string {
 // notification, which a later update replaces with the plan's title.
 const progressText = "Working on it"
 
-// runView is what a pass reads for one run.
+// runView is what a pass reads for one record.
 type runView struct {
-	rec      progressRecord
-	work     domain.Work
+	rec progressRecord
+	// stored is rec as it was read; the zero record when it is new.
+	stored progressRecord
+	work   domain.Work
+	// run is the live run that took this message in, or that it is queued
+	// behind; nil for a message that began a run, or whose run is over.
+	run      *runView
 	children []domain.Work
 	// askers are each child's subtree (child_requests), and requests what
 	// they hold now, read by syncReaction.
 	askers   map[domain.ID][]asker
 	requests map[domain.ID][]childRequest
-	// latest is the person's message Event the Work's latest run began with
-	// (nil when none).
-	latest *domain.AcceptedEvent
 	// failure is the Work's latest attempt when it failed; failed, set by
 	// syncReaction, that it isn't tried again soon (Projector.stands).
 	failure *failedRun
@@ -165,79 +180,95 @@ type runView struct {
 	// limited, set by syncReaction, is that the Work waits for a usage limit
 	// to lift (Projector.limited).
 	limited bool
+	// idle: the Work is ready, but with nothing to start on: its latest
+	// attempt handed back and has read everything.
+	idle bool
+	// unseen: progress was on when the message was written, so it is shown
+	// how its run went even when that was over before any pass saw it live.
+	unseen bool
 	// show is what the run shows now, set by syncReaction; nil when it
 	// shows nothing.
 	show *runPlan
 }
 
-// progressRuns reads every run a pass follows: the latest run of
-// each conversation that is not finished, and every run with a record not
-// yet done.
-func (p *Projector) progressRuns(ctx context.Context) ([]runView, error) {
-	var out []runView
-	err := p.transact(ctx, func(tx storage.Tx) error {
+// personMessage is a message a person wrote in a conversation's thread.
+type personMessage struct {
+	event domain.ID
+	seq   uint64
+	at    time.Time
+	ts    string
+}
+
+// conversation is what a pass reads of one conversation's messages.
+type conversation struct {
+	work            domain.Work
+	channel, thread string
+	// recs are the records not yet done, and wrote the messages with none,
+	// each oldest first.
+	recs  []progressRecord
+	wrote []personMessage
+	// unread is the input no attempt has read, nil when it wasn't asked for
+	// (unsettled) or the host can't say.
+	unread map[domain.ID]bool
+}
+
+// undecided reports whether c has a message whose run isn't known yet.
+func (c conversation) undecided() bool {
+	return len(c.wrote) > 0 || slices.ContainsFunc(c.recs, func(r progressRecord) bool { return r.Queued })
+}
+
+// unsettled reports whether what c shows depends on what is unread: the run
+// of a message, or whether ready Work is about to start.
+func (c conversation) unsettled() bool {
+	return c.undecided() || c.work.State == domain.WorkReady
+}
+
+// progressRuns reads every message a pass follows: those of each
+// conversation that is not finished, or finished lately (changed), whose
+// record is not yet done, with the run each is in.
+func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) ([]*runView, error) {
+	since, convs, err := p.conversations(ctx, changed)
+	if err != nil {
+		return nil, err
+	}
+	// What is unread is asked for after the messages are read and before
+	// the Work's state is, so a message the runtime takes in meanwhile is
+	// seen with the turn that took it.
+	var asked []conversation
+	for _, c := range convs {
+		if c.unsettled() {
+			if c.unread, err = p.unread(ctx, c.work.ID); ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else if err != nil {
+				p.hostRefused("pending", err)
+				continue // left as it was until the host answers
+			}
+		}
+		asked = append(asked, c)
+	}
+	var out []*runView
+	err = p.transact(ctx, func(tx storage.Tx) error {
 		out = nil
-		pending := map[domain.ID][]progressRecord{}
-		rows, err := tx.List(p.ns, "progress/")
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
-			var rec progressRecord
-			if json.Unmarshal(row.Value, &rec) == nil && !rec.Done {
-				pending[rec.Work] = append(pending[rec.Work], rec)
-			}
-		}
-		// The live conversations, and those finished with a record not
-		// yet done.
-		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), Kind: WorkKind, States: storage.LiveWorkStates})
-		if err != nil {
-			return err
-		}
 		f := newFamily(tx)
-		for _, w := range works {
-			f.works[w.ID] = w
-		}
-		for id := range pending {
-			if _, live := f.works[id]; live {
-				continue
-			}
-			w, ok, err := f.work(id)
-			if err != nil {
-				return err
-			}
-			if ok {
-				works = append(works, w)
-			}
-		}
-		sort.Slice(works, func(i, j int) bool { return works[i].ID < works[j].ID })
-		for _, w := range works {
-			if string(w.ScopeID) != p.o.Settings.Scope || w.Kind != WorkKind {
-				continue
-			}
-			recs := pending[w.ID]
-			if w.State.Terminal() && len(recs) == 0 {
-				continue
-			}
-			channel, thread, ok := p.Thread(w)
-			if !ok {
-				continue
-			}
-			var after uint64
-			for _, r := range recs {
-				after = max(after, r.Seq)
-			}
-			latest, err := p.latestRun(tx, w, channel, thread, after)
-			if err != nil {
-				return err
-			}
-			if latest == nil && len(recs) > 0 {
-				// No newer message: the newest record is the latest run.
-				sort.Slice(recs, func(i, j int) bool { return recs[i].Seq < recs[j].Seq })
-				r := recs[len(recs)-1]
-				if a, err := tx.Event(r.Run); err == nil {
-					latest = &a
+		for _, c := range asked {
+			w, turns := c.work, map[domain.ID]turnStart{}
+			if c.unsettled() {
+				if w, err = tx.Work(w.ID); err != nil {
+					return err
 				}
+			}
+			f.works[w.ID] = w
+			xs, err := tx.ListExecutions(w.ID)
+			if err != nil {
+				return err
+			}
+			sort.Slice(xs, func(i, j int) bool { return xs[i].Attempt < xs[j].Attempt })
+			if c.undecided() {
+				waits, err := tx.ListWaits(w.ID)
+				if err != nil {
+					return err
+				}
+				turns = turnStarts(xs, waits)
 			}
 			kids, err := f.children(w.ID)
 			if err != nil {
@@ -246,46 +277,268 @@ func (p *Projector) progressRuns(ctx context.Context) ([]runView, error) {
 			kids = slices.Clone(kids)
 			sort.Slice(kids, func(i, j int) bool { return kids[i].CreatedAt.Before(kids[j].CreatedAt) })
 			binding := ""
-			xs, err := tx.ListExecutions(w.ID)
-			if err != nil {
-				return err
+			if len(xs) > 0 {
+				binding = xs[len(xs)-1].ExecutorBinding
 			}
-			var top uint32
-			for _, x := range xs {
-				if x.Attempt >= top {
-					top, binding = x.Attempt, x.ExecutorBinding
+			c.work = w
+			idle := w.State == domain.WorkReady && c.unread != nil && len(c.unread) == 0 && len(xs) > 0 &&
+				(xs[len(xs)-1].State == domain.ExecutionHandoff || xs[len(xs)-1].State == domain.ExecutionCompleted)
+			for _, v := range c.runs(turns, latestFailed(w, xs), binding, p.o.Now().UTC(), since) {
+				// All or none: a pass reads only what was written after the
+				// newest record, so none may be saved without those before.
+				if !reflect.DeepEqual(v.rec, v.stored) {
+					if err := p.put(tx, progressKey(v.rec.Work, v.rec.Run), v.rec); err != nil {
+						return err
+					}
+					v.stored = v.rec
 				}
-			}
-			failure := latestFailed(w, xs)
-			for _, r := range recs {
-				v := runView{rec: r, work: w, latest: latest, failure: failure}
-				if latest == nil || r.Run != latest.Event.ID {
-					v.rec.Ended = true
-				}
-				v.children = runChildren(kids, r, v.rec.Ended, latest)
-				if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
-					return err
+				if v.idle = idle; v.run == nil {
+					v.children = runChildren(kids, v.rec)
+					if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
+						return err
+					}
 				}
 				out = append(out, v)
 			}
-			if latest == nil || w.State.Terminal() {
-				continue
-			}
-			if slices.ContainsFunc(recs, func(r progressRecord) bool { return r.Run == latest.Event.ID }) {
-				continue
-			}
-			var pl MessagePayload
-			_ = json.Unmarshal(latest.Event.Data.Data, &pl)
-			rec := progressRecord{Work: w.ID, Run: latest.Event.ID, Seq: latest.Sequence, At: latest.Event.ReceivedAt, Since: latest.Event.ReceivedAt, Channel: channel, Thread: thread, Message: pl.TS, Binding: binding}
-			v := runView{rec: rec, work: w, latest: latest, failure: failure, children: runChildren(kids, rec, false, latest)}
-			if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
-				return err
-			}
-			out = append(out, v)
 		}
 		return nil
 	})
 	return out, err
+}
+
+// conversations reads the conversations a pass follows with their messages,
+// and the sequence progress has been on since.
+func (p *Projector) conversations(ctx context.Context, changed []domain.Work) (since uint64, out []conversation, err error) {
+	err = p.transact(ctx, func(tx storage.Tx) error {
+		out = nil
+		var err error
+		if since, err = p.progressSince(tx); err != nil {
+			return err
+		}
+		rows, err := tx.List(p.ns, "progress/")
+		if err != nil {
+			return err
+		}
+		pending, read := map[domain.ID][]progressRecord{}, map[domain.ID]uint64{}
+		for _, row := range rows {
+			var rec progressRecord
+			if json.Unmarshal(row.Value, &rec) != nil {
+				continue
+			}
+			read[rec.Work] = max(read[rec.Work], rec.Seq)
+			if !rec.Done {
+				pending[rec.Work] = append(pending[rec.Work], rec)
+			}
+		}
+		works, err := tx.QueryWorks(storage.WorkQuery{ScopeID: domain.ID(p.o.Settings.Scope), Kind: WorkKind, States: storage.LiveWorkStates})
+		if err != nil {
+			return err
+		}
+		seen := map[domain.ID]bool{}
+		for _, w := range works {
+			seen[w.ID] = true
+		}
+		// And those finished: lately, or with a record not yet done.
+		for _, w := range changed {
+			if w.State.Terminal() && !seen[w.ID] {
+				seen[w.ID] = true
+				works = append(works, w)
+			}
+		}
+		for id := range pending {
+			if seen[id] {
+				continue
+			}
+			w, err := tx.Work(id)
+			if errors.Is(err, storage.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			works = append(works, w)
+		}
+		sort.Slice(works, func(i, j int) bool { return works[i].ID < works[j].ID })
+		for _, w := range works {
+			if string(w.ScopeID) != p.o.Settings.Scope || w.Kind != WorkKind {
+				continue
+			}
+			c := conversation{work: w, recs: pending[w.ID]}
+			var ok bool
+			if c.channel, c.thread, ok = p.Thread(w); !ok {
+				continue
+			}
+			sort.Slice(c.recs, func(i, j int) bool { return c.recs[i].Seq < c.recs[j].Seq })
+			after := read[w.ID]
+			if w.State.Terminal() && len(c.recs) == 0 {
+				after = max(after, since) // over before progress was on
+			}
+			if c.wrote, err = p.messagesSince(tx, w, c.channel, c.thread, after); err != nil {
+				return err
+			}
+			if len(c.recs)+len(c.wrote) > 0 {
+				out = append(out, c)
+			}
+		}
+		return nil
+	})
+	return since, out, err
+}
+
+// progressOnKey keys the sequence progress was turned on at.
+const progressOnKey = "progress-on"
+
+type progressOn struct {
+	Seq uint64 `json:"seq"`
+}
+
+// progressSince is the latest sequence when progress was turned on: the
+// first pass with it on records it. A run over by then is left alone.
+func (p *Projector) progressSince(tx storage.Tx) (uint64, error) {
+	var on progressOn
+	if ok, err := p.get(tx, progressOnKey, &on); err != nil || ok {
+		return on.Seq, err
+	}
+	seq, err := tx.LatestSequence()
+	if err != nil {
+		return 0, err
+	}
+	return seq, p.put(tx, progressOnKey, progressOn{Seq: seq})
+}
+
+// progressOff forgets when progress was turned on, once a projector, so
+// turning it on again leaves alone what was written while it was off.
+func (p *Projector) progressOff(ctx context.Context) error {
+	if p.offNoted {
+		return nil
+	}
+	err := p.transact(ctx, func(tx storage.Tx) error {
+		if ok, err := p.get(tx, progressOnKey, &progressOn{}); err != nil || !ok {
+			return err
+		}
+		return tx.Delete(p.ns, progressOnKey)
+	})
+	p.offNoted = err == nil
+	return err
+}
+
+// unread is work's queued input that no attempt has read, nil when the host
+// can't say: every message is then taken as read by the run going on. An
+// Event not routed yet is left out, since it may be no input at all (a press
+// of a feedback button, a refusal).
+func (p *Projector) unread(ctx context.Context, work domain.ID) (map[domain.ID]bool, error) {
+	if p.o.Pending == nil {
+		return nil, nil
+	}
+	pending, err := p.o.Pending(ctx, work)
+	if errors.Is(err, storage.ErrNotFound) || protocol.ErrorCode(err) == protocol.CodeUnsupported {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := map[domain.ID]bool{}
+	for _, in := range pending {
+		if !in.Unrouted {
+			out[in.EventID] = true
+		}
+	}
+	return out, nil
+}
+
+// turnStart is when an Event began a turn, and whether the attempt before
+// that turn failed.
+type turnStart struct {
+	at     time.Time
+	failed bool
+}
+
+// turnStarts are the Events that each began a turn: started an attempt of
+// xs (oldest first), or woke one of waits.
+func turnStarts(xs []domain.Execution, waits []domain.Wait) map[domain.ID]turnStart {
+	out := map[domain.ID]turnStart{}
+	for i, x := range xs {
+		if _, ok := out[x.TriggerID]; !ok {
+			out[x.TriggerID] = turnStart{at: x.CreatedAt, failed: i > 0 && xs[i-1].State == domain.ExecutionFailed}
+		}
+	}
+	for _, wt := range waits {
+		if wt.State == domain.WaitWoken {
+			out[wt.WakeEventID] = turnStart{at: wt.UpdatedAt}
+		}
+	}
+	return out
+}
+
+// runs puts each of c's messages in the run that took it in, oldest first,
+// so a run comes before the others in it. The runtime gives a turn every
+// message waiting when it starts, and names the one that started it: that
+// one begins a run and the rest are in it, as is one an executor takes in
+// mid-turn. A message is queued while the run before it goes on without it.
+// A run already over at sequence since, when progress was turned on, is left
+// out unless it is the latest.
+func (c conversation) runs(turns map[domain.ID]turnStart, failure *failedRun, binding string, now time.Time, since uint64) []*runView {
+	var all []*runView
+	for _, r := range c.recs {
+		all = append(all, &runView{rec: r, stored: r})
+	}
+	for _, m := range c.wrote {
+		all = append(all, &runView{rec: progressRecord{Work: c.work.ID, Run: m.event, Seq: m.seq, Queued: true, At: m.at, Channel: c.channel, Thread: c.thread, Message: m.ts}})
+	}
+	var run *runView // the latest run
+	end := func(at time.Time, failed bool) {
+		for _, v := range all {
+			if run != nil && (v == run || v.rec.With == run.rec.Run) && !v.rec.Ended {
+				v.rec.Ended, v.rec.Until, v.rec.Failed, v.run = true, at, run.rec.Failed || failed, nil
+			}
+		}
+	}
+	for _, v := range all {
+		v.work, v.failure, v.unseen = c.work, failure, v.rec.Seq > since
+		rec := &v.rec
+		if rec.Ended {
+			continue
+		}
+		if !rec.Queued {
+			if rec.With == "" {
+				end(rec.At, false)
+				run = v
+			} else if run != nil && run.rec.Run == rec.With {
+				v.run = run
+			}
+			continue
+		}
+		turn, began := turns[rec.Run]
+		// The run before it is over: it had handed back or failed when last
+		// shown, or its turn ended and this message is what starts the next.
+		over := run == nil || run.rec.Since.IsZero()
+		next := !over && c.work.State == domain.WorkReady && c.unread[rec.Run] && !c.unread[run.rec.Run]
+		switch {
+		case began || over || next:
+			at := rec.At
+			if run != nil && began && turn.at.After(at) {
+				at = turn.at
+			} else if run != nil && !began && v.stored.Queued {
+				at = now
+			}
+			end(at, !over && (began && turn.failed || !began && failure != nil))
+			rec.Queued, rec.At, rec.Since, rec.Binding = false, at, at, binding
+			run = v
+		case c.unread[rec.Run] && !c.unread[run.rec.Run]:
+			v.run = run
+		default:
+			rec.Queued, rec.With, v.run = false, run.rec.Run, run
+		}
+	}
+	return slices.DeleteFunc(all, func(v *runView) bool {
+		if c.work.State.Terminal() {
+			v.run = nil // each shows how the Work ended
+		}
+		if v.rec.Ended && v.rec.Until.IsZero() && run != nil {
+			v.rec.Until = run.rec.At // ended by an earlier version
+		}
+		return v.rec.Ended && v.stored.Run == "" && !v.unseen
+	})
 }
 
 // askersOf are each of kids' subtrees, when the entry shows child requests.
@@ -304,15 +557,12 @@ func (p *Projector) askersOf(tx storage.Tx, kids []domain.Work, f *family) (map[
 	return out, nil
 }
 
-// runChildren are the child Work the run made: made once its message was
-// accepted and, for a run a later message ended, before that one was.
-func runChildren(kids []domain.Work, rec progressRecord, ended bool, latest *domain.AcceptedEvent) []domain.Work {
+// runChildren are the child Work the run made: made once it began and before
+// the next one did.
+func runChildren(kids []domain.Work, rec progressRecord) []domain.Work {
 	var out []domain.Work
 	for _, k := range kids {
-		if k.CreatedAt.Before(rec.At) {
-			continue
-		}
-		if ended && latest != nil && latest.Event.ID != rec.Run && !k.CreatedAt.Before(latest.Event.ReceivedAt) {
+		if k.CreatedAt.Before(rec.At) || rec.Ended && !k.CreatedAt.Before(rec.Until) {
 			continue
 		}
 		out = append(out, k)
@@ -320,18 +570,17 @@ func runChildren(kids []domain.Work, rec progressRecord, ended bool, latest *dom
 	return out
 }
 
-// latestRun is the latest person's message after sequence after that was
-// routed to w as input in its own thread: the message its latest run began
-// with. An edit or a deletion begins no run.
-func (p *Projector) latestRun(tx storage.Tx, w domain.Work, channel, thread string, after uint64) (*domain.AcceptedEvent, error) {
-	var found *domain.AcceptedEvent
+// messagesSince are the messages people wrote after sequence after that were
+// routed to w as input in its own thread, oldest first. An edit or a deletion
+// is none.
+func (p *Projector) messagesSince(tx storage.Tx, w domain.Work, channel, thread string, after uint64) ([]personMessage, error) {
+	var out []personMessage
 	for {
 		page, err := tx.WorkEvents(w.ID, after, 500)
 		if err != nil {
 			return nil, err
 		}
-		for i := range page {
-			a := page[i]
+		for _, a := range page {
 			after = a.Sequence
 			e := a.Event
 			if e.Type != TypeMessageHuman || e.Source != p.o.Settings.Namespace || !a.Routed || a.RoutedWorkID != w.ID || e.Data.Schema != SchemaMessage {
@@ -344,10 +593,10 @@ func (p *Projector) latestRun(tx storage.Tx, w domain.Work, channel, thread stri
 			if pl.Thread != thread && pl.TS != thread {
 				continue
 			}
-			found = &a
+			out = append(out, personMessage{event: e.ID, seq: a.Sequence, at: e.ReceivedAt, ts: pl.TS})
 		}
 		if len(page) < 500 {
-			return found, nil
+			return out, nil
 		}
 	}
 }
@@ -425,7 +674,7 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = "Waiting"
 	case liveKids > 0:
 		pl.title = "Waiting for hand-offs"
-	case w.State == domain.WorkReady:
+	case w.State == domain.WorkReady && !v.idle:
 		pl.title = "Starting"
 	case awaitsOther(waits):
 		pl.title = "Waiting"
@@ -577,43 +826,69 @@ func (p *Projector) steps(ctx context.Context, v *runView, waits []domain.Wait) 
 	}
 }
 
-// Progress syncs every live run's reaction and progress message with its
-// run, at most limit Slack writes, and reports how many it changed. Every
-// run's reaction comes before any message, so a message Slack refuses, holds
-// back or loses makes no reaction late. Rate limits and credential failures
-// stop the pass; another failure is reported as a code and retried next pass.
-func (p *Projector) Progress(ctx context.Context, limit int) (int, []string, error) {
+// Progress syncs the reaction on each message and the progress message of
+// each run with the run, at most limit Slack writes, and reports how many it
+// changed. changed is the Work that finished since the last pass, whose runs
+// no pass may have seen live. Every reaction comes before any message, so a
+// message Slack refuses, holds back or loses makes no reaction late. Rate
+// limits and credential failures stop the pass; another failure is reported
+// as a code and retried next pass.
+func (p *Projector) Progress(ctx context.Context, changed []domain.Work, limit int) (int, []string, error) {
 	if !p.o.Settings.Progress {
-		return 0, nil, nil
+		return 0, nil, p.progressOff(ctx)
 	}
-	runs, err := p.progressRuns(ctx)
+	runs, err := p.progressRuns(ctx, changed)
 	if err != nil {
 		return 0, nil, err
 	}
-	changed := 0
+	wrote := 0
 	var codes []string
 	for _, sync := range []func(context.Context, *runView) (int, error){p.syncReaction, p.syncMessage} {
-		for i := range runs {
-			if changed >= limit {
-				return changed, codes, nil
+		for _, v := range runs {
+			if wrote >= limit {
+				return wrote, codes, nil
 			}
-			n, err := sync(ctx, &runs[i])
-			changed += n
+			n, err := sync(ctx, v)
+			wrote += n
 			var rate *RateLimitError
 			switch {
 			case errors.As(err, &rate), errors.Is(err, ErrCredential):
-				return changed, append(codes, "progress:"+ErrorCode(err)), err
+				return wrote, append(codes, "progress:"+ErrorCode(err)), err
 			case err != nil:
 				codes = append(codes, "progress:"+ErrorCode(err))
 			}
 		}
 	}
-	return changed, codes, nil
+	return wrote, codes, nil
+}
+
+// syncTaken brings the reaction on a message up to date with the live run
+// that took it in, which is synced before it. One queued behind that run has
+// been seen, and is waiting for its own.
+func (p *Projector) syncTaken(ctx context.Context, v *runView) (int, error) {
+	if v.rec.Queued {
+		v.show = &runPlan{live: true, reaction: reactLive}
+	} else if v.show = v.run.show; v.show != nil {
+		v.rec.Failed = v.run.rec.Failed
+	}
+	v.rec.Shown = v.rec.Shown || v.show != nil
+	if !reflect.DeepEqual(v.rec, v.stored) {
+		if err := p.saveRun(ctx, v.rec); err != nil {
+			return 0, err
+		}
+	}
+	if v.show == nil {
+		return 0, nil // nor does its run
+	}
+	return p.syncShown(ctx, v)
 }
 
 // syncReaction works out what one run shows now (v.show) and brings the
 // reaction on the person's message up to date with it.
 func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
+	if v.run != nil {
+		return p.syncTaken(ctx, v)
+	}
 	var waits []domain.Wait
 	if err := p.transact(ctx, func(tx storage.Tx) error {
 		var err error
@@ -654,8 +929,8 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	}
 	// A run that failed before any pass saw it live still gets its cross.
 	fresh := v.failed && p.o.Now().Sub(v.failure.at()) <= failureWindow
-	if !rec.Shown && !pl.live && !fresh {
-		// A run that handed back before any pass saw it live shows nothing;
+	if !rec.Shown && !pl.live && !fresh && !v.unseen {
+		// A run that was over before progress was turned on shows nothing;
 		// it is recorded, so its events are not read again, and shown if it
 		// goes on (a timer wakes it).
 		rec.Done = rec.Ended || v.work.State.Terminal()
@@ -665,11 +940,16 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	if err := p.saveRun(ctx, *rec); err != nil {
 		return 0, err
 	}
+	return p.syncShown(ctx, v)
+}
+
+// syncShown sets the reaction v shows on its message.
+func (p *Projector) syncShown(ctx context.Context, v *runView) (int, error) {
 	if p.reacted(v) {
 		return 0, nil
 	}
-	changed := 0
-	err := p.react(ctx, *rec, pl.reaction)
+	rec, changed := &v.rec, 0
+	err := p.react(ctx, *rec, v.show.reaction)
 	switch {
 	case messageGone(err):
 		// The person deleted their message: nothing carries a reaction.
@@ -677,7 +957,7 @@ func (p *Projector) syncReaction(ctx context.Context, v *runView) (int, error) {
 	case err != nil:
 		return 0, err
 	default:
-		rec.Reaction, changed = pl.reaction, 1
+		rec.Reaction, changed = v.show.reaction, 1
 	}
 	return changed, p.saveRun(ctx, *rec)
 }
@@ -692,7 +972,7 @@ func (p *Projector) reacted(v *runView) bool {
 // shows (v.show), and retires a run that has ended once both its message and
 // its reaction show how.
 func (p *Projector) syncMessage(ctx context.Context, v *runView) (int, error) {
-	if v.show == nil {
+	if v.show == nil || v.run != nil {
 		return 0, nil
 	}
 	changed, settled := 0, true
