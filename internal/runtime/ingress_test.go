@@ -573,6 +573,78 @@ func TestDurableIngressStaleScanLeaseCannotPublish(t *testing.T) {
 	}
 }
 
+// TestIngressDropsTheLeaseOfAHostThatIsGone: a host that stops or is killed
+// with a scan in flight leaves the scan's lease in the store. The next host
+// scans the source at once, and doesn't take the scan cut off for a failure of
+// the provider (#1510).
+func TestIngressDropsTheLeaseOfAHostThatIsGone(t *testing.T) {
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	for _, how := range []string{"stopped", "killed"} {
+		t.Run(how, func(t *testing.T) {
+			clock := &ingressClock{at: ingressTime}
+			path := filepath.Join(t.TempDir(), "conduit.db")
+			db, last := openIngress(t, path, clock)
+			held := &blockedIngress{fixtureIngress: newFixtureIngress(), entered: make(chan struct{}), release: make(chan struct{}), page: extension.Snapshot{ScanID: "cut_off", Complete: true, Checkpoint: "late", Observations: []extension.Observation{fixtureObservation(source, "a", "old")}}}
+			if err := last.Register(context.Background(), "source_a", source, held, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			done := make(chan error, 1)
+			go func() { _, err := last.ReconcileSource(ctx, "source_a"); done <- err }()
+			<-held.entered
+			if how == "stopped" {
+				stop()
+				if err := <-done; !errors.Is(err, context.Canceled) {
+					t.Fatalf("the scan the stop cut off: %v", err)
+				}
+			}
+
+			_, next := openIngress(t, path, clock)
+			f := newFixtureIngress()
+			f.pages[""] = extension.Snapshot{ScanID: "next", Complete: true, Checkpoint: "next_complete", Observations: []extension.Observation{fixtureObservation(source, "a", "new")}}
+			registerIngress(t, next, "source_a", source, f)
+			if s := ingressStatus(t, next, "source_a"); s.LastError != "" || s.Failure != nil || s.NextDue.After(clock.Now()) {
+				t.Fatalf("the scan cut off counts as a failure: %+v", s)
+			}
+			if result, err := next.ReconcileSource(context.Background(), "source_a"); err != nil || !result.Complete {
+				t.Fatalf("the next host's scan: %+v, %v", result, err)
+			}
+
+			if how == "killed" { // its page, were it still to come, is refused
+				close(held.release)
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if events := ingressEvents(t, db); len(events) != 1 || events[0].Event.DeliveryID != "a/new" || ingressStatus(t, next, "source_a").Checkpoint != "next_complete" {
+				t.Fatalf("the scan cut off published: %+v", events)
+			}
+		})
+	}
+}
+
+// TestIngressKeepsItsOwnScansLeaseOverAReload: a source registered again, as
+// when its package restarts, may still have this host's own scan in flight.
+func TestIngressKeepsItsOwnScansLeaseOverAReload(t *testing.T) {
+	ctx := context.Background()
+	_, r := openIngress(t, filepath.Join(t.TempDir(), "conduit.db"), &ingressClock{at: ingressTime})
+	source := extension.Source{Namespace: "fixture/account-a", ScopeID: "scope_a"}
+	f := newFixtureIngress()
+	f.pages[""] = extension.Snapshot{ScanID: "own", Complete: true, Checkpoint: "own_complete"}
+	registerIngress(t, r, "source_a", source, f)
+	f.during = func() {
+		r.Unregister("source_a")
+		registerIngress(t, r, "source_a", source, newFixtureIngress())
+		if _, err := r.ReconcileSource(ctx, "source_a"); !errors.Is(err, runtime.ErrIngressBusy) {
+			t.Errorf("a second scan beside the first: %v", err)
+		}
+	}
+	if result := reconcilePage(t, r, "source_a"); !result.Complete {
+		t.Fatalf("the scan in flight over the reload: %+v", result)
+	}
+}
+
 func TestIngressRawUnboundPendingRemainsVisible(t *testing.T) {
 	ctx := context.Background()
 	clock := &ingressClock{at: ingressTime}

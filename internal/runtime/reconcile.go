@@ -600,7 +600,14 @@ func (i *Ingress) validatePage(state ingressState, page extension.Snapshot) erro
 // ends at once and the next waits a full interval, as it reads the source
 // from the start, and one stuck on its page (maxPageFailures, maxPageOutage)
 // is given up for a new one.
+//
+// A page the host cut off by stopping is no failure, and nothing is recorded.
+// Its lease stays for the next host to drop (Register), as a killed host's
+// does.
 func (i *Ingress) finishFailure(ctx context.Context, r ingressRegistration, token, code string, failure *IngressFailure, cause error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	err := i.store.Transact(ctx, storage.Guard{Now: i.now()}, func(tx storage.Tx) error {
 		var state ingressState
 		ns := sourceNamespace(r.source)
