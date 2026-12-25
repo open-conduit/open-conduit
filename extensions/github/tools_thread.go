@@ -92,15 +92,16 @@ func (t *thread) parseNext(s string) (threadMark, error) {
 	if len(parts) != 6 {
 		return threadMark{}, invalid
 	}
-	var n [4]int64
-	for i, p := range []string{parts[1], parts[3], parts[4], parts[5]} {
-		v, err := strconv.ParseInt(p, 10, 64)
-		if err != nil || v < 0 {
+	id, err := strconv.ParseInt(parts[4], 10, 64)
+	if err != nil {
+		return threadMark{}, invalid
+	}
+	m := threadMark{at: parts[2], id: id}
+	for i, to := range map[int]*int{1: &m.body, 3: &m.kind, 5: &m.off} {
+		if *to, err = strconv.Atoi(parts[i]); err != nil || *to < 0 {
 			return threadMark{}, invalid
 		}
-		n[i] = v
 	}
-	m := threadMark{body: int(n[0]), at: parts[2], kind: int(n[1]), id: n[2], off: int(n[3])}
 	if parts[0] != t.key(m) {
 		return threadMark{}, refuse("thread_changed", "that next is from another thread, or the text it was part-way through has been edited or deleted since; read the thread again without next")
 	}
