@@ -938,8 +938,9 @@ func (d *daemon) followUpStop(ctx context.Context, c *components, due runtime.St
 	})
 }
 
-// stopFollowupTimeout bounds one follow-up's stop; one that takes longer
-// is reported and tried again at the runtime's next follow-up.
+// stopFollowupTimeout bounds one follow-up's stop, and an executor's part and
+// the host's part of any stop; one that takes longer is reported and tried
+// again at the runtime's next follow-up.
 const stopFollowupTimeout = 2 * time.Minute
 
 // heldBy is the cause a refused start reports when an unconfirmed stop
@@ -993,19 +994,44 @@ func (d *daemon) stopAttempt(ctx context.Context, c *components, id domain.ID, e
 	if epoch != state.Epoch {
 		return
 	}
-	s, ok := d.executorMap()[state.Executor].(extension.StopExecutor)
-	if !ok {
-		d.report("stop", id, "executor_cannot_prove_stop")
-		return
+	// unproven is the code of what the executor couldn't show, "" when it has
+	// shown its own process is stopped.
+	unproven, cause := "", ""
+	if s, ok := d.executorMap()[state.Executor].(extension.StopExecutor); !ok {
+		unproven = "executor_cannot_prove_stop"
+	} else {
+		// The executor's stop reaches its container as a TERM the host sent.
+		d.containerSignalled(ctx, id, "stop")
+		stopCtx, cancel := context.WithTimeout(ctx, stopFollowupTimeout)
+		err = s.Stop(stopCtx, id, epoch)
+		cancel()
+		if err != nil {
+			unproven, cause = "stop_unverified", runtime.ExecutorCause(err)
+		}
 	}
-	// The executor's stop reaches its container as a TERM the host sent.
-	d.containerSignalled(ctx, id, "stop")
-	if err = s.Stop(ctx, id, epoch); err != nil {
-		d.report("stop", id, "stop_unverified", runtime.ExecutorCause(err))
+	// The host stops what it made for the run itself, whatever the executor
+	// could show: one that is wedged or gone leaves the run going in it. It
+	// has time of its own for that, since a stop that hung used up ctx's.
+	hostCtx, cancel := context.WithTimeout(d.ctx, stopFollowupTimeout)
+	defer cancel()
+	stands, err := c.scheduler.StopStands(hostCtx, id, epoch)
+	switch {
+	case unproven != "":
+		if err == nil && stands {
+			if err = d.stopConfined(hostCtx, state); err != nil {
+				d.log.Warn("the executor couldn't show that the run stopped, and neither could the host", "execution", string(id), "epoch", epoch, "error", err.Error())
+			}
+		}
+		d.report("stop", id, unproven, cause)
+		return
+	case err != nil:
+		d.report("stop", id, errorCode(err))
+		return
+	case !stands:
 		return
 	}
 	// The executor's wrapper is stopped; its container must be too.
-	if err = d.stopContainer(ctx, state); err != nil {
+	if err = d.stopContainer(hostCtx, state); err != nil {
 		d.report("stop", id, "container_stop_unverified")
 		return
 	}

@@ -77,6 +77,7 @@ When a run is cancelled, times out or can't be observed, the daemon has its exec
 It keeps what the stopped turn wrote.
 If the proof fails, the daemon logs a `stop` diagnostic and asks again after 30 seconds, then at growing intervals of up to 30 minutes, across restarts.
 The Work can't start again until then, and is reported as `resource_held`.
+A run in a sandbox or container is ended meanwhile, by [the host itself](../sandboxes/#host-side-lifecycle).
 
 | `stop` code | What it means |
 | --- | --- |

@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 )
@@ -192,40 +193,96 @@ func (s *BoundSandbox) Adopt(ctx context.Context, parent int) error {
 	if b.Pinned == "" {
 		return errors.New("the segment was launched without a sandbox")
 	}
-	if b.Records == "" {
-		return errors.New("no sandbox records")
-	}
-	entries, err := os.ReadDir(b.Records)
+	plan, root, err := pinnedPlan(b.Records, b.Pinned)
 	if err != nil {
 		return err
 	}
+	if b.Provider == nil {
+		return errors.New("the sandbox provider is not available to prove the boundary")
+	}
+	return b.Provider.Adopt(ctx, plan, parent, root)
+}
+
+// pinnedPlan is the plan with digest pinned as an execution's records keep
+// it, without the root stub, and the pid the stub recorded: 0 while it hasn't.
+func pinnedPlan(records, pinned string) (SandboxPlan, int, error) {
+	if records == "" {
+		return SandboxPlan{}, 0, errors.New("no sandbox records")
+	}
+	entries, err := os.ReadDir(records)
+	if err != nil {
+		return SandboxPlan{}, 0, err
+	}
 	for _, e := range entries {
-		dir := filepath.Join(b.Records, e.Name())
+		dir := filepath.Join(records, e.Name())
 		raw, err := os.ReadFile(filepath.Join(dir, "plan.json"))
 		if err != nil {
 			continue
 		}
 		var rec sandboxRecord
-		if json.Unmarshal(raw, &rec) != nil || rec.Digest != b.Pinned {
+		if json.Unmarshal(raw, &rec) != nil || rec.Digest != pinned {
 			continue
 		}
 		// The record must still be the plan the segment was pinned to.
-		if SandboxDigest(rec.Argv, rec.Data) != b.Pinned {
-			return errors.New("the sandbox record does not match the pinned plan")
-		}
-		if b.Provider == nil {
-			return errors.New("the sandbox provider is not available to prove the boundary")
+		if len(rec.Argv) < 5 || SandboxDigest(rec.Argv, rec.Data) != pinned {
+			return SandboxPlan{}, 0, errors.New("the sandbox record does not match the pinned plan")
 		}
 		root := 0
 		if raw, err := os.ReadFile(filepath.Join(dir, "root")); err == nil {
 			if root, err = strconv.Atoi(strings.TrimSpace(string(raw))); err != nil || root <= 1 {
-				return errors.New("unreadable sandbox root")
+				return SandboxPlan{}, 0, errors.New("unreadable sandbox root")
 			}
 		}
-		plan := SandboxPlan{Argv: rec.Argv[5:], Digest: rec.Digest, Signals: rec.Signals, Summary: rec.Summary, Data: rec.Data}
-		return b.Provider.Adopt(ctx, plan, parent, root)
+		return SandboxPlan{Argv: rec.Argv[5:], Digest: rec.Digest, Signals: rec.Signals, Summary: rec.Summary, Data: rec.Data}, root, nil
 	}
-	return errors.New("no sandbox record for the pinned plan")
+	return SandboxPlan{}, 0, errors.New("no sandbox record for the pinned plan")
+}
+
+// StopSandbox is the host's stop for the sandbox a segment was launched in,
+// for when its executor couldn't show it had stopped the segment itself: TERM
+// to the process group the sandbox's root is in, which the executor's wrapper
+// leads, and KILL once grace has passed. Nothing is signalled unless p proves,
+// as for an adoption, that the group runs the pinned plan and nothing else. It
+// returns nil once the group is gone, or was never there.
+func StopSandbox(ctx context.Context, p SandboxProvider, records, pinned string, grace time.Duration) error {
+	plan, root, err := pinnedPlan(records, pinned)
+	if err != nil || root == 0 {
+		return err
+	}
+	group, err := processGroup(root)
+	if err != nil || group == 0 {
+		return err
+	}
+	if p == nil {
+		return errors.New("the sandbox provider is not available to prove the boundary")
+	}
+	if err := p.Adopt(ctx, plan, group, root); err != nil {
+		return err
+	}
+	// The pid was the sandbox's while it was proved; one that has moved group
+	// since is another process.
+	if now, err := processGroup(root); err != nil || now != group {
+		return err
+	}
+	for _, step := range []struct {
+		kill bool
+		wait time.Duration
+	}{{false, grace}, {true, 5 * time.Second}} {
+		if err := signalGroup(group, step.kill); err != nil {
+			return err
+		}
+		for until := time.Now().Add(step.wait); time.Now().Before(until); {
+			if !groupAlive(group) {
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+	}
+	return errors.New("the sandbox still runs after its stop")
 }
 
 // writeOnce writes a read-only file in place of any earlier one.

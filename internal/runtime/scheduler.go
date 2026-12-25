@@ -959,6 +959,31 @@ func (s *Scheduler) Adoptable(ctx context.Context, ref domain.LeaseRef) bool {
 	})
 	return adoptable
 }
+
+// StopStands reports whether a stop of the attempt at epoch is still this
+// host's to finish: the store has nothing later for the attempt, and no other
+// host runs it. What the host stops itself, a container say, may be the one a
+// host that has since adopted the attempt runs it in, so it asks this first.
+func (s *Scheduler) StopStands(ctx context.Context, id domain.ID, epoch uint64) (bool, error) {
+	stands := false
+	err := storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
+		stands = false
+		x, err := tx.Execution(id)
+		if err != nil {
+			return err
+		}
+		state, err := attemptState(tx, id)
+		if err != nil {
+			return err
+		}
+		// One that isn't running has no holder. A running one with none was
+		// released for the next daemon to adopt.
+		stands = state.Epoch == epoch && x.Lease.Epoch == epoch && (x.State != domain.ExecutionRunning || x.Lease.Owner == s.options.Owner)
+		return nil
+	})
+	return stands, err
+}
+
 func (s *Scheduler) Release(ctx context.Context, ref domain.LeaseRef) error {
 	return s.transact(ctx, &ref, func(tx storage.Tx) error { return tx.Release(ref) })
 }
