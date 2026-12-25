@@ -1855,10 +1855,14 @@ export interface components {
       version: string;
     };
     Hold: {
+      account?: string;
       at: string;
+      carry_on?: string[];
       event_id: string;
       kind?: string;
       reason?: string;
+      resets_at?: string;
+      until?: string;
     };
     Include: {
       fragment_text: string;

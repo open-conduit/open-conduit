@@ -78,6 +78,7 @@ var hostDuties = []hostDuty{
 	{Name: "package_idle", Why: "stops an idle on-demand package process; a stopped daemon has none"},
 	{Name: "package_task", Why: "a task that hands its waiting back has a durable due time, an obligation in the answer; one on a bare interval runs on the first pass after a start and is listed with its pace"},
 	{Name: "executor_state_sweep", Why: "runs on the first pass after a start"},
+	{Name: "limit_recheck", Why: "runs on the first pass after a start, so a credential replaced while stopped is noticed then; the limit's own end is a durable Timer"},
 	{Name: "tunnel_probe", Why: "probes this process's public URL"},
 	{Name: "forward_report", Why: "throttles a log line"},
 	{Name: "metric_export", Why: "exports this process's meter"},

@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { build } from "esbuild";
 import type { Panel, View } from "../src/types.ts";
-import { ago, count, long, share, spell } from "../src/words.ts";
+import { ago, clock, count, long, share, spell } from "../src/words.ts";
 
 const bundle = await build({
   absWorkingDir: `${import.meta.dirname}/..`,
@@ -213,6 +213,19 @@ test("every state says what is happening and what to do", async () => {
     "Run again",
   );
   has(text(await page("held")), "Not before the sale ends", "Release");
+  const limited = await page("limited");
+  has(
+    text(limited),
+    `Held: Claude Code is at its usage limit until ${clock(Date.parse("2026-10-28T15:11:00Z"), Date.parse("2026-10-28T12:00:00Z"))}. It carries on by itself then.`,
+    "It signs in with claude-plan.",
+    "Carry on with api",
+    "Carry on with codex",
+    "Release hold",
+    "without the conversation so far",
+    "Stopped at the account's usage limit.",
+  );
+  has(limited, "action=carry-on", "binding=api");
+  assert.ok(!text(limited).includes("No run starts until it is released"));
   const idle = text(await page("idle"));
   has(
     idle,

@@ -64,11 +64,27 @@ type Work struct {
 	Runs []Run `json:"runs,omitempty"`
 }
 
-// Hold is an operator scheduling hold on Work.
+// HoldUsageLimit is the Kind of a hold on Work whose account is at its usage
+// limit.
+const HoldUsageLimit = "usage_limit"
+
+// Hold is what keeps Work from starting: an operator's hold, or one Open
+// Conduit placed.
 type Hold struct {
 	EventID string `json:"event_id"`
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
+	// Kind is what placed a hold no person did (HoldUsageLimit, "budget",
+	// "gate", "admission", "capacity").
+	Kind string `json:"kind,omitempty"`
+	// Until is when Work held at a usage limit is next tried by itself,
+	// ResetsAt the reset the provider gave, if any, Account what the Work
+	// signs in with, and CarryOn the bindings on another account it could be
+	// moved to and run on now.
+	Until    string   `json:"until,omitempty"`
+	ResetsAt string   `json:"resets_at,omitempty"`
+	Account  string   `json:"account,omitempty"`
+	CarryOn  []string `json:"carry_on,omitempty"`
 }
 
 // Annotation is extension-contributed, display-only Work context.
@@ -2381,6 +2397,12 @@ func (r Run) TurnTimeLimit() bool {
 // it and nothing failed: its input went back on the queue and the Work was
 // held, to be tried again with a new attempt.
 func (r Run) NoCapacity() bool { return r.LaunchState == "no_capacity" }
+
+// UsageLimited says the run's turn stopped because the account it signs in with
+// is at its usage limit. Its State is failed, but nothing went wrong: no retry
+// was spent, its input went back on the queue and the Work was held until the
+// limit lifts, to carry on in the same session with a new attempt.
+func (r Run) UsageLimited() bool { return r.LaunchState == "usage_limit" }
 
 // OutputError is what the run's latest turn wrote that its artifacts leave
 // out, and why; "" when nothing is missing.

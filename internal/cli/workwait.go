@@ -253,7 +253,8 @@ func (o *operator) waitCtx(deadline time.Time) (context.Context, context.CancelF
 // with a retry due, or waiting on an event (the latest outcome is
 // waiting), is in progress. A failed attempt ends the wait when its retry
 // is exhausted, or blocked with no retry due (the Work stays open until an
-// operator retries or cancels it); with failFast, at once.
+// operator retries or cancels it); with failFast, at once. One a usage limit
+// stopped goes on by itself once that lifts, so it is in progress too.
 func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) (result string, code int, done bool) {
 	switch w.State {
 	case "completed":
@@ -272,7 +273,7 @@ func waitVerdict(w client.Work, last *client.Run, acceptHandoff, failFast bool) 
 		}
 		return "handed_back", exitHandedBack, true
 	}
-	if last.State == "failed" {
+	if last.State == "failed" && !last.UsageLimited() {
 		if failFast {
 			return "failed", exitFailed, true
 		}

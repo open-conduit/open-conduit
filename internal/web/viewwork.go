@@ -77,6 +77,13 @@ type askView struct {
 type holdView struct {
 	Reason string `json:"reason,omitempty"`
 	At     int64  `json:"at"`
+	// Limit says the Work's account is at its usage limit, so the hold ends
+	// by itself; Resets is when the provider said that lifts, if it did, and
+	// CarryOn moves the Work to a binding on another account.
+	Limit   bool       `json:"limit,omitempty"`
+	Resets  int64      `json:"resets,omitempty"`
+	Account string     `json:"account,omitempty"`
+	CarryOn []menuItem `json:"carry_on,omitempty"`
 }
 
 // fixView is what stopped Work needs before it goes on.
@@ -108,13 +115,16 @@ type stretch struct {
 	Failure *failureNote `json:"failure,omitempty"`
 	// Report is the write-up the run left, as HTML.
 	Report string `json:"report,omitempty"`
-	// Refused is that it never started, for want of a runner
-	// (client.Run.NoCapacity).
+	// Refused is that it came to nothing and is tried again: it never
+	// started, for want of a runner (client.Run.NoCapacity), or it stopped
+	// at its account's usage limit (client.Run.UsageLimited).
 	Refused bool `json:"refused,omitempty"`
 	// Followed says what became of a run that failed or was refused.
 	Followed string `json:"followed,omitempty"`
-	// event is the Event that woke it, when one is known.
-	event string
+	// event is the Event that woke it, when one is known, and limited that a
+	// usage limit stopped it.
+	event   string
+	limited bool
 }
 
 // turnView is a run's record: what it ran on and what it used.
@@ -206,6 +216,12 @@ func (m rowMaker) detail(d workData, open []workView) *detailView {
 	}
 	if h := w.Hold; h != nil {
 		v.Hold = &holdView{Reason: h.Reason, At: millis(parseTime(h.At))}
+		if h.Kind == client.HoldUsageLimit {
+			v.Hold.Limit, v.Hold.Resets, v.Hold.Account = true, millis(parseTime(h.ResetsAt)), h.Account
+			for _, b := range h.CarryOn {
+				v.Hold.CarryOn = append(v.Hold.CarryOn, menuItem{Label: "Carry on with " + b, Href: carryOnHref(w, b, m.back)})
+			}
+		}
 	}
 	if r := repairOf(w); r != nil {
 		policy := retryStopped(r.Retry)
@@ -297,7 +313,7 @@ func retryStopped(r *client.RetryStatus) string {
 // stretches are a run's, one for each segment it keeps. types are the types
 // of the Work's Events by ID.
 func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.Wait) []stretch {
-	tone := toneOf(t.State)
+	tone := toneOf(t.Run)
 	var out []stretch
 	if len(t.Segments) == 0 {
 		// It has not started: a pending run, or one refused before it began.
@@ -341,6 +357,9 @@ func (m rowMaker) stretches(t turnInfo, types map[string]string, waits []client.
 	case t.Live():
 	case t.NoCapacity():
 		last.Refused, last.Summary = true, "No runner was free, so it waited for one."
+	case t.UsageLimited():
+		last.Refused, last.limited = true, true
+		last.Summary = "Stopped at the account's usage limit. It carries on once that lifts."
 	case t.TurnTimeLimit():
 		last.Summary = "Stopped at its time limit. The next run carries on."
 	case t.Outcome != nil:

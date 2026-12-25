@@ -299,8 +299,16 @@ func (c *Control) HoldWork(ctx context.Context, workID domain.ID, expected domai
 		if w.State.Terminal() || w.State == domain.WorkRunning {
 			return storage.ErrConflict
 		}
-		if _, held, e := HoldInTx(tx, w.ID); e != nil {
+		if h, held, e := HoldInTx(tx, w.ID); e != nil {
 			return e
+		} else if held && h.Kind == HoldKindUsageLimit {
+			// That one ends by itself, which this one must not.
+			if e = endLimitHoldInTx(tx, c.now(), w, h, "An operator holds it now."); e != nil {
+				return e
+			}
+			if w, e = tx.Work(workID); e != nil {
+				return e
+			}
 		} else if held {
 			return ErrHeld
 		}

@@ -129,6 +129,15 @@ func example(t *testing.T) (*fake, *Server) {
 	held := work("w-held", "ready", "Rename the orders table", "#190", 3*d)
 	held.Hold = &client.Hold{EventID: "ev-hold", Reason: "Not before the sale ends", At: at(26 * h)}
 	f.work["w-held"] = held
+	// Its account is at a usage limit, and another agent could take it.
+	limited := work("w-limit", "ready", "Trim the product feed", "#227", 50*m)
+	resets := exampleNow.Add(3*h + 11*m)
+	limited.Hold = &client.Hold{EventID: "ev-limit", Kind: client.HoldUsageLimit, At: at(20 * m), Until: resets.Add(2 * m).Format(time.RFC3339), ResetsAt: resets.Format(time.RFC3339), Account: "claude-plan", CarryOn: []string{"api", "codex"},
+		Reason: "Claude Code is at its usage limit until " + resets.Format("15:04") + ". It carries on by itself then."}
+	f.work["w-limit"] = limited
+	stopped := done(turn("w-limit", 1, "failed", "github.issue.assigned", seg(50*m-2*time.Second, 20*m)), "failed", "You've hit your session limit")
+	stopped.LaunchState = "usage_limit"
+	f.runs = append(f.runs, stopped)
 	work("w-launch", "running", "Cache the product images", "#223", 2*m)
 	launching := turn("w-launch", 1, "running", "github.issue.assigned", client.RunSegment{StartedAt: at(m), Launch: []client.LaunchPhase{{Name: "executor", StartedAt: at(m)}, {Name: "workspace", StartedAt: at(m)}, {Name: "workspace", Step: "cloning the repository", StartedAt: at(m - 2*time.Second)}}})
 	launching.LaunchState = "launching"
@@ -206,7 +215,7 @@ func TestViewData(t *testing.T) {
 	_, s := example(t)
 	for name, target := range map[string]string{
 		"list": "/?", "needs": "/attention", "waiting": "/work?id=w-wait", "running": "/work?id=w-run", "asking": "/work?id=w-ask",
-		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
+		"failed": "/work?id=w-fail", "launching": "/work?id=w-launch", "refused": "/work?id=w-refused", "held": "/work?id=w-held", "limited": "/work?id=w-limit", "idle": "/work?id=w-idle", "help": "/work?id=w-help", "review": "/work?id=w-review", "finished": "/work?id=w-done", "byhand": "/work?id=w-hand", "missing": "/work?id=w-none", "nomatch": "/?q=nothing",
 	} {
 		v := viewAt(t, s.Handler(addr), s, target)
 		v.CSRF = "csrf"

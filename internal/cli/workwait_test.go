@@ -111,6 +111,8 @@ func TestWorkWaitExitCodes(t *testing.T) {
 	retryDue := waitStep{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, EligibleAt: "2026-12-04T09:01:00Z"})}
 	waitingOnEvent := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "waiting"}}}}
 	handoff := waitStep{work: "waiting", run: &client.Run{Execution: client.Execution{ID: "x1", State: "completed", Outcome: &client.Outcome{Kind: "handoff"}}}}
+	limited := waitStep{work: "ready", run: failedRun(nil)}
+	limited.run.LaunchState = "usage_limit"
 	cases := []struct {
 		name   string
 		steps  []waitStep
@@ -126,6 +128,7 @@ func TestWorkWaitExitCodes(t *testing.T) {
 		{"retries exhausted", []waitStep{retryDue, {work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 3, Blocked: true, Exhausted: true})}}, nil, 1, 2, "failed"},
 		{"retry blocked with none due", []waitStep{{work: "ready", run: failedRun(&client.RetryStatus{FailureCount: 1, Blocked: true, BlockedReason: "operator_cancelled"})}}, nil, 1, 1, "failed"},
 		{"fail fast", []waitStep{running, retryDue}, []string{"--fail-fast"}, 1, 2, "failed"},
+		{"a usage limit is no failure", []waitStep{limited, running, {work: "completed"}}, []string{"--fail-fast"}, 0, 3, "completed"},
 		{"waiting on an event keeps waiting", []waitStep{waitingOnEvent, {work: "completed"}}, nil, 0, 2, "completed"},
 		{"handed back", []waitStep{running, handoff}, nil, 4, 2, "handed_back"},
 		{"handoff accepted", []waitStep{handoff}, []string{"--accept-handoff"}, 0, 1, "handed_back"},

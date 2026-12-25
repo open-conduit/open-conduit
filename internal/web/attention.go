@@ -3,6 +3,8 @@ package web
 import (
 	"net/http"
 	"time"
+
+	"github.com/open-conduit/open-conduit/client"
 )
 
 // attentionData is Needs you: what is blocked on a person.
@@ -46,7 +48,8 @@ func attention(works []workView, now time.Time) attentionData {
 		if w.Disp.Kind == "repair" {
 			d.Repairs = append(d.Repairs, w)
 		}
-		if w.Hold != nil {
+		// One at a usage limit goes on by itself, so it needs nobody.
+		if w.Hold != nil && w.Hold.Kind != client.HoldUsageLimit {
 			d.Held = append(d.Held, w)
 		}
 		waiting := w.Disp.Group == "waiting"

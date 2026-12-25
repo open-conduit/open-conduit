@@ -1,0 +1,154 @@
+{
+  "csrf": "csrf",
+  "back": "/work?id=w-limit",
+  "now": 1793188800000,
+  "title": "#227 Trim the product feed",
+  "needs_you": 0,
+  "work": {
+    "asked": "1.1",
+    "id": "w-limit",
+    "title": "Trim the product feed",
+    "ref": "#227",
+    "scope": "shop",
+    "scope_name": "Shop",
+    "requester": "Priya",
+    "group": "held",
+    "kind": "held",
+    "label": "Held",
+    "line": "Claude Code is at its usage limit until 15:11. It carries on by itself then.",
+    "since": 1793187600000,
+    "life": {
+      "start": 1793185800000,
+      "end": 0,
+      "ran": 1798000,
+      "spans": [
+        {
+          "turn": 1,
+          "segment": 1,
+          "a": 1793185802000,
+          "b": 1793187600000,
+          "tone": "muted"
+        }
+      ]
+    },
+    "menu": [
+      {
+        "label": "Run again",
+        "note": "Only Work that failed or was cancelled by an operator can be retried"
+      },
+      {
+        "label": "Release hold",
+        "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-limit\u0026id=w-limit"
+      },
+      {
+        "label": "Send a wake event…",
+        "note": "Only waiting Work has a wait to wake"
+      },
+      {
+        "label": "Attach to session",
+        "href": "/work/confirm?action=attach\u0026back=%2Fwork%3Fid%3Dw-limit\u0026id=w-limit"
+      },
+      {
+        "label": "Interrupt this turn",
+        "note": "No turn is running"
+      },
+      {
+        "label": "Cancel this turn",
+        "note": "No turn is running or parked",
+        "destructive": true
+      },
+      {
+        "label": "Cancel Work",
+        "href": "/work/confirm?action=cancel-work\u0026back=%2Fwork%3Fid%3Dw-limit\u0026id=w-limit",
+        "destructive": true
+      }
+    ],
+    "primary": {
+      "label": "Release hold",
+      "href": "/work/confirm?action=release\u0026back=%2Fwork%3Fid%3Dw-limit\u0026id=w-limit"
+    },
+    "held": true,
+    "state": "ready",
+    "revision": "4",
+    "work_kind": "github.issue",
+    "created": 1793185800000,
+    "keys": [
+      "acme/shop#227"
+    ],
+    "links": [
+      {
+        "label": "Issue #227",
+        "url": "https://example.com/issues/227"
+      }
+    ],
+    "summary": "You've hit your session limit",
+    "hold": {
+      "reason": "Claude Code is at its usage limit until 15:11. It carries on by itself then.",
+      "at": 1793187600000,
+      "limit": true,
+      "resets": 1793200260000,
+      "account": "claude-plan",
+      "carry_on": [
+        {
+          "label": "Carry on with api",
+          "href": "/work/confirm?action=carry-on\u0026back=%2Fwork%3Fid%3Dw-limit\u0026binding=api\u0026id=w-limit"
+        },
+        {
+          "label": "Carry on with codex",
+          "href": "/work/confirm?action=carry-on\u0026back=%2Fwork%3Fid%3Dw-limit\u0026binding=codex\u0026id=w-limit"
+        }
+      ]
+    },
+    "acting": [],
+    "panels": [],
+    "extra": [],
+    "runs": [
+      {
+        "turn": 1,
+        "segment": 1,
+        "woke": "Issue assigned",
+        "type": "github.issue.assigned",
+        "a": 1793185802000,
+        "b": 1793187600000,
+        "tone": "muted",
+        "summary": "Stopped at the account's usage limit. It carries on once that lifts.",
+        "refused": true
+      }
+    ],
+    "request": {
+      "who": "Priya",
+      "text": "Trim the product feed"
+    },
+    "came": {},
+    "story": [
+      {
+        "kind": "run",
+        "at": 1793185802000,
+        "text": "Issue assigned",
+        "turn": 1,
+        "segment": 1
+      }
+    ],
+    "turns": [
+      {
+        "n": 1,
+        "id": "w-limit/1",
+        "state": "failed",
+        "binding": "agent",
+        "executor": "claude-code",
+        "cost": "$1.84",
+        "tokens": "9k out"
+      }
+    ],
+    "events": [],
+    "related": [],
+    "facts": {
+      "scope_name": "Shop",
+      "generation": "12",
+      "binding": "agent",
+      "executor": "claude-code",
+      "cost": "$1.84",
+      "reported": 1
+    }
+  }
+}

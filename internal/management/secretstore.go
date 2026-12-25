@@ -290,6 +290,13 @@ func (s *Server) putSecret(c *call, in *wirePutSecretRequest) (int, *wireStoredS
 	var err error
 	defer func() {
 		s.observeOperator(c, "operator.secret_stored", name, storeOf(in.Store), err)
+		// Work held at the old value's usage limit may start on this one.
+		if err == nil && s.o.Scheduler != nil {
+			s.o.Scheduler.RecheckLimitsNow()
+			if s.o.Nudge != nil {
+				s.o.Nudge()
+			}
+		}
 	}()
 	store, err := s.secretStore()
 	if err != nil {

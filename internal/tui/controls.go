@@ -449,7 +449,11 @@ func WorkContext(w *client.Work, waits []client.Wait) string {
 		fmt.Fprintf(&b, "  %-18s %s\n", "key", printable(k.Source+" "+k.ExternalID))
 	}
 	if w.Hold != nil {
-		fmt.Fprintf(&b, "  %-18s %s\n", "held", printable(strings.TrimSpace(w.Hold.Reason+" since "+w.Hold.At)))
+		held := strings.TrimSpace(w.Hold.Reason + " since " + w.Hold.At)
+		if w.Hold.Kind == client.HoldUsageLimit {
+			held = w.Hold.Reason
+		}
+		fmt.Fprintf(&b, "  %-18s %s\n", "held", printable(held))
 	}
 	for _, a := range w.Annotations {
 		fmt.Fprintf(&b, "  %-18s %s\n", printable(a.Name), printable(a.Value))

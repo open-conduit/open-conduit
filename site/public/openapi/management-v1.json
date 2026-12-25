@@ -1900,8 +1900,17 @@
       },
       "Hold": {
         "properties": {
+          "account": {
+            "type": "string"
+          },
           "at": {
             "type": "string"
+          },
+          "carry_on": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "event_id": {
             "type": "string"
@@ -1910,6 +1919,12 @@
             "type": "string"
           },
           "reason": {
+            "type": "string"
+          },
+          "resets_at": {
+            "type": "string"
+          },
+          "until": {
             "type": "string"
           }
         },

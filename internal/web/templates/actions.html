@@ -47,6 +47,7 @@ everyone else. */}}
   <ul class="consequences">
     {{- with $w.Hold}}<li><span>Removes the hold placed {{since (parseTime .At)}}{{with .Reason}}: “{{.}}”{{end}}.</span></li>{{else}}<li><span>This Work no longer waits for the started Work in its scope to catch up.</span></li>{{end}}
     <li><span>Queued input then starts normally, when an agent slot is free.</span></li>
+    {{- if $w.Hold}}{{if eq $w.Hold.Kind "usage_limit"}}<li><span>If the account is still at its usage limit, the Work is held again.</span></li>{{end}}{{end}}
   </ul>
   {{template "endpoint" .}}
   <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" (or (and $w.Hold "Keep holding") "Keep waiting"))}}<button class="btn btn-primary" autofocus>Release</button></footer>
@@ -98,6 +99,16 @@ everyone else. */}}
   <p class="quiet">The scope has no other binding to move it to. Add one to the configuration first.</p>
   <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Close")}}</footer>
   {{- end}}
+</form>
+{{- else if eq .Action "carry-on"}}
+<form method="post" action="/work/rebind">{{template "dialog-hidden" .}}<input type="hidden" name="binding" value="{{.CarryOn}}">
+  <ul class="consequences">
+    <li><span>Moves this Work to {{.CarryOn}}, which signs in with another account, and starts it with everything it was sent and hasn't dealt with.</span></li>
+    <li><span><strong>{{.CarryOn}} doesn't have the conversation so far.</strong></span></li>
+    <li><span>The Work stays with {{.CarryOn}} afterwards.</span></li>
+  </ul>
+  {{template "endpoint" .}}
+  <footer class="dialog-foot">{{template "dialog-dismiss" (dict "D" . "Label" "Keep waiting")}}<button class="btn btn-primary" autofocus>Carry on</button></footer>
 </form>
 {{- else if eq .Action "interrupt"}}
 <form method="post" action="/work/interrupt">{{template "dialog-hidden" .}}

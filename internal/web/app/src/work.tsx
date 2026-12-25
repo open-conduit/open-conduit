@@ -32,7 +32,15 @@ import {
   MessageBox,
   Story,
 } from "./story.tsx";
-import { ago, clock, count, long, spell, startingOn } from "./words.ts";
+import {
+  ago,
+  clock,
+  count,
+  limitReason,
+  long,
+  spell,
+  startingOn,
+} from "./words.ts";
 
 // The server's label, but what a decision or repair asks is on the page and a
 // completed Work's list is Finished.
@@ -196,6 +204,28 @@ function Now({ work, now }: { work: Detail; now: number }) {
           )}
           <Confirm item={{ label: "Hold", href: r.hold }} />
         </div>
+      </>
+    );
+  } else if (work.hold?.limit) {
+    const { account, carry_on = [] } = work.hold;
+    title = `Held: ${limitReason(work.hold, now)}`;
+    body = (
+      <>
+        <p className="muted">
+          {account && `It signs in with ${account}. `}
+          Events keep queueing.
+        </p>
+        <div className="row-gap">
+          {carry_on.map((c) => (
+            <Confirm key={c.label} item={c} className="btn" />
+          ))}
+          {work.primary && <Confirm item={work.primary} className="btn" />}
+        </div>
+        {carry_on.length > 0 && (
+          <p className="muted">
+            Another agent starts now, without the conversation so far.
+          </p>
+        )}
       </>
     );
   } else if (work.hold) {

@@ -237,6 +237,7 @@ type daemon struct {
 	resources     resourceState
 	instances     instanceState
 	executorState executorStateSweep
+	limitRecheck  limitRecheck
 	sandboxes     sandboxState
 	containers    containerState
 	// sites records the sites the host gave each resource type.
@@ -1116,6 +1117,7 @@ func (d *daemon) build(s *config.Snapshot, gen uint64) (*components, error) {
 		Resources: d.bindResources, Sandbox: d.bindSandbox, Container: d.bindContainer, Isolation: d.configs.Isolation, Signalled: d.containerSignalled, KeptExecutions: set.KeptExecutions, KeptFinished: keptFinished(set.KeptFinishedDays), Artifacts: d.artifacts,
 		AuthorizeAlias: d.authorizeAlias, AliasFilter: belt.DependencyFilter,
 		WorkKinds: kinds, Budgets: budgets(set.Budgets),
+		AccountKey: accountKey(d.cursorKey), InContainer: d.inContainer,
 	}); err != nil {
 		return nil, err
 	}
