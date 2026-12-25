@@ -1758,6 +1758,16 @@ type checksInput struct {
 	Repo   string `json:"repo,omitempty" doc:"the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one"`
 }
 
+// checkResult is a check as github.checks shows it: how it counts (State), and
+// for a finished check run what GitHub concluded, which tells a cancelled check
+// from a failed one and a skipped one from one that passed. The conclusion is
+// not in CheckRun because an observation's identity covers its payload: adding
+// it there would deliver every open PR's checks again.
+type checkResult struct {
+	CheckRun
+	Conclusion string `json:"conclusion,omitempty"`
+}
+
 func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any, error) {
 	var in checksInput
 	if err := decode(data, &in); err != nil {
@@ -1788,7 +1798,7 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]any{"pr": p.Number, "sha": p.Head.SHA, "state": "no checks", "runs": []CheckRun{}}
+	out := map[string]any{"pr": p.Number, "sha": p.Head.SHA, "state": "no checks", "runs": []checkResult{}}
 	if len(req.Names) > 0 || len(req.Refused) > 0 {
 		out["required"] = map[string]any{"names": nonNil(req.Names), "from": nonNil(req.From), "refused": req.Refused}
 	}
@@ -1833,7 +1843,18 @@ func (t *Tools) checks(ctx context.Context, b *bound, data json.RawMessage) (any
 		if len(cp.Missing) > 0 {
 			out["missing"] = cp.Missing
 		}
-		out["runs"] = cp.Runs
+		concluded := map[int64]string{}
+		for _, r := range runs {
+			concluded[r.ID] = r.Conclusion
+		}
+		results := make([]checkResult, len(cp.Runs))
+		for i, r := range cp.Runs {
+			results[i].CheckRun = r
+			if r.Kind == "run" {
+				results[i].Conclusion = concluded[r.ID]
+			}
+		}
+		out["runs"] = results
 		if cp.Preview != "" {
 			out["preview"] = cp.Preview
 		}
