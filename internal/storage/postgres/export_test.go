@@ -250,3 +250,7 @@ func TransactCounting(ctx context.Context, s *Store, g storage.Guard, fn func(tx
 		return fn(t, func() int { return n })
 	})
 }
+
+// QueryExecutionsStatement is QueryExecutions's statement for q, with its
+// arguments.
+func QueryExecutionsStatement(q storage.ExecutionQuery) (string, []any) { return queryExecutions(q) }

@@ -1050,6 +1050,9 @@ func (t *transaction) ListExecutions(work domain.ID) ([]domain.Execution, error)
 	}
 	return out, nil
 }
+func (t *transaction) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	return storage.ScanExecutions(t, q)
+}
 func (t *transaction) ReferencedArtifacts(ids []string) ([]string, error) {
 	return storage.ReferencedIn(sortedValues(t.data.Executions), ids)
 }

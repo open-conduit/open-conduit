@@ -15,24 +15,22 @@ func TestLazyPageBuildsOnlyThePage(t *testing.T) {
 	now := time.Unix(1000, 0)
 	s := &Server{o: Options{Now: func() time.Time { return now }, CursorKey: []byte("key")}}
 	var built []int
-	items := func() []lazyKeyed[int] {
-		var out []lazyKeyed[int]
+	items := func(yield func(lazyKeyed[int], error) bool) {
 		for i := range 10 {
-			out = append(out, lazyKeyed[int]{key: fmt.Sprintf("%020d/%d", i, i), build: func() (int, bool, error) {
+			if !yield(lazyKeyed[int]{key: fmt.Sprintf("%020d/%d", i, i), build: func() (int, bool, error) {
 				built = append(built, i)
 				return i, i%3 != 1, nil // 1, 4 and 7 drop out
-			}})
+			}}, nil) {
+				return
+			}
 		}
-		// The page sorts by key, whatever order the items come in.
-		slices.Reverse(out)
-		return out
 	}
 	bound := s.nowBound()
 	var got []int
 	q := listQuery{limit: 3}
 	for pages := 1; ; pages++ {
 		built = nil
-		out, err := lazyPage(s, "runs", q, bound, items())
+		out, err := lazyPage(s, "runs", q, bound, items)
 		if err != nil {
 			t.Fatal(err)
 		}

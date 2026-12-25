@@ -511,6 +511,45 @@ func (b unboundedWithinTx) QueryWorks(q storage.WorkQuery) ([]domain.Work, error
 	return b.Tx.QueryWorks(q)
 }
 
+// brokenExecutionQueries weakens one property of QueryExecutions: attempts of
+// one instant are put in reverse ID order latest first ("ties"), a state is
+// the one an attempt was created in ("state"), Within is ignored
+// ("within"), or a cursor takes in every attempt of its instant ("cursor").
+type brokenExecutionQueries struct {
+	storage.Store
+	weaken string
+}
+type brokenExecutionQueriesTx struct {
+	storage.Tx
+	weaken string
+}
+
+func (b brokenExecutionQueries) Transact(ctx context.Context, g storage.Guard, fn func(storage.Tx) error) error {
+	return b.Store.Transact(ctx, g, func(tx storage.Tx) error { return fn(brokenExecutionQueriesTx{tx, b.weaken}) })
+}
+func (b brokenExecutionQueriesTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	switch b.weaken {
+	case "ties":
+		if q.Order.Descending() && q.After == nil && q.Limit == 0 {
+			q.Order = storage.ExecutionCreated
+			all, err := b.Tx.QueryExecutions(q)
+			slices.Reverse(all)
+			return all, err
+		}
+	case "state":
+		if len(q.States) > 0 && !slices.Contains(q.States, domain.ExecutionPending) {
+			return []domain.Execution{}, nil
+		}
+	case "within":
+		q.Within = nil
+	case "cursor":
+		if q.After != nil {
+			q.After = &storage.ExecutionKey{At: q.After.At}
+		}
+	}
+	return b.Tx.QueryExecutions(q)
+}
+
 // forgetfulArtifacts publishes a finished attempt's stopped turn without
 // keeping the artifacts it held, as a store that overwrote the list might.
 type forgetfulArtifacts struct{ storage.Store }
@@ -1037,6 +1076,10 @@ func TestWeakenedBackendsAreRejected(t *testing.T) {
 		{"work_queries_select_order_page_and_count", "latest attempt is claude's", func() storage.Store { return anyAttemptExecutor{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "every Work by creation", func() storage.Store { return textTimes{reference.New()} }},
 		{"work_queries_select_order_page_and_count", "within scopes", func() storage.Store { return unboundedWithin{reference.New()} }},
+		{"execution_queries_select_order_and_page", "latest first, one instant's still by ID", func() storage.Store { return brokenExecutionQueries{reference.New(), "ties"} }},
+		{"execution_queries_select_order_and_page", "of the state attempts moved to", func() storage.Store { return brokenExecutionQueries{reference.New(), "state"} }},
+		{"execution_queries_select_order_and_page", "within scopes", func() storage.Store { return brokenExecutionQueries{reference.New(), "within"} }},
+		{"execution_queries_select_order_and_page", "the page after one of an instant", func() storage.Store { return brokenExecutionQueries{reference.New(), "cursor"} }},
 		{"view_reads_committed_state_alongside_writes", "view waited for a write", func() storage.Store { return serialView{reference.New()} }},
 		{"view_reads_committed_state_alongside_writes", "view write", func() storage.Store { return writingView{reference.New()} }},
 		{"finished_attempt_takes_its_stopped_turns_artifacts", "earlier", func() storage.Store { return forgetfulArtifacts{reference.New()} }},

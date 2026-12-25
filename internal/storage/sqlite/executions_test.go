@@ -1,0 +1,208 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/open-conduit/open-conduit/domain"
+	"github.com/open-conduit/open-conduit/storage"
+	modernsqlite "modernc.org/sqlite"
+)
+
+// indexRowsSeen counts the calls of the SQL function seen, which a test puts
+// first in a statement's conditions so that it runs on every row visited.
+var indexRowsSeen int
+
+func init() {
+	modernsqlite.MustRegisterScalarFunction("seen", 1, func(*modernsqlite.FunctionContext, []driver.Value) (driver.Value, error) {
+		indexRowsSeen++
+		return int64(1), nil
+	})
+}
+
+// seedAttempts writes 5000 attempts with SQL alone, four created in each
+// second, over 50 Work: a hundredth cancelled, two running and the rest
+// completed. The last Work is in scope small and the others in scope big.
+var seedAttempts = []string{
+	`INSERT INTO scopes VALUES ('big',NULL,'{}'),('small',NULL,'{}')`,
+	`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<49)
+		INSERT INTO works SELECT 'w'||i, CASE i WHEN 49 THEN 'small' ELSE 'big' END, NULL, CAST('{}' AS BLOB) FROM n`,
+	`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<4999),
+		x AS (SELECT i, printf('x%04d',i) AS id, 'w'||(i%50) AS work, CASE WHEN i IN (100,201) THEN 'running' WHEN i%100=7 THEN 'cancelled' ELSE 'completed' END AS state FROM n)
+		INSERT INTO executions SELECT id, work, i/50+1, state='running', CAST(json_object('ID',id,'WorkID',work,'Attempt',i/50+1,'State',state,'CreatedAt',strftime('%Y-%m-%dT%H:%M:%SZ',1767225600+i/4,'unixepoch')) AS BLOB) FROM x`,
+}
+
+// TestExecutionQueriesReadOnlyTheirPage: whatever a query selects by, it
+// visits the index rows of the page it returns, of each scope and state it
+// names, and no other of the 5000 attempts', but for the rest of the
+// instants it starts and ends in: the attempts before the cursor in its
+// instant, and latest first the last instant's, to put them in ID order.
+// Without the indexes the same statements visit every row, which is the
+// control.
+func TestExecutionQueriesReadOnlyTheirPage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range seedAttempts {
+		if _, err = db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visited := func(q storage.ExecutionQuery) (rows, seen int) {
+		t.Helper()
+		query, args := queryExecutions(q)
+		counted := strings.ReplaceAll(query, "WHERE 1", "WHERE seen(execution_id)")
+		if counted == query {
+			t.Fatalf("no condition to count rows by in %s", query)
+		}
+		indexRowsSeen = 0
+		found, err := db.Query(counted, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer found.Close()
+		for found.Next() {
+			rows++
+		}
+		if err = found.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return rows, indexRowsSeen
+	}
+	const limit = 51
+	middle := &storage.ExecutionKey{At: time.Unix(1767225600+600, 0), ID: "x2401"}
+	running := []domain.ExecutionState{domain.ExecutionRunning}
+	cancelled := []domain.ExecutionState{domain.ExecutionCancelled}
+	queries := []struct {
+		q     storage.ExecutionQuery
+		pages int // of each scope and state named
+		rows  int
+	}{
+		{storage.ExecutionQuery{}, 1, limit},
+		{storage.ExecutionQuery{After: middle}, 1, limit},
+		{storage.ExecutionQuery{States: running}, 1, 2},
+		{storage.ExecutionQuery{States: cancelled}, 1, 50},
+		{storage.ExecutionQuery{States: []domain.ExecutionState{domain.ExecutionHandoff}}, 1, 0},
+		{storage.ExecutionQuery{States: append(running, cancelled...)}, 2, limit},
+		{storage.ExecutionQuery{ScopeID: "small"}, 1, limit},
+		{storage.ExecutionQuery{ScopeID: "small", States: running}, 1, 0},
+		{storage.ExecutionQuery{Within: []domain.ID{"small", "big"}, After: middle}, 2, limit},
+		{storage.ExecutionQuery{Within: []domain.ID{"small", "big"}, States: cancelled}, 2, 50},
+	}
+	for _, order := range []storage.ExecutionOrder{storage.ExecutionCreated, storage.ExecutionCreatedDesc} {
+		for _, q := range queries {
+			q.q.Order, q.q.Limit = order, limit
+			rows, seen := visited(q.q)
+			if bound := q.pages * (limit + 2*4); rows != q.rows || seen > bound {
+				t.Errorf("%+v returned %d rows and visited %d, want %d and at most %d", q.q, rows, seen, q.rows, bound)
+			}
+		}
+	}
+	for _, index := range []string{"created", "state", "scope", "scope_state"} {
+		if _, err = db.Exec("DROP INDEX execution_index_" + index); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range queries {
+		q.q.Limit = limit
+		if _, seen := visited(q.q); seen < 5000 {
+			t.Errorf("control: with no index %+v visited %d rows, want every one", q.q, seen)
+		}
+	}
+}
+
+// TestExecutionIndexCoversEarlierAndForeignWrites: opening a store from
+// before the index fills it from the attempts recorded, and its triggers
+// keep it current for writes that never went through this binary's code (an
+// older binary's, here raw SQL).
+func TestExecutionIndexCoversEarlierAndForeignWrites(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "conduit.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	do := func(statements ...string) {
+		t.Helper()
+		for _, q := range statements {
+			if _, err := db.Exec(q); err != nil {
+				t.Fatal(q, err)
+			}
+		}
+	}
+	selected := func(label, want string, q storage.ExecutionQuery) {
+		t.Helper()
+		s, err := Open(ctx, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		var got []string
+		if err = s.View(ctx, func(tx storage.Tx) error {
+			xs, err := tx.QueryExecutions(q)
+			for _, x := range xs {
+				got = append(got, string(x.ID))
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(got, " ") != want {
+			t.Fatalf("%s: selected %q, want %q", label, got, want)
+		}
+	}
+	attempt := func(id, state, created string) string {
+		return `CAST('{"ID":"` + id + `","WorkID":"w","State":"` + state + `","CreatedAt":"` + created + `"}' AS BLOB)`
+	}
+	// A store from before the index: no table, no triggers, no backfill.
+	do(`DROP TRIGGER execution_index_insert`, `DROP TRIGGER execution_index_update`, `DROP TRIGGER execution_index_delete`,
+		`DROP TABLE execution_index`, `DELETE FROM metadata WHERE key='backfill_execution_index'`,
+		`INSERT INTO scopes VALUES ('s',NULL,'{}')`, `INSERT INTO works VALUES ('w','s',NULL,'{}')`,
+		`INSERT INTO executions VALUES ('x2','w',2,0,`+attempt("x2", "failed", "2026-12-25T10:00:00.5Z")+`)`,
+		// The same day's earlier instant, written five hours east.
+		`INSERT INTO executions VALUES ('x1','w',1,0,`+attempt("x1", "failed", "2026-12-25T14:00:00+05:00")+`)`)
+	failed := storage.ExecutionQuery{ScopeID: "s", States: []domain.ExecutionState{domain.ExecutionFailed}}
+	selected("backfilled", "x1 x2", failed)
+	do(`INSERT INTO executions VALUES ('x3','w',3,1,` + attempt("x3", "running", "2026-12-25T10:00:00.25Z") + `)`)
+	selected("a foreign insert", "x1 x3 x2", storage.ExecutionQuery{})
+	do(`UPDATE executions SET active=0,record=` + attempt("x3", "failed", "2026-12-25T10:00:00.25Z") + ` WHERE id='x3'`)
+	selected("a foreign change of state", "x1 x3 x2", failed)
+	do(`DELETE FROM executions WHERE id='x1'`)
+	selected("a foreign delete", "x3 x2", failed)
+	var indexed []string
+	rows, err := db.Query(`SELECT execution_id FROM execution_index ORDER BY execution_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		indexed = append(indexed, id)
+	}
+	if !slices.Equal(indexed, []string{"x2", "x3"}) {
+		t.Fatalf("the index holds %v after the delete", indexed)
+	}
+}

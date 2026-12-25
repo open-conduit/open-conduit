@@ -526,6 +526,9 @@ func (t snapshotTx) executions(keep func(executionEntry) bool) ([]domain.Executi
 func (t snapshotTx) ListExecutions(work domain.ID) ([]domain.Execution, error) {
 	return t.executions(func(x executionEntry) bool { return work == "" || x.work == work })
 }
+func (t snapshotTx) QueryExecutions(q storage.ExecutionQuery) ([]domain.Execution, error) {
+	return storage.ScanExecutions(t, q)
+}
 func (t snapshotTx) LiveExecutions() ([]domain.Execution, error) {
 	return t.executions(func(x executionEntry) bool { return x.active })
 }

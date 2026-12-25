@@ -748,34 +748,20 @@ func (s *Server) listExecutions(c *call) (int, *wireList[wireExecution], error) 
 	if err != nil {
 		return 0, nil, err
 	}
-	var items []keyed[wireExecution]
+	var out *wireList[wireExecution]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
-		items = nil
-		xs, e := tx.ListExecutions(domain.ID(q.filters["work_id"]))
-		if e != nil {
-			return e
-		}
-		scopes := map[domain.ID]domain.ID{}
-		for _, x := range xs {
-			scope, ok := scopes[x.WorkID]
-			if !ok {
-				w, e := tx.Work(x.WorkID)
-				if e != nil {
-					return e
-				}
-				scope, scopes[x.WorkID] = w.ScopeID, w.ScopeID
-			}
-			if !c.sees(scope) || !match(q, "scope_id", string(scope)) || !match(q, "state", string(x.State)) || !match(q, "work_id", string(x.WorkID)) {
-				continue
-			}
-			items = append(items, keyed[wireExecution]{createdKey(x.CreatedAt, x.ID), toExecution(x, scope)})
-		}
-		return nil
+		works := map[domain.ID]domain.Work{}
+		var e error
+		out, e = executionPage(s, tx, c, "executions", q, false, func(x domain.Execution) (wireExecution, bool, error) {
+			w, e := workOf(tx, works, x.WorkID)
+			return toExecution(x, w.ScopeID), true, e
+		})
+		return e
 	})
 	if err != nil {
 		return 0, nil, err
 	}
-	return 200, page(s, "executions", q, s.nowBound(), items), nil
+	return 200, out, nil
 }
 func (s *Server) getExecution(c *call) (int, *wireExecution, error) {
 	if err := noQuery(c); err != nil {
@@ -838,7 +824,7 @@ func (s *Server) listWaits(c *call) (int, *wireList[wireWait], error) {
 			// Its due time reads its timer: only for the page.
 			items = append(items, lazyKeyed[wireWait]{key: createdKey(wait.CreatedAt, wait.ID), build: func() (wireWait, bool, error) { return toWait(wait, waitDue(tx, wait)), true, nil }})
 		}
-		out, e = lazyPage(s, "waits", q, s.nowBound(), items)
+		out, e = lazyPage(s, "waits", q, s.nowBound(), inKeyOrder(items))
 		return e
 	})
 	if err != nil {

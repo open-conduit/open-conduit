@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
 	"github.com/open-conduit/open-conduit/extension"
@@ -234,60 +235,120 @@ func (s *Server) listRuns(c *call) (int, *wireList[wireRun], error) {
 	default:
 		return 0, nil, fail(400, "invalid_filter", "sort takes created, -created")
 	}
-	// Filter on what the execution and its Work record say, then build the
-	// full history record only for the runs the page returns: building one
-	// reads its attempt state, trigger, retry and retention records, which
-	// for every run would cost the whole history on every page. The
-	// executor is only in the attempt state, so that filter is checked as
-	// each run is built.
+	// Storage selects by state, scope and Work and pages; the filters it has
+	// no index for are checked on each attempt it returns, before the full
+	// history record is built, which reads the attempt's state, trigger,
+	// retry and retention records. The executor is only in the attempt
+	// state, so that filter is checked once the record is built.
 	var out *wireList[wireRun]
 	err = s.read(c.ctx, func(tx storage.Tx) error {
-		xs, e := tx.ListExecutions(domain.ID(q.filters["work_id"]))
-		if e != nil {
-			return e
-		}
 		works := map[domain.ID]domain.Work{}
-		var items []lazyKeyed[wireRun]
-		for _, x := range xs {
-			w, ok := works[x.WorkID]
-			if !ok {
-				if w, e = tx.Work(x.WorkID); e != nil {
-					return e
-				}
-				works[x.WorkID] = w
-			}
+		var e error
+		out, e = executionPage(s, tx, c, "runs", q, newest, func(x domain.Execution) (wireRun, bool, error) {
 			outcome := ""
 			if x.Outcome != nil {
 				outcome = string(x.Outcome.Kind)
 			}
-			if !c.sees(w.ScopeID) || !match(q, "scope_id", string(w.ScopeID)) || !match(q, "state", string(x.State)) || !match(q, "executor_binding", x.ExecutorBinding) || !match(q, "work_kind", w.Kind) || !match(q, "outcome", outcome) || !match(q, "work_id", string(x.WorkID)) {
-				continue
+			if !match(q, "executor_binding", x.ExecutorBinding) || !match(q, "outcome", outcome) {
+				return wireRun{}, false, nil
 			}
-			key := createdKey(x.CreatedAt, x.ID)
-			if newest {
-				key = fmt.Sprintf("%020d/%s", math.MaxInt64-x.CreatedAt.UnixNano(), x.ID)
-			}
-			items = append(items, lazyKeyed[wireRun]{key: key, build: func() (wireRun, bool, error) {
-				r, e := runtime.RunOfInTx(tx, x, works)
-				if e != nil {
+			if _, ok := q.filters["work_kind"]; ok {
+				w, e := workOf(tx, works, x.WorkID)
+				if e != nil || !match(q, "work_kind", w.Kind) {
 					return wireRun{}, false, e
 				}
-				return toRun(r), match(q, "executor", r.Executor), nil
-			}})
-		}
-		// Newest first has no "now" bound: an inverted key puts a run
-		// created after the first page before the cursor, so it is left out.
-		bound := s.nowBound()
-		if newest {
-			bound = "\xff"
-		}
-		out, e = lazyPage(s, "runs", q, bound, items)
+			}
+			r, e := runtime.RunOfInTx(tx, x, works)
+			if e != nil {
+				return wireRun{}, false, e
+			}
+			return toRun(r), match(q, "executor", r.Executor), nil
+		})
 		return e
 	})
 	if err != nil {
 		return 0, nil, err
 	}
 	return 200, out, nil
+}
+
+// workOf is the Work id, read once into works.
+func workOf(tx storage.Tx, works map[domain.ID]domain.Work, id domain.ID) (domain.Work, error) {
+	w, ok := works[id]
+	if !ok {
+		var err error
+		if w, err = tx.Work(id); err != nil {
+			return domain.Work{}, err
+		}
+		works[id] = w
+	}
+	return w, nil
+}
+
+// maxExecutionBatch is the most attempts executionPage reads from storage at
+// a time.
+const maxExecutionBatch = 500
+
+// executionPage is the page q asks for of the attempts c may see, each built
+// by build, which says whether the attempt belongs in the list by the
+// filters storage doesn't select by. Storage selects by the rest (scope_id,
+// work_id and state), orders and pages through its indexes, so the page costs
+// the attempts it returns and those build drops. newest lists the latest
+// first.
+func executionPage[T any](s *Server, tx storage.Tx, c *call, endpoint string, q listQuery, newest bool, build func(domain.Execution) (T, bool, error)) (*wireList[T], error) {
+	sq := storage.ExecutionQuery{WorkID: domain.ID(q.filters["work_id"]), ScopeID: domain.ID(q.filters["scope_id"]), Within: c.scopes(), Order: storage.ExecutionCreated, Limit: q.limit + 1}
+	if state, ok := q.filters["state"]; ok {
+		sq.States = []domain.ExecutionState{domain.ExecutionState(state)}
+	}
+	for _, name := range []string{"work_id", "scope_id"} {
+		if v, ok := q.filters[name]; ok && v == "" {
+			// An empty value, which storage reads as no filter, matches no
+			// attempt.
+			sq.Within = []domain.ID{}
+		}
+	}
+	key, bound := func(x domain.Execution) string { return createdKey(x.CreatedAt, x.ID) }, s.nowBound()
+	if newest {
+		// Newest first has no "now" bound: an inverted key puts a run
+		// created after the first page before the cursor, so it is left out.
+		sq.Order, bound = storage.ExecutionCreatedDesc, "\xff"
+		key = func(x domain.Execution) string {
+			return fmt.Sprintf("%020d/%s", math.MaxInt64-x.CreatedAt.UnixNano(), x.ID)
+		}
+	}
+	if q.cursor != nil {
+		// The position the cursor's last key stands for: key's inverse.
+		n, id, ok := strings.Cut(q.cursor.Last, "/")
+		at, err := strconv.ParseInt(n, 10, 64)
+		if !ok || err != nil {
+			return nil, fail(400, "invalid_cursor", "cursor is invalid")
+		}
+		if newest {
+			at = math.MaxInt64 - at
+		}
+		sq.After = &storage.ExecutionKey{At: time.Unix(0, at), ID: domain.ID(id)}
+	}
+	return lazyPage(s, endpoint, q, bound, func(yield func(lazyKeyed[T], error) bool) {
+		for {
+			xs, err := tx.QueryExecutions(sq)
+			if err != nil {
+				yield(lazyKeyed[T]{}, err)
+				return
+			}
+			for _, x := range xs {
+				if !yield(lazyKeyed[T]{key: key(x), build: func() (T, bool, error) { return build(x) }}, nil) {
+					return
+				}
+			}
+			if len(xs) < sq.Limit {
+				return
+			}
+			// The page wants more only when build drops attempts: read on
+			// in larger batches, as it may drop most.
+			last := storage.KeyOf(xs[len(xs)-1])
+			sq.After, sq.Limit = &last, min(2*sq.Limit, maxExecutionBatch)
+		}
+	})
 }
 
 func (s *Server) getRun(c *call) (int, *wireRun, error) {

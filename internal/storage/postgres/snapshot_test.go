@@ -319,11 +319,14 @@ func TestIntegrityCheckAsksTheServer(t *testing.T) {
 	testDSN(t)
 	ctx := context.Background()
 	for name, want := range map[string]struct{ damage, says string }{
-		"live_and_retired":   {`INSERT INTO event_tombstones SELECT id, source, delivery_id, sequence, convert_to(jsonb_set(convert_from(record, 'UTF8')::jsonb, '{Retired}', 'true')::text, 'UTF8') FROM events LIMIT 1`, "both live and retired"},
-		"foreign_key_gone":   {`ALTER TABLE works DROP CONSTRAINT works_scope_id_fkey`, "foreign keys"},
-		"timer_off_its_line": {`UPDATE timer_versions SET revision = revision + 5`, "isn't its version"},
-		"unique_index_gone":  {`DROP INDEX one_active_attempt`, "one_active_attempt is missing"},
-		"index_not_unique":   {`DO $$ BEGIN DROP INDEX one_active_attempt; CREATE INDEX one_active_attempt ON executions(work_id) WHERE active; END $$`, "one_active_attempt is missing"},
+		"live_and_retired":     {`INSERT INTO event_tombstones SELECT id, source, delivery_id, sequence, convert_to(jsonb_set(convert_from(record, 'UTF8')::jsonb, '{Retired}', 'true')::text, 'UTF8') FROM events LIMIT 1`, "both live and retired"},
+		"foreign_key_gone":     {`ALTER TABLE works DROP CONSTRAINT works_scope_id_fkey`, "foreign keys"},
+		"attempt_state_stale":  {`UPDATE executions SET state = 'failed'`, "the executions row attempt doesn't agree"},
+		"attempt_scope_stale":  {`UPDATE executions SET scope_id = 'elsewhere'`, "the executions row attempt doesn't agree"},
+		"attempt_time_missing": {`UPDATE executions SET created_at = NULL`, "the executions row attempt doesn't agree"},
+		"timer_off_its_line":   {`UPDATE timer_versions SET revision = revision + 5`, "isn't its version"},
+		"unique_index_gone":    {`DROP INDEX one_active_attempt`, "one_active_attempt is missing"},
+		"index_not_unique":     {`DO $$ BEGIN DROP INDEX one_active_attempt; CREATE INDEX one_active_attempt ON executions(work_id) WHERE active; END $$`, "one_active_attempt is missing"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			location := freshLocation(t)
@@ -342,6 +345,9 @@ func TestIntegrityCheckAsksTheServer(t *testing.T) {
 				}
 				e := domain.Event{ID: "e1", Type: "test.event", Source: "test", DeliveryID: "d1", OccurredAt: c.Now(), ReceivedAt: c.Now()}
 				if _, _, err := tx.AcceptEvent(e); err != nil {
+					return err
+				}
+				if err := tx.PutExecution(domain.Execution{ID: "attempt", WorkID: "work", ExecutorBinding: "run", Attempt: 1, State: domain.ExecutionPending, TriggerID: "e1"}, 0); err != nil {
 					return err
 				}
 				return tx.PutTimer(domain.Timer{ID: "timer", FireAt: c.Now().Add(time.Hour), Event: domain.Event{ID: "e2", Type: "test.event", Source: "test", DeliveryID: "d2"}}, 0)

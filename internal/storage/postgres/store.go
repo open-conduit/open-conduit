@@ -51,8 +51,10 @@ const SchemaVersion uint32 = 1
 // Format 1 is the store from before it was a registered backend, which
 // recorded no format and had no instance lease. Format 2 is the first
 // written under the instance lease. Format 3 adds an Event's TraceParent.
-// Format 4 adds its Revises. Format 5 adds a Work's Route.
-const RecordFormat uint32 = 5
+// Format 4 adds its Revises. Format 5 adds a Work's Route. Format 6 changes
+// no record: it keeps an attempt's scope, state and creation in columns
+// (executions.go), which an older binary's writes would leave behind.
+const RecordFormat uint32 = 6
 
 // minServerVersion is the oldest PostgreSQL the store runs on (13). It uses
 // nothing newer, and refuses an older server rather than run on one it was
@@ -425,7 +427,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		// Up to date: nothing is written.
 		return nil
 	}
-	if err = raise(ctx, tx, s.loc.schema, missing); err != nil {
+	if err = raise(ctx, tx, s.loc.schema, stored, missing); err != nil {
 		return err
 	}
 	return mapError(tx.Commit())
@@ -469,22 +471,30 @@ func create(ctx context.Context, tx *sql.Tx, schema string) error {
 	return nil
 }
 
-// raise brings older state up to date in tx: it takes the writer lock, so no
-// write is in flight, admits the change (no live holder; an expired one's
-// tenure ends), creates the derived objects missing and raises the record
-// format. The caller holds the schema's advisory lock and commits.
-func raise(ctx context.Context, tx *sql.Tx, schema string, missing []derivedObject) error {
+// raise brings older state, at the versions stored, up to date in tx: it
+// takes the writer lock, so no write is in flight, admits the change (no live
+// holder; an expired one's tenure ends), creates the derived objects missing,
+// fills the attempts' columns where no write has kept them and raises the
+// record format. The caller holds the schema's advisory lock and commits.
+func raise(ctx context.Context, tx *sql.Tx, schema string, stored storage.StoredVersion, missing []derivedObject) error {
 	if _, err := tx.ExecContext(ctx, "LOCK TABLE writer IN EXCLUSIVE MODE"); err != nil {
 		return mapError(err)
 	}
 	if err := admitUpgrade(ctx, tx, schema); err != nil {
 		return err
 	}
+	fill := stored.Records < executionColumnsFormat
 	for _, d := range missing {
 		for _, statement := range d.statements {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return fmt.Errorf("postgres: adding %s: %w", d.name, mapError(err))
 			}
+		}
+		fill = fill || d.name == executionsCreated.name
+	}
+	if fill {
+		if err := fillExecutions(ctx, tx); err != nil {
+			return fmt.Errorf("postgres: filling the attempts' columns: %w", err)
 		}
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO metadata(key,value) VALUES('record_format',$1)
@@ -640,6 +650,10 @@ var derived = []derivedObject{
 	index("events_unrouted_key", `events(key_source, key_id, sequence) WHERE NOT routed`),
 	index("events_unrouted_type", `events(type, sequence) WHERE NOT routed`),
 	index("executions_live", `executions(id) WHERE active`),
+	executionsCreated,
+	index("executions_state_created", `executions(state, created_at, id)`),
+	index("executions_scope_created", `executions(scope_id, created_at, id)`),
+	index("executions_scope_state_created", `executions(scope_id, state, created_at, id)`),
 	index("execution_artifacts_execution", `execution_artifacts(execution_id)`),
 	index("waits_work", `waits(work_id, id)`),
 	index("waits_active", `waits(id) WHERE active`),

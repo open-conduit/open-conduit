@@ -663,6 +663,20 @@ func (h holdsValidText) WorkFacets(q WorkQuery) (WorkFacets, error) {
 	return h.Tx.WorkFacets(q)
 }
 
+// QueryExecutions makes a query by text no attempt can carry select none, as
+// query does for Work.
+func (h holdsValidText) QueryExecutions(q ExecutionQuery) ([]domain.Execution, error) {
+	if q.After != nil && !validIDs(q.After.ID) {
+		return nil, ErrInvalid
+	}
+	states, within := only(q.States), only(q.Within)
+	if !validIDs(q.WorkID, q.ScopeID) || len(q.States) > 0 && len(states) == 0 {
+		return h.Tx.QueryExecutions(ExecutionQuery{Order: q.Order, Within: []domain.ID{}})
+	}
+	q.States, q.Within = states, within
+	return h.Tx.QueryExecutions(q)
+}
+
 func (h holdsValidText) Work(id domain.ID) (domain.Work, error) {
 	if !validIDs(id) {
 		return domain.Work{}, ErrNotFound

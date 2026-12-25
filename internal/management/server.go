@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -1464,7 +1465,7 @@ func page[T any](s *Server, endpoint string, q listQuery, bound string, items []
 	for i, it := range items {
 		lazy[i] = lazyKeyed[T]{key: it.key, build: func() (T, bool, error) { return it.item, true, nil }}
 	}
-	out, _ := lazyPage(s, endpoint, q, bound, lazy)
+	out, _ := lazyPage(s, endpoint, q, bound, inKeyOrder(lazy))
 	return out
 }
 
@@ -1475,17 +1476,35 @@ type lazyKeyed[T any] struct {
 	build func() (item T, ok bool, err error)
 }
 
-// lazyPage is page over items built on demand, so a page costs the items it
-// returns (and those build drops), not every item in the list.
-func lazyPage[T any](s *Server, endpoint string, q listQuery, bound string, items []lazyKeyed[T]) (*wireList[T], error) {
+// inKeyOrder is a list already read, in whatever order, as lazyPage takes it.
+func inKeyOrder[T any](items []lazyKeyed[T]) iter.Seq2[lazyKeyed[T], error] {
 	sort.Slice(items, func(i, j int) bool { return items[i].key < items[j].key })
+	return func(yield func(lazyKeyed[T], error) bool) {
+		for _, it := range items {
+			if !yield(it, nil) {
+				return
+			}
+		}
+	}
+}
+
+// lazyPage is page over items read and built on demand, in key order, so a
+// page costs the items it returns (and those build drops), not every item in
+// the list.
+func lazyPage[T any](s *Server, endpoint string, q listQuery, bound string, items iter.Seq2[lazyKeyed[T], error]) (*wireList[T], error) {
 	if q.cursor != nil {
 		bound = q.cursor.Bound
 	}
 	out := []T{}
 	next, last := "", ""
-	for _, it := range items {
-		if it.key > bound || q.cursor != nil && it.key <= q.cursor.Last {
+	for it, err := range items {
+		if err != nil {
+			return nil, err
+		}
+		if it.key > bound {
+			break
+		}
+		if q.cursor != nil && it.key <= q.cursor.Last {
 			continue
 		}
 		item, ok, err := it.build()

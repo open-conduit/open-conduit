@@ -299,7 +299,7 @@ func (p *prior) Raise(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err = raise(ctx, tx, p.loc.schema, missing); err != nil {
+	if err = raise(ctx, tx, p.loc.schema, p.stored, missing); err != nil {
 		return err
 	}
 	return mapError(tx.Commit())
@@ -361,7 +361,7 @@ func (b backend) Restore(ctx context.Context, snapshot, destination string, now 
 				return err
 			}
 			if t == nil {
-				return nil
+				return fillExecutions(ctx, tx)
 			}
 			if err = copyTable(ctx, conn, sc, t); err != nil {
 				return fmt.Errorf("postgres: restoring %s: %w", t.name, err)

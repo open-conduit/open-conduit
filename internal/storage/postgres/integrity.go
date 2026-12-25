@@ -70,6 +70,9 @@ func integrityCheck(ctx context.Context, db *sql.DB, schema string) error {
 	if err = crossCheck(ctx, tx); err != nil {
 		return fmt.Errorf("postgres: integrity check failed: %w", err)
 	}
+	if err = checkExecutions(ctx, tx, schema); err != nil {
+		return fmt.Errorf("postgres: integrity check failed: %w", err)
+	}
 	return nil
 }
 

@@ -346,6 +346,16 @@ func everyRead(tx storage.Tx, namespaces []string) (string, error) {
 			put(fmt.Sprintf("query/%s/%s", w.ID, order), page, err)
 		}
 	}
+	for _, x := range xs {
+		for _, order := range []storage.ExecutionOrder{storage.ExecutionCreated, storage.ExecutionCreatedDesc} {
+			w, err := tx.Work(x.WorkID)
+			if err != nil {
+				return "", err
+			}
+			page, err := tx.QueryExecutions(storage.ExecutionQuery{Order: order, States: []domain.ExecutionState{x.State}, ScopeID: w.ScopeID, Limit: 3})
+			put(fmt.Sprintf("execution_query/%s/%s", x.ID, order), page, err)
+		}
+	}
 	all := storage.WorkQuery{}
 	n, err := tx.CountWorks(all)
 	put("count", n, err)

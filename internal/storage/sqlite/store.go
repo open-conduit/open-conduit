@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -324,8 +325,8 @@ func admitUpgrade(ctx context.Context, conn *sql.Conn) error {
 	return mapError(err)
 }
 
-// derivedObject reads what a statement in indexes or workIndexes creates, or
-// drops once an index is no longer wanted.
+// derivedObject reads what a statement in indexes, workIndexes or
+// executionIndexes creates, or drops once an index is no longer wanted.
 var derivedObject = regexp.MustCompile(`^(CREATE|DROP) (?:UNIQUE )?(?:INDEX|TABLE|TRIGGER) IF (?:NOT )?EXISTS (\w+)`)
 
 // addDerived brings the database's derived objects up to date. A statement
@@ -355,7 +356,7 @@ func (s *Store) addDerived(ctx context.Context) error {
 	if err != nil {
 		return mapError(err)
 	}
-	for _, statement := range append(append([]string{}, indexes...), workIndexes...) {
+	for _, statement := range slices.Concat(indexes, workIndexes, executionIndexes) {
 		m := derivedObject.FindStringSubmatch(statement)
 		if m == nil {
 			return fmt.Errorf("derived statement names no object: %q", statement)
@@ -682,6 +683,8 @@ const (
 var rewrites = []struct{ key, statement string }{
 	// Attempts written before execution_artifacts and its triggers.
 	{"backfill_execution_artifacts", `INSERT OR IGNORE INTO execution_artifacts(artifact_id,execution_id) ` + executionRefs("executions", "executions, ")},
+	// Attempts written before execution_index and its triggers.
+	{"backfill_execution_index", `INSERT OR IGNORE INTO ` + indexExecution("executions", " FROM executions")},
 	// Turns were once declared under a source-named "<source>.status.v1"
 	// schema; the core now reads only domain.TurnSchema.
 	{"rewrite_turn_schema", `UPDATE executions SET record=CAST(json_set(CAST(record AS TEXT),'$.Outcome.Data.Schema','` + domain.TurnSchema + `') AS BLOB) ` +
