@@ -40,35 +40,32 @@ GitHub, Slack, schedules and introspection are integrations that plug in around 
 
 **[Read the docs at open-conduit.github.io/open-conduit](https://open-conduit.github.io/open-conduit/)**: install, a quick start, each workflow and how to operate it day to day.
 
-The quickest way in, on macOS or Linux, is to let Claude Code set it up with you:
+You need macOS or Linux, [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or the [Codex CLI](https://developers.openai.com/codex/cli) signed in, the GitHub CLI (`gh`) signed in, and a local clone of a GitHub repository with an open issue you'd like done. You don't need a GitHub App, a webhook, a tunnel, an API key or Docker.
+
+An agent runs on your machine as you, with no sandbox and without asking before each command, and what it does on GitHub goes out under your name. [Sandbox your agents](https://open-conduit.github.io/open-conduit/guides/sandboxes/) shows how to limit that.
 
 ```sh
 brew install open-conduit/tap/open-conduit
-open-conduit init --with claude
-```
-
-`init --with claude` opens a Claude Code session with Open Conduit's setup guide. Claude looks at your checkouts and logins, then asks which repositories to watch, how issues map to scopes and how the agent should run. It writes the config and validates it, and checks the result with `open-conduit doctor`. It never asks for a token in the chat: credentials stay as references to your `gh` login, keyring or environment. It ends with the commands to start the daemon, which you run yourself. You need [Claude Code](https://docs.anthropic.com/en/docs/claude-code) installed and signed in.
-
-To talk it through in the browser instead, start the daemon with no config (`open-conduit serve`), or add a setup scope to an existing one with `open-conduit init setup`, and open the Setup page of `open-conduit web`. A browser session looks around through named probes and proposes each config change for you to approve and apply; it never edits the config itself. See [Set it up in the browser](https://open-conduit.github.io/open-conduit/start/quick-start/#set-it-up-in-the-browser).
-
-Prefer to do it by hand? Write the scope, check it, start the daemon and check its credentials, then watch it in the terminal or the browser:
-
-```sh
-open-conduit init github --repo acme/web --checkout ~/Code/web
-open-conduit config check                            # validate the config offline
+open-conduit init github --repo acme/web --checkout ~/Code/web --require agent
 open-conduit service install                         # run the daemon in the background
-open-conduit doctor --check-secrets                  # every connection, credential and binding
-open-conduit tui                                     # watch and control runs
-open-conduit web                                     # the same in a browser, on open-conduit.localhost
+open-conduit doctor --check-secrets                  # check the GitHub login, the checkout and the agent's CLI
+open-conduit claim 12                                # start an agent on issue 12 now
+open-conduit tui                                     # watch it work
 ```
 
-The GitHub setup runs its agents with the Claude Code executor, and the GitHub CLI's (`gh`) login is its default credential. To run something else, point a binding at a shell command or at an executor from an extension. Release binaries, an install script and building from source are covered in [Install](https://open-conduit.github.io/open-conduit/start/install/).
+The agent works issue 12 on a branch of its own and opens a pull request. With `--require agent`, the only other issues it picks up are those you label `agent`; without it, the daemon starts an agent on every open issue the repository's owner, members or collaborators opened. Agents run on Claude Code; add `--executor codex` to `init github` for Codex. The [quick start](https://open-conduit.github.io/open-conduit/start/quick-start/) follows the same steps, with what you should see at each and what to do when nothing happens.
+
+Other ways in:
+
+- **Let an agent set it up with you.** `open-conduit init --with claude` (or `--with codex`) opens a session that looks at your checkouts and logins, asks what to watch, and writes and checks the config. It never asks for a token in the chat.
+- **Set it up in the browser.** Start the daemon with no config (`open-conduit serve`) and open the Setup page of `open-conduit web`. The assistant there proposes each change for you to approve ([more](https://open-conduit.github.io/open-conduit/start/quick-start/#set-it-up-in-the-browser)).
+- **Without Homebrew.** [Install](https://open-conduit.github.io/open-conduit/start/install/) covers release binaries, an install script and building from source.
 
 To see routing before you set anything up, [look around without credentials](https://open-conduit.github.io/open-conduit/start/quick-start/#look-around-without-credentials): a dry-run daemon and a sample event, no GitHub access needed.
 
 Where to go next:
 
-- [Quick start](https://open-conduit.github.io/open-conduit/start/quick-start/): set it up with Claude, in the browser or by hand, then start the daemon and check it.
+- [Quick start](https://open-conduit.github.io/open-conduit/start/quick-start/): from nothing to an agent working one issue you chose, then the other ways to set it up.
 - Workflows: [GitHub engineering](https://open-conduit.github.io/open-conduit/workflows/github/), [Linear and Jira](https://open-conduit.github.io/open-conduit/workflows/linear-jira/), [pull request review](https://open-conduit.github.io/open-conduit/workflows/review-bot/), [Slack support](https://open-conduit.github.io/open-conduit/workflows/slack/), [scheduled jobs](https://open-conduit.github.io/open-conduit/workflows/scheduled-jobs/) and [introspection](https://open-conduit.github.io/open-conduit/workflows/introspection/).
 - Running it for others: [a team on one server](https://open-conduit.github.io/open-conduit/guides/team/), [a cluster](https://open-conduit.github.io/open-conduit/guides/headless/) and [standbys on PostgreSQL](https://open-conduit.github.io/open-conduit/guides/postgres/).
 - [Extensions](https://open-conduit.github.io/open-conduit/reference/extensions/): add integrations and executors of your own.
