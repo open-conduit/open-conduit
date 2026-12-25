@@ -93,14 +93,18 @@ func NewSpec(scope, namespace string, j Job) Spec {
 // occurrence's instant, so a replayed firing or a repeated catch-up of the
 // same occurrence is deduplicated by acceptance.
 func (sp Spec) SlotEvent(s Slot, last string) domain.Event {
-	instant := s.At.UTC().Format(time.RFC3339)
 	at := s.At.UTC()
 	p := TriggerPayload{Job: sp.Job.Name, Kind: KindTimer, Trigger: sp.Job.Label(s), Slot: s.Name, At: &at, Spec: sp.Hash, Scope: sp.Scope, Last: last}
 	data, _ := json.Marshal(p)
-	return domain.Event{ID: domain.ID("schedule-" + digest(sp.Namespace, sp.Job.Name, instant)[:40]), Type: TypeSlot, Source: sp.Namespace,
-		DeliveryID: "slot/" + sp.Job.Name + "/" + instant, OccurredAt: at, ReceivedAt: at,
+	return domain.Event{ID: domain.ID("schedule-" + digest(sp.Namespace, sp.Job.Name, at.Format(time.RFC3339))[:40]), Type: TypeSlot, Source: sp.Namespace,
+		DeliveryID: slotDelivery(sp.Job.Name, at), OccurredAt: at, ReceivedAt: at,
 		CorrelationKey: &domain.CorrelationKey{Source: sp.Namespace, ExternalID: JobKey(sp.Job.Name)},
 		Data:           domain.Payload{Schema: SchemaTrigger, Data: data}}
+}
+
+// slotDelivery is the delivery identity of a job's occurrence at an instant.
+func slotDelivery(job string, at time.Time) string {
+	return "slot/" + job + "/" + at.UTC().Format(time.RFC3339)
 }
 
 // Timer is the job's recurrence timer armed for slot s.
@@ -163,21 +167,25 @@ func Recurrence(spec []byte, fired domain.Timer, now time.Time) (*domain.Event, 
 // Desired is the timer a job should have at now, given its current timer
 // (nil when it has none). changed is false when the current timer already
 // matches the job's timing; a nil timer with changed true means the job can
-// have no timer (its cron never fires) and the current one goes. Its timer
-// start rules:
+// have no timer (its cron never fires) and the current one goes. ran is
+// whether an edited job has run at the instant of its latest slot
+// (latestRan). Its timer start rules:
 //
 //   - A new timed job waits for its next slot rather than running a slot
 //     someone may already have run.
 //   - A new interval job runs at once.
 //   - An edited timing rearms: an interval job runs at once; a timed job runs
-//     its latest slot within six hours if that slot's name is not the one
-//     that ran last (the last slot is kept across a timer restart), else waits.
+//     its latest slot within six hours if that hasn't run, else waits. A
+//     slot has run if the job ran at its instant, even if the old timing
+//     named that instant otherwise or has run others since, or if its name
+//     is the one that ran last (kept across a timer restart), as for a
+//     wall-clock time the clocks repeat.
 //   - An entry moved to another scope takes its timers along: each keeps its
 //     next slot, and fires in the new scope.
 //
 // An unchanged timer is left alone across restarts, so a missed slot is
 // caught up by the timer's own firing.
-func Desired(scope, namespace string, j Job, now time.Time, current *domain.Timer) (timer *domain.Timer, spec []byte, changed bool) {
+func Desired(scope, namespace string, j Job, now time.Time, current *domain.Timer, ran bool) (timer *domain.Timer, spec []byte, changed bool) {
 	sp := NewSpec(scope, namespace, j)
 	spec, _ = json.Marshal(sp)
 	var last string
@@ -198,13 +206,12 @@ func Desired(scope, namespace string, j Job, now time.Time, current *domain.Time
 		t := sp.Timer(everySlot(now.Truncate(time.Second)), "")
 		return &t, spec, true
 	}
-	if current == nil {
-		if l, ok := Latest(j, now); ok {
-			last = l.Name
+	if l, ok := Latest(j, now); ok {
+		if current != nil && !ran && l.Name != last {
+			t := sp.Timer(l, last)
+			return &t, spec, true
 		}
-	} else if l, ok := Latest(j, now); ok && l.Name != last {
-		t := sp.Timer(l, last)
-		return &t, spec, true
+		last = l.Name
 	}
 	n, ok := Next(j, now, last)
 	if !ok {

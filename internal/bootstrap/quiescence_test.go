@@ -82,7 +82,7 @@ func armJob(t *testing.T, f conformance.RuntimeFixture, at time.Time) *runtime.T
 	}
 	at = at.UTC()
 	job := sc.Job{Name: "report", Cron: fmt.Sprintf("%d %d * * *", at.Minute(), at.Hour())}
-	timer, spec, changed := sc.Desired("routing-scope", "schedule/demo", job, f.Clock.Now(), nil)
+	timer, spec, changed := sc.Desired("routing-scope", "schedule/demo", job, f.Clock.Now(), nil, false)
 	if !changed || timer == nil {
 		t.Fatal("no timer")
 	}
