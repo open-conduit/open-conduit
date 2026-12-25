@@ -728,7 +728,8 @@ func (d *daemon) clearFinished(live map[domain.ID]bool) {
 // lapsed, with the attempt still running, is left for Poll's recovery to
 // adopt or, when its launch had started nothing, to relaunch, as is one a
 // newer epoch already holds; daemon shutdown likewise only stops, leaving
-// the detached process for the next daemon to adopt.
+// the detached process for the next daemon to adopt. A run recovery couldn't
+// adopt yet goes back to it the same way, a moment later (awaitAdoption).
 func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken string) {
 	key := attemptKey{a.Lease.ExecutionID, a.Lease.Epoch}
 	d.mu.Lock()
@@ -765,10 +766,17 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken 
 		defer stop()
 		if !a.Launched() {
 			launched, err := c.scheduler.Launch(ctx, a)
+			var pending *runtime.AdoptionPendingError
+			if errors.As(err, &pending) {
+				if err = d.awaitAdoption(ctx, c, a.Lease, pending, err, stop); err == nil {
+					return
+				}
+			}
 			if err != nil {
 				d.launchFailed(c, a, work, lost, err)
 				return
 			}
+			d.clear("poll", a.Lease.ExecutionID)
 			a = launched
 		}
 		d.wg.Add(1)
@@ -778,6 +786,33 @@ func (d *daemon) attend(c *components, a runtime.Attempt, work domain.ID, woken 
 		}()
 		d.observe(ctx, c, a, lost)
 	}()
+}
+
+// awaitAdoption keeps the lease of a run that couldn't be adopted yet until
+// its next try is due, so the run's toolbelt goes on answering it if that much
+// was looked up. Each try is a recovery of its own, claimed with the
+// components current by then: an extension that had not started, or a config
+// that has been put right, may be what it waits for. ctx is the attempt's
+// hold, which stop ends. It returns nil once the lease is released, else the
+// launch's err with what went wrong since: the attempt ended, or the release
+// failed, which only leaves the lease to lapse.
+func (d *daemon) awaitAdoption(ctx context.Context, c *components, ref domain.LeaseRef, pending *runtime.AdoptionPendingError, err error, stop func()) error {
+	if ctx.Err() == nil {
+		d.report("poll", ref.ExecutionID, pending.Missing, runtime.FailureCause(err))
+	}
+	//duty:adoption_retry
+	timer := time.NewTimer(pending.RetryAfter)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return errors.Join(err, context.Cause(ctx))
+	case <-timer.C:
+	}
+	stop()
+	if released := c.scheduler.Release(d.ctx, ref); released != nil {
+		return errors.Join(err, released)
+	}
+	return nil
 }
 
 // deadlineRetry is how long after a turn's deadline couldn't be applied it is
@@ -841,7 +876,12 @@ func (d *daemon) launchFailed(c *components, a runtime.Attempt, work domain.ID, 
 			return
 		}
 		d.log.Info("the attempt ended while it launched", "execution", string(a.Lease.ExecutionID), "epoch", a.Lease.Epoch)
-		if stopUncertain(errorCode(err)) {
+		// A run that was still to be adopted has been going all along.
+		unadopted := errors.Is(err, runtime.ErrAdoptionPending)
+		if unadopted {
+			d.clear("poll", a.Lease.ExecutionID)
+		}
+		if unadopted || stopUncertain(errorCode(err)) {
 			d.confirmStopped(d.ctx, c, a.Lease.ExecutionID, a.Lease.Epoch)
 		}
 		return

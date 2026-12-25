@@ -102,21 +102,31 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	}
 	checks = append(checks, storageCheck)
 
-	var expired, holds, retention, overBudget, atLimit []string
+	var expired, pending, holds, retention, overBudget, atLimit []string
 	parked := 0
 	// The rest only reads, so it runs as a View and never queues behind the
 	// daemon's writes. Its cost follows what is outstanding (live attempts,
 	// unconfirmed holds, unreleased retention), not the whole history.
 	err := storage.View(ctx, store, now, func(tx storage.Tx) error {
-		expired, holds, retention, overBudget, atLimit, parked = nil, nil, nil, nil, nil, 0
+		expired, pending, holds, retention, overBudget, atLimit, parked = nil, nil, nil, nil, nil, nil, 0
 		xs, err := heldCandidates(tx)
 		if err != nil {
 			return err
 		}
 		for _, x := range xs {
 			switch {
-			case x.State == domain.ExecutionRunning && !now.Before(x.Lease.ExpiresAt):
-				expired = append(expired, string(x.ID))
+			case x.State == domain.ExecutionRunning:
+				// One recovery couldn't adopt says what it is short of,
+				// whether its lease is held for the next try or not.
+				state, err := attemptState(tx, x.ID)
+				if err != nil && !errors.Is(err, storage.ErrNotFound) {
+					return err
+				}
+				if a := state.Adoption; err == nil && a != nil {
+					pending = append(pending, fmt.Sprintf("%s of work %s: %s; tried %d time(s) since %s", x.ID, x.WorkID, a.Missing, a.Tries, a.Since.UTC().Format(time.RFC3339)))
+				} else if !now.Before(x.Lease.ExpiresAt) {
+					expired = append(expired, string(x.ID))
+				}
 			case x.State == domain.ExecutionParked:
 				parked++
 			case x.State.Terminal():
@@ -128,11 +138,11 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 				}
 			}
 		}
-		pending, err := pendingRetention(tx)
+		releases, err := pendingRetention(tx)
 		if err != nil {
 			return err
 		}
-		for _, r := range pending {
+		for _, r := range releases {
 			retention = append(retention, string(r.ExecutionID))
 		}
 		held, err := tx.List(holdNamespace, "")
@@ -165,8 +175,18 @@ func Diagnose(ctx context.Context, store storage.Store, now time.Time, o DoctorO
 	if err != nil {
 		return append(checks, Check{Name: "executions", Status: CheckFail, Code: "storage_unavailable", Detail: "execution history could not be read"})
 	}
+	var recovery []string
+	code := "expired_leases"
 	if len(expired) > 0 {
-		checks = append(checks, Check{Name: "lease_recovery", Status: CheckWarn, Code: "expired_leases", Detail: fmt.Sprintf("%d running attempt(s) hold expired leases and await recovery", len(expired)), Items: limit(expired)})
+		recovery = append(recovery, fmt.Sprintf("%d running attempt(s) hold expired leases and await recovery", len(expired)))
+	} else {
+		code = "adoption_pending"
+	}
+	if len(pending) > 0 {
+		recovery = append(recovery, fmt.Sprintf("%d running attempt(s) can't be adopted until what each is short of can be looked up; that is tried again until the turn's time limit", len(pending)))
+	}
+	if len(recovery) > 0 {
+		checks = append(checks, Check{Name: "lease_recovery", Status: CheckWarn, Code: code, Detail: strings.Join(recovery, "; "), Items: limit(append(expired, pending...))})
 	} else {
 		checks = append(checks, Check{Name: "lease_recovery", Status: CheckOK, Code: "current", Detail: fmt.Sprintf("no expired leases; %d parked attempt(s)", parked)})
 	}

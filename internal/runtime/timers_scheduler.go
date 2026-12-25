@@ -222,7 +222,9 @@ func (s *Scheduler) ProcessExecutionTimeout(ctx context.Context, eventID domain.
 		if e == nil {
 			recovered, e = s.Launch(ctx, recovered)
 		}
-		if e != nil {
+		// Timing it out takes only the lease, which the recovery holds. The
+		// process it couldn't adopt is stopped as any ended attempt's is.
+		if e != nil && !errors.Is(e, ErrAdoptionPending) {
 			// Recovery may have atomically failed an unverifiable attempt. Its durable
 			// hold and retry policy remain authoritative; timeout cannot resurrect it.
 			if errors.Is(e, extension.ErrNotAdoptable) || errors.Is(e, ErrExecutorCall) {
@@ -424,6 +426,8 @@ func pollDiagnostic(err error) string {
 		return "not_eligible"
 	case errors.Is(err, extension.ErrUnsupported):
 		return "executor_unavailable"
+	case errors.Is(err, ErrAdoptionPending):
+		return "adoption_pending"
 	case errors.Is(err, extension.ErrNotAdoptable), errors.Is(err, ErrExecutorCall):
 		return "executor_recovery_failed"
 	}

@@ -63,6 +63,7 @@ Each has a `record_id`, which is the same when a record is sent again.
 | `work.created`, `work.transitioned` | Work, and its change of state. |
 | `execution.queued`, `.started`, `.resumed`, `.recovered` | An attempt created, then given to an executor. |
 | `execution.launch_phase`, `.launched` | Each step of a launch with its outcome and duration, and the launch itself. |
+| `execution.adoption_pending` | A recovery couldn't adopt a running process, with what was missing (`adoption.missing`) and how many tries have failed. |
 | `execution.parked`, `.completed`, `.failed`, `.waiting`, `.handoff`, `.cancelled` | How a turn ended, with its duration, trigger and usage. |
 | `execution.stop_confirmed` | The process is known to have stopped. |
 | `execution.retention_expired`, `.artifacts_dropped` | Content expired, or a result named content that had already gone. |
@@ -236,7 +237,7 @@ The core checks include:
 | Check | Reports |
 | --- | --- |
 | `storage` | Whether the store takes a write. |
-| `lease_recovery` | Attempts whose lease lapsed, waiting to be recovered. |
+| `lease_recovery` | Attempts whose lease lapsed, waiting to be recovered, and running ones that can't be [adopted](../execution-scheduling/#recovery-and-relaunch) yet, each with what couldn't be looked up. |
 | `resource_holds` | Ended attempts not known to have stopped, and the Work each blocks. |
 | `retention` | Expired attempts with something left to release. |
 | `routing` | Events unrouted for over ten minutes ([route failures](../routing-lifecycle/#route-failures)). |

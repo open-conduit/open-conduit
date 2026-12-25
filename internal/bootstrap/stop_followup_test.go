@@ -43,7 +43,7 @@ func (e *stoppingExecutor) stopped() []uint64 {
 }
 
 // TestUnconfirmedStopIsFollowedUp (#612): a recovery whose launch fails
-// after its claim (the toolbelt endpoint can't be served) leaves the
+// after its claim (the scope now requires isolation) leaves the
 // failed attempt unexcluded, the launch failure doesn't stop it, and the
 // superseded observer's stop at the old epoch confirms nothing. The
 // Work's next start is refused as resource_held, naming the held attempt.
@@ -61,26 +61,20 @@ func TestUnconfirmedStopIsFollowedUp(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			f, base := runtimetest.SchedulerFixture(t, runtimetest.Store(t, "direct"), runtimetest.Options(runtimetest.HandlerFunc(runtimetest.Decision), "queue"))
-			base.Caps.Toolbelt = extension.ToolbeltCLI
 			executor := &stoppingExecutor{Executor: base, refuse: refuse}
 			key := domain.CorrelationKey{Source: "fixture/account", ExternalID: "held"}
 			runtimetest.RequireAccept(t, f, "trigger/held", &key)
 			runtimetest.RequireRoute(t, f.Driver, "trigger/held")
 			work := domain.ID("work/held")
 
-			router := f.Driver.(*runtimetest.SchedulerDriver).Router
-			belt, err := runtime.NewToolbelt(f.Store, f.Clock.Now, router, runtime.ToolbeltOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			var endpointDown atomic.Bool
+			var isolated atomic.Bool
 			lease := time.Minute
-			o := runtime.SchedulerOptions{Owner: "daemon", LeaseDuration: lease, Generation: "fixture-generation", Executors: map[string]extension.Executor{"fixture": executor}, Toolbelt: belt,
-				ToolbeltEndpoints: func(context.Context, domain.ID, string) (string, string, error) {
-					if endpointDown.Load() {
-						return "", "", errors.New("socket unavailable")
+			o := runtime.SchedulerOptions{Owner: "daemon", LeaseDuration: lease, Generation: "fixture-generation", Executors: map[string]extension.Executor{"fixture": executor},
+				Isolation: func(context.Context, runtime.AttemptState) (domain.ID, error) {
+					if isolated.Load() {
+						return "eng", nil
 					}
-					return "unix:///fixture", "", nil
+					return "", nil
 				}}
 			s := runtimetest.NewScheduler(t, f, o)
 			timers, err := runtime.NewTimers(f.Store, f.Clock.Now, runtime.TimerOptions{})
@@ -117,9 +111,8 @@ func TestUnconfirmedStopIsFollowedUp(t *testing.T) {
 			execution := first.Lease.ExecutionID
 			f.Clock.Advance(2 * lease)
 
-			// Recovery claims it at a newer epoch, and its launch fails at
-			// the toolbelt.
-			endpointDown.Store(true)
+			// Recovery claims it at a newer epoch, and its launch is refused.
+			isolated.Store(true)
 			poll := pass()
 			if len(poll.Recovered) != 1 {
 				t.Fatalf("recovered %+v, want the lapsed attempt", poll.Recovered)
@@ -129,8 +122,8 @@ func TestUnconfirmedStopIsFollowedUp(t *testing.T) {
 				t.Fatalf("recovered at epoch %d, want above %d", recovered.Lease.Epoch, first.Lease.Epoch)
 			}
 			_, err = s.Launch(ctx, recovered)
-			if !errors.Is(err, extension.ErrUnauthorized) {
-				t.Fatalf("recovered launch: %v, want the toolbelt failure", err)
+			if !errors.Is(err, runtime.ErrIsolationRequired) {
+				t.Fatalf("recovered launch: %v, want the isolation refusal", err)
 			}
 			d.launchFailed(c, recovered, "", make(chan struct{}), err)
 			// The superseded observer gives up at its own epoch.
@@ -144,7 +137,7 @@ func TestUnconfirmedStopIsFollowedUp(t *testing.T) {
 			}
 
 			// The retry comes due, and the start is refused for the hold.
-			endpointDown.Store(false)
+			isolated.Store(false)
 			f.Clock.Advance(10 * time.Minute)
 			pass()
 			_, err = s.Claim(ctx, work)

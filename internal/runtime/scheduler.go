@@ -143,7 +143,9 @@ type SchedulerOptions struct {
 	LookupEnv func(string) (string, bool)
 	// Secrets resolves only the attempt's binding-selected secrets immediately
 	// before Run/Recover/Resume, outside coordination transactions. Values are
-	// never persisted; failure blocks this attempt with a safe diagnostic.
+	// never persisted; failure blocks this attempt with a safe diagnostic. As
+	// for every hook asked before Recover but Isolation, a failure there leaves
+	// the run to be recovered again (ErrAdoptionPending).
 	Secrets func(context.Context, AttemptState) (map[string]string, error)
 	// Served is the record of secret values the toolbelt served each
 	// execution (ToolbeltOptions.Served). When set, every attempt's result
@@ -338,6 +340,9 @@ type AttemptState struct {
 	// Account is what the current segment signed in with, as its executor
 	// told it, nil when it couldn't.
 	Account *extension.Account `json:",omitempty"`
+	// Adoption is why a recovery hasn't adopted the running attempt yet, nil
+	// once it has. One left on a finished attempt says it ended unadopted.
+	Adoption *PendingAdoption `json:",omitempty"`
 	// TurnTimeout is the open segment's time limit, pinned when it began:
 	// the binding's timeout_seconds, else the runtime default. Deadline is
 	// the segment's start plus it; recovery keeps both.
@@ -1878,6 +1883,14 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		}
 		return err
 	}
+	// unavailable ends a launch that couldn't look up what it is given. A
+	// recovery's run is already going, so it is left for another try.
+	unavailable := func(code, summary string, cause error) error {
+		if recovering {
+			return s.deferAdoption(ctx, attempt.Lease, code, cause)
+		}
+		return errors.Join(cause, s.fail(ctx, attempt.Lease, extension.Result{Outcome: domain.FailedOutcome(code, summary)}, true, nil))
+	}
 	var handle extension.RunHandle
 	var err error
 	if s.options.Toolbelt != nil && state.Capabilities.Toolbelt != "" && state.Capabilities.Toolbelt != extension.ToolbeltNone {
@@ -1885,14 +1898,12 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		token, issueErr := s.options.Toolbelt.issueForAttempt(ctx, attempt.Lease, state)
 		if issueErr != nil {
 			endToolbelt(issueErr)
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureToolbelt, "toolbelt authority unavailable")}
-			return attempt, errors.Join(extension.ErrUnauthorized, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureToolbelt, "toolbelt authority unavailable", extension.ErrUnauthorized)
 		}
 		endpoint, tokenFile, serveErr := s.options.ToolbeltEndpoints(ctx, state.ExecutionID, token)
 		endToolbelt(serveErr)
 		if serveErr != nil {
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureToolbelt, "toolbelt endpoint unavailable")}
-			return attempt, errors.Join(extension.ErrUnauthorized, serveErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureToolbelt, "toolbelt endpoint unavailable", errors.Join(extension.ErrUnauthorized, serveErr))
 		}
 		attempt.Request.Context.ToolbeltEndpoint, attempt.Request.Context.ToolbeltToken, attempt.Request.Context.ToolbeltTokenFile = endpoint, token, tokenFile
 		attempt.Request.Context.ToolbeltDir = s.options.ToolbeltDir
@@ -1903,8 +1914,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		var secrets map[string]string
 		secretErr := trail.phase("secrets", func() (e error) { secrets, e = s.options.Secrets(ctx, state); return e })
 		if secretErr != nil {
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureSecret, "secret resolution failed")}
-			return attempt, errors.Join(ErrSecretUnavailable, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureSecret, "secret resolution failed", ErrSecretUnavailable)
 		}
 		attempt.Request.Context.Secrets = secrets
 	}
@@ -1920,8 +1930,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 	if s.options.Resources != nil {
 		broker, resourceErr := s.options.Resources(ctx, state)
 		if resourceErr != nil {
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureResource, "resource provider unavailable")}
-			return attempt, errors.Join(ErrResourceUnavailable, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureResource, "resource provider unavailable", ErrResourceUnavailable)
 		}
 		attempt.Request.Context.Resources = broker
 	}
@@ -1955,8 +1964,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return e
 		})
 		if sandboxErr != nil {
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureSandbox, "sandbox unavailable")}
-			return attempt, errors.Join(extension.ErrSandboxUnavailable, sandboxErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureSandbox, "sandbox unavailable", errors.Join(extension.ErrSandboxUnavailable, sandboxErr))
 		}
 		attempt.Request.Context.Sandbox, attempt.Request.Context.Resources = sandbox, resources
 	}
@@ -1990,8 +1998,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 			return e
 		})
 		if containerErr != nil {
-			failure := extension.Result{Outcome: domain.FailedOutcome(domain.FailureContainer, "container unavailable")}
-			return attempt, errors.Join(extension.ErrSandboxUnavailable, containerErr, s.fail(ctx, attempt.Lease, failure, !recovering, nil))
+			return attempt, unavailable(domain.FailureContainer, "container unavailable", errors.Join(extension.ErrSandboxUnavailable, containerErr))
 		}
 		if c.Broker != nil {
 			attempt.Request.Context.Container, attempt.Request.Context.Resources, settle = c.Broker, c.Resources, c.Settle
@@ -2102,7 +2109,7 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		if refused != nil {
 			recordRefusal(&current, refused)
 		} else {
-			current.LaunchState = "running"
+			current.LaunchState, current.Adoption = "running", nil
 			// A launch that got a container ends the Work's run of refusals.
 			if pin := current.ContainerPin(); pin != nil {
 				current.CapacityRefusals, current.CapacityRetryAt = 0, nil
@@ -2176,7 +2183,8 @@ func (h *settledHandle) Wait(ctx context.Context) (extension.Result, error) {
 }
 
 // Recover claims a running attempt whose lease was lost and launches it
-// (ClaimRecovery, then Launch).
+// (ClaimRecovery, then Launch). ErrAdoptionPending leaves it running, to be
+// recovered again once the lease lapses or is released.
 func (s *Scheduler) Recover(ctx context.Context, id domain.ID) (Attempt, error) {
 	attempt, err := s.claimRecovery(ctx, id, true)
 	if err != nil {
@@ -2252,8 +2260,9 @@ func (s *Scheduler) claimRecovery(ctx context.Context, id domain.ID, mayRelaunch
 		// A segment is lease-held time, measured as the deadline budget
 		// measures it: recovery keeps the deadline, so the lost-lease gap
 		// stays in the segment it interrupted. The split only marks where a
-		// new owner took over.
-		if n := len(current.Segments); n > 0 && current.Segments[n-1].EndedAt == nil {
+		// new owner took over, so another try at a recovery that adopted
+		// nothing (Adoption) goes on in the segment the first one began.
+		if n := len(current.Segments); n > 0 && current.Segments[n-1].EndedAt == nil && current.Adoption == nil {
 			now := s.now()
 			pin, container := current.Segments[n-1].Sandbox, current.Segments[n-1].Container
 			current.endSegment(now, false)
@@ -2416,7 +2425,8 @@ func (s *Scheduler) fail(ctx context.Context, ref domain.LeaseRef, result extens
 			return err
 		}
 		state.Excluded = excluded
-		state.LaunchState = "failed"
+		// Whatever failed it came after its lookups.
+		state.LaunchState, state.Adoption = "failed", nil
 		state.Result, state.landedAt = &result, s.now()
 		state.turnOutput(result)
 		if err = putAttemptState(tx, state); err != nil {
