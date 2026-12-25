@@ -205,8 +205,8 @@ Two rules prevent that, for threads no Work here owns:
 - **A thread is claimed only if it began after its channel's start point.**
   By default (`claim_from` `registration`) that is when this daemon first registered the channel, and a restart, config change or restore never moves it.
   `all` claims threads of any age, and an RFC 3339 time claims from then.
-  A channel added to a running entry is registered at the apply, so by default a message written just before it starts nothing, even if it is delivered again.
-  With a time, it does.
+  A channel added to a running entry is registered at the apply.
+  If a message was refused there (421) in the five minutes before, the start point is when that message was written, so it starts a conversation once it is delivered again or a scan finds it.
 - **A thread with a reply by Work this daemon has no record of is never claimed**, whatever `claim_from` says, because another daemon owned it.
   Reconcile finds these and records them before it passes the thread on.
 

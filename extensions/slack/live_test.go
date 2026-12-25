@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +27,8 @@ type liveStore struct {
 	storage.Store
 	kv      map[string][]byte
 	failing bool
+	// during, if set, runs once in the next transaction.
+	during func()
 }
 
 type liveTx struct{ recordsTx }
@@ -31,6 +36,10 @@ type liveTx struct{ recordsTx }
 func (s *liveStore) Transact(_ context.Context, _ storage.Guard, fn func(storage.Tx) error) error {
 	if s.failing {
 		return errors.New("database is locked")
+	}
+	if during := s.during; during != nil {
+		s.during = nil
+		defer during()
 	}
 	return fn(liveTx{recordsTx{kv: s.kv}})
 }
@@ -52,8 +61,9 @@ func newLiveEntry(t *testing.T) *liveEntry {
 	t.Cleanup(l.x.Stop)
 	if err := l.x.Start(context.Background(), inproc.Host{Store: l.store, Now: l.fake.Now, Report: func(c string) { l.code = c },
 		Secrets: func(context.Context, domain.ID, string, []string) (map[string]string, error) {
-			return map[string]string{slack.SecretBotToken: "xoxb-test"}, nil
-		}}); err != nil {
+			return map[string]string{slack.SecretBotToken: "xoxb-test", slack.SecretSigning: "signing"}, nil
+		},
+		Deliver: func(context.Context, string, extension.Delivery) error { return nil }}); err != nil {
 		t.Fatal(err)
 	}
 	return l
@@ -212,5 +222,116 @@ func TestRouteTakesNothingInAChannelNoLongerWatched(t *testing.T) {
 		if d := match(t, sc, e, w); d.Match || !strings.Contains(d.Reason, "no longer watches channel "+chanA) {
 			t.Errorf("%s, once taken away: %+v", name, d)
 		}
+	}
+}
+
+// configureHTTP applies an entry per connection, each on its connection's
+// Request URL and claiming from its channels' own start points.
+func (l *liveEntry) configureHTTP(channels map[string][]string) {
+	var p protocol.ConfigureParams
+	for conn, chans := range channels {
+		list, _ := json.Marshal(chans)
+		p.Entries = append(p.Entries, protocol.ConfigEntry{ScopeID: scope, Type: slack.Type, Name: conn,
+			Connection: &protocol.ConnectionEntry{ID: conn, Type: slack.Type, Config: json.RawMessage(`{"api_url":"` + l.fake.URL + `"}`), Secrets: []string{slack.SecretBotToken, slack.SecretSigning}},
+			Config:     json.RawMessage(`{"namespace":"slack/` + conn + `","scope":"` + scope + `","team":"` + team + `","receiver":"http","channels":` + string(list) + `}`)})
+	}
+	l.x.Configure(context.Background(), p)
+}
+
+// push sends a callback to conn's Request URL, for the answer it gets.
+func (l *liveEntry) push(conn string, body []byte) int {
+	r := httptest.NewRequest(http.MethodPost, "/slack/"+conn, strings.NewReader(string(body)))
+	r.Header = slacktest.Headers("signing", body, l.fake.Now())
+	w := httptest.NewRecorder()
+	l.x.Webhook(conn).ServeHTTP(w, r)
+	return w.Code
+}
+
+// start is the recorded start point of conn's channel.
+func (l *liveEntry) start(t *testing.T, conn, channel string) time.Time {
+	t.Helper()
+	var rec struct{ At time.Time }
+	for k, v := range l.store.kv {
+		if strings.HasPrefix(k, slack.ClaimNamespace+"|start/") && strings.Contains(k, conn) && strings.HasSuffix(k, "/"+channel) && json.Unmarshal(v, &rec) == nil {
+			return rec.At
+		}
+	}
+	t.Fatalf("no start point for %s in %v", channel, l.store.kv)
+	return time.Time{}
+}
+
+// An added channel starts no later than the earliest message this daemon
+// refused there while its request could still be delivered again, so that
+// message is claimed (#1351). Anything older is history, and so is a message
+// that wasn't this entry's to refuse.
+func TestAnAddedChannelStartsAtAMessageJustRefused(t *testing.T) {
+	l := newLiveEntry(t)
+	l.configureHTTP(map[string][]string{"app": {"C0A"}, "other": {"C0A"}})
+	refuse := func(conn string, body []byte) {
+		t.Helper()
+		if code := l.push(conn, body); code != http.StatusMisdirectedRequest {
+			t.Fatalf("answered %d for a channel no entry watches", code)
+		}
+	}
+	say := func(conn, channel string) (written time.Time) {
+		t.Helper()
+		ts := l.fake.Post(channel, alice, "can you help?")
+		refuse(conn, l.fake.MessageEvent(channel, ts))
+		written, _ = slack.TSTime(ts)
+		return written
+	}
+	stale := l.fake.Post("C0B", alice, "an old one")
+	l.fake.Advance(slack.MaxSkew)
+	say("app", "C0B") // refused in time for the first apply below, not the second
+	say("app", "C0D")
+	refuse("app", l.fake.MessageEvent("C0B", stale)) // held, and only now delivered
+	l.fake.Advance(slack.MaxSkew - time.Minute)
+	want := say("app", "C0B")
+	first := l.fake.Now()
+	l.fake.Advance(2 * time.Minute)
+	say("app", "C0B")
+	refuse("app", []byte(strings.Replace(string(l.fake.MessageEvent("C0C", l.fake.Post("C0C", alice, "elsewhere"))), team, "T0OTHER", 1)))
+	say("other", "C0C")
+	edited := l.fake.Post("C0E", alice, "befor")
+	l.fake.Edit("C0E", edited, "before")
+	refuse("app", l.fake.ChangedEvent("C0E", edited))
+	l.fake.Advance(time.Minute)
+
+	l.configureHTTP(map[string][]string{"app": {"C0A", "C0B", "C0C", "C0D", "C0E"}, "other": {"C0A"}})
+	if got := l.start(t, "app", "C0B"); !got.Equal(want) {
+		t.Errorf("start point %s, want the message refused %s before the apply", got, l.fake.Now().Sub(first))
+	}
+	for ch, why := range map[string]string{"C0C": "messages for another workspace and another app", "C0D": "a message too old to be delivered again", "C0E": "an edit"} {
+		if got := l.start(t, "app", ch); !got.Equal(l.fake.Now()) {
+			t.Errorf("%s moved the start point to %s, %s before the apply", why, got, l.fake.Now().Sub(got))
+		}
+	}
+	// Once recorded it stays, whatever is refused while the channel is away.
+	l.configureHTTP(map[string][]string{"app": {"C0A"}, "other": {"C0A"}})
+	l.fake.Advance(time.Hour)
+	say("app", "C0B")
+	l.configureHTTP(map[string][]string{"app": {"C0A", "C0B"}, "other": {"C0A"}})
+	if got := l.start(t, "app", "C0B"); !got.Equal(want) {
+		t.Errorf("the start point moved to %s when the channel came back", got)
+	}
+}
+
+// A callback that arrives while its channel is being added waits for it. It
+// can't be refused then, because the start point is already settled without
+// it: delivered again, it would be history.
+func TestNoMessageIsRefusedWhileItsChannelIsAdded(t *testing.T) {
+	l := newLiveEntry(t)
+	l.configureHTTP(map[string][]string{"app": {"C0A"}})
+	body := l.fake.MessageEvent("C0B", l.fake.Post("C0B", alice, "can you help?"))
+	answered := make(chan int, 1)
+	l.store.during = func() {
+		go func() { answered <- l.push("app", body) }()
+		for range 10000 { // time enough for an answer that doesn't wait
+			runtime.Gosched()
+		}
+	}
+	l.configureHTTP(map[string][]string{"app": {"C0A", "C0B"}})
+	if code := <-answered; code != http.StatusOK {
+		t.Fatalf("answered %d while the channel was being added", code)
 	}
 }

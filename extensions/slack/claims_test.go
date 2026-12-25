@@ -209,7 +209,7 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	tx := &kvTx{kv: map[string][]byte{}, works: []domain.Work{{ID: "w", CreatedAt: earlier,
 		CorrelationKeys: []domain.CorrelationKey{{Source: ns, ExternalID: slack.ThreadKey(chanA, slack.TS(earlier))}}}}}
 	b := slack.NewBook()
-	if reg, err := slack.Register(tx, ns, []string{chanA, chanB}, first); err != nil {
+	if reg, err := slack.Register(tx, ns, []string{chanA, chanB}, nil, first); err != nil {
 		t.Fatal(err)
 	} else {
 		b.Load(reg)
@@ -224,7 +224,7 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted := slack.NewBook()
-	if reg, err := slack.Register(tx, ns, []string{chanB}, first.Add(time.Hour)); err != nil {
+	if reg, err := slack.Register(tx, ns, []string{chanB}, nil, first.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	} else {
 		restarted.Load(reg)
@@ -235,7 +235,7 @@ func TestStartPointsAreRecordedOnce(t *testing.T) {
 	if !restarted.Foreign(ns, chanB, "1794597426.185892") || restarted.ForeignCount(ns, chanB) != 1 {
 		t.Fatal("a restart lost the marked thread")
 	}
-	if reg, err := slack.Register(tx, ns, []string{slack.DirectStart}, first.Add(time.Minute)); err != nil {
+	if reg, err := slack.Register(tx, ns, []string{slack.DirectStart}, nil, first.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	} else {
 		b.Load(reg)

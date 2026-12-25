@@ -79,7 +79,12 @@ type Extension struct {
 	codes   map[string]string
 	// unmatched is by route ("slack/<connection>" or an entry's name).
 	unmatched map[string]*unmatched
-	sockets   sync.WaitGroup
+	// refused are the messages refused lately because no entry watched
+	// their channel (refusedStarts), oldest first. changing keeps a callback
+	// from being refused while follow adds its channel.
+	refused  []turnedAway
+	changing sync.RWMutex
+	sockets  sync.WaitGroup
 	// presses are the button presses taken over HTTP, each acted on
 	// detached from its request (pressing counts them, up to maxPresses).
 	presses  sync.WaitGroup
@@ -355,7 +360,7 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 	if err != nil {
 		return err
 	}
-	if err := x.recordStarts(ctx, settings); err != nil {
+	if err := x.recordStarts(ctx, settings, entryName(e), conn); err != nil {
 		return err
 	}
 	s := &source{name: entryName(e), scope: scope, settings: projector.settings, client: client, projector: projector,
@@ -380,15 +385,17 @@ func (x *Extension) add(ctx context.Context, e protocol.ConfigEntry, settings Se
 
 // recordStarts records the start point of each of the entry's channels the
 // first time this daemon registers it, before its source ingests anything
-// there, so the route reads it for every Event of the channel.
-func (x *Extension) recordStarts(ctx context.Context, settings Settings) error {
+// there, so the route reads it for every Event of the channel. name and conn
+// are the entry's registration name and its connection.
+func (x *Extension) recordStarts(ctx context.Context, settings Settings, name, conn string) error {
 	if x.h.Store == nil {
 		return codeError("slack_state_unavailable")
 	}
+	refused := x.refusedStarts(settings, name, conn)
 	var reg Registration
 	if err := x.h.Store.Transact(ctx, storage.Guard{Now: x.now()}, func(tx storage.Tx) error {
 		var err error
-		reg, err = Register(tx, settings.Namespace, settings.StartChannels(), x.now())
+		reg, err = Register(tx, settings.Namespace, settings.StartChannels(), refused, x.now())
 		return err
 	}); err != nil {
 		return codeError("slack_state_unavailable")
@@ -578,15 +585,11 @@ func (x *Extension) eventsWebhook(path string) http.Handler {
 		if s.name == Type+"/"+path && s.settings.get().Receiver == ReceiverHTTP && s.settings.get().SigningSecret != "" {
 			src := s
 			route := func(ctx context.Context, d extension.Delivery) (Routed, error) {
-				team, channel, err := Target(d)
-				if err != nil {
+				to, err := x.entriesFor(src.name, []*source{src}, d)
+				if err != nil || len(to) == 0 {
 					return Routed{}, err
 				}
-				if !src.ingress.For(team, channel) {
-					x.recordUnmatched(src.name, team, channel)
-					return Routed{}, nil
-				}
-				return x.deliver(ctx, []*source{src}, d)
+				return x.deliver(ctx, to, d)
 			}
 			return RoutedHandler(x.signingSecret(src), route, x.now)
 		}
@@ -662,23 +665,35 @@ func (x *Extension) connectionWebhook(conn string) http.Handler {
 		return values[SecretSigning], nil
 	}
 	route := func(ctx context.Context, d extension.Delivery) (Routed, error) {
-		team, channel, err := Target(d)
-		if err != nil {
+		to, err := x.entriesFor(Type+"/"+conn, sources, d)
+		if err != nil || len(to) == 0 {
 			return Routed{}, err
-		}
-		var to []*source
-		for _, s := range sources {
-			if s.ingress.For(team, channel) {
-				to = append(to, s)
-			}
-		}
-		if len(to) == 0 {
-			x.recordUnmatched(Type+"/"+conn, team, channel)
-			return Routed{}, nil
 		}
 		return x.deliver(ctx, to, d)
 	}
 	return RoutedHandler(secret, route, x.now)
+}
+
+// entriesFor are those of sources, the entries route serves, that a verified
+// callback is for. One for none is refused, and recorded.
+func (x *Extension) entriesFor(route string, sources []*source, d extension.Delivery) ([]*source, error) {
+	team, channel, err := Target(d)
+	if err != nil {
+		return nil, err
+	}
+	x.changing.RLock()
+	defer x.changing.RUnlock()
+	var to []*source
+	for _, s := range sources {
+		if s.ingress.For(team, channel) {
+			to = append(to, s)
+		}
+	}
+	if len(to) == 0 {
+		x.recordUnmatched(route, team, channel)
+		x.recordRefused(route, team, channel, d)
+	}
+	return to, nil
 }
 
 // maxPresses bounds the presses taken over HTTP being acted on at once; a

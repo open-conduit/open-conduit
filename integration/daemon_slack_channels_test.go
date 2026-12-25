@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/extensions/slack"
 	"github.com/open-conduit/open-conduit/extensions/slack/slacktest"
 )
 
@@ -185,7 +186,16 @@ func TestDaemonSlackFollowsItsChannels(t *testing.T) {
 		return err == nil
 	})
 	early, refused := say("support", "C0NEW", "", "You're invited: can you help?", http.StatusMisdirectedRequest)
-	old, history := say("ops", "C0LATE", "", "Asked before the channel was added", http.StatusMisdirectedRequest)
+	// The ops entry has no claim_from, so what it claims in the channel turns
+	// on when it was written: one that long before the apply is history,
+	// though it was delivered, and refused, only now.
+	fake.SetClock(time.Now().Add(-2 * slack.MaxSkew))
+	old := fake.Post("C0LATE", "UALICE", "Asked long before the channel was added")
+	history := fake.MessageEvent("C0LATE", old)
+	if code := push("ops", history); code != http.StatusMisdirectedRequest {
+		t.Fatalf("a message from before the channel was added: %d", code)
+	}
+	invited, asked := say("ops", "C0LATE", "", "You're invited: can you help?", http.StatusMisdirectedRequest)
 	first := starts()
 	if len(first) != 1 {
 		t.Fatalf("the ops entry's start points before the apply: %v", first)
@@ -268,18 +278,23 @@ func TestDaemonSlackFollowsItsChannels(t *testing.T) {
 		}
 	})
 	t.Run("start points", func(t *testing.T) {
-		// Its first registration is the added channel's start point, so what
-		// was said there before is history, as after a restart.
-		if code := push("ops", history); code != http.StatusOK {
-			t.Fatalf("the earlier message, delivered again: %d", code)
+		// The added channel's is the message refused there just before the
+		// apply, so that is claimed when it is delivered again, by default
+		// too. What was said there before it is history, as after a restart.
+		for _, body := range [][]byte{history, asked} {
+			if code := push("ops", body); code != http.StatusOK {
+				t.Fatalf("a refused message, delivered again: %d", code)
+			}
 		}
+		answered("C0LATE", invited, 1)
 		fresh, _ := say("ops", "C0LATE", "", "Asked since", http.StatusOK)
 		answered("C0LATE", fresh, 1)
-		if n := len(works("ops")); n != 1 || len(fake.AgentReplies("C0LATE", old)) != 0 {
-			t.Errorf("%d Work in the ops scope, want the later message's alone", n)
+		if n := len(works("ops")); n != 2 || len(fake.AgentReplies("C0LATE", old)) != 0 {
+			t.Errorf("%d Work in the ops scope, want the refused message's and the later one's", n)
 		}
-		if now := starts(); len(now) != 2 || now[0] != first[0] {
-			t.Errorf("start points %v after the apply, want %s and the added channel's own", now, first[0])
+		at, _ := slack.TSTime(invited)
+		if now := starts(); len(now) != 2 || now[0] != first[0] || now[1] != at.Format(time.RFC3339) {
+			t.Errorf("start points %v after the apply, want %s and the refused message's %s", now, first[0], at.Format(time.RFC3339))
 		}
 	})
 	if c, items := doctor("slack"); c.Code != "ok" || reported() {
