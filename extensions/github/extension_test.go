@@ -93,7 +93,7 @@ func TestExtensionDoctor(t *testing.T) {
 
 	c = deep(context.Background())
 	items = strings.Join(c.Items, "\n")
-	for _, want := range []string{"github/w: pull=true push=true admin=false", "github/w: binding connection reviewer: authenticated", "github/w: binding connection stranger: credential_rejected"} {
+	for _, want := range []string{"github/w: pull=true push=true admin=false", "github/w: binding connection reviewer: authenticated", "github/w: binding connection stranger: credential_rejected: GitHub refused the credential"} {
 		if !strings.Contains(items, want) {
 			t.Fatalf("deep: missing %q in %+v", want, c)
 		}
@@ -104,7 +104,7 @@ func TestExtensionDoctor(t *testing.T) {
 
 	// The entry's own connection unavailable is reported, not skipped.
 	x.Configure(context.Background(), protocol.ConfigureParams{})
-	if c := deep(context.Background()); c.Code != "credential_unavailable" || len(c.Items) != 1 {
+	if c := deep(context.Background()); c.Code != "credential_unavailable" || len(c.Items) != 1 || !strings.Contains(c.Items[0], "run gh auth login") {
 		t.Fatalf("no configured connection: %+v", c)
 	}
 }

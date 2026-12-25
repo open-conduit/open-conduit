@@ -534,19 +534,24 @@ func (s *Server) configChecks(ctx context.Context, checkSecrets bool) []runtime.
 	return append(checks, runtime.Check{Name: "secrets", Status: runtime.CheckOK, Code: "resolved", Detail: fmt.Sprintf("%d secret reference(s) resolved; values were discarded", total)})
 }
 
-// secretFailure is a failed reference's code, with a remedy naming the
-// program when a cmd: reference's command was not found. Only the program is
-// named, never its arguments.
+// secretFailure is a failed reference's code, with a remedy when it is a
+// cmd: reference's command that was not found or failed. Only the program is
+// named, never its arguments, and nothing it printed is repeated: that may be
+// part of a secret.
 func secretFailure(ref string, err error) string {
 	code := config.SecretCode(err)
-	if code != "command_not_found" {
-		return code
-	}
 	name := config.CommandName(ref)
 	if name == "" {
 		name = "the command"
 	}
-	return fmt.Sprintf("%s (%s not found on PATH %s; give its absolute path in the cmd: reference)", code, name, config.CommandPath)
+	switch code {
+	case "command_not_found":
+	case "command_failed":
+		return fmt.Sprintf("%s (%s exited with an error, perhaps because it isn't signed in; run the reference's command in a terminal to see why)", code, name)
+	default:
+		return code
+	}
+	return fmt.Sprintf("%s (%s not found on PATH %s; install it, or give its absolute path in the cmd: reference)", code, name, config.CommandPath)
 }
 
 func sortedKeys(m map[string]string) []string {

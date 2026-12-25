@@ -85,8 +85,9 @@ A refused source takes no Events.
 | `docker` | When a binding runs in a docker container, each as `fail`: `docker_unreachable`, `docker_too_old` (Engine 28 or later is needed), `shared_path_failed`, `gateway_unset`, `gateway_unpinned`, `gateway_missing`, `preflight_failed` and `ipv6_gateway`, when those bindings run nothing, and `probe_failed` when the executor's CLI doesn't run in the binding's image ([containers](../sandboxes/#the-docker-provider)). |
 | `ssh` | When a binding runs on a remote, each as `fail`: `remote_unreachable`, `remote_missing_tool` and `remote_unwritable` ([the SSH provider](../sandboxes/#the-ssh-provider)). |
 | `claude-code` | The version of each claude-code binding's binary on the host (`installed`, or `claude_missing` as `fail`), and dry run. `in_container` (info) when every binding runs in a container, so the host needs no `claude`. A binding with `usage: true` also reads the subscription's 5-hour and 7-day usage and warns at 90%. That is opt-in because it reads the login token, and a failed read is "usage unknown", never a fault. |
+| `codex` | The version of each codex binding's binary on the host (`installed`, or `codex_missing` as `fail`). `in_container` (info) when every binding runs in a container. |
 
-`github-access`, `github-capability`, `github-git-bot`, `grants`, `ngrok`, `cloudflared`, `srt` and `claude-code` also run with no daemon.
+`github-access`, `github-capability`, `github-git-bot`, `grants`, `ngrok`, `cloudflared`, `srt`, `claude-code` and `codex` also run with no daemon.
 
 ### `github-auth` codes
 

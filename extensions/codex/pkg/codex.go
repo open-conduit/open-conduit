@@ -57,7 +57,7 @@ func Manifest() protocol.Manifest {
 			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true, TakenIn: true, Account: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
-			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
+			Checks: []protocol.CheckDecl{{Name: codex.InstalledCheckName, Offline: true}, {Name: codex.AuthCheckName, Deep: true}}}}
 }
 
 // executor creates the codex executor on first use, once the host has
@@ -275,6 +275,9 @@ func Build() *sdk.Extension {
 		// codex-auth runs only when doctor checks secrets (Deep), with the
 		// secrets each binding's runs would be given.
 		CheckRuns: map[string]func(context.Context, *sdk.Host, protocol.CheckRunParams) (protocol.CheckRunResult, error){
+			codex.InstalledCheckName: func(ctx context.Context, _ *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
+				return codex.CheckInstalled(ctx, p.Config, nil), nil
+			},
 			codex.AuthCheckName: func(ctx context.Context, h *sdk.Host, p protocol.CheckRunParams) (protocol.CheckRunResult, error) {
 				return codex.CheckAuth(ctx, p.Config, codex.AuthOptions{Secrets: func(ctx context.Context, scope domain.ID, binding string, names []string) (map[string]string, error) {
 					return h.BindingSecrets(ctx, scope, binding, names...)

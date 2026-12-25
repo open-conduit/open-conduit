@@ -212,6 +212,25 @@ func TestServiceUnsupportedPlatform(t *testing.T) {
 	}
 }
 
+// A shell with no login session (after su or sudo) has no user manager, which
+// systemctl reports only as a bus it can't reach: the error says how to get
+// one. Any other failure is passed on as systemctl said it.
+func TestServiceWithoutALoginSession(t *testing.T) {
+	const noBus = "Failed to connect to bus: No medium found"
+	for said, hint := range map[string]bool{noBus: true, "Unit is masked.": false} {
+		var out, errOut bytes.Buffer
+		host := &ServiceHost{GOOS: "linux", Executable: "/opt/oc/open-conduit",
+			Run:      func(string, ...string) (string, error) { return said + "\n", errors.New("exit 1") },
+			LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+		root := t.TempDir()
+		e := Env{Getenv: func(k string) string { return map[string]string{"HOME": root}[k] }, Cwd: root, Service: host}
+		code := RunOperator("test", "abc", []string{"service", "install"}, e, &out, &errOut)
+		if code != 1 || !strings.Contains(errOut.String(), said) || strings.Contains(errOut.String(), "log in as this user directly") != hint {
+			t.Errorf("systemctl says %q: %d %q, want the hint: %t", said, code, errOut.String(), hint)
+		}
+	}
+}
+
 func TestSystemdQuote(t *testing.T) {
 	if got := systemdQuote(`/a b/100%$x"y`); got != `"/a b/100%%$$x\"y"` {
 		t.Fatal(got)

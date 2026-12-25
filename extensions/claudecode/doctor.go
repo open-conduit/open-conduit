@@ -90,7 +90,7 @@ func (x *Extension) diagnose(ctx context.Context, cfg protocol.CheckConfig) inpr
 		v, err := x.version(ctx, bin)
 		if err != nil {
 			res.Status, res.Code = inproc.CheckFail, "claude_missing"
-			res.Items = append(res.Items, fmt.Sprintf("%s (bindings %s): not runnable", filepath.Base(bin), strings.Join(binaries[bin], ", ")))
+			res.Items = append(res.Items, fmt.Sprintf("%s (bindings %s): not runnable; install Claude Code, or set the binding's binary to its path, then run open-conduit service install again if the daemon runs as the service", filepath.Base(bin), strings.Join(binaries[bin], ", ")))
 			continue
 		}
 		res.Items = append(res.Items, fmt.Sprintf("%s: %s", filepath.Base(bin), v))
