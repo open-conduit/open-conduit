@@ -96,6 +96,13 @@ func (d *daemon) sweepResources(c *components) {
 				errs = append(errs, err)
 			}
 		}
+		// The last pass may have listed as retained what the sweep has just
+		// removed, so another runs before doctor hears of the sweep (#1560).
+		// Dropping the removed refs from its report would be wrong: a copy the
+		// provider set aside has the same ref, and is still there.
+		if len(total.Removed) > 0 {
+			d.reconcileProviders(d.ctx, c, nil)
+		}
 		r.mu.Lock()
 		r.sweeping, r.swept, r.lastSweep, r.sweep, r.sweepErr = false, true, d.now(), total, errors.Join(errs...)
 		r.mu.Unlock()
