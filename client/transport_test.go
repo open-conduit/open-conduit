@@ -67,8 +67,34 @@ func TestTransportErrorsSayWhatFailed(t *testing.T) {
 			}
 		})
 		err := dial(t, socket).Do(context.Background(), "POST", "toolbelt/call", nil, map[string]string{}, "", nil)
-		if err == nil || errors.Is(err, ErrUnreachable) || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("err = %v, want a transport error that is neither unreachable nor a deadline", err)
+		if !errors.Is(err, ErrInterrupted) || errors.Is(err, ErrUnreachable) || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("err = %v, want ErrInterrupted, and neither unreachable nor a deadline", err)
+		}
+	})
+	// A daemon that stops drops the connections it has taken and not read. What
+	// that looks like depends on how far the request had got, so it is tried
+	// often enough to meet each.
+	t.Run("dropped_unread", func(t *testing.T) {
+		socket := filepath.Join(dir, "dropped")
+		ln, err := net.Listen("unix", socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				conn.Close()
+			}
+		}()
+		for range 200 {
+			err := dial(t, socket).Do(context.Background(), "POST", "toolbelt/call", nil, map[string]string{}, "", nil)
+			if !errors.Is(err, ErrInterrupted) || errors.Is(err, ErrUnreachable) {
+				t.Fatalf("err = %v, want ErrInterrupted", err)
+			}
 		}
 	})
 }

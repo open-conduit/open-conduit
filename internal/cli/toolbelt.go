@@ -60,6 +60,7 @@ type toolbelt struct {
 	env         Env
 	stdin       io.Reader
 	out, errOut io.Writer
+	outage      outage
 }
 
 func (t *toolbelt) usage(msg string) int {
@@ -201,65 +202,12 @@ func (t *toolbelt) client() (*client.Client, error) {
 		// The host keeps the token file until the execution has ended and
 		// its process is stopped, so a missing file means this process is
 		// outliving its execution.
-		return nil, fmt.Errorf("the toolbelt token file %s is gone: this execution has ended (timed out, cancelled or finished) and its toolbelt is closed; the run's history says why", path)
+		return nil, errRunEnded(path)
 	}
 	if endpoint == "" || token == "" {
 		return nil, errors.New("OS_ENDPOINT and OS_TOKEN are not set; os runs inside an execution with a toolbelt")
 	}
 	return client.New(endpoint, token)
-}
-
-// recoveryBudget bounds how long a call refused with authority_recovering
-// is made again: the daemon recovers a lapsed lease on its next poll (about
-// a second), so a refusal that outlasts this is not recovery.
-const recoveryBudget = 30 * time.Second
-
-// recoverySleep waits between those attempts; tests replace it.
-var recoverySleep = func(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-// withRecovery runs one toolbelt request with the execution's current
-// credential. A refusal with authority_recovering says the request did not
-// run because the run's lease lapsed (the host slept or stalled) and
-// recovery is adopting this process with fresh authority, so it re-reads
-// the credential (recovery replaces the token file) and makes the request
-// again, backing off, until it is answered, ctx ends or recoveryBudget is
-// spent. Any other answer or error is returned as it came.
-func (t *toolbelt) withRecovery(ctx context.Context, request func(*client.Client) error) error {
-	delay, waited := 250*time.Millisecond, time.Duration(0)
-	for {
-		c, err := t.client()
-		if err != nil {
-			return err
-		}
-		err = request(c)
-		var api *client.Error
-		if !errors.As(err, &api) || api.Code != "authority_recovering" || waited+delay > recoveryBudget {
-			return err
-		}
-		if e := recoverySleep(ctx, delay); e != nil {
-			return err
-		}
-		waited += delay
-		delay = min(2*delay, 4*time.Second)
-	}
-}
-
-// toolbeltCall is one toolbelt call made through withRecovery.
-func (t *toolbelt) toolbeltCall(ctx context.Context, call client.ToolCall) (result client.ToolResult, err error) {
-	err = t.withRecovery(ctx, func(c *client.Client) (e error) {
-		result, e = c.ToolbeltCall(ctx, call)
-		return e
-	})
-	return result, err
 }
 
 func (t *toolbelt) do(f *toolFlags, operation string, input any, pick func(client.ToolResult) any) int {
@@ -274,9 +222,7 @@ func (t *toolbelt) do(f *toolFlags, operation string, input any, pick func(clien
 			return t.usage("invalid input")
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	result, err := t.toolbeltCall(ctx, call)
+	result, err := t.toolbeltCall(call)
 	if err != nil {
 		fmt.Fprintf(t.errOut, "os: %s\n", callError(err))
 		return 1
@@ -511,9 +457,7 @@ func (t *toolbelt) callData(f *toolFlags, operation string, input any) int {
 			return t.usage("invalid input")
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	result, err := t.toolbeltCall(ctx, call)
+	result, err := t.toolbeltCall(call)
 	if err != nil {
 		fmt.Fprintf(t.errOut, "os: %s\n", callError(err))
 		return 1
@@ -595,7 +539,7 @@ func gitTransportHint(request string) string {
 		"git " + opts.String() + "<command>"
 }
 
-// callTimeout bounds one toolbelt call. An operation can make several
+// callTimeout bounds one try of a toolbelt call. An operation can make several
 // requests of its own (an issue and every page of its comments), so a slow
 // upstream can use it up; callError then says so rather than blaming the
 // connection.
@@ -612,11 +556,16 @@ func callError(err error) string {
 	var api *client.Error
 	var errno syscall.Errno
 	var op *net.OpError
+	var away *awayError
 	switch {
+	case errors.As(err, &away):
+		return away.Error()
 	case errors.As(err, &api):
 		return api.Error()
 	case errors.Is(err, context.DeadlineExceeded):
 		return fmt.Sprintf("no answer from the management endpoint within %s. This is temporary (Open Conduit, or the service behind the operation, is slow) and not a refusal: make the same call again. It may still have finished, and a retry with the same request ID never repeats it. If it goes on, hand your turn back as unfinished, saying what wasn't done, and Open Conduit tries it again", callTimeout)
+	case errors.Is(err, client.ErrInterrupted):
+		return "the connection to Open Conduit broke before it answered, each time the call was made. It may have been carried out all the same, and this is not a refusal: check whether it was, and if it wasn't, hand your turn back as unfinished, saying what wasn't done"
 	case errors.Is(err, client.ErrUnreachable) && errors.As(err, &errno):
 		return "management endpoint unreachable: " + errno.Error()
 	case errors.Is(err, client.ErrUnreachable) && errors.As(err, &op) && op.Err != nil:

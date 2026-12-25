@@ -158,6 +158,11 @@ type ToolCall struct {
 	Retry bool `json:"-"`
 }
 
+// MaxToolCall is how long one tool call of the toolbelt's MCP server can take
+// at most: it waits out a restart of the daemon before it answers. An executor
+// whose agent gives up on a call sooner tells the agent to allow this.
+const MaxToolCall = 15 * time.Minute
+
 // CodeCallInterrupted is the OperationError code of a call made again
 // (ToolCall.Retry) that the host can't tell the end of: the daemon stopped
 // while carrying it out, and without a request ID nothing says whether it

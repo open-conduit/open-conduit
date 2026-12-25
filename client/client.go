@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -397,11 +398,17 @@ var ErrNotModified = errors.New("not modified")
 // connection broke mid-exchange, is not unreachable: see transportError.
 var ErrUnreachable = errors.New("management endpoint unreachable")
 
+// ErrInterrupted wraps a request whose connection broke before the whole
+// answer arrived, as when the daemon stops while serving it: the request may
+// or may not have been carried out.
+var ErrInterrupted = errors.New("connection broke before the answer")
+
 // transportError classifies a request that got no answer from the daemon.
 // When the caller's context ended, the error wraps its context.DeadlineExceeded
 // or context.Canceled, so a slow operation is never reported as an endpoint
-// that cannot be reached. A failed dial wraps ErrUnreachable. Anything else
-// (the connection closing mid-response, say) is returned as it is.
+// that cannot be reached. A failed dial wraps ErrUnreachable, and a connection
+// that closed after it was made wraps ErrInterrupted. Anything else (a
+// certificate that doesn't verify, say) is returned as it is.
 func transportError(ctx context.Context, err error) error {
 	if cause := ctx.Err(); cause != nil {
 		if errors.Is(err, cause) {
@@ -413,8 +420,21 @@ func transportError(ctx context.Context, err error) error {
 	if errors.As(err, &op) && op.Op == "dial" {
 		return fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
+	// A daemon that stops closes the connections it had not yet read from,
+	// which net/http reports with an error it doesn't export.
+	broke := strings.Contains(err.Error(), "server closed idle connection")
+	for _, e := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
+		broke = broke || errors.Is(err, e)
+	}
+	if broke {
+		return fmt.Errorf("%w: %w", ErrInterrupted, err)
+	}
 	return err
 }
+
+// continueTimeout is how long a request that holds its body back for the
+// host's word (GitExchange) waits before it is sent all the same.
+const continueTimeout = 30 * time.Second
 
 type Client struct {
 	http  *http.Client
@@ -491,6 +511,7 @@ func NewWithOptions(endpoint, token string, o Options) (*Client, error) {
 				return d.DialContext(ctx, "unix", socket)
 			},
 			MaxIdleConns: 4, IdleConnTimeout: 30 * time.Second,
+			ExpectContinueTimeout: continueTimeout,
 		}
 		return &Client{http: &http.Client{Transport: transport, CheckRedirect: redirect}, token: token, base: "http://localhost/v1/"}, nil
 	}
@@ -507,6 +528,7 @@ func NewWithOptions(endpoint, token string, o Options) (*Client, error) {
 		TLSClientConfig: cfg, ForceAttemptHTTP2: true,
 		TLSHandshakeTimeout: 10 * time.Second,
 		MaxIdleConns:        4, IdleConnTimeout: 30 * time.Second,
+		ExpectContinueTimeout: continueTimeout,
 	}
 	return &Client{http: &http.Client{Transport: transport, CheckRedirect: redirect}, token: token, base: u.String() + "/v1/"}, nil
 }
@@ -2084,6 +2106,11 @@ type ToolCall struct {
 	ScopeID     string          `json:"scope_id,omitempty"`
 	WorkID      string          `json:"work_id,omitempty"`
 	ExecutionID string          `json:"execution_id,omitempty"`
+	// Retry says an earlier try of this same call, made without a request
+	// ID, broke off unanswered (ErrInterrupted), so it may have been carried
+	// out. The host makes the call only where that can't do it twice, and
+	// otherwise refuses it as extension.CodeCallInterrupted.
+	Retry bool `json:"retry,omitempty"`
 }
 type ToolResult struct {
 	Event   *Event   `json:"event,omitempty"`
@@ -2252,7 +2279,8 @@ func (c *Client) GitAdvertise(ctx context.Context, session, service, protocol st
 }
 
 // GitExchange sends one of git's requests for service and streams back the
-// repository's answer.
+// repository's answer. The body is held back until the host asks for it, so a
+// host that refuses the request has read none of it and it can be sent again.
 func (c *Client) GitExchange(ctx context.Context, session, service, protocol string, body io.Reader) (io.ReadCloser, error) {
 	return c.gitStream(ctx, http.MethodPost, session, service, protocol, body)
 }
@@ -2268,6 +2296,7 @@ func (c *Client) gitStream(ctx context.Context, method, session, service, protoc
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/x-"+service+"-request")
+		req.Header.Set("Expect", "100-continue")
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

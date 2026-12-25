@@ -583,7 +583,7 @@ func TestToolbeltOverMCP(t *testing.T) {
 	r.Context.Secrets = map[string]string{"openai": "sk-test"}
 	run(t, f.executor(), r)
 	args, env := f.read("call-1"), f.read("env-1")
-	for _, want := range []string{`mcp_servers.open-conduit.command="/opt/oc/os"`, `mcp_servers.open-conduit.args=["mcp"]`, `OS_ENDPOINT="unix:///tmp/toolbelt.sock"`, `OS_TOKEN_FILE="`} {
+	for _, want := range []string{`mcp_servers.open-conduit.command="/opt/oc/os"`, `mcp_servers.open-conduit.args=["mcp"]`, `OS_ENDPOINT="unix:///tmp/toolbelt.sock"`, `OS_TOKEN_FILE="`, `mcp_servers.open-conduit.tool_timeout_sec=900`} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("args lack %q:\n%s", want, args)
 		}

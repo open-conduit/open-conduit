@@ -2,7 +2,6 @@ package cli
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,9 +252,7 @@ func (t *toolbelt) mcpCall(name string, arguments json.RawMessage) map[string]an
 			call.Input = b
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
-	defer cancel()
-	result, err := t.toolbeltCall(ctx, call)
+	result, err := t.toolbeltCall(call)
 	if err != nil {
 		return fail(callError(err))
 	}
