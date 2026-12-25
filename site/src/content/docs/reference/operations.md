@@ -520,10 +520,11 @@ Take an issue off the backlog, so it is worked unless something else still keeps
 
 #### `github.issue.view`
 
-Read this Work's issue, or another by number, with every comment on it.
+Read this Work's issue, or another by number, with every comment on it; a long thread comes in parts, its newest comments first.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
+| `next` | string |  | the next value of the reply before, with the same number and project, to read on in a thread too long for one reply |
 | `number` | integer |  | the issue to read; defaults to this Work's issue, and is required with project |
 | `project` | string |  | another project (its ID or name) whose issue to read; this Work's project if omitted |
 
@@ -655,10 +656,11 @@ Bring a PR's branch up to date with its base, from the head you read, while no a
 
 #### `github.pr.view`
 
-Read a PR with every comment, inline review comment and review on it, and the names of the files it changes; github.pr.diff reads the changes.
+Read a PR with every comment, inline review comment and review on it, a long thread in parts with the newest first, and the names of the files it changes; github.pr.diff reads the changes.
 
 | Input | Type | Required | Meaning |
 | --- | --- | --- | --- |
+| `next` | string |  | the next value of the reply before, with the same number and repo, to read on in a thread too long for one reply |
 | `number` | integer | yes | the PR to read |
 | `repo` | string |  | the repository (owner/name) the PR is in; defaults to this Work's own, else this project's only one |
 

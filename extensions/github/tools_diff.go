@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -586,7 +587,29 @@ func viewedFiles(ctx context.Context, c *Client, repo string, p rawPull, hint st
 	out := map[string]any{"total": total, "files": list,
 		"read": fmt.Sprintf("call %s {%s\"number\": %d} for the changes themselves", OpPRDiff, hint, p.Number)}
 	if more || total > len(files) {
-		out["note"] = fmt.Sprintf("only the first %d of the changed files are listed; %s goes through them all", len(files), OpPRDiff)
+		out["note"] = someFiles(len(files))
 	}
 	return out, nil
+}
+
+func someFiles(n int) string {
+	return fmt.Sprintf("only the first %d of the changed files are listed; %s goes through them all", n, OpPRDiff)
+}
+
+// fitFiles is what viewedFiles gave with only as many of the files as fit in
+// room bytes of github.pr.view's reply.
+func fitFiles(changes map[string]any, room int) map[string]any {
+	files, _ := changes["files"].([]diffFile)
+	out := maps.Clone(changes)
+	out["files"], out["note"] = []diffFile{}, someFiles(len(files))
+	room -= jsonSize(out, 2)
+	n := 0
+	for n < len(files) {
+		if room -= jsonSize(files[n], 4); room < 0 {
+			out["files"], out["note"] = files[:n], someFiles(n)
+			return out
+		}
+		n++
+	}
+	return changes
 }
