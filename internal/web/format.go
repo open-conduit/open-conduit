@@ -113,46 +113,60 @@ func besides(scope, source string) string {
 	return source
 }
 
-// labeler gives sources' display names for one request, read under its
-// ctx. Shared by every browser, they come from sourceLabel's cache; acting
-// for each person, they are read once for the request and never kept.
-func (s *Server) labeler(ctx context.Context) func(string) string {
-	if s.shared() {
-		return func(name string) string { return s.sourceLabel(ctx, name) }
+// sourceNames gives the installed extensions by name, each with its title
+// or "": what sources are called, and which are an extension's.
+type sourceNames func() map[string]string
+
+// label is the source's display name.
+func (n sourceNames) label(source string) string { return titleOf(n(), source) }
+
+// beside is where w came from, to show beside its scope's name, or "" when
+// the scope says it already or nothing does. The first word of a kind is
+// whatever the Work's creator chose, so it counts only when it is an
+// installed extension's name: "github.issue" came from GitHub, while the
+// "errand" of "errand.task" would read as part of the scope's name.
+func (n sourceNames) beside(scope string, w workView) string {
+	if _, installed := n()[w.Source]; !w.Keyed && !installed {
+		return ""
 	}
-	titles := sync.OnceValue(func() map[string]string {
-		ctx, cancel := context.WithTimeout(ctx, callTimeout)
-		defer cancel()
-		out := map[string]string{}
-		if ts, err := s.src.Extensions(ctx); err == nil {
-			for _, t := range ts {
-				out[t.Name] = t.Title
-			}
-		}
-		return out
-	})
-	return func(name string) string { return titleOf(titles(), name) }
+	return besides(scope, n.label(w.Source))
 }
 
-// sourceLabel is the source's display name, from the extensions' titles,
-// cached briefly; a daemon too old to list them gives none. The read is
-// under ctx but outlives its cancellation, since its result is kept.
-func (s *Server) sourceLabel(ctx context.Context, name string) string {
+// sources names sources for one request, read under its ctx. Shared by
+// every browser, the names come from sourceTitles' cache; acting for each
+// person, they are read once for the request and never kept.
+func (s *Server) sources(ctx context.Context) sourceNames {
+	if s.shared() {
+		return func() map[string]string { return s.sourceTitles(ctx) }
+	}
+	return sync.OnceValue(func() map[string]string { return s.readTitles(ctx) })
+}
+
+// sourceTitles are the installed extensions' titles by name, cached
+// briefly. The read is under ctx but outlives its cancellation, since its
+// result is kept. The map is never written once returned.
+func (s *Server) sourceTitles(ctx context.Context) map[string]string {
 	s.tmu.Lock()
 	defer s.tmu.Unlock()
 	now := s.opts.Now()
 	if s.tat.IsZero() || now.Sub(s.tat) > worldTTL || now.Before(s.tat) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), callTimeout)
-		defer cancel()
-		s.tcache = map[string]string{}
-		if ts, err := s.src.Extensions(ctx); err == nil {
-			for _, t := range ts {
-				s.tcache[t.Name] = t.Title
-			}
-		}
-		s.tat = now
+		s.tcache, s.tat = s.readTitles(context.WithoutCancel(ctx)), now
 	}
-	return titleOf(s.tcache, name)
+	return s.tcache
+}
+
+// readTitles reads the installed extensions' titles by name; a daemon too
+// old to list them gives none.
+func (s *Server) readTitles(ctx context.Context) map[string]string {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	out := map[string]string{}
+	if ts, err := s.src.Extensions(ctx); err == nil {
+		for _, t := range ts {
+			out[t.Name] = t.Title
+		}
+	}
+	return out
 }
 
 // money is a cost in dollars.

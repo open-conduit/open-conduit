@@ -106,7 +106,7 @@ func (s *Server) parse() error {
 		"poolName": poolName,
 		// shell says whether to suggest commands (Options.NoShell).
 		"shell":       func() bool { return !s.opts.NoShell },
-		"source":      s.labeler(context.Background()),
+		"source":      s.sources(context.Background()).label,
 		"now":         now,
 		"maxOpening":  func() int { return extension.MaxActionOpening },
 		"pageHref":    pageHref,
@@ -138,7 +138,7 @@ func (s *Server) template(name string, r *http.Request) *template.Template {
 	if err != nil {
 		panic("web: page template " + name + " executed: " + err.Error())
 	}
-	return t.Funcs(template.FuncMap{"source": s.labeler(r.Context())})
+	return t.Funcs(template.FuncMap{"source": s.sources(r.Context()).label})
 }
 
 // render draws a page in the shell. The status line reads the daemon's

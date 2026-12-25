@@ -518,7 +518,7 @@ func (s *Server) runsPage(w http.ResponseWriter, r *http.Request) {
 	q := pageQuery(r)
 	cl, errs := s.closedFor(ctx, parseRunsQuery(q), wantClosed(q))
 	p.Err = strings.Join(slices.Concat(wd.Errs, errs), "\n")
-	d := runsView(wd, cl, q, s.opts.Now(), s.labeler(ctx))
+	d := runsView(wd, cl, q, s.opts.Now(), s.sources(ctx).label)
 	if d.Total == 0 && len(wd.Errs) == 0 {
 		if h, err := s.src.Health(ctx); err == nil {
 			g, _ := strconv.Atoi(h.ConfigGeneration)

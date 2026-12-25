@@ -2,11 +2,14 @@ package web
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/open-conduit/open-conduit/client"
+	"github.com/open-conduit/open-conduit/domain"
 )
 
 func TestBesidesDropsWhatTheScopeSays(t *testing.T) {
@@ -65,6 +68,64 @@ func TestScopesGoByName(t *testing.T) {
 	for label, prefix := range map[string]string{"Title w-1": "Slack help · ", "Title w-2": "Slack · Support · "} {
 		if !strings.HasPrefix(hints[label], prefix) {
 			t.Errorf("Jump to says %q for %s, want %q…", hints[label], label, prefix)
+		}
+	}
+}
+
+// TestAKindsFirstWordIsASourceOnlyForAnExtension: Work with no correlation
+// key says where it came from only when its kind starts with an installed
+// extension's name. A key's source is always shown (#1535).
+func TestAKindsFirstWordIsASourceOnlyForAnExtension(t *testing.T) {
+	f, s, h := setup(t)
+	f.scopes = []client.Scope{{ID: "sc-1", Name: "Shop", Enabled: true}}
+	// "plain" gives no title, so it goes by its name.
+	f.titles = []client.ExtensionTitle{{Name: "github", Title: "GitHub"}, {Name: "slack", Title: "Slack"}, {Name: "plain"}}
+	f.work, f.runs = map[string]client.Work{}, nil
+	lineage := client.Key{Source: domain.LineageSource, ExternalID: "k"}
+	want := map[string]string{}
+	for i, x := range []struct {
+		kind string
+		keys []client.Key
+		ref  string
+	}{
+		{"errand.task", nil, ""},
+		{"manual.task", []client.Key{lineage}, ""},
+		{"github.issue", nil, "GitHub"},
+		{"plain.item", nil, "plain"},
+		{"slack.conversation", []client.Key{{Source: "slack/T1", ExternalID: "k"}}, "Slack"},
+		{"errand.task", []client.Key{lineage, {Source: "billing", ExternalID: "k"}}, "billing"},
+	} {
+		id := "w-" + strconv.Itoa(i)
+		want[id] = x.ref
+		// Held, so it is under Needs you as well as in the list.
+		f.work[id] = client.Work{ID: id, Kind: x.kind, ScopeID: "sc-1", State: "ready", CorrelationKeys: x.keys,
+			Hold: &client.Hold{EventID: "ev-" + id, Reason: "Later"}, Display: &client.Display{Title: "Title " + id}}
+	}
+	list, needs, pages, jump := map[string]string{}, map[string]string{}, map[string]string{}, map[string]string{}
+	for _, g := range viewAt(t, h, s, "/?g=all").List.Groups {
+		for _, r := range g.Rows {
+			list[r.ID] = r.Ref
+		}
+	}
+	for _, r := range viewAt(t, h, s, "/attention").Needs.Held {
+		needs[r.ID] = r.Ref
+	}
+	var items []paletteItem
+	if err := json.Unmarshal(do(h, "GET", "/palette.json", nil, s).Body.Bytes(), &items); err != nil {
+		t.Fatal(err)
+	}
+	for id := range want {
+		pages[id] = viewAt(t, h, s, "/work?id="+id).Work.Ref
+		for _, it := range items {
+			if it.Label == "Title "+id {
+				source, _, _ := strings.Cut(" · "+it.Hint, " · Shop · ")
+				jump[id] = strings.TrimPrefix(source, " · ")
+			}
+		}
+	}
+	for where, got := range map[string]map[string]string{"the Work list": list, "Needs you": needs, "its page": pages, "Jump to": jump} {
+		if !maps.Equal(got, want) {
+			t.Errorf("beside the scope in %s: %v, want %v", where, got, want)
 		}
 	}
 }

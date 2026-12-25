@@ -276,7 +276,7 @@ func (m rowMaker) next(w workView) string {
 		if k.Source == domain.LineageSource {
 			continue
 		}
-		if l := m.label(sourceFamily(k.Source)); !slices.Contains(from, l) {
+		if l := m.sources.label(sourceFamily(k.Source)); !slices.Contains(from, l) {
 			from = append(from, l)
 		}
 	}

@@ -28,8 +28,11 @@ type workView struct {
 	// TUI show and no ref.
 	Title, Ref string
 	// Source is the family of the Work's first correlation key ("github"
-	// for "github.issue"), for the source filter and its label.
+	// for "github.issue"), for the source filter and its label. Without a
+	// key (Keyed is false) it is the family of its kind, which says where
+	// the Work came from only when it is an extension's (sourceNames.beside).
 	Source string
+	Keyed  bool
 	Turns  []turnInfo
 	Events []client.Event
 	// Wait is the active Wait, if any.
@@ -156,7 +159,7 @@ func newWork(w client.Work, runs []client.Run, wait *client.Wait, now time.Time)
 		v.Ref = d.Ref
 	}
 	if hasSubject {
-		v.Source = sourceFamily(subject.Source)
+		v.Source, v.Keyed = sourceFamily(subject.Source), true
 	} else {
 		v.Source = sourceFamily(w.Kind)
 	}

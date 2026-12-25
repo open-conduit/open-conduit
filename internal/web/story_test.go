@@ -85,7 +85,7 @@ func TestStoryWithoutDescriptions(t *testing.T) {
 	w := newWork(client.Work{ID: "w", State: "ready"}, nil, nil, testNow)
 	w.Events = []client.Event{{ID: "e1", Type: "acme.order.placed", OccurredAt: testNow.Format(time.RFC3339)}, {ID: "e2", Type: "acme.order.seen"}}
 	w.Turns = []turnInfo{{Run: client.Run{Trigger: &client.Trigger{ID: "e1"}}, Number: 1}}
-	m := rowMaker{label: func(s string) string { return s }}
+	m := rowMaker{sources: func() map[string]string { return nil }}
 	if got := m.story(w, nil); len(got) != 1 || got[0].Text != "Order placed" || got[0].Kind != "note" {
 		t.Fatalf("%+v", got)
 	}
