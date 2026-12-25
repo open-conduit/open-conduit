@@ -217,8 +217,11 @@ type turnRecord struct {
 	// its running token total at launch, which the turn's usage is measured
 	// from. Kept with the turn, it stays the same however often the turn is
 	// finalized.
-	Thread       string `json:"thread,omitempty"`
-	Total        Tokens `json:"total"`
+	Thread string `json:"thread,omitempty"`
+	Total  Tokens `json:"total"`
+	// Message is the digest of the message the turn was given (messageDigest),
+	// to look for in codex's session file. An older version recorded none.
+	Message      string `json:"message,omitempty"`
 	Structured   bool   `json:"structured"`
 	StatusSchema string `json:"status_schema,omitempty"`
 	// Asks is the binding's Config.Asks at launch.
@@ -456,7 +459,8 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 		additions = siteAdditions(siteFiles, cfg.Playbook)
 	}
 	text = withAdditions(text, additions)
-	if err = writeFile(filepath.Join(dir, promptFile), []byte(prompt(playbook, args, text))); err != nil {
+	message := prompt(playbook, args, text)
+	if err = writeFile(filepath.Join(dir, promptFile), []byte(message)); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
 	spec := segmentSpec{Binary: cfg.Binary, Thread: thread}
@@ -470,7 +474,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, parked bo
 	if err = writeJSON(filepath.Join(rn.records, specFile), spec); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}
-	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
+	turn := turnRecord{Work: r.Work.ID, Scope: r.Work.ScopeID, Attempt: r.Execution.Attempt, Kind: string(kind), HandoffReason: reason, CodexHome: home, Thread: thread, Total: total, Message: messageDigest(message), Structured: *cfg.Structured, StatusSchema: domain.TurnSchema, Asks: cfg.Asks, Unanswered: rec.Unanswered, Streams: true, StartedAt: in.StartedAt}
 	if err = writeJSON(filepath.Join(rn.records, "turn.json"), turn); err != nil {
 		return e.preset(ctx, rn, "start_failed", "could not prepare codex")
 	}

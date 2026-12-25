@@ -3,6 +3,8 @@ package codex
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -92,6 +94,12 @@ type parsed struct {
 	// Unanswered are the toolbelt calls the segment's turns ended without an
 	// answer to (unanswered.go).
 	Unanswered []toolCall
+	// Answered says the last turn the driver ran shows it had its message:
+	// it completed, or the model said or did something.
+	Answered bool
+	// FollowUp are the digests of the injected Events that turn was given,
+	// nil when it was the segment's first.
+	FollowUp []string
 }
 
 type codexEvent struct {
@@ -150,6 +158,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 		case takenEvent:
 			// The turn that follows may end before it says it started.
 			p.Last = ""
+			p.Answered, p.FollowUp = false, ev.Inputs
 		case "turn.started":
 			p.Turns++
 			// The turn before took its MCP server with it, and codex numbers
@@ -158,7 +167,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 			p.Failed, p.Error = false, ""
 			last, p.Last = "", ""
 		case "turn.completed":
-			p.Last = last
+			p.Last, p.Answered = last, true
 			if ev.Usage != nil {
 				now := Tokens{Input: ev.Usage.InputTokens, Output: ev.Usage.OutputTokens, CacheRead: ev.Usage.CachedInputTokens}
 				p.Tokens = p.Tokens.add(now.since(p.Total))
@@ -174,6 +183,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 				p.Error = ev.Message
 			}
 		case "item.started":
+			p.Answered = p.Answered || ev.Item != nil && fromModel(ev.Item.Type)
 			if ev.Item != nil && ev.Item.Type == "mcp_tool_call" && ev.Item.Server == mcpServer {
 				calls.made(ev.Item.ID, newToolCall(ev.Item.Tool, ev.Item.Arguments))
 			}
@@ -182,6 +192,7 @@ func parseEvents(path, thread string, total Tokens) parsed {
 				continue
 			}
 			calls.answered(ev.Item.ID)
+			p.Answered = p.Answered || fromModel(ev.Item.Type)
 			switch ev.Item.Type {
 			case "agent_message":
 				p.Text, last = ev.Item.Text, ev.Item.Text
@@ -192,6 +203,17 @@ func parseEvents(path, thread string, total Tokens) parsed {
 	}
 	p.Unanswered = append(p.Unanswered, calls.drop()...)
 	return p
+}
+
+// fromModel reports whether an item is something the model said or did, which
+// it does only once it has the turn's message. Codex's own warnings are items
+// too, and come before.
+func fromModel(item string) bool {
+	switch item {
+	case "agent_message", "command_execution", "mcp_tool_call", "file_change", "web_search":
+		return true
+	}
+	return false
 }
 
 // lines are r's lines, however long: codex puts a command's whole output
@@ -501,6 +523,56 @@ func sessionFiles(home, thread string) []string {
 	}
 	files, _ := filepath.Glob(filepath.Join(home, "sessions", "*", "*", "*", "rollout-*-"+thread+".jsonl"))
 	return files
+}
+
+// messageDigest identifies a turn's message, as codex was given it or as its
+// session file has it.
+func messageDigest(text string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(text)))
+	return hex.EncodeToString(sum[:])
+}
+
+// messageSaved reports whether the thread's session file has a user's message
+// with the digest. The file is codex's own, not an interface: a message this
+// can't find there isn't taken for saved.
+func messageSaved(home, thread, digest string) bool {
+	for _, path := range sessionFiles(home, thread) {
+		if fileHasMessage(path, digest) {
+			return true
+		}
+	}
+	return false
+}
+
+func fileHasMessage(path, digest string) bool {
+	f, err := openRegular(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	for line := range lines(f) {
+		if !bytes.Contains(line, []byte(`"user"`)) {
+			continue
+		}
+		var ev struct {
+			Payload struct {
+				Type    string `json:"type"`
+				Role    string `json:"role"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "message" || ev.Payload.Role != "user" {
+			continue
+		}
+		for _, part := range ev.Payload.Content {
+			if messageDigest(part.Text) == digest {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // sessionFiled reports whether codex's home has the thread's session file.

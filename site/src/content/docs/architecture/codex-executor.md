@@ -48,11 +48,11 @@ When the running turn ends, a follow-up turn starts with whatever has arrived, u
 At most 20 follow-ups run in one segment.
 
 - **Accepted isn't read.**
-  The proof is that the follow-up turn carrying the Event ran.
+  The proof is that the follow-up turn carrying the Event ended well, that the model answered in it, or that Codex saved its message in the thread.
   The Event is then consumed with the turn and starts no further attempt.
 - **Nothing is lost.**
   An Event that no follow-up carried stays pending for the next attempt.
-  A follow-up that fails before Codex starts its turn, as when Codex is signed out, proves nothing.
+  A follow-up that fails before Codex has saved its message, as when Codex is signed out, proves nothing.
 - **A declared end holds.**
   When an earlier turn of the segment had already declared a wait or an outcome, core keeps the later Events, because the follow-up could make no calls.
 
@@ -109,6 +109,8 @@ The next turn resumes the thread, except that:
 Without a note, a large or cold thread is resumed.
 The result's `handoff_reason` says which applied: `size`, `cold` or `missing`.
 The sizes come from Codex's own session file, which is not a stable interface; when it can't be read the context counts as 0.
+The file also says whether a turn that failed before the model answered had its message.
+When it doesn't, the retry is given the message again.
 
 ## Toolbelt over MCP
 

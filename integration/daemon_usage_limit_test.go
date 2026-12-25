@@ -313,17 +313,19 @@ func TestUsageLimitOutlivesTheDaemon(t *testing.T) {
 }
 
 // limitCodex is a fake Codex at its usage limit until the free file is there.
-// Its session file has the plan's windows from the windows file, if any.
+// Its session file has each turn's message, which Codex saves before it asks
+// the provider, and the plan's windows from the windows file, if any.
 const limitCodex = `#!/bin/sh
 case "$1" in --version) echo "codex-cli 0.177.1"; exit 0 ;; esac
 resume=0
 for a in "$@"; do [ "$a" = resume ] && resume=1; done
-cat > /dev/null
+message=$(sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk '{printf "%s\\n", $0}')
 echo "$resume" >> "$FAKE_DIR/launches"
 [ $resume = 0 ] && echo '{"type":"thread.started","thread_id":"thread-1"}'
 echo '{"type":"turn.started"}'
 day="$CODEX_HOME/sessions/2026/12/25"
 mkdir -p "$day"
+printf '{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"%s"}]}}\n' "$message" >> "$day/rollout-2026-12-25T00-00-00-thread-1.jsonl"
 if [ -e "$FAKE_DIR/free" ]; then
   printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"state\":\"finished\",\"summary\":\"done\",\"handoff\":\"\",\"report\":\"\"}"}}'
   echo '{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}'
