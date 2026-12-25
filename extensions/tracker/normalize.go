@@ -93,6 +93,10 @@ type IssuePayload struct {
 	// Predecessor is the previous generation's external ID.
 	Generation  string `json:"generation,omitempty"`
 	Predecessor string `json:"predecessor,omitempty"`
+	// ReopenedAt is set only on a close found in the issue's history once it
+	// was open again (endedObservation), and is when that was. Such a close
+	// has no title, body, labels or author.
+	ReopenedAt *time.Time `json:"reopened_at,omitempty"`
 }
 
 // CommentPayload is one comment on an issue.
@@ -158,6 +162,32 @@ func generation(reopens []time.Time, at time.Time) (gen, prev string, since time
 		prev, gen, since = gen, generationOf(r), r.UTC()
 	}
 	return gen, prev, since
+}
+
+// endedGeneration is a reopen generation that is over: the issue closed, and
+// was reopened as the next one at reopened.
+type endedGeneration struct {
+	gen, prev string
+	reopened  time.Time
+}
+
+// endedGenerations are an issue's generations before the current one, oldest
+// first. Reopenings within one second make one generation, as they do in
+// generation.
+func endedGenerations(reopens []time.Time) []endedGeneration {
+	sorted := append([]time.Time(nil), reopens...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Before(sorted[j]) })
+	var out []endedGeneration
+	gen, prev := "", ""
+	for _, r := range sorted {
+		next := generationOf(r)
+		if next == gen {
+			continue
+		}
+		out = append(out, endedGeneration{gen: gen, prev: prev, reopened: r.UTC()})
+		gen, prev = next, gen
+	}
+	return out
 }
 
 // errUnidentified is a comment without the identity or timestamps an
@@ -329,6 +359,31 @@ func (n *normalizer) issueObservation(ctx context.Context, i Issue) (extension.O
 	}
 	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, gen)}
 	return n.observation("issue/"+name, typ, key, occurred, n.t.SchemaIssue, p)
+}
+
+// endedObservation is the close of an issue's earlier generation, for one that
+// nobody saw while the issue was closed. It says only what the issue's history
+// does. What the issue said when it closed isn't known, and what it says now is
+// the reopened issue's. So every reading of it is the same observation too,
+// however the issue changes. It is an item of its own, beside the issue's
+// current state.
+func (n *normalizer) endedObservation(ctx context.Context, i Issue, h History, e endedGeneration) (extension.Observation, error) {
+	name, err := n.name(ctx, i.Key, h, e.gen)
+	if err != nil {
+		return extension.Observation{}, err
+	}
+	prev := ""
+	if e.gen != "" {
+		was, err := n.name(ctx, i.Key, h, e.prev)
+		if err != nil {
+			return extension.Observation{}, err
+		}
+		prev = IssueKey(was, e.prev)
+	}
+	p := IssuePayload{Key: name, State: "closed", Labels: []string{}, URL: n.svc.IssueURL(name), CreatedAt: i.CreatedAt.UTC(),
+		Generation: e.gen, Predecessor: prev, ReopenedAt: &e.reopened}
+	key := domain.CorrelationKey{Source: n.s.Namespace, ExternalID: IssueKey(name, e.gen)}
+	return n.observation(key.ExternalID+"/closed", n.t.IssueClosed, key, e.reopened, n.t.SchemaIssue, p)
 }
 
 // commentObservation normalizes a comment, keyed to the issue generation

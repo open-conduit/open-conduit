@@ -183,9 +183,15 @@ func (r Route) Match(_ context.Context, in extension.RouteInput) (extension.Rout
 	case t.IssueClosed:
 		d := extension.RouteDecision{Match: true, Reason: "the issue closed"}
 		var p IssuePayload
-		if e.Data.Schema == t.SchemaIssue && json.Unmarshal(e.Data.Data, &p) == nil {
-			d.Display = r.display(p)
+		if e.Data.Schema != t.SchemaIssue || json.Unmarshal(e.Data.Data, &p) != nil {
+			return d, nil
 		}
+		if p.ReopenedAt != nil {
+			// It doesn't say what the issue was, so the Work keeps its display.
+			d.Reason = "the issue closed, and was reopened before anyone saw that"
+			return d, nil
+		}
+		d.Display = r.display(p)
 		return d, nil
 	case t.CommentHuman, t.CommentAgent, t.CommentBot:
 		var p CommentPayload
