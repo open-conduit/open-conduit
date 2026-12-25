@@ -423,6 +423,18 @@ func (d *daemon) sourceLeftOut(l runtime.IngressLeftOut) {
 	d.capture(d.lifetime(), "ingress.left_out", map[string]any{"name": l.Name, "namespace": l.Source.Namespace, "scope": string(l.Source.ScopeID), "type": l.EventType, "delivery": l.DeliveryID, "work": string(l.WorkID), "work_scope": string(l.WorkScopeID)})
 }
 
+// sourceLate logs an Event that was slow to be accepted, so an operator can
+// tell why Work slept through it.
+func (d *daemon) sourceLate(l runtime.IngressLate) {
+	about := []any{"event", string(l.EventID), "type", l.EventType, "work", string(l.WorkID), "source", l.Name, "scope", string(l.Source.ScopeID), "delivery", l.DeliveryID, "after", round(l.After)}
+	if l.Scan {
+		// The only way in for a source without webhooks, so no warning.
+		d.log.Info("a scan found an event that no delivery had brought", about...)
+		return
+	}
+	d.log.Warn("an event was slow to be accepted", append(about, "waited_its_turn", round(l.Held), "extension_read_it", round(l.Read), "database_write", round(l.Stored))...)
+}
+
 // ownFamilies reports whether an ingress produces only the package's own
 // Event families.
 func ownFamilies(x *installed, spec extension.IngressSpec) bool {

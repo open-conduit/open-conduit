@@ -484,7 +484,12 @@ func (d *daemon) routePending(ctx context.Context, c *components) {
 
 // routeEvent routes one accepted Event and reports how it went.
 func (d *daemon) routeEvent(ctx context.Context, c *components, id domain.ID) {
+	began := d.now()
 	err := c.router.Route(ctx, id)
+	if took := d.now().Sub(began); err == nil && took >= runtime.LateAfter {
+		decision, _ := c.router.Decision(ctx, id)
+		d.log.Warn("an event was slow to be routed", "event", string(id), "work", string(decision.WorkID), "route", decision.Route, "took", round(took))
+	}
 	var re *runtime.RouteError
 	switch {
 	case err == nil, errors.Is(err, runtime.ErrScopeInactive):
