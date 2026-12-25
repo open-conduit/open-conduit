@@ -91,34 +91,6 @@ const (
 	taskMarker     = "open-conduit-task:"
 )
 
-// taskWrapper traps the group's termination signals, then records its
-// PID, runs the command with those signals reaching it with default
-// disposition, signals what is left of its own group, and records the exit
-// status atomically: the segment wrapper's shape, for a group of the
-// task's own. The trap comes before the PID: nothing signals the group
-// until the PID is published, so a stop can never end the wrapper before
-// it records an exit, which the sweep would count lost.
-//
-// That trap would also absorb a stop landing before the command exists, so
-// the command starts from a subshell that restores the default disposition
-// and only then looks for stop.json. A stop writes that file before it
-// signals, so a TERM from before the restore is seen in the file and one
-// from after it ends the subshell: either way the command doesn't run on
-// until SIGKILL, and the wrapper still records the exit as 143.
-const taskWrapper = `d=$1; shift
-trap ':' HUP INT TERM
-printf '%s\n' "$$" > "$d/pid.tmp" && mv -f "$d/pid.tmp" "$d/pid"
-(
-trap - HUP INT TERM
-if [ -e "$d/stop.json" ]; then exit 143; fi
-exec "$@"
-)
-c=$?
-trap '' HUP INT TERM
-kill -TERM 0 2>/dev/null
-printf '%s\n' "$c" > "$d/exit.tmp" && mv -f "$d/exit.tmp" "$d/exit"
-exit "$c"`
-
 var taskName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
 
 //go:embed guidance/tasks.md
@@ -450,7 +422,7 @@ func (e *Executor) spawnTask(rec taskRecord, space *taskSpace, command string) e
 	}
 	path, _ := lookupEnv(space.env, "PATH")
 	env := setEnv(space.env, "PATH="+bin+string(os.PathListSeparator)+path)
-	cmd := exec.Command("/bin/sh", "-c", taskWrapper, taskMarker+rec.Nonce, dir, "/bin/sh", "-c", command)
+	cmd := exec.Command("/bin/sh", "-c", wrapper, taskMarker+rec.Nonce, dir, "/bin/sh", "-c", command)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = space.dir, env, log, log
 	detach(cmd)
 	if err := cmd.Start(); err != nil {

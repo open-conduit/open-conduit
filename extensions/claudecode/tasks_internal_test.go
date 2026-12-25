@@ -41,7 +41,7 @@ func runWrapperStoppedAtPID(t *testing.T, wrapper string) bool {
 // with an exit recorded, so the sweep announces it stopped, never lost
 // (#794).
 func TestTaskWrapperTrapsBeforePublishingPID(t *testing.T) {
-	if !runWrapperStoppedAtPID(t, taskWrapper) {
+	if !runWrapperStoppedAtPID(t, wrapper) {
 		t.Fatal("a stop at the published pid ended the wrapper before it recorded an exit")
 	}
 }
@@ -50,7 +50,7 @@ func TestTaskWrapperTrapsBeforePublishingPID(t *testing.T) {
 // is ended by that stop and records nothing.
 func TestTaskWrapperPIDBeforeTrapIsNegativeControl(t *testing.T) {
 	const trap = "trap ':' HUP INT TERM\n"
-	lines := strings.SplitAfter(taskWrapper, "\n")
+	lines := strings.SplitAfter(wrapper, "\n")
 	if len(lines) < 3 || lines[1] != trap || !strings.Contains(lines[2], "/pid") {
 		t.Fatalf("the wrapper's opening lines moved: %q", lines[:min(3, len(lines))])
 	}
@@ -59,15 +59,6 @@ func TestTaskWrapperPIDBeforeTrapIsNegativeControl(t *testing.T) {
 		t.Fatal("the pid-first wrapper recorded an exit; the control doesn't reach the window")
 	}
 }
-
-// taskCommandGuard is the part of the wrapper that keeps a stop from before
-// the command started from being lost.
-const taskCommandGuard = `(
-trap - HUP INT TERM
-if [ -e "$d/stop.json" ]; then exit 143; fi
-exec "$@"
-)
-`
 
 // runWrapperStoppedBeforeCommand runs wrapper with an mv that, once the pid
 // is published, stops the task the way stopTask does: stop.json first, then
@@ -98,7 +89,7 @@ func runWrapperStoppedBeforeCommand(t *testing.T, wrapper string) (ran bool, exi
 // A stop landing after the pid is published and before the command starts
 // ends the task there, recorded as ended by SIGTERM (#866).
 func TestTaskWrapperStopBeforeCommandEndsTask(t *testing.T) {
-	ran, exit := runWrapperStoppedBeforeCommand(t, taskWrapper)
+	ran, exit := runWrapperStoppedBeforeCommand(t, wrapper)
 	if ran {
 		t.Fatal("the command started after the stop")
 	}
@@ -110,10 +101,10 @@ func TestTaskWrapperStopBeforeCommandEndsTask(t *testing.T) {
 // The negative control: without the guard the trap absorbs that stop and
 // the command runs as if it had never been sent.
 func TestTaskWrapperUnguardedCommandIsNegativeControl(t *testing.T) {
-	if !strings.Contains(taskWrapper, taskCommandGuard) {
+	if !strings.Contains(wrapper, commandGuard) {
 		t.Fatal("the wrapper's command guard moved")
 	}
-	ran, _ := runWrapperStoppedBeforeCommand(t, strings.Replace(taskWrapper, taskCommandGuard, "\"$@\"\n", 1))
+	ran, _ := runWrapperStoppedBeforeCommand(t, strings.Replace(wrapper, commandGuard, "\"$@\"\n", 1))
 	if !ran {
 		t.Fatal("the unguarded wrapper didn't run the command; the control doesn't reach the window")
 	}

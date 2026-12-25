@@ -50,14 +50,28 @@ const (
 	MCPServerName = "open-conduit"
 )
 
-// wrapper records its PID, runs claude with the group's termination signals
-// trapped (so they reach it with default disposition and stdin passes
-// through), then signals any remaining group members (the MCP server among
-// them) and atomically records the exit status.
+// wrapper is what a turn and a task each run under, given the directory of
+// its records. It traps the group's termination signals, records its PID, runs
+// the command (which those signals reach with default disposition, and stdin
+// passes through to), then signals any remaining group members (a turn's MCP
+// server among them) and atomically records the exit status. The trap comes
+// before the PID, which a task's stop finds it by, so that stop can never end
+// the wrapper before it records an exit, which the sweep would count lost.
+//
+// The trap would also absorb a stop that lands before the command exists, so
+// the command starts from a subshell that restores the default disposition
+// and only then looks for stop.json. A stop writes that file before it
+// signals, so a TERM from before the restore is seen in the file and one
+// from after it ends the subshell: either way the command doesn't run on
+// until SIGKILL, and the wrapper still records the exit as 143.
 const wrapper = `d=$1; shift
-printf '%s\n' "$$" > "$d/pid.tmp" && mv -f "$d/pid.tmp" "$d/pid"
 trap ':' HUP INT TERM
-"$@"
+printf '%s\n' "$$" > "$d/pid.tmp" && mv -f "$d/pid.tmp" "$d/pid"
+(
+trap - HUP INT TERM
+if [ -e "$d/stop.json" ]; then exit 143; fi
+exec "$@"
+)
 c=$?
 trap '' HUP INT TERM
 kill -TERM 0 2>/dev/null
