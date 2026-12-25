@@ -4,7 +4,8 @@
 # everything that publishes. Needs `make release-deps`.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-test -x "$root/node_modules/.bin/semantic-release" || { echo "test-release: run make release-deps first" >&2; exit 1; }
+semantic_release=$root/tools/release/node_modules/.bin/semantic-release
+test -x "$semantic_release" || { echo "test-release: run make release-deps first" >&2; exit 1; }
 work=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 export HOME="$work" TMPDIR="$work" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$work/gitconfig"
@@ -32,7 +33,8 @@ commit() { git -C "$work/dev" commit --quiet --allow-empty -m "$1" && git -C "$w
 # A checkout of main as it is now, in $work/$1, as the workflow makes one.
 checkout() {
 	git clone --quiet https://github.com/acme/widgets "$work/$1"
-	ln -s "$root/node_modules" "$work/$1/node_modules"
+	mkdir -p "$work/$1/tools/release"
+	ln -s "$root/tools/release/node_modules" "$work/$1/tools/release/node_modules"
 }
 sha() { git -C "$work/$1" rev-parse HEAD; }
 release() {
@@ -67,8 +69,8 @@ for name in gateway sdk image; do
 	printf '#!/bin/sh\necho "%s $1" >>"$PUBLISHED"\necho %s-ref\n' "$name" "$name" >"$work/dev/scripts/publish-$name.sh"
 done
 cp "$root/.releaserc.json" "$root/.gitignore" "$work/dev/"
-# .gitignore's /node_modules/ matches a directory, not the link used here.
-echo /node_modules >>"$work/dev/.gitignore"
+# .gitignore's pattern matches a directory, not the link used here.
+echo /tools/release/node_modules >>"$work/dev/.gitignore"
 cp "$root/scripts/release.sh" "$root/scripts/publish-release.sh" "$work/dev/scripts/"
 chmod +x "$work/bin/"* "$work/dev/scripts/"*
 git -C "$work/dev" init --quiet --initial-branch=main
@@ -91,13 +93,22 @@ checked=$(sha checked)
 commit 'feat!: merged during the checks'
 
 # The control: semantic-release by itself gives up here, and exits 0.
-(cd "$work/checked" && npx --no-install semantic-release --dry-run) >"$work/log" 2>&1 || die "semantic-release alone failed"
+(cd "$work/checked" && "$semantic_release" --dry-run) >"$work/log" 2>&1 || die "semantic-release alone failed"
 said "is behind the remote one"
 
 release checked --dry-run || die "the dry run failed"
 said "would release v1.1.0 from $checked"
 [ -z "$(tag_at v1.1.0)" ] && [ ! -s "$work/published" ] || die "the dry run published something"
 ok "a dry run says what it would release, and publishes nothing"
+
+checkout branch
+git -C "$work/branch" commit --quiet --allow-empty -m 'feat: not merged yet'
+release_with "GITHUB_REF=refs/heads/other" branch --dry-run || die "a dry run of a branch failed"
+said "would release v2.0.0 from $(sha branch)"
+if release_with "GITHUB_REF=refs/heads/other" branch; then die "released a branch"; fi
+said "$(sha branch) is not on main"
+[ -z "$(tag_at v2.0.0)" ] && [ ! -s "$work/published" ] || die "a branch published something"
+ok "a branch gets a dry run, and no release"
 
 if release_with "GITHUB_REF=refs/heads/other" checked; then die "a run semantic-release refused passed"; fi
 said "stopped before it read the commits"

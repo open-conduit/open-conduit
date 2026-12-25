@@ -2,7 +2,8 @@
 # Releases the commit that is checked out, whatever has merged to main since.
 #
 #   scripts/release.sh            tag and publish the next version
-#   scripts/release.sh --dry-run  only print the next version and its notes
+#   scripts/release.sh --dry-run  only print the next version and its notes;
+#                                 on a branch, what they would be on main
 #
 # The release workflow runs this on the commit its checks passed on
 # (GITHUB_SHA). semantic-release only releases the tip of a branch: once main
@@ -36,7 +37,14 @@ head=$(git rev-parse HEAD)
 [ "$head" = "${GITHUB_SHA:-$head}" ] || fail "Not released: $head is checked out, but the checks ran on $GITHUB_SHA."
 
 git fetch --quiet --tags origin +refs/heads/main:refs/release/main
-git merge-base --is-ancestor "$head" refs/release/main || fail "Not released: $head is not on main."
+if [ -n "$dry_run" ]; then
+	# A dry run may be of a branch: that is how a change to the release
+	# workflow is tried before it merges. semantic-release takes the branch
+	# from here, and refuses any but main.
+	export GITHUB_REF=refs/heads/main
+else
+	git merge-base --is-ancestor "$head" refs/release/main || fail "Not released: $head is not on main."
+fi
 # Only a rerun of an old run gets here: its version would be out of order.
 newer=$(git tag --list 'v*' --merged refs/release/main --no-merged "$head" | tr '\n' ' ')
 [ -z "$newer" ] || fail "Not released: a later commit already has ${newer% }. Start a new run instead."
@@ -55,7 +63,7 @@ url=${url%.git}
 GIT_CONFIG_COUNT=2 \
 	GIT_CONFIG_KEY_0="url.$state/mirror.git.insteadOf" GIT_CONFIG_VALUE_0="$url" \
 	GIT_CONFIG_KEY_1="url.$state/mirror.git.insteadOf" GIT_CONFIG_VALUE_1="$url.git" \
-	npx --no-install semantic-release ${dry_run:+--dry-run} ||
+	tools/release/node_modules/.bin/semantic-release ${dry_run:+--dry-run} ||
 	fail "The release failed; semantic-release's output above says why."
 
 [ -e "$state/analysed" ] || fail "Not released: semantic-release stopped before it read the commits; its output above says why."

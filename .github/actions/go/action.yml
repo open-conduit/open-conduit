@@ -7,8 +7,8 @@ description: >-
   are several caches, each saved by one job and restored by every job that
   builds the same things: unit also serves the PostgreSQL store's and
   daemon's tests, integration the PostgreSQL and replication drills, and
-  release (saved by the release-snapshot job) the cross-build and the
-  release itself.
+  release (saved by the release-snapshot job) the cross-build. The release
+  itself restores nothing (release.yml), modules included.
   setup-go's one shared key went to whichever job saved first, often one
   that built almost nothing. Jobs save with actions/cache/save and the key
   and paths this action outputs, on pushes to main only, so pull requests
@@ -49,6 +49,11 @@ inputs:
       The build cache's name, usually the job's. Without one, only the
       modules are restored.
     default: ''
+  modules:
+    description: >-
+      'false' restores no module cache, for a job that must take nothing
+      another job saved.
+    default: 'true'
 outputs:
   key:
     description: The key to save the cache under.
@@ -80,7 +85,7 @@ runs:
     - if: runner.os == 'Linux'
       shell: bash
       run: sudo mount -t tmpfs -o size=8g,mode=1777 tmpfs /tmp
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       id: go
       with:
         go-version: stable
@@ -109,12 +114,13 @@ runs:
           echo "modules-key=go-modules-$RUNNER_OS-$RUNNER_ARCH-$GO_SUM"
           echo "modules-path=$(go env GOMODCACHE)"
         } >> "$GITHUB_OUTPUT"
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       id: modules
+      if: inputs.modules != 'false'
       with:
         path: ${{ steps.paths.outputs.modules-path }}
         key: ${{ steps.paths.outputs.modules-key }}
-    - uses: actions/cache/restore@v6
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.cache != ''
       with:
         path: ${{ steps.paths.outputs.paths }}

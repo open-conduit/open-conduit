@@ -16,12 +16,18 @@
 # the last tag, it releases nothing and says so. A run that releases nothing
 # for any other reason fails. Releases are built with the current stable Go,
 # not the go.mod minimum, which no longer gets security fixes (B06).
+#
+# What builds a release is pinned, so that what changed between two is what
+# changed here: each action by its commit, here and in .github/actions/go,
+# and semantic-release by tools/release's lockfile. To move an action, take
+# the commit its new version's tag is at (git ls-remote --tags) and change
+# both the commit and the version beside it.
 name: release
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Only print the next version and its notes
+        description: Only print the next version and its notes (works on a branch too)
         type: boolean
         default: false
 permissions:
@@ -45,33 +51,33 @@ jobs:
       # signing of checksums.txt (.goreleaser.yaml's signs).
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # Go as ci.yml's release-snapshot job has it, which built this commit's
-      # snapshot: stable Go, the modules, and the build cache that job saved
-      # on main (.github/actions/go), so GoReleaser compiles only what has
-      # changed since. setup-go's own cache, which this job had before, has
-      # one key for every job in the repository and was saved by one that
-      # built nothing, so every release compiled every platform from
-      # nothing. A dry run builds nothing and restores no build cache. This
-      # job saves none: main's pushes do.
+      # Stable Go, and no cache that another job saved, not even the modules:
+      # a release is built from this commit and the modules its go.sum names
+      # and nothing else. So every release fetches every module and compiles
+      # every platform from nothing. That is slower, and is the price: nobody
+      # waits on a release.
       - uses: ./.github/actions/go
         with:
-          cache: ${{ !inputs.dry_run && 'release' || '' }}
-      - uses: actions/setup-node@v7
+          modules: 'false'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
+          package-manager-cache: false
       # Pinned, and to the version ci.yml's release-snapshot job installs, so
       # that a release is built by the GoReleaser that last built this commit's
       # snapshot, not by one published since. Move the two together.
-      - uses: goreleaser/goreleaser-action@v7
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           version: v2.20.7
           install-only: true
-      - uses: sigstore/cosign-installer@v4.1.2
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        with:
+          cache-binary: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
