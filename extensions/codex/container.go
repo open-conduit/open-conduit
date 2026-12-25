@@ -25,9 +25,9 @@ import (
 // The driver is as confined as codex is, so it reaches none of the host's
 // records: codex's events and its own (takenEvent, consumedEvent) are its
 // output, which the host's wrapper keeps. What it needs of a turn's events
-// itself it reads from a copy in the run directory, opened before the turn
-// starts, and it holds everything else it reads after one, but for the inbox,
-// in its arguments: a turn may empty the run directory.
+// itself it reads as they pass, and it holds everything else it reads after a
+// turn, but for the inbox, in its arguments: a turn may empty the run
+// directory, or change what is there, at any time.
 
 // containerPath is a container's PATH unless the binding's env sets one:
 // the daemon's own names host directories.
@@ -41,12 +41,33 @@ const openaiHost = "api.openai.com"
 // none), $4 what a follow-up turn's events come under, and the rest codex and
 // the options every turn passes. It exits with the last turn's status.
 //
-// turn leaves codex's status in c and, in e, a line "t <thread>" for each
-// thread its events say it started and "s" for each turn. codex's output goes
-// through tee, which outlives a stop's signals so what codex says as it ends
-// is kept; its status comes past the pipe on 3.
+// turn leaves codex's status in c and, in e, a line "t <thread>" for the
+// thread its events say it started and "s" once they say its turn did. Those
+// are codex's first events, so pass reads its output a line at a time only
+// until it has both, and tee takes the rest: read takes nothing past its line
+// from a pipe. (macOS's cat won't do: it looks at the file it writes to, which
+// is one of the host's records, and Seatbelt refuses that.) Nothing is opened
+// by name while codex runs, as a copy tee made would be: codex may have removed
+// a file by then, and Seatbelt refuses to open /dev/fd. pass outlives a stop's
+// signals, so what codex says as it ends is kept; what turn learns, and codex's
+// status, come past the pipe on 3.
 var shellDriver = `d=$1 t=$2 s=$3 h=$4 nl='
 '; shift 4
+pass() {
+  trap '' HUP INT TERM
+  i=$t k=
+  while [ -z "$i" ] || [ -z "$k" ]; do
+    IFS= read -r l && z=$nl || z=
+    printf '%s' "$l$z"
+    case $l in
+      *'"type":"thread.started"'*'"thread_id":"'*|*'"thread_id":"'*'"type":"thread.started"'*)
+        i=${l#*'"thread_id":"'} i=${i%%'"'*}; printf 't %s\n' "$i" >&3 ;;
+      *'"turn.started"'*) k=1; echo s >&3 ;;
+    esac
+    [ -n "$z" ] || return 0
+  done
+  exec tee 3>&-
+}
 turn() {
   m=$1 b=$2; shift 2
   mkdir -p "$d"
@@ -54,12 +75,8 @@ turn() {
   set -- "$@" --json
   if [ -n "$s" ]; then printf '%s\n' "$s" >"$d/` + schemaFile + `"; set -- "$@" --output-schema "$d/` + schemaFile + `"; fi
   if [ -n "$t" ]; then set -- "$@" "$t"; fi
-  c= e=
-  : >"$d/` + turnFile + `"
-  {
-    c=$({ { "$b" "$@" - <"$m" 3>&- 4>&- 6<&-; echo $? >&3; } | (trap '' HUP INT TERM; exec tee "$d/` + turnFile + `" >&4 3>&- 4>&- 6<&-); } 3>&1)
-    e=$(sed -n -e 's/.*"type":"thread\.started".*"thread_id":"\([^"]*\)".*/t \1/p' -e 's/.*"thread_id":"\([^"]*\)".*"type":"thread\.started".*/t \1/p' -e '/"turn\.started"/s/.*/s/p' <&6)
-  } 4>&1 6<"$d/` + turnFile + `"
+  { e=$nl$({ { "$b" "$@" - <"$m" 3>&- 4>&-; echo "c $?" >&3; } | (pass >&4 4>&-); } 3>&1); } 4>&1
+  c=${e##*"${nl}c "} c=${c%%"$nl"*}
   c=${c:-143}
 }
 note() { printf '\n{"type":"%s","inputs":[%s]}\n' "$1" "$j"; }
@@ -85,16 +102,14 @@ while :; do
   } >"$d/` + followUpFile + `"
   note ` + takenEvent + `
   turn "$d/` + followUpFile + `" "$@"
-  if [ "$c" -ne 0 ]; then case "$nl$e" in *"${nl}s"*) ;; *) exit "$c" ;; esac; fi
+  if [ "$c" -ne 0 ]; then case $e in *"${nl}s"*) ;; *) exit "$c" ;; esac; fi
   note ` + consumedEvent + `
   o="$o $q" n=$((n+1))
 done`
 
-// Files the shell driver makes in its run directory.
-const (
-	followUpFile = "follow-up.md"
-	turnFile     = "turn.jsonl"
-)
+// followUpFile is a follow-up turn's message, which the shell driver makes in
+// its run directory.
+const followUpFile = "follow-up.md"
 
 // shellArgv is a container's or sandbox's command for a segment: the
 // driver, its run directory, the thread, the schema, the follow-up turns'

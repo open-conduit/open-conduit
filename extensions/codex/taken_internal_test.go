@@ -126,3 +126,88 @@ func TestDriversAgree(t *testing.T) {
 		}
 	}
 }
+
+// TestTurnEmptiesItsRunDirectoryAtOnce (#1465): a turn that empties its run
+// directory before anything that copies its output has started still has its
+// thread read: the message waiting in the inbox has its follow-up turn, and
+// nothing comes back to the directory.
+func TestTurnEmptiesItsRunDirectoryAtOnce(t *testing.T) {
+	rn, spec := drivenSegment(t, `PATH=/usr/bin:/bin
+for x in "$RUN"/* "$RUN"/.[!.]*; do [ "$x" = "$RUN/inbox" ] || rm -rf "$x"; done
+n=1; [ "$2" = resume ] && n=2
+: > "$ROOT/emptied-$n"
+cat > "$ROOT/stdin-$n"
+echo '{"type":"thread.started","thread_id":"t1"}'
+echo '{"type":"turn.started"}'
+echo '{"type":"turn.completed"}'
+`, domain.Event{ID: "ev", Type: "x.waiting"})
+	root := filepath.Dir(rn.dir)
+	// The programs a driver may copy a turn's output with each start only once
+	// the first turn has emptied the directory.
+	late := filepath.Join(root, "late")
+	if err := os.Mkdir(late, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cat", "tee"} {
+		bin, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(late, name), []byte("#!/bin/sh\nwhile [ ! -e '"+root+"/emptied-1' ]; do sleep 0.02; done\nexec '"+bin+"' \"$@\"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", late+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if code := drivers["shell"](t, rn, spec); code != 0 {
+		t.Fatalf("the segment exited %d", code)
+	}
+	if stdin, _ := os.ReadFile(filepath.Join(root, "stdin-2")); !strings.Contains(string(stdin), "x.waiting") {
+		t.Errorf("the follow-up turn was given %q, want the waiting message", stdin)
+	}
+	if ids := eventIDs(rn.consumed()); !slices.Equal(ids, []domain.ID{"ev"}) {
+		t.Errorf("consumed %v, want the waiting message", ids)
+	}
+	if p := rn.parse(turnRecord{}); p.Turns != 2 {
+		t.Errorf("%d turns in the events, want 2", p.Turns)
+	}
+	left, err := os.ReadDir(rn.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0].Name() != inboxDir {
+		t.Errorf("the turns left %v of their run directory, want the inbox alone", left)
+	}
+}
+
+// TestShellDriverPassesOnWhatATurnSays: the shell driver reads a turn's first
+// events as they pass and hands the rest on unread, and what comes out is what
+// codex said, byte for byte.
+func TestShellDriverPassesOnWhatATurnSays(t *testing.T) {
+	const thread, started = `{"type":"thread.started","thread_id":"t1"}` + "\n", `{"type":"turn.started"}` + "\n"
+	for name, said := range map[string]string{
+		"nothing":           "",
+		"no thread or turn": "  a warning \\n %s \t\n\n" + `{"type":"error","message":"C:\\new"}` + "\n",
+		"cut off early":     thread + `{"type":"turn.st`,
+		"cut off later":     thread + started + `{"type":"item`,
+		"turn first":        started + "\n" + thread + " spaced \n",
+		"not UTF-8":         "\xff\xfe\n" + thread + "\xff\n" + started + "\xff",
+		"much":              thread + started + strings.Repeat(strings.Repeat("x", 1<<16)+"\n", 32),
+	} {
+		t.Run(name, func(t *testing.T) {
+			rn, spec := drivenSegment(t, "cat >/dev/null; cat \"$ROOT/said\"\n")
+			if err := os.WriteFile(filepath.Join(filepath.Dir(rn.dir), "said"), []byte(said), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code := drivers["shell"](t, rn, spec); code != 0 {
+				t.Fatalf("the segment exited %d", code)
+			}
+			got, err := os.ReadFile(filepath.Join(rn.records, eventsFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != said {
+				t.Fatalf("%d bytes came out, %.200q; want %d, %.200q", len(got), got, len(said), said)
+			}
+		})
+	}
+}
