@@ -159,11 +159,21 @@ func TestABurstOfWebhooksIsDeliveredInOrder(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("%d of %d deliveries were accepted", len(got), burst)
 	}
-	// Those served together may reach the extension in any order; the rest
-	// were given their turns one by one.
-	for i, body := range f.handled {
-		if at := slices.Index(want, body); at-i >= maxWebhooks || i-at >= maxWebhooks {
-			t.Errorf("request %s was served in place %d", body, i)
+	// Those served together may reach the extension in any order, and one
+	// whose goroutine is slow to run may be passed by many. But each was given
+	// its turn after every earlier one, so the only earlier ones still to
+	// reach the extension are among those served with it.
+	came := map[string]bool{}
+	for _, body := range f.handled {
+		came[body] = true
+		passed := 0
+		for _, earlier := range want[:slices.Index(want, body)] {
+			if !came[earlier] {
+				passed++
+			}
+		}
+		if passed >= maxWebhooks {
+			t.Errorf("request %s was served before %d that came earlier", body, passed)
 		}
 	}
 	if handled, waiting := f.counts(); handled != burst || waiting != 0 || f.r.hooks.serving != 0 || f.r.hooks.held != 0 {
