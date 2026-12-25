@@ -80,6 +80,9 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 	case TypeIssueClosed:
 		return "### The issue was closed", true
 	case TypeClaimRequested:
+		if p, ok := claimedPull(e); ok {
+			return fmt.Sprintf("### Claimed by hand\nYour operator gave you PR #%d, which was already open.\n\n%s", p.Number, renderPullOpen(p)), true
+		}
 		n := 0
 		if e.CorrelationKey != nil {
 			n, _, _ = ParseIssueKey(e.CorrelationKey.ExternalID)
@@ -95,6 +98,14 @@ func RenderEvent(e domain.Event, named func(login string) bool) (string, bool) {
 		return renderReleased(p.Why), true
 	}
 	return "", false
+}
+
+// claimedPull is the PR a TypeClaimRequested Event claims, or false for one
+// that claims an issue.
+func claimedPull(e domain.Event) (PullPayload, bool) {
+	var p PullPayload
+	ok := e.Data.Schema == SchemaPull && json.Unmarshal(e.Data.Data, &p) == nil
+	return p, ok
 }
 
 // renderMet renders a TypeDependencyMet Event, the end of a wait. review is

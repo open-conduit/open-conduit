@@ -77,6 +77,7 @@ Every change (run again, rebind, send a wake event, hold, release, interrupt or 
 
 ```sh
 open-conduit claim 12                                # start work on issue #12 by hand (web#12 when several scopes offer a claim)
+open-conduit claim 34                                # hand over open PR #34 the same way, for a review say
 open-conduit actions list --work ID                  # what extensions offer on a Work now
 open-conduit work list --state waiting
 open-conduit work retry ID
@@ -96,6 +97,7 @@ open-conduit events skip ID --reason "bad payload"   # route an Event routing is
 open-conduit events reroute ID                       # route a failed or skipped Event again
 ```
 
+- `claim` takes an issue whatever its labels and whoever opened it. It takes a PR that is already open where a `pull_requests` route would take it, and the PR's later pushes, reviews and comments then go to the Work it starts. Otherwise it says why not: the PR is a draft, closed, merged or from a fork, its author isn't admitted, or it already has Work.
 - `work retry|hold|release|interrupt|cancel` act on the Work's current revision. Pass `--revision N` (from `work get ID`) to act only if nothing has changed it since.
 - `events emit --work-id ID` sends the Work input, whether or not a route would take it: Work you made with `work create` has no route to take its follow-up. With no route matching, the Event queues for the Work's next turn on the binding the Work runs on next (the one `work rebind` last moved it to, else its latest attempt's), and the route record's reason is `addressed`. A route that matches still decides, as for any input. Ready Work starts its next turn from it, which continues the session where the executor can; running Work takes it next; waiting Work keeps it as context and its wait still decides. Finished Work records it as `terminal`.
 - `work interrupt` stops a running turn without ending the Work: input queued for it (messages the turn couldn't read during a long tool call, say) starts the next turn, which continues the session where the executor can. It is refused, with nothing stopped, when the turn's executor can't be interrupted; cancel the turn instead.

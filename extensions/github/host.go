@@ -1227,7 +1227,7 @@ func (x *Extension) Actions(scope domain.ID) map[string]extension.ActionProvider
 	out := map[string]extension.ActionProvider{}
 	for _, e := range x.list() {
 		if e.scope == scope {
-			out[e.name] = Actions{Store: x.svc().Store, Settings: e.ingress.Settings()}
+			out[e.name] = Actions{Store: x.svc().Store, Ingress: e.ingress}
 		}
 	}
 	return out

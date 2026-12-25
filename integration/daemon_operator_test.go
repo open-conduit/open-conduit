@@ -291,6 +291,12 @@ func TestDaemonFreshInstallGitHubIssue(t *testing.T) {
 		t.Fatalf("a refused claim left an Event: %d → %d %v", len(before.Items), len(after.Items), err)
 	}
 
+	// A PR is told from an issue by its number, and refused with the reason
+	// here, where no route takes PRs.
+	if _, errOut, code := o.run("claim", itoa(fake.OpenPull("Steady the header", "", "header", "s9", alice))); code == 0 || !strings.Contains(errOut, "no_route") || !strings.Contains(errOut, "no route of scope eng takes PRs") {
+		t.Fatalf("claiming a PR with no route for one: exit %d: %s", code, errOut)
+	}
+
 	// 9. Scope reconcile on demand.
 	var rec client.ReconcileResult
 	o.must(&rec, "scopes", "reconcile", "eng")

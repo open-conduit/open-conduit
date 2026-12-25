@@ -36,7 +36,7 @@ The binding runs the `review-pr` playbook from the folder's `plugin` directory. 
 "config": {"playbook": "review-pr", "plugin_dir": "plugin"}
 ```
 
-The route claims each newly opened pull request as Work of its own and sends it to the reviewer. Add `"drafts": true` to its config to review drafts too; otherwise a draft is reviewed once it is marked ready.
+The route claims each newly opened pull request as Work of its own and sends it to the reviewer. Add `"drafts": true` to its config to review drafts too; otherwise a draft is reviewed once it is marked ready. To have a pull request that was already open reviewed now, hand it over by its number: `open-conduit claim 34`.
 
 ```json
 {"name": "pull-requests", "handler": "github", "binding": "reviewer", "active_policy": "queue", "config": {"claim": "pull_requests"}}
