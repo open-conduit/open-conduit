@@ -44,10 +44,11 @@ type ContainerBinding struct {
 	Protected, Shared          []string
 	RunRoot, Toolbelt, Records string
 	MaxScan                    int
-	// Held are the paths held read-only whatever the grant says. The grant
+	// Held gives the paths held read-only whatever the grant says. The grant
 	// is the host's own to read, so the broker works out which it reaches
-	// and lifts (HoldPaths) and passes the rest as ReadOnly needs.
-	Held []HeldPath
+	// and lifts (HoldPaths) and passes the rest as ReadOnly needs. As for a
+	// sandbox, only a launch asks, and an error refuses it.
+	Held func() ([]HeldPath, error)
 	// Home expands ~ in the grant.
 	Home string
 	// Instance is this host's identity: random, kept in its own state
@@ -705,7 +706,11 @@ func containerHeld(cfg ContainerConfig, g GuardedLaunch, b ContainerBinding, nee
 	for _, w := range needs.Write {
 		writes = append(writes, grantPath(w, g, atSite))
 	}
-	return HoldPaths(b.Held, here(append(expandGrant(cfg.Write, g, b, atSite), g.Run, g.Home)), here(writes))
+	held, err := heldNow(b.Held)
+	if err != nil {
+		return nil, err
+	}
+	return HoldPaths(held, here(append(expandGrant(cfg.Write, g, b, atSite), g.Run, g.Home)), here(writes))
 }
 
 // containerGrant checks the grant and the executor's needs against each

@@ -87,6 +87,16 @@ func TestEntrySandboxPlansWithTheEntrysPolicy(t *testing.T) {
 			t.Errorf("%s/%s: %v, want sandbox unavailable", c.scope, c.entry, err)
 		}
 	}
+	// While the config file can't be read, what to hold can't be told.
+	if err := os.WriteFile(file, []byte(`{"includes":[`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := plan(context.Background(), "org", "crm", extension.SandboxNeeds{}, extension.SandboxLaunch{Argv: []string{"server"}}); !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), file) {
+		t.Errorf("a config file that doesn't parse: %v, want sandbox unavailable that names it", err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
 	// A need into the host's state is refused, and nothing is left behind.
 	if _, _, err := plan(context.Background(), "org", "crm", extension.SandboxNeeds{Write: []string{filepath.Join(state, "db")}}, extension.SandboxLaunch{Argv: []string{"server"}}); !errors.Is(err, extension.ErrSandboxDenied) {
 		t.Fatalf("a write into the state directory: %v", err)

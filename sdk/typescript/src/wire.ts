@@ -3046,6 +3046,7 @@ export const HeldPath = t.object(
     path: t.string(),
     folder: t.optional(t.string()),
     liftable: t.optional(t.boolean()),
+    unread: t.optional(t.string()),
   },
   open,
 );

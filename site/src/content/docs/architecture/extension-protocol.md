@@ -801,6 +801,7 @@ Every config type a package declares (a connection, an extension type, a route h
 On a connection type, a field marked `secret` is a key of the connection's `secret_refs` rather than of its config.
 The fields are descriptive only, since the type's `validate` still checks a config, with one exception.
 An executor marks the field that names the directory it reads its playbooks from with `playbooks`: when a binding in an included folder names one, the host holds that directory read-only for confined runs.
+The host takes a relative path there as beneath the folder, so an executor's `folder_config` must do the same.
 A field the type's `settings` also declare takes its default from there when it gives none.
 `open-conduit adapters`, the config editor and the generated configuration reference build their catalogue from them, for every package installed or bundled alike.
 
@@ -1048,6 +1049,7 @@ After that the agent carries on, and hears how it went from a `core.resource.set
   For each attempt the host merges the resource's needs and its own protected set into a launch's needs before `sandbox_provider.plan`, computes the plan's digest itself from what comes back and pins it, and asks `sandbox_provider.adopt` with the pinned plan when it recovers a segment.
   `held` lists the paths the host holds read-only whatever the policy grants (an included folder's configuration).
   They are among the `read_only` needs too, so a provider that ignores `held` still holds them, but they aren't needs to read, and a write grant that names one marked `liftable` exactly makes it writable.
+  One with `unread` is a whole folder whose configuration the host couldn't read, and why: a provider that reads `held` refuses a launch that may write there.
   In Go, `extension.HoldPaths` works out what the provider's grants leave to hold.
   A refusal crosses as `sandbox_denied` or `sandbox_unavailable`, and anything else (the package down, an internal error) as `sandbox_unavailable`, so nothing runs.
   The provider's checks see each binding of theirs with its `sandbox`.

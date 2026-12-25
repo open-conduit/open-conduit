@@ -1479,13 +1479,14 @@ type HeldPath struct {
 	Path     string `json:"path"`
 	Folder   string `json:"folder,omitempty"`
 	Liftable bool   `json:"liftable,omitempty"`
+	Unread   string `json:"unread,omitempty"`
 }
 
 func FromHeldPath(h extension.HeldPath) HeldPath {
-	return HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable}
+	return HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable, Unread: h.Unread}
 }
 func (h HeldPath) Extension() extension.HeldPath {
-	return extension.HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable}
+	return extension.HeldPath{Path: h.Path, Folder: h.Folder, Liftable: h.Liftable, Unread: h.Unread}
 }
 
 // SandboxProviderAdoptParams asks a sandbox provider to prove a recovered

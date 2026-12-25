@@ -125,6 +125,23 @@ func TestHoldPathsFailsClosed(t *testing.T) {
 	}
 }
 
+// A folder whose configuration can't be read is refused to a launch that may
+// write anywhere in it, since any of it could be the playbooks, and to no
+// other.
+func TestHoldPathsRefusesAnUnreadFolder(t *testing.T) {
+	f := newHeldFolder(t)
+	held := append(f.held(), extension.HeldPath{Path: f.folder, Folder: f.folder, Unread: "unexpected end of JSON input"})
+	for name, grant := range map[string]string{"above it": f.bots, "the folder": f.folder, "in it": filepath.Join(f.folder, "out")} {
+		_, err := extension.HoldPaths(held, []string{grant}, nil)
+		if !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), f.folder) || !strings.Contains(err.Error(), "unexpected end of JSON input") {
+			t.Errorf("a grant %s: %v, want sandbox_unavailable that names the folder and says why", name, err)
+		}
+	}
+	if got, err := extension.HoldPaths(held, []string{f.elsewhere}, nil); err != nil || len(got) != 0 {
+		t.Errorf("a grant elsewhere: held %q, %v", got, err)
+	}
+}
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -138,7 +155,7 @@ func must(t *testing.T, err error) {
 func TestBindSandboxPassesHeldPaths(t *testing.T) {
 	h, f := newSandboxHost(t), newHeldFolder(t)
 	p := &fakeSandbox{}
-	b := extension.BindSandbox(extension.SandboxBinding{Provider: p, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: f.held(),
+	b := extension.BindSandbox(extension.SandboxBinding{Provider: p, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: func() ([]extension.HeldPath, error) { return f.held(), nil },
 		Pin: func(extension.SandboxPlan) error { return nil }})
 	l := h.launch()
 	l.Dir = f.folder
@@ -151,6 +168,48 @@ func TestBindSandboxPassesHeldPaths(t *testing.T) {
 	if !slices.Contains(p.needs.ReadOnly, f.config) || !slices.Contains(p.needs.ReadOnly, f.playbooks) {
 		t.Errorf("read-only needs %q lack the held paths", p.needs.ReadOnly)
 	}
+}
+
+// Where the host can't tell what to hold, a launch is refused before the
+// provider is asked for anything. Adopting what already runs doesn't ask, so a
+// config file that can't be read never costs a run a daemon restart finds alive.
+func TestHeldUnknownRefusesOnlyALaunch(t *testing.T) {
+	asked := 0
+	unknown := func() ([]extension.HeldPath, error) { asked++; return nil, errors.New("the config file can't be read") }
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, extension.ErrSandboxUnavailable) || !strings.Contains(err.Error(), "the config file can't be read") {
+			t.Errorf("%v, want sandbox_unavailable that says why", err)
+		}
+		if asked != 1 {
+			t.Errorf("asked what to hold %d times, want once, for the launch", asked)
+		}
+	}
+	t.Run("sandbox", func(t *testing.T) {
+		asked = 0
+		h, p := newSandboxHost(t), &fakeSandbox{}
+		b := extension.BindSandbox(extension.SandboxBinding{Provider: p, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: unknown,
+			Pin: func(extension.SandboxPlan) error { return nil }})
+		_, err := b.Plan(context.Background(), extension.SandboxNeeds{Write: []string{h.ws}}, h.launch())
+		if p.policy.Paths.Run != "" {
+			t.Error("the provider was asked for a plan")
+		}
+		_ = b.Adopt(context.Background(), os.Getpid())
+		refused(t, err)
+	})
+	t.Run("container", func(t *testing.T) {
+		asked = 0
+		h, p := newSandboxHost(t), newFakeContainers()
+		b := extension.BindContainer(extension.ContainerBinding{Provider: p, Host: "h", Segment: 1, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: unknown,
+			Owner:  extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
+			Config: domain.Payload{Schema: extension.ContainerConfigSchema, Data: json.RawMessage(`{"image":"` + testImage + `","write":["{workspace}"]}`)}, Pin: func(extension.ContainerPin) error { return nil }})
+		_, err := b.Launch(context.Background(), extension.SandboxNeeds{Write: []string{h.ws}}, h.launch())
+		if len(p.created) != 0 {
+			t.Errorf("%d containers created", len(p.created))
+		}
+		_, _ = b.Adopt(context.Background(), true)
+		refused(t, err)
+	})
 }
 
 // The container broker reads the grant itself: the provider is given what
@@ -171,7 +230,7 @@ func TestBindContainerHoldsPaths(t *testing.T) {
 			if c.fails {
 				must(t, os.RemoveAll(f.config))
 			}
-			b := extension.BindContainer(extension.ContainerBinding{Provider: p, Host: "h", Segment: 1, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: f.held(),
+			b := extension.BindContainer(extension.ContainerBinding{Provider: p, Host: "h", Segment: 1, Protected: []string{h.state}, RunRoot: h.runRoot, Records: h.records, Held: func() ([]extension.HeldPath, error) { return f.held(), nil },
 				Owner:  extension.ResourceOwner{ScopeID: "s", WorkID: "w", ExecutionID: "x"},
 				Config: domain.Payload{Schema: extension.ContainerConfigSchema, Data: json.RawMessage(`{"image":"` + testImage + `","write":[` + c.write + `]}`)}, Pin: func(extension.ContainerPin) error { return nil }})
 			l := h.launch()

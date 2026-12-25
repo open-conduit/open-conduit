@@ -97,10 +97,12 @@ An [included folder's](../../guides/configuration/#config-in-a-working-folder) c
 - **The playbook directories its bindings name** (`plugin_dir`), unless the policy's `write` names that exact directory.
   A broader grant doesn't lift it.
 
-The host works these out from the includes at each launch, for every executor.
+The host works these out at each launch, for every executor, from the applied config and from the files as they are now, so an edit that isn't applied yet is held too.
 They hold in a container and under srt, and however the run rearranges the folder.
 They say nothing about reading, which stays the policy's to allow or deny.
 Where a path can't be held, the launch is refused with a message that names the folder and what to do: the path is missing, is reached through a symbolic link inside a write grant, holds a file with another name outside it (a hard link), or is where the run itself works.
+It is refused too while the config file can't be read, since that could include any folder, or while the config of a folder the run may write to can't be.
+A run that is already going isn't stopped by either.
 
 ### 3. Fail closed
 

@@ -266,7 +266,7 @@ func (l *dockerLab) binding(config string, exec domain.ID, pinned *extension.Con
 		Shared:    []string{l.run},
 		RunRoot:   l.runRoot,
 		Records:   l.records,
-		Held:      l.held,
+		Held:      func() ([]extension.HeldPath, error) { return l.held, nil },
 		Home:      l.home,
 		WorkHome:  l.workHome,
 		Pin: func(c extension.ContainerPin) error {

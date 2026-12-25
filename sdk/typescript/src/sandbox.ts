@@ -45,6 +45,8 @@ export interface SandboxPlanRequest<C> {
    * (extension.SandboxPolicy.Held). They are in needs.read_only too, so
    * holding those is enough; this says which are not needs to read, and
    * which (liftable) a write grant naming that exact path makes writable.
+   * One with unread is a folder whose configuration the host couldn't read,
+   * and why: refuse a launch that could write there.
    */
   held: HeldPath[];
 }

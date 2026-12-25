@@ -185,7 +185,7 @@ func (l *sandboxLab) binding(policy string, pinned string, o srt.Options) *exten
 		Owner:     extension.ResourceOwner{ScopeID: "scope", WorkID: "work", ExecutionID: "exec"},
 		Config:    domain.Payload{Schema: "core.config.sandbox.v1", Data: json.RawMessage(policy)},
 		Protected: l.protectedSet(),
-		Held:      l.held,
+		Held:      func() ([]extension.HeldPath, error) { return l.held, nil },
 		Shared:    []string{l.run},
 		RunRoot:   filepath.Join(l.execState, "runs"),
 		Toolbelt:  l.sock,

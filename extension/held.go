@@ -25,6 +25,23 @@ type HeldPath struct {
 	// write grant that names it exactly: a broader grant never does, since
 	// it doesn't show the operator meant it.
 	Liftable bool
+	// Unread is why the configuration in Folder can't be read, so what to
+	// hold in it can't be told: Path is the whole folder, and a launch that
+	// may write anywhere in it is refused.
+	Unread string
+}
+
+// heldNow asks the host what it holds for a launch about to be made. One it
+// can't tell for is refused.
+func heldNow(held func() ([]HeldPath, error)) ([]HeldPath, error) {
+	if held == nil {
+		return nil, nil
+	}
+	out, err := held()
+	if err != nil {
+		return nil, fmt.Errorf("%w: what this run must not change can't be worked out: %v", ErrSandboxUnavailable, err)
+	}
+	return out, nil
 }
 
 // HoldPaths is what a launch granted write access to grants must keep
@@ -36,7 +53,8 @@ type HeldPath struct {
 // no read-only path would hold: one that doesn't exist (a run could make
 // it), one reached through a symbolic link in a grant (a run could replace
 // the link), one holding a hard link to a file outside it (another name for
-// what is held), and one the launch's own directories are inside. The
+// what is held), one the launch's own directories are inside, and a folder
+// whose configuration can't be read (HeldPath.Unread). The
 // container broker calls it, and so does a sandbox provider, which alone can
 // read its own policy (SandboxPolicy.Held).
 func HoldPaths(held []HeldPath, grants, writes []string) ([]string, error) {
@@ -64,6 +82,9 @@ func HoldPaths(held []HeldPath, grants, writes []string) ([]string, error) {
 		}
 		if len(reached) == 0 {
 			continue
+		}
+		if h.Unread != "" {
+			return nil, fmt.Errorf("%w: this run could write to the included folder %s, whose configuration can't be read (%s), so what to hold read-only there can't be told; fix it (open-conduit config check says what is wrong), take the folder out (open-conduit config include remove), or narrow the write grant", ErrSandboxUnavailable, h.Folder, h.Unread)
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%w: %s doesn't exist, so it can't be held read-only; put it back, take it out of the configuration (open-conduit config include remove drops a whole folder), or narrow the write grant", ErrSandboxUnavailable, h)
