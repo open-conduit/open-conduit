@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/open-conduit/open-conduit/client"
 	"github.com/open-conduit/open-conduit/domain"
@@ -224,5 +227,108 @@ func TestManagementAuditUnauthenticatedBudget(t *testing.T) {
 	}
 	if got := unauthenticated(); len(got) != 2*management.AuthFailureLimit+1 {
 		t.Fatalf("after the window the ledger has %d refusals, want %d", len(got), 2*management.AuthFailureLimit+1)
+	}
+}
+
+// TestManagementRefusedCredentialFlood checks what a flood from more
+// addresses than the listener tracks can do: new clients share one limit
+// without anyone's count being dropped, a credential that authenticates is
+// served throughout, and the audit ledger takes RefusalAuditLimit records and
+// one that counts the rest, once the minute is over.
+func TestManagementRefusedCredentialFlood(t *testing.T) {
+	h := newManagementHarness(t)
+	ctx := context.Background()
+	owner := h.operatorClient()
+	token := ownerToken(t, h)
+	listener := management.NewNetwork(management.NetworkConfig{Addr: "127.0.0.1:0", TrustedProxy: true}, h.clock.Now).Handler(h.server)
+	get := func(from, token string) int {
+		req := httptest.NewRequest("GET", "/v1/scopes", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Forwarded-For", from)
+		w := httptest.NewRecorder()
+		listener.ServeHTTP(w, req)
+		return w.Code
+	}
+	ledger := func() (own, counts []domain.AuditRecord) {
+		t.Helper()
+		page, err := owner.Audit(ctx, 0, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err = domain.VerifyAuditChain(0, "", page.Records); err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range page.Records {
+			switch {
+			case r.Action == management.AuditActionRefusals:
+				counts = append(counts, r)
+			case r.Outcome == "unauthenticated":
+				own = append(own, r)
+			}
+		}
+		return own, counts
+	}
+	record := func(all bool) {
+		t.Helper()
+		if err := h.refusals.Record(ctx, h.store, all); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// One client is at its limit when the flood comes. Every address in the
+	// flood fails once, until the listener tracks no more.
+	refused := 0
+	fail := func(from string, want int) {
+		t.Helper()
+		refused++
+		if code := get(from, "wrong"); code != want {
+			t.Fatalf("refusal %d, from %s: %d, want %d", refused, from, code, want)
+		}
+	}
+	for range management.AuthFailureLimit {
+		fail("203.0.113.7", http.StatusUnauthorized)
+	}
+	const tracked = 4096 // maxTrackedClients
+	for i := 1; i < tracked; i++ {
+		fail(fmt.Sprintf("10.%d.%d.1", i/256, i%256), http.StatusUnauthorized)
+	}
+	for i := range management.AuthFailureLimit {
+		fail(fmt.Sprintf("172.16.0.%d", i), http.StatusUnauthorized)
+	}
+	fail("172.16.1.1", http.StatusTooManyRequests)
+	fail("203.0.113.7", http.StatusTooManyRequests)
+	for _, from := range []string{"172.16.1.1", "203.0.113.7", "198.51.100.1"} {
+		if code := get(from, token); code != http.StatusOK {
+			t.Fatalf("a good credential from %s during the flood got %d", from, code)
+		}
+	}
+
+	record(false)
+	own, counts := ledger()
+	if len(own) != management.RefusalAuditLimit || len(counts) != 0 {
+		t.Fatalf("during the minute the ledger has %d refusals and %d counts, want %d and none", len(own), len(counts), management.RefusalAuditLimit)
+	}
+	began := h.clock.Now()
+	h.clock.Advance(management.AuthFailureWindow)
+	record(false)
+	record(false)
+	own, counts = ledger()
+	if len(own) != management.RefusalAuditLimit || len(counts) != 1 {
+		t.Fatalf("after the minute the ledger has %d refusals and %d counts, want %d and 1", len(own), len(counts), management.RefusalAuditLimit)
+	}
+	if r := counts[0]; r.Outcome != "unauthenticated" || r.Actor != "" || r.Detail["count"] != fmt.Sprint(refused-management.RefusalAuditLimit) || r.Detail["since"] != began.UTC().Format(time.RFC3339) {
+		t.Fatalf("the count: %+v, want %d since %s", r, refused-management.RefusalAuditLimit, began)
+	}
+
+	// The next minute has a budget of its own, and new clients are tracked
+	// again. Within it, nothing is left out, so nothing is counted.
+	for range management.AuthFailureLimit {
+		fail("192.0.2.1", http.StatusUnauthorized)
+	}
+	fail("192.0.2.1", http.StatusTooManyRequests)
+	fail("192.0.2.2", http.StatusUnauthorized)
+	record(true)
+	if own, counts = ledger(); len(own) != management.RefusalAuditLimit+management.AuthFailureLimit+1 || len(counts) != 1 {
+		t.Fatalf("a minute within the budget left %d refusals and %d counts", len(own), len(counts))
 	}
 }

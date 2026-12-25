@@ -1770,13 +1770,19 @@ func (c *Client) ApplyFragmentText(ctx context.Context, name string, text []byte
 }
 
 // ConfigCandidate is what a Work proposes for the operator (a setup
-// session's change set): its changes for review and, once one is approved,
-// the config text to apply with its base generation and hash.
+// session's change set): its changes for review and, once those approved
+// make a config to apply, its text with its base generation and hash.
 type ConfigCandidate struct {
+	// ConfigText and CandidateHash are there only for a caller with the
+	// admin role, who is the one who can apply them; empty for any other.
 	ConfigText     string            `json:"config_text"`
 	BaseGeneration string            `json:"base_generation"`
 	CandidateHash  string            `json:"candidate_hash"`
 	Changes        []CandidateChange `json:"changes"`
+	// Ready says the approved changes make a config an admin can apply,
+	// whoever asks. A daemon too old to send it leaves it false, and sends
+	// everyone the hash.
+	Ready bool `json:"ready"`
 	// ApproveAll and Validate are the IDs of the owning extension's
 	// actions on the Work that approve every open change and validate the
 	// approved ones, when offered.

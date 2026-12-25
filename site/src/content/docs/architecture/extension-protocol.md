@@ -720,7 +720,7 @@ The config host lets an extension propose configuration for the operator to appl
 - **Never apply.**
   Nothing on the wire applies a configuration.
   An extension whose Work proposes one answers `config.candidate {work}`: every change with its title, state, reason, edits (each a pointer with its redacted before and after), problems and the IDs of its own actions that approve and reject it, and, once the approved changes make a candidate, its handle and hash.
-  `GET /work/{id}/config-candidate`, an operator-class read, serves the changes and the text behind the handle, core draws the review, and only the operator applies it with `POST /config/apply`.
+  `GET /work/{id}/config-candidate`, an operator-class read, serves the changes, and to an admin the text behind the handle; core draws the review, and only an admin applies it with `POST /config/apply`.
 - **A change is what the operator decides as one thing**: one edit (`op`, `pointer`, `before`, `after`), or several made together (`edits`), approved or rejected whole.
   A package with changes of several edits declares `candidate_edits`, so a host too old to draw them refuses the package instead of offering Approve on edits it hides, and the host refuses such a candidate from a package without it.
   An operator's approval stays the extension's action, a `core.action` Event that the host records.

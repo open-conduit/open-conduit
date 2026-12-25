@@ -221,7 +221,8 @@ type Network struct {
 
 // Authentication-failure limits: once a client has failed authentication
 // AuthFailureLimit times within AuthFailureWindow, its further failures are
-// refused (429) until the window ends. At most maxTrackedClients are tracked.
+// refused (429) until the window ends. At most maxTrackedClients are tracked,
+// and further ones share one count.
 const (
 	AuthFailureLimit  = 10
 	AuthFailureWindow = time.Minute
@@ -230,7 +231,7 @@ const (
 
 // NewNetwork makes the marker for c's listener, timing its limits by now.
 func NewNetwork(c NetworkConfig, now func() time.Time) *Network {
-	return &Network{trustedProxy: c.TrustedProxy, limiter: &failureLimiter{now: now, seen: map[string]*failures{}}}
+	return &Network{trustedProxy: c.TrustedProxy, limiter: newFailureLimiter(now)}
 }
 
 type networkKey struct{}
@@ -308,6 +309,10 @@ type failures struct {
 	warned bool
 }
 
+func (f *failures) ended(now time.Time) bool {
+	return !now.Before(f.since.Add(AuthFailureWindow))
+}
+
 // failureLimiter counts each client's failed authentications in a fixed
 // window. Only failures are counted and refused: a request whose
 // credential authenticates is always served, so a client sharing an
@@ -317,12 +322,15 @@ type failureLimiter struct {
 	now  func() time.Time
 	mu   sync.Mutex
 	seen map[string]*failures
+	// overflow is the count every new client shares while the table is
+	// full of windows still running, so a flood of addresses can neither
+	// drop another client's count nor get unlimited failures.
+	overflow failures
 }
 
-// overflowClient is the key every new client shares while the table is
-// full of clients at their limit, so a flood of addresses can neither
-// evict a blocked client nor get unlimited failures.
-const overflowClient = "*"
+func newFailureLimiter(now func() time.Time) *failureLimiter {
+	return &failureLimiter{now: now, seen: map[string]*failures{}}
+}
 
 // limiterKey is the client's key: its address, or for IPv6 its /64, which
 // a single host can usually draw addresses from at will.
@@ -343,13 +351,19 @@ func (l *failureLimiter) fail(client string) (time.Duration, bool) {
 	now := l.now()
 	key := limiterKey(client)
 	f := l.seen[key]
-	if f == nil && len(l.seen) >= maxTrackedClients && !l.evict(now) {
-		key = overflowClient
-		f = l.seen[key]
+	if f == nil {
+		if len(l.seen) >= maxTrackedClients {
+			l.dropEnded(now)
+		}
+		if len(l.seen) >= maxTrackedClients {
+			f = &l.overflow
+		} else {
+			f = &failures{since: now}
+			l.seen[key] = f
+		}
 	}
-	if f == nil || !now.Before(f.since.Add(AuthFailureWindow)) {
-		f = &failures{since: now}
-		l.seen[key] = f
+	if f.ended(now) {
+		*f = failures{since: now}
 	}
 	f.count++
 	if f.count <= AuthFailureLimit {
@@ -360,30 +374,14 @@ func (l *failureLimiter) fail(client string) (time.Duration, bool) {
 	return f.since.Add(AuthFailureWindow).Sub(now), first
 }
 
-// evict makes room for one client: it drops every ended window, and with
-// none ended, the oldest window still under the limit. A client at its
-// limit is never dropped; with every window at its limit, it reports false.
-func (l *failureLimiter) evict(now time.Time) bool {
-	oldest, at := "", time.Time{}
-	freed := false
+// dropEnded makes room in the table: it drops the windows that have ended,
+// and never one still running, whether or not its client is at the limit.
+func (l *failureLimiter) dropEnded(now time.Time) {
 	for k, f := range l.seen {
-		if !now.Before(f.since.Add(AuthFailureWindow)) {
+		if f.ended(now) {
 			delete(l.seen, k)
-			freed = true
-			continue
-		}
-		if k != overflowClient && f.count <= AuthFailureLimit && (oldest == "" || f.since.Before(at)) {
-			oldest, at = k, f.since
 		}
 	}
-	if freed {
-		return true
-	}
-	if oldest == "" {
-		return false
-	}
-	delete(l.seen, oldest)
-	return true
 }
 
 // CursorKey is the key list cursors are signed with, kept at path (an

@@ -1315,8 +1315,9 @@ func (s *Server) validateConfig(c *call, in *wireValidateConfigRequest) (int, *w
 	if err := c.decode(); err != nil {
 		return 0, nil, err
 	}
+	// Only a caller who could apply this config has a new folder read.
 	validate := s.o.Config.Validate
-	if !c.who.may(RoleConfigure) {
+	if !c.who.may(RoleAdmin) {
 		validate = s.o.Config.ValidateCommitted
 	}
 	snapshot, err := validate(in.Config)
@@ -1466,10 +1467,10 @@ type wireEdit struct {
 
 // configCandidate is what a Work proposes for the operator (a setup
 // session's change set): every change with its state, before, after and
-// the action IDs that decide it, and, once a change is approved, the file
-// text, the generation it is based on and its hash, ready for POST
-// /config/apply. It is an operator-class read: the text may carry
-// reference text.
+// the action IDs that decide it, the generation it is based on, and
+// whether the approved ones make a config to apply. Its file text and hash,
+// ready for POST /config/apply, go only to a caller who may apply it: the
+// text carries secret reference text, as GET /config/export's does.
 func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 	if err := noQuery(c); err != nil {
 		return 0, nil, err
@@ -1503,7 +1504,10 @@ func (s *Server) configCandidate(c *call) (int, *wireConfigCandidate, error) {
 	c.w.Header().Set("Cache-Control", "no-store")
 	out := wireConfigCandidate{BaseGeneration: cand.BaseGeneration, Changes: changes, ApproveAll: cand.ApproveAll, Validate: cand.Validate}
 	if cand.Hash != "" {
-		out.ConfigText, out.CandidateHash = string(cand.Text), cand.Hash
+		out.Ready = true
+		if c.who.may(RoleAdmin) {
+			out.ConfigText, out.CandidateHash = string(cand.Text), cand.Hash
+		}
 	}
 	return 200, &out, nil
 }

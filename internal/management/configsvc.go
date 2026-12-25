@@ -385,9 +385,9 @@ func (c *ConfigService) Validate(data []byte) (*config.Snapshot, error) {
 	return c.validate(data, false)
 }
 
-// ValidateCommitted is Validate for a caller who may not apply config: it
-// reads no included folder but those the committed generation has scopes
-// from.
+// ValidateCommitted is Validate for a caller who may not apply the config
+// file (every role but admin): it reads no included folder but those the
+// committed generation has scopes from.
 func (c *ConfigService) ValidateCommitted(data []byte) (*config.Snapshot, error) {
 	return c.validate(data, true)
 }

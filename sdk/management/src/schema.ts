@@ -1655,9 +1655,13 @@ export interface components {
     ConfigCandidate: {
       approve_all?: string;
       base_generation: string;
+      /** @description The hash POST /v1/config/apply takes with it. Only for a caller with the admin role, and only while ready. */
       candidate_hash?: string;
       changes: components["schemas"]["Change"][];
+      /** @description The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready. */
       config_text?: string;
+      /** @description Whether the approved changes make a config that can be applied, which needs admin. */
+      ready: boolean;
       validate?: string;
     };
     ConfigExtension: {

@@ -919,6 +919,7 @@
             "type": "string"
           },
           "candidate_hash": {
+            "description": "The hash POST /v1/config/apply takes with it. Only for a caller with the admin role, and only while ready.",
             "type": "string"
           },
           "changes": {
@@ -928,7 +929,12 @@
             "type": "array"
           },
           "config_text": {
+            "description": "The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready.",
             "type": "string"
+          },
+          "ready": {
+            "description": "Whether the approved changes make a config that can be applied, which needs admin.",
+            "type": "boolean"
           },
           "validate": {
             "type": "string"
@@ -936,7 +942,8 @@
         },
         "required": [
           "base_generation",
-          "changes"
+          "changes",
+          "ready"
         ],
         "type": "object"
       },

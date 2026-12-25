@@ -92,6 +92,7 @@ func (d *daemon) loop(ctx context.Context) error {
 			if due := d.takeOversized(false); len(due) > 0 {
 				d.goSafe("oversized_report", func() { d.reportOversized(ctx, due) })
 			}
+			d.recordRefusals(ctx, false)
 		})
 		pass.phase("endpoints", func() {
 			d.reconcileEndpoints(ctx)

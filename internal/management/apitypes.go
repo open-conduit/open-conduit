@@ -141,12 +141,14 @@ type wireInclude struct {
 }
 
 // wireConfigCandidate is the configuration a Work proposes: its changes
-// and, once one is approved, the file text and hash ready to apply.
+// and, once those approved make one to apply (Ready), its file text and
+// hash, for an admin alone.
 type wireConfigCandidate struct {
 	BaseGeneration string       `json:"base_generation"`
 	Changes        []wireChange `json:"changes"`
-	ConfigText     string       `json:"config_text,omitempty"`
-	CandidateHash  string       `json:"candidate_hash,omitempty"`
+	Ready          bool         `json:"ready" doc:"Whether the approved changes make a config that can be applied, which needs admin."`
+	ConfigText     string       `json:"config_text,omitempty" doc:"The config to apply, as POST /v1/config/apply takes it. Only for a caller with the admin role, and only while ready."`
+	CandidateHash  string       `json:"candidate_hash,omitempty" doc:"The hash POST /v1/config/apply takes with it. Only for a caller with the admin role, and only while ready."`
 	ApproveAll     string       `json:"approve_all,omitempty"`
 	Validate       string       `json:"validate,omitempty"`
 }

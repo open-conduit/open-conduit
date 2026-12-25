@@ -501,7 +501,7 @@ The store, clock, logger, diagnostics and secrets it gets are scoped to its own 
 - **Configuration.**
   The [config host](../extension-protocol/#the-config-host) keeps the config file's text behind handles and hands out only redacted copies.
   It edits a candidate by pointer, keeping the file's order as `config set` does, and validates it and traces routes against it, but never applies one.
-  An extension whose Work proposes configuration implements `extension.ConfigCandidate`, and `GET /work/{id}/config-candidate` serves the operator the changes, the extension's actions that decide each, and the text to apply.
+  An extension whose Work proposes configuration implements `extension.ConfigCandidate`, and `GET /work/{id}/config-candidate` serves the operator the changes, the extension's actions that decide each and, to an admin, the text to apply.
 - **Setup probes.**
   An extension can run the probes other extensions and executors offer through `extension.SetupProbes` ([setup sessions](../setup-sessions/)).
   Each is a named, read-only check with declared arguments that takes no command line or reference.

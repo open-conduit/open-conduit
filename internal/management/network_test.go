@@ -3,6 +3,7 @@ package management
 import (
 	"bytes"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,7 +53,7 @@ func TestNetworkConfigCheck(t *testing.T) {
 // once per window.
 func TestFailureLimiter(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	l := &failureLimiter{now: func() time.Time { return now }, seen: map[string]*failures{}}
+	l := newFailureLimiter(func() time.Time { return now })
 	reported := 0
 	var wait time.Duration
 	for i := 0; i < AuthFailureLimit+3; i++ {
@@ -81,7 +82,7 @@ func TestFailureLimiter(t *testing.T) {
 // doesn't reset the count.
 func TestFailureLimiterIPv6Prefix(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	l := &failureLimiter{now: func() time.Time { return now }, seen: map[string]*failures{}}
+	l := newFailureLimiter(func() time.Time { return now })
 	var wait time.Duration
 	for i := 0; i <= AuthFailureLimit; i++ {
 		wait, _ = l.fail(fmt.Sprintf("2001:db8:1:2::%x", i+1))
@@ -94,46 +95,60 @@ func TestFailureLimiterIPv6Prefix(t *testing.T) {
 	}
 }
 
-// With the table full of clients at their limit, a blocked client stays
-// blocked and new clients share one overflow window, so a flood of
-// addresses neither evicts a blocked client nor gets unlimited failures.
-// A client under its limit is evicted before one at it.
+// With the table full of windows still running, none is dropped, whether its
+// client is at the limit or not, and new clients share one count: a flood of
+// addresses neither resets anyone's count nor gets unlimited failures. Once
+// windows end, new clients are tracked again.
 func TestFailureLimiterFullTable(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
-	l := &failureLimiter{now: func() time.Time { return now }, seen: map[string]*failures{}}
-	for i := 0; i < maxTrackedClients; i++ {
-		for j := 0; j <= AuthFailureLimit; j++ {
-			l.fail(fmt.Sprintf("10.%d.%d.1", i/256, i%256))
+	l := newFailureLimiter(func() time.Time { return now })
+	tracked := func(i int) string { return fmt.Sprintf("10.%d.%d.1", i/256, i%256) }
+	// The first is one failure short of being refused, the second at its
+	// limit, and the rest have failed once.
+	for range AuthFailureLimit {
+		l.fail(tracked(0))
+		l.fail(tracked(1))
+	}
+	if wait, _ := l.fail(tracked(1)); wait <= 0 {
+		t.Fatal("a client over its limit was not refused")
+	}
+	now = now.Add(time.Second)
+	for i := 2; i < maxTrackedClients; i++ {
+		l.fail(tracked(i))
+	}
+	before := maps.Clone(l.seen)
+
+	for i := range AuthFailureLimit {
+		if wait, _ := l.fail(fmt.Sprintf("172.16.0.%d", i)); wait != 0 {
+			t.Fatalf("new client %d was refused within the shared limit", i)
 		}
 	}
-	var wait time.Duration
-	for i := 0; i <= AuthFailureLimit; i++ {
-		wait, _ = l.fail(fmt.Sprintf("172.16.%d.%d", i/256, i%256))
+	wait, first := l.fail("172.16.1.1")
+	if wait <= 0 || !first {
+		t.Fatalf("a new client past the shared limit: refused for %v, reported %v", wait, first)
 	}
-	if wait <= 0 {
-		t.Fatal("new clients in a full table escaped the limit")
+	if !maps.Equal(l.seen, before) {
+		t.Fatalf("the flood changed which windows are tracked: %d, want the same %d", len(l.seen), len(before))
 	}
-	if wait, _ = l.fail("10.0.0.1"); wait <= 0 {
-		t.Fatal("a blocked client was evicted")
-	}
-	if len(l.seen) > maxTrackedClients+1 {
-		t.Fatalf("tracked %d clients", len(l.seen))
+	for i := range 2 {
+		if wait, _ := l.fail(tracked(i)); wait <= 0 {
+			t.Fatalf("client %d got a fresh count from the flood", i)
+		}
 	}
 
-	// One client under its limit in a full table is the one evicted.
-	l = &failureLimiter{now: func() time.Time { return now }, seen: map[string]*failures{}}
-	l.fail("192.0.2.9")
-	for i := 1; i < maxTrackedClients; i++ {
-		for j := 0; j <= AuthFailureLimit; j++ {
-			l.fail(fmt.Sprintf("10.%d.%d.1", i/256, i%256))
-		}
+	// The first two windows end a second before the rest: that makes room
+	// for two clients, and a third still shares the count.
+	now = now.Add(AuthFailureWindow - time.Second)
+	for _, c := range []string{"192.0.2.1", "192.0.2.2", "192.0.2.3"} {
+		l.fail(c)
 	}
-	l.fail("198.51.100.1")
-	if _, ok := l.seen["192.0.2.9"]; ok {
-		t.Fatal("the client under its limit was kept")
+	if l.seen["192.0.2.1"] == nil || l.seen["192.0.2.2"] == nil || l.seen["192.0.2.3"] != nil || len(l.seen) != maxTrackedClients {
+		t.Fatalf("after two windows ended, tracked %d clients", len(l.seen))
 	}
-	if _, ok := l.seen["198.51.100.1"]; !ok {
-		t.Fatal("the new client was not tracked")
+	// Once every window ends, the shared count starts again too.
+	now = now.Add(2 * AuthFailureWindow)
+	if wait, _ := l.fail("172.16.1.1"); wait != 0 || l.seen["172.16.1.1"] == nil || len(l.seen) != 1 {
+		t.Fatalf("after every window ended: refused for %v, tracked %d", wait, len(l.seen))
 	}
 }
 
