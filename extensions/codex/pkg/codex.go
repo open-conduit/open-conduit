@@ -54,7 +54,7 @@ func Manifest() protocol.Manifest {
 		Command: protocol.HostRunCommand(Name),
 		Provides: protocol.Provides{Executors: []protocol.ExecutorDecl{{Name: Name,
 			Capabilities: protocol.FromCapabilities(c),
-			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true, TakenIn: true},
+			Controls:     protocol.Controls{Stop: true, Forget: true, Sweep: true, InteractiveLaunch: true, TakenIn: true, Account: true},
 			ResourceMode: true, Playbook: true, VersionProbe: true, LaunchNeeds: true, SessionPaths: codex.SessionPaths(), Fields: codex.BindingFields()}},
 			Tasks:  []protocol.TaskDecl{{Name: maintainTask, IntervalSeconds: 30}},
 			Checks: []protocol.CheckDecl{{Name: codex.AuthCheckName, Deep: true}}}}
@@ -220,6 +220,13 @@ func (x *executor) TakenIn(ctx context.Context, id domain.ID) ([]domain.ID, erro
 	}
 	return e.TakenIn(ctx, id)
 }
+func (x *executor) Account(ctx context.Context, r extension.AccountRequest) (extension.Account, error) {
+	e, err := x.get()
+	if err != nil {
+		return extension.Account{}, err
+	}
+	return e.Account(ctx, r)
+}
 func (x *executor) Stop(ctx context.Context, id domain.ID, epoch uint64) error {
 	e, err := x.get()
 	if err != nil {
@@ -283,6 +290,7 @@ var _ interface {
 	extension.ResumeExecutor
 	extension.StopExecutor
 	extension.IntakeExecutor
+	extension.AccountExecutor
 	extension.ForgetExecutor
 	extension.StateSweeper
 	extension.ResourceModer

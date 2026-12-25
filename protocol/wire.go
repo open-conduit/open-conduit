@@ -355,6 +355,20 @@ type RetryStatus struct {
 	EligibleAt  *time.Time `json:"eligible_at,omitempty"`
 }
 
+// HoldStatus is what keeps a Work from starting, as state.hold returns it
+// (null for Work nothing holds). Kind is what placed the hold: usage_limit for
+// Work whose account is at its usage limit, budget, gate, admission or
+// capacity, or "" for a person's. With Until, the Work is tried by itself
+// then; without, something else has to end the hold. ResetsAt is, for a usage
+// limit, the reset the provider gave.
+type HoldStatus struct {
+	Kind     string     `json:"kind,omitempty"`
+	Reason   string     `json:"reason,omitempty"`
+	At       time.Time  `json:"at"`
+	Until    *time.Time `json:"until,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+}
+
 // Wait is a Work's Wait, as state.waits returns it.
 type Wait struct {
 	ID             string    `json:"id"`
@@ -940,15 +954,26 @@ type Result struct {
 	OutputError    string           `json:"output_error,omitempty"`
 	RetryAfter     bool             `json:"retry_after,omitempty"`
 	RetryResetAt   *time.Time       `json:"retry_reset_at,omitempty"`
+	Limit          *UsageLimit      `json:"limit,omitempty"`
 	Permanent      bool             `json:"permanent,omitempty"`
 	ConsumedInputs []string         `json:"consumed_inputs,omitempty"`
 	Workspace      *WorkspaceRecord `json:"workspace,omitempty"`
+}
+
+// UsageLimit says a failed turn's account is at its usage limit
+// (extension.UsageLimit).
+type UsageLimit struct {
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	Class    string     `json:"class,omitempty"`
 }
 
 func FromResult(r extension.Result) Result {
 	out := Result{Outcome: FromOutcome(r.Outcome), Usage: Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: fromArtifacts(r.Artifacts), OutputError: r.OutputError}
 	if r.RetryHint != nil {
 		out.RetryAfter, out.RetryResetAt = true, r.RetryHint.ResetAt
+	}
+	if r.Limit != nil {
+		out.Limit = &UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
 	}
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
@@ -963,6 +988,9 @@ func (r Result) Extension() extension.Result {
 	out := extension.Result{Outcome: r.Outcome.Domain(), Usage: extension.Usage{InputTokens: r.Usage.InputTokens, OutputTokens: r.Usage.OutputTokens, CachedTokens: r.Usage.CachedTokens, Cost: r.Usage.Cost, Currency: r.Usage.Currency, Units: r.Usage.Units, Attribution: r.Usage.Attribution}, Artifacts: toArtifacts(r.Artifacts), OutputError: r.OutputError}
 	if r.RetryAfter {
 		out.RetryHint = &extension.RetryHint{ResetAt: r.RetryResetAt}
+	}
+	if r.Limit != nil {
+		out.Limit = &extension.UsageLimit{ResetsAt: r.Limit.ResetsAt, Class: r.Limit.Class}
 	}
 	out.Permanent = r.Permanent
 	for _, id := range r.ConsumedInputs {
@@ -1091,6 +1119,28 @@ type LiveOutput struct {
 // running attempt has taken in (extension.IntakeExecutor).
 type TakenInResult struct {
 	Events []string `json:"events"`
+}
+
+// ExecutorAccountParams asks which account a binding's runs sign in with
+// (executor.account, extension.AccountRequest). Key is the host's key for the
+// executor's account IDs, in base64.
+type ExecutorAccountParams struct {
+	Executor  string            `json:"executor"`
+	Work      Work              `json:"work"`
+	Config    Payload           `json:"config"`
+	Secrets   map[string]string `json:"secrets,omitempty"`
+	HostEnv   map[string]string `json:"host_env,omitempty"`
+	Container bool              `json:"container,omitempty"`
+	Key       []byte            `json:"key"`
+}
+
+// AccountResult is executor.account's result (extension.Account): an ID made
+// with the host's key, never a credential, part of one or a plain hash of one.
+type AccountResult struct {
+	ID    string `json:"id"`
+	Name  string `json:"name,omitempty"`
+	Agent string `json:"agent,omitempty"`
+	Class string `json:"class,omitempty"`
 }
 
 // LiveResult is executor.live's and executor.continuity's result.

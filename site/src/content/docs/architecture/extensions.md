@@ -120,11 +120,14 @@ The runtime keeps separate causal ancestry when a parked attempt resumes.
 **Retry hints and permanent failures.**
 An executor's error may implement the optional `RetryHintProvider`, which returns `RetryHint{ResetAt}` and needs `extension` alone.
 
-- A nil reset means a limit whose end is unknown, such as a usage limit, and waits thirty minutes.
+- A nil reset means a limit whose end is unknown, and waits thirty minutes.
   A passing refusal that names no time should carry no hint, so the configured retry delays apply.
 - Core validates the timestamp, applies generic backoff and keeps a bounded failure budget.
   The callback runs outside coordination transactions.
 - Classification and error text specific to a provider stay in the executor.
+- A failed result whose account is at its usage limit says so in `Result.Limit`, with the reset and the model family it is on when known.
+  Core then [holds the Work](../execution-scheduling/#usage-limits) and every other on that account, and applies no retry or hint.
+  It needs the executor to name the account (`AccountExecutor`); without that, only the Work itself is held.
 - A structured *failed* result can carry a hint in `Result.RetryHint`.
   Core applies it like a `RetryHintProvider` error, but the observed result also establishes that the attempt finished, so no uncertain hold remains.
 - A failed result can instead be `Permanent` (`permanent` on the wire): the binding, its resource or the executor's own config is wrong, and the next attempt would fail the same way.

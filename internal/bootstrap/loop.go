@@ -92,6 +92,7 @@ func (d *daemon) loop(ctx context.Context) error {
 			d.reconcileEndpoints(ctx)
 			d.sweepResources(c)
 			d.sweepExecutorState(ctx)
+			d.recheckLimits(ctx, c)
 		})
 		pass.phase("retention", func() { d.retentionPass(ctx, c) })
 		pass.phase("backup", func() { d.scheduleBackup(ctx) })

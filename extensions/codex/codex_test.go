@@ -39,7 +39,8 @@ func TestMain(m *testing.M) {
 // review) written to --output-last-message, with the handoff "note N". A
 // fresh launch's thread is the thread file's (thread-1 by default); when
 // the context file is there, the thread's session file under CODEX_HOME
-// ends with a token_count of that context. Each turn uses FAKE_USAGE ("input
+// ends with a token_count of that context. A turn that fails first writes
+// FAKE_LIMITS there as a token_count's rate_limits, when set. Each turn uses FAKE_USAGE ("input
 // cached output", 10 4 3 by default) and reports the thread's running total,
 // as codex does, kept in total-THREAD.
 const fakeCodex = `#!/bin/sh
@@ -69,6 +70,10 @@ if [ $resume = 0 ] && [ -n "$FAKE_BARRIER" ]; then
   while [ ! -e "$FAKE_BARRIER" ]; do sleep 0.02; done
 fi
 if [ -n "$FAKE_FAIL" ]; then
+  if [ -n "$FAKE_LIMITS" ]; then
+    mkdir -p "$CODEX_HOME/sessions/2026/11/03"
+    printf '{"type":"event_msg","payload":{"type":"token_count","info":null,"rate_limits":%s}}\n' "$FAKE_LIMITS" >> "$CODEX_HOME/sessions/2026/11/03/rollout-2026-11-03T00-00-00-$thread.jsonl"
+  fi
   printf '{"type":"turn.failed","error":{"message":"%s"}}\n' "$FAKE_FAIL"
   echo "codex failed" >&2
   exit 1

@@ -131,18 +131,20 @@ func lifeOf(v workView, now time.Time) lifeView {
 	}
 	for _, t := range v.Turns {
 		for i, s := range t.Segments {
-			l.Spans = append(l.Spans, lifeSpan{Turn: t.Number, Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: toneOf(t.State)})
+			l.Spans = append(l.Spans, lifeSpan{Turn: t.Number, Segment: i + 1, A: millis(s.Start), B: millis(s.End), Tone: toneOf(t.Run)})
 		}
 	}
 	return l
 }
 
-func toneOf(state string) string {
-	switch state {
-	case "failed":
-		return "fail"
-	case "cancelled":
+// toneOf is how a run ended, for its colour. One a usage limit stopped is no
+// failure.
+func toneOf(r client.Run) string {
+	switch {
+	case r.State == "cancelled", r.UsageLimited():
 		return "muted"
+	case r.State == "failed":
+		return "fail"
 	}
 	return "run"
 }
@@ -313,6 +315,8 @@ var coreWakes = map[string]string{
 	"core.manual.wake":       "Woken by an operator",
 	"core.wait.timeout":      "Wait timed out",
 	"core.execution.timeout": "Time limit reached",
+	"core.limit.held":        "Held at a usage limit",
+	"core.limit.released":    "Usage limit over",
 }
 
 // woke says what an Event of a type is, from the type's own words:

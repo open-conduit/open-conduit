@@ -908,6 +908,19 @@ func (e *remoteExecutor) TakenIn(ctx context.Context, execution domain.ID) ([]do
 	return ids, nil
 }
 
+// Account is which account a binding's runs sign in with, from the package.
+func (e *remoteExecutor) Account(ctx context.Context, r extension.AccountRequest) (extension.Account, error) {
+	if !e.decl.Controls.Account {
+		return extension.Account{}, extension.ErrNoAccount
+	}
+	var out protocol.AccountResult
+	p := protocol.ExecutorAccountParams{Executor: e.decl.Name, Work: protocol.FromWork(r.Work), Config: protocol.FromPayload(r.Config), Secrets: r.Secrets, HostEnv: r.HostEnv, Container: r.Container, Key: r.Key}
+	if err := e.r.p.Call(ctx, "executor.account", p, &out); err != nil {
+		return extension.Account{}, err
+	}
+	return extension.Account{ID: out.ID, Name: out.Name, Agent: out.Agent, Class: out.Class}, nil
+}
+
 // Live is a running attempt's output so far, from the package.
 func (e *remoteExecutor) Live(ctx context.Context, execution domain.ID, tail int64) ([]extension.LiveOutput, error) {
 	var out protocol.LiveResult

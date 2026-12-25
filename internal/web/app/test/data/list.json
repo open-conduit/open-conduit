@@ -9,7 +9,7 @@
       {
         "label": "Open",
         "href": "/",
-        "n": 11,
+        "n": 12,
         "on": true
       },
       {
@@ -40,7 +40,7 @@
       {
         "label": "Held",
         "href": "/?g=held",
-        "n": 1
+        "n": 2
       },
       {
         "label": "Finished",
@@ -859,8 +859,73 @@
       {
         "key": "held",
         "label": "Held",
-        "n": 1,
+        "n": 2,
         "rows": [
+          {
+            "asked": "1.1",
+            "id": "w-limit",
+            "title": "Trim the product feed",
+            "ref": "#227",
+            "scope": "shop",
+            "scope_name": "Shop",
+            "requester": "Priya",
+            "group": "held",
+            "kind": "held",
+            "label": "Held",
+            "line": "Claude Code is at its usage limit until 15:11. It carries on by itself then.",
+            "since": 1793187600000,
+            "life": {
+              "start": 1793185800000,
+              "end": 0,
+              "ran": 1798000,
+              "spans": [
+                {
+                  "turn": 1,
+                  "segment": 1,
+                  "a": 1793185802000,
+                  "b": 1793187600000,
+                  "tone": "muted"
+                }
+              ]
+            },
+            "menu": [
+              {
+                "label": "Run again",
+                "note": "Only Work that failed or was cancelled by an operator can be retried"
+              },
+              {
+                "label": "Release hold",
+                "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-limit"
+              },
+              {
+                "label": "Send a wake event…",
+                "note": "Only waiting Work has a wait to wake"
+              },
+              {
+                "label": "Attach to session",
+                "href": "/work/confirm?action=attach\u0026back=%2F\u0026id=w-limit"
+              },
+              {
+                "label": "Interrupt this turn",
+                "note": "No turn is running"
+              },
+              {
+                "label": "Cancel this turn",
+                "note": "No turn is running or parked",
+                "destructive": true
+              },
+              {
+                "label": "Cancel Work",
+                "href": "/work/confirm?action=cancel-work\u0026back=%2F\u0026id=w-limit",
+                "destructive": true
+              }
+            ],
+            "primary": {
+              "label": "Release hold",
+              "href": "/work/confirm?action=release\u0026back=%2F\u0026id=w-limit"
+            },
+            "held": true
+          },
           {
             "id": "w-held",
             "title": "Rename the orders table",
@@ -920,11 +985,11 @@
         ]
       }
     ],
-    "open_for": 1486500000,
-    "ran": 17424000,
+    "open_for": 1489500000,
+    "ran": 19222000,
     "shown": 0,
     "closed": 2,
-    "faceted": 13,
+    "faceted": 14,
     "state": "open",
     "start": false
   }

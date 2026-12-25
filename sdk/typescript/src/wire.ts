@@ -154,6 +154,26 @@ export const RetryStatus = t.object(
 );
 export type RetryStatus = Infer<typeof RetryStatus>;
 
+/**
+ * What keeps a Work from starting, state.hold's answer (null for Work nothing
+ * holds). kind is what placed the hold: usage_limit for Work whose account is
+ * at its usage limit, budget, gate, admission or capacity, or absent for a
+ * person's. With until, the Work is tried by itself then; without, something
+ * else has to end the hold. resets_at is, for a usage limit, the reset the
+ * provider gave.
+ */
+export const HoldStatus = t.object(
+  {
+    kind: t.optional(t.string()),
+    reason: t.optional(t.string()),
+    at: t.string(),
+    until: t.optional(t.string()),
+    resets_at: t.optional(t.string()),
+  },
+  open,
+);
+export type HoldStatus = Infer<typeof HoldStatus>;
+
 export const LeaseRef = t.object(
   {
     execution_id: t.string(),
@@ -2483,6 +2503,16 @@ export const WorkspaceRecord = t.object(
 );
 export type WorkspaceRecord = Infer<typeof WorkspaceRecord>;
 
+/** Says a failed turn's account is at its usage limit (extension.UsageLimit). */
+export const UsageLimit = t.object(
+  {
+    resets_at: t.optional(t.string()),
+    class: t.optional(t.string()),
+  },
+  open,
+);
+export type UsageLimit = Infer<typeof UsageLimit>;
+
 /** An attempt's result, executor.wait's answer (extension.Result). */
 export const Result = t.object(
   {
@@ -2493,6 +2523,7 @@ export const Result = t.object(
     output_error: t.optional(t.string()),
     retry_after: t.optional(t.boolean()),
     retry_reset_at: t.optional(t.string()),
+    limit: t.optional(UsageLimit),
     permanent: t.optional(t.boolean()),
     // The injected Events the attempt has evidence it took in.
     consumed_inputs: t.optional(t.array(t.string())),
@@ -2570,6 +2601,34 @@ export const TakenInResult = t.object(
   open,
 );
 export type TakenInResult = Infer<typeof TakenInResult>;
+
+/** Asks which account a binding's runs sign in with. key is the host's key for the executor's account IDs. */
+export const ExecutorAccountParams = t.object(
+  {
+    executor: t.string(),
+    work: Work,
+    config: Payload,
+    secrets: t.optional(t.record(t.string())),
+    host_env: t.optional(t.record(t.string())),
+    container: t.optional(t.boolean()),
+    // Base64.
+    key: t.string(),
+  },
+  open,
+);
+export type ExecutorAccountParams = Infer<typeof ExecutorAccountParams>;
+
+/** executor.account's answer (extension.Account): an ID made with the host's key, never a credential, part of one or a plain hash of one. */
+export const AccountResult = t.object(
+  {
+    id: t.string(),
+    name: t.optional(t.string()),
+    agent: t.optional(t.string()),
+    class: t.optional(t.string()),
+  },
+  open,
+);
+export type AccountResult = Infer<typeof AccountResult>;
 
 export const LiveResult = t.object(
   {
@@ -3537,6 +3596,7 @@ export const Controls = t.object(
     interactive_launch: t.optional(t.boolean()),
     continuity: t.optional(t.boolean()),
     taken_in: t.optional(t.boolean()),
+    account: t.optional(t.boolean()),
   },
   open,
 );

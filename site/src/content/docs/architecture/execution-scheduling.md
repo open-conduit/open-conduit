@@ -294,6 +294,30 @@ The Work's history records `core.capacity.held` and `core.capacity.released`.
 The provider decides where a launch runs and when to scale.
 The scheduler doesn't ask for its free capacity in advance.
 
+## Usage limits
+
+When a turn stops because the account it signed in with is at its usage limit, nothing is wrong and nothing it was sent is lost.
+The attempt spends no retry, its budget charge is returned and the Work is held with `hold.kind` `usage_limit`.
+When the hold ends it carries on in the same session.
+
+- **The hold is the account's.**
+  Other Work that signs in with it is held before it starts, and Work on any other credential runs.
+  A limit on one model family holds only the Work on that family.
+- **It ends by itself** two minutes after the reset the provider gave.
+  With no known reset, the Work is tried every 30 minutes for as long as it takes.
+  A daemon that was stopped or asleep at that time carries the Work on when it wakes.
+- **It ends sooner** when the credential is replaced, the binding signs in with another, any turn on the account gets an answer, or an operator releases the hold.
+  A release tries the Work at once, and it is held again if the limit still stands.
+- **It can carry on with another agent.**
+  `hold.carry_on` lists the scope's enabled bindings on another account that is at no limit, and the Work page offers each.
+  Rebinding the Work to one starts it there, without the conversation so far.
+
+`GET /v1/work/{id}` gives when the Work is next tried (`hold.until`), the provider's reset if it gave one (`hold.resets_at`) and what the Work signs in with (`hold.account`).
+The history records `core.limit.held` and `core.limit.released`.
+
+An executor names the account ([`account`](../extension-protocol/#public-executor-controls)).
+The host keeps an ID made from the credential with a key of its own, never the credential, part of it or a plain hash.
+
 ## Budgets
 
 A budget caps what Work consumes: per Work, per scope or across every scope, over the Work's life or a UTC day or week.
@@ -308,7 +332,7 @@ The [budgets guide](../../guides/budgets/) covers setting one and what to do whe
   An executor can't report the host's units.
 - **Charged once.**
   A crash or a repeated write doesn't charge usage twice.
-  A launch refused for capacity is refunded.
+  A launch refused for capacity is refunded, and so is a turn a usage limit stopped.
   A budget counts from when it is first configured.
 - **Over budget holds the Work**, with `hold.kind` `budget`.
   Releasing the hold allows exactly one more turn.

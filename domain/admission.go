@@ -18,4 +18,11 @@ const (
 	// sooner because a container was freed, so the Work's launch is tried
 	// again.
 	EventCapacityReleased = "core.capacity.released"
+	// EventLimitHeld records Work held because the account its binding signs
+	// in with is at its usage limit.
+	EventLimitHeld = "core.limit.held"
+	// EventLimitReleased records a usage-limit hold ending by itself: at its
+	// time, because the account answered again, or because the Work signs in
+	// with another now.
+	EventLimitReleased = "core.limit.released"
 )

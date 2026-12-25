@@ -2905,6 +2905,7 @@ export class Server {
       case "executor.continuity":
       case "executor.clear_continuity":
       case "executor.container_attach":
+      case "executor.account":
       case "executor.interactive_launch": {
         const name = params(named, raw).executor ?? "";
         const x = served.executors.get(name);

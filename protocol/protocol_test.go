@@ -72,6 +72,7 @@ var useCases = map[string][]string{
 	"executor.container_attach":    {"claude-code"},
 	"executor.live":                {"claude-code"},
 	"executor.taken_in":            {"shell", "claude-code", "codex", "chat-completions"},
+	"executor.account":             {"claude-code", "codex", "chat-completions"},
 	"executor.continuity":          {"chat-completions"},
 	"executor.clear_continuity":    {"chat-completions"},
 	"executor.interactive_launch":  {"claude-code", "codex"},
@@ -129,8 +130,9 @@ var useCases = map[string][]string{
 	"state.scopes":                 {"github", "introspection", "claude-code", "codex"},
 	"state.timers":                 {"schedule", "introspection"},
 	"state.waits":                  {"human"},
-	"state.pending":                {"github"},
+	"state.pending":                {"github", "slack"},
 	"state.retry":                  {"slack"},
+	"state.hold":                   {"slack"},
 	"state.sequence":               {"human"},
 	"timer.arm":                    {"schedule", "introspection"},
 	"timer.cancel":                 {"schedule", "introspection"},
@@ -411,7 +413,7 @@ func TestEveryMethodIsReachable(t *testing.T) {
 	m.Provides.WorkKinds = append(m.Provides.WorkKinds, protocol.WorkKindDecl{Kind: "chat.job", Standing: true, Trigger: true})
 	m.Provides.Executors[0].Name, m.Provides.Resources[0].Type = "chat-runner", "chat-ws"
 	m.Provides.Executors[0].Capabilities.Sandbox, m.Provides.Executors[0].Capabilities.Container = true, true
-	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep, m.Provides.Executors[0].Controls.Continuity, m.Provides.Executors[0].Controls.TakenIn = true, true, true, true, true, true
+	m.Provides.Executors[0].Controls.ContainerAttach, m.Provides.Executors[0].Controls.Live, m.Provides.Executors[0].Controls.InteractiveLaunch, m.Provides.Executors[0].Controls.Sweep, m.Provides.Executors[0].Controls.Continuity, m.Provides.Executors[0].Controls.TakenIn, m.Provides.Executors[0].Controls.Account = true, true, true, true, true, true, true
 	if err := m.Validate(); err != nil {
 		t.Fatal(err)
 	}

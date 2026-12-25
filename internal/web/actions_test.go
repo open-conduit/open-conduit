@@ -96,6 +96,53 @@ func TestControlsFollowTheRuntimeRules(t *testing.T) {
 	}
 }
 
+// Work at a usage limit goes on by itself: it is no repair, asks nobody for
+// anything, and may be moved to an agent on another account.
+func TestWorkAtAUsageLimit(t *testing.T) {
+	f, s, h := setup(t)
+	hold := &client.Hold{EventID: "h", Kind: client.HoldUsageLimit, Reason: "Claude Code is at its usage limit until 05:46. It carries on by itself then.", Until: "2026-12-25T05:48:00Z", ResetsAt: "2026-12-25T05:46:00Z", Account: "claude-plan", CarryOn: []string{"api"}}
+	f.work["wrk_1"] = client.Work{ID: "wrk_1", State: "ready", Revision: "7", ScopeID: "scope_a", Hold: hold}
+	stopped := boundRun("wrk_1", 1, "failed", "agent")
+	stopped.LaunchState = "usage_limit"
+	v := newWork(f.work["wrk_1"], []client.Run{stopped}, nil, time.Now())
+	if v.Disp.Kind != "held" || v.Disp.Detail != hold.Reason {
+		t.Fatalf("reads as %+v", v.Disp)
+	}
+	if got := enabled(controls(v, "")); !got["release"] || got["retry"] {
+		t.Fatalf("offered %v, want a release and no retry", got)
+	}
+	if d := attention([]workView{v}, time.Now()); len(d.Held) != 0 {
+		t.Fatal("Needs you lists Work that goes on by itself")
+	}
+	free := f.work["wrk_1"]
+	free.Hold = nil
+	if v := newWork(free, []client.Run{stopped}, nil, time.Now()); v.Disp.Kind == "repair" {
+		t.Fatalf("once released it reads as %+v", v.Disp)
+	}
+
+	confirm := func(binding string) string {
+		t.Helper()
+		w := do(h, "GET", "/work/confirm?part=1&"+url.Values{"action": {"carry-on"}, "id": {"wrk_1"}, "binding": {binding}, "back": {"/"}}.Encode(), nil, s)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	if b := confirm("api"); !strings.Contains(b, "Carry on with api") || !strings.Contains(b, "doesn't have the conversation so far") || !strings.Contains(b, `name="binding" value="api"`) {
+		t.Fatalf("the confirmation: %s", b)
+	}
+	if b := confirm("other"); strings.Contains(b, "<form") {
+		t.Fatalf("a binding the hold doesn't offer can be chosen: %s", b)
+	}
+	w := do(h, "POST", "/work/rebind", url.Values{"csrf": {s.csrf}, "work": {"wrk_1"}, "binding": {"api"}}, s)
+	if w.Code != http.StatusSeeOther || strings.Join(f.controls, ",") != "rebind:api wrk_1@7" {
+		t.Fatalf("%d %v", w.Code, f.controls)
+	}
+	if rs := s.receipts.list(testNonce(s)); len(rs) != 1 || rs[0].Summary != "Carry on with api" {
+		t.Fatalf("receipts %+v", rs)
+	}
+}
+
 func TestRebindOnlyForReadyWorkWhoseBindingIsGone(t *testing.T) {
 	bindings := []client.Binding{{Name: "agent-opus", Executor: "claude-code"}}
 	ready := viewWork("ready", false, boundRun("w1", 1, "failed", "agent-sonnet"))

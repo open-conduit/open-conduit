@@ -150,8 +150,31 @@ type wireHold struct {
 	EventID string `json:"event_id"`
 	Reason  string `json:"reason,omitempty"`
 	At      string `json:"at"`
-	// Kind is "budget" for a hold a budget placed, else empty.
+	// Kind is what placed a hold no person did: "budget", "gate",
+	// "admission", "capacity", or "usage_limit" for Work whose account is at
+	// its usage limit.
 	Kind string `json:"kind,omitempty"`
+	// Until is when Work held at a usage limit is next tried by itself, and
+	// ResetsAt the reset the provider gave, absent when it gave none.
+	Until    string `json:"until,omitempty"`
+	ResetsAt string `json:"resets_at,omitempty"`
+	// Account names what the Work signs in with that is at its limit: a
+	// secret's name, or "Claude login".
+	Account string `json:"account,omitempty"`
+	// CarryOn are the scope's enabled bindings on another account, which the
+	// Work could be moved to and run on now.
+	CarryOn []string `json:"carry_on,omitempty"`
+}
+
+func toHold(h runtime.Hold) *wireHold {
+	out := &wireHold{EventID: string(h.EventID), Reason: h.Reason, At: ts(h.At), Kind: h.Kind}
+	if l := h.Limit; l != nil {
+		out.Until, out.Account = ts(l.Until), l.Account
+		if l.ResetsAt != nil {
+			out.ResetsAt = ts(*l.ResetsAt)
+		}
+	}
+	return out
 }
 
 // workDetail is GET /work/{id}: the primitive plus its operator hold, the
@@ -171,7 +194,7 @@ func (s *Server) detail(ctx context.Context, w domain.Work, extensions bool) (wo
 		out.Hold, out.Inputs = nil, 0
 		h, held, e := runtime.HoldInTx(tx, w.ID)
 		if held {
-			out.Hold = &wireHold{EventID: string(h.EventID), Reason: h.Reason, At: ts(h.At), Kind: h.Kind}
+			out.Hold = toHold(h)
 		}
 		if e != nil {
 			return e
@@ -182,6 +205,10 @@ func (s *Server) detail(ctx context.Context, w domain.Work, extensions bool) (wo
 	})
 	if err != nil {
 		return out, err
+	}
+	if out.Hold != nil && out.Hold.Kind == runtime.HoldKindUsageLimit && extensions && s.o.Scheduler != nil {
+		// For show: without it, the Work can still be moved by name.
+		out.Hold.CarryOn, _ = s.o.Scheduler.CarryOnBindings(ctx, w.ID)
 	}
 	out.Annotations = s.annotate(ctx, w, extensions)
 	return out, nil

@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/open-conduit/open-conduit/extensions/modelprovider"
 )
@@ -254,21 +255,49 @@ func refusal(text string) (reason string, permanent bool) {
 	return reason, modelprovider.Permanent(reason, status)
 }
 
-// threadUsage is the context a thread's last model call left, in tokens,
-// and the thread's running total (nil when unknown), from the last
-// token_count event in the session file codex keeps under
+// sessionUsage is what codex's own file for a session last said of it.
+type sessionUsage struct {
+	// Context is what the last model call left, in tokens, 0 when unknown.
+	Context int64
+	// Total is the thread's running total, nil when unknown.
+	Total *Tokens
+	// Windows are the plan's usage windows.
+	Windows []usageWindow
+}
+
+// usageWindow is one of a plan's usage windows: how much of it is used, and
+// when it resets (Unix seconds).
+type usageWindow struct {
+	Used     float64 `json:"used_percent"`
+	ResetsAt int64   `json:"resets_at"`
+}
+
+// resets is when the plan's usage limit lifts: the last reset of the windows
+// that are used up, nil when codex named none still to come.
+func (u sessionUsage) resets(now time.Time) *time.Time {
+	var at *time.Time
+	for _, w := range u.Windows {
+		if t := time.Unix(w.ResetsAt, 0).UTC(); w.Used >= 100 && t.After(now) && (at == nil || t.After(*at)) {
+			at = &t
+		}
+	}
+	return at
+}
+
+// threadUsage is a thread's usage from the last token_count events in the
+// session file codex keeps under
 // <home>/sessions/YYYY/MM/DD/rollout-<time>-<thread>.jsonl. The file is
 // codex's own, not an interface, so a context that is missing or unreadable
 // is 0, which never hands a thread off.
-func threadUsage(home, thread string) (context int64, total *Tokens) {
+func threadUsage(home, thread string) (u sessionUsage) {
 	files := sessionFiles(home, thread)
 	if len(files) == 0 {
-		return 0, nil
+		return u
 	}
 	sort.Strings(files)
 	f, err := os.Open(files[len(files)-1])
 	if err != nil {
-		return 0, nil
+		return u
 	}
 	defer f.Close()
 	for line := range lines(f) {
@@ -288,19 +317,34 @@ func threadUsage(home, thread string) (context int64, total *Tokens) {
 						Output int64 `json:"output_tokens"`
 					} `json:"total_token_usage"`
 				} `json:"info"`
+				Limits *struct {
+					Primary   *usageWindow `json:"primary"`
+					Secondary *usageWindow `json:"secondary"`
+				} `json:"rate_limits"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "token_count" || ev.Payload.Info == nil {
+		if json.Unmarshal(line, &ev) != nil || ev.Payload.Type != "token_count" {
+			continue
+		}
+		if l := ev.Payload.Limits; l != nil {
+			u.Windows = nil
+			for _, w := range []*usageWindow{l.Primary, l.Secondary} {
+				if w != nil {
+					u.Windows = append(u.Windows, *w)
+				}
+			}
+		}
+		if ev.Payload.Info == nil {
 			continue
 		}
 		if last := ev.Payload.Info.Last; last != nil {
-			context = last.Total
+			u.Context = last.Total
 		}
 		if t := ev.Payload.Info.Total; t != nil {
-			total = &Tokens{Input: t.Input, Output: t.Output, CacheRead: t.Cached}
+			u.Total = &Tokens{Input: t.Input, Output: t.Output, CacheRead: t.Cached}
 		}
 	}
-	return context, total
+	return u
 }
 
 // sessionFiles are the session files codex keeps for a thread in its home.

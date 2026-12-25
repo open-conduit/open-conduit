@@ -83,7 +83,7 @@ refuse() {
 case "$mode" in
   error) echo "boom" >&2; exit 1 ;;
   limit)
-    echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"${FAKE_RESET:-4102444800}"',"rateLimitType":"five_hour"}}'
+    echo '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":'"${FAKE_RESET:-4102444800}"',"rateLimitType":"'"${FAKE_LIMIT:-five_hour}"'"}}'
     echo '{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","num_turns":1,"total_cost_usd":0,"session_id":"'"$session"'","result":"You have hit the limit"}'
     exit 1 ;;
   ratelimit) refuse 429 rate_limit 'API Error: Request rejected (429) · This request would exceed your organization rate limit' ;;

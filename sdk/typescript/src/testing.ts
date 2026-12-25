@@ -120,6 +120,7 @@ import {
   Placement,
   PushResult,
   type ResourceOwner,
+  type HoldStatus,
   type RetryStatus,
   type Route,
   RouteDecision,
@@ -226,6 +227,8 @@ export interface TestHostOptions {
   pending?: Record<string, PendingInput[]>;
   /** What follows a Work's latest failed attempt, by Work ID. */
   retries?: Record<string, RetryStatus>;
+  /** What keeps a Work from starting, by Work ID. */
+  holds?: Record<string, HoldStatus>;
   /** The attempts' leases that are held: a kv.commit naming another is lease_lost. */
   leases?: LeaseRef[];
   /** Drop a kv.commit's lease unread, as a host that predates it does. */
@@ -2761,6 +2764,15 @@ export class TestHost {
         if (w === undefined)
           throw new ProtocolError(Code.NotFound, "not found");
         return this.#o.retries?.[w.id] ?? null;
+      }
+      case "state.hold": {
+        const p = params(StateParams, raw);
+        const w = this.#works.find(
+          (x) => x.id === p.id && this.#scopes.has(x.scope_id),
+        );
+        if (w === undefined)
+          throw new ProtocolError(Code.NotFound, "not found");
+        return this.#o.holds?.[w.id] ?? null;
       }
       case "state.pending": {
         const p = params(StateParams, raw);

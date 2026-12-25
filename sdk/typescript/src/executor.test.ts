@@ -17,8 +17,11 @@ import {
   ToolbeltError,
   TurnEnded,
   extension,
+  fromWireResult,
+  invalidResult,
   t,
   toolbelt,
+  wireResult,
 } from "./index.ts";
 import {
   TestToolbelt,
@@ -319,6 +322,60 @@ describe("executor", () => {
     assert.deepEqual(await x.takenIn("unknown"), []);
   });
 
+  it("answers the account a binding signs in with", async () => {
+    const ext = extension("ref", { version: "0.1.0" });
+    ext.executor("ref", {
+      capabilities: { toolbelt: "none" },
+      config: t.object({ region: t.optional(t.string()) }),
+      run: async () => {
+        throw new ProtocolError(Code.Unsupported);
+      },
+      recover: async () => {
+        throw new ProtocolError(Code.NotAdoptable);
+      },
+      account: async (r) => {
+        const key = r.secrets.KEY;
+        if (key === undefined) throw new ProtocolError(Code.NoAccount);
+        return { id: r.id(key, r.config.region ?? ""), name: "KEY" };
+      },
+    });
+    const h = await testHost(ext);
+    after(() => h.close());
+    const x = h.executor("ref");
+    const work = testRunRequest().work;
+    // The ID extension.AccountRequest.ID gives the same parts and key, so an
+    // executor may move between the SDKs with its Work held (#1404).
+    assert.deepEqual(
+      await x.account(work, { region: "eu" }, { secrets: { KEY: "sk-value" } }),
+      { id: "d4794f84533a2c746f29bb9bfe00c9be", name: "KEY" },
+    );
+    await assert.rejects(x.account(work, {}), { code: Code.NoAccount });
+  });
+
+  it("carries a usage limit on a failure only", () => {
+    const at = "2026-12-25T05:46:00.000Z";
+    const limited: ExecutorResult = {
+      outcome: { kind: "failed" },
+      limit: { resetsAt: new Date(at), class: "opus" },
+    };
+    assert.equal(invalidResult(limited), "");
+    const wire = wireResult(limited);
+    assert.deepEqual(wire.limit, { resets_at: at, class: "opus" });
+    assert.deepEqual(fromWireResult(wire).limit, {
+      resetsAt: at,
+      class: "opus",
+    });
+    assert.notEqual(invalidResult({ ...limited, permanent: true }), "");
+    assert.notEqual(
+      invalidResult({ ...limited, outcome: { kind: "completed" } }),
+      "",
+    );
+    assert.notEqual(
+      invalidResult({ ...limited, limit: { class: "a\nb" } }),
+      "",
+    );
+  });
+
   it("refuses a control the manifest doesn't declare without calling", async () => {
     const h = await testHost(reference().ext);
     after(() => h.close());
@@ -326,6 +383,9 @@ describe("executor", () => {
     await assert.rejects(x.stop("e", 1), { code: Code.Unsupported });
     await assert.rejects(x.live("e"), { code: Code.Unsupported });
     await assert.rejects(x.takenIn("e"), { code: Code.Unsupported });
+    await assert.rejects(x.account(testRunRequest().work, {}), {
+      code: Code.Unsupported,
+    });
     await assert.rejects(x.continuity("w"), { code: Code.Unsupported });
     await assert.rejects(x.resume(auto("e"), {}), { code: Code.Unsupported });
   });

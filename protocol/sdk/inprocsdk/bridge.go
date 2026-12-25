@@ -17,7 +17,7 @@
 // whose services are the host's methods: the store is sdk.Store (the
 // extension's own KV and scoped state reads), secrets go through
 // secret.resolve (a binding's, with its binding), deliveries through ingress.deliver, and Authorize,
-// WaitTarget, WaitProgress, Pending, Retry, Render, Act, Actions, SettleHold and Capture
+// WaitTarget, WaitProgress, Pending, Retry, Hold, Render, Act, Actions, SettleHold and Capture
 // through their methods. In-transaction acceptance returns the Event from
 // the transaction as a kv.commit Emission, which the host accepts with the
 // transaction's writes (services.go); timers go through timer.arm and
@@ -248,6 +248,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			_, live := x.(extension.LiveExecutor)
 			_, continuity := x.(extension.ContinuityExecutor)
 			_, takenIn := x.(extension.IntakeExecutor)
+			_, account := x.(extension.AccountExecutor)
 			launcher, interactive := x.(extension.InteractiveLauncher)
 			var launchNames []string
 			if interactive {
@@ -264,7 +265,7 @@ func (b *Bridge) manifest(base protocol.Manifest) (protocol.Manifest, error) {
 			}
 			p.Executors = append(p.Executors, protocol.ExecutorDecl{Name: n, Pool: execs[n].Pool,
 				Capabilities: protocol.Capabilities{Interrupt: c.Interrupt, Inject: c.Inject, Resume: c.Resume, Workspace: c.Workspace, Toolbelt: c.Toolbelt, Sandbox: c.Sandbox, Container: c.Container, NoProcess: c.NoProcess, OnDemand: c.OnDemand},
-				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive, Continuity: continuity, TakenIn: takenIn},
+				Controls:     protocol.Controls{Stop: stop, Forget: forget, Sweep: sweep, Attach: attach, ContainerAttach: containerAttach, Live: live, InteractiveLaunch: interactive, Continuity: continuity, TakenIn: takenIn, Account: account},
 				ResourceMode: moded, Playbook: playbook, VersionProbe: probe, LaunchNeeds: needs, SessionPaths: session, FolderConfig: folder, LaunchNames: launchNames, Fields: slices.Clone(execs[n].Fields)})
 		}
 	}
@@ -769,6 +770,20 @@ func (b *Bridge) host(h *sdk.Host) inproc.Host {
 			out := inproc.RetryStatus{Execution: domain.ID(r.ExecutionID), Failures: r.Failures, Blocked: r.Blocked, Exhausted: r.Exhausted}
 			if r.EligibleAt != nil {
 				out.EligibleAt = *r.EligibleAt
+			}
+			return out, true, nil
+		},
+		Hold: func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error) {
+			r, err := h.Hold(ctx, work)
+			if err != nil || r == nil {
+				return inproc.HoldStatus{}, false, err
+			}
+			out := inproc.HoldStatus{Kind: r.Kind, Reason: r.Reason, At: r.At}
+			if r.Until != nil {
+				out.Until = *r.Until
+			}
+			if r.ResetsAt != nil {
+				out.ResetsAt = *r.ResetsAt
 			}
 			return out, true, nil
 		},

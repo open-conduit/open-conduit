@@ -253,7 +253,7 @@ func dispositionOf(v workView, now time.Time) disposition {
 		// it is due, but needs nobody.
 		r := last.Retry
 		stopped := r != nil && (r.Exhausted || r.Blocked)
-		if last.State == "failed" && !last.retryArmed() && (stopped || v.nothingQueued()) {
+		if last.State == "failed" && !last.UsageLimited() && !last.retryArmed() && (stopped || v.nothingQueued()) {
 			detail := last.outcomeText()
 			if stopped && r.Blocked && r.BlockedReason != "" {
 				detail = r.BlockedReason

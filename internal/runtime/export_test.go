@@ -114,3 +114,19 @@ func RefuseTimerAsBefore(tx storage.Tx, id domain.ID) error {
 
 // Identity is the key a record is kept under, for a test that seeds one.
 func Identity(parts ...string) string { return identity(parts...) }
+
+// LimitWork holds ready work as a start on an account at its limit does.
+func LimitWork(s *Scheduler, work domain.ID, resets *time.Time) error {
+	return s.transact(context.Background(), nil, func(tx storage.Tx) error {
+		w, err := tx.Work(work)
+		if err != nil {
+			return err
+		}
+		a := extension.Account{ID: "fixture", Name: "fixture"}
+		l, err := recordLimitInTx(tx, s.now(), "fixture", &a, extension.UsageLimit{ResetsAt: resets})
+		if err != nil {
+			return err
+		}
+		return placeLimitHoldInTx(tx, s.now(), w, "", l, &a)
+	})
+}

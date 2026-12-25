@@ -948,6 +948,24 @@ func (s *Server) executor(ctx context.Context, method string, raw json.RawMessag
 			return nil, err
 		}
 		return protocol.ContainerAttachSpec{Needs: protocol.FromSandboxNeeds(spec.Needs), Launch: protocol.FromSandboxLaunch(spec.Launch)}, nil
+	case "executor.account":
+		var p protocol.ExecutorAccountParams
+		if err := jsonrpc.Params(raw, &p); err != nil {
+			return nil, err
+		}
+		e, ok := s.ext.Executors[p.Executor]
+		if !ok {
+			return nil, notFound(method)
+		}
+		x, ok := e.(extension.AccountExecutor)
+		if !ok {
+			return nil, protocol.Errorf(protocol.CodeUnsupported, method)
+		}
+		a, err := x.Account(ctx, extension.AccountRequest{Work: p.Work.Domain(), Config: p.Config.Domain(), Secrets: p.Secrets, HostEnv: p.HostEnv, Container: p.Container, Key: p.Key})
+		if err != nil {
+			return nil, err
+		}
+		return protocol.AccountResult{ID: a.ID, Name: a.Name, Agent: a.Agent, Class: a.Class}, nil
 	case "executor.interactive_launch":
 		var p protocol.InteractiveLaunchParams
 		if err := jsonrpc.Params(raw, &p); err != nil {

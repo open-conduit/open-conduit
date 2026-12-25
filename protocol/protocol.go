@@ -68,6 +68,7 @@ const (
 	CodeNothingToAttach    = "nothing_to_attach"            // executor.attach has nothing yet (extension.ErrNothingToAttach)
 	CodeNotLive            = "not_live"                     // executor.live: no segment of the execution is running (extension.ErrNotLive)
 	CodeNoContinuity       = "no_continuity"                // executor.continuity: nothing is kept for the Work (extension.ErrNoContinuity)
+	CodeNoAccount          = "no_account"                   // executor.account: the binding's account can't be told (extension.ErrNoAccount)
 	CodeResourceSetup      = "resource_setup_failed"        // resource exists, setup failed (extension.ErrResourceSetup)
 	CodeResourceNotFound   = "resource_not_found"           // no owned lease (extension.ErrResourceNotFound)
 	CodeResourceExhausted  = "resource_exhausted"           // capacity too low to create a resource (extension.ErrResourceExhausted)

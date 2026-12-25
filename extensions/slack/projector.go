@@ -90,6 +90,13 @@ type ProjectorOptions struct {
 	// as failed and, with failure_replies, told in its thread; nil tells
 	// neither.
 	Retry RetryFunc
+	// Hold is what keeps a conversation's Work from starting
+	// (inproc.Host.Hold) and Pending the input it hasn't read
+	// (inproc.Host.Pending), so Work waiting for a usage limit to lift is
+	// shown so and, with failure_replies, told in its thread; nil tells
+	// neither.
+	Hold    HoldFunc
+	Pending PendingFunc
 }
 
 // Projector publishes conversation replies. A reply is not re-derivable: each
@@ -103,6 +110,8 @@ type Projector struct {
 	// is offered or requested on Work, as codes the pass reports.
 	mu      sync.Mutex
 	refused map[string]bool
+	// holds is each live Work's usage-limit hold, as limited last read it.
+	holds map[domain.ID]heldAt
 }
 
 // hostRefused notes that the host refused to list what (actions or
@@ -390,6 +399,9 @@ func (p *Projector) deliver(ctx context.Context, in Intent) (string, error) {
 		// buttons the first attempt had.
 		if fb, ok := feedbackBlock(in.Work, in.Execution, in.ID); ok && rec.Feedback && in.Thread != "" && p.o.Accept != nil {
 			post.Blocks = withFeedback(p.o.Settings.Projection.Format, in.Text, in.Content, fb)
+		}
+		if ownSyntax(in) {
+			post.Blocks = nil
 		}
 	}
 	if id, ok := p.o.Settings.IdentityOf(rec.Binding); ok {

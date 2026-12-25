@@ -68,9 +68,13 @@ type slEnv struct {
 	cancel sl.CancelFunc
 	// retry stands in for the host's Retry; nil says the Work's
 	// latest attempt didn't fail.
-	retry    sl.RetryFunc
-	settings sl.Settings
-	webhook  http.Handler
+	retry sl.RetryFunc
+	// hold stands in for the host's Hold; nil says nothing holds the Work.
+	hold sl.HoldFunc
+	// inputsRead says every message was read already (the host's Pending).
+	inputsRead bool
+	settings   sl.Settings
+	webhook    http.Handler
 	// channels the entry watches (default: slChannel).
 	channels []string
 	// binding is the router's view of the "fixture" executor (zero: none).
@@ -188,6 +192,25 @@ func (e *slEnv) open() {
 				return inproc.RetryStatus{}, false, nil
 			}
 			return e.retry(ctx, work)
+		},
+		Hold: func(ctx context.Context, work domain.ID) (inproc.HoldStatus, bool, error) {
+			if e.hold == nil {
+				return inproc.HoldStatus{}, false, nil
+			}
+			return e.hold(ctx, work)
+		},
+		Pending: func(_ context.Context, work domain.ID) (out []inproc.PendingInput, err error) {
+			if e.inputsRead {
+				return nil, nil
+			}
+			e.read(func(tx storage.Tx) error {
+				pending, err := runtime.PendingInputsInTx(tx, work)
+				for _, in := range pending {
+					out = append(out, inproc.PendingInput{EventID: in.EventID})
+				}
+				return err
+			})
+			return out, nil
 		},
 		// As the host accepts an extension's own Event in its transaction.
 		Accept: func(tx storage.Tx, scope, parent domain.ID, ev domain.Event) error {

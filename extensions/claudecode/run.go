@@ -193,26 +193,13 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	cfg, err := ParseConfig(r.Context.Config.Data)
 	if err != nil {
-		return e.preset(ctx, rn, ResultSchema, "invalid_config", "invalid claude code binding config", nil)
+		return e.preset(ctx, rn, ResultSchema, "invalid_config", "invalid claude code binding config")
 	}
 	cfg.Playbook = e.playbook(cfg)
 	now := e.o.Now().UTC()
-	// A usage limit hit by any turn holds every turn on this executor until it
-	// lifts; a held turn fails without a process and retries after the reset.
-	var limit limitRecord
-	if err = e.o.Store.Transact(ctx, storage.Guard{Now: now}, func(tx storage.Tx) error {
-		limit = limitRecord{}
-		_, err := getJSON(tx, e.o.Namespace, limitKey, &limit)
-		return err
-	}); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable", nil)
-	}
-	if now.Before(limit.Until) {
-		return e.preset(ctx, rn, cfg.StatusSchema, "usage_limit_hold", "the usage limit holds turns until "+limit.Until.Format(time.RFC3339), &extension.RetryHint{ResetAt: &limit.Until})
-	}
 	errLog, err := os.OpenFile(filepath.Join(dir, "err.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
 	defer errLog.Close()
 	// The workspace: the binding's resource (a work worktree the session's
@@ -227,11 +214,11 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	var siteFiles map[string]string
 	var held extension.Resource
 	if cfg.Dir != "" && r.Context.Resources != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "a binding with a resource cannot also set dir; remove one", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "a binding with a resource cannot also set dir; remove one")
 	}
 	if cfg.Dir != "" {
 		if !isDir(cfg.Dir) {
-			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", "the binding's dir is not an existing directory", nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", "the binding's dir is not an existing directory")
 		}
 		workdir = cfg.Dir
 	} else if r.Context.Resources != nil {
@@ -241,17 +228,17 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		switch {
 		case errors.Is(err, extension.ErrResourceSetup):
-			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_setup_failed", "workspace setup failed", nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_setup_failed", "workspace setup failed")
 		case errors.Is(err, extension.ErrResourceExhausted):
 			// Refused before anything was made (a full disk); the provider's
 			// message says what to free.
-			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_no_space", err.Error(), nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_no_space", err.Error())
 		case errors.Is(err, extension.ErrInvalid):
 			// The binding's resource is misconfigured (a checkout that is
 			// not a work tree's root): every attempt would fail the same way.
-			return e.presetWith(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil, true)
+			return e.presetWith(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), true)
 		case err != nil || res.Dir == "" && !res.Unmade:
-			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err), nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "workspace_unavailable", unavailable(err))
 		}
 		held, siteFiles = res, res.Files
 		if res.Unmade {
@@ -263,7 +250,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 					held.Files, held.Unread, err = bringInstructions(ctx, r.Context.Resources, private)
 				}
 				if err != nil {
-					return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+					return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 				}
 			}
 		} else {
@@ -272,12 +259,12 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	}
 	if workdir == private {
 		if err = os.MkdirAll(workdir, 0o700); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 		}
 	}
 	env, err := e.environment(cfg, r, layer)
 	if err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "invalid claude code binding config", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "invalid_config", "invalid claude code binding config")
 	}
 	rn.space = newTaskSpace(r, cfg, workdir, env)
 	if cfg.PluginDir == "" && cfg.Playbook != "-" {
@@ -292,7 +279,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	contained := r.Context.Container != nil
 	if contained {
 		if env, secrets, err = e.containerHome(cfg, r.Context.ContainerHome, env, r.Context.Secrets); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, extension.ContainerReason(err), err.Error(), nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, extension.ContainerReason(err), err.Error())
 		}
 	}
 	configDir := claudeConfigDir(env)
@@ -301,7 +288,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	// the agent planted out of the sandbox (B09).
 	if r.Context.Sandbox != nil {
 		if err = ownConfigDir(env, configDir, operator); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, "sandbox_denied", err.Error(), nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "sandbox_denied", err.Error())
 		}
 	}
 	e.adoptMovedSession(ctx, r, configDir, workdir, private, contained)
@@ -326,7 +313,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		return putJSON(tx, e.o.Namespace, workKey(r.Work.ID), rec)
 	})
 	if err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "continuity_unavailable", "claude code continuity unavailable")
 	}
 
 	inputs := r.Inputs
@@ -363,7 +350,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		turn.InputTypes = append(turn.InputTypes, ev.Type)
 	}
 	if err = writeJSON(filepath.Join(dir, "turn.json"), turn); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
 	argv := []string{cfg.Binary, "-p", "--model", model, "--permission-mode", cfg.PermissionMode,
 		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--replay-user-messages"}
@@ -380,7 +367,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		argv = append(argv, "--session-id", d.Session)
 	}
 	if mcp, err := e.mcpConfig(r, dir, contained); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	} else if mcp != "" {
 		argv = append(argv, "--mcp-config", mcp)
 	}
@@ -388,7 +375,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	argv = append(argv, cfg.ExtraArgs...)
 	out, err := os.OpenFile(filepath.Join(dir, "out.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
 	defer out.Close()
 	// A sandboxed binding wraps claude (B09). It needs its workspace, its
@@ -416,7 +403,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	if r.Context.Sandbox != nil {
 		tmp := filepath.Join(dir, "tmp")
 		if err = os.MkdirAll(tmp, 0o700); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 		}
 		env = append(env, "TMPDIR="+tmp, "CLAUDE_CODE_TMPDIR="+tmp)
 		// srt's own sockets go in the host's short temporary directory.
@@ -442,7 +429,7 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 		}
 		data, _ := json.Marshal(meta)
 		if err = r.PersistRecovery(domain.Payload{Schema: RecoverySchema, Data: data}); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not record the turn for recovery", nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not record the turn for recovery")
 		}
 		if belt {
 			// The MCP server inherits the endpoint, which the provider
@@ -450,10 +437,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 			env = append(env, "OS_ENDPOINT="+r.Context.ToolbeltEndpoint, "OS_TOKEN_FILE="+tokenFile(r, dir))
 		}
 		if plan, err = r.Context.Container.Launch(ctx, needs, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, RunDir: dir, Secrets: secrets}); err != nil {
-			return e.preset(ctx, rn, cfg.StatusSchema, extension.ContainerReason(err), err.Error(), nil)
+			return e.preset(ctx, rn, cfg.StatusSchema, extension.ContainerReason(err), err.Error())
 		}
 	} else if plan, err = extension.WrapLaunch(ctx, r.Context.Sandbox, needs, extension.SandboxLaunch{Argv: argv, Dir: workdir, Env: env, WrapperEnv: wrapperEnv, RunDir: dir}); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, extension.SandboxReason(err), err.Error(), nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, extension.SandboxReason(err), err.Error())
 	}
 	argv, env = plan.Argv, plan.Env
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, marker + nonce, dir}, argv...)...)
@@ -464,10 +451,10 @@ func (e *Executor) launch(ctx context.Context, r extension.RunRequest, prev doma
 	detach(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not prepare claude process")
 	}
 	if err = cmd.Start(); err != nil {
-		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not start claude process", nil)
+		return e.preset(ctx, rn, cfg.StatusSchema, "start_failed", "could not start claude process")
 	}
 	rn.pid, rn.done, rn.stdin, rn.open = cmd.Process.Pid, make(chan struct{}), pipe.NewWriter(stdin, nil), true
 	rn.sending = make(chan struct{}, 1)
@@ -587,23 +574,20 @@ func tokenFile(r extension.RunRequest, dir string) string {
 
 // preset finishes a segment that never started a process with a structured
 // failed result, so no uncertain resource hold is left behind.
-func (e *Executor) preset(ctx context.Context, rn *run, schema, reason, summary string, hint *extension.RetryHint) (extension.RunHandle, error) {
-	return e.presetWith(ctx, rn, schema, reason, summary, hint, hint == nil && reason == "invalid_config")
+func (e *Executor) preset(ctx context.Context, rn *run, schema, reason, summary string) (extension.RunHandle, error) {
+	return e.presetWith(ctx, rn, schema, reason, summary, reason == "invalid_config")
 }
 
 // presetWith is preset, saying whether trying again could help: a
 // misconfigured binding or resource fails the same way every time.
-func (e *Executor) presetWith(ctx context.Context, rn *run, schema, reason, summary string, hint *extension.RetryHint, permanent bool) (extension.RunHandle, error) {
+func (e *Executor) presetWith(ctx context.Context, rn *run, schema, reason, summary string, permanent bool) (extension.RunHandle, error) {
 	f := resultFields{Reason: reason}
-	if hint != nil && hint.ResetAt != nil {
-		f.Limited, f.ResetsAt = true, hint.ResetAt
-	}
 	var ws workspaceRecord
 	if readJSON(filepath.Join(rn.dir, "workspace.json"), &ws) == nil && ws.Ref != "" {
 		ws.Dir, ws.Files = "", nil
 		f.Workspace = &ws
 	}
-	res := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary, Data: resultData(schema, f)}, RetryHint: hint, Permanent: permanent, Workspace: historyWorkspace(rn.dir)}
+	res := extension.Result{Outcome: domain.Outcome{Kind: domain.OutcomeFailed, Summary: summary, Data: resultData(schema, f)}, Permanent: permanent, Workspace: historyWorkspace(rn.dir)}
 	if _, err := e.finalizeWith(ctx, rn, &res); err != nil {
 		return nil, err
 	}
@@ -618,21 +602,7 @@ func (e *Executor) presetWith(ctx context.Context, rn *run, schema, reason, summ
 // run with a run layer (withToolbelt) or in a container; otherwise only the
 // MCP server receives them.
 func (e *Executor) environment(cfg Config, r extension.RunRequest, layer map[string]string) ([]string, error) {
-	vars := map[string]string{}
-	for _, kv := range e.o.Environ() {
-		name, value, ok := strings.Cut(kv, "=")
-		if ok && baseline(name, cfg.PassEnv) {
-			vars[name] = value
-		}
-	}
-	// The host's values of the variables the binding's pass_env names
-	// (HostEnv, which the host authorized) win over this process's: out of
-	// process, its environment is sanitized.
-	for name, value := range r.Context.HostEnv {
-		if !reserved(name) {
-			vars[name] = value
-		}
-	}
+	vars := e.hostVars(cfg, r.Context.HostEnv)
 	if vars["PATH"] == "" {
 		vars["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
 	}
@@ -658,10 +628,31 @@ func (e *Executor) environment(cfg Config, r extension.RunRequest, layer map[str
 	return out, nil
 }
 
+// hostVars are the host's own variables that reach claude: the sanitized
+// baseline and what the binding's pass_env names.
+func (e *Executor) hostVars(cfg Config, hostEnv map[string]string) map[string]string {
+	vars := map[string]string{}
+	for _, kv := range e.o.Environ() {
+		name, value, ok := strings.Cut(kv, "=")
+		if ok && baseline(name, cfg.PassEnv) {
+			vars[name] = value
+		}
+	}
+	// The host's values of the variables the binding's pass_env names
+	// (HostEnv, which the host authorized) win over this process's: out of
+	// process, its environment is sanitized.
+	for name, value := range hostEnv {
+		if !reserved(name) {
+			vars[name] = value
+		}
+	}
+	return vars
+}
+
 // bindingVars sets the binding's own layers in vars, over the earlier ones:
 // its env, then its selected secrets under their variables, then its
 // provider. They are what decides the credential claude runs on, so
-// doctor's credential probe reads them the same way (authCheck).
+// doctor's credential probe (authCheck) and Account read them the same way.
 func (c Config) bindingVars(vars, secrets map[string]string) error {
 	for name, value := range c.Env {
 		vars[name] = value
@@ -929,7 +920,8 @@ const replyMissing = "## Your reply is missing\n\n" +
 // result (a limit, an error, a stop, no result at all) does not undo it: the
 // turn ends on the status it gave before the ask, with whatever final text it
 // wrote, and reply_failed says why the follow-up failed. A usage limit the
-// follow-up hit still holds the executor.
+// follow-up hit is left for the account's next turn to meet: this one has done
+// its work.
 func afterAsk(p parsed, stdout string, structured bool, now time.Time, f *resultFields) parsed {
 	if p.OK {
 		return p
@@ -943,7 +935,7 @@ func afterAsk(p parsed, stdout string, structured bool, now time.Time, f *result
 		return p
 	}
 	f.ReplyFailed = truncate(p.Error, 300)
-	q.Final, q.Limited, q.ResetsAt = p.Final, p.Limited, p.ResetsAt
+	q.Final = p.Final
 	return q
 }
 
@@ -1293,7 +1285,7 @@ func resultData(schema string, f resultFields) domain.Payload {
 // new core state: a finished status completes the Work; every other status
 // (building, review, help, done) hands it back (handoff: Work returns to ready
 // for the next accepted input); errors fail it, a usage limit with a retry
-// hint at the end of its hold.
+// hint, for a host that doesn't hold Work at its account's limit.
 func mapOutcome(p parsed, f *resultFields) (domain.Outcome, *extension.RetryHint) {
 	f.Models, f.ModelCalls, f.ToolCalls, f.Tokens = p.Models, p.ModelCalls, p.ToolCalls, p.Tokens
 	if !p.OK {
@@ -1545,21 +1537,6 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		if !fresh {
 			return nil
 		}
-		if p.Limited {
-			until := now.Add(limitWait)
-			if p.ResetsAt != nil {
-				until = p.ResetsAt.Add(limitGrace)
-			}
-			var cur limitRecord
-			if _, err := getJSON(tx, e.o.Namespace, limitKey, &cur); err != nil {
-				return err
-			}
-			if until.After(cur.Until) {
-				if err := putJSON(tx, e.o.Namespace, limitKey, limitRecord{Until: until}); err != nil {
-					return err
-				}
-			}
-		}
 		if superseded {
 			return nil
 		}
@@ -1577,6 +1554,10 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 		return extension.Result{}, err
 	}
 	p = end.parsed
+	var limit *extension.UsageLimit
+	if p.Limited {
+		limit = &extension.UsageLimit{ResetsAt: p.ResetsAt, Class: p.LimitClass}
+	}
 	if p.Limited && p.ResetsAt != nil && p.ResetsAt.Before(now) {
 		// Core accepts a reset at most its margin in the past; one already
 		// gone retries after the grace.
@@ -1585,7 +1566,7 @@ func (e *Executor) settle(ctx context.Context, rn *run, output resultFields, art
 	p.Asked = turn.Asked
 	outcome, hint := mapOutcome(p, &f)
 	f.Asks = turn.Asks[f.Status]
-	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Permanent: p.Permanent}
+	result := extension.Result{Outcome: outcome, Usage: usageOf(p), RetryHint: hint, Limit: limit, Permanent: p.Permanent}
 	// claude echoed these injected inputs back (--replay-user-messages): the
 	// running turn took them in, so core need not present them again.
 	seen := map[domain.ID]bool{}

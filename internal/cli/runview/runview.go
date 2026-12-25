@@ -99,6 +99,9 @@ func Outcome(r client.Run) string {
 		}
 		return ""
 	}
+	if r.UsageLimited() {
+		return UsageLimited
+	}
 	if r.Outcome.Summary == "" {
 		return r.Outcome.Kind
 	}
@@ -112,6 +115,10 @@ const TurnTimeLimit = "turn ended at its time limit"
 // NoCapacity is the outcome of a run that found no room to start and whose
 // Work is tried again (client.Run.NoCapacity).
 const NoCapacity = "never started: no runner was free"
+
+// UsageLimited is the outcome of a run its account's usage limit stopped and
+// whose Work is held until that lifts (client.Run.UsageLimited).
+const UsageLimited = "stopped at the account's usage limit"
 
 // TriggerText renders the trigger type, preferring the resumed segment's.
 func TriggerText(r client.Run) string {

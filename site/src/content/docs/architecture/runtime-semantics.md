@@ -311,7 +311,7 @@ A failure atomically ends the attempt, leaves the Work ready, records eligibilit
   An explicit policy can fail the Work, and trying again then needs a successor.
 
 **The runtime's own controls.**
-`core.retry.due`, `core.retry.requested`, `core.manual.retry`, `core.capacity.due` and `core.execution.timeout` are accepted in one transaction and applied in another.
+`core.retry.due`, `core.retry.requested`, `core.manual.retry`, `core.capacity.due`, `core.limit.due` and `core.execution.timeout` are accepted in one transaction and applied in another.
 In between, one exists only as an accepted, unrouted Event, and the daemon may stop there.
 So only the scheduler settles them.
 Routing passes them over, whoever routes and whenever: they are never offered to a route, marked `unmatched` or joined to a Wait's context, and an attempt's result doesn't wait for one.

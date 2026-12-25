@@ -65,8 +65,9 @@ func controls(w workView, pinned string) []control {
 	last := w.Last()
 	// RetryWork needs ready Work with retry state (a failure, or an
 	// operator's cancellation of a turn) and every attempt ended. A run no
-	// runner was free for leaves none: releasing its hold tries again.
-	retryable := w.State == "ready" && live == nil && parked == nil && last != nil && (last.Retry != nil || last.State == "failed" || last.State == "cancelled" && !last.NoCapacity())
+	// runner was free for, or a usage limit stopped, leaves none: releasing
+	// its hold tries again.
+	retryable := w.State == "ready" && live == nil && parked == nil && last != nil && (last.Retry != nil || last.State == "failed" && !last.UsageLimited() || last.State == "cancelled" && !last.NoCapacity())
 	retry := control{ID: "retry", Label: "Run again", Enabled: retryable && pinned == ""}
 	switch {
 	case terminal:
@@ -216,6 +217,12 @@ func workHref(id string, turn int) string {
 // confirmation page without.
 func confirmHref(action string, w workView, back string) string {
 	return "/work/confirm?" + url.Values{"action": {action}, "id": {w.ID}, "back": {back}}.Encode()
+}
+
+// carryOnHref opens moving w, held at a usage limit, to a binding on another
+// account.
+func carryOnHref(w workView, binding, back string) string {
+	return "/work/confirm?" + url.Values{"action": {"carry-on"}, "id": {w.ID}, "binding": {binding}, "back": {back}}.Encode()
 }
 
 // extHref opens an extension action offered on w from a menu.
@@ -449,9 +456,17 @@ func (s *Server) workControl(w http.ResponseWriter, r *http.Request) {
 		return
 	case "rebind":
 		binding := r.PostFormValue("binding")
-		res, err := s.src.RebindWork(ctx, work.ID, work.Revision, binding, formReason(r, "binding removed by reload"), s.opts.NewKey())
-		rc.Summary, rc.Event = "Rebind to "+binding, res.EventID
-		s.record(w, r, "Rebound "+label+" to "+binding+".", rc, err)
+		limited := work.Hold != nil && work.Hold.Kind == client.HoldUsageLimit
+		why := "binding removed by reload"
+		if limited {
+			why = "Carried on with another agent at a usage limit"
+		}
+		res, err := s.src.RebindWork(ctx, work.ID, work.Revision, binding, formReason(r, why), s.opts.NewKey())
+		rc.Summary, rc.Event, text = "Rebind to "+binding, res.EventID, "Rebound "+label+" to "+binding+"."
+		if limited {
+			rc.Summary, text = "Carry on with "+binding, label+" carries on with "+binding+"."
+		}
+		s.record(w, r, text, rc, err)
 		return
 	}
 	defaults := map[string]string{"hold": "Held from the web view", "cancel": "Cancelled from the web view", "interrupt": "Interrupted from the web view"}
@@ -579,16 +594,18 @@ type dialogView struct {
 	// says why and offers nothing to submit.
 	Control control
 	// Call is the endpoint line: the call the confirmation makes.
-	Call       string
-	Live       *turnInfo
-	Parked     *turnInfo
-	Turn       *turnInfo
-	LastFail   *turnInfo
-	Latest     *turnInfo
-	WaitTypes  []string
-	WakeKeys   []client.Key
-	Bindings   []client.Binding
-	Pinned     string
+	Call      string
+	Live      *turnInfo
+	Parked    *turnInfo
+	Turn      *turnInfo
+	LastFail  *turnInfo
+	Latest    *turnInfo
+	WaitTypes []string
+	WakeKeys  []client.Key
+	Bindings  []client.Binding
+	Pinned    string
+	// CarryOn is the binding Work held at a usage limit would move to.
+	CarryOn    string
 	Generation string
 	Ext        *actionView
 	// Loss is what ending an extension page's session would lose.
@@ -665,6 +682,12 @@ func (s *Server) confirmPage(w http.ResponseWriter, r *http.Request) {
 		d.Title, d.Tone, d.Loss = "End this session?", "danger", s.lossNow(ctx, v)
 		if d.Control, _ = controlOf(controls(v, d.Pinned), "cancel-work"); !d.Control.Enabled {
 			d.Title, d.Err = "This session has ended", "There is nothing left to end. Its conversation stays here."
+		}
+	case "carry-on":
+		d.CarryOn, d.Call = q.Get("binding"), base+"/rebind"
+		d.Title = "Carry on with " + d.CarryOn
+		if work.Hold == nil || !slices.Contains(work.Hold.CarryOn, d.CarryOn) {
+			d.Err = d.CarryOn + " can't take this Work now. It may be at a usage limit itself, or the Work may already have carried on."
 		}
 	default:
 		titles := map[string]string{

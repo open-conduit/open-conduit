@@ -227,7 +227,7 @@ func (f *callFixture) want(when string, answered bool, asks []hostAsk) {
 // workAsks are the lookups of one Work.
 func workAsks(w string) []hostAsk {
 	var out []hostAsk
-	for _, method := range []string{"state.work", "state.executions", "state.waits", "state.pending", "state.retry", "state.work_events"} {
+	for _, method := range []string{"state.work", "state.executions", "state.waits", "state.pending", "state.retry", "state.hold", "state.work_events"} {
 		out = append(out, hostAsk{method + " of " + w, method, protocol.StateParams{ID: w}})
 	}
 	return append(out, hostAsk{"its attempt, of " + w, "state.execution", protocol.StateParams{ID: "x-" + w}},

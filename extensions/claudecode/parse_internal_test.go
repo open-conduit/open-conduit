@@ -64,6 +64,31 @@ func TestParseUsageLimit(t *testing.T) {
 	}
 }
 
+// A limit on one model family says which; one on the whole account doesn't.
+func TestParseUsageLimitOfOneModel(t *testing.T) {
+	event := func(typ string) string {
+		return `{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","resetsAt":1792831200,"rateLimitType":"` + typ + `"}}
+{"type":"result","subtype":"success","is_error":true,"api_error":"usage_limit_reached","result":"You've hit your limit"}`
+	}
+	text := func(limit string) string {
+		return `{"type":"result","subtype":"success","is_error":true,"result":"You've hit your ` + limit + ` · resets 3pm (UTC)"}`
+	}
+	code := 1
+	for out, want := range map[string]string{
+		event("seven_day_opus"): "opus", event("seven_day_sonnet"): "sonnet", event("seven_day"): "", event("five_hour"): "", event("overage"): "",
+		text("Opus limit"): "opus", text("weekly limit"): "",
+	} {
+		if p := parse(out, "", &code, true, now); !p.Limited || p.LimitClass != want {
+			t.Errorf("%s\nlimited %v on %q, want %q", out, p.Limited, p.LimitClass, want)
+		}
+	}
+	for model, want := range map[string]string{"opus": "opus", "claude-opus-5-6": "opus", "sonnet[1m]": "sonnet", "haiku": "", "": "", "gpt-6": ""} {
+		if got := modelClass(model); got != want {
+			t.Errorf("model %q counts towards %q, want %q", model, got, want)
+		}
+	}
+}
+
 func TestResetFromText(t *testing.T) {
 	london, err := time.LoadLocation("Europe/London")
 	if err != nil {

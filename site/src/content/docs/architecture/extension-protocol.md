@@ -21,7 +21,7 @@ Every extension, first-party or not, runs as a package over it.
 | Transport | JSON-RPC 2.0 over the extension process's stdin/stdout, one JSON object per line, standard library only, symmetric (both sides send requests). Not go-plugin/gRPC. |
 | Version | Integer protocol versions. `initialize` picks the highest common version. No common version is a deterministic refusal before any other call (`unsupported_protocol_version`). Version 1 is the first. A version changes only for a breaking change; additive methods and manifest fields ship in a release without one, and an older host refuses a manifest that uses them as needing a newer Open Conduit. |
 | Manifest | `open-conduit-extension.json` beside the binary: name, own version, command, and `provides` (mechanical declarations only). Validated offline. The handshake must return the same manifest. |
-| Capabilities | Executor labels are exactly the core's mechanical labels (`interrupt`, `inject`, `resume`, `workspace`, `toolbelt: none\|cli\|mcp\|sdk`, `sandbox`, `container`, `no_process` for an executor that runs no process the agent controls, which a scope that [requires isolation](../sandboxes/#requiring-isolation) accepts unconfined, and `on_demand` for one that can [start before its workspace is made](#resources-made-on-demand)), plus optional controls (`stop`, `forget`, `sweep`, `attach`, `container_attach`, `live`, `taken_in`, `interactive_launch`) that are methods, not suitability claims. Unknown fields are rejected, so a semantic label cannot be expressed. |
+| Capabilities | Executor labels are exactly the core's mechanical labels (`interrupt`, `inject`, `resume`, `workspace`, `toolbelt: none\|cli\|mcp\|sdk`, `sandbox`, `container`, `no_process` for an executor that runs no process the agent controls, which a scope that [requires isolation](../sandboxes/#requiring-isolation) accepts unconfined, and `on_demand` for one that can [start before its workspace is made](#resources-made-on-demand)), plus optional controls (`stop`, `forget`, `sweep`, `attach`, `container_attach`, `live`, `taken_in`, `account`, `interactive_launch`) that are methods, not suitability claims. Unknown fields are rejected, so a semantic label cannot be expressed. |
 | Storage | Mandatory namespaced KV under the extension's name, always available and never negotiated (a `storage` field is rejected). A store larger than coordination state is an `external_stores` entry naming a connection type, so it is explicit in config. |
 | Transactions | The host never holds a coordination transaction across an open-ended call. Four pure callbacks run inside a transaction (`recurrence.next`, `work_kind.trigger`, `dependency.filter`, `emit.commit`). They are bounded (250 ms) and may make no callback. KV writes from an extension are one atomic `kv.commit` with preconditions. |
 | Process model | Extension processes are disposable. Durable state lives in host KV, executor recovery metadata or the extension's own state directory, so a crash or host restart means restart plus recover. The host never reattaches to an old process. |
@@ -55,7 +55,7 @@ The last column names fields of the manifest's `provides`.
 | Cross-scope authority | | `scope.authorize` | always |
 | Container segments | `segment.ended` | | `segment_end` |
 | Executors | `executor.run`, `executor.wait`, `executor.recover`, `executor.resume`, `executor.interrupt`, `executor.inject` | `execution.persist_recovery` | `executors`, and the capability for `resume`, `interrupt` and `inject` |
-| [Executor controls](#public-executor-controls) | `executor.stop`, `executor.forget`, `executor.sweep`, `executor.attach`, `executor.container_attach`, `executor.interactive_launch`, `executor.taken_in`, `executor.live`, `executor.continuity`, `executor.clear_continuity` | `executor.known` (with `sweep`) | the control of that name |
+| [Executor controls](#public-executor-controls) | `executor.stop`, `executor.forget`, `executor.sweep`, `executor.attach`, `executor.container_attach`, `executor.interactive_launch`, `executor.taken_in`, `executor.account`, `executor.live`, `executor.continuity`, `executor.clear_continuity` | `executor.known` (with `sweep`) | the control of that name |
 | Workspaces for executors | | `resource.acquire`, `resource.lookup` | executor capability `workspace` |
 | Confinement for executors | | `sandbox.plan`, `sandbox.adopt`, `container.launch`, `container.adopt`, `container.reattach` | executor capabilities `sandbox`, `container` |
 | Entry sandboxes | | `sandbox.entry_plan` | `extensions[].sandbox` |
@@ -610,6 +610,9 @@ The extension never supplies that identity.
   Each has `event_id`, `sequence`, `type`, `binding` and `unrouted`.
   Ready Work with none pending has read everything; ready Work with some is about to start on it, which the Work's state alone can't tell apart.
 - **`state.retry`** is what the runtime will do about a Work's latest failed attempt, for a Work in the extension's scopes or of its own kinds: `execution_id`, `failures`, `blocked`, `exhausted` and `eligible_at`, or `null` when its latest attempt didn't fail.
+- **`state.hold`** is what keeps a Work from starting though it has input, for a Work in the extension's scopes or of its own kinds, or `null` when nothing does.
+  `kind` is what placed it (`usage_limit`, `budget`, `gate`, `admission`, `capacity`, or none for a person's), with `reason` and `at`.
+  `until` is when the Work is tried by itself, and `resets_at` a usage limit's reset, when the provider gave one.
 - **Archived Events.**
   Once a daemon has an [event archive](../domain-storage/#event-archive), `state.event`, `state.events`, `state.delivery` and `state.work_events` answer archived Events too, whole and under the same scope limits, and a cursor pages across the live log and the archive without a gap.
   They are slower over archived ranges.
@@ -1270,6 +1273,14 @@ One it doesn't declare answers `unsupported` without a call, which the operator 
 - **`taken_in`** lets the host tell injected input an attempt took in before it declared a wait or an outcome from input it took in after ([generic inject acknowledgement](../runtime-semantics/#generic-inject-acknowledgement)).
   `executor.taken_in` takes the execution and answers `{events}`.
   The attempt is inside its declaring call meanwhile, so the package must answer without waiting for it.
+- **`account`** says which account a binding's runs sign in with, so a [usage limit](../execution-scheduling/#usage-limits) (a result's `limit`) holds only the Work that shares it.
+  `executor.account` takes the Work, its binding's config, secrets and environment, whether it runs in a container, and the host's `key`, and answers `id`, `name`, `agent` and `class`, or `no_account` when it can't be told.
+  - The `id` is made with the key, so it can't be read back or checked against a guess (`extension.AccountRequest.ID`, or the request's `id` in TypeScript).
+    It changes when another account's credential takes the place of this one's.
+  - `name` is shown to people, so it is a secret's name or the like and never a value.
+  - `class` is the part of the account's use the runs count towards, such as a model family.
+  - The host asks before a launch and about once a minute while Work is held, so the package starts nothing and calls no model.
+    `conformance.RunAccount` checks an executor in Go.
 - **`continuity`** lets an operator see and clear what an executor keeps for a Work between attempts, such as a conversation.
   Core gives it no meaning.
   `executor.continuity` takes the Work and a `tail` and answers outputs as `executor.live` does, or `no_continuity`.

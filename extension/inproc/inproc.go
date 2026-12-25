@@ -267,6 +267,11 @@ type Host struct {
 	// latest attempt didn't fail. A Work outside the extension's scopes,
 	// and not of its own kinds, is storage.ErrNotFound.
 	Retry func(ctx context.Context, work domain.ID) (RetryStatus, bool, error)
+	// Hold is what keeps work from starting though it has input: a hold a
+	// person placed, or one the host did (its account is at its usage limit,
+	// it is over a budget). false: nothing holds it. A Work outside the
+	// extension's scopes, and not of its own kinds, is storage.ErrNotFound.
+	Hold func(ctx context.Context, work domain.ID) (HoldStatus, bool, error)
 	// SettleHold settles a hold the extension's start gate placed on work
 	// (extension.StartGate): admit lets its next start through once without
 	// asking the start gates again; otherwise the Work is cancelled. reason
@@ -325,6 +330,23 @@ type RetryStatus struct {
 	// spent, or trying again can't help.
 	Blocked, Exhausted bool
 	EligibleAt         time.Time
+}
+
+// HoldUsageLimit is the Kind of a hold on Work whose account is at its usage
+// limit.
+const HoldUsageLimit = "usage_limit"
+
+// HoldStatus is what keeps a Work from starting (Host.Hold).
+type HoldStatus struct {
+	// Kind is what placed the hold: HoldUsageLimit, "budget", "gate",
+	// "admission" or "capacity", or "" for a person's.
+	Kind   string
+	Reason string
+	At     time.Time
+	// Until is when the host tries the Work by itself; zero when something
+	// else has to end the hold. ResetsAt is, for a usage limit, the reset the
+	// provider gave; zero when it gave none.
+	Until, ResetsAt time.Time
 }
 
 // ConfigBase is the configuration a proposal starts from: the committed

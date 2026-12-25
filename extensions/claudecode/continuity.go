@@ -65,6 +65,9 @@ type record struct {
 	// LastContext is the session's context, in tokens, when its last turn
 	// ended (0 when unknown).
 	LastContext int64 `json:"last_context,omitempty"`
+	// Limited says the last turn stopped at a usage limit, partway through:
+	// the next one carries on in the same session, however long that took.
+	Limited bool `json:"limited,omitempty"`
 	// Totals are the session's cumulative totals at its latest result;
 	// AppliedBase the totals the latest applied turn was measured against,
 	// so applying that turn again yields the same per-turn delta.
@@ -94,24 +97,16 @@ func (w writer) before(o writer) bool {
 	return w.Attempt < o.Attempt || w.Attempt == o.Attempt && w.Epoch < o.Epoch
 }
 
-// limitRecord holds every turn on this executor until the usage limit lifts.
-type limitRecord struct {
-	Until time.Time `json:"until"`
-}
-
 const (
 	workPrefix = "work/"
-	limitKey   = "limit"
 	// limitGrace is how long after the usage limit lifts a turn it stopped
-	// runs again; limitWait is the wait when claude did not say when.
+	// runs again.
 	limitGrace = 2 * time.Minute
-	limitWait  = 30 * time.Minute
 )
 
 // limitHint is the retry hint for a turn a usage limit stopped, with the
-// reset claude gave (nil when it did not say). For this executor the limit
-// lifts when its hold ends, so a retry at or after the hinted time is never
-// refused by the hold.
+// reset claude gave (nil when it did not say), for a host that doesn't hold
+// Work at its account's limit (extension.Result.Limit).
 func limitHint(reset *time.Time) *extension.RetryHint {
 	if reset == nil {
 		return &extension.RetryHint{}
@@ -223,7 +218,8 @@ type decision struct {
 // more than handoff_minutes ago, so its prompt cache has expired) follows
 // cold_turns: "handoff" starts a fresh session from the note, "resume"
 // resumes it. A session that never got as far as being written always starts
-// afresh from the note.
+// afresh from the note, and one a usage limit stopped partway through a turn
+// is resumed however large or cold it is: the note is from before that turn.
 func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(string) bool) decision {
 	if p := rec.Pending; p != nil && p.Session != "" {
 		return decision{Session: p.Session, Resume: exists(p.Session), Kind: p.Kind, Reason: p.Reason, Reused: true}
@@ -241,6 +237,7 @@ func (e *Executor) decide(rec record, cfg Config, now time.Time, exists func(str
 	case rec.Turns == 0 || strings.TrimSpace(rec.Handoff) == "":
 	case !d.Resume:
 		d.Reason = handoffMissing
+	case rec.Limited:
 	case cfg.HandoffTokens != nil && *cfg.HandoffTokens > 0 && rec.LastContext > *cfg.HandoffTokens:
 		d.Reason = handoffSize
 	case cfg.ColdTurns != ColdHandoff || rec.LastEndedAt == nil:
@@ -293,6 +290,7 @@ func finishTurn(rec *record, segment string, p parsed, now time.Time) turnEnd {
 	rec.Applied = segment
 	rec.LastEndedAt = &now
 	rec.LastContext = p.Context
+	rec.Limited = p.Limited
 	if p.OK {
 		rec.Turns++
 		if p.Status != nil {

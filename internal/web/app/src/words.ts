@@ -28,6 +28,17 @@ export function clock(t: number, now: number): string {
   return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${hm}`;
 }
 
+/** A usage limit's reason, its time in the reader's own time zone. */
+export function limitReason(
+  h: { reason?: string; resets?: number },
+  now: number,
+): string {
+  const said = h.reason ?? "";
+  return h.resets
+    ? said.replace(/ until [^.]+\./, ` until ${clock(h.resets, now)}.`)
+    : said;
+}
+
 /** How much of the time open an agent ran. */
 export function share(ran: number, open: number): string {
   if (ran <= 0 || open <= 0) return "0%";

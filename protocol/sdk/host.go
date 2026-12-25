@@ -375,6 +375,17 @@ func (h *Host) Retry(ctx context.Context, work domain.ID) (*protocol.RetryStatus
 	return out, nil
 }
 
+// Hold is what keeps work from starting though it has input (state.hold), nil
+// when nothing holds it. A Work outside the extension's scopes, and not of its
+// own kinds, is refused as not found.
+func (h *Host) Hold(ctx context.Context, work domain.ID) (*protocol.HoldStatus, error) {
+	var out *protocol.HoldStatus
+	if err := h.conn.Call(ctx, "state.hold", protocol.StateParams{ID: string(work)}, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // WaitProgress sets the progress line of work's active Wait ("3 of 7 checks
 // finished"), which one of the extension's own operations declared; ""
 // clears it. Another's Wait is refused as unauthorized, and Work with no

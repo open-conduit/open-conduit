@@ -71,7 +71,7 @@ The segment's last turn decides:
 | No status, or an unknown one | failed (`no_status`) |
 | An error or a non-zero exit | failed (`error`) |
 | Codex couldn't be started | failed (`start_failed`) |
-| A usage limit | failed (`usage_limit`), retried after 30 minutes |
+| A usage limit | failed (`usage_limit`), spending no retry; the Work is [held until the limit lifts](../execution-scheduling/#usage-limits) and then resumes the thread |
 | Codex killed by a signal | failed (`signal`) |
 | A brief rate limit | failed (`rate_limit`), retried on the runtime's retry delays |
 | No credit or quota left | failed (`no_credit`), not retried |
@@ -209,5 +209,6 @@ Codex can't be given a list of allowed commands ahead of time, so it asks before
   Events are shown by a generic renderer, without the reply hints Claude Code gets from the extension that owns them.
 - **No attach.**
   `open-conduit work attach` can't take over a Codex thread.
-- **No reset time.**
-  Codex's usage limit error gives none the executor can read, so the retry isn't timed to it.
+- **The reset time is read from Codex's own session file.**
+  Codex's error doesn't say when the limit resets in a form the executor can use, but the file has the plan's windows.
+  When it doesn't, the Work is tried every 30 minutes.

@@ -76,6 +76,9 @@ type StartCharge struct {
 	At         time.Time
 	NewAttempt bool      `json:",omitempty"`
 	BudgetPass domain.ID `json:",omitempty"`
+	// LimitPass is the operator's release that let the start past its
+	// account's usage limit, if one did.
+	LimitPass domain.ID `json:",omitempty"`
 }
 
 // capacityDue is the data of a core.capacity.due Event: the hold it ends.
@@ -234,6 +237,12 @@ func (s *Scheduler) holdForCapacity(ctx context.Context, ref domain.LeaseRef, re
 		resumed := state.WaitID != ""
 		if err = refundBudgetInTx(tx, state.StartCharge, s.options.Budgets, w); err != nil {
 			return err
+		}
+		if c := state.StartCharge; c != nil && c.LimitPass != "" {
+			// The refused start never tried the limit it was let past.
+			if err = putJSON(tx, limitPassNamespace, identity(string(w.ID)), c.LimitPass); err != nil {
+				return err
+			}
 		}
 		refusals, due, err := priorRefusalsInTx(tx, x, state)
 		if err != nil {

@@ -262,7 +262,17 @@ export interface Detail extends Row {
     links?: Link[];
     dismiss: MenuItem;
   };
-  hold?: { reason?: string; at: number };
+  hold?: {
+    reason?: string;
+    at: number;
+    /** Its account is at its usage limit: it ends by itself. */
+    limit?: boolean;
+    /** When the provider said that lifts, if it did. */
+    resets?: number;
+    account?: string;
+    /** Bindings on another account it could go on with now. */
+    carry_on?: MenuItem[];
+  };
   repair?: {
     label: string;
     text: string;

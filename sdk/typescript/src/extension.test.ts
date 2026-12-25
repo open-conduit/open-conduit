@@ -520,6 +520,43 @@ test("what follows a Work's failure is read with state.retry", async () => {
   end();
 });
 
+test("what holds a Work is read with state.hold", async () => {
+  const hostHandler: Handler = async (method, params) => {
+    if (method !== "state.hold")
+      throw new ProtocolError(Code.MethodNotFound, method);
+    return decode(StateParams, params).id === "limited"
+      ? {
+          kind: "usage_limit",
+          reason: "at its usage limit",
+          at: "2026-12-25T03:00:00Z",
+          until: "2026-12-25T05:48:00Z",
+          resets_at: "2026-12-25T05:46:00Z",
+        }
+      : null;
+  };
+  const ext = extension("acme", { version: "1.0.0" }).operation("acme.hold", {
+    input: t.object({}),
+    handler: async (_, { host }) => {
+      const limited = await host.hold("limited");
+      const free = await host.hold("free");
+      return { resets: limited?.resets_at ?? "", free: free === null };
+    },
+  });
+  const { host, end } = await ready(ext, hostHandler);
+  const out = await host.call("operation.call", {
+    operation: "acme.hold",
+    authority,
+    input: { data: {} },
+  });
+  assert.deepEqual(out, {
+    output: {
+      schema: "acme.hold.v1",
+      data: { resets: "2026-12-25T05:46:00Z", free: true },
+    },
+  });
+  end();
+});
+
 test("a Work's unread input is read with state.pending", async () => {
   const asked: StateParams[] = [];
   const hostHandler: Handler = async (method, params) => {

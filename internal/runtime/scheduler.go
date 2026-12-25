@@ -204,6 +204,14 @@ type SchedulerOptions struct {
 	// Budgets are the usage limits admission enforces (#361); none means
 	// no limit.
 	Budgets []Budget
+	// AccountKey is what the IDs of the accounts executors sign in with are
+	// made with (extension.AccountRequest.ID), kept by the host so a hold
+	// outlives a restart. Without one the scheduler makes its own, and a
+	// restart reads as every credential having been replaced.
+	AccountKey []byte
+	// InContainer reports whether an attempt's binding runs in a container
+	// (extension.AccountRequest.Container); nil means none does.
+	InContainer func(AttemptState) bool
 }
 
 // ContainerBinding is what the Container hook binds to an attempt: the
@@ -263,6 +271,8 @@ type Scheduler struct {
 	// subscriptionsIndexed is set once this Scheduler has completed the
 	// active subscription index (indexSubscriptions).
 	subscriptionsIndexed atomic.Bool
+	limits               limitWatch
+	accounts             accountCache
 }
 
 // Attempt is a claimed attempt. Claim and ClaimRecovery return it before
@@ -324,6 +334,9 @@ type AttemptState struct {
 	NoCapacity       *extension.NoCapacityError `json:",omitempty"`
 	CapacityRefusals int                        `json:",omitempty"`
 	CapacityRetryAt  *time.Time                 `json:",omitempty"`
+	// Account is what the current segment signed in with, as its executor
+	// told it, nil when it couldn't.
+	Account *extension.Account `json:",omitempty"`
 	// TurnTimeout is the open segment's time limit, pinned when it began:
 	// the binding's timeout_seconds, else the runtime default. Deadline is
 	// the segment's start plus it; recovery keeps both.
@@ -827,6 +840,11 @@ func NewScheduler(store storage.Store, now func() time.Time, router *Router, o S
 		fallbacks[name] = fallback
 	}
 	o.ControlErrorFallback = fallbacks
+	if len(o.AccountKey) == 0 {
+		if o.AccountKey, err = newAccountKey(); err != nil {
+			return nil, err
+		}
+	}
 	return &Scheduler{store: store, now: now, router: router, options: o}, nil
 }
 func (s *Scheduler) transact(ctx context.Context, ref *domain.LeaseRef, fn func(storage.Tx) error) error {
@@ -1456,12 +1474,18 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	// lets it through without asking them.
 	var gated, gatePassed, gateHeld bool
 	var gateInput domain.Event
+	// limits: some account is at its usage limit, so the one this start
+	// signs in with is asked for; limitPass: an operator's release lets the
+	// start past whatever it is at.
+	var limits bool
+	var limitPass domain.ID
 	// Resolve/validate plugin metadata outside the claim transaction. It
 	// only reads, and the claim checks what it read again, so it reads a
 	// View, off the writer lock (#1033).
 	err = storage.View(ctx, s.store, s.now(), func(tx storage.Tx) error {
 		pinned, granted, scopeRevisions, input, parked, wake = domain.Binding{}, nil, nil, QueuedInput{}, "", wakeReady{}
 		gated, gatePassed, gateInput = false, false, domain.Event{}
+		limits, limitPass = false, ""
 		var e error
 		ready, e = tx.Work(id)
 		if e != nil {
@@ -1541,6 +1565,12 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 		if e = s.checkAdmittedInTx(tx, ready, len(xs)); e != nil {
 			return e
 		}
+		if limits, e = limitsStandInTx(tx, s.now()); e != nil {
+			return e
+		}
+		if e = getJSON(tx, limitPassNamespace, identity(string(id)), &limitPass); e != nil && !errors.Is(e, storage.ErrNotFound) {
+			return e
+		}
 		if len(xs) == 0 && s.options.Toolbelt != nil && s.options.Toolbelt.StartGated() {
 			// Held Work is not asked again; settled Work is not asked.
 			if e = heldInTx(tx, id); e != nil {
@@ -1572,6 +1602,21 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 	})
 	if err != nil {
 		return attempt, err
+	}
+	if limits && limitPass == "" {
+		// Before a gate is asked: a person shouldn't be asked to let in Work
+		// that can't start.
+		next := AttemptState{WorkID: id, ScopeID: ready.ScopeID, Generation: s.options.Generation, Executor: pinned.Executor, Binding: pinned, Grants: granted}
+		if parked != "" {
+			if next, err = s.InspectAttempt(ctx, parked); err != nil {
+				return attempt, err
+			}
+		}
+		if held, err := s.holdAtLimit(ctx, ready, next); err != nil {
+			return attempt, err
+		} else if held {
+			return attempt, ErrUsageLimitHeld
+		}
 	}
 	var gateHold *extension.StartHold
 	var gateName string
@@ -1645,8 +1690,13 @@ func (s *Scheduler) claim(ctx context.Context, id domain.ID, plan *CapacityPlan)
 			// pass stays for the start the budget's release lets through.
 			return e
 		}
-		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass}
-		state.NoCapacity = nil
+		state.StartCharge = &StartCharge{At: s.now(), NewAttempt: parked == "", BudgetPass: budgetPass, LimitPass: limitPass}
+		state.NoCapacity, state.Account = nil, nil
+		if limitPass != "" {
+			if e = tx.Delete(limitPassNamespace, identity(string(id))); e != nil {
+				return e
+			}
+		}
 		if gatePassed {
 			if e = tx.Delete(gatePassNamespace, identity(string(id))); e != nil {
 				if errors.Is(e, storage.ErrNotFound) {
@@ -1948,16 +1998,23 @@ func (s *Scheduler) launch(ctx context.Context, attempt Attempt, state AttemptSt
 		// container that holds every process until it is pinned, is known
 		// to have run nothing (relaunchable).
 		isolated := attempt.Request.Context.Sandbox != nil || attempt.Request.Context.Container != nil
+		// The account it signs in with is told with the same secrets, so
+		// whatever the turn meets is known to be that one's.
+		var account *extension.Account
+		if a, ok := s.account(ctx, state, attempt.Request.Work, attempt.Request.Context.Secrets); ok {
+			account = &a
+		}
 		if err = s.transact(ctx, &attempt.Lease, func(tx storage.Tx) error {
 			current, e := attemptState(tx, state.ExecutionID)
 			if e != nil {
 				return e
 			}
-			n := len(current.Segments)
-			if n == 0 || current.Segments[n-1].EndedAt != nil {
+			current.Account = account
+			if n := len(current.Segments); n > 0 && current.Segments[n-1].EndedAt == nil {
+				current.Segments[n-1].Invoke, current.Segments[n-1].Isolated = InvokeCalled, isolated
+			} else if account == nil {
 				return nil
 			}
-			current.Segments[n-1].Invoke, current.Segments[n-1].Isolated = InvokeCalled, isolated
 			return putAttemptState(tx, current)
 		}); err != nil {
 			return attempt, err
@@ -2398,6 +2455,25 @@ func (s *Scheduler) Complete(ctx context.Context, ref domain.LeaseRef, result ex
 			return s.holdForCapacity(ctx, ref, refused)
 		}
 	}
+	if result.Outcome.Kind != domain.OutcomeFailed || result.Permanent {
+		result.Limit = nil
+	}
+	if result.Limit != nil {
+		held, err := s.completeLimited(ctx, ref, result)
+		if err != nil {
+			return s.recordLate(ctx, ref, result, err)
+		}
+		if held {
+			if s.options.Toolbelt != nil {
+				s.options.Toolbelt.options.CutOffs.forget(ref.ExecutionID)
+			}
+			return nil
+		}
+		result.Limit = nil
+	} else if result.Outcome.Kind != domain.OutcomeFailed {
+		// Best effort: a limit nobody forgot lifts at its time.
+		_ = s.answered(ctx, ref)
+	}
 	retried, err := s.retryCutOff(ctx, ref, result)
 	if err == nil && !retried {
 		err = s.complete(ctx, ref, result)
@@ -2428,7 +2504,7 @@ func (s *Scheduler) complete(ctx context.Context, ref domain.LeaseRef, result ex
 		// the earlier toolbelt wait request into durable registration.
 		result.Outcome = domain.Outcome{Kind: domain.OutcomeWaiting, Summary: result.Outcome.Summary, Data: result.Outcome.Data}
 		// How to retry a failure says nothing about a turn that waits.
-		result.RetryHint, result.Permanent = nil, false
+		result.RetryHint, result.Permanent, result.Limit = nil, false, nil
 		if err := extension.ValidateResult(result); err != nil {
 			return err
 		}
