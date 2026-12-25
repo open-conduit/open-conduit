@@ -20,7 +20,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/open-conduit/open-conduit/domain"
@@ -417,16 +416,18 @@ func transportError(ctx context.Context, err error) error {
 		return fmt.Errorf("%w: %w", cause, err)
 	}
 	var op *net.OpError
-	if errors.As(err, &op) && op.Op == "dial" {
+	onConn := errors.As(err, &op)
+	if onConn && op.Op == "dial" {
 		return fmt.Errorf("%w: %w", ErrUnreachable, err)
 	}
-	// A daemon that stops closes the connections it had not yet read from,
-	// which net/http reports with an error it doesn't export.
-	broke := strings.Contains(err.Error(), "server closed idle connection")
-	for _, e := range []error{io.EOF, io.ErrUnexpectedEOF, syscall.ECONNRESET, syscall.EPIPE} {
-		broke = broke || errors.Is(err, e)
-	}
-	if broke {
+	// How a closed connection shows depends on the system and on how far the
+	// request had got: a reset, a broken pipe, a socket no longer connected, or
+	// net/http having closed its own end after one of those. So any failure to
+	// read or write the connection counts, not a list of them. A connection
+	// closed before it was read from is an error net/http doesn't export.
+	if onConn && (op.Op == "read" || op.Op == "write") ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "server closed idle connection") {
 		return fmt.Errorf("%w: %w", ErrInterrupted, err)
 	}
 	return err
