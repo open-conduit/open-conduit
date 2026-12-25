@@ -168,6 +168,11 @@ type runView struct {
 	// idle: the Work is ready, but with nothing to start on: its latest
 	// attempt handed back and has read everything.
 	idle bool
+	// asked: the Work's latest turn declared that it asks something of a
+	// person (domain.TurnDeclaration.Asks). Its status is never read, nor its
+	// reply's words, nor that it waits for the thread's next message, which an
+	// agent with nothing to ask does too.
+	asked bool
 	// unseen: progress was on when the message was written, so it is shown
 	// how its run went even when that was over before any pass saw it live.
 	unseen bool
@@ -267,9 +272,11 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 			}
 			kids = slices.Clone(kids)
 			sort.Slice(kids, func(i, j int) bool { return kids[i].CreatedAt.Before(kids[j].CreatedAt) })
-			binding := ""
+			binding, asked := "", false
 			if len(xs) > 0 {
-				binding = xs[len(xs)-1].ExecutorBinding
+				last := xs[len(xs)-1]
+				turn, _ := domain.TurnOf(last.Outcome)
+				binding, asked = last.ExecutorBinding, turn.Asked() != ""
 			}
 			c.work = w
 			idle := w.State == domain.WorkReady && c.unread != nil && len(c.unread) == 0 && len(xs) > 0 &&
@@ -283,7 +290,7 @@ func (p *Projector) progressRuns(ctx context.Context, changed []domain.Work) (ru
 					}
 					v.stored = v.rec
 				}
-				if v.idle = idle; v.run == nil {
+				if v.idle, v.asked = idle, asked; v.run == nil {
 					v.children = runChildren(kids, v.rec)
 					if v.askers, err = p.askersOf(tx, v.children, f); err != nil {
 						return err
@@ -673,9 +680,13 @@ func (v runView) plan(waits []domain.Wait) runPlan {
 		pl.title = "Starting"
 	case awaitsOther(waits):
 		pl.title = "Waiting"
-	default:
-		// Waiting for the person only: the run has handed back.
+	case v.asked:
+		// The run has handed back, and its agent needs an answer to go on.
 		pl.title, pl.live, pl.reaction = "Waiting for your reply", false, reactDone
+	default:
+		// Handed back with nothing asked: the person's next message starts
+		// the next run, but nothing waits on them to write one.
+		pl.title, pl.live, pl.reaction = "Done", false, reactDone
 	}
 	if !pl.live && !v.failed {
 		// Whatever was in flight when the run ended is not anymore.

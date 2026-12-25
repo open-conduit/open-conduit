@@ -3,8 +3,10 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,8 +19,9 @@ import (
 // segment reads its prompt (and, when the prompt names the hold-for word, one
 // injected message), echoes every message, then drives the real `os mcp`
 // server: it replies in the thread with `call slack.reply` and waits on the
-// thread with the builtin `wait` the playbook prescribes, ending the turn
-// "help". Nothing here knows any repository or checkout.
+// thread with the builtin `wait` the playbook prescribes, ending the turn in
+// the state the file "ends-in" holds ("help" without one), once no file "busy"
+// is there. Nothing here knows any repository or checkout.
 const supportClaude = `#!/bin/sh
 session=""; resume=0; mcp=""
 while [ $# -gt 0 ]; do
@@ -49,6 +52,8 @@ while IFS= read -r line; do
   fi
   [ "$n" -ge "$want" ] && break
 done
+while [ -e "$f/busy" ]; do sleep 0.1; done
+state=$(cat "$f/ends-in" 2>/dev/null || echo help)
 cmd=$(sed -n 's/.*"command": "\(.*\)",*$/\1/p' "$mcp")
 ep=$(sed -n 's/.*"OS_ENDPOINT": "\(.*\)",*$/\1/p' "$mcp")
 tf=$(sed -n 's/.*"OS_TOKEN_FILE": "\(.*\)",*$/\1/p' "$mcp")
@@ -60,13 +65,21 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"wait","arguments":{"match":{"types":["slack.message.human"]},"timeout_seconds":604800,"request_id":"wait-'"$seg"'"}}}' \
   | env OS_ENDPOINT="$ep" OS_TOKEN_FILE="$tf" "$cmd" mcp > "$f/mcp-out-$seg"
 echo '{"type":"user"}' >> "$t/$session.jsonl"
-printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"structured_output":{"state":"help","summary":"segment %s","handoff":"note"},"modelUsage":{"claude-x":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}\n' "$session" "$seg"
+printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"%s","num_turns":1,"total_cost_usd":0.01,"structured_output":{"state":"%s","summary":"segment %s","handoff":"note"},"modelUsage":{"claude-x":{"inputTokens":1,"outputTokens":1,"cacheReadInputTokens":0,"cacheCreationInputTokens":0}}}\n' "$session" "$state" "$seg"
 `
 
 // supportDaemonConfig is the scope `init slack` writes (support binding on
 // claude-code, workspace-free, the slack route with active policy inject),
 // pointed at the fake Slack and the fake claude.
 func supportDaemonConfig(apiURL, root, binary string) []byte {
+	return supportDaemonConfigWith(apiURL, root, binary, nil)
+}
+
+// supportDaemonConfigWith is supportDaemonConfig with entry's fields set on
+// the slack entry's config.
+func supportDaemonConfigWith(apiURL, root, binary string, entry map[string]any) []byte {
+	slack := map[string]any{"namespace": "slack/T0TEAM", "scope": "support", "team": "T0TEAM", "channels": []string{"C0SUPPORT"}, "bot_user_id": "UBOT", "receiver": "socket", "claim_from": "all"}
+	maps.Copy(slack, entry)
 	ops := []string{"read_context", "wait", "declare_outcome", "slack.context", "slack.thread", "slack.reply"}
 	cfg := map[string]any{
 		"version": 1, "settings": map[string]any{"reconcile_seconds": 3600},
@@ -82,7 +95,7 @@ func supportDaemonConfig(apiURL, root, binary string) []byte {
 					"env": map[string]string{"FAKE_DIR": root, "CLAUDE_CONFIG_DIR": filepath.Join(root, "claude-config")}}}},
 			"routes": []any{map[string]any{"name": "conversations", "handler": "slack", "binding": "support", "active_policy": "inject", "config": map[string]any{}}},
 			"extensions": []any{map[string]any{"name": "support", "type": "slack", "connection": "slack", "secret_names": []any{},
-				"config": map[string]any{"namespace": "slack/T0TEAM", "scope": "support", "team": "T0TEAM", "channels": []string{"C0SUPPORT"}, "bot_user_id": "UBOT", "receiver": "socket", "claim_from": "all"}}},
+				"config": slack}},
 			"secret_refs": map[string]any{},
 		}},
 	}
@@ -230,5 +243,72 @@ func TestDaemonSlackSupportConversation(t *testing.T) {
 	}
 	if c := check(report, "resources"); c.Status == "fail" {
 		t.Fatalf("doctor resources: %+v", c)
+	}
+}
+
+// TestDaemonSlackSaysDoneUnlessTheAgentAsked runs the composed daemon with the
+// support binding, whose every turn ends in `wait` on the thread. What the
+// turn's state asks of a person reaches the progress message: one that ends
+// "done" is ticked off as Done, and one that ends "help" waits for a reply.
+func TestDaemonSlackSaysDoneUnlessTheAgentAsked(t *testing.T) {
+	if testing.Short() {
+		t.Skip("daemon drills")
+	}
+	fake := slacktest.New("T0TEAM", "xoxb-test")
+	defer fake.Close()
+	fake.AddAppToken("xapp-test")
+	fake.SetClock(time.Now().Add(-time.Minute))
+	root := fake.Post("C0SUPPORT", "UALICE", "When does the VPN certificate expire?")
+	t.Setenv("OC_TEST_SLACK_BOT_TOKEN", "xoxb-test")
+	t.Setenv("OC_TEST_SLACK_APP_TOKEN", "xapp-test")
+	d := newDrill(t)
+	binary := filepath.Join(d.root, "claude")
+	write := func(name, data string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(d.root, name), []byte(data), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("claude", supportClaude, 0o755)
+	if err := os.WriteFile(d.config, supportDaemonConfigWith(fake.URL, d.root, binary, map[string]any{"progress": map[string]any{"enabled": true, "after_seconds": 0}}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// titles are the progress messages' in the thread, oldest first.
+	titles := func() []string {
+		var out []string
+		for _, m := range fake.Thread("C0SUPPORT", root) {
+			if len(m.Blocks) > 0 && m.Blocks[0]["type"] == "plan" {
+				title, _, _ := planOf(t, m)
+				out = append(out, title)
+			}
+		}
+		return out
+	}
+	t.Cleanup(func() { t.Logf("progress messages: %q", titles()) })
+	turn := func(name, state string, during, after []string) {
+		t.Helper()
+		write("ends-in", state, 0o600)
+		d.until(name+" shown working", 45*time.Second, func() bool { return slices.Equal(titles(), during) })
+		if err := os.Remove(filepath.Join(d.root, "busy")); err != nil {
+			t.Fatal(err)
+		}
+		d.until(name+" shown over", 45*time.Second, func() bool { return slices.Equal(titles(), after) })
+	}
+
+	write("busy", "", 0o600)
+	d.start("")
+	turn("the turn that answers", "done", []string{"Working"}, []string{"Done"})
+	if got := fake.Reactions("C0SUPPORT", root); !slices.Equal(got, []string{"white_check_mark"}) {
+		t.Fatalf("reactions once answered: %v", got)
+	}
+
+	write("busy", "", 0o600)
+	d.until("the socket is up", 30*time.Second, func() bool { return fake.SocketsOpen() == 1 })
+	fake.SetClock(time.Now())
+	next := fake.Reply("C0SUPPORT", root, "UALICE", "Please renew it")
+	fake.SocketSend(fake.MessageEvent("C0SUPPORT", next))
+	turn("the turn that asks", "help", []string{"Done", "Working"}, []string{"Done", "Waiting for your reply"})
+	if got := fake.Reactions("C0SUPPORT", next); !slices.Equal(got, []string{"white_check_mark"}) {
+		t.Fatalf("reactions once asked: %v", got)
 	}
 }
